@@ -397,21 +397,21 @@ id = "run-latest"
 path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock file <folder>.flock, the fetch stamp and run-latest.log beside them"
 shared_by = "every caller of the launcher from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
 key = "the tree id of the folder at the ref (`git rev-parse origin/main:<folder>`): an export is immutable, a new tree is a new folder"
-lock = "one kernel lock (flock through perl) per folder on <folder>.flock, held for the whole fetch and fill and freed by the kernel when its holder ends; the export is made in a temporary folder and renamed into place; a call that needs neither takes no lock, and one that cannot get it within 2 s runs from the cache without filling"
+lock = "one kernel lock (scripts/shell-lock.sh, flock through perl) per folder on <folder>.flock, held for the whole fetch and fill and freed by the kernel when its holder ends; the export is made in a temporary folder and renamed into place; a call that needs neither takes no lock, and one that cannot get it within 2 s runs from the cache without filling"
 owner = "the launcher, scripts/run-latest.sh"
 cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
-eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"
+eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone. A `<folder>.lock` folder is the old `mkdir` lock of a launcher before 2026-12-22: nothing makes one now, one with an owner file is left alone, and an empty one older than a minute is removed by the next call"
 sites = []
 
 [[entry]]
 id = "run-latest-launcher"
-path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh and run-latest.stamp.json (a file and its stamp, one pair per machine)"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, shell-lock.sh (the lock helper the launcher sources from its own folder) and run-latest.stamp.json (the files and their stamp, one set per machine)"
 shared_by = "every worktree and agent hook of the user on this host, by design (the hook settings call this one path)"
 key = "the path: one launcher per machine; the stamp names the commit and git object id it was read from"
 lock = "none needed: the file and the stamp are each replaced by an atomic rename, and a caller reads the whole file or the old one"
 owner = "./dev hooks install-launcher (tools/paddock-dev/src/hook/launcher.rs)"
-cap = "one script of a few KiB and a stamp of a few lines"
-eviction = "none: rerunning `./dev hooks install-launcher` replaces both; the dev wrapper's prune_cache only removes folders, never this file"
+cap = "two scripts of a few KiB and a stamp of a few lines"
+eviction = "none: rerunning `./dev hooks install-launcher` replaces all three (the helper first); the dev wrapper's prune_cache only removes folders, never this file"
 sites = ["tools/paddock-dev/src/hook/launcher.rs"]
 
 [[derivation]]

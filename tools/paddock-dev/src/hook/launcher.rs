@@ -5,6 +5,9 @@
 //! The text is read from `base:scripts/run-latest.sh` (default `origin/main`), never from the working tree, unless `--local`. It is
 //! written by an atomic rename and executable, and a stamp beside it (`run-latest.stamp.json`) names its source: the base, the commit
 //! and the git object id of the file. Running it again replaces both. Kept file `run-latest-launcher` of docs/kept-folders.toml.
+//!
+//! The launcher takes its lock through `scripts/shell-lock.sh` (decision 871), which it finds beside itself, so the installed folder
+//! gets that file too, read and written the same way and placed before the launcher: a launcher is never installed without it.
 
 use crate::input_hash::{Exec, Real};
 use clap::Args;
@@ -15,6 +18,10 @@ use std::path::{Path, PathBuf};
 
 /// The launcher's path in the repository.
 pub const SOURCE_PATH: &str = "scripts/run-latest.sh";
+/// The shared kernel lock the launcher sources from the folder beside it.
+pub const HELPER_PATH: &str = "scripts/shell-lock.sh";
+/// The installed helper's name.
+pub const HELPER_NAME: &str = "shell-lock.sh";
 /// The installed file's name.
 pub const FILE_NAME: &str = "run-latest.sh";
 /// The stamp's file name.
@@ -59,19 +66,28 @@ pub fn command(a: &LauncherArgs) -> Result<Report, CliError> {
 /// Installs the launcher into `home` and returns what was done.
 pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Path) -> Result<Report, CliError> {
     let next = "Run git fetch origin, or pass --local to install the working tree's file.";
-    let (text, blob, commit) = if local {
-        let text = std::fs::read_to_string(root.join(SOURCE_PATH))
-            .map_err(|e| CliError::failure(format!("{SOURCE_PATH} cannot be read in {}: {e}.", root.display())).with_hint(next))?;
-        let blob = exec.run("git", &["hash-object", SOURCE_PATH], root, None)?;
-        (text, blob.trim().to_string(), String::new())
+    // (text, object id) of a repository file: the working tree's with --local, else the base revision's.
+    let read = |path: &str| -> Result<(String, String), CliError> {
+        if local {
+            let text = std::fs::read_to_string(root.join(path))
+                .map_err(|e| CliError::failure(format!("{path} cannot be read in {}: {e}.", root.display())).with_hint(next))?;
+            let blob = exec.run("git", &["hash-object", path], root, None)?;
+            Ok((text, blob.trim().to_string()))
+        } else {
+            let spec = format!("{base}:{path}");
+            let text = exec
+                .run("git", &["show", &spec], root, None)
+                .map_err(|e| CliError::failure(format!("{spec} cannot be read ({}).", e.message.trim())).with_hint(next))?;
+            let blob = exec.run("git", &["rev-parse", "--verify", &spec], root, None)?;
+            Ok((text, blob.trim().to_string()))
+        }
+    };
+    let (text, blob) = read(SOURCE_PATH)?;
+    let (helper, helper_blob) = read(HELPER_PATH)?;
+    let commit = if local {
+        String::new()
     } else {
-        let spec = format!("{base}:{SOURCE_PATH}");
-        let text = exec
-            .run("git", &["show", &spec], root, None)
-            .map_err(|e| CliError::failure(format!("{spec} cannot be read ({}).", e.message.trim())).with_hint(next))?;
-        let blob = exec.run("git", &["rev-parse", "--verify", &spec], root, None)?;
-        let commit = exec.run("git", &["rev-parse", "--verify", &format!("{base}^{{commit}}")], root, None)?;
-        (text, blob.trim().to_string(), commit.trim().to_string())
+        exec.run("git", &["rev-parse", "--verify", &format!("{base}^{{commit}}")], root, None)?.trim().to_string()
     };
     if !text.starts_with("#!") {
         return Err(CliError::failure(format!(
@@ -83,10 +99,13 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
     let dir = dest.parent().unwrap_or(home);
     std::fs::create_dir_all(dir)
         .map_err(|e| CliError::failure(format!("cannot make {}: {e}.", dir.display())).with_hint("Fix the folder's permissions."))?;
+    let helper_dest = dir.join(HELPER_NAME);
+    super::install::place_bytes(helper.as_bytes(), &helper_dest, false)
+        .map_err(|e| CliError::failure(format!("cannot write {}: {e}.", helper_dest.display())).with_hint("Fix the folder's permissions."))?;
     super::install::place_bytes(text.as_bytes(), &dest, true)
         .map_err(|e| CliError::failure(format!("cannot write {}: {e}.", dest.display())).with_hint("Fix the folder's permissions."))?;
     let stamp_path = dir.join(STAMP_NAME);
-    let stamp = json!({ "source": SOURCE_PATH, "base": if local { "working tree" } else { base }, "commit": commit, "blob": blob });
+    let stamp = json!({ "source": SOURCE_PATH, "base": if local { "working tree" } else { base }, "commit": commit, "blob": blob, "helper": HELPER_PATH, "helper_blob": helper_blob });
     paddock_env::write_atomic(&stamp_path, format!("{stamp:#}\n").as_bytes(), false).map_err(|e| {
         CliError::failure(format!("cannot write {}: {e}.", stamp_path.display())).with_hint("Fix the folder's permissions.")
     })?;
@@ -96,12 +115,13 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
         format!("{base} ({})", commit.get(..9).unwrap_or(&commit))
     };
     Ok(Report::new(
-        json!({ "launcher": dest.display().to_string(), "stamp": stamp_path.display().to_string(), "blob": blob, "commit": commit, "local": local }),
+        json!({ "launcher": dest.display().to_string(), "helper": helper_dest.display().to_string(), "stamp": stamp_path.display().to_string(), "blob": blob, "commit": commit, "local": local }),
         format!(
-            "launcher  {} ({} bytes, from {kind}, object {})\n",
+            "launcher  {} ({} bytes, from {kind}, object {}), with {}\n",
             dest.display(),
             text.len(),
-            blob.get(..9).unwrap_or(&blob)
+            blob.get(..9).unwrap_or(&blob),
+            helper_dest.display()
         ),
     ))
 }
@@ -117,6 +137,7 @@ mod tests {
         let home = d.path().join("home");
         std::fs::create_dir_all(root.join("scripts")).unwrap();
         std::fs::write(root.join(SOURCE_PATH), text).unwrap();
+        std::fs::write(root.join(HELPER_PATH), "shell_lock_take() { :; }\n").unwrap();
         for args in [
             vec!["init", "-q", "-b", "main"],
             vec!["add", "-A"],
@@ -158,7 +179,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "#!/bin/bash\necho edited\n");
         let stamp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("bin").join(STAMP_NAME)).unwrap()).unwrap();
         assert_eq!(stamp["base"], "working tree");
-        assert_eq!(std::fs::read_dir(home.join("bin")).unwrap().count(), 2, "no temporary file is left");
+        assert_eq!(
+            std::fs::read_to_string(home.join("bin").join(HELPER_NAME)).unwrap(),
+            "shell_lock_take() { :; }\n",
+            "the helper the launcher sources is installed beside it"
+        );
+        assert_eq!(std::fs::read_dir(home.join("bin")).unwrap().count(), 3, "no temporary file is left");
     }
 
     #[test]

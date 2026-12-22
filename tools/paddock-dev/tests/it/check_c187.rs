@@ -153,6 +153,49 @@ fn c187_flags_the_unfixed_lock_acquire_at_its_create_and_its_delete() {
     assert_eq!((errors, warnings), (2, 0));
 }
 
+/// A real input of the shell pattern: the file as it was and is read from `tests/fixtures/c187-shell`.
+fn shell_fixture(name: &str) -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c187-shell").join(name)).unwrap()
+}
+
+/// Positive control, pattern 3 (ER-33; decision 871): the lock of `scripts/run-latest.sh` as it was made in 1f6ee52658 (`while ! mkdir`,
+/// the owner written after it), the one that switched off the hooks' launcher, is flagged at its `mkdir`, as an error (mode gate).
+#[test]
+fn c187_flags_the_original_run_latest_acquire_at_its_mkdir() {
+    let text = shell_fixture("run-latest-acquire.sh.txt");
+    let (got, errors, warnings) = found(&[("scripts/run-latest.sh", &text)]);
+    assert_eq!(got, vec![("scripts/run-latest.sh".to_string(), line_of(&text, "mkdir"))]);
+    assert_eq!((errors, warnings), (1, 0));
+}
+
+/// Positive control, pattern 3: `./dev`'s `toolchain_lock` as it was before decision 871 (`mkdir "$_lk" 2>/dev/null && break`, the owner
+/// written after it) is flagged at that `mkdir` and nowhere else (its comments and messages say `mkdir lock`; they are not commands).
+#[test]
+fn c187_flags_the_original_toolchain_lock_at_its_mkdir() {
+    let text = shell_fixture("dev-toolchain-lock.sh.txt");
+    let (got, errors, warnings) = found(&[("dev", &text)]);
+    assert_eq!(got, vec![("dev".to_string(), line_of(&text, "mkdir \"$_lk\""))]);
+    assert_eq!((errors, warnings), (1, 0));
+}
+
+/// The fixed files of this tree stay green: the launcher, `./dev` and the helper they share hold no `mkdir` lock.
+#[test]
+fn c187_passes_the_shared_helper_and_its_two_callers() {
+    let root = repo_root();
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let (a, b, c) = (read("scripts/run-latest.sh"), read("dev"), read("scripts/shell-lock.sh"));
+    let (got, _, _) = found(&[("scripts/run-latest.sh", &a), ("dev", &b), ("scripts/shell-lock.sh", &c)]);
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// A shell test file is not read, as a Rust one is not.
+#[test]
+fn c187_does_not_read_shell_test_files() {
+    let text = shell_fixture("run-latest-acquire.sh.txt");
+    let (got, _, _) = found(&[(".claude/hooks/x.test.sh", &text), ("tools/paddock-dev/tests/fixtures/x.sh", &text), ("crates/a/src/lib.rs", "pub fn f() {}\n")]);
+    assert!(got.is_empty(), "{got:?}");
+}
+
 /// The fixed shape stays green: the same sweep after `== Look::Gone` and a lock taken through a kernel lock helper.
 #[test]
 fn c187_passes_the_fixed_shapes() {
@@ -353,5 +396,57 @@ mod scan_shapes {
     #[test]
     fn a_file_that_does_not_parse_has_no_site() {
         assert!(got("fn f( {\n remove_file(").is_empty());
+    }
+}
+
+/// The shell scanner on single shapes: each form the doc of C187 names.
+mod scan_shell_shapes {
+    use paddock_dev::check::c187::{Kind, scan_shell};
+
+    fn lines(text: &str) -> Vec<usize> {
+        scan_shell(text).into_iter().inspect(|s| assert_eq!(s.kind, Kind::ShellLock)).map(|s| s.line).collect()
+    }
+
+    #[test]
+    fn a_tested_mkdir_beside_a_lock_word_is_a_site_in_each_condition_form() {
+        for body in [
+            "if mkdir \"$lock\"; then :; fi",
+            "if ! mkdir \"$lock\" 2>/dev/null; then :; fi",
+            "while ! mkdir \"$lock\"; do sleep 1; done",
+            "until mkdir \"$lock\"; do sleep 1; done",
+            "mkdir \"$lock\" && break",
+            "mkdir \"$lock\" 2>/dev/null || return 1",
+            "mkdir -m 700 \"$lock\" || exit 1",
+            "{ mkdir \"$lock\"; } || exit 1",
+        ] {
+            assert_eq!(lines(&format!("f() {{\n  {body}\n}}\n")), vec![2], "{body}");
+        }
+    }
+
+    #[test]
+    fn the_lock_word_may_be_the_function_a_variable_or_a_dot_take_name() {
+        assert_eq!(lines("acquire_lock() {\n  mkdir \"$d\" || return 1\n}\n"), vec![2]);
+        assert_eq!(lines("f() {\n  mkdir \"$d.take\" || return 1\n}\n"), vec![2]);
+        assert_eq!(lines("while ! mkdir \"$LOCKDIR\"; do sleep 1; done\n"), vec![1]);
+    }
+
+    #[test]
+    fn mkdir_p_a_mkdir_nobody_tests_a_scope_without_a_lock_word_and_a_comment_are_not_sites() {
+        for body in [
+            "mkdir -p \"$lock\" || exit 1",
+            "mkdir -pm 700 \"$lock\" || exit 1",
+            "mkdir --parents \"$lock\" || exit 1",
+            "mkdir \"$lock\"",
+            "[ -d \"$lock\" ] || mkdir \"$lock\"",
+            "mkdir \"$out\" || exit 1",
+            "# a lock\n  mkdir \"$out\" || exit 1",
+        ] {
+            assert!(lines(&format!("f() {{\n  {body}\n}}\n")).is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_lock_word_in_another_function_does_not_count() {
+        assert!(lines("take_lock() {\n  :\n}\ncopy() {\n  mkdir \"$out\" || exit 1\n}\n").is_empty());
     }
 }

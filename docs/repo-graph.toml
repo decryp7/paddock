@@ -274,7 +274,7 @@ reaches = ["project:conformance"]
 
 [[input]]
 name = "dev-wrapper"
-files = ["/dev", "/dev.cmd"]
+files = ["/dev", "/dev.cmd", "/scripts/shell-lock.sh"]
 reaches = ["project:paddock-dev"]
 
 [[input]]

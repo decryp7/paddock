@@ -8,7 +8,7 @@
 # How: the folder of <path> at the ref is exported (`git archive`) into <git common dir>/paddock/run-latest/<folder>/<tree id>,
 # made in a temporary folder and renamed into place under one lock; the last 3 exports of a folder are kept (ER-51,
 # docs/kept-folders.toml, entry run-latest). The ref is fetched at most every N minutes and never for longer than a few seconds.
-# The lock is a kernel lock (flock, through perl, as ./dev's toolchain lock) on <folder>.flock: it dies with its holder, so none
+# The lock is the shared kernel lock (scripts/shell-lock.sh: flock, through perl, as ./dev's toolchain lock) on <folder>.flock: it dies with its holder, so none
 # is ever left behind. A call that needs no fetch and finds its export cached takes no lock. A busy lock is waited for only
 # briefly (the callers' hooks time out after 10 s), then the cache is used.
 # Fallbacks, each with one warning line on stderr: fetch failed -> the ref as it is; export failed or no ref -> the newest
@@ -16,7 +16,7 @@
 # One structured event per call goes to <cache>/run-latest.log (bounded).
 #
 # Repository: RUN_LATEST_REPO, else the git top level of the current folder, else $CLAUDE_PROJECT_DIR (the launcher may be
-# installed anywhere, e.g. ~/.paddock-dev/bin: it never looks beside itself).
+# installed anywhere, e.g. ~/.paddock-dev/bin: it never looks beside itself for the repository, only for shell-lock.sh).
 # Settings: git config paddock.runLatestFetchMinutes (default 10; env RUN_LATEST_FETCH_MINUTES wins), RUN_LATEST_REF (default
 # origin/main), RUN_LATEST_FETCH_SECS (default 5, the longest a fetch may take), RUN_LATEST_LOCK_SECS (default 2).
 set -u
@@ -65,21 +65,14 @@ log_event() {
   fi
 }
 
-lock_secs=${RUN_LATEST_LOCK_SECS:-2}
-case "$lock_secs" in '' | *[!0-9]*) lock_secs=2 ;; esac
+# The one kernel lock of the shell scripts (scripts/shell-lock.sh), found beside this script: in the repository, and in the installed
+# folder, where `./dev hooks install-launcher` puts both. A launcher without it goes on without the lock, with the warning below.
+here=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || here=""
+# probe-quiet: a launcher installed without its helper goes on without the lock; the caller's warning names it
+if [ -r "$here/shell-lock.sh" ]; then . "$here/shell-lock.sh"; else shell_lock_take() { return 2; }; fi
+lock_secs=${RUN_LATEST_LOCK_SECS:-2} # digits; the helper reads anything else as 2 and `08` as 8
 acquire() { # take the kernel lock on descriptor 9: 0 held, 1 busy for the whole wait, else it cannot be used here
-  local um rc=0
-  um=$(umask)
-  umask 077 # another account can neither read nor lock the file
-  # probe-quiet: a kernel lock that cannot be opened or taken is named by the warning the caller adds; the call goes on without it
-  { exec 9>>"$base/$key.flock"; } 2>/dev/null || { umask "$um"; return 2; }
-  umask "$um"
-  # probe-quiet: exit 1 is busy, any other failure is named by the caller's warning; the call goes on without the lock
-  perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2;
-    for (0 .. $ARGV[0]) { flock($f, LOCK_EX | LOCK_NB) and exit 0; exit 2 unless $!{EWOULDBLOCK} || $!{EAGAIN}; select(undef, undef, undef, 0.1) }
-    exit 1' $((lock_secs * 10)) 2>/dev/null || rc=$?
-  [ "$rc" = 0 ] || exec 9>&-
-  return "$rc"
+  shell_lock_take "$base/$key.flock" "$lock_secs" 2
 }
 
 drop_old_lock() { # a launcher before this one locked with a folder; one killed before writing its owner left it for ever
@@ -126,7 +119,10 @@ fill() { # export the folder at $tree into $cache/$tree: temporary folder, then 
   # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
   if git -C "$repo" archive "$tree" 2>/dev/null | tar -x -C "$tmp" 2>/dev/null && [ -n "$(ls -A "$tmp")" ]; then
     # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
+    # Without the lock (no perl) two calls can fill at once: `mv` of a folder onto an existing folder moves it *inside*, so what is
+    # left of our temporary folder in the export is removed, whichever call renamed first.
     mv "$tmp" "$cache/$tree" 2>/dev/null || { rm -rf "$tmp"; [ -d "$cache/$tree" ]; }
+    rm -rf "${cache:?}/$tree/${tmp##*/}"
   else rm -rf "$tmp"; return 1; fi
 }
 
@@ -155,7 +151,7 @@ if [ -n "$base" ]; then
     acquire || got=$?
     case $got in
       0) ;;
-      1) add_warn "lock busy for ${lock_secs}s, went without it" ;;
+      1) add_warn "lock busy for ${lock_secs} s, went without it" ;;
       *) add_warn "no kernel lock here (perl flock), went on without it" ;; # fill is still a rename of a temporary folder
     esac
     [ "$got" = 1 ] || maybe_fetch
@@ -165,7 +161,7 @@ if [ -n "$base" ]; then
     elif [ "$got" = 1 ]; then tree="" # the holder is filling: the newest cached export, below
     elif fill; then source=fresh; evict
     else add_warn "export of $spec failed"; tree=""; fi
-    [ "$got" != 0 ] || exec 9>&-
+    [ "$got" != 0 ] || shell_lock_drop
   fi
   if [ -z "$tree" ] || [ ! -e "$cache/$tree/$file" ]; then
     newest=""

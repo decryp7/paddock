@@ -1,0 +1,16 @@
+acquire() { # one lock for the whole fetch and fill; a holder is judged by pid AND start time (pid reuse)
+  lock=$base/$key.lock
+  local waited=0 max=$(( ${RUN_LATEST_LOCK_SECS:-20} * 10 )) holder pid st
+  while ! mkdir "$lock" 2>/dev/null; do
+    holder=$(cat "$lock/owner" 2>/dev/null) || holder=""
+    pid=${holder%% *} st=${holder#* }
+    if [ -n "$pid" ] && { ! kill -0 "$pid" 2>/dev/null || [ "$(lstart "$pid")" != "$st" ]; }; then
+      rm -rf "$lock"; continue # the holder is gone
+    fi
+    waited=$((waited + 1))
+    [ "$waited" -le "$max" ] || return 1
+    sleep 0.1
+  done
+  locked=1
+  echo "$$ $(lstart $$)" >"$lock/owner"
+}

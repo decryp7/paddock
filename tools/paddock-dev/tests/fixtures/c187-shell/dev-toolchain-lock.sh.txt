@@ -1,0 +1,73 @@
+toolchain_lock() {
+  _lk="${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$2.lock"
+  if [ "$1" = release ]; then
+    [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" != "$$" ] || rm -rf "${_lk:?}" || true
+    exec 9>&-
+    return 0
+  fi
+  _w0=$(date +%s)
+  _fl=0
+  _held=0
+  _um=$(umask)
+  umask 077
+  # A failed redirection of the special builtin `exec` ends a non-interactive POSIX shell (dash), so a flock file this account cannot
+  # open would end ./dev instead of giving the mkdir lock: the open is tried in a subshell first, which absorbs that. (`command exec`
+  # is not the way: macOS's bash 3.2 corrupts its memory with it and ended ./dev by SIGSEGV or SIGABRT later in the run, trial 9591.)
+  # The second open can still fail only if the file changes in between.
+  if (exec 9>>"$_lk.flock") 2>/dev/null && exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
+  umask "$_um"
+  while :; do
+    if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then
+      _fr=0
+      perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) and exit 0; exit(($!{EWOULDBLOCK} || $!{EAGAIN}) ? 1 : 2)' 2>/dev/null || _fr=$?
+      case $_fr in
+        0) _held=1 ;;
+        1) ;;
+        *)
+          echo "dev: perl could not take the kernel lock on $_lk.flock (exit $_fr); the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2
+          exec 9>&-
+          _fl=0
+          ;;
+      esac
+    fi
+    if [ "$_fl" = 0 ] || [ "$_held" = 1 ]; then
+      mkdir "$_lk" 2>/dev/null && break
+      _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
+      _ok=$(sed -n 3p "$_lk/owner" 2>/dev/null || true)
+      _ou=$(sed -n 4p "$_lk/owner" 2>/dev/null || true)
+      _gone=0
+      if [ -n "$_op" ]; then
+        _al=0
+        proc_alive "$_op" || _al=$?
+        if [ "$_al" -eq 1 ]; then
+          _gone=1
+        elif [ "$_ok" = flock ] && [ "$_held" = 1 ]; then
+          _gone=1
+        elif [ "$_al" -eq 0 ] && [ -n "$_ou" ]; then
+          _cu=$(proc_stamp "$_op" utc)
+          # Another form of line 4 (written by a host without /proc, or read where /proc cannot be read) is unknown: keep.
+          case $_cu in proc:*) _cf=proc ;; *) _cf=ps ;; esac
+          case $_ou in proc:*) _of=proc ;; *) _of=ps ;; esac
+          if [ -n "$_cu" ] && [ "$_cu" != - ] && [ "$_ou" != - ] && [ "$_cf" = "$_of" ] && [ "$_cu" != "$_ou" ]; then _gone=1; fi
+        fi
+      fi
+      if [ "$_gone" = 1 ]; then
+        # An older ./dev ignores the kernel lock and may have replaced the record meanwhile: only the record we judged is removed.
+        [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" = "$_op" ] || continue
+        echo "dev: the toolchain install lock $_lk belongs to a process ($_op) that is gone; taking it over." >&2
+        rm -rf "${_lk:?}" || true
+        continue
+      fi
+    fi
+    if [ $(($(date +%s) - _w0)) -ge "${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900}" ]; then
+      echo "::error::./dev: another install of the toolchain $2 (pid ${_op:-unknown}) holds $_lk and did not finish within ${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900} s. Wait for it, or if no install runs on this host, delete $_lk and run ./dev again." >&2
+      exec 9>&-
+      return 1
+    fi
+    sleep 1
+  done
+  _kind="mkdir"
+  if [ "$_held" = 1 ]; then _kind=flock; fi
+  printf '%s\n%s\n%s\n%s\n' "$$" "$(proc_stamp "$$")" "$_kind" "$(proc_stamp "$$" utc)" >"$_lk/owner"
+  return 0
+}

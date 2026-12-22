@@ -154,4 +154,96 @@ wait "$holder"
 # 11. a holder that was killed leaves nothing that blocks: the kernel freed its lock
 out=$(RUN_LATEST_FETCH_MINUTES=0 RUN_LATEST_LOCK_SECS=1 run g tools/h.sh </dev/null 2>"$T/g/err")
 check "after the holder ended: main's newest script" "main-v2 [] []" "$out"
+
+# 12. gaps found in review (decision 871): the default wait, descriptor 9 on the exec and on the fetch, an old lock folder with an owner,
+# no perl, and a zero-padded wait.
+hold() { # name: a holder of the kernel lock of tools in repository <name>; it lives until `release`
+  mkfifo "$T/$1/held" "$T/$1/go"
+  perl -MFcntl=:flock -e 'alarm 300; open(my $l, ">>", $ARGV[0]) or die; flock($l, LOCK_EX) or die;
+    open(my $h, ">", $ARGV[1]) or die; print $h "held\n"; close $h; open(my $g, "<", $ARGV[2]) or die; <$g>' \
+    "$T/$1/co/.git/paddock/run-latest/tools.flock" "$T/$1/held" "$T/$1/go" &
+  holder=$!
+  exec 8<>"$T/$1/held"
+  read -r -t 300 _ <&8 || { echo "FAIL: the test's lock holder never said it holds the lock"; exit 1; }
+  exec 8<&-
+}
+release() { echo >"$T/$1/go"; wait "$holder"; }
+real_git=$(command -v git)
+mkdir -p "$T/shim"
+# a git that says whether descriptor 9 is open in it for a fetch, and is slow to export when asked
+cat >"$T/shim/git" <<SHIM
+#!/bin/bash
+case " \$* " in
+  *" fetch "*) if { true >&9; } 2>/dev/null; then echo open >>"\$SHIM_LOG"; else echo closed >>"\$SHIM_LOG"; fi ;;
+  *" archive "*) [ -z "\${SHIM_ARCHIVE_SLEEP:-}" ] || sleep "\$SHIM_ARCHIVE_SLEEP" ;;
+esac
+exec "$real_git" "\$@"
+SHIM
+chmod +x "$T/shim/git"
+mkdir -p "$T/noperl"; printf '#!/bin/sh\nexit 127\n' >"$T/noperl/perl"; chmod +x "$T/noperl/perl"
+
+# 12a. the default wait is 2 s: a busy lock is named with it when nothing sets RUN_LATEST_LOCK_SECS
+setup h
+run h tools/h.sh </dev/null >/dev/null 2>&1
+hold h
+err=$(RUN_LATEST_FETCH_MINUTES=0 run h tools/h.sh </dev/null 2>&1 >/dev/null)
+has "the default wait is 2 s" "lock busy for 2 s" "$err"
+release h
+
+# 12b. descriptor 9 is closed before the script runs, on every path that took the lock
+setup i
+printf '#!/bin/bash\nif { true >&9; } 2>/dev/null; then echo fd9-open; else echo fd9-closed; fi\n' >"$T/i/co/tools/h.sh"
+cp "$T/i/co/tools/h.sh" "$T/i/other/tools/h.sh"; git -C "$T/i/other" add -A; git -C "$T/i/other" commit -qm fd; git -C "$T/i/other" push -q origin main 2>/dev/null
+out=$(RUN_LATEST_FETCH_MINUTES=0 run i tools/h.sh </dev/null 2>/dev/null)
+check "descriptor 9 is closed in the script after a fill under the lock" fd9-closed "$out"
+out=$(RUN_LATEST_FETCH_MINUTES=0 run i tools/h.sh </dev/null 2>/dev/null)
+check "descriptor 9 is closed in the script after a fetch under the lock, nothing to fill" fd9-closed "$out"
+
+# 12c. the fetch never inherits the lock
+setup j
+: >"$T/j/shim.log"
+SHIM_LOG="$T/j/shim.log" PATH="$T/shim:$PATH" RUN_LATEST_FETCH_MINUTES=0 run j tools/h.sh </dev/null >/dev/null 2>&1
+check "the fetch ran, with descriptor 9 closed" closed "$(sort -u "$T/j/shim.log")"
+
+# 12d. a lock folder of an older launcher that has an owner is kept (its launcher may be running), and blocks nothing
+setup k
+run k tools/h.sh </dev/null >/dev/null 2>&1
+mkdir -p "$(lockdir k)"; echo 1 >"$(lockdir k)/owner"; touch -t 202001010000 "$(lockdir k)"
+out=$(RUN_LATEST_FETCH_MINUTES=0 RUN_LATEST_LOCK_SECS=1 run k tools/h.sh </dev/null 2>"$T/k/err")
+check "an old lock folder with an owner does not block" "main-v1 [] []" "$out"
+check "an old lock folder with an owner is kept" yes "$([ -f "$(lockdir k)/owner" ] && echo yes || echo no)"
+check "an old lock folder with an owner is not waited for" 0 "$(grep -c "lock busy" "$T/k/err")"
+
+# 12e. without a working perl there is no kernel lock: every call still runs, the warning says so, and a fill that raced another
+# leaves no temporary folder inside the export (`mv` of a folder onto an existing one moves it inside)
+setup l
+for i in 1 2 3 4 5 6; do (SHIM_ARCHIVE_SLEEP=0.6 PATH="$T/noperl:$T/shim:$PATH" run l tools/h.sh "$i" </dev/null >"$T/l/out.$i" 2>"$T/l/err.$i") & done
+wait
+check "no perl: every call ran" 6 "$(cat "$T"/l/out.* | grep -c "^main-v1")"
+has "no perl: the warning says there is no kernel lock" "no kernel lock here" "$(cat "$T"/l/err.*)"
+check "no perl: no temporary folder inside the export" 0 "$(find "$T/l/co/.git/paddock/run-latest/tools" -mindepth 2 -name '.tmp.*' | wc -l | tr -d ' ')"
+
+# 12f. a zero-padded wait is decimal: `08` is not an octal number
+setup m
+out=$(RUN_LATEST_LOCK_SECS=08 run m tools/h.sh </dev/null 2>"$T/m/err")
+check "RUN_LATEST_LOCK_SECS=08 runs the script" "main-v1 [] []" "$out"
+check "RUN_LATEST_LOCK_SECS=08 prints no arithmetic error" 0 "$(grep -c "too great\|syntax error\|arithmetic" "$T/m/err")"
+setup n
+run n tools/h.sh </dev/null >/dev/null 2>&1
+hold n
+err=$(RUN_LATEST_FETCH_MINUTES=0 RUN_LATEST_LOCK_SECS=00 run n tools/h.sh </dev/null 2>&1 >/dev/null)
+has "RUN_LATEST_LOCK_SECS=00 is a try and no wait" "lock busy" "$err"
+release n
+
+# 13. an installed copy finds its helper beside it; without the helper it goes on without the lock, with a warning
+mkdir -p "$T/inst2"; cp "$L" "$T/inst2/run-latest.sh"
+setup o
+err=$(cd "$T/o/co" && "$T/inst2/run-latest.sh" tools/h.sh </dev/null 2>&1 >/dev/null)
+has "an installed copy without its helper warns" "no kernel lock here" "$err"
+out=$(cd "$T/o/co" && "$T/inst2/run-latest.sh" tools/h.sh </dev/null 2>/dev/null)
+check "an installed copy without its helper still runs main's script" "main-v1 [] []" "$out"
+cp "$here/../../scripts/shell-lock.sh" "$T/inst2/shell-lock.sh"
+setup p
+err=$(cd "$T/p/co" && "$T/inst2/run-latest.sh" tools/h.sh </dev/null 2>&1 >/dev/null)
+check "an installed copy with its helper takes the lock quietly" 0 "$(printf '%s' "$err" | grep -c .)"
 exit $fail

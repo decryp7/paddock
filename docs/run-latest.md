@@ -8,7 +8,7 @@ environment, exit code and output reach the script unchanged (it `exec`s it).
 - The script's whole folder is exported (`git archive` of `origin/main:<folder>`), so siblings and `lib/` beside it work. It is kept
   under `<git common dir>/paddock/run-latest/<folder>/<tree id>` (entry `run-latest` of [kept-folders.toml](kept-folders.toml)); the
   last 3 are kept. A script that reads files outside its folder finds them itself.
-- The lock is a kernel lock (`flock` through `perl`, as `./dev`'s toolchain lock) on `<folder>.flock` beside the exports, taken only
+- The lock is the shared kernel lock `scripts/shell-lock.sh` (`flock` through `perl`; `./dev`'s toolchain lock is the same helper) on `<folder>.flock` beside the exports, taken only
   to fetch or to fill; a call with nothing due and its export cached takes none. It dies with its holder, so a killed call never
   leaves one behind. A busy lock is waited for at most `RUN_LATEST_LOCK_SECS` (2 s, well inside the hooks' 10 s timeout), then the
   newest cached export runs, else the checkout's copy. Launchers before 2026-12-22 used a folder `<folder>.lock`; an empty one older
@@ -23,9 +23,10 @@ environment, exit code and output reach the script unchanged (it `exec`s it).
 
 ## Install it once per machine
 
-`./dev hooks install-launcher` (run it from any worktree, after `git fetch origin`) copies `scripts/run-latest.sh` as it is on
-`origin/main` to `<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh`, by an atomic rename, executable, with a stamp
-`run-latest.stamp.json` beside it (base, commit, git object id of the file). Run it again to update it; `--local` installs the working
+`./dev hooks install-launcher` (run it from any worktree, after `git fetch origin`) copies `scripts/run-latest.sh` and the lock helper
+`scripts/shell-lock.sh` as they are on `origin/main` to `<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/`, each by an atomic rename (the helper first,
+the launcher executable), with a stamp `run-latest.stamp.json` beside them (base, commit, git object ids of both files). The installed launcher
+sources `shell-lock.sh` from its own folder; installed without it (an older `./dev`), it runs without the lock and says so on stderr. Run it again to update it; `--local` installs the working
 tree's file (the stamp says so). The file and its stamp are the kept file `run-latest-launcher` of
 [kept-folders.toml](kept-folders.toml). The settings lines below call that fixed path, so a main checkout that is not updated no
 longer decides anything. Until it is installed, the lines fall back to the checkout's own `scripts/run-latest.sh`, then to the

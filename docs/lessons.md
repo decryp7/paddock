@@ -6019,3 +6019,20 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
   such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
   a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
+
+## A lock made by mkdir and given its owner afterwards: the same gap in two scripts (2026-12-22, fix/shell-lock-helper, decision 871, ER-21, ER-22)
+
+- **What happened.** `scripts/run-latest.sh` took its lock with `mkdir` and wrote the owner file afterwards. A run killed between the two left a folder with no
+  owner, every later call waited for it, and all seven safety hooks that go through the launcher were off (fix/run-latest-ownerless-lock). `./dev`'s `toolchain_lock`
+  had the same shape (`mkdir`, then the record), so a kill there made `./dev` wait up to `PADDOCK_DEV_TOOLCHAIN_TIMEOUT` (900 s) and fail. Second instance of one class
+  (lessons "State that only its owner's clean exit removes", rule 105: a lock taken by the existence of a file).
+- **Fix.** One helper, `scripts/shell-lock.sh` (`shell_lock_take`, `shell_lock_drop`): flock through perl on an open file, descriptor 9, private (0600), a bounded
+  wait, decimal seconds (`08` is 8). The kernel frees it with its holder, so there is no record and no gap. `./dev` sources it from `scripts/` beside it; the
+  launcher sources it from its own folder, and `./dev hooks install-launcher` installs both files. `toolchain_lock` lost its record, its stamps and the pid
+  judgement (about 120 lines and the 700-line test of them); it keeps the lock file's name, so an older `./dev` and this one still exclude each other. An old
+  lock folder is never read, with or without an owner.
+- **Guard.** C187 reads shell: a `mkdir` without `-p` whose status decides something, beside a word with `lock` in it, is a finding (zero findings on the tree, a
+  positive control on both original functions).
+- **A dash trap met on the way.** A subshell that ends a `dash -c` text runs in the shell itself, so `( exec 9>&- )` there closed the parent's lock. Tests put a
+  command after such a subshell.
+- **Not changed.** `./dev`'s build lock (one `perl` that holds the flock around `system`, a different shape) and the throttle's tickets already use the kernel.

@@ -22,6 +22,16 @@
 //!    The accepted forms are a kernel lock on the open file (`InstanceLock::claim`, the shared private claim) and a record that names its
 //!    owner; the exclusive create is only the first look.
 //!
+//! 3. **a lock made by `mkdir` (shell; decision 871, 2026-12-22; ER-21, second instance).** `mkdir` without `-p` whose exit status decides
+//!    something (the condition of `if`, `while` or `until`, a `!`, or the left side of `&&` or `||`) in a function, or a top-level
+//!    statement, that holds a word with `lock` in it or a `.take` name. The folder's existence is the only guard, and the owner file written
+//!    after it leaves a gap in which a kill leaves a lock nobody owns: scripts/run-latest.sh switched off all seven safety hooks that way and
+//!    `./dev` waited 900 s. The accepted form is the one shared helper, `shell_lock_take` of scripts/shell-lock.sh (a kernel lock on an open
+//!    file). Read: the tracked `.sh` and `.bash` files, `dev` and `tools/githooks/`, outside test code (a `.test.sh` file, a `tests`
+//!    folder, fixtures), with tree-sitter-bash (the reader of C191 and C194; never a regex over the text). A `mkdir` that is not a condition
+//!    (`mkdir "$out"` that fails the script by `set -e`), `mkdir -p`, and a `mkdir` in a scope with no lock word are not findings. Lexical,
+//!    as the rest: a lock name built in another function, `$?` read on a later line, and `eval` are missed sites.
+//!
 //! **Removal by age alone is accepted (user, 2026-12-02, in chat, decision 217).** A delete in the `then` branch of an `if` whose condition
 //! calls `age_of`, `age`, `elapsed`, `mtime` or `modified` and none of the judgements above rests on age, not on a process, and is not a
 //! finding (throttle's stale `.tmp` file and unreadable ticket were two false alarms of that shape). A condition that also judges a
@@ -39,12 +49,14 @@
 //!
 //! **Errors, blocking (mode gate) since its first green run on the real tree, ci.yml trial run 9973 on trial/fix/debrief-owned-records (36c9eb84c, 2026-12-09; ER-41).** Lists only shrink (ER-46): no baseline, no waiver; the report is the list. Rust host only.
 
+use super::c191::text_of;
 use super::finding::Finding;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::Visit;
+use tree_sitter::Node;
 
 /// The rule field: the rule is `NEW-owned-records` until the train numbers it, so the field is 0 and the message names the rule.
 const RULE: u32 = 0;
@@ -99,6 +111,7 @@ fn age_only(cond: &syn::Expr) -> bool {
 const WORDS: [&str; 5] = [DELETES[0], "remove_file", "safe_remove", "create_new", "with_extension"];
 
 const FIX_DELETE: &str = "Remove only after one look that says `== Gone` (`Look::Gone`, `Presence::Gone`); `Unknown`, `Started` and a start time that moved keep the state (rule 105, 3). If the state may be wanted by another instance, the process class that sweeps keeps a set that covers every instance (1).";
+const FIX_SHELL_LOCK: &str = "Source scripts/shell-lock.sh and take the kernel lock with `shell_lock_take <file> <seconds> <default>` (flock on an open file, freed by the kernel when its holder dies); a lock made by `mkdir` and an owner file written after it leaves a gap in which a kill leaves a lock nobody owns (rule 105; decision 871).";
 const FIX_LOCK: &str = "Take a kernel lock on the open file (`InstanceLock::claim`, or the shared private claim) and keep it for the run; `create_new(true)` on a `.lock` or `.take` name only shows that a file exists, and a delete of it races (rule 105, 2 and 4).";
 
 /// Which pattern a site is.
@@ -108,6 +121,8 @@ pub enum Kind {
     Delete,
     /// `create_new(true)` on a `.lock` or `.take` name.
     Lock,
+    /// A shell `mkdir` (without `-p`) whose status decides something, beside a word with `lock` in it.
+    ShellLock,
 }
 
 /// One finding: its 1-based line, the `fn` around it, its kind and what it names.
@@ -383,6 +398,125 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
     w.sites
 }
 
+/// The shell words that make a `mkdir` a lock: a word with `lock` in it (a name, a variable, a function) or a `.take` name.
+fn is_shell_lock_word(w: &str) -> bool {
+    let w = w.to_ascii_lowercase();
+    w.contains("lock") || w.contains(".take")
+}
+
+/// Whether `command` is `mkdir` without `-p` / `--parents` and with a path.
+fn is_exclusive_mkdir(command: Node, src: &str) -> bool {
+    if command.child_by_field_name("name").map(|n| text_of(n, src)) != Some("mkdir") {
+        return false;
+    }
+    let mut cursor = command.walk();
+    let args: Vec<&str> = command.children_by_field_name("argument", &mut cursor).map(|a| text_of(a, src)).collect();
+    let parents = args
+        .iter()
+        .any(|a| *a == "--parents" || (a.starts_with('-') && !a.starts_with("--") && a.contains('p')));
+    !parents && args.iter().any(|a| !a.starts_with('-'))
+}
+
+/// Whether the exit status of `n` is tested: it is the condition of an `if`, `while` or `until`, under a `!`, or the left side of `&&` or `||`.
+fn status_decides(n: Node) -> bool {
+    let mut n = n;
+    while let Some(p) = n.parent() {
+        match p.kind() {
+            // `mkdir x 2>/dev/null`, `{ mkdir x; }`, `( mkdir x )`: the same statement
+            "redirected_statement" | "compound_statement" | "subshell" => n = p,
+            "negated_command" => return true,
+            "if_statement" | "while_statement" => {
+                let mut cursor = p.walk();
+                return p.children_by_field_name("condition", &mut cursor).any(|c| c.id() == n.id());
+            }
+            "list" => return p.named_child(0).is_some_and(|l| l.id() == n.id()),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The function around `n`, else the top-level statement that holds it, and the function's name.
+fn shell_scope<'t>(n: Node<'t>, src: &str) -> (Node<'t>, String) {
+    let mut top = n;
+    let mut cur = n;
+    while let Some(p) = cur.parent() {
+        if p.kind() == "function_definition" {
+            let name = p.child_by_field_name("name").map_or("function", |x| text_of(x, src));
+            return (p, name.to_string());
+        }
+        if p.kind() == "program" {
+            top = cur;
+        }
+        cur = p;
+    }
+    (top, "<script>".to_string())
+}
+
+/// The first word under `n` (a comment is not a word) that makes a `mkdir` a lock.
+fn lock_word<'a>(n: Node, src: &'a str) -> Option<&'a str> {
+    if n.kind() == "comment" {
+        return None;
+    }
+    if n.child_count() == 0 {
+        return Some(text_of(n, src)).filter(|w| is_shell_lock_word(w));
+    }
+    let mut cursor = n.walk();
+    n.children(&mut cursor).find_map(|c| lock_word(c, src))
+}
+
+fn collect_commands<'t>(n: Node<'t>, out: &mut Vec<Node<'t>>) {
+    if n.kind() == "command" {
+        out.push(n);
+    }
+    let mut cursor = n.walk();
+    for c in n.children(&mut cursor) {
+        collect_commands(c, out);
+    }
+}
+
+/// The findings of one shell file's text, in source order. A text the parser cannot read has none for the region it could not read.
+pub fn scan_shell(text: &str) -> Vec<Site> {
+    if !text.contains("mkdir") {
+        return Vec::new();
+    }
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(text, None) else { return Vec::new() };
+    let mut commands = Vec::new();
+    collect_commands(tree.root_node(), &mut commands);
+    let mut sites = Vec::new();
+    for c in commands {
+        if !is_exclusive_mkdir(c, text) || !status_decides(c) {
+            continue;
+        }
+        let (scope, function) = shell_scope(c, text);
+        if let Some(word) = lock_word(scope, text) {
+            sites.push(Site {
+                line: c.start_position().row + 1,
+                function,
+                kind: Kind::ShellLock,
+                what: word.to_string(),
+                judged: String::new(),
+            });
+        }
+    }
+    sites.sort_by_key(|s| s.line);
+    sites
+}
+
+/// The shell files whose text can hold production code.
+fn shell_read(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let shell = name.ends_with(".sh") || name.ends_with(".bash") || name == "dev" || rel.starts_with("tools/githooks/");
+    shell
+        && !name.ends_with(".test.sh")
+        && !test_file(rel)
+        && !rel.split('/').any(|s| s == "target" || s == "node_modules" || s == "fixtures")
+}
+
 /// The files whose text can hold production code.
 fn read(rel: &str) -> bool {
     rel.ends_with(".rs") && !rel.split('/').any(|s| s == "target" || s == "node_modules")
@@ -406,7 +540,7 @@ impl Check for C187 {
     }
 
     fn title(&self) -> &'static str {
-        "a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105)"
+        "a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) or a shell lock with mkdir (rule 105)"
     }
 
     fn scope(&self) -> CheckScope {
@@ -432,6 +566,21 @@ impl Check for C187 {
                 ),
                 // Green: the same removal after `== Gone`, in a `matches!`, a delete with no judgement, a plain create_new, a
                 // `create_new(false)`, and test code.
+                // Red: a lock taken by `mkdir` in a `while !` (line 3), its status tested by `||` in a function named for a lock (line 9)
+                // and by `if` (line 15). Green: `mkdir -p`, a `mkdir` nobody tests, a tested `mkdir` with no lock word beside it, a lock word
+                // only in a comment, and the same loop in a test script.
+                (
+                    "scripts/lock.sh",
+                    "#!/bin/sh\ntake() {\n  while ! mkdir \"$LOCKDIR\" 2>/dev/null; do\n    sleep 1\n  done\n  echo \"$$\" >\"$LOCKDIR/owner\"\n}\nacquire_lock() {\n  mkdir \"$d\" || return 1\n}\nother() {\n  :\n}\nunlock() {\n  if mkdir \"$d\"; then\n    :\n  fi\n}\n",
+                ),
+                (
+                    "scripts/ok.sh",
+                    "#!/bin/sh\nsetup() {\n  # a lock is taken elsewhere\n  mkdir -p \"$LOCKDIR\"\n  mkdir \"$out\"\n}\ncopy() {\n  mkdir \"$out\" || exit 1\n}\n",
+                ),
+                (
+                    "scripts/lock.test.sh",
+                    "#!/bin/sh\ntake() {\n  while ! mkdir \"$LOCKDIR\"; do\n    sleep 1\n  done\n}\n",
+                ),
                 (
                     "crates/b/src/lib.rs",
                     "pub fn ok(l: Look) {\n    if look(p) == Look::Gone {\n        safe_remove(&dir);\n    }\n}\npub fn ok2(l: Look) {\n    if matches!(l, Look::Gone) {\n        std::fs::remove_file(&f).ok();\n    }\n}\npub fn plain() {\n    std::fs::remove_file(&f).ok();\n    let _ = OpenOptions::new().create_new(true).open(\"a.txt\");\n}\npub fn shared() {\n    let _ = OpenOptions::new().create_new(false).open(\"a.lock\");\n}\n#[cfg(test)]\nmod t {\n    fn bad() {\n        let _ = sys.process(p);\n        safe_remove(&d);\n        let _ = OpenOptions::new().create_new(true).open(\"x.lock\");\n    }\n}\n",
@@ -442,6 +591,9 @@ impl Check for C187 {
                 ("crates/a/src/lib.rs", 12),
                 ("crates/a/src/lib.rs", 16),
                 ("crates/a/src/lib.rs", 20),
+                ("scripts/lock.sh", 3),
+                ("scripts/lock.sh", 9),
+                ("scripts/lock.sh", 15),
             ],
         }
     }
@@ -449,10 +601,11 @@ impl Check for C187 {
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let mut findings = Vec::new();
         let mut probes = 0;
-        for f in ctx.files().iter().filter(|f| read(f)) {
+        for f in ctx.files().iter().filter(|f| read(f) || shell_read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            for s in scan(&text, test_file(f)) {
+            let sites = if shell_read(f) { scan_shell(&text) } else { scan(&text, test_file(f)) };
+            for s in sites {
                 let (message, fix) = match s.kind {
                     Kind::Delete => (
                         format!(
@@ -460,6 +613,13 @@ impl Check for C187 {
                             s.function, s.what, s.judged
                         ),
                         FIX_DELETE,
+                    ),
+                    Kind::ShellLock => (
+                        format!(
+                            "`{}` makes a lock with `mkdir` and tests its status (`{}` names it a lock): the folder's existence is the only guard and its owner is written after it, so a kill in the gap leaves a lock nobody owns (rule 105, decision 871)",
+                            s.function, s.what
+                        ),
+                        FIX_SHELL_LOCK,
                     ),
                     Kind::Lock => (
                         format!(
@@ -478,7 +638,7 @@ impl Check for C187 {
             completed: true,
             precondition: Precondition {
                 met: probes > 0 || ctx.is_in_memory(),
-                detail: format!("{probes} Rust files read"),
+                detail: format!("{probes} Rust and shell files read"),
             },
         }
     }
