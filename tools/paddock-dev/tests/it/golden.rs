@@ -1221,7 +1221,10 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
         plan_ci_in(&root, &refs).0
     };
     let class = paddock_dev::plan_whole_tree::class_filter();
-    let landing = env(&[("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing".into()), ("PLAN_LANDING_BASE", base.clone())]);
+    let landing = env(&[
+        ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing".into()),
+        ("PLAN_LANDING_BASE", base.clone()),
+    ]);
     assert_eq!(
         output_line(&landing, "paddock_dev"),
         Some("true"),

@@ -2363,7 +2363,10 @@ fn a_dry_run_writes_no_record() {
 fn the_stale_base_warning_of_a_dispatch_is_found_in_its_output_for_the_console() {
     let search = crate::ci_runs::green::BaseSearch {
         base: None,
-        refused: vec![crate::ci_runs::green::Refusal { sha: "a".repeat(40), why: "run 7: red".into() }],
+        refused: vec![crate::ci_runs::green::Refusal {
+            sha: "a".repeat(40),
+            why: "run 7: red".into(),
+        }],
     };
     let warning = search.stale_warning().unwrap();
     let output = format!("landing run: testing the diff\n{warning}\nrun 12\n");

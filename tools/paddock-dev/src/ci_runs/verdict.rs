@@ -1020,9 +1020,13 @@ pub fn verdict_with_touched_for(
             let line = first_parent(client);
             let next = match last_full(client, workflow, scope, tag, &line, touched) {
                 Some(last) => {
-                    format!("the last commit of main with a complete green run of its own diff is {last} (a tag plans the whole tree itself): tag that one, or dispatch a full run on this commit")
+                    format!(
+                        "the last commit of main with a complete green run of its own diff is {last} (a tag plans the whole tree itself): tag that one, or dispatch a full run on this commit"
+                    )
                 }
-                None => "no commit with a complete green run was found among the newest runs of main: dispatch a full run on this commit".into(),
+                None => {
+                    "no commit with a complete green run was found among the newest runs of main: dispatch a full run on this commit".into()
+                }
             };
             Verdict::Red {
                 run: None,
