@@ -509,7 +509,7 @@ test('the declared port blocks never overlap each other or an end-to-end port, f
 
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
 const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup|prune-build-folder)\b|(?:job-isolation\.sh|kit\.sh isolation) path/;
-const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
 
 test('every job that may run on a host and uses a kept folder takes a slot first (after Git bash on Windows) and releases it as its last step (the result record apart), always', () => {
   let checked = 0;
@@ -536,7 +536,7 @@ test('every job that may run on a host and uses a kept folder takes a slot first
 
 /** Every file that runs on a host runner: the workflows, the shared actions, the CI scripts of the kit, tools and apps. */
 function ciFiles() {
-  const listed = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml', '.gitea/actions/*/action.yml', 'conformance/ci/*.sh', 'conformance/ci/host/*.sh', 'conformance/ci/*.mjs', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' });
+  const listed = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml', '.gitea/actions/*/action.y*ml', 'conformance/ci/*.sh', 'conformance/ci/host/*.sh', 'conformance/ci/*.mjs', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' });
   assert.equal(listed.status, 0, listed.stderr);
   return listed.stdout.split('\n').filter((f) => f && !f.endsWith('.test.mjs') && !['conformance/ci/ci-home.sh', 'conformance/ci/job-isolation.sh'].includes(f));
 }
@@ -604,7 +604,7 @@ test('value commands print only their value on stdout (messages go to stderr), a
   assert.equal(swept.stdout, '', `sweep-slot prints messages to stderr only: ${swept.stdout}`);
   assert.match(swept.stderr, /job-isolation: removed target-x-app-s7 \(slot s7 is above the 4 kept slots\)/);
   const found = [];
-  for (const f of spawnSync('git', ['ls-files', '.gitea/workflows/*.yml', '.gitea/actions/*/action.yml', 'conformance/ci/*.sh', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
+  for (const f of spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml', '.gitea/actions/*/action.y*ml', 'conformance/ci/*.sh', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
     for (const l of read(join(PADDOCK, f)).split('\n')) if (/\$\([^)]*(?:job-isolation|kit)\.sh[^)]*2>&1/.test(l)) found.push(`${f}: ${l.trim()}`);
   }
   assert.deepEqual(found, [], 'never fold the script\'s stderr into a captured value');

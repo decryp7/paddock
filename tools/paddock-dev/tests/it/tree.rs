@@ -743,15 +743,12 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
 /// action, which runs the same command), and no green mark is written for a run that was skipped.
 #[test]
 fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipped_run() {
-    let dir = root().join(".gitea/workflows");
     let mut scheduled = std::collections::BTreeSet::new();
-    for e in std::fs::read_dir(&dir).unwrap() {
-        let path = e.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-        if !text.contains("\n  schedule:\n") {
+    for (name, text) in crate::workflow_steps::workflows() {
+        let events = paddock_dev::gates::ci::workflow_events(&name, &text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if !events.contains("schedule") {
             continue;
         }
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
         scheduled.insert(name.trim_end_matches(".yml").to_string());
         assert!(
             text.contains(&format!(

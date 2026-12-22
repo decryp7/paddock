@@ -5885,7 +5885,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   script can read its parent's (`/proc/<pid>/environ`). The first version of this fix used them in 20 places; review found it.
 - **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
   (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
-- **Open:** the two lines of `job_credentials_open.txt` (the signing job); the git token a checkout leaves on disk (branch `ci/job-permissions`); actions
+- **Open:** the two lines of `job_credentials_open.txt` (the signing job); actions
   of others after the packages, which keep the runner's cache token; the kept `./dev` tool, which any job of a host can replace (branch
   `fix/kept-tool-not-writable`, after the signing job and before the first release:
   [amendment to ADR 0085](adr/amendments/0085-2026-12-21-before-the-first-release.md)); and Rust build scripts, which are foreign code
@@ -5915,7 +5915,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   (`conformance/ci/receive-artifacts.mjs`), compares name, version and npm settings, installs and builds no package (`--no-verify`,
   `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. `tests/it/write_jobs.rs` reads
   every job that names a write permission or a secret that can publish: no git token left by the checkout, and only commands and actions it knows.
-  A job without a `permissions` block is not judged by its token. The places still open are listed there with what closes each.
+  Every job names its rights in a `permissions` block and keeps no git token on disk (`tests/it/job_permissions.rs`). The places still open are listed there with what closes each.
 - **The first repair compiled `./dev` beside the password (found in review).** On a tag `build-jobs` takes the shell kit and builds nothing, so the
   publish step was the first to start `./dev`. A comment said the opposite, and the test looked for known bad words, not for `./dev`. Now a step
   without a secret builds it, and `./dev` itself refuses to compile beside a secret that can publish.

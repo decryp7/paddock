@@ -27,7 +27,7 @@ export function bashBeforeGitBash(workflowText) {
       if (NOT_WINDOWS.test(ifLine)) continue;
       const shell = /^\s*shell:\s*(\S+)/m.exec(step.text)?.[1];
       const bashRun = step.run !== null && (shell === 'bash' || (shell === undefined && jobBash));
-      const localAction = typeof step.uses === 'string' && step.uses.startsWith('./.gitea/actions/');
+      const localAction = typeof step.uses === 'string' && step.uses.includes('.gitea/actions/');
       if (bashRun || localAction) {
         out.push({ job: job.id, step: step.name ?? step.uses ?? `line ${step.line}`, line: step.line, why: bashRun ? 'run step in bash' : 'composite action (bash)' });
         break;

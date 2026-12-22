@@ -2,12 +2,13 @@
 // takes the slow path: the first three jobs of train 2026-11-11-5 without PADDOCK_DEV_TOKEN built ./dev from source). One
 // table says which action needs which settings; every workflow job that uses the action is checked against it.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { enforceShrinkOnly } from '../src/util/baseline.mjs';
 import { parseJobs, parseSteps } from '../src/util/workflows.mjs';
 import { PADDOCK } from './helpers.mjs';
+import { workflowFiles } from './lib/workflow.mjs';
 
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
 
@@ -90,8 +91,7 @@ export function judge(found, listed) {
 
 test('every job that uses a shared action sets the environment that action needs (table: REQUIRED_ENV), except the listed ones that only shrink', () => {
   const listed = new Set(existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')).jobs : []);
-  const found = readdirSync(WORKFLOWS)
-    .filter((f) => f.endsWith('.yml'))
+  const found = workflowFiles()
     .flatMap((f) => missingEnv(f, readFileSync(join(WORKFLOWS, f), 'utf8')));
   const { fresh, gone } = judge(found, listed);
   assert.deepEqual(fresh, [], `${fresh.length} job(s) lack settings. Next step: copy the env lines of a sibling job of the same file.`);

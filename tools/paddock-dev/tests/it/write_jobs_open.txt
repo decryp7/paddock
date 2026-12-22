@@ -7,7 +7,7 @@ holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 holds publish.yml publish: DOCKER_PASSWORD
-holds publish.yml publish: contents write
+holds publish.yml publish: releases write
 # Their problems. A new or changed line is added here.
 app-release.yml bundle: ./.gitea/actions/build-env > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh build-env
 app-release.yml bundle: ./.gitea/actions/build-folder > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/kit.sh host build-folder $WORKSPACE $NAME
@@ -84,7 +84,6 @@ app-release.yml bundle: foreign code beside the credential: node -p require('./$
 app-release.yml bundle: foreign code beside the credential: not exist %ProgramFiles%\Git\bin\bash.exe
 app-release.yml bundle: sets GITHUB_PATH, which decides what a later command starts
 app-release.yml bundle: sets PATH, which decides what a later command starts
-app-release.yml bundle: the checkout leaves the job's git token on disk
 app-release.yml release: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/restore@PINNED
 app-release.yml release: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/save@PINNED
 app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh key
@@ -223,5 +222,4 @@ debrief.yml bundle: foreign code beside the credential: updater_key_throwaway .
 debrief.yml bundle: foreign code beside the credential: whoami
 debrief.yml bundle: sets GITHUB_PATH, which decides what a later command starts
 debrief.yml bundle: sets PATH, which decides what a later command starts
-debrief.yml bundle: the checkout leaves the job's git token on disk
 publish.yml publish: foreign code beside the credential: ./dev --print-binary
