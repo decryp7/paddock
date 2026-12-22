@@ -7,6 +7,8 @@
 //! - `plain-lifeline`: connects, starts the plain `child::lifeline()` (no peer to close) and waits: it exits when stdin closes
 //! - `silent`: never connects
 //! - `slow-start <ms>`: computes (uses CPU) for that long before it connects, then `echo`: a slow start that is working
+//! - `work-until <file>`: computes until the file exists, then connects and is `echo`: a slow start whose end the test decides. It gives
+//!   up (exit 2) when the file's folder is gone (the test ended) or after 10 minutes
 //! - `busy-hello <ms>`: connects, uses that much CPU time (its own, read from the OS, never wall time), then says hello: a child that
 //!   works between its connect and its hello is slow, not stalled
 //! - `connect-silent`: connects and never says hello; its lifeline ends it when the host's end of its standard input closes
@@ -188,6 +190,27 @@ fn main() {
             let mut x = 0u64;
             while std::time::Instant::now() < until {
                 x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+            let r = child::serve(
+                "host",
+                ProtocolVersion::UNVERSIONED,
+                |_| Arc::new(echo) as Arc<dyn Handler>,
+                |_, _| {},
+            );
+            std::process::exit(if r.is_ok() { 0 } else { 2 });
+        }
+        "work-until" => {
+            let gate = std::path::PathBuf::from(arg(2));
+            // clock: data — a bound on a child whose test was killed, not a verdict
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(600);
+            while !gate.exists() {
+                if std::time::Instant::now() > end || !gate.parent().is_some_and(|d| d.exists()) {
+                    std::process::exit(2);
+                }
+                let mut x = 0u64;
+                for _ in 0..1_000_000 {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                }
             }
             let r = child::serve(
                 "host",

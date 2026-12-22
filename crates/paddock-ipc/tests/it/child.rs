@@ -4,8 +4,12 @@
 use crate::common;
 use common::{HANG_GUARD, T, child_program};
 use paddock_ipc::{ChildSpec, IpcError, NoCalls, ProtocolVersion, RemoteError, codes, launch};
+use paddock_jobs::time::{Clock, FakeClock};
+use paddock_jobs::{CancelToken, Cancelled};
 use paddock_proc::StallCause;
+use paddock_testkit::poll_until_within;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 fn spec(mode: &[&str]) -> ChildSpec {
@@ -83,18 +87,58 @@ fn stop_ends_a_child_that_ignores_its_lifeline() {
     assert!(gone(id));
 }
 
-/// A child that is slow to start but working (it computes for longer than the start limit before it connects) is waited for: the
-/// start limit is a stall limit, judged by the child's progress, never a wall clock over a busy machine (decision 852; the same rule
-/// as a command after the start, user decision 763).
+/// A fake clock that counts how often it is read, so a test can tell that the accept loop looked at its deadline.
+struct CountedClock {
+    clock: FakeClock,
+    reads: AtomicU64,
+}
+
+impl Clock for CountedClock {
+    fn monotonic(&self) -> Duration {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.clock.monotonic()
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        self.clock.wall()
+    }
+    fn wait(&self, d: Duration, cancel: &CancelToken) -> Result<(), Cancelled> {
+        self.clock.wait(d, cancel)
+    }
+}
+
+/// A child that is slow to start but working is waited for past the start limit: the limit is a stall limit, judged by the child's
+/// progress, never a wall clock over a busy machine (decision 852; the same rule as a command after the start, user decision 763).
+/// The clock is the test's own: it passes the start limit while the child still computes, the launch looks at its deadline again,
+/// and only then may the child connect. Nothing has to happen within a time, so a child held off the CPU changes nothing.
 #[test]
 fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
-    // The first start of a fresh binary can sit in the OS's scan with no CPU: run it once so that the start under test is warm.
-    drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
-    let mut s = spec(&["slow-start", "3500"]);
-    // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
-    s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's work; only a stall may end the start
-    s.start_spin = Some(HANG_GUARD);
-    let child = launch(&s, Arc::new(NoCalls)).expect("a working child is not a stalled one");
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("connect");
+    let clock = Arc::new(CountedClock {
+        clock: FakeClock::new(),
+        reads: AtomicU64::new(0),
+    });
+    let mut s = spec(&["work-until", gate.to_str().unwrap()]);
+    // Just under the hang guard, which is the deadline of the accept: the clock can pass this one and not that one.
+    let limit = HANG_GUARD - Duration::from_secs(1);
+    s.start_timeout = limit;
+    s.peer.clock = clock.clone();
+    let launched = std::thread::spawn(move || launch(&s, Arc::new(NoCalls)));
+    let looked = |n: u64| {
+        let from = clock.reads.load(Ordering::SeqCst);
+        poll_until_within(HANG_GUARD, || {
+            clock.reads.load(Ordering::SeqCst) >= from + n || launched.is_finished()
+        })
+    };
+    // The precondition: the deadline is set (its first read) and the accept loop looks at it.
+    assert!(looked(3), "the launch waits on the peer's clock");
+    clock.clock.advance(limit);
+    assert!(looked(2), "the launch looked at the clock past the limit");
+    std::fs::write(&gate, b"").unwrap();
+    let child = launched
+        .join()
+        .unwrap()
+        .expect("a working child is not a stalled one");
     assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
 }
 
@@ -117,7 +161,6 @@ fn a_child_that_connected_and_uses_up_the_start_budget_before_its_hello_is_waite
 /// that listens with another limit, or on another clock, is red here.
 #[test]
 fn a_launch_waits_for_the_hello_of_a_connected_child_at_the_hang_guard() {
-    use paddock_jobs::time::{Clock, FakeClock};
     let clock = FakeClock::new();
     let mut s = spec(&["connect-silent"]);
     s.peer.clock = Arc::new(clock.clone()) as Arc<dyn Clock>;
