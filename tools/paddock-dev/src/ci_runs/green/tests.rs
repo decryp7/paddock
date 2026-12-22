@@ -2626,7 +2626,7 @@ fn a_base_that_stops_moving_is_warned_about_with_its_age_and_every_refusal() {
     );
     // No base at all is stale too.
     let mut f = server(&[Run::push(8801, &l1, "failure")]);
-    let none = landing_search(&mut f, &[l1.clone()], touched(&[]));
+    let none = landing_search(&mut f, std::slice::from_ref(&l1), touched(&[]));
     assert!(
         none.base.is_none() && none.stale_warning().expect("warns").contains("no base at all"),
         "{none:?}"
