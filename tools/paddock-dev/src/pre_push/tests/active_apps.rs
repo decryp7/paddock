@@ -120,9 +120,21 @@ fn the_set_is_read_through_its_accessor_and_all_apps_runs_every_app() {
         ids(&planned).contains(&"clippy apps/pitwall".to_string()),
         "--all-apps runs an inactive app's rows"
     );
-    assert!(inactive_note(&Ok(BTreeSet::new()), true).unwrap().contains("--all-apps"));
-    let note = inactive_note(&inactive_apps(d.path(), &apps, false), false).unwrap();
-    assert!(note.contains("pitwall") && note.contains("not passes"), "{note}");
+    assert!(
+        inactive_note(&Ok(BTreeSet::new()), true, &Default::default())
+            .unwrap()
+            .contains("--all-apps")
+    );
+    let note = inactive_note(
+        &inactive_apps(d.path(), &apps, false),
+        false,
+        &[("pitwall".to_string(), json!({"cargo": ["app"]}))].into(),
+    )
+    .unwrap();
+    assert!(
+        note.contains("not passes (tested: pitwall by the weekly run;") && !note.contains("nightly"),
+        "{note}"
+    );
     // A typo or an unreadable file is an error, never "no app" or "every app".
     assert!(inactive_apps(tree("[\"dyon\"]").path(), &apps, false).unwrap_err().contains("dyon"));
     assert!(inactive_apps(tempfile::tempdir().unwrap().path(), &apps, false).is_err());

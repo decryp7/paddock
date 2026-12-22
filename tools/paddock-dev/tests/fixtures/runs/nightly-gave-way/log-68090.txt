@@ -1,0 +1,21 @@
+2026-12-11T21:34:03.9582776Z Job: gate
+2026-12-11T21:34:06.4350792Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:34:17.9091428Z ::group::Run ./.gitea/actions/plan
+2026-12-11T21:34:17.9181988Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-11T21:34:17.9266287Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-11T21:34:17.9894053Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-11T21:34:18.6800780Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "8de819ed964aa7b5a7b34a43bc6dee95bf3f8748"
+2026-12-11T21:34:18.7529058Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-11T21:34:18.9463962Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "" ""
+2026-12-11T21:34:22.6534046Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../dev" ci dev-tool-store publish --hash "8de819ed964aa7b5a7b34a43bc6dee95bf3f8748" --from "/root/.paddock-dev/bin/8de819ed964aa7b5a7b34a43bc6dee95bf3f8748" $REPLACE
+2026-12-11T21:34:22.8254525Z ::group::Run actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-11T21:34:23.1927608Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-11T21:34:23.3840757Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "miss" "true" "true" "" ""
+2026-12-11T21:34:23.4544740Z ::group::Run actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-11T21:34:23.6297324Z ::group::Run ./.gitea/actions/cache-report
+2026-12-11T21:34:23.6373801Z ::group::Run r="/workspace/***/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-12-11T21:34:23.7137434Z ::group::Run TAGS=""
+2026-12-11T21:34:25.4714562Z plan verdict: complete=false
+2026-12-11T21:34:25.6912437Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T21:34:31.7699193Z Cleaning up container for job gate (main changed since the last green nightly?)
+2026-12-11T21:34:32.8885167Z Job succeeded
