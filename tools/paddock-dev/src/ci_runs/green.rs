@@ -11,7 +11,9 @@
 //!   tries, a FLAKY test is in touched code or cannot be placed (fail closed), or a step that is not a test failed; `NotMeasured` when
 //!   a test report cannot be read (ER-33). "Touched" is the Cargo package that holds the test, judged by the Cargo graph of what
 //!   changed, a lockfile change counting for the packages whose resolved dependencies it changed ([`Touched`], [`grade_flaky`]; user
-//!   decisions 2026-11-24 and 2026-11-26, decision 95: ER-12 again, the interim strict reading of 2026-11-23 is gone).
+//!   decisions 2026-11-24 and 2026-11-26, decision 95: ER-12 again, the interim strict reading of 2026-11-23 is gone). For a landing the
+//!   change is the landing's own diff ([`touched_by_landing`], decision 863 of 2026-12-22); for every other reader it is what changed
+//!   since the last complete green commit ([`touched_in`]).
 //!
 //! A skipped or cancelled job is never a pass and never a failure: a declared job that did not run makes the scope `Partial`
 //! (`run_scope::check_ran`), and a cancelled run is `Partial` times `NotMeasured` (ER-33); an unfinished run is no evidence.
@@ -67,6 +69,8 @@ pub struct FixItem {
     pub test: String,
     /// The job's page, from the jobs API's `html_url`.
     pub url: String,
+    /// For a landing: which commit the change was measured from, and why ([`Touched::measured`]); empty for every other reader.
+    pub measured: String,
 }
 
 impl FixItem {
@@ -179,6 +183,9 @@ pub struct Touched {
     /// The graded run's `expected` map (its scope line): what a job display name is (its job id, app and projects). Set by the grading
     /// from the run it reads; a name it does not hold is placed on the safe side (reached).
     pub expected: ExpectedMap,
+    /// Which commit a landing's change was measured from, and why, in words for the verdict line ([`touched_by_landing`]); empty for
+    /// every other reader.
+    pub measured: String,
 }
 
 thread_local! {
@@ -498,6 +505,7 @@ pub fn grade_failures(
                     job_id: job.id,
                     test: test.clone(),
                     url: job.url.clone(),
+                    measured: t.measured.clone(),
                 }),
                 Err(why) => red.push(why),
             }
@@ -521,12 +529,17 @@ pub fn grade_flaky(t: &Touched, job: &str, test: &str) -> Result<(), String> {
         Reach::Untouched(w) => ("fix item (untouched)", w),
         Reach::Unknown(w) => ("blocks (cannot be placed)", w),
     };
-    notice(&format!("flaky grade: job {job:?}, {test}: {word}: {why}"));
+    let measured = if t.measured.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", t.measured)
+    };
+    notice(&format!("flaky grade: job {job:?}, {test}: {word}: {why}{measured}"));
     match package {
         Reach::Untouched(_) => Ok(()),
-        Reach::Touched(w) => Err(format!("job {job:?}: a FLAKY test in touched code ({test}): {w}")),
+        Reach::Touched(w) => Err(format!("job {job:?}: a FLAKY test in touched code ({test}): {w}{measured}")),
         Reach::Unknown(w) => Err(format!(
-            "job {job:?}: a FLAKY test the graph cannot place ({test}): {w}; it blocks (fail closed)"
+            "job {job:?}: a FLAKY test the graph cannot place ({test}): {w}; it blocks (fail closed){measured}"
         )),
     }
 }
@@ -938,6 +951,15 @@ impl Runs {
             .map(|(_, sha)| sha.to_string())
             .collect()
     }
+
+    /// The commit main was at before `sha` landed, or is at now when `sha` has not landed: read from main's own push runs
+    /// ([`Runs::main_tips`]), which the server writes when main moves, so a branch's author cannot name another. A commit pushed to main
+    /// with no run of the workflow is not in the list: the one before it is taken, whose diff to `sha` holds that commit's change too.
+    pub fn main_before(&self, sha: &str) -> Option<String> {
+        let mut tips = self.main_tips();
+        let before = tips.iter().position(|t| t == sha).map_or(0, |landed| landed + 1);
+        (before < tips.len()).then(|| tips.swap_remove(before))
+    }
 }
 
 /// The last first-parent commit (`first_parent`: newest first, the asking commit itself left out) whose outcome is complete and green
@@ -1034,6 +1056,116 @@ pub fn touched_since_base(
             ..Touched::default()
         }),
         Some(base) => plan_of(&base.sha, sha),
+    }
+}
+
+/// What a landing asks of the repository: the candidate bases before a commit ([`candidate_line`]), whether a commit is an ancestor of
+/// another, and what a range touched ([`plan_touched_range`]). A test gives its own.
+pub trait LandingRepo {
+    /// The candidate bases before `sha`, newest first.
+    fn line(&self, sha: &str) -> Vec<String>;
+    /// Whether `base` is an ancestor of `sha`; `false` when git cannot say.
+    fn is_ancestor(&self, base: &str, sha: &str) -> bool;
+    /// What `base..head` touched; `None` when it cannot be planned.
+    fn plan(&self, base: &str, head: &str) -> Option<Touched>;
+}
+
+/// How many landings in a row that were green with fix items [`touched_by_landing`] follows: each one's FLAKY tests are graded on its
+/// own diff, from the landing before it. One further back is graded without what it touched, so a FLAKY test there makes it no base.
+pub const LANDING_LEVELS: usize = 4;
+
+/// What the change being landed touched (decision 863 of 2026-12-22; ER-12: a FLAKY test blocks only a change that reaches it): the
+/// diff of `sha` from the commit main was at before it ([`Runs::main_before`]), when that commit had its own green landing run, one
+/// that `sha` could land on ([`Outcome::lands`]: green, or green with fix items). Every landing reader takes this one measure.
+///
+/// Fail closed: with no such commit, one that is no ancestor of `sha`, one whose newest deciding run is red, unfinished or cannot be
+/// read, or a diff that cannot be planned, it is [`touched_since_base`], main's last complete green commit: a wider range, which holds
+/// this one. The run's own `landing_base` is not asked: it is an input of the dispatch, and it names that last complete commit.
+///
+/// [`Touched::measured`] says which commit was used and why.
+pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRepo, sha: &str, scope_decisive: bool) -> Option<Touched> {
+    let mut m = LandingMeasure {
+        runs,
+        repo,
+        scope_decisive,
+        wide_below: true,
+    };
+    let why = match m.own(client, sha, LANDING_LEVELS) {
+        Ok(t) => return Some(t),
+        Err(why) => why,
+    };
+    m.wide(client, sha, &why)
+}
+
+/// One measure of a landing's change ([`touched_by_landing`]).
+struct LandingMeasure<'a> {
+    runs: &'a Runs,
+    repo: &'a dyn LandingRepo,
+    scope_decisive: bool,
+    /// Whether the wide base may still be searched for a landing below the asked one: once, whatever the number of landings (rule 85).
+    wide_below: bool,
+}
+
+impl LandingMeasure<'_> {
+    /// The diff from main's commit before `sha`, or why it cannot be the measure.
+    fn own(&mut self, client: &mut Client, sha: &str, levels: usize) -> Result<Touched, String> {
+        let runs = self.runs;
+        let base = runs.main_before(sha).ok_or("the run list names no commit main was at before it")?;
+        let named = format!("main's commit {}, which it lands on,", crate::git::short(&base));
+        if !self.repo.is_ancestor(&base, sha) {
+            return Err(format!("{named} is not an ancestor of it"));
+        }
+        let of_base: Vec<&RunInfo> = runs.0.get(&base).into_iter().flatten().collect();
+        let scope = self.scope_decisive;
+        let graded = commit_outcome_in(client, &of_base, scope, false, true, false, &mut |c| self.below(c, &base, levels));
+        let Some(CommitOutcome { run, outcome, .. }) = graded else {
+            return Err(format!("{named} has no run"));
+        };
+        if !outcome.lands() {
+            let found = match &outcome.result {
+                GradedResult::Red(why) => format!("red: {why}"),
+                GradedResult::NotMeasured(why) => format!("not measured: {why}"),
+                GradedResult::Green | GradedResult::GreenWithFixItems(_) => format!("only partial: {}", outcome.note),
+            };
+            return Err(format!("{named} has no green landing run (run {run} is {found})"));
+        }
+        let mut t = self
+            .repo
+            .plan(&base, sha)
+            .ok_or_else(|| format!("the diff from {named} cannot be planned"))?;
+        t.measured = format!("the change is measured from {named} because its landing run {run} was green");
+        Ok(t)
+    }
+
+    /// What the landing of `sha`, a commit of main below the asked one, touched: the measure its own landing verdict takes, within the
+    /// bounds of one question. `None` past them: a FLAKY test there is not measured, so that commit is no base.
+    fn below(&mut self, client: &mut Client, sha: &str, levels: usize) -> Option<Touched> {
+        notice(&format!(
+            "landing base: main's commit {} has a FLAKY test; grading it on its own diff",
+            crate::git::short(sha)
+        ));
+        let why = match self.own(client, sha, levels.checked_sub(1)?) {
+            Ok(t) => return Some(t),
+            Err(why) => why,
+        };
+        if !std::mem::take(&mut self.wide_below) {
+            return None;
+        }
+        self.wide(client, sha, &why)
+    }
+
+    /// The diff from main's last complete green commit, because of `why`.
+    fn wide(&self, client: &mut Client, sha: &str, why: &str) -> Option<Touched> {
+        let mut from = None;
+        let mut t = touched_since_base(client, self.runs, &self.repo.line(sha), sha, self.scope_decisive, &mut |b, h| {
+            from = Some(crate::git::short(b).to_string());
+            self.repo.plan(b, h)
+        })?;
+        t.measured = match from {
+            Some(b) => format!("the change is measured from main's last complete green commit {b}, because {why}"),
+            None => format!("the change cannot be bounded: no complete green commit of main was found, and {why}"),
+        };
+        Some(t)
     }
 }
 
@@ -1168,7 +1300,7 @@ pub fn candidate_line_of(client: &mut Client, workflow: &str, root: &std::path::
         .unwrap_or_default()
 }
 
-/// The touched reader of the production paths (`ci verdict`, `ci reuse`, the queue, the planner): [`touched_since_base`] over the
+/// The touched reader of `ci verdict` without `--landing` and of the planner's base search: [`touched_since_base`] over the
 /// first-parent history of `root`, planned by [`plan_touched_range`]; with no good base, everything counts as reached, and a range
 /// that cannot be planned is `None` (not measured). `runs` is the list the caller already read (the planner's base search); without
 /// it the list is read here, once.
@@ -1192,6 +1324,31 @@ pub fn touched_in(
     touched_since_base(client, runs, &first_parent, sha, scope_decisive, &mut |b, h| {
         plan_touched_range(root, b, h)
     })
+}
+
+/// The [`LandingRepo`] of a checkout, over the runs already read.
+struct Checkout<'a> {
+    root: &'a std::path::Path,
+    runs: &'a Runs,
+}
+
+impl LandingRepo for Checkout<'_> {
+    fn line(&self, sha: &str) -> Vec<String> {
+        candidate_line(self.root, sha, self.runs)
+    }
+    fn is_ancestor(&self, base: &str, sha: &str) -> bool {
+        crate::git::git_text(self.root, &["merge-base", "--is-ancestor", base, sha]).is_some()
+    }
+    fn plan(&self, base: &str, head: &str) -> Option<Touched> {
+        plan_touched_range(self.root, base, head)
+    }
+}
+
+/// The touched reader of every landing verdict (`ci verdict --landing`, `./dev land`, `ci landing-held`, `ci fix-items`, the queue, a
+/// push's reuse): [`touched_by_landing`] over the checkout at `root`. Every other reader keeps [`touched_in`].
+pub fn landing_touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str, scope_decisive: bool) -> Option<Touched> {
+    let runs = Runs::read(client, workflow).ok()?;
+    touched_by_landing(client, &runs, &Checkout { root, runs: &runs }, sha, scope_decisive)
 }
 
 #[cfg(test)]
