@@ -7,6 +7,7 @@
   Proposed earlier the same day (ab8faf338); the direction was the user's (approved 2026-11-23, moved earlier in the queue).
 - Amendment 2026-12-16 (user decisions 439 to 441): finish the process work fail-closed (17.5 to 19.5 agent-days), salvage the 0112 branch, `leak-timeout` measure then fail: [amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md](amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
 - Date: 2026-11-23
+- Amendment 2026-12-22 (Proposed, decision 908): section 7 and WP-13, a helper left by a successful CI step is released and listed, not ended; after a failure, a cancel or a hard kill the tree is ended as here: [amendments/0118-visibility-first-2026-12-22.md](amendments/0118-visibility-first-2026-12-22.md).
 - Related: **ADR 0118** (in design on `feat/test-results-artifact`: one CI wrapper, `./dev ci run` / `./dev ci step`, that every
   step and command runs through, and one job record per job; the user's alignment of 2026-11-23 makes it CI's process owner, §7),
   **ER-51** (start, hold, watch, end), ER-32 (a real completion signal, always bounded), ER-14 (tests leave nothing

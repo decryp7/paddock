@@ -2,7 +2,9 @@
 
 - Status: Proposed (decision 908 of 2026-12-22).
 - Amends: ADR [0118](../0118-one-record-per-ci-job-written-by-one-wrapper-and-read-by-one-accessor.md) sections 1, 2, 4 and 5 (storage, the wrapper's
-  reach, local runs, `ci show`, `ci watch`, budgets), and the log bundle and tee of ADR [0112](../0112-job-owns-its-processes.md).
+  reach, local runs, `ci show`, `ci watch`, budgets); the log bundle and tee of ADR [0112](../0112-job-owns-its-processes.md) (WP-14, WP-15); section 7 and WP-13 of ADR
+  [0119](../0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md), for a step that succeeds; and the salvage list of decision 440 in the
+  [amendment of 2026-12-16](0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
 - Decisions it rests on: 833 (one generic launcher), 835 (visibility in steps), 836 (the test watcher), 891 (all of it), 902 (visibility first), 908 (one plan, in
   this ADR). From the `run` design of 2026-12-17: 586 (CLEF), 617 to 621 (what is kept, where, how long), 643 (one plan; its new ADR is replaced by 908).
 - Evidence heads (ADR 0091), read 2026-12-22: `origin/main` = `3897f769068481bf912d2174891c08f9cc612182`, `origin/feat/ci-host-sampler` = `36afb26894`,
@@ -24,7 +26,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    `paddock-throttle`'s runner as a library, with its queue off. Later it is also the job's shell for plain `run:` steps; composite actions, which a job's shell does
    not reach, get `ci step` by hand. No shim on `PATH` in CI: it misses `npm` on Windows (a `.cmd` file) and full paths, and it can turn a green step red.
 2. **It never changes the command's result.** If the recorder can't start, crashes or can't write, the command goes on and the view says "not measured". Records are
-   written on a second thread. The tree is held until the command ends and then released: a hard kill of the launcher ends the tree, a normal end leaves a helper alive.
+   written on a second thread.
 3. **Two forms.** `record.json`, the job's result, stays JSON (built, read by the green verdict). What happens over time is CLEF lines in `programs.clef`: `Event`,
    `TraceId`, `SpanId`, `ParentSpanId`, job, step, program, exit, outcome, duration, CPU, idle time, peak memory, bytes read, written and printed, longest quiet stretch, and
    `Key`, `KeyKind`, `ReusedFrom`, `Reason`. All fields are there from the first version. A value that can't be read is `null` with a reason, never 0 (ER-33).
@@ -37,6 +39,27 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    installs, planner) appends its key, hit or miss and reason to the file named in `DEVKIT_FACTS_FILE`. The view names repeated work and never skips any.
 7. **Generic.** Names of tools, services, projects and the CI server are settings, not code (ER-62).
 8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the 5 minutes of silence, are ADR 0131's.
+
+## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
+
+Every command still runs in the job's `Scope`. **After success,** a helper that is still running is released, not ended, and listed in the record with its program, pid and
+start: a step may start something for later steps on purpose, such as the compile cache server. The job's clean-up of 0112 ends it. That clean-up is not on main yet; until it
+is, the end of the job works as today. **After a failure or a cancel** the launcher ends the tree and lists it, as 0119 says. **After a hard kill of the launcher** the
+operating system (Windows) or the guardian (Unix) ends the tree; nobody is left to list it, so the record shows a start without an end and the helpers last seen.
+
+## The salvage of 0112 (replaces this part of decision 440)
+
+Decision 440 salvages WP-13 to WP-16 from the local branch `feat/adr0112-wp1-owner-trait`. Its other packages are not touched.
+
+| Package of 0112 | Now | Days in 0112 |
+|---|---|---|
+| WP-13 file sink, common fields, ids | still salvaged under 440; its three `PADDOCK_LOG_*` ids become `DEVKIT_RUN_ID` and `DEVKIT_PARENT_ID` | 0.5, stays in 440 |
+| WP-14 output tee | not salvaged: decision 4. Its masking code and tests (multi-line values, values masked before a cut) are the start of step 3 | 0.5, leaves 440 |
+| WP-15 log bundle, merged view, upload | not salvaged: decision 5 and `runs log` | 0.75, leaves 440 |
+| WP-16 log schema, generated check | still salvaged under 440, with the fields of this text; `programs.clef` is checked by it when it lands, by step 2's tests until then | 1.25, stays in 440 |
+
+**No hour counts twice.** The 1.25 days of WP-14 and WP-15 and the 0.5 day of 0119 WP-13 leave the 17.5 to 19.5 days of decision 439, because steps 2 to 4 do that work.
+That estimate gave the CI part only as a wide guess (3 to 5 days), so the new sum is a guess too: about 15.75 to 17.75.
 
 ## Where each view lives
 
@@ -56,7 +79,7 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 |---|---|---|
 | This text | 3 | – |
 | 1. `runs why` | 11 | replays of 11687 with 11686 (slot explained) and without it ("not measured") |
-| 2. The recorder, Windows jobs first | 14 | one test per way to fail; a cut or missing record is never 0; a helper lives after a normal end and not after a hard kill |
+| 2. The recorder, Windows jobs first | 14 | one test per way to fail; a cut or missing record is never 0; a helper is alive and listed after success, ended and listed after a failure (the test of 0119 WP-13), ended after a hard kill; the two release workflows that use `bundle-app` leave the recording off |
 | 3. Local logs masked | 4 | a planted secret, also cut across two reads, is not in the file |
 | 4. `runs watch`, `runs log`, the ids | 8 | a landing, its CI job and a program join by id |
 | *Smallest useful version* | *40* | |
@@ -78,10 +101,10 @@ About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the i
 
 | Text | Taken | Stays there |
 |---|---|---|
-| 0112 | log fields, masking, view in time order; its tee and log bundle are replaced by 1, 4 and 5 | the job as a fixture, its ledger and clean-up |
+| 0112 | log fields, masking, view in time order; its tee and log bundle are replaced | the job as a fixture, its ledger and clean-up, the log schema |
 | 0055 (branch, Proposed) | stable event names; a missing end means "did not end"; readers never guess. `EventId` in the landing's events becomes `SpanId` | the app half, written anew when an app is active; it is not brought to review |
 | 0131 (branch, Proposed) | the definition of progress and its values | everything; nothing in it is changed |
-| 0119 | nothing | held starts and the ban on others |
+| 0119 | the job's `Scope` around every command and the list of ended processes (WP-13), changed for a step that succeeds | everything else: held starts, lifetimes, the ban on others |
 
 ## Common practice (ER-37)
 
