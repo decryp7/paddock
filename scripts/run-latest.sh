@@ -8,6 +8,9 @@
 # How: the folder of <path> at the ref is exported (`git archive`) into <git common dir>/paddock/run-latest/<folder>/<tree id>,
 # made in a temporary folder and renamed into place under one lock; the last 3 exports of a folder are kept (ER-51,
 # docs/kept-folders.toml, entry run-latest). The ref is fetched at most every N minutes and never for longer than a few seconds.
+# The lock is a kernel lock (flock, through perl, as ./dev's toolchain lock) on <folder>.flock: it dies with its holder, so none
+# is ever left behind. A call that needs no fetch and finds its export cached takes no lock. A busy lock is waited for only
+# briefly (the callers' hooks time out after 10 s), then the cache is used.
 # Fallbacks, each with one warning line on stderr: fetch failed -> the ref as it is; export failed or no ref -> the newest
 # cached export; none -> the script in the working checkout, so a safety rule never disappears.
 # One structured event per call goes to <cache>/run-latest.log (bounded).
@@ -15,7 +18,7 @@
 # Repository: RUN_LATEST_REPO, else the git top level of the current folder, else $CLAUDE_PROJECT_DIR (the launcher may be
 # installed anywhere, e.g. ~/.paddock-dev/bin: it never looks beside itself).
 # Settings: git config paddock.runLatestFetchMinutes (default 10; env RUN_LATEST_FETCH_MINUTES wins), RUN_LATEST_REF (default
-# origin/main), RUN_LATEST_FETCH_SECS (default 5, the longest a fetch may take), RUN_LATEST_LOCK_SECS (default 20).
+# origin/main), RUN_LATEST_FETCH_SECS (default 5, the longest a fetch may take), RUN_LATEST_LOCK_SECS (default 2).
 set -u
 rel=${1:-}
 [ -n "$rel" ] || { echo "run-latest: usage: run-latest.sh <repo-relative-path> [args...]" >&2; exit 2; }
@@ -51,8 +54,10 @@ fi
 log_event() {
   [ -n "$base" ] || return 0
   local f=$base/run-latest.log
-  printf '{"ts":"%s","event":"run-latest-resolve","path":"%s","ref":"%s","tree":"%s","source":"%s","fetch":"%s","seconds":%d,"pid":%d}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rel" "$ref" "$tree" "$source" "$fetch" $((SECONDS - start)) $$ >>"$f" 2>/dev/null
+  local reason=${warn//\\/\\\\}
+  reason=${reason//\"/\\\"}
+  printf '{"ts":"%s","event":"run-latest-resolve","path":"%s","ref":"%s","tree":"%s","source":"%s","fetch":"%s","reason":"%s","seconds":%d,"pid":%d}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rel" "$ref" "$tree" "$source" "$fetch" "$reason" $((SECONDS - start)) $$ >>"$f" 2>/dev/null
   # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
   if [ "$(wc -c <"$f" 2>/dev/null || echo 0)" -gt 262144 ]; then
     # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
@@ -60,40 +65,47 @@ log_event() {
   fi
 }
 
-locked=0
-lock=""
-release() { [ "$locked" = 1 ] && rm -rf "${lock:?}" && locked=0; return 0; }
-trap release EXIT
-# probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
-lstart() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' '; }
-acquire() { # one lock for the whole fetch and fill; a holder is judged by pid AND start time (pid reuse)
-  lock=$base/$key.lock
-  local waited=0 max=$(( ${RUN_LATEST_LOCK_SECS:-20} * 10 )) holder pid st
-  # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
-  while ! mkdir "$lock" 2>/dev/null; do
-    # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
-    holder=$(cat "$lock/owner" 2>/dev/null) || holder=""
-    pid=${holder%% *} st=${holder#* }
-    # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
-    if [ -n "$pid" ] && { ! kill -0 "$pid" 2>/dev/null || [ "$(lstart "$pid")" != "$st" ]; }; then
-      rm -rf "${lock:?}"; continue # the holder is gone
-    fi
-    waited=$((waited + 1))
-    [ "$waited" -le "$max" ] || return 1
-    sleep 0.1
-  done
-  locked=1
-  echo "$$ $(lstart $$)" >"$lock/owner"
+lock_secs=${RUN_LATEST_LOCK_SECS:-2}
+case "$lock_secs" in '' | *[!0-9]*) lock_secs=2 ;; esac
+acquire() { # take the kernel lock on descriptor 9: 0 held, 1 busy for the whole wait, else it cannot be used here
+  local um rc=0
+  um=$(umask)
+  umask 077 # another account can neither read nor lock the file
+  { exec 9>>"$base/$key.flock"; } 2>/dev/null || { umask "$um"; return 2; }
+  umask "$um"
+  perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2;
+    for (0 .. $ARGV[0]) { flock($f, LOCK_EX | LOCK_NB) and exit 0; exit 2 unless $!{EWOULDBLOCK} || $!{EAGAIN}; select(undef, undef, undef, 0.1) }
+    exit 1' $((lock_secs * 10)) 2>/dev/null || rc=$?
+  [ "$rc" = 0 ] || exec 9>&-
+  return "$rc"
 }
 
-maybe_fetch() {
+drop_old_lock() { # a launcher before this one locked with a folder; one killed before writing its owner left it for ever
+  local old=$base/$key.lock
+  [ -d "$old" ] || return 0
+  # older than a minute, so no launcher is between making it and writing its owner; rmdir refuses a folder with an owner in it
+  # probe-quiet: a folder that cannot be removed blocks nothing: this launcher does not use it
+  [ -z "$(find "$old" -maxdepth 0 -mmin +1 2>/dev/null)" ] || ! rmdir "$old" 2>/dev/null || add_warn "removed an ownerless lock folder an older launcher left"
+}
+
+fetch_due() {
   local mins=${RUN_LATEST_FETCH_MINUTES:-$(git -C "$repo" config --get paddock.runLatestFetchMinutes 2>/dev/null || true)}
   case "${mins:-}" in '' | *[!0-9]*) mins=10 ;; esac
   local stamp=$cache/fetch-stamp
   # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
-  if [ "$mins" -gt 0 ] && [ -e "$stamp" ] && [ -n "$(find "$stamp" -mmin -"$mins" 2>/dev/null)" ]; then fetch=skipped; return 0; fi
+  [ "$mins" -eq 0 ] || [ ! -e "$stamp" ] || [ -z "$(find "$stamp" -mmin -"$mins" 2>/dev/null)" ]
+}
+
+resolve_tree() {
+  # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
+  tree=$(git -C "$repo" rev-parse --verify -q "$spec" 2>/dev/null) || tree=""
+}
+
+maybe_fetch() {
+  local stamp=$cache/fetch-stamp
+  fetch_due || return 0
   local remote=${ref%%/*} branch=${ref#*/} p i max=$(( ${RUN_LATEST_FETCH_SECS:-5} * 10 ))
-  GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch --quiet "$remote" "$branch" </dev/null >/dev/null 2>&1 &
+  GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch --quiet "$remote" "$branch" </dev/null >/dev/null 2>&1 9>&- & # never inherits the lock
   p=$!
   i=0
   # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
@@ -130,17 +142,29 @@ evict() { # keep the 3 newest exports (by last use), sweep temporary folders a d
 }
 
 if [ -n "$base" ]; then
-  acquire || add_warn "lock busy for ${RUN_LATEST_LOCK_SECS:-20}s, went without it"
-  [ "$locked" = 1 ] && maybe_fetch
+  drop_old_lock
   spec=$ref:$dir
   [ "$dir" = . ] && spec=$ref^{tree}
-  # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
-  tree=$(git -C "$repo" rev-parse --verify -q "$spec" 2>/dev/null) || tree=""
-  if [ -n "$tree" ]; then
-    if [ -d "$cache/$tree" ]; then source=cached
-    elif [ "$locked" = 1 ] && fill; then source=fresh
+  resolve_tree
+  if ! fetch_due && [ -n "$tree" ] && [ -e "$cache/$tree/$file" ]; then
+    source=cached # most calls: nothing to fetch or to fill, so no lock
+  else
+    got=0
+    acquire || got=$?
+    case $got in
+      0) ;;
+      1) add_warn "lock busy for ${lock_secs}s, went without it" ;;
+      *) add_warn "no kernel lock here (perl flock), went on without it" ;; # fill is still a rename of a temporary folder
+    esac
+    [ "$got" = 1 ] || maybe_fetch
+    resolve_tree
+    if [ -z "$tree" ]; then add_warn "$spec not found"
+    elif [ -d "$cache/$tree" ]; then source=cached
+    elif [ "$got" = 1 ]; then tree="" # the holder is filling: the newest cached export, below
+    elif fill; then source=fresh; evict
     else add_warn "export of $spec failed"; tree=""; fi
-  else add_warn "$spec not found"; fi
+    [ "$got" != 0 ] || exec 9>&-
+  fi
   if [ -z "$tree" ] || [ ! -e "$cache/$tree/$file" ]; then
     newest=""
     # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
@@ -152,12 +176,9 @@ if [ -n "$base" ]; then
     else tree="" source=in-checkout; add_warn "nothing cached, running the checkout's own $rel"; fi
   fi
   if [ -n "$tree" ]; then target=$cache/$tree/$file; touch "$cache/$tree" 2>/dev/null; fi
-  [ "$locked" = 1 ] && evict
-  release
 fi
 
 log_event
 [ -z "$warn" ] || echo "run-latest: $warn" >&2
 [ -e "$target" ] || { echo "run-latest: $rel not found ($target)" >&2; exit 1; }
-trap - EXIT
 exec "$target" "$@"

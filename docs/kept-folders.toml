@@ -394,10 +394,10 @@ sites = ["tools/paddock-dev/src/land_hold.rs"]
 
 [[entry]]
 id = "run-latest"
-path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock <folder>.lock, the fetch stamp and run-latest.log beside them"
+path = "<git common dir>/paddock/run-latest/<folder with / as _>/<tree id>/ (one export of a repository folder at origin/main); the lock file <folder>.flock, the fetch stamp and run-latest.log beside them"
 shared_by = "every caller of the launcher from every worktree of the repository, by design (agent hooks, git hooks, CI steps run the same latest script)"
 key = "the tree id of the folder at the ref (`git rev-parse origin/main:<folder>`): an export is immutable, a new tree is a new folder"
-lock = "one mkdir lock per folder, held for the whole fetch and fill (the owner file names pid and process start time; a holder that is gone is taken over); the export is made in a temporary folder and renamed into place, and a call that cannot get the lock runs from the cache without filling"
+lock = "one kernel lock (flock through perl) per folder on <folder>.flock, held for the whole fetch and fill and freed by the kernel when its holder ends; the export is made in a temporary folder and renamed into place; a call that needs neither takes no lock, and one that cannot get it within 2 s runs from the cache without filling"
 owner = "the launcher, scripts/run-latest.sh"
 cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
 eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"
