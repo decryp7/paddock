@@ -621,6 +621,18 @@ fn a_clearance_outside_landing_is_a_fault() {
         let problem = broken(add(&store, "second"));
         assert!(problem.what.contains("`cleared` belongs to"), "{problem}");
     }
+    // And the other way round: nobody could land it.
+    let line = good.lines().find(|l| l.starts_with("cleared = ")).unwrap();
+    std::fs::write(
+        place.file(OPEN_FILE),
+        good.replace(&format!("{line}\n"), ""),
+    )
+    .unwrap();
+    let problem = broken(add(&store, "second"));
+    assert!(
+        problem.what.contains("in landing without a cleared commit"),
+        "{problem}"
+    );
     std::fs::write(place.file(OPEN_FILE), good).unwrap();
     add(&store, "second").expect("the control");
 }

@@ -323,6 +323,27 @@ fn two_branches() -> devkit_roadmap::Entry {
     m.get(1).unwrap().clone()
 }
 
+/// The same branch is used again for more work after its landing: that landing does not count twice, and what the note said about a
+/// failed landing goes when the branch lands.
+#[test]
+fn a_branch_that_is_used_again_waits_for_a_landing_of_its_own() {
+    let began = i64::try_from(MONDAY).unwrap();
+    let mut m = map(vec![two_branches()]);
+    m.not_landed("work/1", "the run was red").unwrap();
+    m.landed(&[landing("work/1", began)], &now());
+    assert_eq!(m.get(1).unwrap().note, None, "it did land");
+    m.start(1, on("work/1"), &ONE, &now()).unwrap();
+    assert!(m.landed(&[landing("work/1", began)], &now()).is_empty());
+    assert_eq!(m.get(1).unwrap().branch, ["work/1b", "work/1"]);
+    // The control: a new landing of it counts.
+    let again = Landing {
+        commit: "def5678".into(),
+        ..landing("work/1", began + 60)
+    };
+    m.landed(&[again], &now());
+    assert_eq!(m.get(1).unwrap().branch, ["work/1b"]);
+}
+
 /// Only a person closes a decision: a landing of its last branch leaves it open, to be judged.
 #[test]
 fn a_landing_never_closes_a_decision() {
