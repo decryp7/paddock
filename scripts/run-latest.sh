@@ -71,8 +71,10 @@ acquire() { # take the kernel lock on descriptor 9: 0 held, 1 busy for the whole
   local um rc=0
   um=$(umask)
   umask 077 # another account can neither read nor lock the file
+  # probe-quiet: a kernel lock that cannot be opened or taken is named by the warning the caller adds; the call goes on without it
   { exec 9>>"$base/$key.flock"; } 2>/dev/null || { umask "$um"; return 2; }
   umask "$um"
+  # probe-quiet: exit 1 is busy, any other failure is named by the caller's warning; the call goes on without the lock
   perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2;
     for (0 .. $ARGV[0]) { flock($f, LOCK_EX | LOCK_NB) and exit 0; exit 2 unless $!{EWOULDBLOCK} || $!{EAGAIN}; select(undef, undef, undef, 0.1) }
     exit 1' $((lock_secs * 10)) 2>/dev/null || rc=$?
