@@ -13,14 +13,19 @@ pub struct FsLocks {
 }
 
 /// A held slot: dropping it unlocks and closes both files ([`HeldLock`]: a program being spawned at that moment holds a copy of
-/// the descriptors and would otherwise keep the slot held, user decision 747).
+/// the descriptors and would otherwise keep the slot held, user decision 747). `HeldLock` unlocks and closes on drop and Rust drops
+/// fields in the order they are declared, so `live` stays above `lock`: `sN.live` is let go first and `sN.lock` last, and the moment
+/// an acquirer can take `sN.lock` the old holder's `sN.live` is already free. With `lock` first the next holder met the old one's
+/// `sN.live` for as long as that thread needed to unlock and close it, and on a loaded Windows runner a descheduling made it the
+/// whole 5 s: `LiveBusy` in run 11651. This is true for a guard that is dropped; a killed holder's files are freed by the OS in
+/// its own order, which the grace covers.
 #[derive(Debug)]
 pub struct FsGuard {
+    /// `sN.live`, locked exclusively for as long as the slot is held: what a status probe looks at. Declared first, dropped first.
+    _live: HeldLock,
     /// `sN.lock`; read on Unix to tell that the file is still the one held ([`FsGuard::lock_intact`]).
     #[cfg_attr(not(unix), allow(dead_code))]
     lock: HeldLock,
-    /// `sN.live`, locked exclusively for as long as the slot is held: what a status probe looks at.
-    _live: HeldLock,
 }
 
 impl FsGuard {

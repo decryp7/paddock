@@ -132,6 +132,11 @@ impl Unit {
         self.spared.insert(id);
     }
 
+    /// When the unit began: only a process that started at or after it can be a member.
+    pub fn since(&self) -> StartTime {
+        self.since
+    }
+
     /// The identities of the recorded roots, descendants and groups, for an owner that waits on them.
     pub fn roots(&self) -> &[ProcessId] {
         &self.roots

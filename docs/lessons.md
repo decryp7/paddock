@@ -6019,3 +6019,14 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
   such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
   a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
+
+## A slot's next holder waited 5 s for the old holder's second file (2026-12-22, fix/slots-race-wait, run 11651, ER-12, ER-21, ER-28)
+
+- **What happened:** `paddock-slots::it races::many_racing_acquirers_never_hold_one_slot_twice` failed once on `crate (windows-latest)` of full run 11651 with
+  `LiveBusy { slot: "s2", waited_ms: 5000 }`. `FsGuard` declared `lock` above `_live`, so a drop unlocked and closed `sN.lock` first. The next holder
+  could take it at once, then had to take `sN.live`, which the old holder's thread had not yet unlocked and closed; a busy runner kept that thread away
+  for the whole grace. The test only unwrapped what the product returned; no fixed wait of the test was at fault.
+- **Fix:** `_live` is declared above `lock` (Rust drops fields in declared order), with the reason beside it. The race test takes a zero grace, so no
+  clock decides it and it runs on the real drop: with the old order 53 of 200 runs went red on this Mac, with the fix 0 of 200.
+- **Rule for next time:** a guard that holds two locks lets go of the one that others wait on last; a wait bounded by a wall clock inside the product
+  is a place a loaded machine can fail, so the test that races it takes the smallest grace and judges the order, not the time.
