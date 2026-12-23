@@ -29,10 +29,28 @@ pub fn launched(text: &str) -> String {
     let tool = tool.trim_matches('"');
     let is_dev = matches!(tool, "dev" | "$dev" | "${dev}") || tool.ends_with("/dev");
     let only_vars = vars.split_whitespace().all(|w| w.contains('='));
-    match options.split_once("-- ").filter(|(o, _)| o.is_empty() || o.ends_with(' ')) {
-        Some((_, command)) if is_dev && only_vars => format!("{vars} {}", command.trim_start()).trim_start().to_string(),
+    match after_dashes(options) {
+        Some(command) if is_dev && only_vars => format!("{vars} {}", command.trim_start()).trim_start().to_string(),
         _ => text.to_string(),
     }
+}
+
+/// What stands behind the first `--` that is a word of its own; one inside quotes is part of an option's value.
+fn after_dashes(options: &str) -> Option<&str> {
+    let (mut quote, mut escaped, mut before) = (None, false, ' ');
+    for (i, ch) in options.char_indices() {
+        match quote {
+            _ if escaped => escaped = false,
+            Some('\'') if ch != '\'' => {}
+            _ if ch == '\\' => escaped = true,
+            Some(q) => quote = (ch != q).then_some(q),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if before == ' ' && options[i..].starts_with("-- ") => return Some(&options[i + 3..]),
+            None => {}
+        }
+        before = ch;
+    }
+    None
 }
 
 /// Normalises a slash path (`a/b/../c` is `a/c`); `None` when it climbs out of the root.
@@ -477,6 +495,13 @@ mod tests {
         let text: Vec<&str> = c.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(text[0], "cargo nextest run --workspace -- -x");
         assert!(text.contains(&"A=1 npm ci"), "{text:?}");
+        for named in ["\"Tests -- x\"", "'Tests -- x'", "\"a \\\" -- x\"", "x--"] {
+            assert_eq!(
+                launched(&format!("./dev ci step --name {named} -- npm ci -- y")),
+                "npm ci -- y",
+                "{named}"
+            );
+        }
         for other in [
             "./dev ci step --name x",
             "./dev ci run ui specs -- x",

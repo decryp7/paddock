@@ -8,19 +8,24 @@
 //! | the record cannot be opened | the step runs as if nobody recorded it; one line says why |
 //! | the command cannot start | 126 or 127, as from a shell |
 //! | a look, a sample or the record's thread fails | the step goes on; the record is not whole, and its reader sees that |
+//! | there is no room for a pipe or a thread | the step runs as if nobody recorded it; this is known before it starts |
+//! | who reads the output is slow | the step waits for it, as the command itself would |
+//! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on, waits, and gives the step's result |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
-//! step it is ended. Both are written down.
+//! step it is ended. Both are written down. One that is let go and still holds the step's output has no reader there any more: on Unix it
+//! ends by its next line (`SIGPIPE`) unless it handles that, so what is meant to stay writes to a file or to nothing.
 //!
 //! **Its own cost.** One look at the step's processes a second, and never more than a hundredth of the time; a look is as long as the
 //! tree is large. The record is written on a thread of its own.
 
 mod builds;
 mod machine;
+mod output;
 mod record;
 mod tree;
 
@@ -31,14 +36,15 @@ use crate::programs::{
     PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Span, Start, Title, Unread, Used,
     Work, file_of, read,
 };
-use builds::{Builds, Watched};
 use machine::Machine;
+pub use output::say;
+use output::{Ends, Output};
 use paddock_proc::{Looker, ProcessId, Supervised, TreeTotals, kill_tree, pass_on, program_name};
 use record::Writer;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,10 +56,6 @@ const LOOK: Duration = Duration::from_secs(1);
 const LOOK_PART: u32 = 100;
 /// How often the end of the command is looked for.
 const TURN: Duration = Duration::from_millis(5);
-/// Output that comes after the command's end is waited for this long at a time, and [`LAST_OUTPUT`] in all: a helper that keeps the pipe
-/// open does not hold the step.
-const QUIET_OUTPUT: Duration = Duration::from_millis(500);
-const LAST_OUTPUT: Duration = Duration::from_secs(10);
 /// The time a command has after a stop before its programs are ended.
 const GRACE: Duration = Duration::from_secs(10);
 /// What the end of a step may wait for its record.
@@ -164,14 +166,14 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     } = step;
     let Ready {
         mut writer,
-        pipes,
+        output,
+        ends,
         named,
         path,
         facts,
     } = ready;
     let clock = SystemClock;
-    let output = Arc::new(Output::default());
-    let readers = pipes.give(&mut command);
+    ends.give(&mut command);
     command.env(RUN_ID_VAR, record.trace.as_str());
     if let Some(span) = &span {
         command.env(PARENT_ID_VAR, span.as_str());
@@ -186,7 +188,6 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
             return Err(NotRun::NoStart(code, why));
         }
     };
-    readers.start(&output);
     let place = |span: Span| Place {
         trace: record.trace.clone(),
         span,
@@ -222,18 +223,19 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     });
     let mut turn = Turn {
         child: &mut child,
-        stop,
+        stop: &mut *stop,
         limit: limit.map(|l| begun + l),
         by: By::Itself,
         kill_at: None,
     };
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn.wait()));
-    let by = turn.by;
+    let mut by = turn.by;
     let peeked = looped.ok().flatten();
     let took = begun.elapsed();
     let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
     let watched = eyes.as_ref().and_then(Watch::last_look);
     let mut left: Vec<ProcessId> = Vec::new();
+    let mut names = None;
     let status = if peeked.is_none() {
         // The launcher's own part failed; the step did not. Wait for it as a shell would.
         child.wait()
@@ -246,7 +248,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
                 left.push(*id);
             }
         }
-        tell_left(&left, well);
+        names = names_of(&left, well);
         if well {
             child.let_go();
         } else {
@@ -258,7 +260,20 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         }
         peeked
     };
-    output.drain();
+    // Whatever fails here, the output still has to come through.
+    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        output.drain(&mut by, &mut *stop)
+    }));
+    let through = drained.unwrap_or_else(|_| output.drain(&mut by, &mut || None));
+    // While the step's own lines are stuck, one more would hold this process too.
+    let tell = |what: &str| {
+        if through {
+            say(what);
+        }
+    };
+    if let Some(names) = names {
+        tell(&names);
+    }
     if let Some(eyes) = eyes {
         let end = Finish {
             end: end_of(status, by, took),
@@ -271,23 +286,18 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
             totals: watched.and_then(|w| w.totals),
         };
         if let Err(why) = eyes.finish(end) {
-            say(&format!("the record of this step is not whole: {why}"));
+            tell(&format!("the record of this step is not whole: {why}"));
         }
     } else {
-        say("this step is not recorded: its process could not be looked at");
+        tell("this step is not recorded: its process could not be looked at");
     }
     Ok(Ended { status, by })
 }
 
-/// One line of the launcher's own, beside the step's output.
-pub fn say(what: &str) {
-    eprintln!("launcher: {what}");
-}
-
-/// Names what a step left running, once: a reader of the log sees why a program is there, or is gone.
-fn tell_left(left: &[ProcessId], well: bool) {
+/// What a step left running, for one line of the log: a reader sees why a program is there, or is gone.
+fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
     if left.is_empty() {
-        return;
+        return None;
     }
     let names: Vec<String> = left
         .iter()
@@ -296,12 +306,16 @@ fn tell_left(left: &[ProcessId], well: bool) {
             format!("{name} ({})", id.pid())
         })
         .collect();
-    let what = if well { "goes on" } else { "is ended" };
-    say(&format!(
+    let what = if well {
+        "goes on, but can no longer print into this log"
+    } else {
+        "is ended"
+    };
+    Some(format!(
         "the step left {} that {what}: {}",
         left.len(),
         names.join(", ")
-    ));
+    ))
 }
 
 fn file_name(program: &str) -> &str {
@@ -311,7 +325,8 @@ fn file_name(program: &str) -> &str {
 /// What a recorded step needs before anything of it is touched.
 struct Ready {
     writer: Writer,
-    pipes: Pipes,
+    output: Arc<Output>,
+    ends: Ends,
     /// The command's name as the record may write it.
     named: Program,
     /// The step's record.
@@ -323,14 +338,16 @@ struct Ready {
 fn prepare(record: &Record, program: &str, span: Option<&Span>) -> Result<Ready, String> {
     let span = span.ok_or("this process cannot read its own start")?;
     let path = file_of(&record.folder, &record.trace, span);
-    let pipes = Pipes::make().map_err(|e| format!("no pipe for its output: {e}"))?;
+    let (output, ends) =
+        Output::start().map_err(|e| format!("no pipe or thread for its output: {e}"))?;
     let named = Program::of(file_name(program), |p| (record.listed)(p));
     // Last, so that a step that is not recorded leaves no file behind.
     let writer = Writer::start(record::make(&path)?)
         .map_err(|e| format!("no thread for its record: {e}"))?;
     Ok(Ready {
         writer,
-        pipes,
+        output: Arc::new(output),
+        ends,
         named,
         facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
         path,
@@ -341,121 +358,6 @@ fn prepare(record: &Record, program: &str, span: Option<&Span>) -> Result<Ready,
 fn next_span(own: ProcessId) -> Span {
     static STEPS: AtomicU32 = AtomicU32::new(0);
     Span::step(own, STEPS.fetch_add(1, Ordering::SeqCst) + 1)
-}
-
-/// The pipes between the step and this process's output: one when both streams go to the same place, so that their order stays.
-struct Pipes {
-    out: (std::io::PipeReader, std::io::PipeWriter),
-    err: Option<(std::io::PipeReader, std::io::PipeWriter)>,
-}
-
-/// The ends this process reads.
-struct Readers(std::io::PipeReader, Option<std::io::PipeReader>);
-
-impl Pipes {
-    fn make() -> std::io::Result<Pipes> {
-        Ok(Pipes {
-            out: std::io::pipe()?,
-            err: if one_place() {
-                None
-            } else {
-                Some(std::io::pipe()?)
-            },
-        })
-    }
-
-    /// Gives `command` the ends it writes to. They close with the command, so nothing here keeps the pipe open.
-    fn give(self, command: &mut Command) -> Readers {
-        let (out, to_out) = self.out;
-        let (err, to_err) = self.err.map_or((None, None), |(r, w)| (Some(r), Some(w)));
-        match to_err.map(Ok).unwrap_or_else(|| to_out.try_clone()) {
-            Ok(to_err) => command.stderr(to_err),
-            // No second handle: the errors go where this process's own go.
-            Err(_) => command.stderr(std::process::Stdio::inherit()),
-        };
-        command.stdout(to_out);
-        Readers(out, err)
-    }
-}
-
-impl Readers {
-    fn start(self, output: &Arc<Output>) {
-        let Readers(out, err) = self;
-        output
-            .open
-            .fetch_add(1 + usize::from(err.is_some()), Ordering::SeqCst);
-        let bytes = || Arc::clone(&output.bytes);
-        let open = || Arc::clone(&output.open);
-        // Not waited for: a helper may hold the pipe for longer than the step lives ([`Output::drain`]).
-        drop(crate::runner::pump(
-            Watched::new(out, &output.builds),
-            false,
-            None,
-            bytes(),
-            None,
-            open(),
-        ));
-        if let Some(err) = err {
-            drop(crate::runner::pump(
-                Watched::new(err, &output.builds),
-                true,
-                None,
-                bytes(),
-                None,
-                open(),
-            ));
-        }
-    }
-}
-
-/// Whether this process's output and errors go to the same file, pipe or terminal.
-#[cfg(unix)]
-fn one_place() -> bool {
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::MetadataExt;
-    let of = |fd: std::os::fd::BorrowedFd<'_>| {
-        let file = std::fs::File::from(fd.try_clone_to_owned().ok()?);
-        let m = file.metadata().ok()?;
-        Some((m.dev(), m.ino()))
-    };
-    let (out, err) = (std::io::stdout(), std::io::stderr());
-    of(out.as_fd()).is_some_and(|o| Some(o) == of(err.as_fd()))
-}
-
-/// See the Unix version.
-#[cfg(windows)]
-fn one_place() -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::CompareObjectHandles;
-    let (out, err) = (std::io::stdout(), std::io::stderr());
-    // SAFETY: two handles of this process that are open as long as it runs.
-    unsafe { CompareObjectHandles(out.as_raw_handle(), err.as_raw_handle()) != 0 }
-}
-
-/// What the step printed: passed on and counted.
-#[derive(Default)]
-struct Output {
-    bytes: Arc<AtomicU64>,
-    open: Arc<AtomicUsize>,
-    builds: Arc<Builds>,
-}
-
-impl Output {
-    /// Waits for the rest of the output after the command's end.
-    fn drain(&self) {
-        let until = Instant::now() + LAST_OUTPUT;
-        let (mut seen, mut since) = (self.bytes.load(Ordering::SeqCst), Instant::now());
-        while self.open.load(Ordering::SeqCst) > 0
-            && since.elapsed() < QUIET_OUTPUT
-            && Instant::now() < until
-        {
-            std::thread::sleep(TURN);
-            let now = self.bytes.load(Ordering::SeqCst);
-            if now != seen {
-                (seen, since) = (now, Instant::now());
-            }
-        }
-    }
 }
 
 /// The wait for the command.
@@ -636,7 +538,9 @@ impl Watcher {
     fn watch(mut self, asked: &Receiver<Ask>) {
         let key = self.key.take().map(|of| {
             let (say, answer) = channel();
-            drop(std::thread::spawn(move || say.send(of())));
+            // Without the thread there is no key.
+            let thread = std::thread::Builder::new().name("launch-key".into());
+            drop(thread.spawn(move || say.send(of())));
             answer
         });
         let listed = Arc::clone(&self.listed);
@@ -685,7 +589,7 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }
         let at = SystemClock.now_micros();
-        let output = self.output.bytes.load(Ordering::SeqCst);
+        let output = self.output.bytes();
         let rest = Rest {
             left: &end.left,
             outcome: end.left_as,
@@ -710,7 +614,7 @@ impl Watcher {
             at: SystemClock.now_micros(),
             passed_ms: ms(passed),
             rows: &rows,
-            output: self.output.bytes.load(Ordering::SeqCst),
+            output: self.output.bytes(),
         });
         self.write(said);
     }

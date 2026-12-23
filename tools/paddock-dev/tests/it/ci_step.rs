@@ -140,6 +140,53 @@ fn arguments_and_output_pass_unchanged() {
     assert_eq!(end.used.output_bytes, Ok((plain.stdout.len() + plain.stderr.len()) as u64));
 }
 
+/// The command has ended, its last output is still on the way, and who reads it is slow: every byte arrives.
+#[test]
+fn the_last_output_waits_for_a_slow_reader() {
+    use std::io::Read;
+    const ALL: usize = 200 * 1024;
+    // More than the pipe to the reader holds, less than what fits on the whole way: the command can end.
+    const LATE: usize = 70 * 1024;
+    let job = Job::new();
+    let script = format!("head -c {ALL} /dev/zero");
+    let mut child = job
+        .step(true, &["--", "bash", "-c", &script])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut got = vec![0; ALL - LATE];
+    out.read_exact(&mut got).unwrap();
+    // conformance: hang-guard — stands for a reader that is busy; longer than the launcher waits for output of which nothing comes
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    out.read_to_end(&mut got).unwrap();
+    assert_eq!((got.len(), child.wait().unwrap().code()), (ALL, Some(0)));
+}
+
+/// `<step> | head -1`: the command ends by the closed pipe, as without the launcher, and what the launcher has to say has no reader either.
+#[test]
+fn a_closed_output_ends_the_command_as_without_the_launcher() {
+    let job = Job::new();
+    let run = |recorded, script: &str, to: &str| {
+        let mut c = TestCommand::new("bash");
+        c.current_dir(job.repo()).env("DEV", crate::dev_bin::PATH).env("SCRIPT", script);
+        c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+        c.env("RUNNER_TEMP", job.dir.path().join("temp"));
+        c.env("DEVKIT_RECORD", if recorded { "1" } else { "" });
+        let line = format!("\"$DEV\" ci step -- bash -c \"$SCRIPT\" {to} | head -1; echo \"${{PIPESTATUS[0]}}\"");
+        text(&c.args(["-c", &line]).output().unwrap().stdout)
+    };
+    for (script, to) in [
+        ("exec yes", ""),
+        ("exec yes >&2", "2>&1 >/dev/null"),
+        ("sleep 600 >/dev/null 2>&1 & exec yes", "2>&1"),
+    ] {
+        let (plain, recorded) = (run(false, script, to), run(true, script, to));
+        assert!(plain.starts_with("y\n") && !plain.ends_with("\n0\n"), "{plain}");
+        assert_eq!(plain, recorded, "{script}");
+    }
+}
+
 #[test]
 fn a_command_that_is_not_there_is_127() {
     let job = Job::new();
@@ -360,7 +407,11 @@ mod processes {
         paddock_proc::kill_tree(helper);
         assert!(runs, "the step waited for its helper, or ended it");
         assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "done".into()));
-        assert!(text(&out.stderr).contains("goes on"), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("goes on, but can no longer print"),
+            "{}",
+            text(&out.stderr)
+        );
     }
 
     #[test]
@@ -386,6 +437,25 @@ mod processes {
         assert!(saw.exists(), "the command was not told");
         assert!(!command.confirmed_running());
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
+    }
+
+    /// The command has ended, nobody reads its last output, and the job is stopped: the launcher ends by the stop, as the command would.
+    #[test]
+    fn a_stop_ends_a_launcher_whose_reader_does_not_read() {
+        let job = Job::new();
+        let file = job.dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec head -c {} /dev/zero", file.display(), 70 * 1024);
+        let mut child = job
+            .step(true, &["--", "bash", "-c", &script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let command = told(&file);
+        paddock_testkit::wait::wait_until("the end of the step's command", || command.has_ended());
+        let launcher = ProcessId::of(child.id()).unwrap();
+        assert!(paddock_proc::ask(launcher));
+        assert_eq!(child.wait().unwrap().signal(), Some(15));
+        assert_eq!(end_of(&job.steps()[0]), (Left::Code(0), Outcome::Cancelled));
     }
 
     #[test]

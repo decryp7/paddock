@@ -70,7 +70,7 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
   `Pid` is not its span's. A `step.start` names the process of its command the same way (`CommandSpan`). A second launcher with the same span finds the file there, runs its command and records nothing.
 - **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
   at most 256 files and 64 MiB a run and says how many it left. **Clean-up:** in CI the folder is `job-record` in the job's own `RUNNER_TEMP`, which
-  the runner removes with the job (ADR 0025), so nothing else deletes it. A record on a developer's machine does not exist yet; what makes the first one brings its entry in
+  goes with the job's folder (ADR 0025), so nothing else deletes it; after a cancelled job nobody has looked yet. A record on a developer's machine does not exist yet; what makes the first one brings its entry in
   `docs/kept-folders.toml`.
 - **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
   of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no
@@ -103,7 +103,8 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 ## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
 
 Every command still runs in the job's `Scope`. **After success,** a helper that is still running is released, not ended, and listed in the record with its program, pid and
-start: a step may start something for later steps on purpose, such as the compile cache server. The job's clean-up of 0112 ends it. That clean-up is not on main yet; until it
+start: a step may start something for later steps on purpose, such as the compile cache server. If it still holds the step's output, nobody reads that any more: on Unix
+its next line there ends it (`SIGPIPE`), so what is meant to stay writes to a file or to nothing. The job's clean-up of 0112 ends it. That clean-up is not on main yet; until it
 is, the end of the job works as today. **After a failure or a cancel** the launcher ends the tree and lists it, as 0119 says. **After a hard kill of the launcher** the
 operating system (Windows) or the guardian (Unix) ends the tree; nobody is left to list it, so the record shows a start without an end and the helpers last seen.
 
