@@ -187,7 +187,6 @@ pub fn what_if(jobs: &[Job], slots: &BTreeMap<String, usize>, change: &Change, w
                 let end = at[i].map_or(now, |(_, e)| e);
                 stopped.entry(jobs[i].run).or_insert(end);
                 waiting.retain(|w| jobs[*w].run != jobs[i].run);
-                running.retain(|r| jobs[*r].run != jobs[i].run);
                 for (t, j) in at.iter_mut().zip(jobs) {
                     if j.run == jobs[i].run
                         && let Some((_, e)) = t
@@ -308,7 +307,8 @@ mod tests {
         jobs[1].run = 2;
         let c = chain(&jobs, 1);
         assert_eq!(c.last().unwrap().cause, Cause::Slot(1, 301 * S));
-        assert_eq!(c.first().unwrap().job, 0, "the chain stays inside the run");
+        let jobs_of: Vec<usize> = c.iter().map(|l| l.job).collect();
+        assert_eq!(jobs_of, [0, 3], "the chain stays inside the run");
         jobs.remove(1);
         assert_eq!(chain(&jobs, 1).last().unwrap().cause, Cause::Unknown(301 * S));
     }

@@ -40,12 +40,18 @@ fn texts(without: &[&str]) -> Vec<String> {
 
 /// The server with the recorded runs, without those in `hidden`.
 fn server(hidden: &[u64]) -> Fake {
+    server_with(hidden, |_| {})
+}
+
+/// The same, after `edit` changed its jobs.
+fn server_with(hidden: &[u64], edit: impl Fn(&mut Vec<Value>)) -> Fake {
     let mut f = Fake::default();
     let list = |name: &str, id: &str| -> Vec<Value> {
         let all: Vec<Value> = serde_json::from_str(&read(name)).unwrap();
         all.into_iter().filter(|v| !hidden.contains(&v[id].as_u64().unwrap())).collect()
     };
-    let (jobs, mut runs) = (list("jobs.json", "run_id"), list("runs.json", "id"));
+    let (mut jobs, mut runs) = (list("jobs.json", "run_id"), list("runs.json", "id"));
+    edit(&mut jobs);
     for (n, page) in jobs.chunks(50).enumerate() {
         f.json(
             &format!("{API}/actions/jobs?limit=50&page={}", n + 1),
@@ -244,6 +250,24 @@ fn the_savings_of_a_landing_count_its_red_run_and_its_logs() {
     assert!(one.contains("trusted today not measured"), "{one}");
     assert!(text.contains("counted above: 1 of 4: 11672 (crate (windows-latest)"), "{text}");
     assert_eq!(last_json(&l)["landings"][1]["runs"][0]["run"], 11672);
+}
+
+#[test]
+fn a_machine_has_the_slots_it_showed_in_the_time_of_the_run() {
+    // Run 11672 ran hours before 11693. Five more of its Windows jobs at once say nothing about the slots 11693 had.
+    let crowd = |jobs: &mut Vec<Value>| {
+        let of = |j: &&Value| j["run_id"] == 11672 && j["name"] == "crate (windows-latest)";
+        let one = jobs.iter().find(of).unwrap().clone();
+        for n in 0..5 {
+            let mut more = one.clone();
+            more["id"] = json!(80_000 + n);
+            jobs.push(more);
+        }
+    };
+    let ask = |f: &mut Fake| last_json(&ask_last(f, 2, &[]))["landings"][1]["runs"][2].clone();
+    let (before, after) = (ask(&mut server(&[])), ask(&mut server_with(&[], crowd)));
+    assert_eq!(before["run"], 11693);
+    assert_eq!(before, after);
 }
 
 #[test]
