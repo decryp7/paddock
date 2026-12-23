@@ -3,7 +3,7 @@
 use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
 use crate::hang::{HangWatch, Verdict};
-use crate::launch::{By, Observer, Record};
+use crate::launch::{By, Observer, Record, TURN};
 use crate::lock::{Acquirer, Poll, Request, Throttle};
 use crate::log::Field;
 use crate::programs::Id;
@@ -1263,7 +1263,7 @@ fn exec(
             let _ = child.kill();
             deadline = None;
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(TURN);
     };
     quiet_cell.set(
         hang.as_ref()
@@ -1307,7 +1307,7 @@ fn exec(
                 );
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(TURN);
         }
         if closed() {
             for p in pumps {

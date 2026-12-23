@@ -2,7 +2,9 @@
 //! be judged. Fake load, real files in a temp folder; the other "running" step is a real process (the count goes by identity).
 use crate::helpers::*;
 use paddock_proc::ProcessId;
-use paddock_throttle::runner::{LOW_MEMORY_MB, RunOpts, admit};
+use paddock_throttle::runner::{LOW_MEMORY_MB, RunOpts, admit, run};
+use paddock_throttle::safe::Argv;
+use std::time::{Duration, Instant};
 
 fn opts() -> RunOpts {
     RunOpts {
@@ -95,4 +97,34 @@ fn with_enough_memory_nothing_is_warned_but_the_record_still_has_the_figures() {
         record.contains(&format!("\"AvailableMemoryMb\":{LOW_MEMORY_MB}")),
         "{record}"
     );
+}
+
+/// A typed command of a few milliseconds must not wait for the next look of a slow loop. One quick start out of many proves it, so a
+/// loaded machine makes this test longer and never red: a loop that sleeps longer than the limit cannot give a single one.
+#[test]
+fn a_short_command_costs_little_more_than_the_command() {
+    const MORE: Duration = Duration::from_millis(15);
+    let rig = Rig::new();
+    let mut cfg = rig.cfg();
+    cfg.queue = false;
+    let a = rig.agent_with(43, cfg);
+    let me = std::env::current_exe().unwrap();
+    let words = [me.to_str().unwrap(), "--exact", "no_test_has_this_name"];
+    let mut least = Duration::MAX;
+    for _ in 0..200 {
+        let from = Instant::now();
+        let alone = paddock_testkit::TestCommand::new(words[0])
+            .args(&words[1..])
+            .output()
+            .unwrap();
+        let took = from.elapsed();
+        assert!(alone.status.success());
+        let from = Instant::now();
+        assert_eq!(run(&a.h, req("N"), &Argv::new(words), opts(), &|| None), 0);
+        least = least.min(from.elapsed().saturating_sub(took));
+        if least < MORE {
+            return;
+        }
+    }
+    panic!("the least a run added to the command is {least:?}");
 }
