@@ -505,6 +505,22 @@ mod platform {
             }
         }
 
+        /// The fault itself, without [`Pipe::end`]: a server end that is only dropped lives on in its pending write. The client gets all
+        /// of it afterwards, far more than the pipe's buffer holds.
+        #[tokio::test]
+        async fn control_a_dropped_server_end_lives_on_in_its_pending_write() {
+            let len = 1024 * 1024;
+            let (pipe, mut server, mut client) = served("dropped").await;
+            let connected = instances(&pipe);
+            server.write_all(&vec![7u8; len]).await.unwrap();
+            drop(server);
+            assert_eq!(instances(&pipe), connected, "the pending write holds the instance");
+            let got = tokio::task::spawn_blocking(move || client.read_exact(&mut vec![0u8; len]))
+                .await
+                .unwrap();
+            got.expect("the write of the dropped end went on");
+        }
+
         /// The control: a client that reads gets every byte, one that reads only after the end too.
         #[tokio::test]
         async fn a_client_that_reads_loses_nothing() {
