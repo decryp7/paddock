@@ -154,7 +154,10 @@ fn sweep_bash_tmp(ctx: &Ctx, io: &mut Sinks<'_>, asked: Option<&str>) -> R<()> {
     let Some(declared) = declared_tmp(&work_root(&job_temp(ctx)?)) else {
         return Ok(());
     };
-    let (Ok(real), Ok(want)) = (std::fs::canonicalize(tmp), std::fs::canonicalize(&declared)) else {
+    let (Ok(real), Ok(want)) = (
+        paddock_env::winpath::real(Path::new(tmp)),
+        paddock_env::winpath::real(Path::new(&declared)),
+    ) else {
         return Ok(());
     };
     let linked = std::fs::symlink_metadata(&declared).is_ok_and(|m| is_link(&m));
@@ -708,6 +711,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_declared_folder_that_is_itself_a_link_is_not_cleaned() {
         let d = tempfile::tempdir().unwrap();
         let c = windows_ctx(d.path());
@@ -715,12 +719,9 @@ mod tests {
         std::fs::create_dir_all(&account).unwrap();
         std::fs::write(account.join("old"), "x").unwrap();
         age(&account.join("old"), 30);
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&account, d.path().join("tmp")).unwrap();
-            sweep_says(&c, Some(d.path().join("tmp").to_str().unwrap()));
-            assert!(account.join("old").exists(), "the link points at somebody else's folder");
-        }
+        std::os::unix::fs::symlink(&account, d.path().join("tmp")).unwrap();
+        sweep_says(&c, Some(d.path().join("tmp").to_str().unwrap()));
+        assert!(account.join("old").exists(), "the link points at somebody else's folder");
     }
 
     #[test]
