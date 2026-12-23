@@ -349,6 +349,9 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   its programs are not measured, the record is not whole: its record did not arrive, only its steps, through its log\n";
     assert!(text.starts_with(want), "{text}");
+    let twice =
+        "not measured whether there is any recorded result or step: no job record was read; not read: 1 (crate (windows): only its steps)";
+    assert!(text.contains(twice), "{text}");
     // What any program can print is no record: outside the part of the record step, of another run or job, or of two jobs at once.
     let first = printed.lines().next().unwrap();
     let build = printed.replace("\"Build\"", "\"Made up\"");

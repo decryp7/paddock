@@ -269,8 +269,15 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .filter_map(|(j, p)| Some((j.name.as_str(), p.as_ref().ok()?)))
         .collect();
     let again = reused::again(&known);
-    let without = of.iter().zip(&found).filter(|(_, p)| p.is_err()).map(|(j, _)| j.name.clone());
-    let looked = Looked::at(known.len(), "job record", "job records").without(without);
+    // A step without its programs is without what it reused as well: such a job was compared only by its steps.
+    let whole = |p: &JobPrograms| p.steps.iter().all(|s| s.gap.is_none());
+    let without = of.iter().zip(&found).filter_map(|(j, p)| match p {
+        Ok(p) if whole(p) => None,
+        Ok(_) => Some(format!("{}: only its steps", j.name)),
+        Err(_) => Some(j.name.clone()),
+    });
+    let read = known.iter().filter(|(_, p)| whole(p)).count();
+    let looked = Looked::at(read, "job record", "job records").without(without);
     text.extend(reused::again_lines(&again, &looked));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
     Ok((
