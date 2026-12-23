@@ -32,9 +32,59 @@
    "hash": "7013f0dc80f4f11f"
   },
   {
+   "file": "apps/debrief/app/src/app/live/rules.spec.ts",
+   "line": 22,
+   "hash": "1976a64f6b3a590e"
+  },
+  {
+   "file": "apps/debrief/app/src/app/markers/marker-editor.spec.ts",
+   "line": 14,
+   "hash": "1976a64f6b3a590e"
+  },
+  {
+   "file": "apps/debrief/app/src/app/markers/marker-overrides.spec.ts",
+   "line": 15,
+   "hash": "1976a64f6b3a590e"
+  },
+  {
    "file": "apps/debrief/app/src/app/markers/markers-manager.spec.ts",
    "line": 19,
    "hash": "1976a64f6b3a590e"
+  },
+  {
+   "file": "apps/debrief/app/src/app/plugins-panel/plugin-packages.spec.ts",
+   "line": 260,
+   "hash": "e891704f63bdac48"
+  },
+  {
+   "file": "apps/debrief/app/src/app/problems/problems.spec.ts",
+   "line": 327,
+   "hash": "c52ea8c0ecc3c491"
+  },
+  {
+   "file": "apps/debrief/app/src/app/problems/problems.spec.ts",
+   "line": 363,
+   "hash": "f57b3203c747cb46"
+  },
+  {
+   "file": "apps/debrief/app/src/app/profile/pipeline-editor.spec.ts",
+   "line": 14,
+   "hash": "1976a64f6b3a590e"
+  },
+  {
+   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
+   "line": 22,
+   "hash": "1976a64f6b3a590e"
+  },
+  {
+   "file": "apps/debrief/app/src/app/settings/parsers/parsers-settings.spec.ts",
+   "line": 70,
+   "hash": "9253563be7dc7981"
+  },
+  {
+   "file": "apps/debrief/app/src/app/settings/parsers/parsers-settings.spec.ts",
+   "line": 114,
+   "hash": "59f860a82b144e05"
   },
   {
    "file": "apps/debrief/crates/debrief-ai/src/browser/gentle.rs",

@@ -19,18 +19,16 @@ pub struct LightKind {
 }
 
 /// THE table of light kinds.
-pub const KINDS: &[LightKind] = &[
-    LightKind {
-        name: "tsc-no-emit",
-        // One project, not a build of many: `-b` and `--build` take references along.
-        matches: |p, a| {
-            p == "tsc"
-                && a.contains(&"--noEmit")
-                && !a.iter().any(|x| matches!(*x, "-b" | "--build" | "-w" | "--watch"))
-                && a.iter().filter(|x| matches!(**x, "-p" | "--project")).count() <= 1
-        },
+pub const KINDS: &[LightKind] = &[LightKind {
+    name: "tsc-no-emit",
+    // One project, not a build of many: `-b` and `--build` take references along.
+    matches: |p, a| {
+        p == "tsc"
+            && a.contains(&"--noEmit")
+            && !a.iter().any(|x| matches!(*x, "-b" | "--build" | "-w" | "--watch"))
+            && a.iter().filter(|x| matches!(**x, "-p" | "--project")).count() <= 1
     },
-];
+}];
 
 /// The program's own name and its arguments, `npx`, a folder and `--no-install` left off: `npx --no-install tsc --noEmit` and
 /// `./node_modules/.bin/tsc --noEmit` are both `tsc` with `["--noEmit"]`.

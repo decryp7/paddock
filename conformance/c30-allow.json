@@ -86,6 +86,11 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
+      "path": "apps/debrief/app/src/app/diagnostics/diagnostics.spec.ts",
+      "site": "expect(performance.now() - started).toBeLessThan(50);",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
       "path": "apps/debrief/crates/chromium-driver/src/launch.rs",
       "site": "assert!(start.elapsed() < Duration::from_secs(5), \"bounded\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"

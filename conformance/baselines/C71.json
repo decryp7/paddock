@@ -97,9 +97,89 @@
    "hash": "f1c0c2c8d8033d79"
   },
   {
+   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
+   "line": 11,
+   "hash": "2aced7bcbd1ee581"
+  },
+  {
+   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
+   "line": 93,
+   "hash": "410135ff4cf53d15"
+  },
+  {
+   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
+   "line": 111,
+   "hash": "410135ff4cf53d15"
+  },
+  {
+   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
+   "line": 121,
+   "hash": "410135ff4cf53d15"
+  },
+  {
+   "file": "apps/debrief/app/src/app/diagnostics/diagnostics-report.spec.ts",
+   "line": 72,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/debrief/app/src/app/diagnostics/diagnostics.spec.ts",
+   "line": 192,
+   "hash": "64bbf516d7b23e4c"
+  },
+  {
+   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
+   "line": 76,
+   "hash": "60d32527432c823a"
+  },
+  {
+   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
+   "line": 153,
+   "hash": "38e036ad075a5d0e"
+  },
+  {
+   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
+   "line": 269,
+   "hash": "bd0f1f08913a6c7f"
+  },
+  {
+   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
+   "line": 299,
+   "hash": "38e036ad075a5d0e"
+  },
+  {
    "file": "apps/debrief/app/src/app/dock/dock-ui.spec.ts",
    "line": 256,
    "hash": "a6216afc9af9efed"
+  },
+  {
+   "file": "apps/debrief/app/src/app/export/export.spec.ts",
+   "line": 70,
+   "hash": "a6216afc9af9efed"
+  },
+  {
+   "file": "apps/debrief/app/src/app/export/export.spec.ts",
+   "line": 138,
+   "hash": "a6216afc9af9efed"
+  },
+  {
+   "file": "apps/debrief/app/src/app/format/format-wizard.spec.ts",
+   "line": 54,
+   "hash": "a6216afc9af9efed"
+  },
+  {
+   "file": "apps/debrief/app/src/app/live/rules.spec.ts",
+   "line": 225,
+   "hash": "5ed9deef8e1afb51"
+  },
+  {
+   "file": "apps/debrief/app/src/app/markers/marker-editor.spec.ts",
+   "line": 29,
+   "hash": "a6216afc9af9efed"
+  },
+  {
+   "file": "apps/debrief/app/src/app/plugins/registry/registry.spec.ts",
+   "line": 214,
+   "hash": "c06b5cfb0d6320f6"
   },
   {
    "file": "apps/debrief/app/src/app/popout/popout-shell.spec.ts",
@@ -107,9 +187,114 @@
    "hash": "04921d8fdbaf8b3b"
   },
   {
+   "file": "apps/debrief/app/src/app/profile/pipeline-editor.spec.ts",
+   "line": 19,
+   "hash": "9aec2f9f031a11de"
+  },
+  {
+   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
+   "line": 45,
+   "hash": "9aec2f9f031a11de"
+  },
+  {
+   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
+   "line": 331,
+   "hash": "aecc6c0327bf078d"
+  },
+  {
+   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
+   "line": 381,
+   "hash": "aecc6c0327bf078d"
+  },
+  {
+   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
+   "line": 388,
+   "hash": "aecc6c0327bf078d"
+  },
+  {
+   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
+   "line": 356,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
+   "line": 590,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
+   "line": 595,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
+   "line": 600,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/debrief/app/src/app/settings/parsers/parser-editor.spec.ts",
+   "line": 35,
+   "hash": "dda583ba323cf35b"
+  },
+  {
    "file": "apps/debrief/app/src/app/share/redacted-copy/redacted-copy.spec.ts",
    "line": 156,
    "hash": "901465101d00d956"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 36,
+   "hash": "2aced7bcbd1ee581"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 113,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 127,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 132,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 152,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 180,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 185,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 209,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
+   "line": 228,
+   "hash": "c859e41bfd3d6721"
+  },
+  {
+   "file": "apps/debrief/app/src/app/ui/ui.spec.ts",
+   "line": 149,
+   "hash": "6460a11b205cdcd7"
+  },
+  {
+   "file": "apps/debrief/app/src/app/ui/ui.spec.ts",
+   "line": 154,
+   "hash": "6460a11b205cdcd7"
   },
   {
    "file": "apps/debrief/app/src/app/undo/integration.spec.ts",
@@ -787,6 +972,41 @@
    "hash": "cc501dc96ff7a6de"
   },
   {
+   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
+   "line": 36,
+   "hash": "2120f4a78d7eaac1"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
+   "line": 37,
+   "hash": "e226e1510bfa8756"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
+   "line": 138,
+   "hash": "cc501dc96ff7a6de"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
+   "line": 146,
+   "hash": "cf9e622456b95bd5"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/lookup/lookup-dialogs.spec.ts",
+   "line": 25,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/lookup/lookup-dialogs.spec.ts",
+   "line": 141,
+   "hash": "12110a956d013a5e"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/lookup/lookup-dialogs.spec.ts",
+   "line": 147,
+   "hash": "30577aeef0bf033a"
+  },
+  {
    "file": "apps/dyno/app/src/app/state/counters.store.spec.ts",
    "line": 186,
    "hash": "fab39cd8206d4975"
@@ -992,6 +1212,11 @@
    "hash": "6460a11b205cdcd7"
   },
   {
+   "file": "apps/pitwall/app/src/app/features/engines/engines.spec.ts",
+   "line": 16,
+   "hash": "4e187930ab65a393"
+  },
+  {
    "file": "apps/pitwall/app/src/app/features/models/models-page.spec.ts",
    "line": 21,
    "hash": "4e187930ab65a393"
@@ -1010,6 +1235,16 @@
    "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
    "line": 250,
    "hash": "4cd148b7e2b31d74"
+  },
+  {
+   "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",
+   "line": 181,
+   "hash": "6460a11b205cdcd7"
+  },
+  {
+   "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",
+   "line": 186,
+   "hash": "6460a11b205cdcd7"
   },
   {
    "file": "apps/pitwall/crates/pitwall-loopback/src/lib.rs",
@@ -1045,6 +1280,11 @@
    "file": "apps/spotter/app/src-tauri/src/notifier.rs",
    "line": 414,
    "hash": "d5ce0e933c64b2e6"
+  },
+  {
+   "file": "apps/spotter/app/src/app/features/editor/editor-page.spec.ts",
+   "line": 135,
+   "hash": "8a73f1d04ac07a3b"
   },
   {
    "file": "apps/spotter/app/src/app/features/editor/editor.store.spec.ts",
@@ -1202,6 +1442,46 @@
    "hash": "ad246e7f5236447e"
   },
   {
+   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
+   "line": 130,
+   "hash": "7a832cae47a10021"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
+   "line": 872,
+   "hash": "7a832cae47a10021"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
+   "line": 1120,
+   "hash": "7a832cae47a10021"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
+   "line": 1125,
+   "hash": "7a832cae47a10021"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
+   "line": 1198,
+   "hash": "aa8592874558596f"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/menu/src/native-menu.spec.ts",
+   "line": 89,
+   "hash": "ea58e9483a60936f"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/notify/src/backends.spec.ts",
+   "line": 206,
+   "hash": "6460a11b205cdcd7"
+  },
+  {
+   "file": "ui/projects/paddock-ui/shell/testing/src/dialog-harness.spec.ts",
+   "line": 152,
+   "hash": "ab9d8431b9a1bb49"
+  },
+  {
    "file": "ui/projects/paddock-ui/widgets/src/widgets.spec.ts",
    "line": 758,
    "hash": "a6216afc9af9efed"
@@ -1210,6 +1490,11 @@
    "file": "ui/projects/paddock-ui/widgets/src/widgets.spec.ts",
    "line": 912,
    "hash": "a6216afc9af9efed"
+  },
+  {
+   "file": "ui/projects/paddock-ui/workbench/panels/src/ghost-session.spec.ts",
+   "line": 27,
+   "hash": "ba5233e83fdf412d"
   }
  ]
 }
