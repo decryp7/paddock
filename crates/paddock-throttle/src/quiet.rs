@@ -89,13 +89,13 @@ pub fn classify(args: &[String]) -> Class {
     }
 }
 
-/// Whether the limits below are still a guess from a few runs (they are 10 times the measured maximum, at least [`FLOOR_SECS`]), until
-/// `throttle quiet-report` shows enough runs to set them from evidence. The figures and their basis are in docs/benchmarks.md,
-/// "Throttle hang detector default".
+/// Whether the limits below are still a guess: every one is [`FLOOR_SECS`], twice the limit before it. The longest silence of a good step
+/// is not known, because two waits for a lock were ended at that older limit. It stays so until `throttle quiet-report` shows enough runs
+/// to set them from evidence. The figures are in docs/benchmarks.md, "Throttle hang detector default" and "Longest silence of a heavy step".
 pub const PROVISIONAL: bool = true;
 
 /// What the limits rest on, said in the line of a run ended by the detector (ER-27).
-pub const BASIS: &str = "provisional: 10 x the longest measured quiet gap, at least 30 min; docs/benchmarks.md, Throttle hang detector default";
+pub const BASIS: &str = "provisional: 30 min, the longest silence of a good step is not known; docs/benchmarks.md, Longest silence of a heavy step";
 
 /// The least a default limit is while it is provisional: a few sample runs on a quiet machine understate the worst gap.
 pub const FLOOR_SECS: u64 = 30 * 60;
@@ -166,7 +166,7 @@ impl Report {
             "quiet gaps (no output and no CPU) of {} finished runs; limits are {}",
             self.records,
             if PROVISIONAL {
-                "provisional (10 x the measured maximum, at least 30 min)"
+                "provisional (30 min; the longest silence of a good step is not known)"
             } else {
                 "set from these figures"
             }

@@ -6,8 +6,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### The record of the programs a CI step runs: its contract (ADR 0118, amendment of 2026-12-22; ADR 0131, both Proposed)
 
-- `paddock_throttle::programs`: the types of `programs.clef` and of the facts file, and a strict reader. Another format version, an unknown key
-  or a missing one is refused by name; a step with a missing line is not whole. Nothing writes a record yet.
+- `paddock_throttle::programs`: the types of a step's record (`<folder>/<TraceId>/programs-<SpanId>.clef`, one file for each launcher) and of the
+  facts file, and a strict reader of a run. Another format version, an unknown key or a missing one is refused by name; a step with a missing
+  line, or a program without its start or end, is not whole. Nothing writes a record yet.
 - `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
   (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
 

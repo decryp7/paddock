@@ -28,7 +28,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    not reach, get `ci step` by hand. No shim on `PATH` in CI: it misses `npm` on Windows (a `.cmd` file) and full paths, and it can turn a green step red.
 2. **It never changes the command's result.** If the recorder can't start, crashes or can't write, the command goes on and the view says "not measured". Records are
    written on a second thread.
-3. **Two forms.** `record.json`, the job's result, stays JSON (built, read by the green verdict). What happens over time is CLEF lines in `programs.clef`: `Event`,
+3. **Two forms.** `record.json`, the job's result, stays JSON (built, read by the green verdict). What happens over time is CLEF lines, a file for each step (`programs-<SpanId>.clef`): `Event`,
    `TraceId`, `SpanId`, `ParentSpanId`, job, step, program, exit, outcome, duration, CPU, idle time, peak memory, bytes read, written and printed, longest quiet stretch, and
    `Key`, `KeyKind`, `ReusedFrom`, `Reason`. All fields are there from the first version. A value that can't be read is `null` with a reason, never 0 (ER-33).
    The last line counts the lines. The contract below is exact.
@@ -58,32 +58,44 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 | `sample`, every 5 s | `CoresBusy`, `FreeBytes`, `Pressure`, `OtherCores` |
 | `reuse` | `Key`, `KeyKind`, `Hit`, `ReusedFrom`, `Reason` |
 | `service` | `Service`, `Tries`, `DurationMs`, `Answer` |
+| `build` | `Program`, `Built`, `Fresh`, `Stale` |
 | `record.end` | `Lines`, `Dropped` |
 
-- **Version and strictness.** Every line carries `V`, now 1. A record of another version is refused as a whole, naming both versions. An unknown event or key, a
+- **Version and strictness.** Every line carries `V`, now 1. A file of another version is refused as a whole, naming both versions. An unknown event or key, a
   missing key or a wrong value refuses the line, and its step is not whole. Skipping unknown keys was the other choice: then a misspelled key reads as
   "not measured" for ever. The price: a new key raises `V`, and records up to 14 days old need the tool of their commit, unless the reader keeps the older version.
-- **One step, one launcher, one stretch of lines:** from `step.start` to `record.end`, whose `Lines` counts those before it. Steps follow one another in a job's file and never
-  mix; a launcher that runs beside another writes its own file, and a job begins a new one. **Whole** is a step whose last line before `record.end` is its only
-  `step.end`, whose count is right, and whose every line has the job, step and span of its `step.start`; any other is "not measured", and the other steps stay good. A file with two
-  `TraceId`s is refused. A launcher writes a line break first when the file does not end with one (`before_first_line`), so the half line of a killed one does not hide the next
-  step. "Whole" is said of a step, not of the file: a file cut between two steps only looks shorter, so a view compares it with the job's list of steps.
+- **One launcher, one step, one file:** `<folder>/<TraceId>/programs-<SpanId of the step>.clef` (`file_of`), made new and never appended to. So a launcher inside another
+  (`ci step -- ./dev ci run`) or beside it never writes into a file of another. `TraceId` and `SpanId` begin and end with a letter or digit, so both are plain names on every system;
+  how a launcher builds them is its own business, they only have to be unique within the run. A second launcher with the same span finds the file there, runs its command and records nothing.
+- **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
+  at most 256 files and 64 MiB a run and says how many it left. **Clean-up of old run folders:** `job-record` in CI, which removes its own after the upload and any older than 14 days beside it;
+  `./dev disk clean` on a developer's machine, by the folder's entry in `docs/kept-folders.toml`. Both come with the launcher (part B), which is the first to make the folder.
+- **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
+  of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no
+  trace, so a view compares the steps with the job's list.
+- **A program in two files is counted once.** An outer launcher also sees what the inner one started, under the same `SpanId`; the innermost whole step has it (`RunRecord::programs`). The numbers of a
+  `step.end` cover everything below that step, so steps inside one another are never added up.
 - **Not read is `null` with `<Key>Why`,** one of six words: `not offered`, `not allowed`, `gone before a look`, `still running`, `switched off`, `reading failed`. The word list is closed,
   so no path or message gets in this way.
 - **Names.** `Program` is a file name listed in `docs/runs.toml`; one function makes it (`Program::of`) and writes `other` for the rest. `Service` and `KeyKind` are lower-case
-  words with hyphens and no dot, so never an address. `Step` is the name given to the launcher, never the command; `Job` is the job's name. Both are text a person wrote: the type
-  refuses the marks of a command, a path, an address or a setting and any word over 32 characters, and `unnamed` stands for a title that is missing or does not fit. It cannot know
-  a short secret in plain words.
+  words with hyphens and no dot, so never an address. `Step` is the name given to the launcher, never the command; `Job` is the job's name. Both are text a person wrote: a word with
+  the marks of a command, a path, an address or a setting, or over 32 characters, becomes `?` (`Build ./dev` is `Build ?`), and `unnamed` stands for a title of which no word is left. A view sends the names of the
+  job's list of steps through the same function (`Title::given`) before it compares; two steps can then have one title. The type cannot know a short secret in plain words.
 - **Kind** of a step, given by its caller: `setup`, `compile`, `test`, `check`, `installer`, `other` (also when nothing was given). A view sums time by it, not by the program: `npm`
   installs, builds and tests.
 - **Outcomes:** `ok` (code 0), `failed` (another code, or a signal), `not known` (it ended and nobody could read how, as below the step's command on some systems), `cancelled`,
-  `ended with its step` (the step had failed), `ended by judge`, `released` (still running). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence` or `spin`, also when the judge only reports.
-- **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse` or `service` lines without place (`TraceId` to `Step`); the launcher
+  `ended with its step` (the step had failed), `ended by judge`, `released` (still running). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence`, `spin` or
+  `waiting`, also when the judge only reports. **`waiting`** is silence over the limit with a proof that still holds at the look: throttle's own status says the program waits in its queue, or the last thing it printed is
+  cargo's "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It never ends a program; the job's own limit ends a wait that never does.
+- **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service` or `build` lines without place (`TraceId` to `Step`); the launcher
   adds the place and counts a refused line, and each one past 2 MiB, in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
-- **Bounds:** 2 MiB a file, 4 KiB a line. A step may use half of what is free beside the room of 40 steps for `step.start`, `step.end` and `record.end` (`Room`). Past its share,
-  program lines are left out first, then samples and facts, all counted in `Dropped`: a step that starts 3,324 programs loses some of their lines and nothing else. With `Dropped`
-  over 0, a program without an end is not known, not still running.
+- **Why a build took longer** is in `build` and the samples: how many packages were built, how many were fresh, and why the first of them was not (`source`, `dependency`, `settings`, `environment`,
+  `not built before`, `other`, `nothing`), beside the cores other programs used. cargo prints a line for each package it builds; the fresh ones and the reason only with `--verbose`, or `fresh` in its
+  JSON messages. What was not asked for is `null` with `not offered`.
+- **Bounds:** 2 MiB a file, 4 KiB a line. Beside the room for `step.start`, `step.end` and `record.end`, programs have six eighths of a file, samples one (more than an hour, one every 5 s) and facts one (`Room`). The
+  start of a program keeps the room for its end, so an end is written exactly when its start was, however late it comes. What does not fit is counted in `Dropped`, also an end whose start was left out:
+  `Lines` and `Dropped` together are everything that was offered. The launcher asks before it hands a line to its writer, so nothing gets lost after that.
 
 ## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
 
@@ -101,7 +113,7 @@ Decision 440 salvages WP-13 to WP-16 from the local branch `feat/adr0112-wp1-own
 | WP-13 file sink, common fields, ids | still salvaged under 440; its three `PADDOCK_LOG_*` ids become `DEVKIT_RUN_ID` and `DEVKIT_PARENT_ID` | 0.5, stays in 440 |
 | WP-14 output tee | not salvaged: decision 4. Its masking code and tests (multi-line values, values masked before a cut) are the start of step 3 | 0.5, leaves 440 |
 | WP-15 log bundle, merged view, upload | not salvaged: decision 5 and `runs log` | 0.75, leaves 440 |
-| WP-16 log schema, generated check | still salvaged under 440, with the fields of this text; `programs.clef` is checked by it when it lands, by step 2's tests until then | 1.25, stays in 440 |
+| WP-16 log schema, generated check | still salvaged under 440, with the fields of this text; the record of the programs is checked by it when it lands, by step 2's tests until then | 1.25, stays in 440 |
 
 **No hour counts twice.** The 1.25 days of WP-14 and WP-15 and the 0.5 day of 0119 WP-13 leave the 17.5 to 19.5 days of decision 439, because steps 2 to 4 do that work.
 That estimate gave the CI part only as a wide guess (3 to 5 days), so the new sum is a guess too: about 15.75 to 17.75.

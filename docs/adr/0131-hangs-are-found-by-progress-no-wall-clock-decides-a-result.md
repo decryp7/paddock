@@ -79,8 +79,9 @@ value; numbers only, no names; [benchmarks](../benchmarks.md#longest-silence-of-
 | Cause, in the four that were read | cargo waited for its package cache or its build folder, which another cargo held |
 
 5 minutes would have ended 15 good steps in eight days, and the machine was not to blame in any of the four. **The longest silence is not
-known:** the limit was 15 minutes on that day, so 864 s is the longest that it let through, and two waits for a lock were cut at 901 s. 30
-minutes is twice that limit and what a waiting cargo needed at least; it is a start, not twice a measured maximum. In CI only silence in the output can be read so far: at most 411 s in three runs. For a single test nothing is measured;
+known:** the limit was 15 minutes on that day, so 864 s is the longest that it let through, and two waits for a lock were cut at 901 s: what those needed is known only as more than 901 s. 30
+minutes is twice the old limit; it is a start, not twice a measured maximum. A proven wait for a lock is judged `waiting`, not `silence`. The limits end nothing before they are proven:
+part F adds a check that refuses `mode = "end"` in `docs/runs.toml` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. For a single test nothing is measured;
 15 minutes is what C114 gives it today, so nothing gets stricter unmeasured. The launcher records the longest silence of every step
 and test; a value comes down with that number beside it.
 

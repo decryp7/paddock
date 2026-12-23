@@ -1,14 +1,21 @@
-//! A whole record: its steps, and for each whether every line it wrote is there.
+//! The record of a run: its steps, and for each whether every line it wrote is there.
 //!
-//! "Whole" is said of a step, never of the file: a file cut between two steps looks like a shorter one. A view compares the steps with the
-//! job's own list of them.
+//! "Whole" is said of a step, never of the run: a step whose launcher wrote no file at all is missing without a trace. A view compares the
+//! steps with the job's own list of them.
 
-use super::{Event, FactLine, Line, MAX_BYTES, Place, Refusal};
+use super::{End, Event, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Start, file_of, span_of};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// The most files of one run that are read, and the most bytes in all of them: a landing has about a hundred steps.
+pub const MAX_FILES: usize = 256;
+/// See [`MAX_FILES`].
+pub const MAX_RUN_BYTES: u64 = 64 << 20;
 
 /// The record of one step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepRecord {
-    /// The lines that were read, `record.end` left out.
+    /// The lines that were read, `record.end` left out, in the order of the file.
     pub lines: Vec<Line>,
     /// Lines the writer left out on purpose and counted. The rest is still right; a view says how many are not shown.
     pub dropped: u64,
@@ -22,84 +29,87 @@ impl StepRecord {
         self.why.is_none()
     }
 
+    /// Where the step belongs, by its first line.
+    pub fn place(&self) -> Option<&Place> {
+        self.lines.first().map(|l| &l.place)
+    }
+
     /// Keeps the first reason.
     fn blame(&mut self, why: String) {
         self.why.get_or_insert(why);
     }
 }
 
-/// The step that is being read.
+/// What the lines so far say about the next one.
 #[derive(Default)]
-struct Open {
-    record: StepRecord,
-    /// The lines so far, the refused ones too.
-    count: u64,
+struct Seen {
+    /// The place of `step.start`.
+    own: Option<Place>,
+    /// Each program that started, and whether it has ended.
+    programs: BTreeMap<Id, (Place, bool)>,
+    step_end: bool,
+    record_end: bool,
 }
 
-impl Open {
-    /// Judges a line that is not `record.end` by the step's first line and by what must not come after its end.
-    fn take(&mut self, n: usize, line: Line) {
-        let why = match self.record.lines.first() {
-            None if matches!(line.event, Event::StepStart(..)) => None,
-            None => Some("this line belongs to no `step.start` before it".to_string()),
-            Some(first) => {
-                foreign(&first.place, &line).map(|key| format!("`{key}` is not the step's own"))
-            }
+impl Seen {
+    /// Why `line` does not belong here; `count` lines were before it.
+    fn fault(&mut self, line: &Line, count: u64) -> Option<String> {
+        if self.record_end {
+            return Some("a line after `record.end`".into());
+        }
+        let Some(own) = &self.own else {
+            self.own = Some(line.place.clone());
+            let start = matches!(line.event, Event::StepStart(..));
+            return (!start).then(|| "the record does not begin with `step.start`".into());
         };
-        if let Some(why) = why {
-            self.record.blame(format!("line {n}: {why}"));
+        if let Some(key) = foreign(own, line) {
+            return Some(format!("`{key}` is not the step's own"));
         }
-        if self.ended() {
-            self.record
-                .blame(format!("line {n}: a line after `step.end`"));
+        let program = || format!("the program {}", line.place.span.as_str());
+        match &line.event {
+            Event::RecordEnd { lines, .. } => {
+                self.record_end = true;
+                let open = self.programs.iter().find(|(_, (_, ended))| !ended);
+                if *lines != count {
+                    Some(format!("the step wrote {lines} lines and {count} are here"))
+                } else if !self.step_end {
+                    Some("the step has no `step.end`: its result is not known".into())
+                } else {
+                    open.map(|(span, _)| format!("the program {} has no end", span.as_str()))
+                }
+            }
+            _ if self.step_end => Some("a line after `step.end`".into()),
+            Event::StepStart(..) => Some("a second `step.start`".into()),
+            Event::StepEnd(_) => {
+                self.step_end = true;
+                None
+            }
+            Event::ProgramStart(_) => {
+                let new = (line.place.clone(), false);
+                let before = self.programs.insert(line.place.span.clone(), new);
+                before.map(|_| format!("{} starts twice", program()))
+            }
+            Event::ProgramEnd(_) => match self.programs.get_mut(&line.place.span) {
+                None => Some(format!("{} ends without a start", program())),
+                Some((_, true)) => Some(format!("{} ends twice", program())),
+                Some((place, ended)) => {
+                    *ended = true;
+                    (*place != line.place)
+                        .then(|| format!("{} has another parent at its end", program()))
+                }
+            },
+            Event::Sample(_) | Event::Fact(_) => None,
         }
-        self.record.lines.push(line);
-    }
-
-    /// Whether the newest line is the step's end.
-    fn ended(&self) -> bool {
-        matches!(self.record.lines.last(), Some(l) if matches!(l.event, Event::StepEnd(_)))
-    }
-
-    fn close(mut self, n: usize, line: &Line, (lines, dropped): (u64, u64)) -> StepRecord {
-        let step = &mut self.record;
-        if lines != self.count {
-            step.blame(format!(
-                "line {n}: the step wrote {lines} lines and {} are here",
-                self.count
-            ));
-        }
-        match step.lines.first().map(|first| foreign(&first.place, line)) {
-            None => step.blame(format!(
-                "line {n}: this end belongs to no `step.start` before it"
-            )),
-            Some(Some(key)) => step.blame(format!("line {n}: `{key}` is not the step's own")),
-            Some(None) => {}
-        }
-        if !self.ended() {
-            self.record.blame(format!(
-                "line {n}: the step has no `step.end`: its result is not known"
-            ));
-        }
-        self.record.dropped = dropped;
-        self.record
-    }
-
-    /// A step whose `record.end` is missing.
-    fn unfinished(mut self) -> StepRecord {
-        self.record.blame(
-            "the step has no `record.end`: its launcher was ended, or the file is cut".into(),
-        );
-        self.record
     }
 }
 
-/// The key by which `line`, of the same run, does not belong to the step that `step.start` placed at `own`. A program has a span of its own and names the
+/// The key by which `line` does not belong to the step that `step.start` placed at `own`. A program has a span of its own and names the
 /// one that started it; every other line has the step's.
 fn foreign(own: &Place, line: &Line) -> Option<&'static str> {
     let p = &line.place;
     let program = matches!(line.event, Event::ProgramStart(_) | Event::ProgramEnd(_));
     let wrong = [
+        ("TraceId", p.trace != own.trace),
         ("Job", p.job != own.job),
         ("Step", p.step != own.step),
         ("SpanId", (p.span == own.span) == program),
@@ -111,55 +121,186 @@ fn foreign(own: &Place, line: &Line) -> Option<&'static str> {
         .map(|(key, _)| key)
 }
 
-/// The steps of a record, in the order of the file. `Err` when nothing in it can be used: it is empty, too large, holds lines of two runs
-/// (a file left behind by an earlier job), or a line has another format version.
-pub fn read_all(bytes: &[u8]) -> Result<Vec<StepRecord>, String> {
+/// The step of one file, which stands in the folder of the run `trace` under the name of `span`. `Err` when nothing in it can be used: it
+/// is empty or too large, or a line has another format version.
+pub fn read_step(trace: &Id, span: &Id, bytes: &[u8]) -> Result<StepRecord, String> {
     if bytes.is_empty() {
-        return Err("the record is empty".into());
+        return Err("the file is empty".into());
     }
     if bytes.len() > MAX_BYTES {
         return Err(format!(
-            "the record has {} bytes, more than {MAX_BYTES}",
+            "the file has {} bytes, more than {MAX_BYTES}",
             bytes.len()
         ));
     }
-    let mut steps = Vec::new();
-    let mut open: Option<Open> = None;
-    let mut trace = None;
+    let (mut step, mut seen) = (StepRecord::default(), Seen::default());
     for (n, text) in lines(bytes) {
         let line = match Line::parse(text) {
             Err(e @ Refusal::Version(_)) => return Err(format!("line {n}: {e}")),
-            other => other,
+            Err(e) => {
+                step.blame(format!("line {n}: {e}"));
+                continue;
+            }
+            Ok(l) => l,
         };
-        if let Ok(l) = &line {
-            let first = trace.get_or_insert_with(|| l.place.trace.clone());
-            if *first != l.place.trace {
-                return Err(format!(
-                    "line {n}: the file holds lines of two runs, {} and {}",
-                    first.as_str(),
-                    l.place.trace.as_str()
+        if let Some(why) = seen.fault(&line, n as u64 - 1) {
+            step.blame(format!("line {n}: {why}"));
+        }
+        match line.event {
+            Event::RecordEnd { dropped, .. } => step.dropped = dropped,
+            _ => step.lines.push(line),
+        }
+    }
+    if !seen.record_end {
+        step.blame(
+            "the step has no `record.end`: its launcher was ended, or the file is cut".into(),
+        );
+    }
+    if let Some(own) = &seen.own {
+        for (key, got, name) in [("TraceId", &own.trace, trace), ("SpanId", &own.span, span)] {
+            if got != name {
+                step.blame(format!(
+                    "`{key}` is {} in the file and {} in its name",
+                    got.as_str(),
+                    name.as_str()
                 ));
             }
         }
-        if matches!(&line, Ok(l) if matches!(l.event, Event::StepStart(..))) {
-            steps.extend(open.take().map(Open::unfinished));
-        }
-        let mut step = open.take().unwrap_or_default();
-        match line {
-            Ok(l) => {
-                if let Event::RecordEnd { lines, dropped } = l.event {
-                    steps.push(step.close(n, &l, (lines, dropped)));
-                    continue;
-                }
-                step.take(n, l);
-            }
-            Err(e) => step.record.blame(format!("line {n}: {e}")),
-        }
-        step.count += 1;
-        open = Some(step);
     }
-    steps.extend(open.take().map(Open::unfinished));
-    Ok(steps)
+    Ok(step)
+}
+
+/// The record of a run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunRecord {
+    /// Its steps, by their file names. The order of time is in their lines.
+    pub steps: Vec<StepRecord>,
+    /// The files nothing could be read from, each with why.
+    pub refused: Vec<String>,
+}
+
+/// A program of a run, from its start to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramRecord<'a> {
+    /// The place of the step it is counted in.
+    pub step: &'a Place,
+    /// Its own.
+    pub place: &'a Place,
+    /// When it started, in epoch microseconds.
+    pub at: u64,
+    /// Its start.
+    pub start: &'a Start,
+    /// Its end.
+    pub end: &'a End,
+}
+
+impl RunRecord {
+    /// Every program of the whole steps, once. A launcher sees the programs of the launchers inside it too, so one program can stand in
+    /// several files: the innermost step has it.
+    pub fn programs(&self) -> Vec<ProgramRecord<'_>> {
+        let whole: Vec<(&Place, &StepRecord)> = self
+            .steps
+            .iter()
+            .filter(|s| s.whole())
+            .filter_map(|s| Some((s.place()?, s)))
+            .collect();
+        let outer: BTreeMap<&Id, Option<&Id>> = whole
+            .iter()
+            .map(|(p, _)| (&p.span, p.parent.as_ref()))
+            .collect();
+        // How many steps are around a step. Parents in a circle end the count at the number of steps.
+        let depth = |span: &Id| {
+            let up = |s: &&Id| {
+                outer
+                    .get(*s)
+                    .copied()
+                    .flatten()
+                    .filter(|p| outer.contains_key(*p))
+            };
+            std::iter::successors(Some(span), up)
+                .take(outer.len())
+                .count()
+        };
+        let mut found: BTreeMap<&Id, (usize, ProgramRecord<'_>)> = BTreeMap::new();
+        for (step, record) in &whole {
+            let depth = depth(&step.span);
+            let mut starts = BTreeMap::new();
+            for l in &record.lines {
+                match &l.event {
+                    Event::ProgramStart(start) => drop(starts.insert(&l.place.span, (l.at, start))),
+                    Event::ProgramEnd(end) => {
+                        let Some((at, start)) = starts.remove(&l.place.span) else {
+                            continue;
+                        };
+                        let place = &l.place;
+                        let p = ProgramRecord {
+                            step,
+                            place,
+                            at,
+                            start,
+                            end,
+                        };
+                        if found.get(&place.span).is_none_or(|(d, _)| *d < depth) {
+                            found.insert(&place.span, (depth, p));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found.into_values().map(|(_, p)| p).collect()
+    }
+}
+
+/// The record of the run `trace` from its own folder below `folder`; the folders of other runs are not looked at. One bad file never hides
+/// the others. `Err` when the run has no folder.
+pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
+    let dir = folder.join(trace.as_str());
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| format!("the run {} has no record: {e}", trace.as_str()))?;
+    let mut out = RunRecord::default();
+    let mut spans = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            out.refused
+                .push("an entry of the folder could not be read".into());
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match span_of(&name) {
+            Some(Some(span)) => spans.push(span),
+            Some(None) => out
+                .refused
+                .push(format!("{name}: no usable span in its name")),
+            None => {}
+        }
+    }
+    spans.sort();
+    let (mut left, total) = (MAX_RUN_BYTES, spans.len());
+    for (n, span) in spans.iter().enumerate() {
+        let path = file_of(folder, trace, span);
+        // Not a link and not a folder; its size is looked at before it is read.
+        let size = match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => m.len(),
+            _ => {
+                out.refused.push(format!("{}: not a file", span.as_str()));
+                continue;
+            }
+        };
+        if n >= MAX_FILES || size > left {
+            out.refused.push(format!("{} of {total} files are past the limit of {MAX_FILES} files or {MAX_RUN_BYTES} bytes", total - n));
+            break;
+        }
+        left -= size;
+        let step = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| read_step(trace, span, &b));
+        match step {
+            Ok(step) => out.steps.push(step),
+            Err(e) => out.refused.push(format!("{}: {e}", span.as_str())),
+        }
+    }
+    Ok(out)
 }
 
 /// What a facts file held.
