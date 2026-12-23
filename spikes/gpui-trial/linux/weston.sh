@@ -23,7 +23,7 @@ if [ $rc -ne 0 ] && grep -q 'does not provide wl_seat' "$work/$1-$2.err" 2> /dev
   # (gpui_platform_linux platform.rs:380) instead of starting without input. A desktop has a seat; the program under Wayland stays
   # NOT MEASURED here, never a pass.
   echo "::warning::$1 $2: NOT MEASURED: the compositor offers no wl_seat and GPUI panics without one (a finding, proof 1)"
-  echo "crash report of that panic:"; cat "$work/data-$1-$2"/crash-*.txt 2> /dev/null | head -12
+  echo "crash report of that panic:"; for f in "$work/data-$1-$2"/crash-*.txt; do [ -f "$f" ] && head -12 "$f"; done
   rc=0
 fi
 kill $compositor 2> /dev/null; wait $compositor 2> /dev/null

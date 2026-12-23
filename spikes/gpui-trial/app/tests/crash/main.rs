@@ -51,28 +51,41 @@ fn restart(data: &Path) {
 }
 
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
-    let child = Command::new(std::env::current_exe().unwrap())
+    use std::io::Read;
+    use std::sync::{Arc, Mutex, mpsc};
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("the child starts");
-    // A watcher thread waits on the child; this thread waits on the watcher with the limit (no polling, no sleep).
-    let pid = child.id();
-    let (send, got) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = send.send(child.wait_with_output());
-    });
-    let out = match got.recv_timeout(LIMIT) {
-        Ok(out) => out.expect("the child's output is read"),
-        Err(_) => {
-            // Only the child started here is ended.
-            let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
-            panic!("the child {args:?} did not end in {LIMIT:?}: stuck");
-        }
+    let (mut stdout, mut stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let child = Arc::new(Mutex::new(child));
+    // The end of the child's output is the signal that it has ended (no polling, no sleep). A watchdog ends the one child started here
+    // through its own handle when that signal does not come in time.
+    let (done, waited) = mpsc::channel::<()>();
+    let dog = {
+        let child = child.clone();
+        let args = args.join(" ");
+        std::thread::spawn(move || {
+            if waited.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = child.lock().unwrap().kill();
+                eprintln!("the child `{args}` did not end in {LIMIT:?} and was ended");
+            }
+        })
     };
-    let status = out.status;
-    (status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let mut out = String::new();
+    let _ = stdout.read_to_string(&mut out);
+    let err = errors.join().unwrap();
+    let status = child.lock().unwrap().wait().expect("the child's status");
+    let _ = done.send(());
+    dog.join().unwrap();
+    (status.code(), out, err)
 }
 
 fn reports(data: &Path, suffix: &str) -> Vec<PathBuf> {
