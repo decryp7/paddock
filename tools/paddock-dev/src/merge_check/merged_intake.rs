@@ -1,4 +1,4 @@
-//! `./dev merge intake-reverts`: a merge that brings in the revert of work its own branch had merged (report-only, ER-41).
+//! `./dev merge intake-reverts`: a merge that brings in the revert of work its own branch had merged (blocks: decision 932 of 2026-12-23; measured over the 300 newest commits of main: 1 real loss, 0 false ones).
 //!
 //! The failure (train au, 2026-12-02): a branch merged `fix/pitcrew-pipe-acl` and `fix/pitcrew-client-sqos`, then merged origin/main.
 //! Main held reverts of those two members (each with git's `This reverts commit <sha>` line), and git takes the newer side's revert,
@@ -116,7 +116,7 @@ pub fn lines(found: &Intake) -> Vec<String> {
         .iter()
         .map(|l| {
             format!(
-                "::warning::merged-revert-intake: merge {} brings in {}, which reverts {} (\"{}\", {}), a merge this branch held, so the merge takes that work out. Next step: re-merge {} or reland it (`git revert {}` after the merge); this check is report-only.",
+                "::error::merged-revert-intake: merge {} brings in {}, which reverts {} (\"{}\", {}), a merge this branch held, so the merge takes that work out. Next step: re-merge {} or reland it (`git revert {}` after the merge); this check is report-only.",
                 short(&l.intake),
                 short(&l.revert),
                 short(&l.undone),
@@ -129,21 +129,36 @@ pub fn lines(found: &Intake) -> Vec<String> {
         .collect();
     if !found.unread.is_empty() {
         text.push(format!(
-            "::warning::merged-revert-intake NOT MEASURED for: {}. Next step: name the reverted commit in the revert message (`git revert` does), or run it again; this check is report-only.",
+            "::error::merged-revert-intake NOT MEASURED for: {}. Next step: name the reverted commit in the revert message (`git revert` does), or run it again.",
             found.unread.join("; ")
         ));
     }
     text
 }
 
-/// `merge intake-reverts --range <base>..<tip>...`: report-only, exit 0.
-pub fn command(root: Option<&Path>, ranges: &[String]) -> Result<Report, CliError> {
-    let root = crate::repo_root::repo_root(root)?;
-    let git = Git::new(&root);
-    let found = intake(&git, ranges).unwrap_or_else(|why| Intake {
+/// What the ranges' merges bring in: a range that cannot be read is `unread`, never clean.
+pub fn read(root: &Path, ranges: &[String]) -> Intake {
+    intake(&Git::new(root), ranges).unwrap_or_else(|why| Intake {
         lost: Vec::new(),
         unread: vec![why],
-    });
+    })
+}
+
+/// The exit a look ends with: a lost merge is a finding, an unread one is not measured (ER-33), else `None`.
+pub fn exit_of(found: &Intake) -> Option<super::Exit> {
+    if !found.lost.is_empty() {
+        Some(super::Exit::Findings)
+    } else if !found.unread.is_empty() {
+        Some(super::Exit::NotMeasured)
+    } else {
+        None
+    }
+}
+
+/// `merge intake-reverts --range <base>..<tip>...`: exit 5 for a lost merge, 6 for a range it could not read.
+pub fn command(root: Option<&Path>, ranges: &[String]) -> Result<Report, CliError> {
+    let root = crate::repo_root::repo_root(root)?;
+    let found = read(&root, ranges);
     let mut text = lines(&found);
     if text.is_empty() {
         text.push(format!(
@@ -152,8 +167,12 @@ pub fn command(root: Option<&Path>, ranges: &[String]) -> Result<Report, CliErro
         ));
     }
     let item = |l: &Lost| json!({"intake": l.intake, "revert": l.revert, "undone": l.undone, "subject": l.subject, "branch": l.branch});
-    Ok(Report::new(
+    let report = Report::new(
         json!({"lost": found.lost.iter().map(item).collect::<Vec<_>>(), "unread": found.unread}),
         text.join("\n"),
-    ))
+    );
+    Ok(match exit_of(&found) {
+        Some(e) => report.with_exit(e),
+        None => report,
+    })
 }
