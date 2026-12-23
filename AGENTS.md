@@ -46,7 +46,13 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   one commit a review cleared, and `./dev land <branch>` lands at that commit and closes the entry; a decision stays open under "judge" until a person closes it. What
   brings an entry on from every state is one table (`crates/devkit-roadmap/src/ways.rs`), and `./dev roadmap show <number>` prints its row. The
   files and their fields: [crates/devkit-roadmap/FORMAT.md](crates/devkit-roadmap/FORMAT.md); a hand edit is checked and committed by the
-  next command.
+  next command. **Before you ask the user something:** `./dev roadmap ask "<question>"` searches the entries, the decision records and the notes
+  first and prints what is written already; when an entry is among it, or a place could not be read, it writes the question only with `--new "<why that does not answer it>"`;
+  `./dev roadmap answered <number> --by <decision>` closes it. `./dev roadmap find <words>` is the same search; `./dev roadmap show --adr <number>`
+  names the entries, texts and unmerged branches of a decision record. The page and `./dev roadmap check` warn of a branch without an entry, an end
+  date in a file or an entry, an entry that does not move and an accepted record without an entry; a warning stops nothing, and its text holds the
+  command that settles it (the days, words and folders are in the folder's `settings.toml`). `./dev roadmap --board` writes the entries as cards into
+  one HTML file and prints where it is; the file is a picture of that moment, only for reading (`--tag <tag>` shows a part).
 - **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR NEW-worktree-ready).** [docs/prerequisites.toml](docs/prerequisites.toml)
   declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),

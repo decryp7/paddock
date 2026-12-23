@@ -23,6 +23,15 @@ impl Sight for Eyes {
     fn holds(&self, _: &str, _: &str) -> Seen<bool> {
         self.holds.clone()
     }
+    fn branches(&self) -> Seen<Vec<devkit_roadmap::Branch>> {
+        Ok(vec![])
+    }
+    fn lines_with(&self, _: &[String], _: &[String]) -> Seen<Vec<devkit_roadmap::Line>> {
+        Ok(vec![])
+    }
+    fn records(&self, _: &[String]) -> (Vec<devkit_roadmap::Text>, Vec<String>) {
+        (vec![], vec![])
+    }
 }
 
 fn well() -> Eyes {
@@ -34,8 +43,40 @@ fn well() -> Eyes {
 }
 
 fn found(m: &Roadmap, eyes: &Eyes) -> Vec<(&'static str, String)> {
-    let (found, _) = warnings(m, &Settings::default(), eyes);
+    let (found, _) = warnings(m, &Settings::default(), eyes, &now());
     found.into_iter().map(|w| (w.rule, w.text)).collect()
+}
+
+/// What cannot start yet waits for something else, not for the person.
+#[test]
+fn what_is_blocked_does_not_wait_for_you() {
+    let mut settings = Settings::default();
+    settings.me = Some("ann".into());
+    let mut mine = entry(1, State::Next);
+    mine.owner = Some("ann".into());
+    mine.needs = vec![3];
+    let mut question = entry(2, State::Next);
+    question.kind = devkit_roadmap::Kind::Question;
+    question.needs = vec![3];
+    let page =
+        |m: &Roadmap| overview(m, &settings, &well(), &now(), &Filter::default(), &[], None).text;
+    let blocked = page(&map(vec![
+        mine.clone(),
+        question.clone(),
+        entry(3, State::Next),
+    ]));
+    assert!(
+        blocked.contains("FOR YOU (0)") && blocked.contains("2 more wait for other entries first"),
+        "{blocked}"
+    );
+    let free = page(&Roadmap::new(
+        vec![mine, question],
+        vec![entry(3, State::Done)],
+    ));
+    assert!(
+        free.contains("FOR YOU (2)") && !free.contains("wait for other entries"),
+        "{free}"
+    );
 }
 
 fn cleared() -> Roadmap {
@@ -93,11 +134,7 @@ fn a_landed_branch_is_out_of_the_warning_and_the_other_one_asks_for_its_review()
 /// Work that others serve is a heading only while one of them is open. When the last is finished it comes back, whatever its kind.
 #[test]
 fn a_heading_comes_back_when_its_work_is_finished() {
-    for kind in [
-        devkit_roadmap::Kind::Work,
-        devkit_roadmap::Kind::Decision,
-        devkit_roadmap::Kind::Question,
-    ] {
+    for kind in [devkit_roadmap::Kind::Work, devkit_roadmap::Kind::Decision] {
         let mut head = decision(1);
         head.kind = kind;
         let mut part = entry(2, State::Next);
@@ -112,7 +149,8 @@ fn a_heading_comes_back_when_its_work_is_finished() {
         m.settle(&Settings::default().limits, &now());
         let text = page(&m, &Settings::default(), &Filter::default()).text;
         assert!(
-            text.contains("judge 1: all its work is finished")
+            text.contains("TO CLOSE (1)  1 entry 1  `roadmap done 1 --evidence <proof>`")
+                && text.contains("FOR YOU (0)")
                 && text.contains("LEFT          1 open, 0 with hours (0 h)"),
             "{kind:?}: {text}"
         );
@@ -189,20 +227,20 @@ fn over_the_limit_is_named_for_both_places_and_the_urgent_one_is_not_counted() {
 #[test]
 fn what_nobody_answers_is_not_measured_and_never_well() {
     let mut m = cleared();
-    let (said, unread) = warnings(&m, &Settings::default(), &Blind);
+    let (said, unread) = warnings(&m, &Settings::default(), &Blind, &now());
     assert!(said.is_empty(), "{said:?}");
     assert!(
         unread.iter().any(|u| u.contains("landing")) && unread.iter().any(|u| u.contains("work/1")),
         "{unread:?}"
     );
     m = map(vec![with_branch(1, State::Building)]);
-    assert!(warnings(&m, &Settings::default(), &Blind).1[0].contains("worktrees"));
+    assert!(warnings(&m, &Settings::default(), &Blind, &now()).1[0].contains("worktrees"));
     // The commit cannot be compared, but that nothing lands can be seen: work that lies still is named all the same.
     let half = Eyes {
         holds: Err("no such commit".into()),
         ..well()
     };
-    let (said, unread) = warnings(&cleared(), &Settings::default(), &half);
+    let (said, unread) = warnings(&cleared(), &Settings::default(), &half, &now());
     assert!(said.len() == 1 && unread.len() == 1, "{said:?} {unread:?}");
 }
 
@@ -261,8 +299,8 @@ fn the_page_answers_what_runs_waits_comes_next_and_is_left() {
 2026-03-02 12:00; 2 changes are not on the server
 RUNS NOW      doing 1 of 1, review 0 of 1, landing 0
               doing        1  entry 1  [work/1]  3 h
-FOR YOU (2)   judge 10: all its work is finished: `roadmap done 10 --evidence <proof>`. entry 10
-              7 entry 7
+FOR YOU (1)   7 entry 7
+TO CLOSE (1)  10 entry 10  `roadmap done 10 --evidence <proof>`
 NEXT          4 entry 4  (after 1)
               7 entry 7
               9 entry 9
@@ -270,7 +308,7 @@ DATES         2026-03-01 OVERDUE  5 entry 5
 TODAY         finished 1, added 8
 LEFT          7 open, 1 with hours (5 h); no hours for the others
 ASIDE         inbox 2, parked 0: `roadmap edit <number> --state next` takes one in
-WARNINGS (0)  -";
+WARNINGS (1)  date      5 was due 2026-03-01: finish it, or `roadmap edit 5 --due <day>`";
     assert_eq!(o.text, want);
     assert_eq!(
         o.json["building"],
@@ -344,6 +382,28 @@ fn over_ten_warnings_the_oldest_ten_are_shown_and_the_rest_is_a_count() {
         shown[0].contains(" 12 is cleared") && shown[10].contains("and 2 more"),
         "{shown:?}"
     );
+}
+
+/// A long list shows only its first lines, so the person's own entries stand before the ones that wait for anybody.
+#[test]
+fn a_persons_own_entries_come_first_and_are_not_behind_the_count() {
+    let mut all = Vec::new();
+    for id in 1..=9 {
+        let mut question = entry(id, State::Next);
+        question.kind = devkit_roadmap::Kind::Question;
+        all.push(question);
+    }
+    let mut mine = entry(10, State::Next);
+    mine.owner = Some("ann".into());
+    all.push(mine);
+    let mut settings = Settings::default();
+    settings.me = Some("ann".into());
+    let text = page(&map(all), &settings, &Filter::default()).text;
+    assert!(
+        text.contains("FOR YOU (10)  10 entry 10\n              question 1:"),
+        "{text}"
+    );
+    assert!(text.contains("and 5 more"), "{text}");
 }
 
 #[test]

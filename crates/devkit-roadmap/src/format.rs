@@ -227,5 +227,5 @@ pub(crate) fn kind(word: &str) -> Result<Kind, String> {
     [Kind::Work, Kind::Decision]
         .into_iter()
         .find(|k| k.word() == word)
-        .ok_or_else(|| format!("`{word}` is no kind to give: it is `work` or `decision`"))
+        .ok_or_else(|| format!("`{word}` is no kind to give: it is `work` or `decision`, and `roadmap ask` writes a question"))
 }

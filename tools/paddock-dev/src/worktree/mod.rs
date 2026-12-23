@@ -4,6 +4,7 @@
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
 //! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
+//! - [`branches`]: the branches that are not on a base, the one reader of them;
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
 //! - [`expiry`]: when a lock's owner is proven gone and `clean` may release it (user decision 380);
@@ -15,6 +16,7 @@
 /// The remote branch `main` may only trail: what "merged" means by default.
 pub const REMOTE_MAIN: &str = "origin/main";
 
+pub mod branches;
 pub mod build_dir;
 pub mod expiry;
 pub mod git;
@@ -274,7 +276,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 },
             );
             match (made, started) {
-                (Ok(report), Some(started)) => Ok(with_lines(report, &started.made(&crate::roadmap::Machine { repo }))),
+                (Ok(report), Some(started)) => Ok(with_lines(report, &started.made(&crate::roadmap::Machine::new(repo)))),
                 (Err(e), Some(started)) => {
                     started.failed(&now);
                     Err(e)
@@ -301,7 +303,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 return Ok(report);
             };
             let now = crate::roadmap::now()?;
-            let sight = crate::roadmap::Machine { repo: repo.clone() };
+            let sight = crate::roadmap::Machine::new(repo.clone());
             Ok(with_lines(report, &crate::roadmap::after_drop(&repo, &held, &now, &sight)))
         }
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),

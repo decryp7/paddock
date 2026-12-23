@@ -5,6 +5,7 @@ use crate::roadmap::{Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::Sight;
 use crate::time::{Now, length, seconds};
+use crate::watch::{some, watch};
 use crate::ways::{Stand, to_clear, to_next};
 use serde_json::{Value, json};
 
@@ -12,13 +13,11 @@ use serde_json::{Value, json};
 const MOST_WARNINGS: usize = 10;
 /// The most entries of a list on the page; the rest is a count.
 const MOST_IN_A_LIST: usize = 5;
-/// Dates this far ahead stand on the page.
-const DAYS_AHEAD: i64 = 14;
 
 /// Something that needs a hand. It never stops a landing or a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
-    /// The rule: `limit`, `cleared`, `worktree` or `file`.
+    /// The rule: `limit`, `cleared`, `worktree`, `branch`, `date`, `age`, `record` or `file`.
     pub rule: &'static str,
     /// What is wrong and what to do.
     pub text: String,
@@ -34,7 +33,7 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn takes(&self, e: &Entry) -> bool {
+    pub(crate) fn takes(&self, e: &Entry) -> bool {
         self.tag.as_ref().is_none_or(|t| e.tags.contains(t))
     }
 }
@@ -50,12 +49,39 @@ pub struct Overview {
     pub warnings: Vec<Warning>,
 }
 
-/// What is wrong now, the oldest first, and what could not be measured.
+/// What is wrong now, the oldest of a rule first, and what could not be measured.
 pub fn warnings(
     map: &Roadmap,
     settings: &Settings,
     sight: &dyn Sight,
+    now: &Now,
 ) -> (Vec<Warning>, Vec<String>) {
+    let all = look(map, settings, sight, now);
+    (all.found, all.unread)
+}
+
+/// All of it, for the page and for the board.
+pub(crate) fn look(
+    map: &Roadmap,
+    settings: &Settings,
+    sight: &dyn Sight,
+    now: &Now,
+) -> crate::watch::Watch {
+    let (mut found, mut unread) = work(map, settings, sight);
+    let (lying, blind) = idle(map, sight);
+    let mut all = watch(map, settings, sight, now);
+    found.extend(lying);
+    unread.extend(blind);
+    found.append(&mut all.found);
+    unread.append(&mut all.unread);
+    unread.extend(sight.unread());
+    all.found = found;
+    all.unread = unread;
+    all
+}
+
+/// The limits, and work that nobody has checked out.
+fn work(map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> (Vec<Warning>, Vec<String>) {
     let (mut found, mut unread) = (Vec::new(), Vec::new());
     for state in [State::Building, State::Review] {
         let limit = settings.limits.of(state).unwrap_or(usize::MAX);
@@ -70,8 +96,7 @@ pub fn warnings(
             });
         }
     }
-    let mut cards: Vec<&Entry> = map.open().iter().filter(|e| !e.branch.is_empty()).collect();
-    cards.sort_by_key(|e| e.moved.and_then(|m| seconds(&m, 0)).unwrap_or(i64::MIN));
+    let cards = cards(map);
     let building: Vec<&&Entry> = cards
         .iter()
         .filter(|e| e.state == State::Building && !e.ready)
@@ -97,6 +122,20 @@ pub fn warnings(
             Err(why) => unread.push(format!("worktrees ({why})")),
         }
     }
+    (found, unread)
+}
+
+/// The entries with a branch, the one that moved longest ago first.
+fn cards(map: &Roadmap) -> Vec<&Entry> {
+    let mut cards: Vec<&Entry> = map.open().iter().filter(|e| !e.branch.is_empty()).collect();
+    cards.sort_by_key(|e| e.moved.and_then(|m| seconds(&m, 0)).unwrap_or(i64::MIN));
+    cards
+}
+
+/// Cleared work that lies still or was changed after its review, and what could not be measured. Cheap enough to follow every write.
+pub fn idle(map: &Roadmap, sight: &dyn Sight) -> (Vec<Warning>, Vec<String>) {
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
+    let cards = cards(map);
     let landing: Vec<&&Entry> = cards.iter().filter(|e| e.state == State::Landing).collect();
     if !landing.is_empty() {
         let runs = sight.landing();
@@ -142,7 +181,6 @@ pub fn warnings(
             }
         }
     }
-    unread.extend(sight.unread());
     (found, unread)
 }
 
@@ -157,7 +195,8 @@ pub fn overview(
     head: &[String],
     broken: Option<&str>,
 ) -> Overview {
-    let (mut found, unread) = warnings(map, settings, sight);
+    let all = look(map, settings, sight, now);
+    let (mut found, unread) = (all.found, all.unread);
     if let Some(broken) = broken {
         found.insert(
             0,
@@ -169,14 +208,7 @@ pub fn overview(
     }
     let open: Vec<&Entry> = map.open().iter().filter(|e| filter.takes(e)).collect();
     let mut page = Page::default();
-    let mut first = vec![
-        now.at
-            .to_string()
-            .replace('T', " ")
-            .chars()
-            .take(16)
-            .collect::<String>(),
-    ];
+    let mut first = vec![minute(now)];
     first.extend(sight.facts());
     first.extend(head.iter().cloned());
     page.line(&first.join("; "));
@@ -184,11 +216,12 @@ pub fn overview(
         records(&mut page, map, settings, filter);
     } else {
         runs(&mut page, map, settings, &open, now);
-        waits(&mut page, map, settings, &open);
+        waits(&mut page, map, settings, &open, &all.proposed);
+        to_close(&mut page, map, &open);
         next(&mut page, map, &open);
-        dates(&mut page, &open, now);
+        dates(&mut page, settings, &open, now);
         numbers_of_today(&mut page, map, filter, now);
-        left(&mut page, map, settings, &open);
+        left(&mut page, map, settings, &open, all.old_branches);
     }
     let shown: Vec<String> = found
         .iter()
@@ -219,6 +252,8 @@ pub fn overview(
         "judge": map.to_judge().iter().map(|e| e.id).collect::<Vec<_>>(),
         "warnings": found.iter().map(|w| json!({"rule": w.rule, "text": w.text})).collect::<Vec<_>>(),
         "not_measured": unread,
+        "old_branches": all.old_branches,
+        "proposed": all.proposed,
         "head": head,
     });
     Overview {
@@ -226,6 +261,12 @@ pub fn overview(
         json: data,
         warnings: found,
     }
+}
+
+/// The moment of `now`, to the minute.
+pub(crate) fn minute(now: &Now) -> String {
+    let at = now.at.to_string().replace('T', " ");
+    at.chars().take(16).collect()
 }
 
 #[derive(Default)]
@@ -314,30 +355,71 @@ fn runs(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry], no
     page.block("RUNS NOW", &lines);
 }
 
-fn waits(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry]) {
-    let mut lines: Vec<String> = map
-        .to_judge()
+fn waits(
+    page: &mut Page,
+    map: &Roadmap,
+    settings: &Settings,
+    open: &[&Entry],
+    proposed: &[String],
+) {
+    let me = settings.me.as_ref();
+    let own = |e: &Entry| me.is_some() && e.owner.as_ref() == me;
+    let mut waiting: Vec<(bool, String)> = Vec::new();
+    let mut blocked = 0;
+    for e in open {
+        if !map.waits_for(e).is_empty() {
+            let question = map.stand(e) == Stand::Question;
+            blocked += usize::from(question || (own(e) && e.state != State::Parked));
+            continue;
+        }
+        match map.stand(e) {
+            Stand::Question => {
+                let says = Stand::Question.way().page.unwrap_or_default();
+                let whom = e.owner.as_ref().filter(|_| !own(e));
+                let whom = whom.map_or(String::new(), |o| format!(" ({o})"));
+                let command = Stand::Question.command(e.id);
+                waiting.push((
+                    own(e),
+                    format!("question {}{whom}: {}  {says} {command}", e.id, e.title),
+                ));
+            }
+            Stand::Parked | Stand::Judge => {}
+            _ if own(e) => waiting.push((true, format!("{} {}", e.id, e.title))),
+            _ => {}
+        }
+    }
+    // The person's own come first: the page shows only the first of a long list.
+    waiting.sort_by_key(|(own, _)| !own);
+    let lines: Vec<String> = waiting.into_iter().map(|(_, line)| line).collect();
+    let count = lines.len();
+    let mut shown = some_of(lines);
+    if blocked > 0 {
+        shown.push(format!("{blocked} more wait for other entries first"));
+    }
+    if !proposed.is_empty() {
+        shown.push(format!(
+            "{} decision records say Proposed: {}",
+            proposed.len(),
+            some(proposed)
+        ));
+    }
+    page.block(&format!("FOR YOU ({count})"), &shown);
+}
+
+/// The entries whose work is all finished. Nobody has to decide anything about them, so they wait for no one: whoever keeps the roadmap
+/// closes them.
+fn to_close(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
+    let lines: Vec<String> = open
         .iter()
-        .filter(|e| open.iter().any(|o| o.id == e.id))
+        .filter(|e| map.stand(e) == Stand::Judge)
         .map(|e| {
-            let says = Stand::Judge.way().page.unwrap_or_default();
-            format!(
-                "judge {}: {says} {}. {}",
-                e.id,
-                Stand::Judge.command(e.id),
-                e.title
-            )
+            let command = Stand::Judge.command(e.id);
+            format!("{} {}  {command}", e.id, e.title)
         })
         .collect();
-    if let Some(me) = &settings.me {
-        lines.extend(
-            open.iter()
-                .filter(|e| e.owner.as_ref() == Some(me))
-                .filter(|e| !matches!(map.stand(e), Stand::Parked | Stand::Judge))
-                .map(|e| format!("{} {}", e.id, e.title)),
-        );
+    if !lines.is_empty() {
+        page.block(&format!("TO CLOSE ({})", lines.len()), &some_of(lines));
     }
-    page.block(&format!("FOR YOU ({})", lines.len()), &some_of(lines));
 }
 
 fn next(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
@@ -358,12 +440,12 @@ fn next(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
     page.block("NEXT", &some_of(lines));
 }
 
-fn dates(page: &mut Page, open: &[&Entry], now: &Now) {
+fn dates(page: &mut Page, settings: &Settings, open: &[&Entry], now: &Now) {
     let mut dated: Vec<(i64, &Entry)> = open
         .iter()
         .filter(|e| e.state != State::Parked)
         .filter_map(|e| Some((now.day_of(seconds(e.due.as_ref()?, now.offset)?), *e)))
-        .filter(|(day, _)| *day <= now.day_of(now.secs) + DAYS_AHEAD)
+        .filter(|(day, _)| *day <= now.day_of(now.secs) + i64::from(settings.days.date))
         .collect();
     dated.sort_by_key(|(day, _)| *day);
     let lines = dated
@@ -398,7 +480,7 @@ fn numbers_of_today(page: &mut Page, map: &Roadmap, filter: &Filter, now: &Now) 
     page.block("TODAY", &[format!("finished {finished}, added {added}")]);
 }
 
-fn left(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry]) {
+fn left(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry], old_branches: usize) {
     // The hours of a heading are those of the open entries that serve it.
     let work: Vec<&&Entry> = open
         .iter()
@@ -419,15 +501,18 @@ fn left(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry]) {
         let n = open.iter().filter(|e| e.state == state).count();
         format!("{} {n}", settings.name(state))
     };
-    page.block(
-        "ASIDE",
-        &[format!(
-            "{}, {}: {} takes one in",
-            aside(State::Inbox),
-            aside(State::Parked),
-            to_next("<number>")
-        )],
-    );
+    let mut lines = vec![format!(
+        "{}, {}: {} takes one in",
+        aside(State::Inbox),
+        aside(State::Parked),
+        to_next("<number>")
+    )];
+    if let Some(from) = settings.from.as_ref().filter(|_| old_branches > 0) {
+        lines.push(format!(
+            "{old_branches} more branches without an entry are from before {from}; a new commit brings one back"
+        ));
+    }
+    page.block("ASIDE", &lines);
 }
 
 /// The entries about decision records, the open ones first.

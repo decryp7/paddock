@@ -14,7 +14,7 @@ pub(crate) struct Args {}
 pub(crate) fn run(_args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(Here::open().and_then(|here| {
         let seen = here.read()?;
-        let (found, unread) = warnings(&seen.roadmap, &seen.settings, &here.sight);
+        let (found, unread) = warnings(&seen.roadmap, &seen.settings, &here.sight, &here.now);
         let mut lines: Vec<String> = seen.broken.iter().map(|b| format!("file: {b}")).collect();
         lines.extend(found.iter().map(|w| format!("{}: {}", w.rule, typed(&w.text))));
         // What this version never reads is on every page; it makes no check blind.

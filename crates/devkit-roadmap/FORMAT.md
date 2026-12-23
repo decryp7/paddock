@@ -42,11 +42,14 @@ moved = 2026-03-02T09:00:00+08:00
 | `source` | whose words or which report it comes from; required for a decision |
 | `done_when`, `evidence` | how one sees that it is finished; the commit, run or file that proves it |
 | `note`, `tags` | the next step, at most 500 characters; words of the settings to filter by |
-| `started`, `moved` | when work began; when the state last changed |
+| `started`, `moved` | when work began; when the state last changed, or was confirmed by giving it again |
 
 Times carry their offset. The states are `inbox`, `next`, `building`, `review`, `landing`, `done`, `parked` and `dropped`.
 
 An entry with a branch takes a place in `building` or `review`. A start is refused while the place is taken; a return from review is not.
+
+A `question` is written by the command `ask`, which first searches what is written down already, and is closed by `answered` with the
+number of the decision that answers it. An entry that cannot go on without the answer names the question in its `needs`.
 
 ## The settings
 
@@ -56,7 +59,31 @@ me = "maintainer"                      # entries with this owner stand under "fo
 tags = ["docs", "speed"]               # the words `tags` may use
 limits = { building = 1, review = 1 }  # the defaults
 names = { building = "doing" }         # another word shown for a state
+from = 2026-03-02                      # the day the warnings begin: ages count from it, and pushed branches from before it are one line
+notes = ["../meetings"]                # folders with more texts to search, from this folder; only their own `*.md` files
+texts = ["RULES.md"]                   # files or folders of the project to search too, `*.md`, on the main branch
+
+[adr]                                  # where the decision records are; default: adr = "docs/adr". None at all: adr = {}
+site = "docs/adr"                      # `site/0012` is docs/adr/0012-*.md, and what amends it in the folders below
+
+[days]                                 # the defaults
+branch = 2                             # a branch without an entry, since its last commit
+date = 14                              # so long before an end date
+building = 2                           # no commit and no change
+review = 1
+inbox = 7
+next = 30
+
+[dates]                                # end dates in the project's files
+words = ["review date", "review by", "end date", "ends on", "expires", "expires on", "delete by"]  # the defaults
+not_in = ["tests/**", "docs/adr"]      # paths, or patterns of whole paths, whose dates mean nothing
 ```
+
+`git config --add devkit.notes <folder>` names a folder to search on one machine only.
+
+An end date is a date right after one of the words (`Review date: 2026-03-20`), or a trial with its length and its first day in the same
+line (`2026-03-02, a five-day trial`). It is looked for in the project's files on the main branch and in the texts of open entries. An
+open entry that names the file (or the entry) and has that day as `due` silences it until then.
 
 ## Hand edits
 

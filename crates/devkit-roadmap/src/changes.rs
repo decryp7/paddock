@@ -458,7 +458,8 @@ impl Roadmap {
         Ok(format!("{id} is done"))
     }
 
-    /// Puts an entry into a state that needs nothing more: inbox, next, parked or dropped.
+    /// Puts an entry into a state that needs nothing more: inbox, next, parked or dropped. One that is there already is said to be
+    /// wanted there still: its time begins anew.
     ///
     /// # Errors
     ///
@@ -468,6 +469,7 @@ impl Roadmap {
             State::Inbox | State::Next | State::Parked | State::Dropped => {
                 let entry = self.wanted_mut(id)?;
                 entry.go_to(state, now);
+                entry.moved = Some(now.at);
                 entry.urgent = None;
                 return Ok(format!("{id} is in {}", state.word()));
             }
@@ -480,6 +482,78 @@ impl Roadmap {
             format!("An entry does not get into {} this way", state.word()),
             format!("Use the command `{command}`."),
         ))
+    }
+
+    /// Writes a question down for `me` and returns its number. `waiting` are the entries that cannot go on without its answer. `new` says
+    /// why what was found about it does not answer it.
+    ///
+    /// # Errors
+    ///
+    /// No question, or a waiting entry that does not exist or is finished.
+    pub fn ask(
+        &mut self,
+        question: &str,
+        me: Option<&str>,
+        new: Option<&str>,
+        waiting: &[u32],
+        now: &Now,
+    ) -> Result<u32, Refusal> {
+        for id in waiting {
+            let entry = self.wanted(*id)?;
+            if entry.state.finished() {
+                return Err(Refusal::new(
+                    format!("{id} is {} and waits for nothing", entry.state.word()),
+                    "Name the open entry that needs the answer.",
+                ));
+            }
+        }
+        let fields = Fields {
+            title: Some(question.into()),
+            owner: me.map(String::from),
+            note: new.map(String::from),
+            ..Fields::default()
+        };
+        let id = self.add(fields, State::Next, now)?;
+        self.wanted_mut(id)?.kind = Kind::Question;
+        for waits in waiting {
+            self.wanted_mut(*waits)?.needs.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Closes the question `id` with the decision `by` that answers it.
+    ///
+    /// # Errors
+    ///
+    /// `id` is no open question, or `by` is no decision or a dropped one.
+    pub fn answered(&mut self, id: u32, by: u32, now: &Now) -> Result<String, Refusal> {
+        let question = self.wanted(id)?;
+        if question.kind != Kind::Question || question.state.finished() {
+            let what = match question.kind {
+                Kind::Question => question.state.word(),
+                other => other.word(),
+            };
+            return Err(Refusal::new(
+                format!("{id} is no open question, it is {what}"),
+                "Look at the overview for the question.",
+            ));
+        }
+        if self.wanted(by)?.kind != Kind::Decision {
+            return Err(Refusal::new(
+                format!("{by} is no decision"),
+                "Write the answer down first: `roadmap add \"<what was decided>\" --kind decision --source \"<whose words, when>\"`.",
+            ));
+        }
+        if self.wanted(by)?.state == State::Dropped {
+            return Err(Refusal::new(
+                format!("{by} was dropped, so it answers nothing"),
+                "Name the decision that holds now, or take this one back first.",
+            ));
+        }
+        let entry = self.wanted_mut(id)?;
+        entry.go_to(State::Done, now);
+        entry.prove(&format!("answered by {by}"));
+        Ok(format!("{id} is answered by {by}"))
     }
 
     /// Takes the branches that landed since work on their entry began out of it and writes the landing into its evidence. Work whose last
@@ -551,7 +625,7 @@ impl Roadmap {
 }
 
 /// The line of a note that a landing writes; a newer one replaces it.
-const REMARK: &str = "landing: ";
+const REMARK: &str = "[last landing] ";
 
 impl Entry {
     /// Moves the entry; what only the old state means goes.

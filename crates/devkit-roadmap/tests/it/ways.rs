@@ -1,7 +1,7 @@
 //! Every state has a way out. One table over every situation an entry can be in and every event, so that a new state or event that leaves
 //! an entry behind goes red here (the class: a state that nobody corrects).
 
-use crate::common::{MONDAY, entry, map, now, with_branch};
+use crate::common::{MONDAY, decision, entry, map, now, with_branch};
 use devkit_roadmap::{
     Blind, Clearance, Entry, Filter, Kind, Landing, Limits, Refusal, Roadmap, Settings, Stand,
     StartAs, State, overview,
@@ -13,10 +13,11 @@ const ONE: Limits = Limits {
 };
 
 /// Where entry 1 can stand, with what is around it.
-const SITUATIONS: [&str; 13] = [
+const SITUATIONS: [&str; 14] = [
     "inbox",
     "next",
     "heading",
+    "question",
     "judge",
     "building",
     "no branch",
@@ -29,7 +30,7 @@ const SITUATIONS: [&str; 13] = [
     "dropped",
 ];
 
-const EVENTS: [&str; 13] = [
+const EVENTS: [&str; 14] = [
     "start",
     "hand-back",
     "cleared",
@@ -43,70 +44,79 @@ const EVENTS: [&str; 13] = [
     "all branches landed",
     "landing stopped",
     "the rest of its work is finished",
+    "answered",
 ];
 
 /// What each event makes of each situation, in the order of [`EVENTS`]; `-` is a refusal or no change. The entry has two branches.
-const TABLE: [(&str, [&str; 13]); 13] = [
+const TABLE: [(&str, [&str; 14]); 14] = [
     (
         "inbox",
         [
-            "building", "-", "-", "-", "done", "-", "next", "parked", "dropped", "-", "-", "-", "-",
+            "building", "-", "-", "-", "done", "-", "next", "parked", "dropped", "-", "-", "-",
+            "-", "-",
         ],
     ),
     (
         "next",
         [
             "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
-            "-",
+            "-", "-",
         ],
     ),
     (
         "heading",
         [
             "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
-            "judge",
+            "judge", "-",
+        ],
+    ),
+    (
+        "question",
+        [
+            "building", "-", "-", "-", "done", "-", "-", "parked", "dropped", "-", "-", "-", "-",
+            "done",
         ],
     ),
     (
         "judge",
         [
             "building", "-", "-", "-", "done", "inbox", "-", "parked", "dropped", "-", "-", "-",
-            "-",
+            "-", "-",
         ],
     ),
     (
         "building",
         [
             "-", "review", "-", "-", "done", "inbox", "next", "parked", "dropped", "-", "done",
-            "-", "-",
+            "-", "-", "-",
         ],
     ),
     (
         "no branch",
         [
             "building", "review", "-", "-", "done", "inbox", "next", "parked", "dropped", "-", "-",
-            "-", "-",
+            "-", "-", "-",
         ],
     ),
     (
         "ready",
         [
             "building", "-", "-", "building", "done", "inbox", "next", "parked", "dropped", "-",
-            "done", "-", "-",
+            "done", "-", "-", "-",
         ],
     ),
     (
         "review",
         [
             "building", "-", "landing", "building", "done", "inbox", "next", "parked", "dropped",
-            "-", "done", "-", "-",
+            "-", "done", "-", "-", "-",
         ],
     ),
     (
         "landing",
         [
             "building", "-", "-", "building", "done", "inbox", "next", "parked", "dropped",
-            "review", "done", "-", "-",
+            "review", "done", "-", "-", "-",
         ],
     ),
     (
@@ -125,24 +135,26 @@ const TABLE: [(&str, [&str; 13]); 13] = [
             "-",
             "-",
             "-",
+            "-",
         ],
     ),
     (
         "parked",
         [
             "building", "-", "-", "-", "done", "inbox", "next", "-", "dropped", "-", "-", "-", "-",
+            "-",
         ],
     ),
     (
         "done",
         [
-            "-", "-", "-", "-", "-", "inbox", "next", "parked", "dropped", "-", "-", "-", "-",
+            "-", "-", "-", "-", "-", "inbox", "next", "parked", "dropped", "-", "-", "-", "-", "-",
         ],
     ),
     (
         "dropped",
         [
-            "-", "-", "-", "-", "done", "inbox", "next", "parked", "-", "-", "-", "-", "-",
+            "-", "-", "-", "-", "done", "inbox", "next", "parked", "-", "-", "-", "-", "-", "-",
         ],
     ),
 ];
@@ -170,6 +182,11 @@ fn situation(name: &str) -> Roadmap {
         "inbox" => map(vec![entry(1, State::Inbox)]),
         "next" => map(vec![entry(1, State::Next)]),
         "heading" => served(State::Next),
+        "question" => {
+            let mut q = entry(1, State::Next);
+            q.kind = Kind::Question;
+            map(vec![q, decision(9)])
+        }
         "judge" => served(State::Done),
         "building" => map(vec![two(State::Building)]),
         "no branch" => map(vec![entry(1, State::Building)]),
@@ -220,6 +237,7 @@ fn where_is(m: &Roadmap) -> &'static str {
     let judged = m.to_judge().iter().any(|j| j.id == 1);
     let headed = m.serving(1).any(|s| !s.state.finished());
     match e.state {
+        State::Inbox | State::Next if e.kind == Kind::Question => "question",
         State::Inbox => "inbox",
         State::Next if judged => "judge",
         State::Next if headed => "heading",
@@ -259,6 +277,7 @@ fn event(m: &mut Roadmap, name: &str) -> Result<(), Refusal> {
             m.landed(&landings(&["work/1", "work/1b"]), &now());
             Ok(())
         }
+        "answered" => m.answered(1, 9, &now()).map(drop),
         "landing stopped" => {
             m.not_landed("work/1", "the run was red");
             Ok(())
@@ -286,6 +305,7 @@ fn carry_out(m: &mut Roadmap, command: &str) -> Result<(), Refusal> {
         ["hand-back", "1"] => event(m, "hand-back"),
         ["back", "1"] => event(m, "back"),
         ["cleared", "1", "--head", "<commit>", "--review", "<file>"] => event(m, "cleared"),
+        ["answered", "1", "--by", "<decision>"] => event(m, "answered"),
         ["done", "1", "--evidence", "<proof>"] => event(m, "done"),
         ["edit", "1", "--state", state] => m.put(1, State::parse(state).unwrap(), &now()).map(drop),
         other => panic!("no command of the tool: {other:?}"),
@@ -323,20 +343,49 @@ fn every_event_does_in_every_situation_what_the_table_says_and_loses_nobody() {
 /// The two tests above and below see every state and every row of the crate's table.
 #[test]
 fn the_situations_cover_every_state_and_every_row() {
-    let seen: Vec<(State, Stand)> = SITUATIONS
+    let seen: Vec<State> = SITUATIONS
         .iter()
-        .map(|name| {
-            let m = situation(name);
-            let e = m.get(1).unwrap();
-            (e.state, m.stand(e))
-        })
+        .map(|name| situation(name).get(1).unwrap().state)
         .collect();
     for state in State::ALL {
-        assert!(seen.iter().any(|(s, _)| *s == state), "{state:?}");
+        assert!(seen.contains(&state), "{state:?}");
     }
     for stand in Stand::ALL {
-        assert!(seen.iter().any(|(_, s)| *s == stand), "{stand:?}");
+        let name = name_of(*stand);
+        assert!(SITUATIONS.contains(&name), "{name} is not in the table");
+        let m = situation(name);
+        assert_eq!(m.stand(m.get(1).unwrap()), *stand, "{name}");
     }
+}
+
+/// The situation that shows a row of the ways. A new row does not compile without one.
+fn name_of(stand: Stand) -> &'static str {
+    match stand {
+        Stand::Inbox => "inbox",
+        Stand::Next => "next",
+        Stand::Heading => "heading",
+        Stand::Question => "question",
+        Stand::Judge => "judge",
+        Stand::Building => "building",
+        Stand::NoBranch => "no branch",
+        Stand::Ready => "ready",
+        Stand::Review => "review",
+        Stand::Landing => "landing",
+        Stand::Parked => "parked",
+        Stand::Done => "done",
+        Stand::Dropped => "dropped",
+    }
+}
+
+/// Work with a branch of its own goes on, whatever serves it: it is not for a person to judge yet.
+#[test]
+fn an_entry_with_a_branch_at_work_is_not_judged_when_its_parts_are_finished() {
+    let mut part = entry(3, State::Done);
+    part.serves = vec![1];
+    let mut m = map(vec![two(State::Building), part]);
+    assert_eq!(m.stand(m.get(1).unwrap()), Stand::Building);
+    m.put(1, State::Next, &now()).unwrap();
+    assert_eq!(m.stand(m.get(1).unwrap()), Stand::Judge, "the control");
 }
 
 /// Every command the tool prints for a situation is accepted there and moves the entry on, and the page shows the entry or says how many

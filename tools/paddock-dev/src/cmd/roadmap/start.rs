@@ -30,7 +30,9 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
             urgent: args.urgent,
         };
         here.change(&format!("start {}", args.id), |map, settings, now| {
-            Ok(vec![map.start(args.id, how, &settings.limits, now)?])
+            let mut said = vec![map.start(args.id, how, &settings.limits, now)?];
+            said.extend(crate::roadmap::records_of(map, settings, &here.sight, args.id));
+            Ok(said)
         })
     }))
 }

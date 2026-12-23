@@ -2,17 +2,35 @@
 //! The page, [`crate::show`], the warnings and the refusals take their commands from here.
 
 use crate::entry::{Entry, State};
+use crate::find::is_open_question;
 use crate::roadmap::Roadmap;
+use crate::settings::Settings;
 
-/// Where an entry stands, finer than its state: what brings it on depends on the work around it too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stand {
+/// Makes the enum and the list of all its values from one text.
+macro_rules! stands {
+    ($($(#[$doc:meta])* $name:ident,)*) => {
+        /// Where an entry stands, finer than its state: what brings it on depends on the work around it too.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Stand {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl Stand {
+            /// Every place an entry can stand.
+            pub const ALL: &[Stand] = &[$(Stand::$name),*];
+        }
+    };
+}
+
+stands! {
     /// Written down, not looked at.
     Inbox,
     /// Wanted.
     Next,
     /// Wanted, and other open entries do its work.
     Heading,
+    /// A question nobody has answered.
+    Question,
     /// All its work is finished or landed, and a person has to say so.
     Judge,
     /// Someone works on its branch.
@@ -50,22 +68,6 @@ const CLEARED: &str = "cleared {id} --head <commit> --review <file>";
 const BACK: &str = "back {id}";
 
 impl Stand {
-    /// Every place an entry can stand.
-    pub const ALL: [Stand; 12] = [
-        Stand::Inbox,
-        Stand::Next,
-        Stand::Heading,
-        Stand::Judge,
-        Stand::Building,
-        Stand::NoBranch,
-        Stand::Ready,
-        Stand::Review,
-        Stand::Landing,
-        Stand::Parked,
-        Stand::Done,
-        Stand::Dropped,
-    ];
-
     /// The row of the table.
     pub fn way(self) -> Way {
         let row = |by, commands, page| Way { by, commands, page };
@@ -85,8 +87,13 @@ impl Stand {
                 &["start {id}", "edit {id} --state parked"],
                 None,
             ),
+            Stand::Question => row(
+                "someone answers it",
+                &["answered {id} --by <decision>", "edit {id} --state dropped"],
+                Some("with the answer:"),
+            ),
             Stand::Judge => row(
-                "a person judges it",
+                "whoever keeps the roadmap closes it",
                 &[DONE],
                 Some("all its work is finished:"),
             ),
@@ -156,6 +163,7 @@ impl Roadmap {
             State::Dropped => Stand::Dropped,
             // Every branch landed, or there never was one: no landing will close it.
             State::Landing if entry.branch.is_empty() => Stand::Judge,
+            _ if is_open_question(entry) => Stand::Question,
             _ if finished && idle => Stand::Judge,
             State::Inbox => Stand::Inbox,
             State::Next if served => Stand::Heading,
@@ -168,7 +176,12 @@ impl Roadmap {
         }
     }
 
-    /// The entries whose whole work is finished while they are not: a person judges them.
+    /// Whether the person of the settings can go on with `entry` now: it is theirs, and it waits for no other entry.
+    pub(crate) fn is_yours(&self, settings: &Settings, entry: &Entry) -> bool {
+        settings.me.is_some() && entry.owner == settings.me && self.waits_for(entry).is_empty()
+    }
+
+    /// The entries whose whole work is finished while they are not: they only have to be closed.
     pub fn to_judge(&self) -> Vec<&Entry> {
         self.open()
             .iter()

@@ -2030,15 +2030,19 @@ Commands:
   back       Take an entry back from review or landing into building: never refused, also when building is full
   cleared    Record the one commit a review cleared: the entry goes from review to landing, and `./dev land <branch>` takes the commit from it. It holds while the branch is at that commit or at a pure merge of main into it
   done       Close an entry with what proves it. `land` does it by itself for work whose branches are all on main; a decision is judged by a person
-  show       Everything about one entry: its fields, the work that serves it and its long text
+  show       Everything about one entry: its fields, the work that serves it and its long text. With `--adr` everything about one decision record
   check      Check the files and print every warning. Exit 5 when there is one, 6 when there is none but something could not be measured
+  find       Search what is written down already: the entries, open and finished, the decision records and the notes. The best ten hits with their day, place and wording. A hit has at least half of the words; words under four letters do not count
+  ask        Ask a person something, after a look at what is written down already. What is there about it is printed. When an entry is among it, or something could not be read, nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR YOU until `answered` closes it
+  answered   Close a question with the decision that answers it
 
 Options:
-      --json       Write exactly one JSON object to standard output (errors included)
-      --tag <TAG>  Only entries with this tag (a limit counts all of them)
-      --adrs       The entries about decision records, instead of the page
-      --fetch      Read the server first; without it the page says how old its view of the server is
-  -h, --help       Print help
+      --json            Write exactly one JSON object to standard output (errors included)
+      --tag <TAG>       Only entries with this tag (a limit counts all of them)
+      --adrs            The entries about decision records, instead of the page
+      --board [<FILE>]  Write the board, one HTML file to read in a browser, and print where it is. Without a file it goes into the repository's git folder, over the one before
+      --fetch           Read the server first; without it the page says how old its view of the server is
+  -h, --help            Print help
 
 === roadmap init
 Make an empty roadmap in the folder of the setting, else in `roadmap/` of the main checkout. The defaults do the rest; a file `settings.toml` beside it changes them
@@ -2182,16 +2186,17 @@ Options:
   -h, --help                 Print help
 
 === roadmap show
-Everything about one entry: its fields, the work that serves it and its long text
+Everything about one entry: its fields, the work that serves it and its long text. With `--adr` everything about one decision record
 
-Usage: dev roadmap show [OPTIONS] <ID>
+Usage: dev roadmap show [OPTIONS] [ID]
 
 Arguments:
-  <ID>  The entry
+  [ID]  The entry
 
 Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
+      --adr <NUMBER>  A decision record instead (`0118`, or with the name of its folder `family/0118`): its entries, its texts and the branches that change them and are not on main
+      --json          Write exactly one JSON object to standard output (errors included)
+  -h, --help          Print help
 
 === roadmap check
 Check the files and print every warning. Exit 5 when there is one, 6 when there is none but something could not be measured
@@ -2201,6 +2206,45 @@ Usage: dev roadmap check [OPTIONS]
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
+
+=== roadmap find
+Search what is written down already: the entries, open and finished, the decision records and the notes. The best ten hits with their day, place and wording. A hit has at least half of the words; words under four letters do not count
+
+Usage: dev roadmap find [OPTIONS] <WORDS>...
+
+Arguments:
+  <WORDS>...  What it is about
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== roadmap ask
+Ask a person something, after a look at what is written down already. What is there about it is printed. When an entry is among it, or something could not be read, nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR YOU until `answered` closes it
+
+Usage: dev roadmap ask [OPTIONS] <QUESTION>
+
+Arguments:
+  <QUESTION>  The question, on one line
+
+Options:
+      --json          Write exactly one JSON object to standard output (errors included)
+      --new <REASON>  Why what was found does not answer it; it stays with the question
+      --for <ID>      The entries that cannot go on without the answer (comma separated)
+  -h, --help          Print help
+
+=== roadmap answered
+Close a question with the decision that answers it
+
+Usage: dev roadmap answered [OPTIONS] --by <DECISION> <ID>
+
+Arguments:
+  <ID>  The question
+
+Options:
+      --by <DECISION>  The entry of the decision
+      --json           Write exactly one JSON object to standard output (errors included)
+  -h, --help           Print help
 
 === worktree
 Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one

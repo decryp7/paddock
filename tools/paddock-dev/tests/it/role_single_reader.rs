@@ -39,9 +39,10 @@ const TRAIN_CODE: &[(&str, usize, &str)] = &[
     ("tools/paddock-dev/src/disk/state.rs", 1, "a train worktree is live (audit 2b)"),
     (
         "tools/paddock-dev/src/merge_check/branches_open.rs",
-        2,
-        "tool branch prefixes (audit 2b)",
+        1,
+        "the open trains of the list (audit 2b)",
     ),
+    ("tools/paddock-dev/src/worktree/branches.rs", 1, "tool branch prefixes (audit 2b)"),
     (
         "tools/paddock-dev/src/merge_check/stale_base.rs",
         3,

@@ -190,6 +190,9 @@ fn one_urgent_entry_passes_the_limits_and_there_is_only_one_in_all() {
             .why
             .contains("3 is urgent")
     );
+    let mut aside = m.clone();
+    aside.put(3, State::Next, &now()).unwrap();
+    aside.start(4, urgent("work/4"), &ONE, &now()).unwrap();
     m.hand_back(3, &ONE, &now()).unwrap();
     assert_eq!(
         state(&m, 3),
@@ -398,7 +401,8 @@ fn the_limit_can_be_asked_alone() {
 #[test]
 fn a_landing_that_stopped_says_why_in_the_note_and_keeps_the_rest_of_it() {
     let mut e = with_branch(1, State::Landing);
-    e.note = Some("ask about the name".into());
+    // The second line is a person's own.
+    e.note = Some("ask about the name\nlanding: by hand".into());
     let mut m = map(vec![e]);
     assert!(
         m.not_landed("work/9", "red").is_none(),
@@ -408,12 +412,20 @@ fn a_landing_that_stopped_says_why_in_the_note_and_keeps_the_rest_of_it() {
     m.not_landed("work/1", &"long ".repeat(400)).unwrap();
     let note = m.get(1).unwrap().note.clone().unwrap();
     assert!(
-        note.starts_with("ask about the name\nlanding: work/1 did not land: long"),
+        note.starts_with(
+            "ask about the name\nlanding: by hand\n[last landing] work/1 did not land: long"
+        ),
         "{note}"
     );
     assert!(
         note.chars().count() <= devkit_roadmap::NOTE_MAX && !note.contains("red"),
         "{note}"
+    );
+    m.landed(&[landing("work/1", now().secs + 60)], &now());
+    assert_eq!(
+        m.get(1).unwrap().note.as_deref(),
+        Some("ask about the name\nlanding: by hand"),
+        "only the tool's own line goes"
     );
 }
 
@@ -427,9 +439,13 @@ fn a_branch_finds_its_entry_and_two_that_wait_are_a_question() {
     m.put(1, State::Next, &now()).unwrap();
     let no = m.by_branch("work/1").unwrap_err();
     assert!(
-        no.why.contains("1, 2") && no.next.contains("--entry <number>"),
+        no.why.contains("1, 2") && no.next.contains("`roadmap start <number>`"),
         "{no}"
     );
+    // The command it names settles it.
+    let mut started = m.clone();
+    started.start(2, StartAs::default(), &ONE, &now()).unwrap();
+    assert_eq!(started.by_branch("work/1"), Ok(Some(2)));
     m.done(1, "run 1", &now()).unwrap();
     assert_eq!(
         m.by_branch("work/1"),

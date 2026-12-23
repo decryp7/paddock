@@ -20,6 +20,8 @@ impl Plan {
         std::fs::create_dir(&state).unwrap();
         let plan = Plan { fx, folder, state };
         plan.ok(&["roadmap", "init"]);
+        // The fixture's project has no decision records.
+        std::fs::write(plan.folder.join("settings.toml"), "format = 1\nadr = {}\n").unwrap();
         plan
     }
 
