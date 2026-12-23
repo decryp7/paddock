@@ -19,8 +19,9 @@ use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
+use paddock_throttle::programs::{Event, Line, Span, read};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The artifact name's prefix.
 pub const ARTIFACT_PREFIX: &str = "job-record";
@@ -424,13 +425,51 @@ pub struct WriteArgs {
     pub output: Option<PathBuf>,
 }
 
+/// `job.status` of a job somebody cancelled.
+const CANCELLED: &str = "cancelled";
+/// What stands before a line of a program record in a job's log.
+const IN_LOG: &str = "job-record: ";
+
+/// The recorded steps of a cancelled job, their start and end only, as lines for its log. The server takes no artifact from a job once it is
+/// cancelled, but goes on taking its log, so that is the only way for them.
+fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
+    // A job without a record has nothing to say here.
+    let Ok(run) = super::step::trace(get).and_then(|t| read::read_folder(dir, &t)) else {
+        return String::new();
+    };
+    let lines = run.steps.iter().flat_map(|s| &s.lines);
+    lines
+        .filter(|l| matches!(l.event, Event::StepStart(..) | Event::StepEnd(_)))
+        .map(|l| format!("{IN_LOG}{}\n", l.text()))
+        .collect()
+}
+
+/// The steps a cancelled job wrote into its log.
+pub fn steps_in_log(log: &str) -> read::RunRecord {
+    let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
+    for l in log.lines().map(crate::log_text::plain) {
+        let Some(line) = l.strip_prefix(IN_LOG).and_then(|t| Line::parse(t.as_bytes()).ok()) else {
+            continue;
+        };
+        let step = of.entry(line.place.span.clone()).or_insert_with(|| read::StepRecord {
+            why: Some("of a cancelled job only the steps come, through its log".into()),
+            ..read::StepRecord::default()
+        });
+        step.lines.push(line);
+    }
+    read::RunRecord {
+        steps: of.into_values().collect(),
+        refused: Vec::new(),
+    }
+}
+
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     write_for(a, &|name| std::env::var(name).ok())
 }
 
 /// [`write`] in the job that `get` describes.
-fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let fail = |what: String| {
         CliError::failure(format!("job-record write: {what}"))
             .with_hint("The job's result is unaffected; the readers will say not measured for this job if its report is lost.")
@@ -480,7 +519,7 @@ fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Repo
             .and_then(|mut f| f.write_all(format!("name={name}\n{paths}").as_bytes()))
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
-    let text = format!(
+    let mut text = format!(
         "job result record written: {} (artifact {name}; job {:?}, run {}, attempt {}, status {}, {} step(s) with an id)\n",
         file.display(),
         record.job,
@@ -489,6 +528,9 @@ fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Repo
         record.status,
         record.steps.len()
     );
+    if a.status == CANCELLED {
+        text.push_str(&steps_for_the_log(&a.dir, get));
+    }
     Ok(Report::new(
         json!({"path": file.display().to_string(), "name": name, "record": record.to_json()}),
         text,

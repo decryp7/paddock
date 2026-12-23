@@ -9,7 +9,7 @@ use super::landing_events::{self, LandingSpan};
 use super::model::{Micros, human};
 use super::programs::{self, JobPrograms};
 use crate::ci_runs::client::{Client, JobTimes, TimedJob};
-use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, slug};
+use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, slug, steps_in_log};
 use crate::ci_runs::{logfind, step_log::first_error};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -177,6 +177,16 @@ fn records(c: &mut Client<'_>, run: u64, jobs: &[&TimedJob]) -> Result<Vec<Progr
     // The list holds the server's first page only; a job that is not on it is asked for by name.
     let listed = c.all_run_artifacts(run)?.unwrap_or_default();
     let attempt = c.run(run)?.map_or(1, |r| r.run_attempt.max(1));
+    let mut in_log: BTreeMap<u64, Programs> = BTreeMap::new();
+    let cancelled: Vec<u64> = jobs.iter().filter(|j| j.outcome == JobOutcome::Cancelled).map(|j| j.id).collect();
+    c.each_log(&cancelled, |id, log| {
+        let steps = match log {
+            Ok(Some(log)) => Ok(programs::view(&steps_in_log(&log))),
+            Ok(None) => Err("it was cancelled, and the server has no log of it".into()),
+            Err(e) => Err(format!("it was cancelled, and its log cannot be read: {e}")),
+        };
+        in_log.insert(id, steps);
+    });
     // per-item: an artifact is one download, and the server has no request for several
     Ok(jobs
         .iter()
@@ -192,11 +202,12 @@ fn records(c: &mut Client<'_>, run: u64, jobs: &[&TimedJob]) -> Result<Vec<Progr
                 found = c.run_artifacts(run, &artifact_name(&j.name, attempt))?.unwrap_or_default().pop();
             }
             let Some(a) = found else {
-                return Err(match j.outcome {
-                    JobOutcome::Unfinished => "it still runs: its record comes when it ends".into(),
-                    JobOutcome::Cancelled => "it was cancelled: the server takes no record from a cancelled job".into(),
-                    _ => "it sent no record".into(),
-                });
+                return match (j.outcome == JobOutcome::Unfinished, in_log.remove(&j.id)) {
+                    (true, _) => Err("it still runs: its record comes when it ends".into()),
+                    (_, Some(Ok(p))) if p == JobPrograms::default() => Err("it was cancelled, and its log names no recorded step".into()),
+                    (_, Some(steps)) => steps,
+                    _ => Err("it sent no record".into()),
+                };
             };
             if a.expired {
                 return Err("its record is past its 14 days".into());

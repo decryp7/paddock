@@ -70,7 +70,7 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
   `Pid` is not its span's. A `step.start` names the process of its command the same way (`CommandSpan`). A second launcher with the same span finds the file there, runs its command and records nothing.
 - **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
   at most 256 files and 64 MiB a run and says how many it left. **Clean-up:** in CI the folder is `job-record` in the job's own `RUNNER_TEMP`, which
-  goes with the job's folder (ADR 0025), so nothing else deletes it; after a cancelled job nobody has looked yet. A record on a developer's machine does not exist yet; what makes the first one brings its entry in
+  goes with the job's folder (ADR 0025), so nothing else deletes it; of a cancelled job the server takes no artifact, so its last step prints the start and end of each recorded step into the job's log, and the reader takes them from there. A record on a developer's machine does not exist yet; what makes the first one brings its entry in
   `docs/kept-folders.toml`.
 - **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
   of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no

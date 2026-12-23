@@ -30,7 +30,7 @@ test('our own YAML reader reads every workflow and action as the yaml package do
 
 /** The steps without `always()` of every action some step uses under `always()`: `<action>: <step>`. A step of an action has an `if` of its
  *  own, `success()` when it names none, so in a cancelled job the action starts, runs nothing and still reads as passed (CI run 11795: no
- *  record came and no job slot was given back). */
+ *  job slot was given back). With it the steps run; what they upload the server refuses all the same, because the job no longer runs. */
 function skippedWhenCancelled(users, actions) {
   const always = (s) => conjuncts(s.if).includes('always()');
   const used = new Set(users.filter(always).map((s) => /^\.\/\.gitea\/actions\/([\w-]+)$/.exec(s.uses ?? '')?.[1]).filter(Boolean));

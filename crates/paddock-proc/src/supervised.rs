@@ -542,13 +542,12 @@ impl Supervised {
     }
 
     /// Lets the rest of a child's tree run on: for a child that ended well and left a helper for later on purpose. Waits for the child,
-    /// takes its guard away and ends nothing; what was left behind is given back. Until this call the tree ends with this
+    /// takes its guard away and ends nothing; [`Supervised::left_behind`] names it before. Until this call the tree ends with this
     /// process, as every supervised one.
-    pub fn let_go(mut self) -> Vec<ProcessId> {
+    pub fn let_go(mut self) {
         if let Some(mut c) = self.child.take() {
             crate::cleanup::logged("waiting for a child before its tree is let go", c.wait());
         }
-        let left = self.left_behind();
         if let Some(w) = self.watcher.take() {
             w.finish();
         }
@@ -559,7 +558,6 @@ impl Supervised {
         if let Some(job) = self.job.take() {
             crate::cleanup::logged("letting the job of a child go", job.let_go());
         }
-        left
     }
 
     /// Waits for the child to end (a memory stop or [`Supervised::kill`] from elsewhere ends it too), reaps it and
@@ -700,16 +698,17 @@ impl Supervised {
 /// leader's: POSIX hands no pid on while a group with that number exists.
 #[cfg(not(windows))]
 fn group_members(leader: ProcessId) -> Vec<ProcessId> {
-    let table = usage::snapshot();
-    if usage::identity(&table, leader.pid()).is_some_and(|now| now != leader) {
+    // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
+    let members = crate::sys::group_pids(leader.pid()).unwrap_or_default();
+    if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
         return Vec::new();
     }
-    table
-        .keys()
-        .filter_map(|&pid| usage::identity(&table, pid))
+    members
+        .into_iter()
+        .filter_map(ProcessId::of)
+        // The group was listed by pid: the group of a pid handed on in between is another.
         .filter(|id| *id != leader && crate::own::group_of(id.pid()) == Some(leader.pid()))
-        // The group was read by pid: a pid handed on in between is not the process of the table.
-        .filter(|id| ProcessId::of(id.pid()) == Some(*id) && !crate::own::has_ended(*id))
+        .filter(|id| !crate::own::has_ended(*id))
         .collect()
 }
 
@@ -754,12 +753,13 @@ mod tests {
         let mut r = BufReader::new(s.take_stdout().unwrap());
         let grand = ProcessId::of(pid_line(&mut r)).expect("the helper runs");
         let root = s.process().unwrap();
-        let left = s.let_go();
+        paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(
-            left,
+            s.left_behind(),
             [grand],
             "the helper, and neither the child nor the group's keeper"
         );
+        s.let_go();
         assert!(root.has_ended());
         assert!(grand.confirmed_running(), "ended although it was let go");
         crate::end(grand);

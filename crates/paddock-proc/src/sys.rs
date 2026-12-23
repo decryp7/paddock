@@ -241,12 +241,44 @@ mod unix {
         let Ok(pid) = libc::pid_t::try_from(pid) else {
             return Some(Vec::new());
         };
+        listed(room, libc::proc_listchildpids, pid)
+    }
+
+    /// The processes of the group `group`, zombies among them; `None` when the system failed to answer.
+    #[cfg(target_os = "macos")]
+    pub fn group_pids(group: u32) -> Option<Vec<u32>> {
+        listed(
+            64,
+            libc::proc_listpgrppids,
+            libc::pid_t::try_from(group).ok()?,
+        )
+    }
+
+    /// See the macOS version: a look at each process's group, not at its times and memory.
+    #[cfg(not(target_os = "macos"))]
+    pub fn group_pids(group: u32) -> Option<Vec<u32>> {
+        let pids = std::fs::read_dir("/proc")
+            .ok()?
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+        Some(
+            pids.filter(|p| crate::own::group_of(*p) == Some(group))
+                .collect(),
+        )
+    }
+
+    /// The pids that `list` gives for `of`. The buffer has room for `room` of them and grows when it is full.
+    #[cfg(target_os = "macos")]
+    fn listed(
+        room: usize,
+        list: unsafe extern "C" fn(libc::pid_t, *mut libc::c_void, libc::c_int) -> libc::c_int,
+        of: libc::pid_t,
+    ) -> Option<Vec<u32>> {
         let mut buf = vec![0 as libc::pid_t; room];
         loop {
             let bytes = libc::c_int::try_from(buf.len() * std::mem::size_of::<libc::pid_t>())
                 .unwrap_or(libc::c_int::MAX);
             // SAFETY: the kernel writes at most `bytes` bytes into `buf`, which is that large.
-            let n = unsafe { libc::proc_listchildpids(pid, buf.as_mut_ptr().cast(), bytes) };
+            let n = unsafe { list(of, buf.as_mut_ptr().cast(), bytes) };
             match read_listing(n, buf.len()) {
                 Listing::Unknown => return None,
                 Listing::Grow => buf.resize(buf.len() * 4, 0),
@@ -263,7 +295,7 @@ mod unix {
         }
     }
 
-    /// What `proc_listchildpids` answered, for a buffer of `room` pids.
+    /// What `proc_listchildpids` and its like answered, for a buffer of `room` pids.
     #[cfg(target_os = "macos")]
     #[derive(Debug, PartialEq, Eq)]
     pub(crate) enum Listing {
