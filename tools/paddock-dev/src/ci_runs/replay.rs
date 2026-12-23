@@ -91,10 +91,8 @@ struct Shape {
     asking: Option<u64>,
     /// What the change touched, for the FLAKY grade.
     touched: Touch,
-    /// The verdict on the declared scope (the basis that decides once a producer is recorded, ER-41).
+    /// The verdict on the declared scope.
     on_scope: V,
-    /// The verdict on the old `plan verdict: complete=` line (the report-only phase).
-    on_line: V,
     /// The verdict a landing reads (`ci verdict --landing`): a run of its own diff's narrowed selection lands the train too.
     on_landing: V,
     /// The reuse decision for the asking push, `None` when the shape is no push.
@@ -118,7 +116,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -131,7 +128,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(9167), "reference apps (shard 1/2)"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(9167), "reference apps (shard 1/2)"),
         reuse: None,
         trial: None,
@@ -144,7 +140,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -157,7 +152,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(9171),
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: Some(R::Run("version 2")),
         trial: None,
@@ -170,7 +164,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -183,7 +176,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -196,7 +188,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -209,7 +200,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: Some(T::NotMeasured("version 2")),
@@ -222,7 +212,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Green(9180),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9180),
         reuse: None,
         trial: None,
@@ -235,7 +224,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Green(9180),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9180),
         reuse: None,
         trial: None,
@@ -248,7 +236,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(10800),
         touched: Touch::Nothing,
         on_scope: V::Green(10791),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(10791),
         reuse: Some(R::Skip(10791)),
         trial: None,
@@ -261,7 +248,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(9181),
         touched: Touch::Nothing,
         on_scope: V::Green(9180),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9180),
         reuse: Some(R::Skip(9180)),
         trial: None,
@@ -274,7 +260,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 9329"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(9329, "the_queue_model_has_no_wait_cycle"),
         reuse: None,
         trial: None,
@@ -287,7 +272,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::FixItems(9503, "a_run_tells_its_caller_who_it_started"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(9503, "a_run_tells_its_caller_who_it_started"),
         reuse: None,
         trial: None,
@@ -300,7 +284,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 11612"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(11612, "the_start_at_login_switch_also_switches_the_apps_own_login_item"),
         reuse: None,
         trial: None,
@@ -313,7 +296,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 11527"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(11526),
         reuse: None,
         trial: None,
@@ -326,7 +308,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 11652"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(11652, "a_change_the_result_already_has_is_no_whole_file_take"),
         reuse: None,
         trial: None,
@@ -339,7 +320,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
@@ -352,7 +332,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
@@ -365,7 +344,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "a landing run"),
-        on_line: V::Red(None, "a landing run"),
         on_landing: V::Green(9388),
         reuse: None,
         trial: None,
@@ -378,7 +356,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -391,7 +368,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Everything,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Red("a job of the run failed")),
@@ -404,7 +380,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -417,7 +392,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -430,7 +404,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::NotMeasured("logged no \"plan scope: \" line")),
@@ -443,7 +416,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -456,7 +428,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -469,7 +440,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Unread,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::NotMeasured("")),
@@ -482,7 +452,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("the nextest results show no failing or flaky test but the log names one"),
-        on_line: V::Red(None, "is a full run"),
         on_landing: V::NotMeasured("the nextest results show no failing or flaky test but the log names one"),
         reuse: None,
         trial: None,
@@ -495,7 +464,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(9501), "paddock-dev (windows-latest)"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(9501), "paddock-dev (windows-latest)"),
         reuse: None,
         trial: None,
@@ -508,7 +476,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("result record"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("result record"),
         reuse: None,
         trial: None,
@@ -521,7 +488,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Green(9502),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9502),
         reuse: None,
         trial: None,
@@ -534,7 +500,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(9502), "audit"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(9502), "audit"),
         reuse: None,
         trial: None,
@@ -547,7 +512,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("summary"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("summary"),
         reuse: None,
         trial: None,
@@ -560,7 +524,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(10524),
         touched: Touch::Nothing,
         on_scope: V::Red(None, "a landing run"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(10523),
         reuse: None,
         trial: None,
@@ -573,7 +536,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 9548"),
-        on_line: V::Red(None, "only partial: 9548"),
         on_landing: V::Red(None, "only partial: 9548"),
         reuse: None,
         trial: None,
@@ -586,7 +548,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 9525"),
-        on_line: V::Red(None, "only partial: 9525"),
         on_landing: V::Red(None, "only partial: 9525"),
         reuse: None,
         trial: None,
@@ -599,7 +560,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Red("a job of the run failed")),
@@ -612,7 +572,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
@@ -625,7 +584,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(10366), "infra: runner lost disk access"),
-        on_line: V::Red(Some(10366), "infra: runner lost disk access"),
         on_landing: V::Red(Some(10366), "infra: runner lost disk access"),
         reuse: None,
         trial: None,
@@ -638,7 +596,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(10237), "infra: runner runner-3 lost"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(10237), "infra: runner runner-3 lost"),
         reuse: None,
         trial: None,
@@ -651,7 +608,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 11269"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(11269),
         reuse: None,
         trial: None,
@@ -664,7 +620,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 10149"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(10149),
         reuse: None,
         trial: None,
@@ -677,7 +632,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("Gitea state disagrees with the log"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("Gitea state disagrees with the log"),
         reuse: None,
         trial: Some(T::NotMeasured("Gitea state disagrees with the log")),
@@ -808,10 +762,10 @@ fn landing_of(s: &Shape) -> verdict::Verdict {
     let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
     let mut f = serve(s.name);
     let touched = s.touched;
-    verdict::landing_verdict_with(&mut client(&mut f), s.workflow, &sha, s.asking, true, &mut |_, _| touched.read()).0
+    verdict::landing_verdict_with(&mut client(&mut f), s.workflow, &sha, s.asking, &mut |_, _| touched.read()).0
 }
 
-fn verdict_of(s: &Shape, scope: bool, touched: Touch) -> verdict::Verdict {
+fn verdict_of(s: &Shape, touched: Touch) -> verdict::Verdict {
     let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
     let mut f = serve(s.name);
     verdict::verdict_with_touched_for(
@@ -819,7 +773,6 @@ fn verdict_of(s: &Shape, scope: bool, touched: Touch) -> verdict::Verdict {
         s.workflow,
         &sha,
         s.asking,
-        scope,
         false,
         &mut |_| Vec::new(),
         &mut |_, _| touched.read(),
@@ -831,12 +784,9 @@ fn every_shape_is_answered_as_written_down() {
     assert!(!SHAPES.is_empty(), "the replay suite holds no shape");
     let mut wrong = Vec::new();
     for s in SHAPES {
-        let (a, b) = (verdict_of(s, true, s.touched), verdict_of(s, false, s.touched));
+        let a = verdict_of(s, s.touched);
         if !matches(&a, &s.on_scope) {
             wrong.push(format!("{}: on the scope {a:?}, wanted {:?} ({})", s.name, s.on_scope, s.why));
-        }
-        if !matches(&b, &s.on_line) {
-            wrong.push(format!("{}: on the old line {b:?}, wanted {:?} ({})", s.name, s.on_line, s.why));
         }
         let c = landing_of(s);
         if !matches(&c, &s.on_landing) {
@@ -850,7 +800,6 @@ fn every_shape_is_answered_as_written_down() {
                 s.workflow,
                 &sha,
                 s.asking,
-                true,
                 &mut |tips| tips.iter().filter(|t| **t != sha).cloned().collect(),
                 &mut |_, _| s.touched.read(),
                 &mut |_, _| false,
@@ -1726,13 +1675,13 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
     }
     let sha = run_json(NAME, 11612)["head_sha"].as_str().unwrap().to_string();
     let landing = |f: &mut Fake, touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>| {
-        verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, touched).0
+        verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, touched).0
     };
     let own = |f: &mut Fake, own: Value| {
         let repo = Repo { own };
         landing(f, &mut |c, s| {
             let runs = Runs::read(c, "ci.yml").ok()?;
-            touched_by_landing(c, &runs, &repo, s, true)
+            touched_by_landing(c, &runs, &repo, s)
         })
     };
     // The grade as it was: from the last complete run, the older landings' changes reach paddock-shell.
@@ -1802,9 +1751,9 @@ fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_ol
         let runs = Runs::read(&mut c, "ci.yml").unwrap();
         let t = Touched::default();
         if old {
-            super::green::complete_search(&mut c, &runs, &line[from..], true, false, &mut |_, _, _| Some(t.clone()))
+            super::green::complete_search(&mut c, &runs, &line[from..], false, &mut |_, _, _| Some(t.clone()))
         } else {
-            find_landing_base_in(&mut c, &runs, &line[from..], true, &mut |_, _, _| Some(t.clone()))
+            find_landing_base_in(&mut c, &runs, &line[from..], &mut |_, _, _| Some(t.clone()))
         }
     };
     let short = |s: &Option<super::green::Base>| s.as_ref().map(|b| b.sha[..10].to_string());
@@ -1893,9 +1842,9 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
         }
         f.set_runs(listed);
         let grade = |f: &mut Fake| {
-            verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, &mut |c, s| {
+            verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, &mut |c, s| {
                 let runs = Runs::read(c, "ci.yml").ok()?;
-                touched_by_landing(c, &runs, &repo, s, true)
+                touched_by_landing(c, &runs, &repo, s)
             })
             .0
         };
@@ -1919,9 +1868,9 @@ fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_
             r["conclusion"] = json!("failure");
         }
         f.set_runs(listed);
-        let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, true, &mut |c, s| {
+        let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, &mut |c, s| {
             let runs = Runs::read(c, "ci.yml").ok()?;
-            touched_by_landing(c, &runs, &repo, s, true)
+            touched_by_landing(c, &runs, &repo, s)
         })
         .0;
         assert!(
@@ -1976,7 +1925,7 @@ fn the_flake_history_does_not_count_the_real_plan_only_runs() {
 fn a_checkout_that_lost_the_server_is_settled_by_its_passed_rerun_and_a_red_test_is_not() {
     let s = SHAPES.iter().find(|s| s.name == "checkout-lost-server").unwrap();
     let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
-    let landing = |f: &mut Fake| verdict::landing_verdict_with(&mut client(f), s.workflow, &sha, None, true, &mut |_, _| None).0;
+    let landing = |f: &mut Fake| verdict::landing_verdict_with(&mut client(f), s.workflow, &sha, None, &mut |_, _| None).0;
     assert!(
         matches!(landing(&mut serve(s.name)), verdict::Verdict::Green { run: 11269 }),
         "held as recorded"
@@ -2373,7 +2322,6 @@ fn controls_a_push_without_a_base_runs_and_another_members_trial_is_no_run() {
         "ci.yml",
         &sha,
         Some(9181),
-        true,
         &mut |_| Vec::new(),
         &mut |_, _| Some(Touched::default()),
         &mut |_, _| false,

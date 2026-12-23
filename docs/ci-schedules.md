@@ -40,11 +40,7 @@ landed train's push to main reuse the train's run (ER-49). `./dev ci verdict`'s 
 of the last fully tested commit asks the same reader about each of main's newest commits, so a push that reused a train run
 (partial itself) still names the commit the train tested. The reader also checks that the run **ran what it declared** ("ran means ran", as GitHub's required checks:
 a skipped one blocks): each declared job and app leg has a job of its name that succeeded; a skipped or cancelled one makes the run
-partial, a missing one not measured, a failed one is the run's own red. **Report-only first (ER-41):** until
-`docs/ci-scope-first-runs.toml` names a producer (`ci.yml`, `debrief.yml`, `plan-action`), `./dev ci verdict` still decides on the old
-`plan verdict: complete=` line that producer keeps printing and prints the scope view as a `::notice::`; `./dev ci scope-record
---workflow <file> --run <id>` records the first green scope run and switches that producer in one step, and its old block is deleted in
-the same change. Runs from before the scope line have none: they stay valid on the old basis, and partial after the switch.
+partial, a missing one not measured, a failed one is the run's own red. The declared scope decides for every producer (decision 932 of 2026-12-23: no report-only phase, no register of first green scope runs); a run from before the scope line declared none, so it is not a complete run.
 
 **OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the Windows and macOS legs, only the packages and paddock-dev
 modules that a contract's `hostTests` names (code with OS-specific behaviour; conformance C155 keeps the lists honest); Linux tests

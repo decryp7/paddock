@@ -583,68 +583,6 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
     }
 }
 
-// ---- the report-only phase (ER-41) ---------------------------------------------------------------------------------------------
-
-/// The register of producers whose first green scope run is recorded, relative to the repository root (`docs/ci-scope-first-runs.toml`).
-pub const REGISTER: &str = "docs/ci-scope-first-runs.toml";
-
-/// The producer that prints a workflow's scope line: `ci.yml` (`./dev plan --ci`), `debrief.yml` (`./dev ci scope`), and the shared
-/// plan action for every release workflow.
-pub fn producer_of(workflow: &str) -> &str {
-    match workflow {
-        "ci.yml" | "debrief.yml" => workflow,
-        _ => "plan-action",
-    }
-}
-
-/// The run id recorded for `producer` in the register text, `None` when it is not recorded; `Err` for a text that is not the
-/// register's shape.
-pub fn recorded(text: &str, producer: &str) -> Result<Option<u64>, String> {
-    let v: toml::Table = text.parse().map_err(|e| format!("{REGISTER} is not TOML: {e}"))?;
-    let Some(table) = v.get("first_green") else {
-        return Err(format!("{REGISTER} has no [first_green] table"));
-    };
-    let Some(table) = table.as_table() else {
-        return Err(format!("{REGISTER}: first_green is not a table"));
-    };
-    match table.get(producer) {
-        None => Ok(None),
-        Some(id) => id
-            .as_integer()
-            .filter(|n| *n > 0)
-            .map(|n| Some(n as u64))
-            .ok_or_else(|| format!("{REGISTER}: first_green.{producer} is not a run id")),
-    }
-}
-
-/// Whether the reader decides on the declared scope for `workflow`: its producer is recorded in the register of `root`. An absent or
-/// unreadable register is report-only (the old basis), with the reason: never a switch by accident.
-pub fn decisive_in(root: &std::path::Path, workflow: &str) -> (bool, Option<String>) {
-    match std::fs::read_to_string(root.join(REGISTER)) {
-        Err(e) => (false, Some(format!("{REGISTER} cannot be read ({e}): the scope is report-only"))),
-        Ok(text) => match recorded(&text, producer_of(workflow)) {
-            Ok(id) => (id.is_some(), None),
-            Err(e) => (false, Some(format!("{e}: the scope is report-only"))),
-        },
-    }
-}
-
-/// The register text with `producer` recorded at `run`; an error when it already is (the first run is the first).
-pub fn with_first_run(text: &str, producer: &str, run: u64) -> Result<String, String> {
-    if let Some(id) = recorded(text, producer)? {
-        return Err(format!(
-            "{producer} is already recorded at run {id}: the first green run is recorded once"
-        ));
-    }
-    let mut out = text.trim_end().to_string();
-    out.push_str(&format!("\n\"{producer}\" = {run}\n"));
-    // The result must read back as what was asked.
-    match recorded(&out, producer)? {
-        Some(id) if id == run => Ok(out),
-        _ => Err(format!("{REGISTER} could not take the record for {producer}")),
-    }
-}
-
 /// The display names a test fixture expects for the few job keys the reader tests use: `conformance`, `e2e` and `e2e-webkit` (the names
 /// their fixture runs carry), by explicit fixture, not by the job model.
 #[cfg(test)]
@@ -1186,38 +1124,6 @@ mod tests {
         // Another workflow's declaration has no job names to check.
         let other = app_scope("debrief.yml", "debrief", true, true, false, false, &["chromium".to_string()]);
         assert_eq!(check_ran(&other, &[]), Ok(()));
-    }
-
-    #[test]
-    fn the_register_decides_per_producer_and_a_missing_one_is_report_only() {
-        let empty = "[first_green]\n";
-        assert_eq!(recorded(empty, "ci.yml"), Ok(None));
-        let with = with_first_run(empty, "ci.yml", 8400).unwrap();
-        assert_eq!(recorded(&with, "ci.yml"), Ok(Some(8400)));
-        assert_eq!(recorded(&with, "debrief.yml"), Ok(None), "another producer stays report-only");
-        // Release workflows share the plan action's producer.
-        assert_eq!(producer_of("dyno-release.yml"), "plan-action");
-        assert_eq!(producer_of("spotter-release.yml"), producer_of("pitwall-release.yml"));
-        assert_eq!(producer_of("ci.yml"), "ci.yml");
-        // The first run is recorded once; a register of another shape is an error.
-        assert!(
-            with_first_run(&with, "ci.yml", 9000)
-                .unwrap_err()
-                .contains("already recorded at run 8400")
-        );
-        assert!(recorded("x = 1\n", "ci.yml").unwrap_err().contains("first_green"));
-        assert!(recorded("[first_green]\n\"ci.yml\" = \"x\"\n", "ci.yml").is_err());
-        // On disk: the real register, then a temp copy that names a producer, then a missing one.
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (real, why) = decisive_in(&repo, "unknown-workflow.yml");
-        assert!(why.is_none(), "{why:?}");
-        let _ = real;
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!decisive_in(dir.path(), "ci.yml").0 && decisive_in(dir.path(), "ci.yml").1.is_some());
-        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
-        std::fs::write(dir.path().join(REGISTER), &with).unwrap();
-        assert!(decisive_in(dir.path(), "ci.yml").0, "a recorded producer is decisive");
-        assert!(!decisive_in(dir.path(), "debrief.yml").0);
     }
 
     #[test]

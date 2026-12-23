@@ -48,7 +48,6 @@ mod rust_pin;
 mod s3_guard;
 mod schedule_skip;
 mod scope;
-mod scope_record;
 mod setup_rust;
 mod setup_windows_tests;
 mod slot;

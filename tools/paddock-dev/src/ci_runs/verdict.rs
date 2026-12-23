@@ -13,10 +13,8 @@
 //!   or another version is not measured, never a pass. "Ran means ran" (as GitHub's required checks: a skipped one blocks): every job
 //!   the run declared has a job of its name in the run, and none was skipped or cancelled ([`run_scope::check_ran`]: a skipped or
 //!   cancelled one makes it partial, a missing one not measured; a failed one is the run's own red).
-//! - Report-only phase (ER-41): until `docs/ci-scope-first-runs.toml` names a producer (`./dev ci scope-record` records its first green
-//!   scope run and switches it), the old `plan verdict: complete=` line that producer still prints decides, and the scope view is
-//!   printed as a `::notice::` (`scope_decisive`, [`verdict_with`]). The earlier line (`plan mode: full=`) states the scope for the rerun
-//!   planner only and proves nothing here.
+//! - The declared scope decides for every producer (decision 932 of 2026-12-23: the report-only phase and its register of first green scope
+//!   runs are gone). The earlier line (`plan mode: full=`) states the scope for the rerun planner only and proves nothing here.
 //! - Gitea's in-place "rerun failed jobs" keeps the run id: a deciding run with `run_attempt > 1` reads its earlier attempts,
 //!   and any failed job there is red (an unreadable attempt is not measured). One exception (user decision 137, 2026-11-28): a job of an
 //!   earlier attempt that is a proven lost report does not count. The proof is read from that attempt, never assumed: the job's own step
@@ -53,7 +51,7 @@ use super::client::{Client, RunInfo, TimedJob};
 use super::green::{self, GradedResult, Touched};
 use super::job_record::{self, LogShows, Lost, steps_proof};
 use crate::job_outcome::JobOutcome;
-use crate::plan_since::{COMPLETE_LINE, read_complete, workflow_file};
+use crate::plan_since::workflow_file;
 use crate::run_scope::{self, SCOPE_LINE};
 use paddock_cli::outcome::{
     CheckId, Evidence, Finding, LiveRepo, Outcome, Reason, RunId, Sha, Subject, ToolVersion, TreeId, UnixSeconds, measure,
@@ -286,34 +284,6 @@ fn scope_mode(run: &RunInfo, jobs: &[super::client::TimedJob], log: &str) -> Mod
     }
 }
 
-/// The mode on the old basis, the `plan verdict: complete=` line a producer keeps printing until its first green scope run is recorded
-/// (ER-41, `docs/ci-scope-first-runs.toml`).
-fn legacy_mode(log: &str) -> Mode {
-    match read_complete(log) {
-        Some(Ok(true)) => Mode::Full,
-        Some(Ok(false)) => Mode::Partial("its plan job logged complete=false".into()),
-        Some(Err(e)) => Mode::Unknown(e),
-        None => Mode::Partial(format!("its plan job logged no \"{COMPLETE_LINE}\" line")),
-    }
-}
-
-/// The words of a mode for the report-only notice.
-fn describe(m: &Mode) -> String {
-    match m {
-        Mode::Full => "declares a complete scope".into(),
-        Mode::Partial(why) => format!("is partial on the declared scope: {why}"),
-        Mode::Incomplete(why) => format!("did not finish its declared scope: {why}"),
-        Mode::Unknown(why) => format!("is not measured on the declared scope: {why}"),
-    }
-}
-
-/// How one run's plan job declared its mode. With `scope_decisive` (its producer is recorded in the register) the declared scope
-/// decides; without it the old line decides and the scope view is printed as a notice, so a run of the report-only phase shows what
-/// the new basis would say (ER-41).
-fn read_mode(client: &mut Client, run: &RunInfo, scope_decisive: bool, tag: bool) -> Mode {
-    read_mode_jobs_for(client, run, scope_decisive, tag).mode
-}
-
 /// What reading a run's plan job gave: the mode on the basis that decides, the mode the declared scope gives whatever the basis (the
 /// report-only phase decides on the old line, but fix items need the declared scope to have run), and the jobs it read.
 pub(super) struct ModeRead {
@@ -338,8 +308,8 @@ pub(super) struct ModeRead {
 /// [`read_mode`] with the run's jobs it read for it (the failed ones are graded by [`super::green`]), and the tag rule: for a tag
 /// (`tag`) a run counts only when it tested every package on every OS, so an OS-scoped one (hostTests, `os_full` false in its
 /// declared scope) is partial whichever basis decided (ER-15, ADR 0113).
-pub(super) fn read_mode_jobs_for(client: &mut Client, run: &RunInfo, scope_decisive: bool, tag: bool) -> ModeRead {
-    let mut read = read_mode_plain(client, run, scope_decisive);
+pub(super) fn read_mode_jobs_for(client: &mut Client, run: &RunInfo, tag: bool) -> ModeRead {
+    let mut read = read_mode_plain(client, run);
     if tag
         && matches!(read.mode, Mode::Full)
         && let Some(why) = read.tag_refusal.take()
@@ -350,7 +320,7 @@ pub(super) fn read_mode_jobs_for(client: &mut Client, run: &RunInfo, scope_decis
 }
 
 /// [`read_mode_jobs_for`] without the tag rule; it notes why a tag cannot rest on the run (`tag_refusal`).
-fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> ModeRead {
+fn read_mode_plain(client: &mut Client, run: &RunInfo) -> ModeRead {
     let same = |m: Mode, jobs| ModeRead {
         scope_view: m.clone(),
         mode: m,
@@ -411,37 +381,12 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         .filter(|d| d.workflow == run.workflow())
         .and_then(|d| d.base);
     let expected = run_scope::read(&log).and_then(Result::ok).map(|d| d.expected).unwrap_or_default();
-    if scope_decisive {
-        return ModeRead {
-            tag_refusal,
-            landing,
-            base,
-            expected,
-            ..same(scope, jobs)
-        };
-    }
-    eprintln!(
-        "::notice::scope view (report-only; {} does not name {}): run {} {}",
-        run_scope::REGISTER,
-        run_scope::producer_of(run.workflow()),
-        run.id,
-        describe(&scope)
-    );
-    // A declared job that did not run is a failure of the run, whichever line says "complete": the check holds on both bases, so the
-    // report-only phase cannot count a run that skipped what it declared as complete (ER-41; the first green scope run is recorded
-    // per producer in docs/ci-scope-first-runs.toml).
-    let mode = match (legacy_mode(&log), &scope) {
-        (Mode::Full, Mode::Incomplete(why)) => Mode::Incomplete(why.clone()),
-        (m, _) => m,
-    };
     ModeRead {
-        mode,
-        scope_view: scope,
-        jobs,
         tag_refusal,
         landing,
         base,
         expected,
+        ..same(scope, jobs)
     }
 }
 
@@ -851,32 +796,17 @@ fn state_of(
     }
 }
 
-/// Whether the declared scope decides for `workflow`: its producer is recorded in the register of the current repository (ER-41). The
-/// reason it is not (no register, a register of another shape) is a warning, never a switch.
-pub fn scope_decisive(workflow: &str) -> bool {
-    scope_decisive_in(&std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")), workflow)
-}
-
-/// [`scope_decisive`] for the register of the repository at `root` (the queue's clone, not the current folder).
-pub fn scope_decisive_in(root: &std::path::Path, workflow: &str) -> bool {
-    let (decisive, why) = run_scope::decisive_in(root, workflow);
-    if let Some(why) = why {
-        eprintln!("::warning::ci verdict: {why}");
-    }
-    decisive
-}
-
 /// [`verdict`] without one run of the list: the run that is asking (a push to main asking whether an earlier full green run
 /// already tested its commit, `ci reuse`). That run is still going, so its plan log is not final and it is never evidence for
 /// itself.
 pub fn verdict_excluding(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>) -> Verdict {
-    verdict_with(client, workflow, sha, exclude, scope_decisive(workflow))
+    verdict_with(client, workflow, sha, exclude)
 }
 
-/// [`verdict_excluding`] with the basis given: `scope` decides on the declared scope, otherwise on the old line (the report-only phase).
-pub fn verdict_with(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>, scope: bool) -> Verdict {
+/// [`verdict_excluding`] over the current folder's checkout.
+pub fn verdict_with(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>) -> Verdict {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    verdict_in(client, workflow, sha, exclude, scope, &root)
+    verdict_in(client, workflow, sha, exclude, &root)
 }
 
 /// A verdict for an app (`ci verdict --app`): a green verdict stands only when its deciding run planned `app`; a run whose declared
@@ -922,36 +852,34 @@ fn plan_scope_of(client: &mut Client, run: u64) -> Result<Option<run_scope::Decl
 
 /// [`verdict`] for a tag (`ci verdict --tag`): a run counts only when it tested every package on every OS, never an OS-scoped one.
 pub fn verdict_tag(client: &mut Client, workflow: &str, sha: &str) -> Verdict {
-    verdict_for(client, workflow, sha, None, scope_decisive(workflow), true)
+    verdict_for(client, workflow, sha, None, true)
 }
 
 /// [`verdict_with`] with the tag rule given, over the current folder's checkout.
-pub fn verdict_for(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>, scope: bool, tag: bool) -> Verdict {
+pub fn verdict_for(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>, tag: bool) -> Verdict {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     verdict_with_touched_for(
         client,
         workflow,
         sha,
         exclude,
-        scope,
         tag,
         &mut |c| green::candidate_line_of(c, workflow, &root, sha),
-        &mut |c, s| green::touched_in(c, workflow, &root, s, scope, None),
+        &mut |c, s| green::touched_in(c, workflow, &root, s, None),
     )
 }
 
 /// The verdict of the repository at `root`: `git` and the planner read that checkout (the queue's clone), the basis is the one
 /// recorded in its register.
 pub fn verdict_at(client: &mut Client, workflow: &str, sha: &str, root: &std::path::Path) -> Verdict {
-    verdict_in(client, workflow, sha, None, scope_decisive_in(root, workflow), root)
+    verdict_in(client, workflow, sha, None, root)
 }
 
 /// The verdict a landing reads (the queue, review round 2 P1-A): a run that ran exactly its own diff's narrowed selection (smoke or
 /// affected tests, `green::Scope::Landing`) lands the train too. It is never complete and never for a tag (those read [`verdict_at`] and
 /// [`verdict_tag`]); it is the base of the next landing and of a push to main (decision 884 of 2026-12-22).
 pub fn verdict_landing_at(client: &mut Client, workflow: &str, sha: &str, root: &std::path::Path) -> Verdict {
-    let scope = scope_decisive_in(root, workflow);
-    landing_verdict_in(client, workflow, sha, None, scope, root).0
+    landing_verdict_in(client, workflow, sha, None, root).0
 }
 
 /// [`verdict_landing_at`] without the asking run, with the commit a deciding landing run's need was diffed from (`None` when a complete
@@ -961,11 +889,10 @@ pub fn landing_verdict_in(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
-    scope: bool,
     root: &std::path::Path,
 ) -> (Verdict, Option<String>) {
-    landing_verdict_with(client, workflow, sha, exclude, scope, &mut |c, s| {
-        green::landing_touched_in(c, workflow, root, s, scope)
+    landing_verdict_with(client, workflow, sha, exclude, &mut |c, s| {
+        green::landing_touched_in(c, workflow, root, s)
     })
 }
 
@@ -975,33 +902,30 @@ pub fn landing_verdict_with(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
-    scope: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> (Verdict, Option<String>) {
-    verdict_core_for(client, workflow, sha, exclude, None, scope, false, true, touched)
+    verdict_core_for(client, workflow, sha, exclude, None, false, true, touched)
 }
 
 /// [`verdict_landing_at`] judged on run `run` alone: the counting run a landing waited on decides, never a newer run of the same commit
 /// (a push to main that ended early on reuse, which cannot decide). `ci fix-items --run` and `./dev land` read it (user decision 758).
 pub fn verdict_landing_of_run(client: &mut Client, workflow: &str, sha: &str, run: u64, root: &std::path::Path) -> Verdict {
-    let scope = scope_decisive_in(root, workflow);
-    verdict_core_for(client, workflow, sha, None, Some(run), scope, false, true, &mut |c, s| {
-        green::landing_touched_in(c, workflow, root, s, scope)
+    verdict_core_for(client, workflow, sha, None, Some(run), false, true, &mut |c, s| {
+        green::landing_touched_in(c, workflow, root, s)
     })
     .0
 }
 
 /// [`verdict_with`] over the checkout at `root`. The first-parent history is read only when a verdict needs its hint, and what a
 /// change touched only when a FLAKY test needs it ([`green::touched_in`]).
-pub fn verdict_in(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>, scope: bool, root: &std::path::Path) -> Verdict {
+pub fn verdict_in(client: &mut Client, workflow: &str, sha: &str, exclude: Option<u64>, root: &std::path::Path) -> Verdict {
     verdict_with_touched(
         client,
         workflow,
         sha,
         exclude,
-        scope,
         &mut |c| green::candidate_line_of(c, workflow, root, sha),
-        &mut |c, s| green::touched_in(c, workflow, root, s, scope, None),
+        &mut |c, s| green::touched_in(c, workflow, root, s, None),
     )
 }
 
@@ -1012,11 +936,10 @@ pub fn verdict_with_touched(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
-    scope: bool,
     first_parent: &mut dyn FnMut(&mut Client) -> Vec<String>,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Verdict {
-    verdict_with_touched_for(client, workflow, sha, exclude, scope, false, first_parent, touched)
+    verdict_with_touched_for(client, workflow, sha, exclude, false, first_parent, touched)
 }
 
 /// [`verdict_with_touched`] with the tag rule given (`tag`: an OS-scoped run is partial, [`read_mode_jobs_for`]).
@@ -1026,15 +949,14 @@ pub fn verdict_with_touched_for(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
-    scope: bool,
     tag: bool,
     first_parent: &mut dyn FnMut(&mut Client) -> Vec<String>,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Verdict {
-    match verdict_core(client, workflow, sha, exclude, scope, tag, touched) {
+    match verdict_core(client, workflow, sha, exclude, tag, touched) {
         Verdict::Red { run: None, reason } => {
             let line = first_parent(client);
-            let next = match last_full(client, workflow, scope, tag, &line, touched) {
+            let next = match last_full(client, workflow, tag, &line, touched) {
                 Some(last) => {
                     format!(
                         "the last commit of main with a complete green run of its own diff is {last} (a tag plans the whole tree itself): tag that one, or dispatch a full run on this commit"
@@ -1060,11 +982,10 @@ fn verdict_core(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
-    scope: bool,
     tag: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Verdict {
-    verdict_core_for(client, workflow, sha, exclude, None, scope, tag, false, touched).0
+    verdict_core_for(client, workflow, sha, exclude, None, tag, false, touched).0
 }
 
 /// [`verdict_core`] with `landing`: a run that ran exactly its own diff's narrowed selection (`green::Scope::Landing`) decides too,
@@ -1076,13 +997,12 @@ fn verdict_core_for(
     sha: &str,
     exclude: Option<u64>,
     only: Option<u64>,
-    scope: bool,
     tag: bool,
     landing: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> (Verdict, Option<String>) {
     let mut base = None;
-    let v = verdict_decide(client, workflow, sha, exclude, only, scope, tag, landing, touched, &mut base);
+    let v = verdict_decide(client, workflow, sha, exclude, only, tag, landing, touched, &mut base);
     (v, base)
 }
 
@@ -1093,7 +1013,6 @@ fn verdict_decide(
     sha: &str,
     exclude: Option<u64>,
     only: Option<u64>,
-    scope: bool,
     tag: bool,
     landing: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
@@ -1127,7 +1046,7 @@ fn verdict_decide(
             short(sha)
         ));
     }
-    let Some(decided) = green::commit_outcome_for(client, &mine, scope, tag, landing, &mut |c| touched(c, sha)) else {
+    let Some(decided) = green::commit_outcome_for(client, &mine, tag, landing, &mut |c| touched(c, sha)) else {
         return Verdict::NotMeasured(format!("no {workflow} run for {} could be graded", short(sha)));
     };
     let id = decided.run;
@@ -1158,7 +1077,7 @@ fn verdict_decide(
         && matches!(decided.outcome.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
         && let Some(from) = decided.outcome.landing_base.as_deref()
     {
-        match green::base_standing(client, workflow, from, scope, &mut |c| touched(c, from)) {
+        match green::base_standing(client, workflow, from, &mut |c| touched(c, from)) {
             green::Standing::Stands => {}
             green::Standing::Refused(why) => return landing_base_refused(id, from, &why, workflow),
             green::Standing::NotMeasured(why) => {
@@ -1193,39 +1112,6 @@ fn verdict_decide(
     }
 }
 
-/// ER-41: checks that `run_id` is a first green run of `workflow` on the declared scope: the run is of this workflow, finished and
-/// green, its plan job declared a scope that covers a push to main's, and every job it declared ran. `Ok` carries what was checked;
-/// `Err` says why this run cannot be recorded. The register is written by the caller only after this.
-pub fn first_green_scope(client: &mut Client, workflow: &str, run_id: u64) -> Result<String, String> {
-    let run = match client.run(run_id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return Err(format!("run {run_id} does not exist on the server")),
-        Err(e) => return Err(format!("run {run_id} could not be read: {e}")),
-    };
-    if run.workflow() != workflow {
-        return Err(format!("run {run_id} is a run of {}, not of {workflow}", run.workflow()));
-    }
-    if !run.finished() {
-        return Err(format!("run {run_id} is {}: record it when it has finished", run.status));
-    }
-    let state = if run.conclusion.is_empty() {
-        run.status.as_str()
-    } else {
-        run.conclusion.as_str()
-    };
-    if state != "success" {
-        return Err(format!("run {run_id} is {state}, not success: a first run is a green one"));
-    }
-    match read_mode(client, &run, true, false) {
-        Mode::Full => Ok(format!(
-            "run {run_id} of {workflow} on {} is green and declared a complete scope that ran",
-            short(&run.head_sha)
-        )),
-        Mode::Partial(why) | Mode::Incomplete(why) => Err(format!("run {run_id} is not a complete scope: {why}")),
-        Mode::Unknown(why) => Err(format!("run {run_id} could not be measured: {why}")),
-    }
-}
-
 /// The last of `first_parent` that the one definition of green accepts ([`green::find_base`]): complete, and
 /// green or green with fix items, whatever the conclusion of its push run (a train's dispatch run names the commit that lands, and
 /// the pushes after it were cancelled or reused it). For a tag (`tag`) the tag rule: complete on every OS and green without fix items
@@ -1233,12 +1119,11 @@ pub fn first_green_scope(client: &mut Client, workflow: &str, run_id: u64) -> Re
 fn last_full(
     client: &mut Client,
     workflow: &str,
-    scope: bool,
     tag: bool,
     first_parent: &[String],
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Option<String> {
-    green::find_base_for(client, workflow, first_parent, scope, tag, touched)
+    green::find_base_for(client, workflow, first_parent, tag, touched)
         .ok()
         .flatten()
         .map(|b| b.sha)
@@ -1476,16 +1361,7 @@ mod tests {
     fn ask(f: &mut Fake) -> Verdict {
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
         let fp = vec!["e".repeat(40)];
-        verdict_with_touched(&mut c, "ci.yml", SHA, None, true, &mut |_| fp.clone(), &mut |_, _| {
-            Some(Touched::default())
-        })
-    }
-
-    /// The same on the old basis, the report-only phase's (ER-41).
-    fn ask_old(f: &mut Fake) -> Verdict {
-        let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-        let fp = vec!["e".repeat(40)];
-        verdict_with_touched(&mut c, "ci.yml", SHA, None, false, &mut |_| fp.clone(), &mut |_, _| {
+        verdict_with_touched(&mut c, "ci.yml", SHA, None, &mut |_| fp.clone(), &mut |_, _| {
             Some(Touched::default())
         })
     }
@@ -1506,7 +1382,7 @@ mod tests {
         assert!(line.contains("\"os_full\":false"), "the control line is scoped: {line}");
         let ask_tag = |f: &mut Fake| {
             let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-            verdict_for(&mut c, "ci.yml", SHA, None, true, true)
+            verdict_for(&mut c, "ci.yml", SHA, None, true)
         };
         let mut scoped = server(vec![main_push(5, "success")], &[(5, 50, Some(line.as_str()))]);
         assert_eq!(
@@ -1526,7 +1402,7 @@ mod tests {
     fn a_tag_of_an_app_refuses_a_green_run_that_left_the_app_inactive_and_accepts_one_that_planned_it() {
         let ask_app = |f: &mut Fake, app: &str| {
             let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-            let v = verdict_for(&mut c, "ci.yml", SHA, None, true, true);
+            let v = verdict_for(&mut c, "ci.yml", SHA, None, true);
             for_app(&mut c, v, app)
         };
         // The foundation-only line: complete, with pitwall inactive (docs/ci-active-apps.toml).
@@ -1554,7 +1430,7 @@ mod tests {
     fn a_nightly_without_the_inactive_apps_is_complete_for_the_rest_and_never_for_them() {
         let ask_app = |f: &mut Fake, app: &str| {
             let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-            let v = verdict_for(&mut c, "ci.yml", SHA, None, true, true);
+            let v = verdict_for(&mut c, "ci.yml", SHA, None, true);
             for_app(&mut c, v, app)
         };
         let inactive = ["dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"];
@@ -1580,30 +1456,27 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_line_that_cannot_be_read_refuses_a_tag_on_either_basis() {
-        // Final review P2-2: on the old basis the legacy line said complete=true and an unreadable scope line was dropped, so a tag
-        // could rest on a run whose declared scope nobody could read.
+    fn a_scope_line_that_cannot_be_read_refuses_a_tag() {
+        // Final review P2-2: a tag rests only on a run whose declared scope was read and covers every OS.
         let broken = "plan scope: {not json\nplan verdict: complete=true\n";
-        let ask_tag = |f: &mut Fake, scope: bool| {
+        let ask_tag = |f: &mut Fake| {
             let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
             let fp: Vec<String> = Vec::new();
-            verdict_with_touched_for(&mut c, "ci.yml", SHA, None, scope, true, &mut |_| fp.clone(), &mut |_, _| {
+            verdict_with_touched_for(&mut c, "ci.yml", SHA, None, true, &mut |_| fp.clone(), &mut |_, _| {
                 Some(Touched::default())
             })
         };
-        for scope in [false, true] {
-            let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(broken))]);
-            let v = ask_tag(&mut f, scope);
-            // The old basis refuses it (red); the scope basis cannot read the run's mode at all (not measured): neither is a tag's run.
-            assert!(
-                matches!(&v, Verdict::Red { reason, .. } | Verdict::NotMeasured(reason) if reason.contains("scope line")),
-                "scope basis {scope}: {v:?}"
-            );
-        }
-        // Positive control: the same run with a readable complete line is a tag's run on the old basis.
+        let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(broken))]);
+        let v = ask_tag(&mut f);
+        // The scope basis cannot read the run's mode at all (not measured): not a tag's run.
+        assert!(
+            matches!(&v, Verdict::Red { reason, .. } | Verdict::NotMeasured(reason) if reason.contains("scope line")),
+            "{v:?}"
+        );
+        // Positive control: the same run with a readable complete scope is a tag's run.
         let good = format!("{}plan verdict: complete=true\n", run_scope::TEST_COMPLETE);
         let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(good.as_str()))]);
-        assert_eq!(ask_tag(&mut f, false), Verdict::Green { run: 5 });
+        assert_eq!(ask_tag(&mut f), Verdict::Green { run: 5 });
     }
 
     #[test]
@@ -1636,7 +1509,7 @@ mod tests {
         let ask_hint = |f: &mut Fake, tag: bool| {
             let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
             let fp = vec!["e".repeat(40), "d".repeat(40)];
-            verdict_with_touched_for(&mut c, "ci.yml", SHA, None, true, tag, &mut |_| fp.clone(), &mut |_, _| {
+            verdict_with_touched_for(&mut c, "ci.yml", SHA, None, tag, &mut |_| fp.clone(), &mut |_, _| {
                 Some(Touched::default())
             })
         };
@@ -1745,10 +1618,7 @@ mod tests {
     fn a_landing_verdict_pinned_to_the_counting_run_is_not_decided_by_a_newer_partial_run() {
         let ask_only = |f: &mut Fake, only: Option<u64>| {
             let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-            verdict_core_for(&mut c, "ci.yml", SHA, None, only, true, false, true, &mut |_, _| {
-                Some(Touched::default())
-            })
-            .0
+            verdict_core_for(&mut c, "ci.yml", SHA, None, only, false, true, &mut |_, _| Some(Touched::default())).0
         };
         let runs = || vec![dispatch(7, "success"), main_push(8, "success")];
         let plans = [(7, 70, Some(run_scope::TEST_COMPLETE)), (8, 80, None)];
@@ -2426,70 +2296,6 @@ mod tests {
         assert_eq!(code(&v), 5);
     }
 
-    #[test]
-    fn until_its_producer_is_recorded_the_old_line_decides_and_the_scope_view_is_only_a_notice() {
-        // Report-only (ER-41): a run whose old line says complete and whose declared scope is partial is green on the old basis and
-        // not on the new one; the reverse is red on the old basis. The positive control for each is the other call.
-        let both = |old: &str, scope: &str| {
-            push_with_jobs(
-                &format!("{old}{scope}"),
-                &[(51, "conformance (checks, release scripts)", "success")],
-            )
-        };
-        let old_complete = "plan verdict: complete=true\n";
-        let old_partial = "plan verdict: complete=false\n";
-        assert_eq!(ask_old(&mut both(old_complete, run_scope::TEST_PARTIAL)), Verdict::Green { run: 5 });
-        assert!(matches!(
-            ask(&mut both(old_complete, run_scope::TEST_PARTIAL)),
-            Verdict::Red { run: None, .. }
-        ));
-        assert!(matches!(
-            ask_old(&mut both(old_partial, run_scope::TEST_COMPLETE)),
-            Verdict::Red { run: None, .. }
-        ));
-        assert_eq!(ask(&mut both(old_partial, run_scope::TEST_COMPLETE)), Verdict::Green { run: 5 });
-        // A run with no scope line at all (printed by a producer that has not run yet) is still decided by the old line.
-        assert_eq!(ask_old(&mut both(old_complete, "")), Verdict::Green { run: 5 });
-    }
-    fn record(f: &mut Fake, workflow: &str, id: u64) -> Result<String, String> {
-        let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-        first_green_scope(&mut c, workflow, id)
-    }
-
-    #[test]
-    fn the_first_green_scope_run_is_recorded_only_for_a_finished_green_complete_scope_that_ran() {
-        let ok_jobs = [(51, "conformance (checks, release scripts)", "success")];
-        let with_run = |mut f: Fake, conclusion: &str, status: &str| {
-            let mut r = main_push(5, conclusion);
-            r["status"] = json!(status);
-            f.json(&format!("{API}/runs/5"), r);
-            f
-        };
-        // Positive control: a green run, a complete scope, its job ran.
-        let mut f = with_run(push_with_jobs(run_scope::TEST_COMPLETE, &ok_jobs), "success", "completed");
-        assert!(record(&mut f, "ci.yml", 5).unwrap().contains("declared a complete scope"));
-        // One reason at a time: another workflow, not finished, red, a partial scope, a declared job that did not run, no such run.
-        let mut f = with_run(push_with_jobs(run_scope::TEST_COMPLETE, &ok_jobs), "success", "completed");
-        assert!(record(&mut f, "debrief.yml", 5).unwrap_err().contains("not of debrief.yml"));
-        let mut f = with_run(push_with_jobs(run_scope::TEST_COMPLETE, &ok_jobs), "", "in_progress");
-        assert!(record(&mut f, "ci.yml", 5).unwrap_err().contains("record it when it has finished"));
-        let mut f = with_run(push_with_jobs(run_scope::TEST_COMPLETE, &ok_jobs), "failure", "completed");
-        assert!(record(&mut f, "ci.yml", 5).unwrap_err().contains("not success"));
-        let mut f = with_run(push_with_jobs(run_scope::TEST_PARTIAL, &ok_jobs), "success", "completed");
-        assert!(record(&mut f, "ci.yml", 5).unwrap_err().contains("not a complete scope"));
-        let mut f = with_run(
-            push_with_jobs(
-                run_scope::TEST_COMPLETE,
-                &[(51, "conformance (checks, release scripts)", "skipped")],
-            ),
-            "success",
-            "completed",
-        );
-        assert!(record(&mut f, "ci.yml", 5).unwrap_err().contains("was skipped"));
-        let mut f = Fake::default();
-        assert!(record(&mut f, "ci.yml", 5).unwrap_err().contains("does not exist"));
-    }
-
     const JOBS_8610: &str = include_str!("../../tests/ci-runs/run-8610-jobs.json");
     const CRATE_FLAKY: &str = include_str!("../../tests/ci-runs/nextest-run8610-crate-flaky-only.log");
 
@@ -2513,7 +2319,7 @@ mod tests {
             ..Touched::default()
         };
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-        verdict_with_touched(&mut c, "ci.yml", SHA, None, true, &mut |_| Vec::new(), &mut |_, _| Some(t.clone()))
+        verdict_with_touched(&mut c, "ci.yml", SHA, None, &mut |_| Vec::new(), &mut |_, _| Some(t.clone()))
     }
 
     #[test]
@@ -2582,7 +2388,6 @@ mod tests {
                 "ci.yml",
                 SHA,
                 None,
-                true,
                 &mut |_| {
                     asked.set(asked.get() + 1);
                     Vec::new()
@@ -2602,7 +2407,6 @@ mod tests {
             "ci.yml",
             SHA,
             None,
-            true,
             &mut |_| {
                 asked.set(asked.get() + 1);
                 Vec::new()
@@ -2614,28 +2418,24 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_reads_the_register_of_its_own_checkout_not_the_current_folder() {
-        // P2-4: `verdict_at` decides on the declared scope when the register of the given root records the producer. A run whose plan
-        // logged only the old line is complete on the old basis and partial on the declared scope.
-        let old_line = "plan verdict: complete=true\n";
-        let ask_at = |root: &std::path::Path| {
-            let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(old_line))]);
+    fn a_run_whose_plan_logged_only_the_old_line_is_not_green_the_declared_scope_decides() {
+        // Decision 932 of 2026-12-23: the declared scope decides for every producer. A run whose plan logged only the old line
+        // (`plan verdict: complete=true`) declared no scope, so it is not a complete run; the same run with a complete scope is green.
+        let ask = |plan: &str| {
+            let mut f = server(vec![main_push(5, "success")], &[(5, 50, Some(plan))]);
             let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-            verdict_at(&mut c, "ci.yml", SHA, root)
+            verdict_at(&mut c, "ci.yml", SHA, std::path::Path::new("."))
         };
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
-        std::fs::write(dir.path().join(run_scope::REGISTER), "[first_green]\n").unwrap();
-        assert_eq!(
-            ask_at(dir.path()),
-            Verdict::Green { run: 5 },
-            "no producer recorded: the old line decides"
-        );
-        std::fs::write(dir.path().join(run_scope::REGISTER), "[first_green]\n\"ci.yml\" = 8610\n").unwrap();
-        let v = ask_at(dir.path());
+        let v = ask("plan verdict: complete=true\n");
         assert!(
             matches!(v, Verdict::Red { run: None, .. }),
-            "a recorded producer: the declared scope decides: {v:?}"
+            "the old line alone decides nothing: {v:?}"
+        );
+        let complete = format!("{}plan verdict: complete=true\n", run_scope::TEST_COMPLETE);
+        assert_eq!(
+            ask(&complete),
+            Verdict::Green { run: 5 },
+            "positive control: a declared complete scope"
         );
     }
 
@@ -2643,8 +2443,7 @@ mod tests {
     fn a_newer_failed_full_run_with_a_skipped_declared_job_is_not_passed_over_for_an_older_green_run() {
         // P1 of review round 2 (ER-15): the older push run is complete and green; the newer train run failed with only a FLAKY test and
         // a declared job (conformance) was skipped. The newest full run decides, so the commit is not green and no tag passes.
-        for scope in [true, false] {
-            // The plan log carries both lines: the report-only phase reads the old one.
+        {
             let plan = format!("{}plan verdict: complete=true\n", run_scope::TEST_COMPLETE);
             let mut f = server(
                 vec![dispatch(9, "failure"), main_push(4, "success")],
@@ -2660,14 +2459,11 @@ mod tests {
             f.log(44761, CRATE_FLAKY);
             f.log(44768, include_str!("../../tests/ci-runs/nextest-run8610-app-gates-flaky-only.log"));
             let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-            let v = verdict_with_touched(&mut c, "ci.yml", SHA, None, scope, &mut |_| Vec::new(), &mut |_, _| {
+            let v = verdict_with_touched(&mut c, "ci.yml", SHA, None, &mut |_| Vec::new(), &mut |_, _| {
                 Some(Touched::default())
             });
-            assert!(
-                !matches!(v, Verdict::Green { .. } | Verdict::GreenWithFixItems { .. }),
-                "scope={scope}: {v:?}"
-            );
-            assert!(matches!(&v, Verdict::Red { run: Some(9), .. }), "scope={scope}: {v:?}");
+            assert!(!matches!(v, Verdict::Green { .. } | Verdict::GreenWithFixItems { .. }), "{v:?}");
+            assert!(matches!(&v, Verdict::Red { run: Some(9), .. }), "{v:?}");
             assert_eq!(code(&v), 5);
         }
     }
@@ -2690,7 +2486,6 @@ mod tests {
             "ci.yml",
             SHA,
             None,
-            true,
             &mut |_| Vec::new(),
             &mut |_, _| Some(Touched::default()),
             &mut |_, _| false,

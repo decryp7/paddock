@@ -410,6 +410,32 @@ fn the_dev_tool_cache_action_always_counts_and_a_comment_is_not_a_dev_call() {
     );
 }
 
+/// The restore is Linux-only (the action's own `runner.os == 'Linux'`): a job that runs only on a host (windows, macos) and builds the
+/// tool itself is not asked for it; the same steps on Linux, or on a matrix runner that may be Linux, are (decision 932 of 2026-12-23).
+#[test]
+fn the_dev_tool_restore_is_asked_only_of_jobs_that_can_run_on_linux() {
+    let job = |runs_on: &str| {
+        let wf = format!(
+            "jobs:\n  j:\n    if: ${{{{ needs.plan.outputs.ui == 'true' }}}}\n    runs-on: {runs_on}\n    steps:\n      - run: ./dev ci build-jobs\n"
+        );
+        model(&wf, &Declared::default())
+            .unwrap()
+            .job("j")
+            .unwrap()
+            .tool_cache_before_first_dev
+    };
+    assert!(
+        job("windows-latest"),
+        "a host job that builds the tool needs no restore"
+    );
+    assert!(job("macos-latest"));
+    assert!(
+        !job("ubuntu-latest"),
+        "positive control: the same steps on Linux are refused"
+    );
+    assert!(!job("${{ matrix.os }}"), "a matrix runner may be Linux");
+}
+
 #[test]
 fn a_planned_matrix_must_name_one_plan_output() {
     let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.a-b) }}\n    steps:\n      - run: x\n";

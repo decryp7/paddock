@@ -133,7 +133,6 @@ Commands:
   role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
   schedule-skip        Whether a scheduled run ends early because a train's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
   scope                The scope line of an app's own workflow (`plan scope: {json}`, ADR 0113): what the run did and what a push to main does, which `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`)
-  scope-record         Records the first green run of a scope producer in docs/ci-scope-first-runs.toml, which switches `ci verdict` from the producer's old line to its declared scope (ER-41, ADR 0113). Refuses a run that is not green, complete and run
   reuse                Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed
   rule54               Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
   run-test             One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
@@ -312,7 +311,6 @@ Usage: dev ci job-model check [OPTIONS]
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
       --root <ROOT>  The repository root (default: this checkout's root)
-      --strict       Fail on a finding whatever [`BLOCKING`] says (the positive control and a local strict run)
   -h, --help         Print help
 
 === ci job-record
@@ -1064,19 +1062,6 @@ Options:
       --full-engines <FULL_ENGINES>  The engines a full run tests, comma separated (a run that is not full tests the first only) [default: chromium]
       --legs <LEGS>                  A matrix the plan job emits, `<plan output>=<JSON list of legs>` (`e2e_shards=[{"shard":1}]`), repeatable: the line's `expected` map renders the workflow's jobs over it. A planned matrix not given leaves its job out of the map (not measured)
   -h, --help                         Print help
-
-=== ci scope-record
-Records the first green run of a scope producer in docs/ci-scope-first-runs.toml, which switches `ci verdict` from the producer's old line to its declared scope (ER-41, ADR 0113). Refuses a run that is not green, complete and run
-
-Usage: dev ci scope-record [OPTIONS] --workflow <WORKFLOW> --run <RUN>
-
-Options:
-      --json                 Write exactly one JSON object to standard output (errors included)
-      --workflow <WORKFLOW>  The workflow file whose run is recorded (`ci.yml`, `debrief.yml`, or one release workflow for the plan action)
-      --run <RUN>            The run: a finished, green run whose plan job declared a complete scope
-      --repo <REPO>          The repository [default: decryp7/paddock]
-      --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
-  -h, --help                 Print help
 
 === ci reuse
 Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed

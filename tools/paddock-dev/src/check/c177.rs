@@ -44,14 +44,10 @@ pub struct Register {
 }
 
 /// The registers tools write, declared once. A path is the writer's own constant where there is one.
-pub const TOOL_WRITTEN: [Register; 5] = [
+pub const TOOL_WRITTEN: [Register; 4] = [
     Register {
         path: crate::registers::TEST_CACHE,
         writer: "`./dev ci test-cache shadow-run --write` (adds to [switch] green_runs)",
-    },
-    Register {
-        path: crate::run_scope::REGISTER,
-        writer: "`./dev ci scope-record` (a producer's first green scope run)",
     },
     Register {
         path: crate::registers::LESSONS,

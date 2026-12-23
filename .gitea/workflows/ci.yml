@@ -1885,9 +1885,6 @@ jobs:
             docs/benchmarks
           filter: blob:none
 
-      # The tool's cache restore comes before any ./dev (job-model check, decision 932 of 2026-12-23: the check blocks).
-      - uses: ./.gitea/actions/dev-tool-cache
-
       - name: Git bash on PATH (Windows)
         shell: cmd
         working-directory: .

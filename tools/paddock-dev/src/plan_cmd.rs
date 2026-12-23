@@ -113,13 +113,12 @@ pub(crate) fn green_base_over(
     before: Option<&str>,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Option<(String, u64)>, String> {
-    use crate::ci_runs::{green, verdict};
-    let scope = verdict::scope_decisive("ci.yml");
+    use crate::ci_runs::green;
     // The run list is read once for the whole search; the base is the newest commit of main that a complete run or a green landing run of
     // its own diff accepts (decision 884 of 2026-12-22, `green::find_landing_base_in`: the one search a landing and a push to main take).
     let found = green::Runs::read(client, "ci.yml").map(|runs| {
         let first_parent = green::main_line(root, head, include_head, before, &runs.main_tips());
-        green::find_landing_base_over(client, &runs, root, &first_parent, scope)
+        green::find_landing_base_over(client, &runs, root, &first_parent)
     });
     match found {
         Ok(search) => {
