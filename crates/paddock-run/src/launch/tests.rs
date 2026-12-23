@@ -515,6 +515,18 @@ fn child() {
             });
             if what == "leaves" { 0 } else { 3 }
         }
+        // Many lines of its own in both streams, and then the end of one that is ended or of one that is well.
+        talk if talk.starts_with("talk ") => {
+            for n in 0..TALK {
+                println!("{talk} out {n}");
+                eprintln!("{talk} err {n}");
+            }
+            if talk.ends_with("waits") {
+                // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+                std::thread::sleep(SLEEPER);
+            }
+            0
+        }
         "three" => 3,
         other => panic!("{other}"),
     };
@@ -536,6 +548,7 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
     let dir = tempfile::tempdir().unwrap();
     let step = Step {
         command: me(what),
+        target: Arc::new(Own),
         program: "cc".into(),
         title: title("build"),
         work: Work::Test,
@@ -719,12 +732,111 @@ fn the_time_a_command_was_held_by_its_log_is_a_fact_of_its_record() {
     }
 }
 
+/// How many lines a step of the tests below prints to each stream.
+const TALK: usize = 2000;
+
+/// A step that talks into `log`, recorded below `dir`.
+fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<LogFile>) {
+    let target = Arc::new(LogFile::new(log));
+    let step = Step {
+        command: me(&format!("talk {what}")),
+        target: Arc::clone(&target) as Arc<dyn Target>,
+        program: "cc".into(),
+        title: title(what),
+        work: Work::Test,
+        limit: None,
+    };
+    let record = Record {
+        folder: dir.join("records"),
+        trace: Id::new("push-1").unwrap(),
+        parent: None,
+        job: None,
+        sample: Duration::from_secs(5),
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+    };
+    (step, record, target)
+}
+
+/// Two rows of a push check at once, one of them cancelled: each has its log with its own lines and only those, and the other is well.
+#[test]
+fn two_steps_at_once_write_two_logs_and_a_stop_of_one_leaves_the_other_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = |what: &str| dir.path().join(format!("{what}.log"));
+    let read = |what: &str| std::fs::read_to_string(log(what)).unwrap_or_default();
+    let begin = std::sync::Barrier::new(2);
+    let row = |what: &str, stop: Stop<'_>| {
+        let file = std::fs::File::create(log(what)).unwrap();
+        let (step, record, target) = talking(dir.path(), what, file);
+        begin.wait();
+        let Ok(ended) = run(step, record, stop) else {
+            panic!("{what} did not run")
+        };
+        assert_eq!(target.fault(), None);
+        ended
+    };
+    let (stopped, well) = std::thread::scope(|s| {
+        // It is stopped once it has said everything, so that its log is known whole.
+        let one = s.spawn(|| {
+            let (mut told, last) = (false, format!("err {}\n", TALK - 1));
+            row("one waits", &mut || {
+                let due = !told && read("one waits").contains(&last);
+                told |= due;
+                due.then_some(15)
+            })
+        });
+        let two = s.spawn(|| row("two", &mut || None));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert_eq!(stopped.by, By::Stop(15));
+    assert_eq!(
+        (well.status.unwrap().code(), well.by),
+        (Some(0), By::Itself)
+    );
+    for (what, other) in [("one waits", "two"), ("two", "one waits")] {
+        let text = read(what);
+        assert!(!text.contains(&format!("talk {other}")), "{what}");
+        // One pipe: the lines stand in the order in which they were said.
+        let said: Vec<&str> = text.lines().filter(|l| l.contains("talk ")).collect();
+        let want: Vec<String> = (0..TALK)
+            .flat_map(|n| ["out", "err"].map(|to| format!("talk {what} {to} {n}")))
+            .collect();
+        assert_eq!(said.len(), want.len(), "{what}");
+        for (said, want) in said.iter().zip(&want) {
+            // The first one stands behind what the test program says itself.
+            assert!(said.ends_with(want.as_str()), "{said} / {want}");
+        }
+    }
+}
+
+/// A log on a disk that takes nothing: the step is well and prints to its end, and the log says why it is short.
+#[test]
+fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.log");
+    std::fs::write(&path, "").unwrap();
+    // Opened to read: every write is refused.
+    let file = std::fs::File::open(&path).unwrap();
+    let (step, record, target) = talking(dir.path(), "alone", file);
+    let Ok(ended) = run(step, record, &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(0), By::Itself)
+    );
+    assert!(target.fault().is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+}
+
 /// The launcher's own loop fails while the step runs: the step's result is still the step's.
 #[test]
 fn a_fault_of_the_launcher_does_not_change_the_result() {
     let dir = tempfile::tempdir().unwrap();
     let step = Step {
         command: me("three"),
+        target: Arc::new(Own),
         program: "cc".into(),
         title: title("build"),
         work: Work::Test,
@@ -758,6 +870,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
     let dir = tempfile::tempdir().unwrap();
     let step = |command: Command| Step {
         command,
+        target: Arc::new(Own),
         program: "gone".into(),
         title: title("build"),
         work: Work::Test,

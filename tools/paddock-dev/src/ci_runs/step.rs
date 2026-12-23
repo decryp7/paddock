@@ -7,7 +7,7 @@ use crate::ci_run::Records;
 use crate::runs::settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
-use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
+use paddock_run::launch::{self, By, Ended, NotRun, Own, Record, Step, Stop};
 use paddock_run::programs::{Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Work};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -151,6 +151,7 @@ pub fn run(args: &StepArgs) -> i32 {
     };
     let step = Step {
         command,
+        target: Arc::new(Own),
         program: program.clone(),
         title: Title::given(args.name.as_deref()),
         work: args.kind,

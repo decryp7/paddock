@@ -11,6 +11,7 @@
 //! | there is no room for a pipe or a thread | the step runs as if nobody recorded it; this is known before it starts |
 //! | who reads the output is slow | the step waits for it, as the command itself would |
 //! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
+//! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on, waits, and gives the step's result |
@@ -43,8 +44,8 @@ use local::Local;
 pub use local::{LocalFacts, local_file_of, read_local};
 use machine::Machine;
 pub use observe::{Observer, Observing};
-pub use output::say;
-use output::{Ends, Output};
+use output::{Ends, Output, say_to};
+pub use output::{LogFile, Own, Target, say};
 use paddock_proc::{Looker, ProcessId, Supervised, TreeTotals, kill_tree, pass_on, program_name};
 use record::Writer;
 use std::io::Read;
@@ -69,8 +70,10 @@ const LAST_LINES: Duration = Duration::from_secs(5);
 
 /// A step to run.
 pub struct Step {
-    /// The command with its arguments, folder and environment. Its output goes to this process's own.
+    /// The command with its arguments, folder and environment.
     pub command: Command,
+    /// Where its output goes, and the launcher's lines about it.
+    pub target: Arc<dyn Target>,
     /// The command's name as it was typed.
     pub program: String,
     /// The step's title.
@@ -159,7 +162,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     let own = ProcessId::of(std::process::id());
     let span = own.map(next_span);
     let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        prepare(&record, &step.program, span.as_ref())
+        prepare(&record, &step, span.as_ref())
     }));
     let ready = match ready.unwrap_or_else(|_| Err("the launcher failed before it began".into())) {
         Ok(ready) => ready,
@@ -167,6 +170,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     };
     let Step {
         mut command,
+        target,
         program,
         title,
         work,
@@ -270,7 +274,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     // While the step's own lines are stuck, one more would hold this process too.
     let tell = |what: &str| {
         if through {
-            say(what);
+            say_to(&*target, what);
         }
     };
     if let Some(names) = names {
@@ -370,12 +374,12 @@ struct Ready {
     local: PathBuf,
 }
 
-fn prepare(record: &Record, program: &str, span: Option<&Span>) -> Result<Ready, String> {
+fn prepare(record: &Record, step: &Step, span: Option<&Span>) -> Result<Ready, String> {
     let span = span.ok_or("this process cannot read its own start")?;
-    let (output, ends) =
-        Output::start().map_err(|e| format!("no pipe or thread for its output: {e}"))?;
+    let (output, ends) = Output::start(&step.target)
+        .map_err(|e| format!("no pipe or thread for its output: {e}"))?;
     // Last, so that a step that is not recorded leaves no file behind.
-    let f = files(record, program, span)?;
+    let f = files(record, &step.program, span)?;
     Ok(Ready {
         writer: f.writer,
         output: Arc::new(output),
