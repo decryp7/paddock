@@ -2,18 +2,62 @@
 #![allow(dead_code)]
 
 use paddock_proc::command;
-use paddock_testkit::{TestChild, TestCommand};
+use paddock_proc::{Supervised, guardian};
+use paddock_testkit::{TestCommand, process::PrivateGuard};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
 use std::time::Duration;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_run");
 /// Every wait in the tests is bounded by the shared hang detector (user decision 711).
 pub use paddock_testkit::HANG_GUARD;
 
+/// Not a test of its own: this program as the guard of what its tests start ([`Held`]).
+#[test]
+fn guardian_entry() {
+    guardian::serve_if_guardian();
+}
+
+/// A program that ends with the test, also when the test is killed and no clean-up of it runs (a test run that is stopped from outside).
+pub struct Held {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    child: Supervised,
+    /// Its private folders, removed after it has ended.
+    _private: PrivateGuard,
+}
+
+impl Held {
+    pub fn start(command: TestCommand) -> Held {
+        guardian::enable_in_test_binary("procutil::guardian_entry");
+        let (command, private) = command.into_parts();
+        let mut child = Supervised::spawn(command).expect("it starts");
+        Held {
+            stdin: child.take_stdin(),
+            stdout: child.take_stdout(),
+            stderr: child.take_stderr(),
+            child,
+            _private: private,
+        }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.process().expect("its start time is read").pid()
+    }
+
+    pub fn ended(&mut self) -> Option<ExitStatus> {
+        self.child.exit_status()
+    }
+
+    pub fn kill(&mut self) {
+        self.child.kill();
+    }
+}
+
 /// A child that is killed (and reaped) when dropped, so a failing test leaves no process behind.
 pub struct Guard {
-    pub child: TestChild,
+    pub child: Held,
     pub label: String,
 }
 
@@ -24,21 +68,12 @@ impl Guard {
 
     /// Waits for the exit within `limit` (the kit's poll); None on timeout.
     pub fn wait(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
-        paddock_testkit::poll_for(limit, || self.child.try_wait().ok().flatten())
+        paddock_testkit::poll_for(limit, || self.child.ended())
     }
 
     pub fn finish(&mut self) -> std::process::ExitStatus {
         self.wait(HANG_GUARD)
             .unwrap_or_else(|| panic!("{} did not finish within {HANG_GUARD:?}", self.label))
-    }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
     }
 }
 
@@ -190,7 +225,7 @@ pub fn run_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]
         }
     }
     Guard {
-        child: c.spawn().expect("spawn run"),
+        child: Held::start(c),
         label: format!("run {args:?}"),
     }
 }
@@ -243,17 +278,6 @@ pub fn dead_pid() -> u32 {
     let pid = c.id();
     let _ = c.wait();
     pid
-}
-
-/// A long-running process (a live pid); killed when the guard drops.
-pub fn sleeper() -> Guard {
-    Guard {
-        child: TestCommand::new("sleep")
-            .arg("60")
-            .spawn()
-            .expect("spawn sleep"),
-        label: "sleep 60".into(),
-    }
 }
 
 pub fn now_secs() -> u64 {

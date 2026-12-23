@@ -145,8 +145,7 @@ fn a_stop_that_stays_asked_for_is_one_stop() {
     let dir = tempfile::tempdir().unwrap();
     let said = dir.path().join("on");
     let stop = || said.exists().then_some(143);
-    let script =
-        "trap 'sleep 0.5; echo cleaned; exit 0' TERM; : > on; while :; do sleep 0.05; done";
+    let script = "trap 'sleep 0.5; echo cleaned; exit 0' TERM; : > on; n=0; while [ $n -lt 2000 ]; do n=$((n+1)); sleep 0.05; done";
     let (over, text) = shell(dir.path(), "tidy", script, RunOpts::default(), &stop);
     assert_eq!((over.end.exit, over.by), (143, Some(By::Stop(15))));
     assert!(text.contains("cleaned"), "{text}");

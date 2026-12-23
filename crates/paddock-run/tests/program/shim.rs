@@ -77,7 +77,7 @@ impl Rig {
 
     fn start(&self, args: &[&str], env: &[(&str, &str)]) -> Guard {
         Guard {
-            child: self.command(args, env).spawn().expect("spawn the shim"),
+            child: Held::start(self.command(args, env)),
             label: format!("cargo {args:?}"),
         }
     }
@@ -93,7 +93,7 @@ impl Rig {
                 id.map(paddock_proc::kill_tree);
                 panic!("the fronts start each other");
             }
-            g.child.try_wait().unwrap().is_some()
+            g.child.ended().is_some()
         });
         Rig::ended(g)
     }
@@ -153,7 +153,7 @@ fn standard_input_reaches_the_tool_untouched() {
     let mut c = r.command(&["x"], &[]);
     c.stdin(Stdio::piped());
     let mut g = Guard {
-        child: c.spawn().expect("spawn"),
+        child: Held::start(c),
         label: "cargo with stdin".into(),
     };
     g.child

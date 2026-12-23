@@ -30,22 +30,69 @@ fn a_test_that_panics_before_releasing_its_holder_leaves_no_holder() {
     assert!(left.is_empty(), "holders left alive: {left:?}");
 }
 
+/// Set for the test program that is killed: the folder of its programs.
+const KILLED: &str = "DEVKIT_TEST_KILLED";
+
+/// Not a test of its own: a run that goes on, in a test program that is killed.
+#[test]
+fn a_run_of_a_killed_test() {
+    let Some(dir) = std::env::var_os(KILLED).map(PathBuf::from) else {
+        return;
+    };
+    let (state, flag, out) = (dir.join("state"), dir.join("flag"), dir.join("out"));
+    let mut c = TestCommand::new(BIN);
+    c.env("DEVKIT_RUN_DIR", state).env("HOLD_MAX", "9000");
+    c.args(hold_args(
+        "A",
+        flag.to_str().unwrap(),
+        out.to_str().unwrap(),
+    ));
+    let mut g = Guard {
+        child: Held::start(c),
+        label: "run".into(),
+    };
+    g.finish();
+}
+
+/// A test run that is stopped from outside kills its tests, and no clean-up of theirs runs.
+#[test]
+fn a_killed_test_leaves_no_run_and_no_command_behind() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!(
+            "the guard of a step's programs does not run as root",
+            "run this test as another user"
+        );
+    }
+    let w = World::new();
+    let mut killed = paddock_proc::command(std::env::current_exe().unwrap())
+        .args(["--exact", "leak::a_run_of_a_killed_test"])
+        .env(KILLED, w.dir.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // The run and its command.
+    wait_until("both run", || leaked_in(w.dir.path()).len() >= 2);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    let gone =
+        paddock_testkit::poll_until_within(HANG_GUARD, || leaked_in(w.dir.path()).is_empty());
+    assert!(gone, "programs of a killed test still run");
+}
+
 // Positive control (ER-33): the check sees a process that mentions the folder and ignores the flag, and sees it gone afterwards.
 #[test]
 fn the_leak_check_sees_a_process_that_ignores_the_flag() {
     let w = World::new();
     let marker = w.path("marker");
+    let mut c = TestCommand::new("sh");
+    c.args(["-c", "read line; :", marker.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped());
     let mut g = Guard {
-        child: TestCommand::new("sh")
-            .args(["-c", "read line; :", marker.to_str().unwrap()])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn sleep"),
+        child: Held::start(c),
         label: "sleeper that ignores the flag".into(),
     };
     wait_until("the check sees it", || !leaked_in(w.dir.path()).is_empty());
-    g.child.kill().expect("kill");
-    g.wait(HANG_GUARD).expect("ended");
+    g.child.kill();
     wait_until("the check sees it gone", || {
         leaked_in(w.dir.path()).is_empty()
     });
@@ -102,7 +149,7 @@ fn hold(flag: &std::path::Path, out: &std::path::Path, env: &[(&str, &str)]) -> 
         c.env(k, v);
     }
     Guard {
-        child: c.spawn().expect("spawn sh"),
+        child: Held::start(c),
         label: "holder".into(),
     }
 }

@@ -406,7 +406,7 @@ mod processes {
         let job = Job::new();
         // Ends once both launchers have written the helper down.
         let script = format!(
-            "sleep 600 & p=$!; until [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
+            "sleep 600 & p=$!; n=0; until [ $((n+=1)) -gt 3000 ] || [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
             job.records().display()
         );
         let dev = crate::dev_bin::PATH;
@@ -472,7 +472,7 @@ mod processes {
         let job = Job::new();
         let (file, saw) = (job.dir.path().join("pid"), job.dir.path().join("saw"));
         let script = format!(
-            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; while :; do sleep 0.1; done",
+            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
             saw.display(),
             file.display()
         );
@@ -533,7 +533,10 @@ mod processes {
         }
         let job = Job::new();
         let file = job.dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; while :; do sleep 0.1; done", file.display());
+        let script = format!(
+            "echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
+            file.display()
+        );
         let mut child = job
             .step(true, &["--", "bash", "-c", &script])
             .stdout(Stdio::null())
