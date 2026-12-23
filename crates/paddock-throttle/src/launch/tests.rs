@@ -1,0 +1,699 @@
+use super::*;
+use crate::programs::{Hundredths, MissReason, ReuseAnswer, Sign, Slug, read::StepRecord};
+use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const MIB: u64 = 1 << 20;
+
+fn id(pid: u32, started: u64) -> ProcessId {
+    ProcessId::new(pid, StartTime::from_micros(started))
+}
+
+fn title(t: &str) -> Title {
+    Title::given(Some(t))
+}
+
+/// A process as a look finds it: the processor time of itself and of what it waited for (`None`: the system does not keep it), the bytes
+/// it read.
+fn row(
+    at: ProcessId,
+    parent: Option<ProcessId>,
+    ms: u64,
+    waited: Option<u64>,
+    read: u64,
+) -> TreeRow {
+    TreeRow {
+        id: at,
+        parent,
+        sample: Some(CpuSample {
+            micros: ms * 1000,
+            started: Some(at.started()),
+            stopped: None,
+            waited_micros: waited.map(|w| w * 1000),
+            io: Some(IoBytes {
+                read,
+                ..IoBytes::default()
+            }),
+        }),
+        memory: Some(MIB),
+    }
+}
+
+struct Names(BTreeMap<u32, &'static str>);
+
+impl Names {
+    fn of(&self, id: ProcessId) -> Option<String> {
+        self.0.get(&id.pid()).map(|n| n.to_string())
+    }
+}
+
+fn started(said: &[Said]) -> Vec<(String, String, String)> {
+    said.iter()
+        .filter_map(|s| match &s.event {
+            Event::ProgramStart(p) => Some((
+                p.program.as_str().to_string(),
+                s.span.as_str().to_string(),
+                s.parent.as_str().to_string(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ended(said: &[Said]) -> Vec<(&str, &End)> {
+    said.iter()
+        .filter_map(|s| match &s.event {
+            Event::ProgramEnd(e) => Some((s.span.as_str(), e)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<Said> {
+    tree.look(&Look {
+        at: second * 1_000_000,
+        passed_ms: 1000,
+        rows,
+        output,
+    })
+}
+
+fn good() -> End {
+    end_of(None, By::Itself, Duration::from_secs(4))
+}
+
+#[test]
+fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
+    let names = std::cell::RefCell::new(Names(BTreeMap::from([
+        (10, "bash"),
+        (11, "sh"),
+        (12, "secret-tool"),
+    ])));
+    let listed = |p: &str| ["bash", "cargo", "node", "sh"].contains(&p);
+    let name = |id: ProcessId| names.borrow().of(id);
+    let (root, kid, below) = (id(10, 100), id(11, 1_500_000), id(12, 1_600_000));
+    let bash = Program::of("bash", listed);
+    let mut tree = Tree::new(root, Id::new("step").unwrap(), bash, &listed, &name);
+    let first = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+        row(below, Some(kid), 40, Some(0), 1),
+    ];
+    assert_eq!(look(&mut tree, 1, &first, 0), [], "a name may still change");
+    // The shell became cargo, the starter became node.
+    names.borrow_mut().0.extend([(10, "cargo"), (11, "node")]);
+    let said = look(&mut tree, 2, &first, 0);
+    let want = [
+        ("cargo", "10-100", "step"),
+        ("node", "11-1500000", "10-100"),
+        ("other", "12-1600000", "11-1500000"),
+    ];
+    let want = want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()));
+    assert_eq!(
+        started(&said),
+        want,
+        "a program that is not listed has no name"
+    );
+    // Both are gone; the middle one had waited for the last, and the system added its time.
+    let said = look(&mut tree, 4, &[row(root, None, 10, Some(65), 20)], 0);
+    let gone = ended(&said);
+    assert_eq!(gone.len(), 2);
+    let of = |span: &str| gone.iter().find(|(s, _)| *s == span).unwrap().1;
+    let node = of("11-1500000");
+    assert_eq!((node.outcome, node.duration_ms), (Outcome::NotKnown, 2500));
+    assert_eq!(node.left, Left::Unread(Unread::NotOffered));
+    assert_eq!(node.used.cpu_ms, Ok(60), "its own and what it started");
+    assert_eq!(
+        (node.used.peak_bytes, node.used.output_bytes),
+        (Ok(2 * MIB), Err(Unread::NotOffered))
+    );
+    assert_eq!((node.looks.taken, node.looks.not_measured), (2, 0));
+    assert_eq!(of("12-1600000").used.read_bytes, Ok(1));
+    assert_eq!(tree.cpu_micros(), 75_000);
+    // The step's end closes the program its command became, with the step's own result.
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+    };
+    let end = End {
+        left: Left::Code(0),
+        outcome: Outcome::Ok,
+        ..good()
+    };
+    let totals = TreeTotals {
+        cpu_micros: 90_000,
+        io: IoBytes::default(),
+    };
+    let (step, said) = tree.finish(5_000_000, 9, Some(totals), &end, &rest);
+    assert_eq!((step.used.cpu_ms, step.used.output_bytes), (Ok(90), Ok(9)));
+    assert_eq!(step.used.last_sign, Ok(Sign::Output));
+    let last = ended(&said);
+    assert_eq!(
+        (last.len(), last[0].0, last[0].1.outcome),
+        (1, "10-100", Outcome::Ok)
+    );
+}
+
+/// Without a system that adds up the children, the launcher does it: an ended program's numbers stay in the sum above it.
+#[test]
+fn what_an_ended_program_used_is_not_lost() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, kid, below) = (id(1, 1), id(2, 2), id(3, 3));
+    let cc = Program::of("cc", listed);
+    let mut tree = Tree::new(root, Id::new("step").unwrap(), cc, &listed, &name);
+    look(
+        &mut tree,
+        1,
+        &[
+            row(root, None, 1, None, 0),
+            row(kid, Some(root), 10, None, 0),
+            row(below, Some(kid), 100, None, 0),
+        ],
+        0,
+    );
+    look(
+        &mut tree,
+        2,
+        &[
+            row(root, None, 1, None, 0),
+            row(below, Some(kid), 100, None, 0),
+        ],
+        0,
+    );
+    assert_eq!(tree.cpu_micros(), 111_000);
+    look(&mut tree, 3, &[row(root, None, 2, None, 0)], 0);
+    assert_eq!(tree.cpu_micros(), 112_000);
+    assert_eq!(tree.known(), [root], "nobody who is gone is remembered");
+}
+
+#[test]
+fn a_look_in_which_nothing_moved_is_idle_and_one_that_could_not_see_is_not() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let root = id(1, 1);
+    let step = |looks: &[(Option<u64>, u64)]| {
+        let mut tree = Tree::new(
+            root,
+            Id::new("step").unwrap(),
+            Program::of("cc", listed),
+            &listed,
+            &name,
+        );
+        for (n, (cpu, output)) in looks.iter().enumerate() {
+            let mut r = row(root, None, cpu.unwrap_or(0), Some(0), 0);
+            r.sample = r.sample.filter(|_| cpu.is_some());
+            look(&mut tree, n as u64, &[r], *output);
+        }
+        let output = looks.last().map_or(0, |l| l.1);
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+        };
+        tree.finish(9_000_000, output, None, &good(), &rest).0
+    };
+    let quiet = step(&[
+        (Some(1), 0),
+        (Some(1), 0),
+        (Some(1), 0),
+        (Some(2), 0),
+        (Some(2), 0),
+    ]);
+    assert_eq!(
+        (quiet.used.idle_ms, quiet.used.longest_quiet_ms),
+        (Ok(3000), Ok(2000))
+    );
+    assert_eq!(quiet.used.last_sign, Ok(Sign::Cpu));
+    let prints = step(&[(Some(1), 0), (Some(1), 5), (Some(1), 6)]);
+    assert_eq!(
+        (prints.used.idle_ms, prints.used.last_sign),
+        (Ok(0), Ok(Sign::Output))
+    );
+    let blind = step(&[(Some(1), 0), (Some(1), 0), (None, 0), (Some(1), 0)]);
+    assert_eq!(
+        (blind.used.idle_ms, blind.used.longest_quiet_ms),
+        (Ok(2000), Ok(1000))
+    );
+    assert_eq!((blind.looks.taken, blind.looks.not_measured), (4, 1));
+    let never = step(&[(None, 0), (None, 0)]);
+    assert_eq!(
+        (never.used.cpu_ms, never.used.idle_ms),
+        (Err(Unread::Failed), Err(Unread::Failed))
+    );
+}
+
+/// What still ran at the end is released, or was ended with the step; what nobody saw go is not known.
+#[test]
+fn what_a_step_left_is_written_with_what_became_of_it() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, seen, new, lost) = (id(1, 1), id(2, 2), id(3, 3), id(4, 4));
+    for (outcome, left) in [
+        (Outcome::Released, Unread::StillRunning),
+        (Outcome::SteppedDown, Unread::NotOffered),
+        (Outcome::Cancelled, Unread::NotOffered),
+    ] {
+        let mut tree = Tree::new(
+            root,
+            Id::new("step").unwrap(),
+            Program::of("cc", listed),
+            &listed,
+            &name,
+        );
+        look(
+            &mut tree,
+            1,
+            &[
+                row(root, None, 1, Some(0), 0),
+                row(seen, Some(root), 1, Some(0), 0),
+                row(lost, Some(root), 1, Some(0), 0),
+            ],
+            0,
+        );
+        let rest = Rest {
+            left: &[seen, new],
+            outcome,
+        };
+        let (_, said) = tree.finish(2_000_000, 0, None, &good(), &rest);
+        assert_eq!(started(&said).len(), 3);
+        for (span, end) in ended(&said) {
+            let want = if span == "4-4" {
+                (Outcome::NotKnown, Unread::NotOffered)
+            } else {
+                (outcome, left)
+            };
+            assert_eq!(
+                (end.outcome, end.left),
+                (want.0, Left::Unread(want.1)),
+                "{span}"
+            );
+            assert!(end.outcome.fits(end.left));
+        }
+    }
+}
+
+fn a_line(trace: &str, event: Event) -> Line {
+    Line {
+        at: 1_770_000_000_000_000,
+        place: Place {
+            trace: Id::new(trace).unwrap(),
+            span: Id::new("step").unwrap(),
+            parent: None,
+            job: None,
+            step: title("build"),
+        },
+        event,
+    }
+}
+
+fn start_line(trace: &str) -> Line {
+    let start = Start {
+        program: Program::of("cc", |_| true),
+        pid: 1,
+    };
+    a_line(trace, Event::StepStart(start, Work::Compile))
+}
+
+fn end_line(trace: &str) -> Line {
+    a_line(trace, Event::StepEnd(good()))
+}
+
+const NO_WAIT: Duration = Duration::from_secs(30);
+
+fn steps(file: &Path) -> Vec<StepRecord> {
+    read::read_all(&std::fs::read(file).unwrap()).unwrap()
+}
+
+#[test]
+fn steps_of_one_run_share_a_file_and_another_run_begins_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("job/programs.clef");
+    let step = |trace: &str| {
+        let writer = Writer::start(record::open(&file, &Id::new(trace).unwrap()).unwrap()).unwrap();
+        writer.line(start_line(trace));
+        writer.end(end_line(trace), NO_WAIT).unwrap();
+    };
+    step("one");
+    // A launcher that was ended in the middle of a line.
+    let mut half = std::fs::read(&file).unwrap();
+    half.extend(b"{\"@t\":");
+    std::fs::write(&file, half).unwrap();
+    step("one");
+    let two = steps(&file);
+    assert_eq!(two.len(), 3, "{two:?}");
+    assert!(two[0].whole() && !two[1].whole() && two[2].whole());
+    step("two");
+    assert_eq!(steps(&file).len(), 1);
+}
+
+#[test]
+fn a_record_that_another_step_writes_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("programs.clef");
+    let trace = Id::new("one").unwrap();
+    let held = record::open(&file, &trace).unwrap();
+    let why = record::open(&file, &trace).err().unwrap();
+    assert!(why.contains("another step"), "{why}");
+    drop(held);
+    assert!(record::open(&file, &trace).is_ok());
+}
+
+/// The dropped lines are counted in the last one, so a reader sees that the rest is not all.
+#[test]
+fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("programs.clef");
+    let writer = Writer::start(record::open(&file, &Id::new("one").unwrap()).unwrap()).unwrap();
+    writer.line(start_line("one"));
+    let sample = crate::programs::Sample {
+        cores_busy: Ok(Hundredths(1)),
+        free_bytes: Ok(1),
+        pressure: Err(Unread::NotOffered),
+        other_cores: Ok(Hundredths(1)),
+    };
+    for _ in 0..20_000 {
+        writer.line(a_line("one", Event::Sample(sample)));
+    }
+    writer.drops(3);
+    writer.end(end_line("one"), NO_WAIT).unwrap();
+    let step = steps(&file).remove(0);
+    assert!(step.whole(), "{:?}", step.why);
+    let kept = u64::try_from(step.lines.len()).unwrap() - 2;
+    assert_eq!(kept + step.dropped, 20_003);
+    assert!(step.dropped > 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_stops_the_record_with_a_reason() {
+    let full = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/full");
+    let writer = Writer::start(record::Open::of(full.unwrap())).unwrap();
+    writer.line(start_line("one"));
+    let why = writer.end(end_line("one"), NO_WAIT).unwrap_err();
+    assert!(why.contains("space"), "{why}");
+}
+
+#[test]
+fn only_the_one_value_switches_the_record_on() {
+    let on = |vars: &[(&str, &str)]| {
+        let vars: BTreeMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        is_on(|k| vars.get(k).cloned())
+    };
+    assert!(on(&[(RECORD_VAR, "1")]));
+    assert!(
+        !on(&[])
+            && !on(&[(RECORD_VAR, "")])
+            && !on(&[(RECORD_VAR, "0")])
+            && !on(&[(RECORD_VAR, "true")])
+    );
+}
+
+const CHILD: &str = "LAUNCH_TEST_CHILD";
+
+/// Not a test: the program the tests below run, this binary once more.
+#[test]
+#[expect(
+    clippy::zombie_processes,
+    reason = "this program ends at once, and the helper is meant to outlive it"
+)]
+fn child() {
+    let Ok(what) = std::env::var(CHILD) else {
+        return;
+    };
+    let sleeper = || {
+        let mut c = me("sleep");
+        c.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        c.spawn().unwrap();
+    };
+    let seen = Duration::from_millis(2500);
+    let code = match what.as_str() {
+        "sleep" => {
+            std::thread::sleep(Duration::from_secs(120));
+            0
+        }
+        "facts" => {
+            let fact = Reuse {
+                key: crate::programs::Key::new("ab12").unwrap(),
+                kind: Slug::new("test-pass").unwrap(),
+                answer: ReuseAnswer::Hit(None),
+            };
+            let line = crate::programs::FactLine {
+                at: SystemClock.now_micros(),
+                fact: Fact::Reuse(fact),
+            };
+            std::fs::write(
+                std::env::var(FACTS_FILE_VAR).unwrap(),
+                format!("{}\nno fact\n", line.text()),
+            )
+            .unwrap();
+            0
+        }
+        // Long enough to be looked at twice.
+        "leaves" | "leaves and fails" => {
+            sleeper();
+            std::thread::sleep(seen);
+            if what == "leaves" { 0 } else { 3 }
+        }
+        "three" => 3,
+        other => panic!("{other}"),
+    };
+    std::process::exit(code);
+}
+
+fn me(what: &str) -> Command {
+    let mut c = paddock_proc::command(std::env::current_exe().unwrap());
+    c.args(["--exact", "launch::tests::child", "--nocapture"])
+        .env(CHILD, what);
+    c
+}
+
+/// Runs the child in `what`, told to stop after `stop`, and gives its record.
+fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (Ended, StepRecord) {
+    let dir = tempfile::tempdir().unwrap();
+    let step = Step {
+        command: me(what),
+        program: "cc".into(),
+        title: title("build"),
+        work: Work::Test,
+        limit,
+    };
+    let key = Reuse {
+        key: crate::programs::Key::new("0f").unwrap(),
+        kind: Slug::new("tree").unwrap(),
+        answer: ReuseAnswer::Miss(MissReason::NoRecord),
+    };
+    let record = Record {
+        folder: dir.path().to_path_buf(),
+        trace: Id::new("ci-1-1-job").unwrap(),
+        parent: Some(Id::new("above").unwrap()),
+        job: Some(title("job (linux, 1/2)")),
+        sample: Duration::from_secs(1),
+        listed: Arc::new(|p| p == "cc"),
+        key: Some(Box::new(move || Some(key))),
+    };
+    let begun = Instant::now();
+    let mut due = stop;
+    let mut stop = || due.take_if(|d| begun.elapsed() >= *d).map(|_| 15);
+    let ended = run(step, record, &mut stop).unwrap_or_else(|e| match e {
+        NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
+    });
+    let left: Vec<PathBuf> = std::fs::read_dir(dir.path().join("ci-1-1-job"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(left.len(), 1, "the facts file is taken away: {left:?}");
+    let mut all = steps(&left[0]);
+    assert_eq!(all.len(), 1);
+    let step = all.remove(0);
+    assert!(step.whole(), "{:?}", step.why);
+    (ended, step)
+}
+
+fn step_end(r: &StepRecord) -> &End {
+    match &r.lines.last().unwrap().event {
+        Event::StepEnd(e) => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn step_pid(r: &StepRecord) -> u32 {
+    match &r.lines[0].event {
+        Event::StepStart(s, _) => s.pid,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The programs the step started with their ends; its own process runs under this test's name, not the one it was given.
+fn programs_of(r: &StepRecord) -> Vec<(u32, &End)> {
+    let end = |span: &Id| {
+        r.lines.iter().find_map(|l| match &l.event {
+            Event::ProgramEnd(e) if l.place.span == *span => Some(e),
+            _ => None,
+        })
+    };
+    r.lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::ProgramStart(p) if p.pid != step_pid(r) => {
+                Some((p.pid, end(&l.place.span).expect("every program ends")))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_steps_result_and_its_tools_facts_are_in_the_record() {
+    let (ended, r) = launched("facts", None, None);
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(0), By::Itself)
+    );
+    let first = &r.lines[0];
+    assert!(matches!(&first.event, Event::StepStart(s, Work::Test) if s.program.as_str() == "cc"));
+    assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "above");
+    let facts = r
+        .lines
+        .iter()
+        .filter(|l| matches!(l.event, Event::Fact(_)))
+        .count();
+    assert_eq!(
+        (facts, r.dropped),
+        (2, 1),
+        "the step's key, the tool's fact, and a line that is none"
+    );
+    let end = step_end(&r);
+    assert_eq!((end.left, end.outcome), (Left::Code(0), Outcome::Ok));
+    assert!(
+        end.used.cpu_ms.is_ok() && end.used.output_bytes.is_ok_and(|b| b > 0),
+        "{end:?}"
+    );
+    let (ended, r) = launched("three", None, None);
+    assert_eq!(ended.status.unwrap().code(), Some(3));
+    assert_eq!(
+        (step_end(&r).left, step_end(&r).outcome),
+        (Left::Code(3), Outcome::Failed)
+    );
+}
+
+#[test]
+fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
+    let (_, r) = launched("leaves", None, None);
+    let [(pid, end)] = programs_of(&r)[..] else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        (end.outcome, end.left),
+        (Outcome::Released, Left::Unread(Unread::StillRunning))
+    );
+    let helper = ProcessId::of(pid).expect("the helper still runs");
+    kill_tree(helper);
+    assert!(
+        r.lines.iter().any(|l| matches!(l.event, Event::Sample(_))),
+        "the machine was looked at"
+    );
+    assert!(step_end(&r).used.idle_ms.is_ok_and(|i| i > 0));
+    let (_, r) = launched("leaves and fails", None, None);
+    let [(pid, end)] = programs_of(&r)[..] else {
+        panic!("{r:?}")
+    };
+    assert_eq!(end.outcome, Outcome::SteppedDown);
+    assert!(
+        ProcessId::of(pid).is_none_or(|id| !id.confirmed_running()),
+        "the helper of a failed step runs on"
+    );
+}
+
+#[test]
+fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
+    let (ended, r) = launched("sleep", Some(Duration::from_millis(300)), None);
+    assert_eq!(ended.by, By::Limit);
+    assert_eq!(step_end(&r).outcome, Outcome::Cancelled);
+    let (ended, r) = launched("sleep", None, Some(Duration::from_millis(300)));
+    assert_eq!(ended.by, By::Stop(15));
+    assert_eq!(step_end(&r).outcome, Outcome::Cancelled);
+    #[cfg(unix)]
+    assert_eq!(
+        step_end(&r).left,
+        Left::Signal(15),
+        "the signal itself was passed on"
+    );
+}
+
+/// The launcher's own loop fails while the step runs: the step's result is still the step's.
+#[test]
+fn a_fault_of_the_launcher_does_not_change_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let step = Step {
+        command: me("three"),
+        program: "cc".into(),
+        title: title("build"),
+        work: Work::Test,
+        limit: None,
+    };
+    let record = Record {
+        folder: dir.path().to_path_buf(),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: Duration::from_secs(1),
+        // Only the name as typed is asked for before the step runs.
+        listed: Arc::new(|p| p == "cc" || panic!("a name")),
+        key: Some(Box::new(|| panic!("a key"))),
+    };
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(step, record, &mut || panic!("a stop"))
+    }));
+    let Ok(Ok(ended)) = ended else {
+        panic!("the step was lost")
+    };
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(3), By::Itself)
+    );
+}
+
+#[test]
+fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let step = |command: Command| Step {
+        command,
+        program: "gone".into(),
+        title: title("build"),
+        work: Work::Test,
+        limit: None,
+    };
+    let record = |folder: PathBuf| Record {
+        folder,
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: Duration::from_secs(1),
+        listed: Arc::new(|_| true),
+        key: None,
+    };
+    let gone = paddock_proc::command(dir.path().join("gone"));
+    match run(step(gone), record(dir.path().join("a")), &mut || None) {
+        Err(NotRun::NoStart(127, why)) => assert!(why.contains("`gone`"), "{why}"),
+        _ => panic!("it did not start"),
+    }
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    match run(
+        step(me("three")),
+        record(dir.path().join("file/a")),
+        &mut || None,
+    ) {
+        Err(NotRun::Unrecorded(step, why)) => {
+            assert!(why.contains(".clef") && step.program == "gone")
+        }
+        _ => panic!("a file is no folder"),
+    }
+}

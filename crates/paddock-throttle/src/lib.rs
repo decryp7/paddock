@@ -20,6 +20,7 @@ pub mod gate;
 pub mod guard;
 pub use paddock_proc::hang;
 pub mod history;
+pub mod launch;
 pub mod lock;
 pub mod log;
 pub mod mask;

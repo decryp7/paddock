@@ -869,7 +869,7 @@ struct Ended {
 
 /// Copies one output pipe of the command to throttle's own stream and the run log, counting the bytes (the hang detector's output
 /// signal) and keeping the stderr tail when asked.
-fn pump(
+pub(crate) fn pump(
     mut from: impl Read + Send + 'static,
     to_stderr: bool,
     log: Option<Arc<RunLog>>,
