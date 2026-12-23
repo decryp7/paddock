@@ -853,9 +853,6 @@ mod tests {
         assert!(matches!(check_ran(&blind, &jobs), Err(RanProblem::Missing(m)) if m.contains("not measured")));
     }
 
-    /// Rule 54, user decision 784 (e): the plan writes the installers it owes into the line, for the exact commit; a line without the
-    /// record (an older producer, a reused run, an app workflow) reads as none, and a malformed record is refused, never read as none.
-
     fn read_err(line: &str) -> String {
         read(line).unwrap().unwrap_err()
     }
