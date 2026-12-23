@@ -1170,24 +1170,6 @@ jobs:
           fi
           ../dev ci step --name "Tests (workspace, every feature)" --kind test -- cargo nextest run "${sel[@]}" ${nextest_args[@]+"${nextest_args[@]}"} --profile ci ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-crates.log"
 
-      - name: Measure the launcher (this branch only)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Windows' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
-        run: |
-          now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
-          read -ra args <<< "$(../dev ci nextest-args --workspace crates)"
-          run=(nextest run)
-          tests=(cargo "${run[@]}" --workspace ${args[@]+"${args[@]}"} --profile ci --no-fail-fast -E 'not package(paddock-chromium)')
-          one() {
-            local rec=$1 from to code=0
-            from=$(now)
-            DEVKIT_RECORD=$rec ../dev ci step --name measure --kind check -- "${tests[@]}" > "$RUNNER_TEMP/measure.out" 2>&1 || code=$?
-            to=$(now)
-            echo "MEASURE record=${rec:-0} exit=$code $(perl -e 'printf "%.3f", $ARGV[1]-$ARGV[0]' "$from" "$to")"
-          }
-          one ""; echo "that was the warm-up"
-          for i in 1 2 3; do one 1; one ""; one ""; one 1; done
-
       # ADR 0116 amendment (ER-33): the positive control of the record step below. One put, get, list and delete of a scratch object in the
       # shared store, from this runner, on every OS and every ref (it writes only its own scratch key and removes it). A store that cannot
       # answer here prints its cause and ends this step with the typed `held=false` outcome (exit 0, user decision 287); the record step then holds every record
