@@ -66,7 +66,7 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
 fn no_report_only_date_is_moved_later_against_the_merge_base() {
     let root = repo_root();
     let git = |args: &[&str]| {
-        let o = std::process::Command::new("git").args(args).current_dir(&root).output().ok()?;
+        let o = paddock_dev::git_env::git().args(args).current_dir(&root).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     };
     let Some(base) = git(&["merge-base", "HEAD", "origin/main"]).map(|b| b.trim().to_string()) else {

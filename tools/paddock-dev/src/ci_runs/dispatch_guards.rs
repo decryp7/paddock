@@ -7,6 +7,7 @@
 //!   is green on the branch's current head. The refusal prints the
 //!   exact failed-only command (`--input since_run=<the newest red run>`). The coordinator's override is `--full-anyway "<reason>"`,
 //!   which is logged.
+//!
 //! The guard blocks (decision 932 of 2026-12-23: none waits for a first green run), and anything unreadable is "not measured", never a
 //! pass (ER-33): it refuses too.
 //!

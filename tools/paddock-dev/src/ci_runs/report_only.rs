@@ -117,7 +117,7 @@ pub fn scan(root: &Path) -> (Vec<Marker>, Vec<String>) {
 }
 
 /// The markers whose end is before `today`.
-pub fn overdue<'a>(markers: &'a [Marker], today: Date) -> Vec<&'a Marker> {
+pub fn overdue(markers: &[Marker], today: Date) -> Vec<&Marker> {
     markers
         .iter()
         .filter(|m| matches!(&m.end, End::Until { until, .. } if *until < today))
@@ -132,13 +132,13 @@ pub fn moved(base: &[Marker], now: &[Marker]) -> Vec<String> {
         let Some(old) = base.iter().find(|b| b.file == m.file && b.reason == m.reason) else {
             continue;
         };
-        if let (End::Until { since: s0, until: u0 }, End::Until { since: s1, until: u1 }) = (&old.end, &m.end) {
-            if s0 != s1 || u1 > u0 {
-                out.push(format!(
-                    "{}:{}: moved from {s0}..{u0} to {s1}..{u1}; a date is never moved later",
-                    m.file, m.line
-                ));
-            }
+        if let (End::Until { since: s0, until: u0 }, End::Until { since: s1, until: u1 }) = (&old.end, &m.end)
+            && (s0 != s1 || u1 > u0)
+        {
+            out.push(format!(
+                "{}:{}: moved from {s0}..{u0} to {s1}..{u1}; a date is never moved later",
+                m.file, m.line
+            ));
         }
     }
     out

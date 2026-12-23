@@ -480,7 +480,8 @@ fn a_newer_failed_full_run_blocks_an_older_green_one_even_when_it_is_graded_but_
     let skipped = Run::train(8601, &c, "failure")
         .failing(CRATE, CRATE_FLAKY)
         .edit("conformance", |j| j["conclusion"] = json!("skipped"));
-    for newer in [&skipped] {
+    let newer = &skipped;
+    {
         let runs = [older_clone(&older), clone_run(newer)];
         let mut f = server(&runs);
         let refs: Vec<RunInfo> = runs.iter().map(Run::info).collect();

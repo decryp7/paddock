@@ -234,12 +234,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     )
     .map_err(|e| CliError::usage(e).with_hint(hint))?;
     req.landing = a.landing;
-    for (flag, reason) in [("--full-anyway", &a.full_anyway)] {
-        if reason.as_deref().is_some_and(|r| r.trim().is_empty()) {
-            return Err(
-                CliError::usage(format!("{flag} needs a reason.")).with_hint("Say why, for example --full-anyway \"test renamed\".")
-            );
-        }
+    if a.full_anyway.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        return Err(CliError::usage("--full-anyway needs a reason.").with_hint("Say why, for example --full-anyway \"test renamed\"."));
     }
     // The guards, before anything waits or is sent: failed-first on any branch (user decision 759), green-main and the audits on a train;
     // `dispatch_guards::applies` picks them.
