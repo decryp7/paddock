@@ -33,7 +33,7 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn takes(&self, e: &Entry) -> bool {
+    pub(crate) fn takes(&self, e: &Entry) -> bool {
         self.tag.as_ref().is_none_or(|t| e.tags.contains(t))
     }
 }
@@ -60,7 +60,13 @@ pub fn warnings(
     (all.found, all.unread)
 }
 
-fn look(map: &Roadmap, settings: &Settings, sight: &dyn Sight, now: &Now) -> crate::watch::Watch {
+/// All of it, for the page and for the board.
+pub(crate) fn look(
+    map: &Roadmap,
+    settings: &Settings,
+    sight: &dyn Sight,
+    now: &Now,
+) -> crate::watch::Watch {
     let (mut found, mut unread) = work(map, settings, sight);
     let (lying, blind) = idle(map, sight);
     let mut all = watch(map, settings, sight, now);
@@ -202,14 +208,7 @@ pub fn overview(
     }
     let open: Vec<&Entry> = map.open().iter().filter(|e| filter.takes(e)).collect();
     let mut page = Page::default();
-    let mut first = vec![
-        now.at
-            .to_string()
-            .replace('T', " ")
-            .chars()
-            .take(16)
-            .collect::<String>(),
-    ];
+    let mut first = vec![minute(now)];
     first.extend(sight.facts());
     first.extend(head.iter().cloned());
     page.line(&first.join("; "));
@@ -261,6 +260,12 @@ pub fn overview(
         json: data,
         warnings: found,
     }
+}
+
+/// The moment of `now`, to the minute.
+pub(crate) fn minute(now: &Now) -> String {
+    let at = now.at.to_string().replace('T', " ");
+    at.chars().take(16).collect()
 }
 
 #[derive(Default)]

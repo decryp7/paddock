@@ -1,4 +1,5 @@
 //! The roadmap through its public API, on repositories of its own.
+mod board;
 mod common;
 mod find;
 mod format;

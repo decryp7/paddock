@@ -133,6 +133,16 @@ fn a_library_without_a_server_goes_the_whole_way() {
     ] {
         assert!(page.contains(words), "`{words}` is not on the page:\n{page}");
     }
+    // The board of the same moment: into the git folder, over the older one, and never over another file.
+    let said = ok(&at, &["roadmap", "--board"]);
+    assert!(said.contains("roadmap-board.html"), "{said}");
+    ok(&at, &["roadmap", "--board"]);
+    let html = std::fs::read_to_string(at.join(".git/roadmap-board.html")).unwrap();
+    assert!(html.contains("Neap tides are an hour late") && html.contains("done today"));
+    ok(&at, &["roadmap", "--board", "board.html", "--tag", "none"]);
+    assert!(!std::fs::read_to_string(at.join("board.html")).unwrap().contains("Neap tides"));
+    assert_eq!(dev(&at, &["roadmap", "--board", "tides.py"]).code, 4);
+    assert!(std::fs::read_to_string(at.join("tides.py")).unwrap().contains("def high_water"));
     // Nobody has checked the branch out, and that is all there is to say.
     assert!(
         page.contains("WARNINGS (1)  worktree  2 is in building") && page.contains("neap"),

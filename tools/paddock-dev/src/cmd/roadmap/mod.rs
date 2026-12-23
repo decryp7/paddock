@@ -4,8 +4,8 @@ use crate::roadmap::{self as own, Machine};
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
 use devkit_roadmap::{
-    Branch, Fields, Filter, Found, Landing, Line, Now, Record, Refusal, Roadmap, Seen, Settings, Sight, Snapshot, Store, Text, Written,
-    find, overview,
+    BOARD_MARK, Branch, Fields, Filter, Found, Landing, Line, Now, Record, Refusal, Roadmap, Seen, Settings, Sight, Snapshot, Store, Text,
+    Written, board, find, overview,
 };
 use paddock_cli::{CliError, Report};
 use std::path::PathBuf;
@@ -26,6 +26,10 @@ pub(crate) struct Args {
     /// The entries about decision records, instead of the page.
     #[arg(long)]
     adrs: bool,
+    /// Write the board, one HTML file to read in a browser, and print where it is. Without a file it goes into the repository's git
+    /// folder, over the one before.
+    #[arg(long, value_name = "FILE", num_args = 0..=1, conflicts_with = "adrs")]
+    board: Option<Option<PathBuf>>,
     /// Read the server first; without it the page says how old its view of the server is.
     #[arg(long)]
     fetch: bool,
@@ -82,6 +86,26 @@ fn page(args: &Args) -> Result<Report, CliError> {
         ));
     }
     let broken = seen.broken.as_ref().map(ToString::to_string);
+    if let Some(file) = &args.board {
+        let file = match file {
+            Some(file) => std::path::absolute(file).map_err(|e| CliError::usage(format!("{} is no file: {e}.", file.display())))?,
+            None => here.sight.machine.repo.common_dir.join(BOARD),
+        };
+        let html = board(
+            &seen.roadmap,
+            &seen.settings,
+            &here.sight,
+            &here.now,
+            &filter,
+            &head,
+            broken.as_deref(),
+        );
+        write_board(&file, &html)?;
+        return Ok(Report::new(
+            serde_json::json!({"board": file}),
+            format!("the board is in {}", file.display()),
+        ));
+    }
     let o = overview(
         &seen.roadmap,
         &seen.settings,
@@ -92,6 +116,23 @@ fn page(args: &Args) -> Result<Report, CliError> {
         broken.as_deref(),
     );
     Ok(Report::new(o.json, own::typed(&o.text)))
+}
+
+/// The board's own file in the repository's git folder, where no commit and no clean-up sees it.
+const BOARD: &str = "roadmap-board.html";
+
+/// Writes the board over an older one, never over another file.
+fn write_board(file: &std::path::Path, html: &str) -> Result<(), CliError> {
+    match std::fs::read(file) {
+        Ok(old) if !old.starts_with(BOARD_MARK.as_bytes()) => {
+            return Err(CliError::refused(format!("{} is there already and is no board.", file.display())).with_hint("Name another file."));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(CliError::failure(format!("{} cannot be read: {e}.", file.display())).with_hint("Name another file.")),
+    }
+    paddock_env::write_atomic(file, html.as_bytes(), false)
+        .map_err(|e| CliError::failure(format!("The board cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
 }
 
 /// The fields a person writes, as options of `add` and `edit`. An empty text takes a field out.

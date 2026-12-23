@@ -2066,11 +2066,12 @@ Commands:
   answered   Close a question with the decision that answers it
 
 Options:
-      --json       Write exactly one JSON object to standard output (errors included)
-      --tag <TAG>  Only entries with this tag (a limit counts all of them)
-      --adrs       The entries about decision records, instead of the page
-      --fetch      Read the server first; without it the page says how old its view of the server is
-  -h, --help       Print help
+      --json            Write exactly one JSON object to standard output (errors included)
+      --tag <TAG>       Only entries with this tag (a limit counts all of them)
+      --adrs            The entries about decision records, instead of the page
+      --board [<FILE>]  Write the board, one HTML file to read in a browser, and print where it is. Without a file it goes into the repository's git folder, over the one before
+      --fetch           Read the server first; without it the page says how old its view of the server is
+  -h, --help            Print help
 
 === roadmap init
 Make an empty roadmap in the folder of the setting, else in `roadmap/` of the main checkout. The defaults do the rest; a file `settings.toml` beside it changes them
