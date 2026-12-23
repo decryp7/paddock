@@ -481,13 +481,14 @@ fn without_logins(word: &str) -> String {
 }
 
 /// Programs that take a login behind a short flag: their call can stand in what another program prints.
-// conformance: no-local-vm — names of programs in a text whose flags are masked, starts nothing
 const LOGIN_FLAGS: &[&str] = &[
     "curl",
+    // conformance: no-local-vm — a name in a text whose flags are masked, starts nothing
     "docker",
     "mariadb",
     "mysql",
     "mysqldump",
+    // conformance: no-local-vm — a name in a text whose flags are masked, starts nothing
     "podman",
     "security",
     "sshpass",

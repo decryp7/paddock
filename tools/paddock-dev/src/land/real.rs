@@ -1514,9 +1514,6 @@ mod tests {
         r
     }
 
-    /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
-    /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
-    #[cfg(unix)]
     #[test]
     fn warnings_that_cannot_be_read_are_said_and_stop_no_landing() {
         let failed = warnings_shown(7, Err("the server did not answer in 20 s".into()));
@@ -1527,6 +1524,9 @@ mod tests {
         assert_eq!(warnings_shown(7, Ok("1 warning\n".into())), "1 warning");
     }
 
+    /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
+    /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
+    #[cfg(unix)]
     #[test]
     fn clean_keeps_the_slot_and_reports_what_the_cut_removed() {
         let d = repo();

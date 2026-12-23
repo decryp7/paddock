@@ -89,18 +89,16 @@ fn a_landing_is_shown_only_while_its_own_process_lives() {
     let me = std::process::id();
     let id = format!("land-20990101000000-{me}");
     put(&id, "2099-01-01T00:00:00Z");
-    // A newer one that is over hides it not, one of a process that lives and cannot be read is said.
+    // A newer one that is over hides it not.
     put("land-20990101000001-999999999", "2099-01-01T00:00:01Z");
     let found = landing(dir.path()).unwrap().unwrap();
     assert_eq!((&found.id, found.steps[0].0.as_str()), (&id, "wait"));
-    let unread = dir.path().join(format!("land-20990101000002-{me}"));
-    std::fs::create_dir(&unread).unwrap();
-    let why = landing(dir.path()).unwrap_err();
-    assert!(why.contains("land-20990101000002") && why.contains("cannot be read"), "{why}");
-    std::fs::remove_dir(&unread).unwrap();
     // The same number, but this process began after that landing did.
     put(&id, "2001-01-01T00:00:00Z");
     assert_eq!(landing(dir.path()), Ok(None));
+    std::fs::create_dir(dir.path().join(format!("land-20990101000002-{me}"))).unwrap();
+    let why = landing(dir.path()).unwrap_err();
+    assert!(why.contains("land-20990101000002") && why.contains("cannot be read"), "{why}");
 }
 
 const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";

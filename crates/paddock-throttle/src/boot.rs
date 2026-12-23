@@ -132,6 +132,7 @@ mod tests {
                 vars.iter().find(of).map(|v| v.1.to_string()).or(home)
             };
             let read = move |p: &std::path::Path| {
+                // conformance: abs-path — the settings file of a modelled host whose HOME is /h, compared as path text
                 (p == std::path::Path::new("/h/.config/throttle/config.toml"))
                     .then(|| settings.to_string())
             };
