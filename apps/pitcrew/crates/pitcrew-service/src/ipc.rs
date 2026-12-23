@@ -866,21 +866,21 @@ mod accept_tests {
 
     type Step = std::io::Result<DuplexStream>;
 
-    /// Hands out what the test sends, one per call, and counts what it handed out.
+    /// Hands out what the test sends, one per call, and counts the calls.
     struct Scripted {
         steps: tokio::sync::mpsc::UnboundedReceiver<Step>,
-        given: Arc<AtomicUsize>,
+        asked: Arc<AtomicUsize>,
     }
 
     impl Endpoint for Scripted {
         type Stream = DuplexStream;
 
         async fn next(&mut self) -> Step {
-            let Some(step) = self.steps.recv().await else {
-                return std::future::pending().await;
-            };
-            self.given.fetch_add(1, Ordering::SeqCst);
-            step
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            match self.steps.recv().await {
+                Some(step) => step,
+                None => std::future::pending().await,
+            }
         }
 
         fn raw(_: &DuplexStream) -> RawConnection {
@@ -894,23 +894,23 @@ mod accept_tests {
 
     struct Rig {
         steps: tokio::sync::mpsc::UnboundedSender<Step>,
-        given: Arc<AtomicUsize>,
+        asked: Arc<AtomicUsize>,
         served: tokio::task::JoinHandle<Result<(), String>>,
         _requests: std::sync::mpsc::Receiver<Msg>,
     }
 
     fn rig() -> Rig {
         let (steps, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let given = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
         let (tx, requests) = std::sync::mpsc::channel();
         let endpoint = Scripted {
             steps: receiver,
-            given: given.clone(),
+            asked: asked.clone(),
         };
         let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         Rig {
             steps,
-            given,
+            asked,
             served: tokio::spawn(accept_loop(endpoint, tx, permits, Gate::default())),
             _requests: requests,
         }
@@ -919,8 +919,17 @@ mod accept_tests {
     impl Rig {
         /// A new client that said hello and was answered.
         async fn greeted(&self) -> DuplexStream {
-            let (mut client, server) = tokio::io::duplex(4096);
+            self.hello(self.connected()).await
+        }
+
+        /// A new client that waits in the endpoint.
+        fn connected(&self) -> DuplexStream {
+            let (client, server) = tokio::io::duplex(4096);
             self.steps.send(Ok(server)).unwrap();
+            client
+        }
+
+        async fn hello(&self, mut client: DuplexStream) -> DuplexStream {
             let hello = Request::Hello {
                 protocol: PROTOCOL_VERSION,
             };
@@ -954,7 +963,7 @@ mod accept_tests {
         }
         let why = rig.served.await.unwrap().unwrap_err();
         assert!(why.contains("no instance"), "{why}");
-        assert_eq!(rig.given.load(Ordering::SeqCst), MAX_ACCEPT_FAILURES as usize);
+        assert_eq!(rig.asked.load(Ordering::SeqCst), MAX_ACCEPT_FAILURES as usize);
     }
 
     /// Ratchet I26: with every place taken the loop took one client more, which needed an instance above the pipe's limit and
@@ -966,13 +975,10 @@ mod accept_tests {
         for _ in 0..MAX_CONNECTIONS {
             clients.push(rig.greeted().await);
         }
-        let (_waits, server) = tokio::io::duplex(4096);
-        rig.steps.send(Ok(server)).unwrap();
-        // Paused time moves only when every task waits: the loop had its chance to take the client.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(rig.given.load(Ordering::SeqCst), MAX_CONNECTIONS);
+        // The last client was served, so the loop is at its next wait: for a place, not for a client.
+        assert_eq!(rig.asked.load(Ordering::SeqCst), MAX_CONNECTIONS);
+        let waits = rig.connected();
         clients.pop();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(rig.given.load(Ordering::SeqCst), MAX_CONNECTIONS + 1, "a place is free");
+        rig.hello(waits).await;
     }
 }
