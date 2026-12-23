@@ -1,0 +1,179 @@
+//! What the folders of a push or a CI job grew by: measured at its end, compared with the size their owner record kept from the time before,
+//! one line for each folder with its owner. The size stands in the record ([`super::record`]), so it goes where the folder goes and needs no
+//! other store. It deletes nothing and fails nothing.
+
+use super::config::gib;
+use super::measure::{Size, folder_size, par_map};
+use super::record::{self, Kind, Measured, Record};
+use crate::looked::Looked;
+use crate::worktree::note::{format_utc, now_secs};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How many folders are measured together.
+const JOBS: usize = 4;
+
+/// A folder, whose it is, and what it holds now and held before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grown {
+    /// The folder.
+    pub path: PathBuf,
+    /// Its owner record; `None` for a folder without one: nobody can clean it up safely.
+    pub record: Option<Record>,
+    /// Its size now.
+    pub now: Size,
+    /// What its record kept.
+    pub before: Option<Measured>,
+    /// How long measuring took.
+    pub took: Duration,
+}
+
+/// Measures `folders` that are there, for `limit` each at most, and keeps every whole size in its folder's record.
+pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
+    let there: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
+    let found = par_map(&there, JOBS, |f| {
+        let start = Instant::now();
+        (folder_size(f, limit), start.elapsed())
+    });
+    let at = now_secs();
+    let mut out: Vec<Grown> = there
+        .into_iter()
+        .zip(found)
+        .map(|(path, (now, took))| {
+            let record = record::read(&path).ok().flatten();
+            let before = record.as_ref().and_then(|r| r.measured);
+            // Half a size kept would show as growth the next time.
+            if !now.partial
+                && let Some(r) = &record
+            {
+                let measured = Some(Measured { bytes: now.bytes, at });
+                let _ = record::write(&path, &Record { measured, ..r.clone() });
+            }
+            Grown {
+                path,
+                record,
+                now,
+                before,
+                took,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.now.bytes.cmp(&a.now.bytes).then_with(|| a.path.cmp(&b.path)));
+    out
+}
+
+impl Grown {
+    /// Whose it is: the worktree it serves with that one's owner, else the owner in its own record.
+    fn owner(&self) -> String {
+        let Some(r) = &self.record else {
+            return "without an owner record".into();
+        };
+        if r.link.is_empty() {
+            return format!("of {}", r.owner);
+        }
+        let link = Path::new(&r.link);
+        let name = link.file_name().map_or_else(|| r.link.clone(), |n| n.to_string_lossy().into());
+        match record::read(link) {
+            Ok(Some(w)) => format!("of worktree {name} ({})", w.owner),
+            _ => format!("of worktree {name}"),
+        }
+    }
+
+    /// The folder in one line.
+    pub fn text(&self) -> String {
+        let more = if self.now.partial { "over " } else { "" };
+        let change = match self.before {
+            _ if self.now.partial => "not measured to the end".into(),
+            None => Looked::at(usize::from(self.record.is_some()), "owner record", "owner records").none("earlier size"),
+            Some(b) if self.now.bytes >= b.bytes => format!("{} more than on {}", gib(self.now.bytes - b.bytes), format_utc(b.at)),
+            Some(b) => format!("{} less than on {}", gib(b.bytes - self.now.bytes), format_utc(b.at)),
+        };
+        let name = self.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into());
+        let kind = self.record.as_ref().map_or("folder", |r| match r.kind {
+            Kind::Slot => "kept folder",
+            Kind::Build => "build folder",
+            Kind::Worktree => "worktree",
+            Kind::Scratch => "scratch folder",
+        });
+        format!(
+            "{more}{} ({change}), {kind} {name}, {}, read in {:.1} s",
+            gib(self.now.bytes),
+            self.owner(),
+            self.took.as_secs_f64()
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn folder(root: &Path, name: &str, record: Option<Record>) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(r) = record {
+            record::write(&dir, &r).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_folder_says_what_it_grew_by_and_whose_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = folder(root.path(), "tree", Some(Record::new(Kind::Worktree, "implementer:x")));
+        let mut own = Record::new(Kind::Build, "worktree-build");
+        own.link = tree.to_string_lossy().into();
+        let build = folder(root.path(), "tree-1-crates", Some(own));
+        let first = measure(std::slice::from_ref(&build), LONG);
+        assert!(
+            first[0].text().contains(
+                "(no earlier size in the 1 owner record that was read), build folder tree-1-crates, of worktree tree (implementer:x)"
+            ),
+            "{}",
+            first[0].text()
+        );
+        std::fs::write(build.join("out"), vec![7u8; 3 << 20]).unwrap();
+        let second = measure(std::slice::from_ref(&build), LONG);
+        assert!(second[0].now.bytes - second[0].before.unwrap().bytes >= 3 << 20);
+        assert!(second[0].text().contains(" more than on "), "{}", second[0].text());
+        // The record keeps everything else it said.
+        assert_eq!(record::read(&build).unwrap().unwrap().owner, "worktree-build");
+        std::fs::remove_file(build.join("out")).unwrap();
+        assert!(measure(&[build], LONG)[0].text().contains(" less than on "));
+    }
+
+    #[test]
+    fn a_folder_without_an_owner_is_named_as_one_and_gets_no_record() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(root.path(), "someones", None);
+        let gone = root.path().join("gone");
+        let found = measure(&[dir.clone(), gone], LONG);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text().contains("without an owner record"));
+        assert_eq!(record::read(&dir), Ok(None));
+    }
+
+    #[test]
+    fn a_size_that_was_not_measured_to_the_end_is_not_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let mut r = Record::new(Kind::Slot, "ci:7/crate");
+        r.measured = Some(Measured { bytes: 5, at: 1 });
+        let dir = folder(root.path(), "slot", Some(r));
+        for n in 0..300 {
+            std::fs::write(dir.join(n.to_string()), "x").unwrap();
+        }
+        let found = measure(std::slice::from_ref(&dir), Duration::ZERO);
+        assert!(found[0].now.partial);
+        assert!(
+            found[0].text().starts_with("over ")
+                && found[0]
+                    .text()
+                    .contains(" (not measured to the end), kept folder slot, of ci:7/crate, read in 0."),
+            "{}",
+            found[0].text()
+        );
+        assert_eq!(record::read(&dir).unwrap().unwrap().measured.unwrap().bytes, 5);
+    }
+}

@@ -93,6 +93,15 @@ impl Looker {
         }
     }
 
+    /// Looks at a program this process started without a [`crate::Supervised`], by its processes' parents alone: on Windows without the job.
+    pub fn of(root: ProcessId) -> Looker {
+        Looker::new(
+            root,
+            #[cfg(windows)]
+            None,
+        )
+    }
+
     /// The program.
     pub fn root(&self) -> ProcessId {
         self.root

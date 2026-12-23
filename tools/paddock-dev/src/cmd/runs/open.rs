@@ -33,7 +33,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 }
 
 /// The folder of the landing runs' kept files, when this folder is inside a repository.
-fn land_dir() -> Option<PathBuf> {
+pub(super) fn land_dir() -> Option<PathBuf> {
     let root = crate::ci_runs::find_root(&std::env::current_dir().ok()?)?;
     Some(crate::git::state_dir(&root).join("land"))
 }
@@ -81,6 +81,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             }
         ));
     }
+    // says-none: what the writer of the file puts into it
     lines.push("The file holds job, step, branch and runner names, times and outcomes; no token, argument or file content.".to_string());
     lines.push(trace::how_to_open(&a.out.display().to_string()));
     Ok(Report::new(

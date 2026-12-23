@@ -1,6 +1,6 @@
 # What `./dev` records of the programs a step runs, when one of them counts as hung, and what each is for (ADR 0118, amendment of
 # 2026-12-22; ADR 0131). Read only through tools/paddock-dev/src/runs/settings.rs, which refuses a missing or unknown key.
-# Nothing starts a program through the launcher yet: the values are the contract its parts are built against.
+# The launcher (`./dev ci step`, and throttle for a command on a developer's machine) reads what it records from here.
 
 [record]
 # false: the launcher only starts the command, everywhere, and judges nothing. While it is true, a job still records only with
@@ -40,6 +40,17 @@ tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "throttle"]
 workflow = ".gitea/workflows/ci.yml"
 # The step that records test results for the cache. A green job that skipped it has nothing the cache could reuse.
 record_step = "Record test results (test cache)"
+
+# What a run's warnings are searched for, in lower case: a helper that should be live and is not. They come first in the summary.
+[warnings]
+helpers = [
+  "without the compile cache",
+  "without the shared compile cache",
+  "s3 writes refused",
+  "s3 timeout guard cut or refused requests",
+  "compile cache lives and dies with the job",
+  "actions cache service",
+]
 
 # The jobs (ids in that file) whose work one test cache could save.
 [groups]

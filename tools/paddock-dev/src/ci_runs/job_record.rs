@@ -19,8 +19,9 @@ use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
+use paddock_throttle::programs::{Event, Line, Span, read};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The artifact name's prefix.
 pub const ARTIFACT_PREFIX: &str = "job-record";
@@ -31,7 +32,7 @@ pub const VERSION: u64 = 1;
 /// The largest record the reader takes: a record is a few KiB; this bounds a wrong or hostile artifact.
 pub const MAX_RECORD_BYTES: u64 = 1 << 20;
 /// The largest artifact it takes: beside the record lie the program records of the job's steps (`ci_run::step`), text that packs well.
-const MAX_ARTIFACT_BYTES: u64 = 16 << 20;
+pub(crate) const MAX_ARTIFACT_BYTES: u64 = 16 << 20;
 /// How long the server keeps a record (`retention-days` of the action's upload step; a test ties them).
 pub const RETENTION_DAYS: u32 = 14;
 
@@ -396,6 +397,16 @@ pub struct JobRecordArgs {
 pub enum JobRecordCommand {
     /// Write this job's result record to a file and name the artifact for the upload step (the `job-record` action runs it).
     Write(WriteArgs),
+    /// Print the start and end of each step this job recorded, when its record could not be uploaded: `./dev runs log` reads them from the log.
+    Steps(StepsArgs),
+}
+
+/// Arguments of `dev ci job-record steps`.
+#[derive(Args, Debug)]
+pub struct StepsArgs {
+    /// The folder the record was written to.
+    #[arg(long)]
+    pub dir: PathBuf,
 }
 
 /// Arguments of `dev ci job-record write`.
@@ -424,13 +435,104 @@ pub struct WriteArgs {
     pub output: Option<PathBuf>,
 }
 
+/// `job.status` of a job somebody cancelled.
+const CANCELLED: &str = "cancelled";
+/// What stands before a line of a program record in a job's log.
+const IN_LOG: &str = "job-record: ";
+
+/// The recorded steps of a job, their start and end only, as lines for its log: the way that is left when its record cannot be uploaded. The
+/// server takes no artifact from a job once it is cancelled, but goes on taking its log.
+fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
+    // A job without a record has nothing to say here.
+    let Ok(run) = super::step::trace(get).and_then(|t| read::read_folder(dir, &t)) else {
+        return String::new();
+    };
+    let lines = run.steps.iter().flat_map(|s| &s.lines);
+    lines
+        .filter(|l| matches!(l.event, Event::StepStart(..) | Event::StepEnd(_)))
+        .map(|l| format!("{IN_LOG}{}\n", l.text()))
+        .collect()
+}
+
+/// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
+const RECORD_STEP: &str = "Run ./.gitea/actions/job-record";
+/// What [`write_for`] says first; the artifact's name follows.
+const WRITTEN: &str = "job result record written: ";
+
+/// The steps the job `name` of the run `run` wrote into its `log`, whose newest attempt is `attempt`. A log holds what every program printed,
+/// so a line counts only where the job's own record step wrote it: behind the last line that begins that step (it is the job's last one of the
+/// workflow; what a build printed stands before it), behind the line that names this job's artifact, and with the one id its launcher gives to
+/// this run, this attempt and one job. `step_ran` is whether the server lists the step as run.
+pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: bool) -> Result<read::RunRecord, String> {
+    if !step_ran {
+        return Err("its record step did not run".into());
+    }
+    let lines: Vec<String> = log.lines().map(crate::log_text::plain).collect();
+    let begins = format!("::group::{RECORD_STEP}");
+    let from = lines
+        .iter()
+        .rposition(|l| *l == begins)
+        .ok_or("its log does not hold the part of its record step")?;
+    let mut lines = lines[from..].iter();
+    let written = lines
+        .find_map(|l| l.strip_prefix(WRITTEN))
+        .ok_or("its record step wrote no record")?;
+    let of = (1..=attempt)
+        .rev()
+        .find(|a| written.contains(&format!("(artifact {}; job ", artifact_name(name, *a))))
+        .ok_or("its log names the record of another job")?;
+    let ours = format!("ci-{run}-{of}-");
+    let mut ids = std::collections::BTreeSet::new();
+    let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
+    for l in lines {
+        let Some(line) = l.strip_prefix(IN_LOG).and_then(|t| Line::parse(t.as_bytes()).ok()) else {
+            continue;
+        };
+        if !line.place.trace.as_str().starts_with(&ours) {
+            return Err(format!(
+                "its log names steps of {}, which is not this run",
+                line.place.trace.as_str()
+            ));
+        }
+        ids.insert(line.place.trace.as_str().to_string());
+        if ids.len() > 1 {
+            return Err("its log names steps of more than one job".into());
+        }
+        let step = of.entry(line.place.span.clone()).or_insert_with(|| read::StepRecord {
+            why: Some("its record did not arrive, only its steps, through its log".into()),
+            ..read::StepRecord::default()
+        });
+        step.lines.push(line);
+    }
+    Ok(read::RunRecord {
+        steps: of.into_values().collect(),
+        refused: Vec::new(),
+    })
+}
+
+/// Whether the server lists the job's record step as one that ran.
+pub fn record_step_ran(steps: &[(String, Option<f64>)], skipped: &[String]) -> bool {
+    steps.iter().any(|(n, _)| n == RECORD_STEP) && !skipped.iter().any(|n| n == RECORD_STEP)
+}
+
+/// `dev ci job-record steps`.
+pub fn steps(a: &StepsArgs) -> Report {
+    steps_for(a, &|name| std::env::var(name).ok())
+}
+
+/// [`steps`] in the job that `get` describes.
+pub(crate) fn steps_for(a: &StepsArgs, get: &dyn Fn(&str) -> Option<String>) -> Report {
+    let text = steps_for_the_log(&a.dir, get);
+    Report::new(json!({"lines": text.lines().count()}), text)
+}
+
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     write_for(a, &|name| std::env::var(name).ok())
 }
 
 /// [`write`] in the job that `get` describes.
-fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let fail = |what: String| {
         CliError::failure(format!("job-record write: {what}"))
             .with_hint("The job's result is unaffected; the readers will say not measured for this job if its report is lost.")
@@ -480,8 +582,8 @@ fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Repo
             .and_then(|mut f| f.write_all(format!("name={name}\n{paths}").as_bytes()))
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
-    let text = format!(
-        "job result record written: {} (artifact {name}; job {:?}, run {}, attempt {}, status {}, {} step(s) with an id)\n",
+    let mut text = format!(
+        "{WRITTEN}{} (artifact {name}; job {:?}, run {}, attempt {}, status {}, {} step(s) with an id)\n",
         file.display(),
         record.job,
         record.run,
@@ -489,6 +591,9 @@ fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Repo
         record.status,
         record.steps.len()
     );
+    if a.status == CANCELLED {
+        text.push_str(&steps_for_the_log(&a.dir, get));
+    }
     Ok(Report::new(
         json!({"path": file.display().to_string(), "name": name, "record": record.to_json()}),
         text,

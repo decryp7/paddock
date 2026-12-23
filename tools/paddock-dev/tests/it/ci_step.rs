@@ -251,6 +251,32 @@ fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
 }
 
 /// Whatever keeps the record from being written costs one line and never the step.
+/// Only throttle on a developer's machine writes down a command line and what else runs (decision 1677 of 2026-12-23).
+#[test]
+fn a_jobs_record_holds_no_argument_and_no_local_file() {
+    let job = Job::new();
+    let out = job.step(true, &["--", "bash", "-c", "exit 0", "telling-word"]).output().unwrap();
+    assert!(!(text(&out.stdout) + &text(&out.stderr)).contains("telling-word"), "{out:?}");
+    let mut files = 0;
+    for run in std::fs::read_dir(job.records()).unwrap() {
+        for file in std::fs::read_dir(run.unwrap().path()).unwrap() {
+            let path = file.unwrap().path();
+            files += 1;
+            assert!(
+                !path.file_name().unwrap().to_string_lossy().starts_with("local-"),
+                "{}",
+                path.display()
+            );
+            assert!(
+                !std::fs::read_to_string(&path).unwrap().contains("telling-word"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    assert!(files > 0, "there is a record");
+}
+
 #[test]
 fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     let run = |job: &Job, change: &dyn Fn(&mut TestCommand)| {
@@ -347,6 +373,9 @@ fn the_lines_of_a_phase_are_recorded_one_by_one() {
 mod processes {
     use super::*;
     use paddock_proc::ProcessId;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
     use std::process::Stdio;
@@ -458,18 +487,30 @@ mod processes {
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
     }
 
+    /// The end nobody reads, and an output into which not one more byte goes: a socket, which can be filled without waiting.
+    fn full_output() -> (UnixStream, OwnedFd) {
+        let (unread, mut full) = UnixStream::pair().unwrap();
+        full.set_nonblocking(true).unwrap();
+        // Single bytes at the end: a larger piece is refused while there is still room for a smaller one.
+        for piece in [&[0u8; 4096][..], &[0]] {
+            while full.write(piece).is_ok() {}
+        }
+        full.set_nonblocking(false).unwrap();
+        (unread, full.into())
+    }
+
     /// The command has ended, nobody reads its last output, and the job is stopped: the launcher ends by the stop, as the command would.
     #[test]
     fn a_stop_ends_a_launcher_whose_reader_does_not_read() {
         let job = Job::new();
         let file = job.dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; exec head -c {} /dev/zero", file.display(), 70 * 1024);
-        let mut child = job
-            .step(true, &["--", "bash", "-c", &script])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let command = told(&file);
+        let script = format!("echo $$ > '{}'; echo last", file.display());
+        // Kept to the end and never read. Full from the start: how much a pipe holds is no test's to know. Linux cuts new ones to a page or
+        // two when a user has many (`pipe-user-pages-soft`, pipe(7)), and a command that waits for room never ends (run 11815).
+        let (_unread, full) = full_output();
+        let mut child = job.step(true, &["--", "bash", "-c", &script]).stdout(full).spawn().unwrap();
+        // It is over at once, often before its id is read.
+        let command = paddock_testkit_start::recorded::read_pid_file(&file, "the script");
         paddock_testkit::wait::wait_until("the end of the step's command", || command.has_ended());
         let launcher = ProcessId::of(child.id()).unwrap();
         assert!(paddock_proc::ask(launcher));

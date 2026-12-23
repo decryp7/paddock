@@ -379,6 +379,10 @@ impl Real {
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
+        // What it starts belongs to this landing: the local logs of the push check's rows carry the id, and `runs log` finds them by it.
+        if let Some(id) = self.logs.file_name() {
+            cmd.env(paddock_throttle::programs::RUN_ID_VAR, id);
+        }
         if !self.quiet {
             eprintln!(
                 "land: {} {} (in {}, at most {}; log {})",
@@ -540,6 +544,17 @@ impl Real {
     fn worktree_root(&mut self) -> Result<PathBuf, String> {
         let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
         crate::worktree::ops::resolve_root(&repo, None, &|k| std::env::var(k).ok()).map_err(|e| e.text().to_string())
+    }
+}
+
+/// How long a landing waits for the warnings of its run: 0.2 to 1.7 s were measured (five runs of 1 to 20 jobs, 2026-12-23).
+const WARNINGS_MOST: Duration = Duration::from_secs(20);
+
+/// What a landing says of the warnings of its run. It is a text whatever happened: a summary that cannot be made stops no landing.
+fn warnings_shown(run: u64, said: Result<String, String>) -> String {
+    match said {
+        Ok(text) => text.trim_end().into(),
+        Err(why) => format!("land: not measured: the warnings of run {run} cannot be shown: {why}"),
     }
 }
 
@@ -1066,6 +1081,16 @@ impl Ports for Real {
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.text().contains(&format!("run {run} finished:")) {
+            let args = ["runs", "log", &run.to_string(), "--warnings"];
+            let said = self.own(&format!("warnings-{run}"), &wt, &args, WARNINGS_MOST);
+            let said = said.and_then(|s| {
+                if s.code == Some(0) {
+                    Ok(s.text())
+                } else {
+                    Err(s.why("runs log --warnings"))
+                }
+            });
+            eprintln!("{}", warnings_shown(run, said));
             Ok(())
         } else {
             Err(ran.why("wait --ci-run"))
@@ -1496,6 +1521,16 @@ mod tests {
         r
     }
 
+    #[test]
+    fn warnings_that_cannot_be_read_are_said_and_stop_no_landing() {
+        let failed = warnings_shown(7, Err("the server did not answer in 20 s".into()));
+        assert_eq!(
+            failed,
+            "land: not measured: the warnings of run 7 cannot be shown: the server did not answer in 20 s"
+        );
+        assert_eq!(warnings_shown(7, Ok("1 warning\n".into())), "1 warning");
+    }
+
     /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
     /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
     #[cfg(unix)]
@@ -1537,6 +1572,33 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").exists());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// The run ended; its warnings cannot be shown, because the command fails, or because it is not there any more.
+    #[cfg(unix)]
+    #[test]
+    fn a_landing_goes_on_when_the_warnings_of_its_run_cannot_be_shown() {
+        for then in ["exit 0", "rm \"$0\""] {
+            let d = tempfile::tempdir().unwrap();
+            let mut p = ports_at(d.path(), &d.path().join("logs"));
+            p.tool = d.path().join("tool");
+            let text = format!("#!/bin/sh\n[ \"$1\" = wait ] || exit 3\necho \"run 7 finished: success\"\n{then}\n");
+            std::fs::write(&p.tool, text).unwrap();
+            std::fs::set_permissions(&p.tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
+            assert_eq!(p.tool.exists(), then == "exit 0", "the second call had its tool or not");
+        }
+    }
+
+    /// `runs log` finds a landing's local logs by the id every command of it gets.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_landing_starts_carries_its_id() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), &d.path().join("land-20261223102424-1"));
+        let args = ["-c", "echo $DEVKIT_RUN_ID"];
+        let ran = p.child("id", Path::new("sh"), &args, d.path(), Duration::from_secs(60)).unwrap();
+        assert_eq!(ran.text().trim(), "land-20261223102424-1");
     }
 
     /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:

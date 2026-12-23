@@ -21,15 +21,15 @@ use crate::config::Config;
 use crate::core::{self, Holder, Inputs};
 use crate::fsinfo::{self, FsKind};
 use crate::gate::{CHEAP_LANE, LoadSource, Pressure, is_container_command, load_text};
-use crate::log::{Level, Logger};
+use crate::log::{Field, Level, Logger};
 use crate::procs::{Presence, Procs, evidence, is_gone};
 use crate::record::{self, Owner, OwnerRead};
+use crate::safe::Safe;
 use crate::store::{RealStore, SlotLock, Store};
 use crate::timefmt::{clock_text, day_text, mins, oneline, utc_text};
 use crate::waitfor::{self, Break, Role, Rules, Waiter};
 use paddock_proc::StartTime;
 use paddock_proc::queue_stall::{Holder as QueueHolder, QueueView, within_cap};
-use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -152,8 +152,8 @@ pub struct Request {
     pub name: String,
     /// The working folder (one line).
     pub cwd: String,
-    /// The masked command line.
-    pub cmdline: String,
+    /// The command line as it may be kept.
+    pub cmdline: Safe,
     /// Skip the queue and go first.
     pub high: bool,
     /// How long this row usually runs, in seconds, from the history ([`crate::history`]); `None` when it has none. Under
@@ -174,7 +174,7 @@ impl Request {
             || self
                 .expected_secs
                 .is_some_and(|s| s < crate::gate::CHEAP_SECS))
-            && !is_container_command(&self.cmdline)
+            && !is_container_command(self.cmdline.as_str())
     }
 }
 
@@ -233,6 +233,9 @@ impl Throttle {
     ) -> Throttle {
         // The first idle reading is taken now, so the first poll already has a previous one to confirm (user decision 420).
         let first_idle = load.idle_percent();
+        // Every line goes through here, whoever words it.
+        let secrets = cfg.secrets.clone();
+        let say = Arc::new(move |line: &str| say(secrets.own(line).as_str()));
         Throttle {
             cfg,
             clock,
@@ -303,8 +306,11 @@ impl Throttle {
                 "throttle.fs",
                 "the file system of the lock folder is not known; locks are used as they are",
                 &[
-                    ("Why", json!(why)),
-                    ("Root", json!(self.cfg.root.to_string_lossy())),
+                    ("Why", Field::from(self.own(why))),
+                    (
+                        "Root",
+                        Field::from(self.own(&self.cfg.root.to_string_lossy())),
+                    ),
                 ],
             );
         }
@@ -330,7 +336,12 @@ impl Throttle {
 
     /// A line in the activity log.
     pub fn alog(&self, msg: &str) {
-        self.append(ACTIVITY_LOG, msg);
+        self.append(ACTIVITY_LOG, self.own(msg).as_str());
+    }
+
+    /// A line or a path of our own as it may be kept.
+    pub fn own(&self, text: &str) -> Safe {
+        self.cfg.secrets.own(text)
     }
 
     fn age_of(&self, p: &Path) -> Option<u64> {
@@ -397,7 +408,7 @@ impl Throttle {
             name: req.name.clone(),
             epoch: None,
             cwd: req.cwd.clone(),
-            cmd: req.cmdline.clone(),
+            cmd: req.cmdline.to_string(),
         };
         self.store
             .write(file, record::format_owner(&o, epoch).as_bytes())
@@ -477,8 +488,8 @@ impl Throttle {
             self.blog(&format!("{who} removed the stale high-priority marker {b}"));
             self.log.warn(
                 "throttle.stale",
-                &format!("removed the stale high-priority marker {b}"),
-                &[("Evidence", json!(evid))],
+                self.own(&format!("removed the stale high-priority marker {b}")),
+                &[("Evidence", Field::from(self.own(&evid)))],
             );
             let _ = self.store.remove_file(&f);
         }
@@ -538,7 +549,10 @@ impl Throttle {
         self.log.info(
             "throttle.mark",
             "announced a CI job",
-            &[("Name", json!(name)), ("Pid", json!(pid))],
+            &[
+                ("Name", Field::from(self.own(name))),
+                ("Pid", Field::from(pid)),
+            ],
         );
         Ok(m)
     }
@@ -554,9 +568,9 @@ impl Throttle {
             "throttle.mark",
             "CI job marker removed",
             &[
-                ("Name", json!(name)),
-                ("Pid", json!(pid)),
-                ("Was", json!(gone)),
+                ("Name", Field::from(self.own(name))),
+                ("Pid", Field::from(pid)),
+                ("Was", Field::from(gone)),
             ],
         );
         gone
@@ -632,8 +646,8 @@ impl Throttle {
                     self.blog(&format!("{who} removed the unreadable ticket {b}"));
                     self.log.warn(
                         "throttle.stale",
-                        &format!("removed the unreadable ticket {b}"),
-                        &[("Age", json!(self.age_text(&f)))],
+                        self.own(&format!("removed the unreadable ticket {b}")),
+                        &[("Age", Field::from(self.own(&self.age_text(&f))))],
                     );
                     let _ = self.store.remove_file(&f);
                     continue;
@@ -650,8 +664,8 @@ impl Throttle {
                     ));
                     self.log.warn(
                         "throttle.stale",
-                        &format!("removed the stale ticket {b} of {}", t.name),
-                        &[("Evidence", json!(evid))],
+                        self.own(&format!("removed the stale ticket {b} of {}", t.name)),
+                        &[("Evidence", Field::from(self.own(&evid)))],
                     );
                     let _ = self.store.remove_file(&f);
                     continue;
@@ -669,7 +683,7 @@ impl Throttle {
     }
 
     /// The text for "who holds it" in a wait line, with the log properties.
-    fn holder_note(&self, slot: u32) -> (String, Vec<(&'static str, Value)>) {
+    fn holder_note(&self, slot: u32) -> (String, Vec<(&'static str, Field)>) {
         match self.read_owner(slot) {
             OwnerRead::Ok(o) => {
                 let cmd = if o.cmd.is_empty() {
@@ -685,25 +699,25 @@ impl Throttle {
                         mins(self.now(), o.epoch)
                     ),
                     vec![
-                        ("Reason", json!("held")),
-                        ("HolderName", json!(o.name)),
-                        ("HolderPid", json!(o.pid)),
-                        ("HolderStart", json!(o.start_text)),
-                        ("RecordEpoch", json!(o.epoch)),
+                        ("Reason", Field::from("held")),
+                        ("HolderName", Field::from(self.own(&o.name))),
+                        ("HolderPid", Field::from(o.pid)),
+                        ("HolderStart", Field::from(self.own(&o.start_text))),
+                        ("RecordEpoch", Field::from(o.epoch)),
                         (
                             "Evidence",
-                            json!(evidence(
+                            Field::from(self.own(&evidence(
                                 &*self.procs,
                                 o.pid,
-                                record::RecordedStart::Unknown
-                            )),
+                                record::RecordedStart::Unknown,
+                            ))),
                         ),
                     ],
                 )
             }
             OwnerRead::Empty | OwnerRead::Unparsable => (
                 "the lock is held (its holder has not written who it is yet)".into(),
-                vec![("Reason", json!("held-unknown"))],
+                vec![("Reason", Field::from("held-unknown"))],
             ),
         }
     }
@@ -757,7 +771,10 @@ impl Throttle {
                     self.log.warn(
                         "throttle.take",
                         "a slot could not be probed; counted as held",
-                        &[("Slot", json!(i + 1)), ("Error", json!(e.to_string()))],
+                        &[
+                            ("Slot", Field::from(i + 1)),
+                            ("Error", Field::from(self.own(&e.to_string()))),
+                        ],
                     );
                     true
                 }
@@ -789,7 +806,7 @@ impl Throttle {
             max_slots: self.cfg.slots,
             cpus: self.cfg.cpus,
             pressure: &p,
-            req_container: is_container_command(&req.cmdline),
+            req_container: is_container_command(req.cmdline.as_str()),
             req_quick: false,
             at_head: true,
             held,
@@ -866,20 +883,20 @@ impl Throttle {
         lane: &str,
         running: usize,
         allowed: u32,
-    ) -> Vec<(&'static str, Value)> {
+    ) -> Vec<(&'static str, Field)> {
         let p = self.pressure();
         vec![
-            ("Lane", json!(lane)),
-            ("Running", json!(running)),
-            ("Allowed", json!(allowed)),
-            ("MaxSlots", json!(self.cfg.slots)),
-            ("Cpus", json!(self.cfg.cpus)),
-            ("Load1", json!(p.load1)),
-            ("Load5", json!(p.load5)),
-            ("Load15", json!(p.load15)),
-            ("IdlePercent", json!(p.idle)),
-            ("MemoryAvailableMiB", json!(p.memory_mb)),
-            ("ExpectedSeconds", json!(req.expected_secs)),
+            ("Lane", Field::from(self.own(lane))),
+            ("Running", Field::from(running)),
+            ("Allowed", Field::from(allowed)),
+            ("MaxSlots", Field::from(self.cfg.slots)),
+            ("Cpus", Field::from(self.cfg.cpus)),
+            ("Load1", Field::from(p.load1)),
+            ("Load5", Field::from(p.load5)),
+            ("Load15", Field::from(p.load15)),
+            ("IdlePercent", Field::from(p.idle)),
+            ("MemoryAvailableMiB", Field::from(p.memory_mb)),
+            ("ExpectedSeconds", Field::from(req.expected_secs)),
         ]
     }
 
@@ -1180,7 +1197,10 @@ impl<'a> Acquirer<'a> {
             } else {
                 "queued"
             },
-            &[("Agent", json!(a.req.name)), ("High", json!(a.req.high))],
+            &[
+                ("Agent", Field::from(h.own(&a.req.name))),
+                ("High", Field::from(a.req.high)),
+            ],
         );
         Ok(a)
     }
@@ -1204,7 +1224,7 @@ impl<'a> Acquirer<'a> {
             &h.start_line(),
             &self.req.name,
             h.now(),
-            is_container_command(&self.req.cmdline),
+            is_container_command(self.req.cmdline.as_str()),
         );
         let ok = !h.faults.ticket_fail.load(Ordering::SeqCst)
             && self.h.store.write(&tmp, body.as_bytes()).is_ok()
@@ -1227,22 +1247,26 @@ impl<'a> Acquirer<'a> {
     }
 
     /// A wait reason: logged to the CLEF log when it changes, and said (stderr + activity log) every `wait_log` seconds.
-    fn wait_for(&mut self, reason: &str, msg: &str, props: &[(&'static str, Value)]) {
+    fn wait_for(&mut self, reason: &str, msg: &str, props: &[(&'static str, Field)]) {
         let h = self.h;
         let waited = h.now().saturating_sub(self.t0);
         if self.last_reason != reason {
             self.last_reason = reason.to_string();
-            let mut p: Vec<(&str, Value)> = vec![("WaitedSeconds", json!(waited))];
+            let mut p: Vec<(&str, Field)> = vec![("WaitedSeconds", Field::from(waited))];
             p.extend(props.iter().map(|(k, v)| (*k, v.clone())));
-            h.log.info("throttle.wait", &format!("waiting: {msg}"), &p);
+            h.log
+                .info("throttle.wait", self.h.own(&format!("waiting: {msg}")), &p);
         }
         if self.due() {
             let t = h.now();
             h.note_wait(&self.req.name, waited, msg);
-            let mut p: Vec<(&str, Value)> = vec![("WaitedSeconds", json!(waited))];
+            let mut p: Vec<(&str, Field)> = vec![("WaitedSeconds", Field::from(waited))];
             p.extend(props.iter().map(|(k, v)| (*k, v.clone())));
-            h.log
-                .info("throttle.wait", &format!("still waiting: {msg}"), &p);
+            h.log.info(
+                "throttle.wait",
+                self.h.own(&format!("still waiting: {msg}")),
+                &p,
+            );
             self.last_note = t;
         }
     }
@@ -1294,14 +1318,14 @@ impl<'a> Acquirer<'a> {
         h.alog(&msg);
         h.log.warn(
             "throttle.cycle",
-            &msg,
+            self.h.own(&msg),
             &[(
                 "Members",
-                json!(
+                Field::from(
                     cycle
                         .iter()
-                        .map(|&i| waiters[i].name.clone())
-                        .collect::<Vec<_>>()
+                        .map(|&i| self.h.own(&waiters[i].name))
+                        .collect::<Vec<_>>(),
                 ),
             )],
         );
@@ -1359,11 +1383,11 @@ impl<'a> Acquirer<'a> {
         }
         self.h.log.warn(
             "throttle.claim",
-            &format!(
+            self.h.own(&format!(
                 "the {what} of {} could not be written back, so a younger run can go first until the next poll writes it",
                 self.req.name
-            ),
-            &[("Claim", json!(what)), ("Error", json!(error))],
+            )),
+            &[("Claim", Field::from(self.h.own(what))), ("Error", Field::from(self.h.own(error)))],
         );
     }
 
@@ -1382,7 +1406,7 @@ impl<'a> Acquirer<'a> {
             }
             // A container run that has waited long for the machine to be free of other steps asks for it to drain; every other
             // step then waits (a stream of high-priority runs cannot keep the container run out for good).
-            let container_req = is_container_command(&self.req.cmdline);
+            let container_req = is_container_command(self.req.cmdline.as_str());
             let waited_now = h.now().saturating_sub(self.t0);
             if container_req
                 && self.drain.is_none()
@@ -1401,7 +1425,7 @@ impl<'a> Acquirer<'a> {
                     h.log.info(
                         "throttle.wait",
                         "a container run asks for the machine to drain",
-                        &[("WaitedSeconds", json!(waited_now))],
+                        &[("WaitedSeconds", Field::from(waited_now))],
                     );
                     self.drain = Some(m);
                 }
@@ -1429,11 +1453,19 @@ impl<'a> Acquirer<'a> {
                     h.alog(&msg);
                     h.log.warn(
                         "throttle.priority",
-                        &msg,
+                        self.h.own(&msg),
                         &[
-                            ("Markers", json!(ignored)),
-                            ("PriorityMaxSeconds", json!(h.cfg.priority_max.as_secs())),
-                            ("WaitedSeconds", json!(waited)),
+                            (
+                                "Markers",
+                                Field::from(
+                                    ignored.iter().map(|m| self.h.own(m)).collect::<Vec<_>>(),
+                                ),
+                            ),
+                            (
+                                "PriorityMaxSeconds",
+                                Field::from(h.cfg.priority_max.as_secs()),
+                            ),
+                            ("WaitedSeconds", Field::from(waited)),
                         ],
                     );
                 }
@@ -1441,7 +1473,10 @@ impl<'a> Acquirer<'a> {
                     self.wait_for(
                         "high",
                         &marker_wait_text(&hm),
-                        &[("Reason", json!("high-priority")), ("Marker", json!(hm))],
+                        &[
+                            ("Reason", Field::from("high-priority")),
+                            ("Marker", Field::from(self.h.own(&hm))),
+                        ],
                     );
                     return Poll::Waiting;
                 }
@@ -1483,10 +1518,10 @@ impl<'a> Acquirer<'a> {
                         "queue",
                         &format!("queued, position {pos} of {len}, behind {head}"),
                         &[
-                            ("Reason", json!("queued")),
-                            ("Position", json!(pos)),
-                            ("QueueLength", json!(len)),
-                            ("Head", json!(head)),
+                            ("Reason", Field::from("queued")),
+                            ("Position", Field::from(pos)),
+                            ("QueueLength", Field::from(len)),
+                            ("Head", Field::from(self.h.own(&head))),
                         ],
                     );
                     return Poll::Waiting;
@@ -1499,7 +1534,7 @@ impl<'a> Acquirer<'a> {
                 self.wait_for(
                     "drain",
                     &format!("a container run waits for the machine to drain ({m}); nothing starts before it"),
-                    &[("Reason", json!("drain")), ("Marker", json!(m))],
+                    &[("Reason", Field::from("drain")), ("Marker", Field::from(self.h.own(&m)))],
                 );
                 return Poll::Waiting;
             }
@@ -1553,12 +1588,12 @@ impl<'a> Acquirer<'a> {
                             h.log.info(
                                 "throttle.wait",
                                 "took a slot and stepped back: more steps run than the rule allows now",
-                                &[("Slot", json!(i + 1))],
+                                &[("Slot", Field::from(i + 1))],
                             );
                             self.wait_for(
                                 "stepped-back",
                                 "stepped back from a slot: more steps run than the load (or a container run) allows now",
-                                &[("Reason", json!("stepped-back"))],
+                                &[("Reason", Field::from("stepped-back"))],
                             );
                             return Poll::Waiting;
                         }
@@ -1568,31 +1603,31 @@ impl<'a> Acquirer<'a> {
                         // The admission decision, with what the rule saw: a stall explains itself from this line (ER-27).
                         let lane = if in_quick_lane { "quick" } else { "slot" };
                         let mut props = h.admission_props(&self.req, lane, running, allowed);
-                        props.push(("WaitedSeconds", json!(self.waited_micros / 1_000_000)));
+                        props.push(("WaitedSeconds", Field::from(self.waited_micros / 1_000_000)));
                         h.log.info(
                             "throttle.admit",
-                            &format!("admitted to the {lane} lane: {seen}"),
+                            self.h.own(&format!("admitted to the {lane} lane: {seen}")),
                             &props,
                         );
                         h.log.info(
                             "throttle.phase",
                             "took the lock",
                             &[
-                                ("Phase", json!("take")),
+                                ("Phase", Field::from("take")),
                                 (
                                     "DurationMs",
-                                    json!(h.clock.now_micros().saturating_sub(t) / 1000),
+                                    Field::from(h.clock.now_micros().saturating_sub(t) / 1000),
                                 ),
-                                ("Slot", json!(i + 1)),
-                                ("RecordEpoch", json!(self.epoch)),
+                                ("Slot", Field::from(i + 1)),
+                                ("RecordEpoch", Field::from(self.epoch)),
                             ],
                         );
                         h.log.info(
                             "throttle.phase",
                             "queue wait over",
                             &[
-                                ("Phase", json!("queue_wait")),
-                                ("DurationMs", json!(self.waited_micros / 1000)),
+                                ("Phase", Field::from("queue_wait")),
+                                ("DurationMs", Field::from(self.waited_micros / 1000)),
                             ],
                         );
                         // One slot: the lock itself keeps the others out, so the marker goes now (the shell plock does the same).
@@ -1621,8 +1656,11 @@ impl<'a> Acquirer<'a> {
                             "throttle.take",
                             "the lock file could not be locked",
                             &[
-                                ("Error", json!(e)),
-                                ("Root", json!(h.cfg.root.to_string_lossy())),
+                                ("Error", Field::from(self.h.own(&e))),
+                                (
+                                    "Root",
+                                    Field::from(self.h.own(&h.cfg.root.to_string_lossy())),
+                                ),
                             ],
                         );
                         return Poll::GaveUp(format!(
@@ -1641,8 +1679,11 @@ impl<'a> Acquirer<'a> {
                             "throttle.take",
                             "could not write the lock owner record",
                             &[
-                                ("Attempt", json!(self.fails)),
-                                ("Root", json!(h.cfg.root.to_string_lossy())),
+                                ("Attempt", Field::from(self.fails)),
+                                (
+                                    "Root",
+                                    Field::from(self.h.own(&h.cfg.root.to_string_lossy())),
+                                ),
                             ],
                         );
                         if self.fails >= 3 {
@@ -1777,12 +1818,15 @@ impl<'a> Acquirer<'a> {
                 Ok(()) => h.log.info(
                     "throttle.release",
                     "released the lock",
-                    &[("Slot", json!(i + 1))],
+                    &[("Slot", Field::from(i + 1))],
                 ),
                 Err(e) => h.log.warn(
                     "throttle.release",
                     "the unlock failed; the slot is freed when this handle closes",
-                    &[("Slot", json!(i + 1)), ("Error", json!(e.to_string()))],
+                    &[
+                        ("Slot", Field::from(i + 1)),
+                        ("Error", Field::from(self.h.own(&e.to_string()))),
+                    ],
                 ),
             }
         }

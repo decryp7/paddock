@@ -61,6 +61,13 @@ pub struct Config {
     /// The folder of the run logs (`crate::capture`): `<dev-targets>/runs`, resolved by the program at its edge; `None` is
     /// `<root>/runs` ([`Config::runs_dir`]).
     pub runs: Option<PathBuf>,
+    /// Whether the run log keeps the command's output (`--no-copy` or `THROTTLE_NO_COPY=1` turns it off).
+    pub copy: bool,
+    /// Whether the command's programs are recorded beside the run log ([`crate::launch::Observer`]). Off until the program turns it on at its
+    /// edge: on a developer's machine, never in CI ([`crate::boot::config`]).
+    pub record: bool,
+    /// The values the run log masks; the program reads them at its edge ([`crate::boot::config`]).
+    pub secrets: crate::mask::Secrets,
     /// The hang detector's setting (`THROTTLE_STALL`, seconds; `--stall` wins): the class default unless set, 0 turns it off ([`crate::quiet`]).
     pub stall: crate::quiet::Stall,
     /// The queue status file of the caller's row (`THROTTLE_STATUS_FILE`, [`crate::status`]): every run appends its queued, admitted
@@ -219,6 +226,9 @@ impl Config {
                 secs(get, &["THROTTLE_DRAIN_MS"], 500.0, 0.0, &mut w) as u64
             ),
             runs: None,
+            copy: !flag("THROTTLE_NO_COPY"),
+            record: false,
+            secrets: crate::mask::Secrets::default(),
             status_file: first(get, &[crate::status::STATUS_FILE_VAR]).map(PathBuf::from),
             end_file: first(get, &[crate::capture::END_FILE_VAR]).map(PathBuf::from),
             stall: match first(get, &["THROTTLE_STALL"]) {

@@ -175,11 +175,12 @@ fn a_commit_with_no_artifact_is_not_measured_never_clean() {
     // An artifact the server has expired (retention).
     serve_runs(&mut api, &c(3), vec![run_json(7, &c(3), "ci.yml")]);
     serve_artifacts(&mut api, 7, vec![artifact(9, true)]);
-    // c(4): the run list itself is not served (a 404).
     let s = store(&mut api);
-    for n in 1..=4 {
+    for n in 1..=3 {
         assert_eq!(s.get(&c(n)), Load::Missing, "commit {n}");
     }
+    // c(4): the run list itself is not served (a 404): whether there is an artifact is not known.
+    assert!(matches!(s.get(&c(4)), Load::Unreadable(why) if why.contains("a wrong repository name")));
 }
 
 #[test]

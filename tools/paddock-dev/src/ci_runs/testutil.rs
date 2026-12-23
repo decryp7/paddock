@@ -172,42 +172,45 @@ impl Fake {
 
 /// A zip with one entry as a server's download holds it: stored (method 0) or deflated (8). The reader does not check the CRC.
 pub fn zip_of(name: &str, data: &[u8], deflate: bool) -> Vec<u8> {
-    let (method, body) = if deflate {
-        (8u16, miniz_oxide::deflate::compress_to_vec(data, 6))
-    } else {
-        (0u16, data.to_vec())
-    };
-    let mut z = Vec::new();
-    z.extend(0x0403_4b50u32.to_le_bytes());
-    z.extend([20, 0, 0, 0]);
-    z.extend(method.to_le_bytes());
-    z.extend([0u8; 4]);
-    z.extend(0u32.to_le_bytes());
-    z.extend((body.len() as u32).to_le_bytes());
-    z.extend((data.len() as u32).to_le_bytes());
-    z.extend((name.len() as u16).to_le_bytes());
-    z.extend(0u16.to_le_bytes());
-    z.extend(name.as_bytes());
-    z.extend(&body);
-    let cd = z.len() as u32;
-    z.extend(0x0201_4b50u32.to_le_bytes());
-    z.extend([20, 0, 20, 0, 0, 0]);
-    z.extend(method.to_le_bytes());
-    z.extend([0u8; 4]);
-    z.extend(0u32.to_le_bytes());
-    z.extend((body.len() as u32).to_le_bytes());
-    z.extend((data.len() as u32).to_le_bytes());
-    z.extend((name.len() as u16).to_le_bytes());
-    z.extend([0u8; 8]);
-    z.extend(0u32.to_le_bytes());
-    z.extend(0u32.to_le_bytes());
-    z.extend(name.as_bytes());
-    let cd_len = z.len() as u32 - cd;
+    zip_of_all(&[(name, data)], deflate)
+}
+
+/// [`zip_of`] with several entries.
+pub fn zip_of_all(entries: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
+    let (mut z, mut central) = (Vec::new(), Vec::new());
+    for (name, data) in entries {
+        let (method, body) = if deflate {
+            (8u16, miniz_oxide::deflate::compress_to_vec(data, 6))
+        } else {
+            (0u16, data.to_vec())
+        };
+        let local = z.len() as u32;
+        // From the method on, both headers hold the same: method, time, CRC, the two sizes and the name's length.
+        let mut same = method.to_le_bytes().to_vec();
+        same.extend([0u8; 8]);
+        same.extend((body.len() as u32).to_le_bytes());
+        same.extend((data.len() as u32).to_le_bytes());
+        same.extend((name.len() as u16).to_le_bytes());
+        z.extend(0x0403_4b50u32.to_le_bytes());
+        z.extend([20, 0, 0, 0]);
+        z.extend(&same);
+        z.extend(0u16.to_le_bytes());
+        z.extend(name.as_bytes());
+        z.extend(&body);
+        central.extend(0x0201_4b50u32.to_le_bytes());
+        central.extend([20, 0, 20, 0, 0, 0]);
+        central.extend(&same);
+        central.extend([0u8; 12]);
+        central.extend(local.to_le_bytes());
+        central.extend(name.as_bytes());
+    }
+    let (cd, n) = (z.len() as u32, entries.len() as u16);
+    z.extend(&central);
     z.extend(0x0605_4b50u32.to_le_bytes());
     z.extend([0u8; 4]);
-    z.extend(1u16.to_le_bytes());
-    z.extend(1u16.to_le_bytes());
-    z.extend(cd_len.to_le_bytes());
+    z.extend(n.to_le_bytes());
+    z.extend(n.to_le_bytes());
+    z.extend((central.len() as u32).to_le_bytes());
     z.extend(cd.to_le_bytes());
     z.extend(0u16.to_le_bytes());
     z
@@ -245,9 +248,14 @@ impl Http for Fake {
         if let Some(e) = self.errors.get(url) {
             return Err(e.clone());
         }
+        // As the server does: a list of runs with nothing in it is an empty list, not a 404 ([`Fake::error`] gives one).
+        let none = url
+            .contains("/actions/runs?")
+            .then(|| serde_json::json!({"total_count": 0, "workflow_runs": []}));
         self.json
             .get(url)
             .cloned()
+            .or(none)
             .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 404 ({url})"))
     }
 

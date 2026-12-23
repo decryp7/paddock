@@ -207,7 +207,7 @@ fn the_owner_record_has_six_lines_and_the_command_is_masked() {
     let l: Vec<&str> = rec.lines().collect();
     assert!(l[0].chars().all(|c| c.is_ascii_digit()) && l[2] == "Rec" && l[3].len() == 10);
     assert!(
-        l[5].contains("api_key=***") && l[5].contains("--token ***") && !rec.contains("hunter2") && !rec.contains("=abc"),
+        l[5] == "sh -c *** *** --token ***" && !rec.contains("hunter2") && !rec.contains("=abc"),
         "{rec}"
     );
     let log = w.read(w.root().join("pitcrew-lock-activity.log"));

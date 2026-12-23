@@ -883,6 +883,7 @@ fn command_in(
             eprintln!("pre-push: {line}");
         }
     }
+    say_growth(&root, &|k| env.get(k).cloned());
     let mut report = render_timed(head.trim_end(), &rows, &timings);
     if stop.load(Ordering::SeqCst) {
         report = report.with_exit(Exit::Interrupted);
@@ -1140,6 +1141,19 @@ fn reuse_for(
         .map_err(|e| e.to_string())
         .and_then(|p| reuse::Dev::of(&p));
     reuse::Reuse::new(work, state.join(reuse::DIR), env, exec::run_token(), dev, cargo.clone(), off)
+}
+
+/// What this worktree's build folders hold at the end of the push, and by how much they grew: for the reader, never a verdict.
+fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
+    // Longer than a whole folder takes (0.5 s for 14 GiB, 2026-12-23), so that only a disk in trouble ends it.
+    const LIMIT: Duration = Duration::from_secs(5);
+    let Ok(targets) = crate::places::dev_targets(root, env) else {
+        return;
+    };
+    let folders = crate::kept_folders::folders_of(&targets, root);
+    for f in crate::disk::grown::measure(&folders, LIMIT) {
+        eprintln!("pre-push: {}", f.text());
+    }
 }
 
 /// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the

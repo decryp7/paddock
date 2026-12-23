@@ -287,8 +287,8 @@ shared_by = "every agent (one folder per agent id)"
 key = "the agent id and the start time of the command"
 lock = "none needed: each file is written by one throttle run; the slot itself is throttle's own lock"
 owner = "throttle (tools/throttle)"
-cap = "20 logs per agent (capture::KEEP_PER_AGENT)"
-eviction = "capture::prune at the start of each run"
+cap = "none (decision 1676 of 2026-12-23); logs not written to for 14 days go (capture::MAX_AGE)"
+eviction = "capture::clean once a day, beside the first run that finds it due: every agent's old logs, the folders it emptied and those empty for a day, never a log whose run lives"
 sites = []
 
 [[entry]]

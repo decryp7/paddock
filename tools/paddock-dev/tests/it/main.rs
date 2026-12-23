@@ -125,6 +125,7 @@ mod role_single_reader;
 mod rules_number;
 mod run_test_workflow;
 mod safe_remove_lint;
+mod says_none;
 mod sccache_eviction;
 mod setup;
 mod setup_rust;

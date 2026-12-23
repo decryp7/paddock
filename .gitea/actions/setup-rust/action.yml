@@ -305,8 +305,8 @@ runs:
               DIR="$MOUNT/sccache-$LANE"
               SIZE=10G  # a lane's fixed size (the Rust twin: LANE_SCCACHE_SIZE): the total is the lanes ever used times this, never divided by a count
             elif [ -d "$MOUNT" ] && [ -w "$MOUNT" ]; then
-              DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"
-            else DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no /sccache mount in this container; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"; fi
+              DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::warning::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"
+            else DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::warning::no /sccache mount in this container; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"; fi
           else
             # The job slot's own cache: sccache's local storage "only supports a single sccache server at a time" (docs/Local.md),
             # so each slot's server has its own folder, and the host's budget PADDOCK_CI_SCCACHE_GB (default 40) is divided

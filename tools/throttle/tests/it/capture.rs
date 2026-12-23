@@ -23,7 +23,7 @@ fn env(w: &World) -> Vec<(String, String)> {
 
 fn run_logs(w: &World, agent: &str) -> Vec<PathBuf> {
     std::fs::read_dir(dev_targets(w).join("runs").join(agent))
-        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect())
         .unwrap_or_default()
 }
 
@@ -72,7 +72,7 @@ fn the_commands_output_lands_in_the_run_log_and_the_path_and_a_summary_are_print
     assert_eq!(logs.len(), 1, "one log in the agent's folder: {logs:?}\n{e}");
     let name = logs[0].file_name().unwrap().to_string_lossy().into_owned();
     assert!(
-        paddock_throttle::capture::is_run_log(&name) && name.ends_with("-talker-build.log"),
+        paddock_throttle::capture::is_run_log(&name) && name.ends_with("-talker.log"),
         "{name}"
     );
     let text = std::fs::read_to_string(&logs[0]).unwrap();
@@ -164,4 +164,138 @@ fn a_silent_but_busy_command_is_not_hung() {
     ));
     assert_eq!(code, exit::RUN_LIMIT, "ended by the run limit, not as hung: {e}");
     assert!(!e.contains("hung:"), "{e}");
+}
+
+/// A variable whose name says that its value is a secret, put together so that no file holds one.
+fn secret() -> (String, String) {
+    (["DEPLOY", "TOKEN"].join("_"), ["value", "of", "the", "test"].join("-"))
+}
+
+/// A value that no variable holds, in every form a program may take it (`{}` stands for it), alone and as a run inside another one: it is in
+/// no file, in no file's name and in nothing that throttle says.
+#[test]
+fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
+    let value = ["Quiet", "Harbour", "72"].concat();
+    let forms: &[&[&str]] = &[
+        &["{}"],
+        &["login", "-u", "bob", "-p", "{}"],
+        &["--password={}"],
+        &["--token", "{}"],
+        &["-H", "Authorization: Bearer {}"],
+        &["NAME={}"],
+        &["https://bob:{}@host/x?key={}"],
+        &["-c", "export X={}; go"],
+    ];
+    for form in forms {
+        let words: Vec<String> = form.iter().map(|f| f.replace("{}", &value)).collect();
+        for nested in [false, true] {
+            let w = World::new();
+            let tool = StandIn::new(&bin(&w), "deploy").exit(3).install().expect("stand-in");
+            let tool = tool.program().to_string_lossy().into_owned();
+            let mut args = vec!["run", "--no-gate", "a", "--"];
+            if nested {
+                args.extend([BIN, "run", "--no-gate", "b", "--"]);
+            }
+            args.push(&tool);
+            args.extend(words.iter().map(String::as_str));
+            let e = env(&w);
+            let mut e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            e.extend([("CI", UNSET), ("DEVKIT_RECORD", "1")]);
+            let (code, _, err) = heavy_out(&w, &args, &e);
+            assert_eq!(code, 3, "{err}");
+            let files = below(&w.path(""));
+            let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+            for what in ["local-", "programs-", ".log", "throttle"] {
+                assert!(files.iter().any(|(p, _)| name(p).contains(what)), "no {what}: {files:?}");
+            }
+            assert!(!err.contains(&value), "{form:?}: {err}");
+            for (path, text) in files.iter().filter(|(p, _)| !p.starts_with(bin(&w))) {
+                let clean = !path.to_string_lossy().contains(&value) && !text.contains(&value);
+                assert!(clean, "{form:?}: {}: {text}", path.display());
+            }
+        }
+    }
+}
+
+/// Everything below `dir`, as path and text.
+fn below(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok) {
+        if e.path().is_dir() {
+            out.extend(below(&e.path()));
+        } else {
+            out.push((e.path(), String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned()));
+        }
+    }
+    out
+}
+
+/// Runs a stand-in that says the secret, with the secret and a telling word on its command line.
+fn say_secret(w: &World, more: &[&str], set: &[(&str, &str)]) -> (String, Vec<(PathBuf, String)>) {
+    let (name, value) = secret();
+    let talker = StandIn::new(&bin(w), "talker")
+        .stdout(&format!("the value is {value}!"))
+        .install()
+        .expect("stand-in");
+    let prog = talker.program().to_string_lossy().into_owned();
+    let mut args = vec!["run", "--no-gate"];
+    args.extend(more);
+    args.extend(["a", "--", &prog, "telling-word", &value]);
+    let mut e = env(w);
+    e.push((name, value.clone()));
+    e.extend(set.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (code, out, err) = heavy_out(w, &args, &e);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(&value), "the caller sees what the command wrote: {out}");
+    let mut files = below(&w.path(""));
+    files.retain(|(p, _)| !p.starts_with(bin(w)));
+    (err, files)
+}
+
+#[test]
+fn a_run_leaves_its_record_and_no_secret_on_the_disk() {
+    let w = World::new();
+    let (err, files) = say_secret(&w, &[], &[("CI", UNSET), ("DEVKIT_RECORD", "1")]);
+    let value = secret().1;
+    for (path, text) in &files {
+        assert!(!text.contains(&value), "{}: {text}", path.display());
+    }
+    let of = |what: &str| -> Vec<&String> {
+        let named = |p: &Path| p.file_name().unwrap().to_string_lossy().starts_with(what);
+        files.iter().filter(|(p, _)| named(p)).map(|(_, t)| t).collect()
+    };
+    let (local, programs) = (of("local-"), of("programs-"));
+    assert_eq!((local.len(), programs.len()), (1, 1), "{files:?}\n{err}");
+    assert!(local[0].contains("talker *** ***"), "nobody knows this program: {}", local[0]);
+    assert!(!files.iter().any(|(_, text)| text.contains("telling-word")), "{files:?}");
+    assert!(programs[0].contains("talker"), "{}", programs[0]);
+}
+
+#[test]
+fn in_ci_and_unless_the_machine_says_so_there_is_no_local_record() {
+    for set in [("CI", "true"), ("DEVKIT_RECORD", "0"), ("DEVKIT_RECORD", UNSET)] {
+        let w = World::new();
+        let (_, files) = say_secret(&w, &[], &[set]);
+        let names: Vec<&PathBuf> = files
+            .iter()
+            .map(|f| &f.0)
+            .filter(|p| p.extension().is_some_and(|e| e == "clef"))
+            .collect();
+        assert_eq!(names, Vec::<&PathBuf>::new(), "{set:?}");
+    }
+}
+
+#[test]
+fn without_a_copy_the_log_says_so_and_holds_none() {
+    let w = World::new();
+    let (_, files) = say_secret(&w, &["--no-copy"], &[]);
+    let logs: Vec<&String> = files
+        .iter()
+        .filter(|(p, _)| p.starts_with(dev_targets(&w)) && p.extension().is_some_and(|e| e == "log"))
+        .map(|f| &f.1)
+        .collect();
+    assert_eq!(logs.len(), 1);
+    assert!(!logs[0].contains("the value is"), "{}", logs[0]);
+    assert!(logs[0].contains("--no-copy"), "{}", logs[0]);
 }

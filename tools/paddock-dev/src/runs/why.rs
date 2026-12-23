@@ -6,12 +6,13 @@
 //! one list, so the neighbours that held a slot are there too. What cannot be read is "not measured" with its reason, never 0.
 
 use super::landing_events::{self, LandingSpan};
+use super::log::stamped;
 use super::model::Micros;
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
 use super::settings::Settings;
 use super::worklog::{self, Kinds};
 use crate::ci_runs::client::{Client, ListedJob, RunInfo};
-use crate::log_text::plain;
+use crate::looked::Looked;
 use paddock_ci_config::jobs::runner_jobs;
 use paddock_cli::outcome::Measured;
 use regex::Regex;
@@ -213,6 +214,7 @@ impl World {
         let mut commits: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         for run in asked {
             match runs.get(run) {
+                // says-none: the reason why a run is not judged
                 None => drop(unknown.insert(*run, "the server's list has no such run in this time".into())),
                 Some(r) if !r.finished() => drop(unknown.insert(*run, "it has not ended".into())),
                 Some(r) if r.workflow().rsplit('/').next() != Some(file) => drop(other.insert(*run, r.workflow().to_string())),
@@ -338,18 +340,6 @@ impl World {
             .collect();
         (jobs, kept)
     }
-}
-
-/// A log's lines with their times; a line without one belongs to the line before it.
-fn stamped(log: &str) -> Vec<(Micros, String)> {
-    let mut at = 0;
-    log.lines()
-        .map(|l| {
-            let stamp = l.split_once(' ').and_then(|(t, _)| crate::rfc3339::parse_ms(t));
-            at = stamp.map_or(at, |ms| (ms * 1000.0).round() as Micros);
-            (at, plain(l))
-        })
-        .collect()
 }
 
 /// The lines with each step's beginning put in, by time.
@@ -851,12 +841,16 @@ pub struct Why {
     pub chain: Vec<ChainJob>,
     /// The jobs of other runs that held a slot of the last job's machine while it waited.
     pub held: Vec<String>,
+    /// What was read to find them: the jobs of all runs of that time, without the runs that could not be read.
+    pub others: Looked,
     /// How much earlier the run would have ended had its last job not waited.
     pub gain_without_wait: Micros,
     /// The machines: name, work of this run, most jobs seen at once.
     pub machines: Vec<(String, Micros, Measured<usize>)>,
     /// Jobs that an earlier run of this landing had done on the same commit.
     pub repeated: Vec<String>,
+    /// What was read to find them: the landing whose earlier runs were compared.
+    pub earlier: Looked,
 }
 
 /// The pieces of a landing between its waits.
@@ -907,6 +901,7 @@ fn no_file(files: &LandingFiles) -> String {
         0 => String::new(),
         n => format!("; {n} files were not read: {}", files.unread.join("; ")),
     };
+    // says-none: the reason why a landing is not measured, with the files that were not read
     format!("no kept landing event file names this run{unread}")
 }
 
@@ -995,6 +990,17 @@ pub fn why(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, run: u64, wit
         };
         (0..w.jobs.len()).rfind(same)
     };
+    let unread = |of: &dyn Fn(u64) -> bool| -> Vec<String> {
+        let these = w.unknown.iter().filter(|(r, _)| of(**r));
+        these.map(|(r, why)| format!("run {r}: {why}")).collect()
+    };
+    let others = Looked::at(w.jobs.len(), "job of that time", "jobs of that time").without(unread(&|r| r != run));
+    let before = match landing.is_some() {
+        true => {
+            Looked::at(1, "landing whose earlier runs were compared", "landings").without(unread(&|r| earlier.iter().any(|(e, _)| *e == r)))
+        }
+        false => Looked::at(0, "landing", "landings").without([no_file(files)]),
+    };
     let planned = |i: &usize| !w.about[*i].id.is_empty() && !w.jobs[*i].needs.is_empty();
     let repeated = w.of_run(run).filter(planned).filter_map(|i| {
         let k = &w.jobs[twice(i)?];
@@ -1017,12 +1023,14 @@ pub fn why(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, run: u64, wit
         ),
         chain,
         held,
+        others,
         gain_without_wait: schedule::gain_without_last_wait(&w.jobs, run),
         machines: machines
             .into_iter()
             .map(|(p, t)| (p.to_string(), t, slots.get(p).copied().ok_or("no job of it took any time").into()))
             .collect(),
         repeated: repeated.collect(),
+        earlier: before,
         run: run_view(&w, s, &logs, run, later.iter().copied().find(|r| !w.other.contains_key(r)), without)?,
     })
 }

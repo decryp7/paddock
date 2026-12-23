@@ -423,7 +423,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
             "{who}: {out}"
         );
     }
-    assert!(rs.out.contains("::notice::no /sccache mount in this container"), "{}", rs.out);
+    assert!(rs.out.contains("::warning::no /sccache mount in this container"), "{}", rs.out);
 }
 
 #[test]
@@ -783,7 +783,7 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
 }
 
 #[test]
-fn a_lane_that_cannot_be_taken_is_in_the_summary_as_well_as_the_notice() {
+fn a_lane_that_cannot_be_taken_is_in_the_summary_as_well_as_the_warning() {
     let r = Runner::new(Some(Fail::Never));
     let mount = r.root.join("mount");
     std::fs::create_dir_all(&mount).unwrap();
@@ -800,7 +800,7 @@ fn a_lane_that_cannot_be_taken_is_in_the_summary_as_well_as_the_notice() {
     ];
     let rs = r.rust(&LOCAL, &extra);
     assert_eq!(rs.code, 0, "{}", rs.out);
-    assert!(rs.out.contains("::notice::no lane of"), "{}", rs.out);
+    assert!(rs.out.contains("::warning::no lane of"), "{}", rs.out);
     assert!(
         std::fs::read_to_string(&summary).unwrap().contains("sccache lane: NOT taken"),
         "the summary says it too"
