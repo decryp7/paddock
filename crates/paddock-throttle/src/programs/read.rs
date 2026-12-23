@@ -6,6 +6,7 @@
 use super::{
     End, Event, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, file_of, span_of,
 };
+use paddock_proc::ProcessId;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -37,11 +38,10 @@ impl StepRecord {
         self.lines.iter().find(own).map(|l| &l.place)
     }
 
-    /// The pid of its command, and when it started and ended.
-    fn command(&self) -> Option<(u32, u64, u64)> {
-        let (first, last) = (self.lines.first()?, self.lines.last()?);
-        match &first.event {
-            Event::StepStart(s, _) => Some((s.pid, first.at, last.at)),
+    /// The process its command ran as.
+    fn command(&self) -> Option<ProcessId> {
+        match &self.lines.first()?.event {
+            Event::StepStart(s, _) => Some(s.process),
             _ => None,
         }
     }
@@ -211,6 +211,12 @@ pub struct ProgramRecord<'a> {
 /// (`paddock_proc::StartTime::is_near`). Then the same start differs by exactly this.
 const BOOT_STEP: u64 = 1_000_000;
 
+/// Whether two launchers mean one process.
+fn same(a: ProcessId, b: ProcessId) -> bool {
+    let apart = a.started().as_micros().abs_diff(b.started().as_micros());
+    a.pid() == b.pid() && (apart == 0 || apart == BOOT_STEP)
+}
+
 impl RunRecord {
     /// Every program below the whole steps, once. A launcher sees the programs of the launchers inside it too, so one program can stand in
     /// several files: the innermost step has it. The command of a step inside another is that step, not a program of the outer one.
@@ -237,9 +243,8 @@ impl RunRecord {
             std::iter::successors(Some(span), up).take(parent.len())
         };
         let whole = || placed.iter().filter(|(_, s)| s.whole());
-        // One pid at one time is one process, so a program that is a step's command is found by both.
         let commands: Vec<_> = whole().filter_map(|(_, s)| s.command()).collect();
-        let mut found: BTreeMap<(u32, u64), Vec<(usize, ProgramRecord<'_>)>> = BTreeMap::new();
+        let mut found: BTreeMap<u32, Vec<(usize, ProgramRecord<'_>)>> = BTreeMap::new();
         for (step, record) in whole() {
             let depth = around(&step.span).count();
             let mut starts = BTreeMap::new();
@@ -255,17 +260,10 @@ impl RunRecord {
                     },
                     _ => continue,
                 };
-                let is_command = |(pid, from, to): &(u32, u64, u64)| {
-                    *pid == start.pid && *from <= l.at && at <= *to
-                };
-                let Some((pid, began, _)) = l
-                    .place
-                    .span
-                    .parts()
-                    .filter(|_| !commands.iter().any(is_command))
-                else {
+                let process = start.process;
+                if commands.iter().any(|c| same(*c, process)) {
                     continue;
-                };
+                }
                 let p = ProgramRecord {
                     step,
                     place: &l.place,
@@ -273,15 +271,12 @@ impl RunRecord {
                     start,
                     end,
                 };
-                let same = found.entry((pid, began % BOOT_STEP)).or_default();
-                let near = |(_, q): &&mut (usize, ProgramRecord<'_>)| {
-                    q.place
-                        .span
-                        .parts()
-                        .is_some_and(|(_, other, _)| other.abs_diff(began) <= BOOT_STEP)
-                };
-                match same.iter_mut().find(near) {
-                    None => same.push((depth, p)),
+                let of_pid = found.entry(process.pid()).or_default();
+                match of_pid
+                    .iter_mut()
+                    .find(|(_, q)| same(q.start.process, process))
+                {
+                    None => of_pid.push((depth, p)),
                     Some(q) if q.0 < depth => *q = (depth, p),
                     Some(_) => {}
                 }

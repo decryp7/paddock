@@ -53,7 +53,7 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 
 | `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |
 |---|---|
-| `step.start`, `program.start` | `Program`, `Pid`; `step.start` also `Kind` |
+| `step.start`, `program.start` | `Program`, `Pid`; `step.start` also `CommandSpan`, `Kind` |
 | `step.end`, `program.end` | `ExitCode`, `Signal`, `Outcome`, `EndedBy`, `DurationMs`, `CpuMs`, `IdleMs`, `PeakBytes`, `ReadBytes`, `WrittenBytes`, `OutputBytes`, `LongestQuietMs`, `LastSign`, `Looks`, `LooksNotMeasured`, `Judged`, `JudgeDue`, `JudgeLooks`, `JudgeNotMeasured` |
 | `sample`, every 5 s | `CoresBusy`, `FreeBytes`, `Pressure`, `OtherCores` |
 | `reuse` | `Key`, `KeyKind`, `Hit`, `ReusedFrom`, `Reason` |
@@ -67,7 +67,7 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 - **One launcher, one step, one file:** `<folder>/<TraceId>/programs-<SpanId of the step>.clef` (`file_of`), made new and never appended to. So a launcher inside another
   (`ci step -- ./dev ci run`) or beside it never writes into a file of another. `TraceId` begins and ends with a letter or digit, so it is a plain folder name on every system.
   **A span is made only from a process** (`Span`): `<pid>-<start in µs>` for a program, with `-<n>` for the n-th step of the launcher that is this process. The reader refuses any other span, and a program whose
-  `Pid` is not its span's. A second launcher with the same span finds the file there, runs its command and records nothing.
+  `Pid` is not its span's. A `step.start` names the process of its command the same way (`CommandSpan`). A second launcher with the same span finds the file there, runs its command and records nothing.
 - **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
   at most 256 files and 64 MiB a run and says how many it left. **Clean-up of old run folders:** `job-record` in CI, which removes its own after the upload and any older than 14 days beside it;
   `./dev disk clean` on a developer's machine, by the folder's entry in `docs/kept-folders.toml`. Both come with the launcher (part B), which is the first to make the folder.
@@ -92,7 +92,7 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 - **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service` or `build` lines without place (`TraceId` to `Step`); the launcher
   adds the place and counts a refused line, and each one past 2 MiB, in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
-- **Why a build took longer** is in `build` and the samples: how many packages were built, how many were fresh, how many compiler calls the compiler cache answered (`FromCache`), and why the first built one was not fresh (`source`, `dependency`, `settings`, `environment`,
+- **Why a build took longer** is in `build` and the samples: how many packages cargo began to build (`Built`, failed ones included), how many were fresh, how many compiler calls the compiler cache answered (`FromCache`), and why the first built one was not fresh (`source`, `dependency`, `settings`, `environment`,
   `not built before`, `other`, `nothing`), beside the cores other programs used. cargo prints a line for each package it builds; the fresh ones and the reason only with `--verbose`, or `fresh` in its
   JSON messages. What was not asked for is `null` with `not offered`. `nothing` stands exactly when no package was built; any other pair is refused.
 - **Bounds:** 2 MiB a file, 4 KiB a line. Beside the room for `step.start`, `step.end` and `record.end`, programs have six eighths of a file, samples one (more than an hour, one every 5 s) and facts one (`Room`). The

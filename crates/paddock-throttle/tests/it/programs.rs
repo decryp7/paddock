@@ -69,7 +69,7 @@ fn named(program: &str, process: ProcessId) -> Start {
     };
     Start {
         program: Program::of(program, listed),
-        pid: process.pid(),
+        process,
     }
 }
 
@@ -117,7 +117,11 @@ impl Writer {
     }
 
     fn begin(&mut self, secs: f64, program: &str, pid: u32, kind: Work) -> bool {
-        self.own(secs, Event::StepStart(named(program, process(pid)), kind))
+        self.begin_as(secs, program, process(pid), kind)
+    }
+
+    fn begin_as(&mut self, secs: f64, program: &str, command: ProcessId, kind: Work) -> bool {
+        self.own(secs, Event::StepStart(named(program, command), kind))
     }
 
     /// A program the step's command started, or its end.
@@ -558,7 +562,15 @@ fn values_that_contradict_each_other_are_refused() {
         (SECOND, 1, "Stale", json!("file x"), "Stale"),
         (SECOND, 1, "Stale", json!("nothing"), "Stale"),
         (SECOND, 1, "Built", json!(0), "Stale"),
-        (LINUX, 1, "Pid", json!(4108), "SpanId"),
+        (LINUX, 1, "Pid", json!(4108), "Pid"),
+        (LINUX, 0, "Pid", json!(4108), "Pid"),
+        (
+            LINUX,
+            0,
+            "CommandSpan",
+            json!(Span::step(process(4100), 1).as_str()),
+            "CommandSpan",
+        ),
         (LINUX, 3, "Reason", json!("too old"), "Reason"),
         (LINUX, 4, "ReusedFrom", json!("ci-1"), "ReusedFrom"),
         (LINUX, 4, "Reason", Value::Null, "Reason"),
@@ -881,7 +893,7 @@ fn counted(folder: &Path) -> Vec<(u32, u32)> {
     let mut all: Vec<_> = run
         .programs()
         .iter()
-        .map(|p| (pid(&p.step.span), p.start.pid))
+        .map(|p| (pid(&p.step.span), p.start.process.pid()))
         .collect();
     all.sort_unstable();
     all
@@ -961,6 +973,35 @@ fn launchers_inside_one_another_count_every_program_once() {
         counted(dir.path()),
         [(10, 20), (20, 30), (30, 32), (40, 31), (40, 32), (40, 32)]
     );
+}
+
+#[test]
+fn a_pid_handed_out_again_at_once_is_a_program_and_then_a_command() {
+    // Windows can give a freed pid to the next process at once, and a launcher writes an end only at its next look: the end of the first 500
+    // stands after the start of the step whose command is the second 500.
+    let first = process(500);
+    let second = ProcessId::new(
+        500,
+        StartTime::from_micros(first.started().as_micros() + 300_000),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut outer = Writer::new(RUN, None, 400, "outer", None);
+    outer.begin(0.0, "npm", 401, Work::Test);
+    outer.starts(1.0, "node", first);
+    let mut inner = Writer::new(RUN, None, 450, "inner", Some(&outer));
+    inner.begin_as(2.0, "cargo", second, Work::Check);
+    outer.starts(2.5, "cargo", second);
+    outer.ends(3.0, first, fine());
+    inner.close(5.0, fine());
+    outer.ends(5.5, second, fine());
+    outer.close(6.0, fine());
+    outer.save(dir.path());
+    inner.save(dir.path());
+    // The first is a program of the outer step, the second is the inner step.
+    let run = read_folder(dir.path(), &id(RUN)).unwrap();
+    assert!(run.steps.len() == 2 && run.steps.iter().all(StepRecord::whole));
+    let programs: Vec<_> = run.programs().iter().map(|p| p.start.process).collect();
+    assert_eq!(programs, [first]);
 }
 
 #[test]
@@ -1114,7 +1155,11 @@ fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
         steps: vec![s],
         refused: vec![],
     };
-    assert!(run.programs().iter().any(|p| p.start.pid == first.pid()));
+    assert!(
+        run.programs()
+            .iter()
+            .any(|p| p.start.process.pid() == first.pid())
+    );
 }
 
 #[test]
