@@ -9,6 +9,7 @@
 //! - [`schedule`] and [`worklog`] are core too: the chain of jobs that set a run's length, what a run would have taken with less work,
 //!   and what a job did when, by its log. [`why`] feeds them from the server and the landing files, and [`why_text`] writes the answer.
 //! - [`log`] is what a run printed, why it is red and what its steps started; [`programs`] reads the launcher's records for it.
+//! - [`watch`] is what runs now, on this machine and in the CI.
 //! - [`settings`] reads `docs/runs.toml`: what is recorded of the programs a step runs, the judge's limits and each program's kind and
 //!   what [`why`] needs to know of the CI's jobs and logs.
 
@@ -19,9 +20,15 @@ pub mod log;
 mod log_tests;
 pub mod model;
 pub mod programs;
+pub mod reused;
 pub mod schedule;
+pub mod seen;
 pub mod settings;
 pub mod trace;
+pub mod warnings;
+pub mod watch;
+#[cfg(test)]
+mod watch_tests;
 pub mod why;
 #[cfg(test)]
 mod why_tests;

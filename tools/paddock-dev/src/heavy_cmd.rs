@@ -19,6 +19,10 @@ pub struct ThrottleArgs {
     /// `heavy run --stall`; passed as `THROTTLE_STALL`). Off unless given: pick it from the step's measured quiet gaps, with a wide margin.
     #[arg(long, value_name = "SECONDS")]
     pub stall: Option<f64>,
+    /// Keep none of the command's output in its run log (passed as `THROTTLE_NO_COPY`): for one that prints a secret in a form the log's
+    /// masking cannot know, such as Base64. The log still says when it ran and how it ended.
+    #[arg(long)]
+    pub no_copy: bool,
     /// The command and its arguments (after `--`).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
     pub command: Vec<String>,
@@ -80,6 +84,9 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
         tmp.as_deref(),
     ) {
         cmd.env(k, v);
+    }
+    if a.no_copy {
+        cmd.env("THROTTLE_NO_COPY", "1");
     }
     let status = cmd
         .status()

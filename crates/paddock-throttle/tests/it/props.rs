@@ -1,6 +1,6 @@
 //! Parsing never panics, on any input; masking never leaks a following secret.
 
-use paddock_throttle::mask::{is_secret_word, mask_cmd};
+use paddock_throttle::mask::{Secrets, is_secret_word, mask_cmd};
 use paddock_throttle::record::{
     OwnerRead, format_owner, marker_pid, parse_marker_epoch, parse_owner, parse_ticket,
     sanitize_name,
@@ -35,16 +35,16 @@ proptest! {
 
     #[test]
     fn masking_never_panics_stays_on_one_line_and_is_bounded(args in proptest::collection::vec(".{0,80}", 0..12)) {
-        let m = mask_cmd(&args);
+        let m = mask_cmd(&args, &Secrets::default());
         prop_assert!(!m.contains('\n') && !m.contains('\r') && !m.contains('\t'));
         prop_assert!(m.chars().count() <= 500);
     }
 
     #[test]
     fn the_value_after_a_secret_flag_is_always_hidden(v in "[a-zA-Z0-9]{6,20}") {
-        let m = mask_cmd(&["tool".into(), "--token".into(), v.clone()]);
+        let m = mask_cmd(&["tool".into(), "--token".into(), v.clone()], &Secrets::default());
         prop_assert!(!m.contains(&v));
-        let m = mask_cmd(&["tool".into(), format!("password={v}")]);
+        let m = mask_cmd(&["tool".into(), format!("password={v}")], &Secrets::default());
         prop_assert!(!m.contains(&v));
     }
 

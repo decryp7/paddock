@@ -33,9 +33,11 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    `Key`, `KeyKind`, `ReusedFrom`, `Reason`. All fields are there from the first version. A value that can't be read is `null` with a reason, never 0 (ER-33).
    The last line counts the lines. The contract below is exact.
 4. **What is never written:** arguments, paths, variables, names of programs that are not ours. In CI the launcher keeps no copy of the output: the server's log is the
-   masked copy. On a developer's machine the copy is masked before it is written. A job that can publish or sign gets no launcher and reads "not recorded".
+   masked copy. On a developer's machine the copy is masked before it is written, and a file beside the record holds the command line, masked and cut at 1,000 characters, and
+   the five busiest other programs by processor and memory, by name only (decision 1677 of 2026-12-23). That file has a format of its own, so nothing that sends a record can send it. A job that can publish or sign gets no launcher and reads "not recorded".
 5. **Storage: the job's artifact, 14 days.** Decisions 620, 621 and 643 are newer than the bucket of 90 days, so `ci-records`, its key and the widening of C141 are dropped
-   (WP-8). Sums per landing go to `land-records.jsonl`. Local runs stay in throttle's run folder, 14 days, at most 4 GiB in total, deleted by throttle (ER-51).
+   (WP-8). Sums per landing go to `land-records.jsonl`. Local runs stay in throttle's run folder, 14 days and with no limit for their
+   size (decision 1676 of 2026-12-23), deleted by throttle (ER-51).
 6. **Keys for reuse.** The launcher makes a coarse key itself: commit content, step, settings, system. A tool that knows its inputs (test cache, push check, compile cache,
    installs, planner) appends its key, hit or miss and reason to the file named in `DEVKIT_FACTS_FILE`. The view names repeated work and never skips any.
 7. **Generic.** Names of tools and projects are settings, not code (ER-62): `docs/runs.toml` says what each program is for. The CI server keeps its one owner,
@@ -43,13 +45,13 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    source (ER-22). A service has the plain name its tool gives it, never an address.
 8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the limits (30 minutes of silence for a step,
    15 for a test, 15 minutes of CPU for a spin), are ADR 0131's.
-9. **Recording is off by default.** The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
+9. **Recording is off by default in the launcher, on in throttle on a developer's machine** (`DEVKIT_RECORD=0` turns it off there; never in CI). The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
    on a tag, in a release's call and in a job that holds a publishing or signing secret. A test holds this before the first `ci step` goes into a shared action.
 
 ## The contract of the record
 
 Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
-`tools/paddock-dev/src/runs/settings.rs`. Nothing writes a record yet.
+`tools/paddock-dev/src/runs/settings.rs`. `launch.rs` writes it.
 
 | `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |
 |---|---|
@@ -68,10 +70,10 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
   (`ci step -- ./dev ci run`) or beside it never writes into a file of another. `TraceId` begins and ends with a letter or digit, so it is a plain folder name on every system.
   **A span is made only from a process** (`Span`): `<pid>-<start in µs>` for a program, with `-<n>` for the n-th step of the launcher that is this process. The reader refuses any other span, and a program whose
   `Pid` is not its span's. A `step.start` names the process of its command the same way (`CommandSpan`). A second launcher with the same span finds the file there, runs its command and records nothing.
-- **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
-  at most 256 files and 64 MiB a run and says how many it left. **Clean-up:** in CI the folder is `job-record` in the job's own `RUNNER_TEMP`, which
-  goes with the job's folder (ADR 0025), so nothing else deletes it; of a cancelled job the server takes no artifact, so its last step prints the start and end of each recorded step into the job's log, and the reader takes them from there. A record on a developer's machine does not exist yet; what makes the first one brings its entry in
-  `docs/kept-folders.toml`.
+- **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. A
+  record has no size limit (decision 1676 of 2026-12-23); the reader refuses, by name, only a file over 256 MiB, which no step writes. **Clean-up:** in CI the folder is `job-record` in the job's own `RUNNER_TEMP`, which
+  goes with the job's folder (ADR 0025), so nothing else deletes it; of a cancelled job the server takes no artifact, so its last step prints the start and end of each recorded step into the job's log, and the reader takes them from there. A record on a developer's machine stands beside its run log and goes with it
+  (`throttle-runs` in `docs/kept-folders.toml`).
 - **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
   of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no
   trace, so a view compares the steps with the job's list.
@@ -91,14 +93,15 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
   `waiting`, also when the judge only reports. **`waiting`** is silence over the limit with a proof that still holds at the look: throttle's own status says the program waits in its queue, or the last thing it printed is
   cargo's "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It never ends a program; the job's own limit ends a wait that never does.
 - **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service` or `build` lines without place (`TraceId` to `Step`); the launcher
-  adds the place and counts a refused line, and each one past 2 MiB, in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
+  adds the place and counts a refused line in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
 - **Why a build took longer** is in `build` and the samples: how many packages cargo began to build (`Built`, failed ones included), how many were fresh, how many compiler calls the compiler cache answered (`FromCache`), and why the first built one was not fresh (`source`, `dependency`, `settings`, `environment`,
   `not built before`, `other`, `nothing`), beside the cores other programs used. cargo prints a line for each package it builds; the fresh ones and the reason only with `--verbose`, or `fresh` in its
   JSON messages. What was not asked for is `null` with `not offered`. `nothing` stands exactly when no package was built; any other pair is refused.
-- **Bounds:** 2 MiB a file, 4 KiB a line. Beside the room for `step.start`, `step.end` and `record.end`, programs have six eighths of a file, samples one (more than an hour, one every 5 s) and facts one (`Room`). The
-  start of a program keeps the room for its end, so an end is written exactly when its start was, however late it comes. What does not fit is counted in `Dropped`, also an end whose start was left out:
-  `Lines` and `Dropped` together are everything that was offered. The launcher asks before it hands a line to its writer, so nothing gets lost after that.
+- **Bounds:** 4 KiB a line and no limit for the file (decision 1676 of 2026-12-23: it was 2 MiB). What waits in memory for the disk is at most 2 MiB (`Room`): six eighths for programs, one for samples, one for facts,
+  and `step.start`, `step.end` and `record.end` always have room. A line gives its room back when it is on the disk. The start of a program keeps the room for its end, so an end is written exactly when its start was,
+  however late it comes. What a slow disk leaves no room for is counted in `Dropped`, also an end whose start was left out: `Lines` and `Dropped` together are everything that was offered. When the server refuses the
+  upload, for its size or any other reason, the job's log says so with the size, and its steps follow there as after a cancel.
 
 ## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
 
@@ -129,6 +132,9 @@ That estimate gave the CI part only as a wide guess (3 to 5 days), so the new su
 | Where did the landing's time go, what is at stake, who held the slot? | `./dev runs why <run>`, `--last`, `--day` | `ci show` (WP-9) |
 | What runs now, here and in CI? | `./dev runs watch` | `ci watch` (WP-12) |
 | What was printed and logged, in time order? | `./dev runs log <run>` | the log in the run folder (section 4) |
+| Why is it red, and did it fail like this before? | `./dev runs log <run> --errors` | – |
+| What did its programs use, what was reused, what was done twice, what did it keep on disk? | `./dev runs log <run> --program` | – |
+| What did it warn of, a helper that was not live first? | `./dev runs log <run> --warnings`; a landing prints it when its run is over | – |
 | The picture | `./dev runs open` (built) | – |
 
 `runs why` goes back from the job that ended last: to the job it `needs`, read from the workflow at the run's commit through the job model of `paddock_ci_config`, or to the job, of any

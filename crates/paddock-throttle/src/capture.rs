@@ -1,26 +1,29 @@
 //! The run log of `throttle run`: the command's stdout and stderr, as they arrive, in `<runs>/<agent>/<start>-<short-name>.log`
 //! (ADR 0090's captured tool output, its minimal part). `<runs>` is `<dev-targets>/runs` (docs/dev-setup.md, "Where things live").
 //!
-//! A shared cache (ER-51): **owner** throttle (only it writes or removes these files, and only names of its own shape:
-//! `<8 digits>T<6 digits>.<3 digits>Z-<name>.log`); **size limit** [`MAX_LOG_BYTES`] per log and [`KEEP_PER_AGENT`] logs per agent;
-//! **eviction** at the start of every run: the agent's own logs beyond the newest [`KEEP_PER_AGENT`], and any agent's logs older than
-//! [`MAX_AGE`].
+//! **Masked.** What the environment calls a secret and well-known token shapes are replaced before a byte is written
+//! ([`crate::mask::Secrets`]); [`Keep::Off`] keeps no output at all. **Never in the way:** a thread of its own writes the file, from a buffer
+//! of [`BUFFER`] bytes; when a slow disk lets it fill up, output is left out of the file, and the place and the number of bytes are written there.
+//!
+//! A shared cache (ER-51): **owner** throttle (only it writes or removes these files, and only names of its own shape); **size** no limit
+//! (decision 1676 of 2026-12-23); **eviction** [`clean`], once a day: every log not written to for [`MAX_AGE`], whoever wrote it, and
+//! the folders left empty. A log whose run still lives is never touched ([`RunLog`] holds it).
 
+use crate::mask::{Secrets, StreamMask};
+use paddock_env::held_lock::{HeldLock, Mode};
+use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-/// The newest logs kept per agent folder (the one being written is one of them).
-pub const KEEP_PER_AGENT: usize = 20;
-/// Logs of any agent older than this are removed.
+/// Logs not written to for this long are removed.
 pub const MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
-/// The most bytes one log keeps; the rest of the output still reaches the terminal, and the log says where it was cut.
-pub const MAX_LOG_BYTES: u64 = 128 * 1024 * 1024;
-/// The most entries one eviction looks at (a folder filled by something else cannot keep a run busy).
-const MAX_SCAN: usize = 4096;
+/// The most output that waits for the disk (memory, not a limit of the log).
+pub const BUFFER: usize = 4 << 20;
+/// How long the end of a run waits for a disk that takes nothing.
+const STUCK: Duration = Duration::from_secs(10);
 /// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
 /// reads it through [`read_end_of`], never a line of the log text (ER-42).
 pub const END_FILE_VAR: &str = "THROTTLE_END_FILE";
@@ -96,67 +99,163 @@ pub fn is_run_log(name: &str) -> bool {
         && b[20] == b'-'
 }
 
-/// What one eviction removed and what it could not.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Pruned {
-    /// The files removed.
-    pub removed: Vec<PathBuf>,
-    /// The files that could not be removed, with the reason.
-    pub failed: Vec<(PathBuf, String)>,
+fn run_logs(dir: &Path) -> Vec<(String, PathBuf)> {
+    files(dir)
+        .into_iter()
+        .filter(|(n, _)| is_run_log(n))
+        .collect()
 }
 
-fn run_logs(dir: &Path) -> Vec<(String, PathBuf)> {
+/// The files of a folder, none when it cannot be read.
+fn files(dir: &Path) -> Vec<(String, PathBuf)> {
     std::fs::read_dir(dir)
         .map(|r| {
             r.filter_map(Result::ok)
-                .take(MAX_SCAN)
-                .filter_map(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    (is_run_log(&n) && e.file_type().is_ok_and(|t| t.is_file()))
-                        .then(|| (n, e.path()))
-                })
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// Removes `agent`'s run logs beyond the newest `keep` (by the time in their names) and every agent's run logs last written before
-/// `now - max_age`. Only files of a run log's shape are touched; `keep` counts the one about to be written, so `keep - 1` stay.
-pub fn prune(runs: &Path, agent: &str, keep: usize, max_age: Duration, now: SystemTime) -> Pruned {
-    let mut out = Pruned::default();
-    let gone = |p: PathBuf, out: &mut Pruned| match std::fs::remove_file(&p) {
-        Ok(()) => out.removed.push(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => out.failed.push((p, e.to_string())),
-    };
-    let mut mine = run_logs(&runs.join(agent));
-    mine.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, p) in mine.into_iter().skip(keep.saturating_sub(1)) {
-        gone(p, &mut out);
-    }
-    let Some(cutoff) = now.checked_sub(max_age) else {
-        return out;
-    };
-    let agents = std::fs::read_dir(runs)
+/// The folder of the programs' record of the run whose log is `log` ([`crate::launch::Observer`]): beside it, with the ending `record`.
+pub fn record_of(log: &Path) -> PathBuf {
+    log.with_extension("record")
+}
+
+/// Whether `name` is the log of one day (`2026-12-23.log`, [`crate::timefmt::day_text`]), as the shim writes them.
+fn is_day_log(name: &str) -> bool {
+    name.strip_suffix(".log").is_some_and(|day| {
+        day.len() == 10
+            && day.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                _ => b.is_ascii_digit(),
+            })
+    })
+}
+
+fn folders_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
         .map(|r| {
             r.filter_map(Result::ok)
-                .take(MAX_SCAN)
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
                 .map(|e| e.path())
                 .collect()
         })
-        .unwrap_or_else(|_| Vec::new());
-    for dir in agents {
-        for (_, p) in run_logs(&dir) {
-            if std::fs::metadata(&p)
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t < cutoff)
-            {
-                gone(p, &mut out);
+        .unwrap_or_default()
+}
+
+/// What one clean-up removed and what it could not.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cleaned {
+    /// How many logs were removed.
+    pub logs: u64,
+    /// How many folders were left empty and removed.
+    pub folders: u64,
+    /// What could not be removed, with the reason.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// The file whose time says when the last clean-up ended, and whose lock keeps a second one out.
+const LAST_CLEAN: &str = ".last-clean";
+/// How often the folder is cleaned.
+const CLEAN_EVERY: Duration = Duration::from_secs(86_400);
+
+/// [`clean`], when the last one ended a day ago or longer and none is under way. One that is cut short is done again by the next run.
+pub fn clean_when_due(runs: &Path, now: SystemTime) -> Option<Cleaned> {
+    let mark = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(runs.join(LAST_CLEAN))
+        .ok()?;
+    let new = mark.metadata().ok()?.len() == 0;
+    let last = mark.metadata().ok()?.modified().ok()?;
+    if !new && now.duration_since(last).is_ok_and(|d| d < CLEAN_EVERY) {
+        return None;
+    }
+    let held = HeldLock::try_lock(mark, Mode::Exclusive).ok()??;
+    let out = clean(runs, now);
+    // Its content only tells a new file from one a clean-up has ended with; the time is what counts.
+    let _ = (&mut held.file()).write_all(b"cleaned\n");
+    let _ = held.file().set_modified(now);
+    Some(out)
+}
+
+/// Removes every log last written before `now` minus [`MAX_AGE`], and each folder that holds nothing any more: one a log was
+/// taken out of, or that nobody has changed for a day. Only names of a log's shape are
+/// touched, and never the log of a run that still lives.
+pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
+    let mut out = Cleaned::default();
+    let (Some(before), Some(yesterday)) = (now.checked_sub(MAX_AGE), now.checked_sub(CLEAN_EVERY))
+    else {
+        return out;
+    };
+    let unchanged_since = |path: &Path, then: SystemTime| {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t < then)
+    };
+    for folder in folders_in(runs) {
+        // Somebody may have made it just now, to write into it. Read before anything is taken out of it.
+        let mut ours = unchanged_since(&folder, yesterday);
+        for (name, path) in files(&folder) {
+            if !(is_run_log(&name) || is_day_log(&name)) || !unchanged_since(&path, before) {
+                continue;
+            }
+            match remove_unless_open(&path) {
+                Ok(gone) => {
+                    out.logs += u64::from(gone);
+                    ours |= gone;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => out.failed.push((path, e.to_string())),
             }
         }
+        // The record of a run goes when its log is gone, also when an earlier clean-up was cut short between the two.
+        for record in folders_in(&folder) {
+            let log = record.with_extension("log");
+            let name = log
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            if record.extension().is_some_and(|e| e == "record")
+                && is_run_log(&name)
+                && !log.exists()
+                && let Err(e) = std::fs::remove_dir_all(&record)
+            {
+                out.failed.push((record, e.to_string()));
+            }
+        }
+        // Refused while anything is in it. A run that is about to open its log there makes it again ([`RunLog::create`]).
+        out.folders += u64::from(ours && std::fs::remove_dir(&folder).is_ok());
     }
     out
+}
+
+/// Removes a log nobody writes; `false` for one whose run still lives.
+#[cfg(unix)]
+fn remove_unless_open(path: &Path) -> std::io::Result<bool> {
+    let Some(_held) = HeldLock::try_lock(File::open(path)?, Mode::Exclusive)? else {
+        return Ok(false);
+    };
+    std::fs::remove_file(path).map(|()| true)
+}
+
+/// ERROR_SHARING_VIOLATION
+#[cfg(not(unix))]
+const IN_USE: i32 = 32;
+
+/// Removes a log nobody writes; `false` for one whose run still lives: its writer does not share the right to delete it. A lock would stop
+/// readers here.
+#[cfg(not(unix))]
+fn remove_unless_open(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.raw_os_error() == Some(IN_USE) => Ok(false),
+        other => other.map(|()| true),
+    }
 }
 
 /// The `throttle` key and value of the final record.
@@ -218,6 +317,51 @@ pub fn logs_of(runs: &Path, id: &str, from: &str, to: &str) -> std::io::Result<V
     }
     out.sort_by(|a, b| (&a.stamp, &a.path).cmp(&(&b.stamp, &b.path)));
     Ok(out)
+}
+
+/// The logs under `runs` whose run still lives, by the time they were opened. `over` holds the logs that were found to be over, so that a caller
+/// who asks again and again does not look into each of them each time. `Err` when the folder cannot be read.
+pub fn running(runs: &Path, over: &mut HashSet<PathBuf>) -> std::io::Result<Vec<Found>> {
+    let mut out = Vec::new();
+    for folder in std::fs::read_dir(runs)? {
+        let folder = folder?;
+        for (name, path) in run_logs(&folder.path()) {
+            if over.contains(&path) {
+                continue;
+            }
+            // One that is just being removed is over too.
+            if !is_open(&path).unwrap_or(false) {
+                over.insert(path);
+                continue;
+            }
+            out.push(Found {
+                agent: folder.file_name().to_string_lossy().into_owned(),
+                stamp: name[..STAMP].into(),
+                end: None,
+                path,
+            });
+        }
+    }
+    out.sort_by(|a, b| (&a.stamp, &a.path).cmp(&(&b.stamp, &b.path)));
+    Ok(out)
+}
+
+/// Whether a run still writes the log.
+#[cfg(unix)]
+fn is_open(path: &Path) -> std::io::Result<bool> {
+    paddock_env::held_lock::is_held(File::open(path)?, Mode::Shared)
+}
+
+/// See the Unix version: here the right to delete is asked for, which its writer does not share.
+#[cfg(not(unix))]
+fn is_open(path: &Path) -> std::io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// DELETE
+    const TO_DELETE: u32 = 0x0001_0000;
+    match File::options().access_mode(TO_DELETE).open(path) {
+        Err(e) if e.raw_os_error() == Some(IN_USE) => Ok(true),
+        other => other.map(|_| false),
+    }
 }
 
 /// The length of the time in a log's name.
@@ -323,13 +467,178 @@ pub fn read_end_of(path: &Path) -> Option<RunEnd> {
         .flatten()
 }
 
-/// An open run log. Shared by the output pumps; writes past [`MAX_LOG_BYTES`] are dropped after one note.
+/// What a run log keeps of the command's output.
+#[derive(Debug, Clone)]
+pub enum Keep {
+    /// All of it, with these values masked.
+    Masked(Secrets),
+    /// None of it (`--no-copy`): the log says so and holds the run's id, throttle's own lines and the end.
+    Off,
+}
+
+/// Which of the command's streams a piece came from: each is masked on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// Standard output.
+    Out,
+    /// Standard error.
+    Err,
+}
+
+/// What the log could not take.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lost {
+    /// Bytes of output that are not in the log.
+    pub bytes: u64,
+    /// The disk's first error, or that it took nothing for too long.
+    pub why: Option<String>,
+}
+
+/// One piece on its way to the file.
+#[derive(Debug)]
+enum Piece {
+    Output(Stream, Vec<u8>),
+    /// That many bytes were left out here.
+    Gap(Stream, u64),
+    /// A line of throttle's own.
+    Line(String),
+    /// The last piece, with throttle's last lines.
+    End(String),
+}
+
+/// What a piece costs in the buffer beside its bytes, so that many small ones do not fill the memory unseen.
+const PIECE: usize = 64;
+
+#[derive(Debug, Default)]
+struct Queue {
+    pieces: VecDeque<Piece>,
+    /// Bytes that are not on the disk yet.
+    waiting: usize,
+    /// Goes up with every write, so that a waiter tells a slow disk from one that is stuck.
+    written: u64,
+    /// The last piece is in: nothing more is taken.
+    ended: bool,
+    /// The writer has left.
+    done: bool,
+    lost: Lost,
+}
+
+#[derive(Debug, Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    moved: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, piece: Piece) {
+        let mut q = self.lock();
+        if q.ended {
+            return;
+        }
+        match piece {
+            Piece::Output(from, bytes) if q.waiting + bytes.len() + PIECE > BUFFER => {
+                let n = bytes.len() as u64;
+                q.lost.bytes += n;
+                // At most one gap for each stream stands at the end, however long the disk takes.
+                let same = q.pieces.iter_mut().rev().take(2).find_map(|p| match p {
+                    Piece::Gap(of, lost) if *of == from => Some(lost),
+                    _ => None,
+                });
+                match same {
+                    Some(lost) => *lost += n,
+                    None => q.pieces.push_back(Piece::Gap(from, n)),
+                }
+            }
+            piece => {
+                q.waiting += match &piece {
+                    Piece::Output(_, b) => b.len() + PIECE,
+                    _ => 0,
+                };
+                q.ended = matches!(piece, Piece::End(_));
+                q.pieces.push_back(piece);
+            }
+        }
+        self.moved.notify_all();
+    }
+
+    /// The writer: masks what comes and writes it until [`Piece::End`]. After an error it goes on counting, so nothing ever waits for it.
+    fn write_all(&self, mut to: impl Write, secrets: &Secrets) {
+        let mut masks = [StreamMask::default(), StreamMask::default()];
+        loop {
+            let pieces = {
+                let mut q = self.lock();
+                while q.pieces.is_empty() {
+                    q = self.moved.wait(q).unwrap_or_else(PoisonError::into_inner);
+                }
+                std::mem::take(&mut q.pieces)
+            };
+            for piece in pieces {
+                let (mut out, mut free, mut last) = (Vec::new(), 0, false);
+                match piece {
+                    Piece::Output(from, bytes) => {
+                        free = bytes.len() + PIECE;
+                        masks[from as usize].feed(secrets, &bytes, &mut out);
+                    }
+                    Piece::Gap(from, lost) => masks[from as usize].gap(lost),
+                    Piece::Line(line) => out = format!("{line}\n").into_bytes(),
+                    Piece::End(lines) => {
+                        masks.iter_mut().for_each(|m| m.rest(secrets, &mut out));
+                        out.extend_from_slice(lines.as_bytes());
+                        last = true;
+                    }
+                }
+                let failed = self.lock().lost.why.is_some();
+                let result = if failed { Ok(()) } else { to.write_all(&out) };
+                let mut q = self.lock();
+                q.waiting -= free;
+                q.written += 1;
+                q.done = last;
+                if failed || result.is_err() {
+                    q.lost.bytes += out.len() as u64;
+                }
+                if let Err(e) = result {
+                    q.lost.why = Some(e.to_string());
+                }
+                self.moved.notify_all();
+                if last {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Waits until the writer has left; gives up on a disk that takes nothing for `stuck`.
+    fn finished(&self, stuck: Duration) -> Lost {
+        let mut q = self.lock();
+        while !q.done {
+            let before = q.written;
+            let (next, wait) = self
+                .moved
+                .wait_timeout(q, stuck)
+                .unwrap_or_else(PoisonError::into_inner);
+            q = next;
+            if wait.timed_out() && !q.done && q.written == before {
+                let why = format!("the disk took nothing for {} s", stuck.as_secs());
+                return Lost {
+                    bytes: q.lost.bytes + q.waiting as u64,
+                    why: Some(q.lost.why.clone().unwrap_or(why)),
+                };
+            }
+        }
+        q.lost.clone()
+    }
+}
+
+/// An open run log. Shared by the output pumps; nothing here waits for the disk but [`RunLog::finish`].
 #[derive(Debug)]
 pub struct RunLog {
     path: PathBuf,
-    file: Mutex<File>,
-    written: AtomicU64,
-    max: u64,
+    copy: bool,
+    shared: Arc<Shared>,
 }
 
 impl RunLog {
@@ -340,35 +649,25 @@ impl RunLog {
         agent: &str,
         stamp: &str,
         short: &str,
-        max: u64,
+        keep: Keep,
     ) -> std::io::Result<RunLog> {
-        let dir = runs.join(agent);
-        std::fs::create_dir_all(&dir)?;
-        let mut last = None;
-        for n in 1..10 {
-            let name = if n == 1 {
-                format!("{stamp}-{short}.log")
-            } else {
-                format!("{stamp}-{short}-{n}.log")
-            };
-            let path = dir.join(name);
-            match File::options().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    // The log's own first two lines (not counted against `max`: a log is never empty of them). An id is one line.
-                    let id = id.lines().next().unwrap_or("");
-                    let _ = writeln!(file, "{LOG_HEADER}\n{RUN_LINE}{id}");
-                    return Ok(RunLog {
-                        path,
-                        file: Mutex::new(file),
-                        written: AtomicU64::new(0),
-                        max,
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
-                Err(e) => return Err(e),
+        let (mut file, path) = open_new(&runs.join(agent), stamp, short)?;
+        // The log's own first two lines, there before any output. An id is one line.
+        let id = id.lines().next().unwrap_or("");
+        writeln!(file, "{LOG_HEADER}\n{RUN_LINE}{id}")?;
+        let (copy, secrets) = match keep {
+            Keep::Masked(secrets) => (true, secrets),
+            Keep::Off => {
+                writeln!(file, "[throttle: the output is not kept (--no-copy)]")?;
+                (false, Secrets::default())
             }
-        }
-        Err(last.unwrap_or_else(|| std::io::Error::other("no free run log name")))
+        };
+        let shared = Arc::new(Shared::default());
+        let writer = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("throttle-log".into())
+            .spawn(move || writer.write_all(file, &secrets))?;
+        Ok(RunLog { path, copy, shared })
     }
 
     /// The file.
@@ -376,43 +675,114 @@ impl RunLog {
         &self.path
     }
 
-    /// Appends output, up to the size limit; a write error is ignored (the terminal still has the output).
-    pub fn write(&self, bytes: &[u8]) {
-        let Ok(mut f) = self.file.lock() else { return };
-        let before = self.written.load(Ordering::SeqCst);
-        if before >= self.max {
-            return;
-        }
-        let room = usize::try_from(self.max - before).unwrap_or(usize::MAX);
-        let part = &bytes[..bytes.len().min(room)];
-        let _ = f.write_all(part);
-        self.written.fetch_add(part.len() as u64, Ordering::SeqCst);
-        if part.len() < bytes.len() {
-            let _ = writeln!(
-                f,
-                "\n[throttle: this log stops at {} bytes; the rest went to the terminal only]",
-                self.max
-            );
+    /// Who started the command: the name of the log's folder.
+    pub fn agent(&self) -> String {
+        let folder = self.path.parent().and_then(Path::file_name);
+        folder.map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    }
+
+    /// Appends output of one stream. Never waits: what the buffer cannot take is left out and counted.
+    pub fn write(&self, from: Stream, bytes: &[u8]) {
+        if self.copy && !bytes.is_empty() {
+            self.shared.add(Piece::Output(from, bytes.to_vec()));
         }
     }
 
-    /// Appends the run's one final record ([`RunEnd`], user decision 422): the last line of the log, written once when the command ends.
-    pub fn finish(&self, end: &RunEnd) {
-        self.note(&end.record(&self.path));
-    }
-
-    /// Appends throttle's own closing line.
+    /// Appends a line of throttle's own.
     pub fn note(&self, line: &str) {
-        if let Ok(mut f) = self.file.lock() {
-            let _ = writeln!(f, "{line}");
-            let _ = f.flush();
+        self.shared.add(Piece::Line(line.into()));
+    }
+
+    /// Ends the log: what is still held, `summary` when there is one, and the run's one final record ([`RunEnd`], user decision 422) as the last
+    /// line. Waits for the disk while it goes on taking something, and says what the log could not take.
+    pub fn finish(&self, summary: &str, end: &RunEnd) -> Lost {
+        let summary = if summary.is_empty() {
+            String::new()
+        } else {
+            format!("{summary}\n")
+        };
+        self.shared
+            .add(Piece::End(format!("{summary}{}\n", end.record(&self.path))));
+        self.shared.finished(STUCK)
+    }
+}
+
+impl Drop for RunLog {
+    /// One that was not finished keeps what came, without an end record.
+    fn drop(&mut self) {
+        self.shared.add(Piece::End(String::new()));
+        self.shared.finished(STUCK);
+    }
+}
+
+/// The writer's file, held as long as it is open so that [`clean`] leaves it alone.
+#[cfg(unix)]
+struct Open(HeldLock);
+#[cfg(not(unix))]
+struct Open(File);
+
+impl Open {
+    #[cfg(unix)]
+    fn new(path: &Path) -> std::io::Result<Open> {
+        let file = File::options().write(true).create_new(true).open(path)?;
+        // Waits for no longer than a look at it takes ([`running`]).
+        HeldLock::lock(file, Mode::Exclusive).map(Open)
+    }
+
+    #[cfg(not(unix))]
+    fn new(path: &Path) -> std::io::Result<Open> {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// FILE_SHARE_READ and FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
+        const READ_AND_WRITE: u32 = 3;
+        let mut new = File::options();
+        new.write(true).create_new(true).share_mode(READ_AND_WRITE);
+        new.open(path).map(Open)
+    }
+
+    fn file(&self) -> &File {
+        #[cfg(unix)]
+        return self.0.file();
+        #[cfg(not(unix))]
+        return &self.0;
+    }
+}
+
+impl Write for Open {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.file().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file().flush()
+    }
+}
+
+/// A new log in `dir`, which is made when it is not there; a clean-up may take the empty folder away in between, so that is tried again.
+fn open_new(dir: &Path, stamp: &str, short: &str) -> std::io::Result<(Open, PathBuf)> {
+    let mut last = std::io::Error::other("no free run log name");
+    let mut n = 1;
+    for _ in 0..20 {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(match n {
+            1 => format!("{stamp}-{short}.log"),
+            n => format!("{stamp}-{short}-{n}.log"),
+        });
+        match Open::new(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                n += 1;
+                last = e;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => last = e,
+            Err(e) => return Err(e),
         }
     }
+    Err(last)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_env::file_time::set_modified;
 
     fn log_path() -> PathBuf {
         paddock_testkit::path::abs([
@@ -431,16 +801,26 @@ mod tests {
     #[test]
     fn the_class_and_the_quiet_gap_are_read_back_from_the_log_on_disk() {
         let d = tempfile::tempdir().unwrap();
-        let log =
-            RunLog::create("r-1", d.path(), "A", "20261125T072833.123Z", "cargo", 1000).unwrap();
-        log.write(b"output\n");
-        log.finish(&RunEnd {
-            exit: 0,
-            seconds: 4.0,
-            hung: false,
-            class: Some("cargo-test".into()),
-            quiet_max_secs: Some(2.5),
-        });
+        let log = RunLog::create(
+            "r-1",
+            d.path(),
+            "A",
+            "20261125T072833.123Z",
+            "cargo",
+            kept(),
+        )
+        .unwrap();
+        log.write(Stream::Out, b"output\n");
+        log.finish(
+            "",
+            &RunEnd {
+                exit: 0,
+                seconds: 4.0,
+                hung: false,
+                class: Some("cargo-test".into()),
+                quiet_max_secs: Some(2.5),
+            },
+        );
         let end = read_end_of(log.path()).expect("the record");
         assert_eq!(
             (end.class.as_deref(), end.quiet_max_secs),
@@ -517,7 +897,7 @@ mod tests {
             "agent",
             "20261215T000000.000Z",
             "h",
-            1 << 20,
+            Keep::Masked(Secrets::default()),
         )
         .unwrap();
         assert_eq!(
@@ -536,10 +916,10 @@ mod tests {
             "agent",
             "20261215T000000.000Z",
             "t",
-            1 << 20,
+            Keep::Masked(Secrets::default()),
         )
         .unwrap();
-        log.write(b"output\n");
+        log.write(Stream::Out, b"output\n");
         log.note("throttle: agent summary: exit 0, 1.0 s, ran");
         let end = RunEnd {
             exit: 0,
@@ -553,7 +933,7 @@ mod tests {
             None,
             "not ended yet"
         );
-        log.finish(&end);
+        log.finish("", &end);
         assert_eq!(
             read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),
             Some(end)
@@ -608,7 +988,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let log = |id: &str, agent: &str, second: u32| {
             let stamp = format!("20261125T0728{second:02}.000Z");
-            RunLog::create(id, d.path(), agent, &stamp, "sh", 1000).unwrap()
+            RunLog::create(id, d.path(), agent, &stamp, "sh", kept()).unwrap()
         };
         let (late, early) = (log("land-1", "A", 30), log("land-1", "B", 10));
         log("land-11", "A", 20);
@@ -620,7 +1000,7 @@ mod tests {
             class: None,
             quiet_max_secs: None,
         };
-        early.finish(&end);
+        early.finish("", &end);
         // An older log, whose command printed the line itself.
         let old = d.path().join("A/20261125T072821.000Z-sh.log");
         std::fs::write(&old, format!("make\n{RUN_LINE}land-1\n")).unwrap();
@@ -653,58 +1033,252 @@ mod tests {
         assert!(!is_run_log("notes.log") && !is_run_log("20261125T072833.123Z-cargo-test.txt"));
     }
 
-    #[test]
-    fn the_log_takes_output_up_to_its_limit_and_says_where_it_stopped() {
-        let d = tempfile::tempdir().unwrap();
-        let log = RunLog::create("r-1", d.path(), "A", "20261125T072833.123Z", "sh", 10).unwrap();
-        let second =
-            RunLog::create("r-1", d.path(), "A", "20261125T072833.123Z", "sh", 10).unwrap();
-        assert!(second.path().to_string_lossy().ends_with("-sh-2.log"));
-        log.write(b"0123456");
-        log.write(b"789abc");
-        log.write(b"more");
-        let text = std::fs::read_to_string(log.path()).unwrap();
-        assert!(
-            text.starts_with(&format!(
-                "{LOG_HEADER}\n{RUN_LINE}r-1\n0123456789\n[throttle: this log stops at 10 bytes"
-            )),
-            "{text}"
-        );
-        assert!(!text.contains("abc") && !text.contains("more"));
+    fn kept() -> Keep {
+        Keep::Masked(Secrets::default())
+    }
+
+    fn end() -> RunEnd {
+        RunEnd {
+            exit: 0,
+            seconds: 1.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        }
     }
 
     #[test]
-    fn prune_keeps_the_newest_per_agent_and_drops_old_ones_of_every_agent_only_of_its_own_shape() {
+    fn a_log_holds_the_whole_output_masked_and_ends_with_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let value = ["quiet", "Harbour", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let stamp = "20261125T072833.123Z";
+        let make = |copy| RunLog::create("r-1", d.path(), "A", stamp, "sh", copy).unwrap();
+        let log = make(Keep::Masked(secrets));
+        let other = make(Keep::Off);
+        assert!(other.path().to_string_lossy().ends_with("-sh-2.log"));
+        let (a, b) = value.split_at(5);
+        for log in [&log, &other] {
+            log.write(Stream::Out, format!("one {a}").as_bytes());
+            // The other stream in between: each is masked on its own.
+            log.write(Stream::Err, b"err\n");
+            log.write(Stream::Out, format!("{b} two\nno line break").as_bytes());
+            assert_eq!(log.finish("throttle: the summary", &end()), Lost::default());
+            // A helper that is left behind holds the pipe and goes on talking: the record stays the last line.
+            log.write(Stream::Out, b"late\n");
+            log.note("late");
+        }
+        let text = |log: &RunLog| std::fs::read_to_string(log.path()).unwrap();
+        let record = |log: &RunLog| end().record(log.path());
+        assert_eq!(
+            text(&log),
+            format!(
+                "{LOG_HEADER}\n{RUN_LINE}r-1\nerr\none *** two\nno line break\nthrottle: the summary\n{}\n",
+                record(&log)
+            )
+        );
+        assert_eq!(
+            text(&other),
+            format!(
+                "{LOG_HEADER}\n{RUN_LINE}r-1\n[throttle: the output is not kept (--no-copy)]\nthrottle: the summary\n{}\n",
+                record(&other)
+            )
+        );
+    }
+
+    /// A disk that takes nothing until it is let go.
+    struct Disk {
+        to: Arc<Mutex<Vec<u8>>>,
+        go: std::sync::mpsc::Receiver<()>,
+        fails: bool,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let _ = self.go.recv();
+            if self.fails {
+                return Err(std::io::Error::other("the disk is full"));
+            }
+            self.to.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_disk_that_stands_still_costs_the_log_and_never_the_command() {
+        for fails in [false, true] {
+            let shared = Arc::new(Shared::default());
+            let to = Arc::new(Mutex::new(Vec::new()));
+            let (go, wait) = std::sync::mpsc::channel();
+            let disk = Disk {
+                to: Arc::clone(&to),
+                go: wait,
+                fails,
+            };
+            let writer = Arc::clone(&shared);
+            let thread = std::thread::spawn(move || writer.write_all(disk, &Secrets::default()));
+            // Three times what the buffer holds. It would wait here for ever if anything waited for the disk.
+            let line = [&[b'x'; 999][..], b"\n"].concat();
+            let lines = 3 * BUFFER / line.len();
+            for _ in 0..lines {
+                shared.add(Piece::Output(Stream::Out, line.clone()));
+                shared.add(Piece::Output(Stream::Err, line.clone()));
+                assert!(shared.lock().waiting <= BUFFER);
+            }
+            shared.add(Piece::End("the end\n".into()));
+            let stuck = shared.finished(Duration::from_millis(1));
+            assert!(stuck.why.is_some_and(|w| w.contains("took nothing")));
+            drop(go);
+            thread.join().unwrap();
+            let lost = shared.finished(STUCK);
+            let text = String::from_utf8(to.lock().unwrap().clone()).unwrap();
+            let all = (2 * lines * line.len()) as u64;
+            if fails {
+                assert_eq!(lost.why.as_deref(), Some("the disk is full"));
+                assert!(lost.bytes >= all && text.is_empty(), "{lost:?}");
+                continue;
+            }
+            let kept = text.lines().filter(|l| l.starts_with('x')).count() * line.len();
+            assert_eq!((kept as u64 + lost.bytes, lost.why), (all, None));
+            let said: u64 = text
+                .lines()
+                .filter_map(|l| {
+                    l.strip_prefix("[throttle: ")?
+                        .split(' ')
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .sum();
+            assert_eq!(said, lost.bytes, "each gap is said where it is");
+            assert!(text.ends_with("the end\n"));
+        }
+    }
+
+    #[test]
+    fn the_clean_up_reaches_every_old_log_and_no_young_or_running_one() {
         let d = tempfile::tempdir().unwrap();
         let runs = d.path();
-        std::fs::create_dir_all(runs.join("A")).unwrap();
-        std::fs::create_dir_all(runs.join("B")).unwrap();
-        for i in 0..5 {
-            std::fs::write(runs.join(format!("A/2026112{i}T000000.000Z-x.log")), "").unwrap();
+        // More folders than the old clean-up looked at: a push makes a new one for each of its rows.
+        let many = 4_200;
+        for i in 0..many {
+            std::fs::create_dir(runs.join(format!("pre-push-{i}-0"))).unwrap();
         }
-        std::fs::write(runs.join("A/keep-me.log"), "").unwrap();
-        std::fs::write(runs.join("B/20261101T000000.000Z-y.log"), "").unwrap();
-        // Positive control first: with no age limit reached, B's log stays.
-        let p = prune(runs, "A", 3, MAX_AGE, SystemTime::now());
-        assert_eq!(p.removed.len(), 3, "{p:?}");
-        let left: Vec<_> = run_logs(&runs.join("A"))
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        let mut left = left;
-        left.sort();
+        // The folders are as old as a day, all but one.
+        let now = SystemTime::now() + CLEAN_EVERY + Duration::from_secs(60);
+        let fresh = runs.join("int-az");
+        std::fs::create_dir(&fresh).unwrap();
+        set_modified(&fresh, now).unwrap();
+        let old = now - MAX_AGE - Duration::from_secs(60);
+        let put = |name: &str, at: SystemTime| {
+            let path = runs.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let f = File::create(&path).unwrap();
+            f.set_modified(at).unwrap();
+            path
+        };
+        let gone = [
+            put("pre-push-7-0/20261101T000000.000Z-x.log", old),
+            put("pre-push-4199-0/20261101T000000.000Z-x.log", old),
+            put("shim/2026-11-01.log", old),
+        ];
+        let stays = [
+            put("pre-push-7-1/20261101T000000.000Z-x.log", now),
+            put("shim/2026-12-23.log", now),
+            put("notes/mine.log", old),
+        ];
+        let running =
+            RunLog::create("r-1", runs, "quiet", "20261101T000000.000Z", "sh", kept()).unwrap();
+        let f = File::options().append(true).open(running.path()).unwrap();
+        f.set_modified(old).unwrap();
+        for log in gone.iter().chain(&stays) {
+            std::fs::create_dir_all(record_of(log).join("r-1")).unwrap();
+        }
+        // Changed just now, but the clean-up empties it itself.
+        set_modified(&runs.join("pre-push-7-0"), now).unwrap();
+        let mut over = HashSet::new();
+        let lives = |over: &mut HashSet<PathBuf>| -> Vec<PathBuf> {
+            super::running(runs, over)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.path)
+                .collect()
+        };
         assert_eq!(
-            left,
-            ["20261123T000000.000Z-x.log", "20261124T000000.000Z-x.log"]
+            lives(&mut over),
+            [running.path()],
+            "the others were written, and nobody writes them now"
         );
+        assert_eq!(over.len(), 3);
+        let first = clean_when_due(runs, now).unwrap();
+        let want = Cleaned {
+            logs: 3,
+            folders: many,
+            failed: vec![],
+        };
+        assert_eq!(first, want);
+        assert!(gone.iter().all(|p| !p.exists()));
+        assert!(!record_of(&gone[0]).exists() && record_of(&stays[0]).exists());
+        assert!(stays.iter().all(|p| p.exists()) && running.path().exists());
         assert!(
-            runs.join("A/keep-me.log").exists()
-                && runs.join("B/20261101T000000.000Z-y.log").exists()
+            fresh.exists(),
+            "somebody has just made it, to write into it"
         );
-        // Now everything is older than the limit (the clock is a day past it): every run log goes, the foreign file stays.
-        let later = SystemTime::now() + MAX_AGE + Duration::from_secs(86_400);
-        let p = prune(runs, "A", 3, MAX_AGE, later);
-        assert_eq!(p.removed.len(), 3, "{p:?}");
-        assert!(runs.join("A/keep-me.log").exists());
+        // Once a day is enough, and the next day it is due again; the log is old now and its run is over.
+        assert_eq!(clean_when_due(runs, now + CLEAN_EVERY / 2), None);
+        let quiet = running.path().to_path_buf();
+        running.finish("", &end());
+        drop(running);
+        // The clean-up below removes it; before, it is a log like any other.
+        assert_eq!(lives(&mut HashSet::new()).len(), 0);
+        File::options()
+            .append(true)
+            .open(&quiet)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let next = clean_when_due(runs, now + CLEAN_EVERY).unwrap();
+        assert_eq!((next.logs, quiet.exists()), (1, false));
+    }
+
+    /// A link leads out of the folder, and a folder that only looks like a record is somebody else's.
+    #[test]
+    fn the_clean_up_follows_no_link_and_takes_no_other_folder() {
+        let (d, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let now = SystemTime::now();
+        let old = now - MAX_AGE - Duration::from_secs(60);
+        let name = "20261101T000000.000Z-x.log";
+        let put = |path: PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            set_modified(&path, old).unwrap();
+            path
+        };
+        let agent = d.path().join("agent");
+        let mut stays = vec![
+            put(agent.join("20261101T000000.000Z-z.data").join("mine")),
+            put(agent.join("below").join(name)),
+            put(outside.path().join(name)),
+        ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(outside.path(), d.path().join("linked")).unwrap();
+            symlink(&stays[2], agent.join(name)).unwrap();
+            stays.push(agent.join(name));
+        }
+        let gone = put(agent.join("20261101T000000.000Z-y.log"));
+        let want = Cleaned {
+            logs: 1,
+            ..Cleaned::default()
+        };
+        assert_eq!(clean(d.path(), now), want);
+        assert!(!gone.exists());
+        for path in &mut stays {
+            assert!(path.symlink_metadata().is_ok(), "{}", path.display());
+        }
     }
 }

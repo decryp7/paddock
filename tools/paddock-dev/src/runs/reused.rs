@@ -1,0 +1,294 @@
+//! What a run reused, what it made again and what it waited for outside: the facts its tools told the launcher ([`crate::facts`]) as lines for a
+//! person, and the work that was done more than once in one run with the same input. Pure. It judges nothing: that a step was repeated is
+//! named with its cost, whether it could be spared is for a person (ER-37).
+
+use super::programs::{JobPrograms, StepView, time};
+use paddock_throttle::programs::{Answer, Fact, ReuseAnswer};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// The kind of the launcher's own key: the checked out tree, the step, its command and the system.
+const WHOLE_STEP: &str = "tree";
+/// How many repeated steps are named.
+const MOST: usize = 10;
+
+/// The facts of a step as lines. The launcher's own key says nothing here: only [`again`] compares it.
+pub fn lines(facts: &[Fact]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut kinds: BTreeMap<&str, (u64, BTreeMap<&str, u64>)> = BTreeMap::new();
+    let mut services: BTreeMap<&str, (u64, u64, BTreeMap<String, u64>)> = BTreeMap::new();
+    for f in facts {
+        match f {
+            Fact::Reuse(r) if r.kind.as_str() == WHOLE_STEP => {}
+            Fact::Reuse(r) => {
+                let (hits, misses) = kinds.entry(r.kind.as_str()).or_default();
+                match &r.answer {
+                    ReuseAnswer::Hit(_) => *hits += 1,
+                    ReuseAnswer::Miss(why) => *misses.entry(why.word()).or_default() += 1,
+                }
+            }
+            Fact::Service(s) => {
+                let (tries, ms, answers) = services.entry(s.service.as_str()).or_default();
+                *tries += u64::from(s.tries);
+                *ms += s.duration_ms;
+                let answer = match s.answer {
+                    Answer::Status(n) => n.to_string(),
+                    Answer::Word(w) => w.word().into(),
+                };
+                *answers.entry(answer).or_default() += 1;
+            }
+            Fact::Build(b) => out.push(match (b.built, b.from_cache) {
+                (Ok(0), _) => format!("{} built nothing: all was there", b.program.as_str()),
+                (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
+                (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
+                (Err(why), _) => format!("{} built: not measured ({})", b.program.as_str(), why.word()),
+            }),
+        }
+    }
+    for (kind, (hits, misses)) in kinds {
+        let all: u64 = hits + misses.values().sum::<u64>();
+        out.push(format!("{kind}: {hits} of {all} reused{}", listed("; made again: ", &misses)));
+    }
+    for (name, (tries, ms, answers)) in services {
+        out.push(format!(
+            "{name} asked, {tries} tries, {} in all{}",
+            time(ms),
+            listed(": ", &answers)
+        ));
+    }
+    out
+}
+
+fn listed<K: std::fmt::Display>(before: &str, counts: &BTreeMap<K, u64>) -> String {
+    let all: Vec<String> = counts.iter().map(|(what, n)| format!("{what} {n}")).collect();
+    if all.is_empty() {
+        String::new()
+    } else {
+        format!("{before}{}", all.join(", "))
+    }
+}
+
+/// The compile cache of a job, from the numbers its own server had at the end (`ci sccache-stats`); `None` when they were not kept.
+pub fn compile_cache(metrics: &Value) -> Option<String> {
+    let (hits, misses) = (metrics["cache_hits"].as_u64()?, metrics["cache_misses"].as_u64()?);
+    Some(match (hits, misses) {
+        (0, 0) => "compile cache: not asked, everything that was needed lay in the build folder or nothing was compiled".into(),
+        _ => format!("compile cache: {hits} of {} compiler calls answered", hits + misses),
+    })
+}
+
+/// How many programs of the job the system ended because its memory was full: what looks like a crash of a compiler or a test is none then.
+pub fn out_of_memory(metrics: &Value) -> Option<String> {
+    let n = metrics["oom_kill"].as_u64().filter(|n| *n > 0)?;
+    let peak = metrics["memory_peak_mb"].as_u64();
+    let peak = peak.map_or_else(String::new, |mb| {
+        format!(" (the most it held: {})", super::programs::size(mb << 20))
+    });
+    Some(format!("OUT OF MEMORY: the system ended {n} programs of this job{peak}"))
+}
+
+/// What the job's build folder held at its end, from the same numbers.
+pub fn build_folder(metrics: &Value) -> Option<String> {
+    let now = metrics["build_folder_mb"].as_u64()?;
+    let size = |mb: u64| super::programs::size(mb << 20);
+    let change = match metrics["build_folder_before_mb"].as_u64() {
+        None => String::new(),
+        Some(b) if now >= b => format!(", {} more than after the job before", size(now - b)),
+        Some(b) => format!(", {} less than after the job before", size(b - now)),
+    };
+    Some(format!("build folder at its end: {}{change}", size(now)))
+}
+
+/// One piece of work that was done more than once with the same input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Again {
+    /// What it is: a step's name, or the kind of a result with how it is known.
+    pub what: String,
+    /// The jobs that did it, one that did it several times with how often.
+    pub jobs: Vec<String>,
+    /// What all but the longest took; `None` for a result a tool made, whose time it does not tell.
+    pub ms: Option<u64>,
+}
+
+/// The work that was done more than once in one run with the same input, the most expensive first.
+pub fn again(jobs: &[(&str, &JobPrograms)]) -> Vec<Again> {
+    let mut of: BTreeMap<(&str, &str), Vec<(&str, &StepView)>> = BTreeMap::new();
+    for (job, step) in jobs.iter().flat_map(|(job, p)| p.steps.iter().map(move |s| (*job, s))) {
+        for f in &step.facts {
+            if let Fact::Reuse(r) = f
+                && matches!(r.answer, ReuseAnswer::Miss(_))
+            {
+                of.entry((r.kind.as_str(), r.key.as_str())).or_default().push((job, step));
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    // Hundreds of results of one kind are one line.
+    let mut results: BTreeMap<&str, (u64, Vec<String>)> = BTreeMap::new();
+    for ((kind, _), all) in of.into_iter().filter(|(_, all)| all.len() > 1) {
+        let names = all.iter().map(|(job, _)| (*job).to_string());
+        if kind == WHOLE_STEP {
+            let took = |s: &StepView| s.end.as_ref().map_or(0, |e| e.duration_ms);
+            let took: Vec<u64> = all.iter().map(|(_, s)| took(s)).collect();
+            steps.push(Again {
+                what: all[0].1.title.clone(),
+                jobs: counted(names),
+                ms: Some(took.iter().sum::<u64>() - took.iter().max().unwrap_or(&0)),
+            });
+        } else {
+            let (n, jobs) = results.entry(kind).or_default();
+            *n += 1;
+            jobs.extend(names);
+        }
+    }
+    steps.sort_by(|a, b| b.ms.cmp(&a.ms).then_with(|| a.what.cmp(&b.what)));
+    steps.extend(results.into_iter().map(|(kind, (n, mut jobs))| {
+        jobs.sort();
+        jobs.dedup();
+        Again {
+            what: format!("{n} results of the kind {kind}"),
+            jobs,
+            ms: None,
+        }
+    }));
+    steps
+}
+
+fn counted(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut of: BTreeMap<String, usize> = BTreeMap::new();
+    names.for_each(|n| *of.entry(n).or_default() += 1);
+    let times = |(name, n)| if n > 1 { format!("{name} {n} times") } else { name };
+    of.into_iter().map(times).collect()
+}
+
+/// [`again`] as lines; one that says so when nothing was.
+pub fn again_lines(all: &[Again]) -> Vec<String> {
+    if all.is_empty() {
+        return vec!["No recorded work was done twice in this run with the same input.".into()];
+    }
+    let mut out = vec!["Done more than once in this run with the same input:".to_string()];
+    for a in all.iter().take(MOST) {
+        let cost = a.ms.map_or_else(String::new, |ms| format!("; again: {}", time(ms)));
+        out.push(format!("  {}, in {}{cost}", a.what, a.jobs.join(", ")));
+    }
+    if all.len() > MOST {
+        out.push(format!("  and {} more", all.len() - MOST));
+    }
+    out
+}
+
+/// The same for a program.
+pub fn json(all: &[Again]) -> Value {
+    all.iter()
+        .map(|a| json!({"what": a.what, "jobs": a.jobs, "againMs": a.ms}))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts;
+    use paddock_throttle::programs::{Build, MissReason, Program, Unread};
+    use std::time::Duration;
+
+    fn step(title: &str, key: &str) -> StepView {
+        StepView {
+            title: title.into(),
+            work: "compile".into(),
+            at: 0,
+            end: None,
+            groups: Vec::new(),
+            facts: vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
+            gap: None,
+            dropped: 0,
+        }
+    }
+
+    fn job(steps: Vec<StepView>) -> JobPrograms {
+        JobPrograms {
+            steps,
+            ..JobPrograms::default()
+        }
+    }
+
+    #[test]
+    fn the_same_step_twice_shows_as_repeated_and_one_changed_input_does_not() {
+        let (a, b) = (job(vec![step("Build", "aa")]), job(vec![step("Build", "aa"), step("Build", "ab")]));
+        let found = again(&[("one", &a), ("two", &b)]);
+        assert_eq!(
+            again_lines(&found),
+            [
+                "Done more than once in this run with the same input:",
+                "  Build, in one, two; again: 0.0s"
+            ]
+        );
+        let other = job(vec![step("Build", "ab")]);
+        assert!(again(&[("one", &a), ("two", &other)]).is_empty());
+        let both = job(vec![step("Build", "aa"), step("Build", "aa")]);
+        assert_eq!(again(&[("one", &both)])[0].jobs, ["one 2 times"]);
+        assert_eq!(again_lines(&[]).len(), 1);
+    }
+
+    #[test]
+    fn a_result_that_was_reused_is_no_repeated_work() {
+        let made = |answer| facts::reuse("tests-of-a-package", "aa", answer).unwrap();
+        let mut one = step("Tests", "a1");
+        one.facts = vec![made(Err(MissReason::TooOld))];
+        let mut two = one.clone();
+        two.facts = vec![made(Ok(Some("9")))];
+        let (a, b) = (job(vec![one]), job(vec![two]));
+        assert!(again(&[("one", &a), ("two", &b)]).is_empty());
+        let found = again(&[("one", &a), ("two", &a)]);
+        assert_eq!(found[0].what, "1 results of the kind tests-of-a-package");
+        assert_eq!(found[0].ms, None);
+    }
+
+    #[test]
+    fn the_facts_of_a_step_are_counted_by_kind_with_their_reasons() {
+        let of = [
+            facts::reuse("node-modules", "aa", Ok(None)).unwrap(),
+            facts::reuse("node-modules", "ab", Err(MissReason::NoRecord)).unwrap(),
+            facts::service("store", 2, Duration::from_millis(1500), false).unwrap(),
+            Fact::Build(Build {
+                program: Program::of("cargo", |_| true),
+                built: Ok(3),
+                fresh: Ok(9),
+                from_cache: Err(Unread::NotOffered),
+                stale: Err(Unread::NotOffered),
+            }),
+            facts::reuse(WHOLE_STEP, "ac", Err(MissReason::NoRecord)).unwrap(),
+        ];
+        assert_eq!(
+            lines(&of),
+            [
+                "cargo built 3 packages",
+                "node-modules: 1 of 2 reused; made again: no record 1",
+                "store asked, 2 tries, 1.5s in all: unreachable 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_compile_cache_nobody_measured_is_not_shown_as_one_without_hits() {
+        assert_eq!(compile_cache(&json!({"memory_peak_mb": 5})), None);
+        assert_eq!(build_folder(&json!({"memory_peak_mb": 5})), None);
+        assert_eq!(out_of_memory(&json!({"oom_kill": 0, "memory_peak_mb": 5})), None);
+        assert_eq!(
+            out_of_memory(&json!({"oom_kill": 2, "memory_peak_mb": 512})).unwrap(),
+            "OUT OF MEMORY: the system ended 2 programs of this job (the most it held: 512 MiB)"
+        );
+        assert_eq!(
+            build_folder(&json!({"build_folder_mb": 2048, "build_folder_before_mb": 1948})).unwrap(),
+            "build folder at its end: 2.0 GiB, 100 MiB more than after the job before"
+        );
+        assert_eq!(
+            compile_cache(&json!({"cache_hits": 3, "cache_misses": 1})).unwrap(),
+            "compile cache: 3 of 4 compiler calls answered"
+        );
+        assert!(
+            compile_cache(&json!({"cache_hits": 0, "cache_misses": 0}))
+                .unwrap()
+                .contains("not asked")
+        );
+    }
+}

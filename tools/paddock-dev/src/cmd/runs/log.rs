@@ -15,11 +15,12 @@ const LOOK: Duration = Duration::from_secs(10);
 
 /// Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this
 /// machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says
-/// only why a run is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes.
+/// only why a run is red, `--program` which programs its steps started and what they used, `--warnings` what it
+/// warned of, `--follow` the new lines of a run that still goes.
 /// Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of
 /// two jobs' lines is only that good.
 #[derive(clap::Args)]
-#[command(group(clap::ArgGroup::new("view").args(["errors", "program", "follow"])))]
+#[command(group(clap::ArgGroup::new("view").args(["errors", "program", "warnings", "follow"])))]
 pub(crate) struct Args {
     /// The CI run, or a landing's id.
     #[arg(value_name = "RUN", value_parser = which)]
@@ -33,6 +34,9 @@ pub(crate) struct Args {
     /// The programs each recorded step started: how many, how long, what they used.
     #[arg(long)]
     program: bool,
+    /// Every warning the run printed, once, a compile cache that was not live first.
+    #[arg(long)]
+    warnings: bool,
     /// Shows new lines until the run ends.
     #[arg(long)]
     follow: bool,
@@ -74,14 +78,16 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 }
 
 /// The folder of this machine's run logs.
-fn local_runs() -> std::path::PathBuf {
+pub(super) fn local_runs() -> std::path::PathBuf {
     paddock_throttle::boot::config(true).0.runs_dir()
 }
 
 fn landing(a: &Args, id: &str) -> Result<Report, CliError> {
-    if a.errors || a.program || a.follow || !a.job.is_empty() {
-        return Err(CliError::usage("--errors, --program, --follow and --job are for a CI run.")
-            .with_hint("`./dev runs log <landing>` names its CI runs."));
+    if a.errors || a.program || a.warnings || a.follow || !a.job.is_empty() {
+        return Err(
+            CliError::usage("--errors, --program, --warnings, --follow and --job are for a CI run.")
+                .with_hint("`./dev runs log <landing>` names its CI runs."),
+        );
     }
     let events = super::open::land_dir()
         .ok_or("not inside a checkout of the repository".to_string())
@@ -126,6 +132,14 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
     }
     if a.program {
         let (value, text) = log::programs_of(&mut client, run, &a.job).map_err(not_measured)?;
+        return Ok(Report::new(value, text));
+    }
+    if a.warnings {
+        let settings = crate::ci_run::find_root(&std::env::current_dir().unwrap_or_default())
+            .ok_or("not inside a checkout of the repository".to_string())
+            .and_then(|root| crate::runs::settings::Settings::read(&root))
+            .map_err(not_measured)?;
+        let (value, text) = log::warnings_of(&mut client, run, &a.job, &settings.helpers).map_err(not_measured)?;
         return Ok(Report::new(value, text));
     }
     let events = super::open::land_dir().and_then(|d| landing_events::find(&d, run));

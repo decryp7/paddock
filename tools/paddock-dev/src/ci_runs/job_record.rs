@@ -397,6 +397,16 @@ pub struct JobRecordArgs {
 pub enum JobRecordCommand {
     /// Write this job's result record to a file and name the artifact for the upload step (the `job-record` action runs it).
     Write(WriteArgs),
+    /// Print the start and end of each step this job recorded, when its record could not be uploaded: `./dev runs log` reads them from the log.
+    Steps(StepsArgs),
+}
+
+/// Arguments of `dev ci job-record steps`.
+#[derive(Args, Debug)]
+pub struct StepsArgs {
+    /// The folder the record was written to.
+    #[arg(long)]
+    pub dir: PathBuf,
 }
 
 /// Arguments of `dev ci job-record write`.
@@ -430,8 +440,8 @@ const CANCELLED: &str = "cancelled";
 /// What stands before a line of a program record in a job's log.
 const IN_LOG: &str = "job-record: ";
 
-/// The recorded steps of a cancelled job, their start and end only, as lines for its log. The server takes no artifact from a job once it is
-/// cancelled, but goes on taking its log, so that is the only way for them.
+/// The recorded steps of a job, their start and end only, as lines for its log: the way that is left when its record cannot be uploaded. The
+/// server takes no artifact from a job once it is cancelled, but goes on taking its log.
 fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
     // A job without a record has nothing to say here.
     let Ok(run) = super::step::trace(get).and_then(|t| read::read_folder(dir, &t)) else {
@@ -444,7 +454,7 @@ fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String
         .collect()
 }
 
-/// The steps a cancelled job wrote into its log.
+/// The steps a job wrote into its log.
 pub fn steps_in_log(log: &str) -> read::RunRecord {
     let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
     for l in log.lines().map(crate::log_text::plain) {
@@ -452,7 +462,7 @@ pub fn steps_in_log(log: &str) -> read::RunRecord {
             continue;
         };
         let step = of.entry(line.place.span.clone()).or_insert_with(|| read::StepRecord {
-            why: Some("of a cancelled job only the steps come, through its log".into()),
+            why: Some("its record did not arrive, only its steps, through its log".into()),
             ..read::StepRecord::default()
         });
         step.lines.push(line);
@@ -461,6 +471,17 @@ pub fn steps_in_log(log: &str) -> read::RunRecord {
         steps: of.into_values().collect(),
         refused: Vec::new(),
     }
+}
+
+/// `dev ci job-record steps`.
+pub fn steps(a: &StepsArgs) -> Report {
+    steps_for(a, &|name| std::env::var(name).ok())
+}
+
+/// [`steps`] in the job that `get` describes.
+pub(crate) fn steps_for(a: &StepsArgs, get: &dyn Fn(&str) -> Option<String>) -> Report {
+    let text = steps_for_the_log(&a.dir, get);
+    Report::new(json!({"lines": text.lines().count()}), text)
 }
 
 /// `dev ci job-record write`.

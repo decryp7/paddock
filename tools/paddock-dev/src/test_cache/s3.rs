@@ -212,6 +212,14 @@ impl S3Store {
     }
 }
 
+/// The store answered, or not one request of these was: a fact of the step ([`crate::facts`]).
+fn told<E>(tries: usize, begun: std::time::Instant, codes: &[Result<u16, E>]) {
+    if !codes.is_empty() {
+        let answered = codes.iter().any(Result::is_ok);
+        paddock_throttle::programs::tell(crate::facts::service("test-result-store", tries, begun.elapsed(), answered));
+    }
+}
+
 impl Store for S3Store {
     fn delete_many(&self, lookups: &[Lookup]) -> Vec<Result<Option<Record>, StoreError>> {
         let found = self.get_many(lookups);
@@ -260,7 +268,9 @@ impl Store for S3Store {
             .enumerate()
             .map(|(i, l)| (self.url(&rel_path(&l.target, &l.class, &l.key)), self.body_path(i), None, "GET"))
             .collect();
+        let begun = std::time::Instant::now();
         let codes = fetch_each(&blocks, &mut |b| self.run_each(b));
+        told(1, begun, &codes);
         let out = lookups
             .iter()
             .zip(codes)
@@ -316,7 +326,14 @@ impl S3Store {
             ));
         }
         // Per record, never per call: a PUT with no answer or a server error is tried once more alone, and only a record that still fails is lost.
-        let codes = fetch_retrying(&blocks, try_, waits, sleep);
+        let begun = std::time::Instant::now();
+        let mut tries = 0;
+        let mut counted = |b: &[Block]| {
+            tries += 1;
+            try_(b)
+        };
+        let codes = fetch_retrying(&blocks, &mut counted, waits, sleep);
+        told(tries, begun, &codes);
         for i in 0..records.len() {
             let _ = std::fs::remove_file(up(i));
             let _ = std::fs::remove_file(self.body_path(i));

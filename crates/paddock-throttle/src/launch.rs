@@ -24,7 +24,9 @@
 //! tree is large. The record is written on a thread of its own.
 
 mod builds;
+mod local;
 mod machine;
+mod observe;
 mod output;
 mod record;
 mod tree;
@@ -36,7 +38,10 @@ use crate::programs::{
     PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Span, Start, Title, Unread, Used,
     Work, file_of, read,
 };
+use local::Local;
+pub use local::{LocalFacts, local_file_of, read_local};
 use machine::Machine;
+pub use observe::{Observer, Observing};
 pub use output::say;
 use output::{Ends, Output};
 use paddock_proc::{Looker, ProcessId, Supervised, TreeTotals, kill_tree, pass_on, program_name};
@@ -94,6 +99,8 @@ pub struct Record {
     pub listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// The key of the step's result.
     pub key: Option<KeyOf>,
+    /// The command line, masked, for the file that stays on this machine ([`local_file_of`]). `None` in CI, and for every record that is sent.
+    pub local: Option<String>,
 }
 
 /// How a step ended.
@@ -185,6 +192,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         named,
         path,
         facts,
+        local,
     } = ready;
     let clock = SystemClock;
     ends.give(&mut command);
@@ -212,27 +220,20 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     };
     let eyes = child.looker().zip(span).map(|(looker, span)| {
         let root = looker.root();
-        writer.line(&Line {
-            at: clock.now_micros(),
-            place: place(span.clone()),
-            event: Event::StepStart(
-                Start {
-                    program: named.clone(),
-                    process: root,
-                },
-                work,
-            ),
-        });
+        writer.line(&first(place(span.clone()), named.clone(), root, work));
         Watcher {
             looker,
             program: named,
             place: place(span),
             sample: record.sample,
             listed: Arc::clone(&record.listed),
-            output: Arc::clone(&output),
+            printed: Arc::clone(&output) as Arc<dyn Printed>,
             facts,
             key: record.key,
             writer,
+            local: record
+                .local
+                .and_then(|c| Local::start(&local, &c, clock.now_micros())),
         }
         .start()
     });
@@ -343,35 +344,66 @@ fn file_name(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
 
-/// What a recorded step needs before anything of it is touched.
-struct Ready {
+/// The step's first line.
+fn first(place: Place, program: Program, process: ProcessId, work: Work) -> Line {
+    let event = Event::StepStart(Start { program, process }, work);
+    Line {
+        at: SystemClock.now_micros(),
+        place,
+        event,
+    }
+}
+
+/// What a step needs of the disk to be recorded.
+struct Files {
     writer: Writer,
-    output: Arc<Output>,
-    ends: Ends,
     /// The command's name as the record may write it.
     named: Program,
     /// The step's record.
     path: PathBuf,
     /// The file the step's tools write their facts to: beside the record.
     facts: PathBuf,
+    /// The file that stays on this machine.
+    local: PathBuf,
+}
+
+fn files(record: &Record, program: &str, span: &Span) -> Result<Files, String> {
+    let path = file_of(&record.folder, &record.trace, span);
+    Ok(Files {
+        writer: Writer::start(record::make(&path)?)
+            .map_err(|e| format!("no thread for its record: {e}"))?,
+        named: Program::of(file_name(program), |p| (record.listed)(p)),
+        facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
+        local: local_file_of(&record.folder, &record.trace, span),
+        path,
+    })
+}
+
+/// What a recorded step needs before anything of it is touched.
+struct Ready {
+    writer: Writer,
+    output: Arc<Output>,
+    ends: Ends,
+    named: Program,
+    path: PathBuf,
+    facts: PathBuf,
+    local: PathBuf,
 }
 
 fn prepare(record: &Record, program: &str, span: Option<&Span>) -> Result<Ready, String> {
     let span = span.ok_or("this process cannot read its own start")?;
-    let path = file_of(&record.folder, &record.trace, span);
     let (output, ends) =
         Output::start().map_err(|e| format!("no pipe or thread for its output: {e}"))?;
-    let named = Program::of(file_name(program), |p| (record.listed)(p));
     // Last, so that a step that is not recorded leaves no file behind.
-    let writer = Writer::start(record::make(&path)?)
-        .map_err(|e| format!("no thread for its record: {e}"))?;
+    let f = files(record, program, span)?;
     Ok(Ready {
-        writer,
+        writer: f.writer,
         output: Arc::new(output),
         ends,
-        named,
-        facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
-        path,
+        named: f.named,
+        path: f.path,
+        facts: f.facts,
+        local: f.local,
     })
 }
 
@@ -472,6 +504,23 @@ fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// What a step has printed so far, as far as the looks need it.
+trait Printed: Send + Sync {
+    /// The bytes.
+    fn bytes(&self) -> u64;
+    /// What its lines say about a build.
+    fn build(&self, listed: &dyn Fn(&str) -> bool) -> Option<crate::programs::Build>;
+}
+
+impl Printed for Output {
+    fn bytes(&self) -> u64 {
+        Output::bytes(self)
+    }
+    fn build(&self, listed: &dyn Fn(&str) -> bool) -> Option<crate::programs::Build> {
+        self.builds.fact(listed)
+    }
+}
+
 /// The thread that looks at the step's processes.
 struct Watcher {
     looker: Looker,
@@ -480,10 +529,11 @@ struct Watcher {
     place: Place,
     sample: Duration,
     listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    output: Arc<Output>,
+    printed: Arc<dyn Printed>,
     facts: PathBuf,
     key: Option<KeyOf>,
     writer: Writer,
+    local: Option<Local>,
 }
 
 /// What the watcher is asked for.
@@ -599,6 +649,9 @@ impl Watcher {
                 let sample = machine.sample(tree.cpu_micros());
                 self.line(SystemClock.now_micros(), Event::Sample(sample));
             }
+            if let Some(local) = &mut self.local {
+                local.look(SystemClock.now_micros(), &tree.known());
+            }
             wait = LOOK.max(begun.elapsed() * LOOK_PART);
         };
         let (end, say) = finish;
@@ -607,11 +660,11 @@ impl Watcher {
         }
         mark("key-there");
         self.take_facts();
-        if let Some(build) = self.output.builds.fact(|p| (self.listed)(p)) {
+        if let Some(build) = self.printed.build(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }
         let at = SystemClock.now_micros();
-        let output = self.output.bytes();
+        let output = self.printed.bytes();
         let rest = Rest {
             left: &end.left,
             outcome: end.left_as,
@@ -636,7 +689,7 @@ impl Watcher {
             at: SystemClock.now_micros(),
             passed_ms: ms(passed),
             rows: &rows,
-            output: self.output.bytes(),
+            output: self.printed.bytes(),
         });
         self.write(said);
     }
@@ -646,7 +699,7 @@ impl Watcher {
         let mut bytes = Vec::new();
         let most = u64::try_from(MAX_BYTES)
             .unwrap_or(u64::MAX)
-            .saturating_mul(2);
+            .saturating_add(1);
         let Ok(file) = std::fs::File::open(&self.facts) else {
             return;
         };
@@ -655,10 +708,17 @@ impl Watcher {
                 "the facts of this step's tools cannot be read: {e}"
             ));
         }
+        if bytes.len() > MAX_BYTES {
+            say(&format!(
+                "a tool wrote more than {MAX_BYTES} bytes of facts; what comes after them is not in the record"
+            ));
+        }
         let facts = read::read_facts(&bytes);
         self.writer.lost(facts.lost);
+        let until = Instant::now() + LAST_LINES;
         for f in facts.facts {
-            self.line(f.at, Event::Fact(f.fact));
+            let line = f.at_place(self.place.clone());
+            self.writer.fact(&line, until);
         }
         // It lies beside the record in the job's own folder; one that stays is cleared with it.
         let _ = std::fs::remove_file(&self.facts);

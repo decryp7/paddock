@@ -146,7 +146,7 @@ impl Writer {
     /// `step.end` and `record.end`; both always have room.
     fn close(&mut self, secs: f64, end: End) -> &str {
         assert!(self.own(secs, Event::StepEnd(end)) && self.own(secs, self.room.end()));
-        assert!(self.file.len() <= MAX_BYTES, "{}", self.file.len());
+        assert!(self.file.len() <= WAITING, "{}", self.file.len());
         &self.file
     }
 
@@ -1058,10 +1058,10 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
     small(900);
     let file = |pid: u32| file_of(dir.path(), &trace, &Span::step(process(pid), 1));
     std::fs::write(file(1), "").unwrap();
-    // Larger than all files of a run together may be, and first by its name.
+    // Larger than a reader takes, and first by its name.
     std::fs::File::create(file(2))
         .unwrap()
-        .set_len(MAX_RUN_BYTES + 1)
+        .set_len(MAX_BYTES as u64 + 1)
         .unwrap();
     std::fs::write(file(3), LINUX.replace("\"V\":1", "\"V\":2")).unwrap();
     std::fs::create_dir(file(4)).unwrap();
@@ -1088,27 +1088,6 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
             "{say}: {refused:?}"
         );
     }
-
-    let dir = tempfile::tempdir().unwrap();
-    let many = |pids: std::ops::Range<u32>| {
-        for pid in pids {
-            let mut w = Writer::new(RUN, None, pid, "small", None);
-            w.begin(1.0, "npm", 1, Work::Other);
-            w.close(2.0, fine());
-            w.save(dir.path());
-        }
-        read_folder(dir.path(), &trace).unwrap()
-    };
-    let max = MAX_FILES as u32;
-    let full = many(1_000..1_000 + max);
-    assert_eq!((full.steps.len(), full.refused.len()), (MAX_FILES, 0));
-    let over = many(1_000 + max..1_002 + max);
-    assert_eq!(over.steps.len(), MAX_FILES);
-    assert!(
-        over.refused[0].starts_with("2 of 258 files are past"),
-        "{:?}",
-        over.refused
-    );
 }
 
 fn busy() -> Writer {
@@ -1165,6 +1144,41 @@ fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
             .iter()
             .any(|p| p.start.process.pid() == first.pid())
     );
+}
+
+#[test]
+fn a_disk_that_keeps_up_loses_no_line_however_many_there_are() {
+    let mut w = busy();
+    // Far more than may wait at once.
+    for n in 0..30_000 {
+        let line = Line {
+            at: at(1.0),
+            place: w.place.clone(),
+            event: sample(),
+        };
+        let text = line.text();
+        assert!(w.room.takes(&line, &text), "line {n}");
+        w.room.written(Room::share(&line), text.len() + 1);
+    }
+    for pid in 100..20_100 {
+        for event in [
+            Event::ProgramStart(named("node", process(pid))),
+            Event::ProgramEnd(fine()),
+        ] {
+            let line = Line {
+                at: at(1.0),
+                place: w.place.program(process(pid), &w.place.span),
+                event,
+            };
+            let text = line.text();
+            assert!(w.room.takes(&line, &text), "{pid}");
+            w.room.written(Room::share(&line), text.len() + 1);
+        }
+    }
+    let Event::RecordEnd { lines, dropped } = w.room.end() else {
+        panic!()
+    };
+    assert_eq!((lines, dropped), (1 + 30_000 + 40_000, 0));
 }
 
 #[test]
@@ -1310,12 +1324,6 @@ fn a_missing_line_a_missing_end_and_a_cut_file_are_not_whole() {
         assert!(!step(&LINUX[..cut]).whole(), "cut at {cut}");
     }
     assert!(read("").unwrap_err().contains("empty"));
-    let large = read_step(
-        &id("t"),
-        &Span::step(process(1), 1),
-        &vec![b' '; MAX_BYTES + 1],
-    );
-    assert!(large.unwrap_err().contains("more than"));
     assert_eq!(
         Line::parse(&vec![b' '; MAX_LINE + 1]),
         Err(Refusal::TooLong(MAX_LINE + 1))
@@ -1356,24 +1364,6 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
     assert!(
         refused[2].contains("version 2") && refused[2].contains("version 1"),
         "{refused:?}"
-    );
-}
-
-#[test]
-fn every_line_of_a_facts_file_that_is_too_large_is_counted() {
-    let one = FACTS.lines().next().unwrap();
-    let all = 2 * MAX_BYTES / (one.len() + 1);
-    let got = read_facts(format!("{one}\n").repeat(all).as_bytes());
-    assert_eq!(
-        got.facts.len(),
-        MAX_BYTES / (one.len() + 1),
-        "nothing past the limit is read"
-    );
-    assert_eq!(got.facts.len() as u64 + got.lost, all as u64);
-    assert!(
-        got.refused.last().unwrap().contains("lines past"),
-        "{:?}",
-        got.refused
     );
 }
 

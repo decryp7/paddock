@@ -82,6 +82,8 @@ impl Recorder {
             sample: self.settings.sample,
             listed: Arc::new(move |program| settings.kind_of(program).is_some()),
             key: Some(Box::new(move || tree_key(&root, &title, &argv, &dir))),
+            // This record is sent to the server: it never has the command line (decision 1677 of 2026-12-23).
+            local: None,
         }
     }
 }

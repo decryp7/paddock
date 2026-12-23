@@ -72,6 +72,8 @@ pub struct Settings {
     pub workflow: String,
     /// The step that notes which test results a cache may use later; empty when there is none.
     pub record_step: String,
+    /// Words of a warning, in lower case, that say a helper which should be live is not.
+    pub helpers: Vec<String>,
     /// The jobs whose work one cache could save: the group's name, then the jobs' ids in the workflow file.
     pub groups: BTreeMap<String, Vec<String>>,
     /// What a job does from the line of its log on that a pattern matches: (kind, pattern).
@@ -140,6 +142,7 @@ impl Settings {
         let mut judge = Section::open(&mut file, "judge")?;
         let mut kinds = Section::open(&mut file, "kinds")?;
         let mut why = Section::open(&mut file, "why")?;
+        let warnings = Section::open(&mut file, "warnings")?;
         let groups = Section::open(&mut file, "groups")?;
         let phases = Section::open(&mut file, "phases")?;
         if let Some(k) = file.keys().next() {
@@ -168,6 +171,10 @@ impl Settings {
             record_step: match why.take("record_step")? {
                 Value::String(w) => w,
                 _ => return Err("`record_step` in `[why]` must be a step's name".into()),
+            },
+            helpers: match lists(&warnings)?.as_slice() {
+                [(k, words)] if k == "helpers" => words.iter().map(|w| w.to_lowercase()).collect(),
+                _ => return Err("`[warnings]` holds `helpers` and nothing else".into()),
             },
             groups: lists(&groups)?.into_iter().collect(),
             phases: lists(&phases)?
@@ -242,7 +249,7 @@ fn programs(section: &mut Section<'_>) -> Result<BTreeMap<String, Kind>, String>
 mod tests {
     use super::*;
 
-    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
+    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[warnings]\nhelpers = [\"no cache\"]\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
 
     #[test]
     fn the_file_gives_the_settings_and_a_programs_kind() {

@@ -20,6 +20,7 @@ modules = [
     "ci_server",
     "cmd_scan",
     "curl_config",
+    "facts",
     "full_tree",
     "gate_rows",
     "git",

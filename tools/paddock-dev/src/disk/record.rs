@@ -46,6 +46,15 @@ impl Kind {
     }
 }
 
+/// A size the folder had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Measured {
+    /// Bytes on disk.
+    pub bytes: u64,
+    /// When, seconds since the epoch.
+    pub at: u64,
+}
+
 /// The contents of `.paddock-owner.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -65,6 +74,8 @@ pub struct Record {
     pub repo: String,
     /// For a build folder, the worktree it serves (empty when none).
     pub link: String,
+    /// Its size when it was last measured whole ([`super::grown`]); `None` when it never was.
+    pub measured: Option<Measured>,
 }
 
 impl Record {
@@ -80,6 +91,7 @@ impl Record {
             last_used: now,
             repo: String::new(),
             link: String::new(),
+            measured: None,
         }
     }
 
@@ -101,9 +113,12 @@ impl Record {
             out.push('"');
             out
         };
+        let measured = self.measured.map_or_else(String::new, |m| {
+            format!("bytes = {}\nmeasured = {}\n", m.bytes, q(&format_utc(m.at)))
+        });
         format!(
             "# Written by `./dev` (disk tracking). Safe to delete; `./dev disk adopt` can write it again.\n\
-             version = 1\nkind = {}\nowner = {}\nbranch = {}\nhead = {}\ncreated = {}\nlast_used = {}\nrepo = {}\nlink = {}\n",
+             version = 1\nkind = {}\nowner = {}\nbranch = {}\nhead = {}\ncreated = {}\nlast_used = {}\nrepo = {}\nlink = {}\n{measured}",
             q(self.kind.word()),
             q(&self.owner),
             q(&self.branch),
@@ -130,6 +145,13 @@ impl Record {
             last_used: time("last_used")?,
             repo: s("repo"),
             link: s("link"),
+            // A size is only a comparison: one that cannot be read is none, and the record stays good.
+            measured: table
+                .get("bytes")
+                .and_then(toml::Value::as_integer)
+                .and_then(|b| u64::try_from(b).ok())
+                .zip(parse_utc(&s("measured")))
+                .map(|(bytes, at)| Measured { bytes, at }),
         })
     }
 }
@@ -202,6 +224,7 @@ mod tests {
             last_used: 1_700_000_500,
             repo: "/r/.git".into(),
             link: String::new(),
+            measured: Some(Measured { bytes: 7, at: 86_400 }),
         }
     }
 

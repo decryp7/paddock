@@ -515,7 +515,16 @@ impl<'a> Client<'a> {
     /// Every job created from `from` to `to` (microseconds), of every run, from the server's one list of all jobs: a bulk read, so a
     /// window costs its pages and a short search for the first of them, never a request per run.
     pub fn jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        let raw = self.window("jobs", "jobs", false, from, to)?;
+        self.listed("", from, to)
+    }
+
+    /// The failed ones of them. The server itself leaves the others out, so weeks cost a few pages.
+    pub fn failed_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        self.listed("status=failure&", from, to)
+    }
+
+    fn listed(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        let raw = self.window(&format!("jobs?{query}"), "jobs", false, from, to)?;
         Ok(raw
             .iter()
             .map(|j| ListedJob {
@@ -528,18 +537,18 @@ impl<'a> Client<'a> {
 
     /// Every run created from `from` to `to` (microseconds), read as [`Client::jobs_between`] reads the jobs.
     pub fn runs_between(&mut self, from: i64, to: i64) -> Result<Vec<RunInfo>, String> {
-        let raw = self.window("runs", "workflow_runs", true, from, to)?;
+        let raw = self.window("runs?", "workflow_runs", true, from, to)?;
         Ok(raw.iter().map(RunInfo::from_json).collect())
     }
 
-    /// The items of `list` created from `from` to `to`, oldest first. The server sorts its lists by id, which is the order of creation:
+    /// The items of `list` (the path with its `?` and its own filters) created from `from` to `to`, oldest first. The server sorts its lists by id, which is the order of creation:
     /// `newest_first` says from which end.
     fn window(&mut self, list: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<Vec<Value>, String> {
-        let base = format!("{}/{list}?limit=50&page=", self.api());
+        let base = format!("{}/{list}limit=50&page=", self.api());
         let first = self.http.get_json(&format!("{base}1"), &self.token)?;
         let pages = first["total_count"]
             .as_u64()
-            .ok_or_else(|| format!("the server's list of {list} has no `total_count`"))?
+            .ok_or_else(|| format!("the server's list of {key} has no `total_count`"))?
             .div_ceil(50);
         // Places count from the oldest page, whatever end the server begins at.
         let page = |place: u64| if newest_first { pages + 1 - place } else { place };
@@ -572,7 +581,7 @@ impl<'a> Client<'a> {
         for place in (low..=pages).step_by(usize::try_from(TOGETHER).unwrap_or(1)) {
             if place - low > MAX_PAGES {
                 return Err(format!(
-                    "the window holds more than {} {list}: ask for fewer landings",
+                    "the window holds more than {} {key}: ask for fewer landings",
                     MAX_PAGES * 50
                 ));
             }

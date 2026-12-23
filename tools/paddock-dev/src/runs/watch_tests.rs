@@ -1,0 +1,176 @@
+// ci-runs-reader: the tests serve invented runs through the one Gitea reader; no pass/fail verdict on a commit
+//! `runs watch`: a command that really runs under a log, and an invented CI.
+
+use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
+use crate::ci_runs::client::Client;
+use crate::ci_runs::testutil::Fake;
+use paddock_proc::ProcessId;
+use paddock_throttle::capture::{Keep, RunEnd, RunLog, Stream, record_of};
+use paddock_throttle::launch::{By, LocalFacts, Observer, Record};
+use paddock_throttle::mask::Secrets;
+use paddock_throttle::programs::{Id, Title, Work};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// 2026-12-23T10:00:00Z.
+const START: i64 = 1_798_020_000_000_000;
+
+#[test]
+fn a_command_is_shown_while_it_runs_and_not_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path();
+    let make = |agent: &str| RunLog::create("land-1", runs, agent, "20261223T100000.000Z", "x", Keep::Masked(Secrets::default())).unwrap();
+    let end = RunEnd {
+        exit: 0,
+        seconds: 1.0,
+        hung: false,
+        class: None,
+        quiet_max_secs: None,
+    };
+    make("over").finish("", &end);
+    let log = make("pre-push-5");
+    let record = Record {
+        folder: record_of(log.path()),
+        trace: Id::new("land-1").unwrap(),
+        parent: None,
+        job: None,
+        sample: Duration::from_secs(5),
+        listed: Arc::new(|_| true),
+        key: None,
+        local: Some("cargo test --token ***".into()),
+    };
+    let me = ProcessId::of(std::process::id()).unwrap();
+    let step = Observer::new(record, "cargo").unwrap();
+    let step = step.start(me, Title::given(Some("pre-push-5")), Work::Test, Arc::default());
+    log.write(Stream::Out, b"building\nhalf a li");
+    let mut watcher = Watcher::default();
+    let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {
+        let all = watcher.look(runs).unwrap();
+        all.first().is_some_and(|l| l.cores.is_some() && l.said.is_some()).then_some(all)
+    });
+    assert_eq!(found.len(), 1, "one is over: {found:?}");
+    let l = &found[0];
+    assert_eq!((l.agent.as_str(), l.run.as_str(), l.start), ("pre-push-5", "land-1", START));
+    assert_eq!(l.facts.command.as_deref(), Some("cargo test --token ***"));
+    assert_eq!(
+        l.said.as_ref().map(|s| s.1.as_str()),
+        Some("building"),
+        "a line is shown when it is whole"
+    );
+    step.finish(None, By::Itself).unwrap();
+    log.finish("", &end);
+    drop(log);
+    assert_eq!(watcher.look(runs).unwrap(), []);
+    assert!(watcher.look(&runs.join("none")).unwrap_err().contains("cannot be read"));
+}
+
+#[test]
+fn a_landing_is_shown_only_while_its_own_process_lives() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |id: &str, at: &str| {
+        let folder = dir.path().join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let line = json!({"@t": at, "SessionId": id, "Event": "start", "EventId": "a", "Step": "wait", "Branch": "x"});
+        std::fs::write(folder.join("events.clef"), line.to_string()).unwrap();
+    };
+    assert_eq!(landing(dir.path()), None);
+    let me = std::process::id();
+    let id = format!("land-20990101000000-{me}");
+    put(&id, "2099-01-01T00:00:00Z");
+    let found = landing(dir.path()).unwrap();
+    assert_eq!((found.id, found.steps[0].0.as_str()), (id, "wait"));
+    // The same number, but this process began after that landing did.
+    put(&format!("land-20990101000001-{me}"), "2001-01-01T00:00:00Z");
+    assert_eq!(landing(dir.path()), None);
+}
+
+const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+
+fn runs() -> Vec<CiRun> {
+    let mut f = Fake::default();
+    let run = |id: u64| json!({"id": id, "path": "ci.yml@refs/heads/x", "head_branch": "x", "status": "in_progress"});
+    f.json(
+        &format!("{API}/runs?status=in_progress&limit=50&page=1"),
+        json!({"total_count": 1, "workflow_runs": [run(8)]}),
+    );
+    f.json(
+        &format!("{API}/runs?status=queued&limit=50&page=1"),
+        json!({"total_count": 1, "workflow_runs": [run(7)]}),
+    );
+    let job = |id: u64, name: &str, conclusion: &str, started: Value, steps: Value| json!({"id": id, "name": name, "conclusion": conclusion, "status": "x", "started_at": started, "steps": steps});
+    let step = |name: &str, from: &str, to: Value| json!({"name": name, "started_at": from, "completed_at": to});
+    let at = |t: &str| format!("2026-12-23T{t}Z");
+    let jobs = [
+        job(1, "docs", "success", json!(at("10:00:00")), json!([])),
+        job(2, "lint", "failure", json!(at("10:00:00")), json!([])),
+        job(
+            3,
+            "crate (windows)",
+            "",
+            json!(at("10:01:00")),
+            json!([
+                step("Setup", &at("10:01:00"), json!(at("10:02:00"))),
+                step("Tests", &at("10:02:00"), Value::Null)
+            ]),
+        ),
+        job(4, "bundle", "", Value::Null, json!([])),
+    ];
+    f.json(
+        &format!("{API}/runs/8/jobs?limit=50&page=1"),
+        json!({"total_count": 4, "jobs": jobs}),
+    );
+    ci(&mut Client::new(&mut f, "https://gitea.invalid", "example/paddock", "x")).unwrap()
+}
+
+#[test]
+fn the_view_says_what_runs_since_when_and_what_it_said_last() {
+    let local = Local {
+        agent: "pre-push-5".into(),
+        start: START,
+        facts: LocalFacts {
+            command: Some("cargo nextest run".into()),
+            cores: vec![("browser".into(), 1.3)],
+            bytes: vec![("browser".into(), 3 << 30)],
+        },
+        programs: [("rustc".to_string(), 8), ("cargo".to_string(), 1)].into(),
+        cores: Some(3.44),
+        said: Some((START + 176_000_000, "Compiling x".into())),
+        ..Local::default()
+    };
+    let view = View {
+        local: Ok(vec![local]),
+        landing: Some(Landing {
+            id: "land-1".into(),
+            steps: vec![("wait".into(), "x".into(), START)],
+        }),
+        ci: Some((START + 170_000_000, Ok(runs()))),
+    };
+    let want = [
+        "this machine, running: 1",
+        "  pre-push-5  3m00s  3.4 cores  cargo nextest run",
+        "    runs: cargo, rustc x8",
+        "    said 4.0s ago: Compiling x",
+        "  other programs, cores: browser 1.3",
+        "  other programs, memory: browser 3.0 GiB",
+        "landing land-1",
+        "  wait (x) for 3m00s",
+        "CI, asked 10.0s ago, running: 2",
+        "  run 7  ci.yml on x: not measured: the server has no jobs of it",
+        "  run 8  ci.yml on x: 2 of 4 jobs over, 1 run, 1 wait",
+        "    not green: lint (./dev runs log 8 --errors)",
+        "    crate (windows)  2m00s  Tests for 1m00s",
+    ];
+    assert_eq!(view.text(START + 180_000_000), want);
+    let none = View {
+        local: Err("x cannot be read".into()),
+        landing: None,
+        ci: Some((START, Err("away".into()))),
+    };
+    assert_eq!(
+        none.text(START),
+        ["this machine: not measured: x cannot be read", "CI: not measured: away"]
+    );
+    assert_eq!(view.json()["ci"]["runs"][1]["jobs"][2]["step"], "Tests");
+    assert_eq!(stamp("20261223T100000.000Z"), Some(START));
+}

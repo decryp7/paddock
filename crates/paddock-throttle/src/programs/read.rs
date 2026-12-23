@@ -10,11 +10,6 @@ use paddock_proc::ProcessId;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The most files of one run that are read, and the most bytes in all of them: a landing has about a hundred steps.
-pub const MAX_FILES: usize = 256;
-/// See [`MAX_FILES`].
-pub const MAX_RUN_BYTES: u64 = 64 << 20;
-
 /// The record of one step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StepRecord {
@@ -134,16 +129,10 @@ fn foreign(own: &Place, line: &Line) -> Option<&'static str> {
 }
 
 /// The step of one file, which stands in the folder of the run `trace` under the name of `span`. `Err` when nothing in it can be used: it
-/// is empty or too large, or a line has another format version.
+/// is empty, or a line has another format version.
 pub fn read_step(trace: &Id, span: &Span, bytes: &[u8]) -> Result<StepRecord, String> {
     if bytes.is_empty() {
         return Err("the file is empty".into());
-    }
-    if bytes.len() > MAX_BYTES {
-        return Err(format!(
-            "the file has {} bytes, more than {MAX_BYTES}",
-            bytes.len()
-        ));
     }
     let (mut step, mut seen) = (StepRecord::default(), Seen::default());
     for (n, text) in lines(bytes) {
@@ -310,8 +299,7 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
         }
     }
     spans.sort();
-    let (mut left, total) = (MAX_RUN_BYTES, spans.len());
-    for (n, span) in spans.iter().enumerate() {
+    for span in &spans {
         let path = file_of(folder, trace, span);
         // Not a link and not a folder; its size is looked at before it is read.
         let size = match std::fs::symlink_metadata(&path) {
@@ -321,7 +309,6 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
                 continue;
             }
         };
-        // By its own size first: one huge file must not use up the room of the others.
         if size > MAX_BYTES as u64 {
             out.refused.push(format!(
                 "{}: the file has {size} bytes, more than {MAX_BYTES}",
@@ -329,11 +316,6 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
             ));
             continue;
         }
-        if n >= MAX_FILES || size > left {
-            out.refused.push(format!("{} of {total} files are past the limit of {MAX_FILES} files or {MAX_RUN_BYTES} bytes", total - n));
-            break;
-        }
-        left -= size;
         let step = std::fs::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|b| read_step(trace, span, &b));
@@ -352,30 +334,20 @@ pub struct Facts {
     pub facts: Vec<FactLine>,
     /// Why a line was refused, for the launcher's own log.
     pub refused: Vec<String>,
-    /// Every line that is not in `facts`: the refused ones and those past [`MAX_BYTES`]. The launcher adds it to `Dropped`.
+    /// Every line that is not in `facts`: the refused ones. The launcher adds it to `Dropped`.
     pub lost: u64,
 }
 
-/// The facts of a facts file. Of one larger than [`MAX_BYTES`] the lines that begin and end below it are read, the others counted.
+/// The facts of a facts file.
 pub fn read_facts(bytes: &[u8]) -> Facts {
     let mut out = Facts::default();
-    let (mut end, mut past) = (0, 0);
     for (n, text) in lines(bytes) {
-        end += text.len() + 1;
-        if end > MAX_BYTES {
-            past += 1;
-            continue;
-        }
         match FactLine::parse(text) {
             Ok(f) => out.facts.push(f),
             Err(e) => out.refused.push(format!("line {n}: {e}")),
         }
     }
-    out.lost = past + out.refused.len() as u64;
-    if past > 0 {
-        out.refused
-            .push(format!("{past} lines past {MAX_BYTES} bytes"));
-    }
+    out.lost = out.refused.len() as u64;
     out
 }
 

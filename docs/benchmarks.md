@@ -5241,4 +5241,27 @@ macOS 27.3, about 1,150 processes). Medians; "processor" is the launcher and the
 - A step costs 0.05 to 0.08 s once, and about 3 ms of processor time for each second it runs (0.3 % of one core). Above 8 s that is less than 1 %.
 - 4,000 programs cost no more than that: 0.09 s, the start included. Their row gives the shortest run of each side, because other work on the machine
   moved the medians of four rounds by -15 % to +27 % in both directions.
-- **Linux and Windows: not measured.** They need a CI trial.
+- Linux and Windows: the next block.
+
+## The start of a CI step's launcher, and recording on against off (2026-12-23, feat/ci-shim-2)
+
+**The start.** `git --version` through `./dev ci step`, trial run 11815, medians of six on each system. Before: through the `./dev` script, which looks for
+the right tool each time. After: the tool the job pinned is started itself.
+
+| System | Recording on: before, after | Recording off: before, after |
+|---|---|---|
+| Windows | 4.42 s, 0.58 s | 3.97 s, 0.25 s |
+| macOS | 0.43 s, 0.09 s | 0.37 s, 0.03 s |
+| Linux | 0.15 s, 0.18 s | 0.17 s, 0.15 s |
+
+Then what a step left behind was asked of its process group and not of the whole machine (4dd98a9107): on the Mac a recorded step went from 76 ms to 31 to 33 ms, 13 ms
+of it its own processor time. A recorded step ends in 105 to 115 ms on Windows (runs 11827 and 11829) and in 21 to 29 ms on Linux (run 11828).
+
+**Recording on against off,** the same tests of `crates/` on the same tree in run 11815, six runs of each: Linux -0.7 %, macOS +8.1 %, Windows +11.8 %. The runs of one
+side were 64.6 to 86.6 s (off) and 67.4 to 98.5 s (on) on Windows, so the spread is larger than the difference. In run 11820 (Windows, eight of each) 150 programs one after
+the other took 8.48 s off and 8.70 s on (+2.6 %), 480 in parallel about 4.29 s and 4.6 s (+7 %).
+
+**What the launcher itself uses on Windows** (run 11829): 0.05 to 0.13 s of processor time for a short step, 0.14 to 0.20 s for the 150 programs in a row (about 2.5 % of
+the time), 0.17 to 0.22 s for the 480 in parallel, 0.30 to 0.36 s for 20 quiet seconds. This does not hold what Windows does on its behalf.
+
+**A folder's size** at the end of a push: 14 GiB of build folder in 0.5 s on the Mac (`du`, one run, the folder just used).

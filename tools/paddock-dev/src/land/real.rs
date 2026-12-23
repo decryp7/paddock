@@ -1070,6 +1070,16 @@ impl Ports for Real {
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.text().contains(&format!("run {run} finished:")) {
+            // For the reader only: a summary that cannot be made stops no landing.
+            match self.own(
+                &format!("warnings-{run}"),
+                &wt,
+                &["runs", "log", &run.to_string(), "--warnings"],
+                Duration::from_secs(120),
+            ) {
+                Ok(said) => eprintln!("{}", said.text().trim_end()),
+                Err(why) => eprintln!("land: the warnings of run {run} cannot be shown: {why}"),
+            }
             Ok(())
         } else {
             Err(ran.why("wait --ci-run"))

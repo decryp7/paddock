@@ -23,7 +23,7 @@ fn env(w: &World) -> Vec<(String, String)> {
 
 fn run_logs(w: &World, agent: &str) -> Vec<PathBuf> {
     std::fs::read_dir(dev_targets(w).join("runs").join(agent))
-        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect())
         .unwrap_or_default()
 }
 
@@ -164,4 +164,96 @@ fn a_silent_but_busy_command_is_not_hung() {
     ));
     assert_eq!(code, exit::RUN_LIMIT, "ended by the run limit, not as hung: {e}");
     assert!(!e.contains("hung:"), "{e}");
+}
+
+/// A variable whose name says that its value is a secret, put together so that no file holds one.
+fn secret() -> (String, String) {
+    (["DEPLOY", "TOKEN"].join("_"), ["value", "of", "the", "test"].join("-"))
+}
+
+/// Everything below `dir`, as path and text.
+fn below(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok) {
+        if e.path().is_dir() {
+            out.extend(below(&e.path()));
+        } else {
+            out.push((e.path(), String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned()));
+        }
+    }
+    out
+}
+
+/// Runs a stand-in that says the secret, with the secret and a telling word on its command line.
+fn say_secret(w: &World, more: &[&str], set: &[(&str, &str)]) -> (String, Vec<(PathBuf, String)>) {
+    let (name, value) = secret();
+    let talker = StandIn::new(&bin(w), "talker")
+        .stdout(&format!("the value is {value}!"))
+        .install()
+        .expect("stand-in");
+    let prog = talker.program().to_string_lossy().into_owned();
+    let mut args = vec!["run", "--no-gate"];
+    args.extend(more);
+    args.extend(["a", "--", &prog, "telling-word", &value]);
+    let mut e = env(w);
+    e.push((name, value.clone()));
+    e.extend(set.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (code, out, err) = heavy_out(w, &args, &e);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains(&value), "the caller sees what the command wrote: {out}");
+    let mut files = below(&w.path(""));
+    files.retain(|(p, _)| !p.starts_with(bin(w)));
+    (err, files)
+}
+
+#[test]
+fn a_run_leaves_its_record_and_no_secret_on_the_disk() {
+    let w = World::new();
+    let (err, files) = say_secret(&w, &[], &[("CI", UNSET), ("DEVKIT_RECORD", UNSET)]);
+    let value = secret().1;
+    for (path, text) in &files {
+        assert!(!text.contains(&value), "{}: {text}", path.display());
+    }
+    let of = |what: &str| -> Vec<&String> {
+        let named = |p: &Path| p.file_name().unwrap().to_string_lossy().starts_with(what);
+        files.iter().filter(|(p, _)| named(p)).map(|(_, t)| t).collect()
+    };
+    let (local, programs) = (of("local-"), of("programs-"));
+    assert_eq!((local.len(), programs.len()), (1, 1), "{files:?}\n{err}");
+    assert!(local[0].contains("telling-word"), "{}", local[0]);
+    assert!(
+        !programs[0].contains("telling-word"),
+        "the record that can be sent knows no argument: {}",
+        programs[0]
+    );
+    assert!(programs[0].contains("talker"), "{}", programs[0]);
+}
+
+#[test]
+fn in_ci_and_when_it_is_off_there_is_no_local_record() {
+    for set in [("CI", "true"), ("DEVKIT_RECORD", "0")] {
+        let w = World::new();
+        let (_, files) = say_secret(&w, &[], &[set]);
+        let names: Vec<&PathBuf> = files
+            .iter()
+            .map(|f| &f.0)
+            .filter(|p| p.extension().is_some_and(|e| e == "clef"))
+            .collect();
+        assert_eq!(names, Vec::<&PathBuf>::new(), "{set:?}");
+    }
+}
+
+#[test]
+fn without_a_copy_the_log_says_so_and_holds_none() {
+    let w = World::new();
+    let (_, files) = say_secret(&w, &["--no-copy"], &[]);
+    let logs: Vec<&String> = files
+        .iter()
+        .filter(|(p, _)| p.starts_with(dev_targets(&w)) && p.extension().is_some_and(|e| e == "log"))
+        .map(|f| &f.1)
+        .collect();
+    assert_eq!(logs.len(), 1);
+    assert!(!logs[0].contains("the value is"), "{}", logs[0]);
+    assert!(logs[0].contains("--no-copy"), "{}", logs[0]);
 }

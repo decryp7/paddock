@@ -1,12 +1,12 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of};
+use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, warnings_of};
 use crate::ci_runs::client::Client;
-use crate::ci_runs::job_record::{WriteArgs, write_for};
+use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_proc::{ProcessId, StartTime};
-use paddock_throttle::capture::{RunEnd, RunLog};
+use paddock_throttle::capture::{Keep, RunEnd, RunLog};
 use paddock_throttle::programs::{
     End, Event, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Span, Start, Title, Unread, Used, Work,
 };
@@ -72,13 +72,37 @@ fn red_run() -> Fake {
     serve(&mut f, "failure", &jobs);
     f.log(1, RED_LOG);
     f.log(2, "2026-12-23T10:01:10.0000000Z fine\n");
-    let zip = zip_of_all(&[("record.json", b"{}"), (&file_name(), record(None).as_bytes())], true);
+    let own = json!({
+        "version": 1, "job": "crate (linux)", "run": RUN, "attempt": 1, "status": "failure", "steps": [], "ended": "2026-12-23T10:02:01Z",
+        "metrics": {"cache_hits": 3, "cache_misses": 1, "oom_kill": 1},
+    });
+    let zip = zip_of_all(
+        &[("record.json", own.to_string().as_bytes()), (&file_name(), record(None).as_bytes())],
+        true,
+    );
     f.json(
         &format!("{API}/runs/{RUN}/artifacts"),
         json!({"artifacts": [{"id": 90, "name": "job-record-crate-linux-a1", "expired": false}]}),
     );
     f.zip(&format!("{API}/artifacts/90/zip"), zip);
     f
+}
+
+/// The server's list of failed jobs, of earlier runs: the run, the job's name and its log.
+fn earlier(f: &mut Fake, of: &[(u64, &str, &str)]) {
+    let steps = json!([step("Build", "failure", "10:00:50", "10:02:01")]);
+    let mut jobs = Vec::new();
+    for (run, name, log) in of {
+        let mut j = job(100 + run, name, "failure", steps.clone());
+        j["run_id"] = json!(run);
+        j["created_at"] = json!("2026-12-22T10:00:00Z");
+        jobs.push(j);
+        f.log(100 + run, log);
+    }
+    f.json(
+        &format!("{API}/jobs?status=failure&limit=50&page=1"),
+        json!({"total_count": jobs.len(), "jobs": jobs}),
+    );
 }
 
 fn process(pid: u32) -> ProcessId {
@@ -136,11 +160,13 @@ fn record(cut: Option<usize>) -> String {
     let below = |pid: u32| place.program(process(pid), &place.span);
     for (pid, ms, cpu, left, outcome) in [
         (12, 4000, Ok(3000), Left::Code(0), Outcome::Ok),
-        (13, 60_000, Err(Unread::Gone), Left::Code(1), Outcome::Failed),
+        (13, 72_000, Err(Unread::Gone), Left::Code(1), Outcome::Failed),
     ] {
         events.push((below(pid), Event::ProgramStart(start("rustc", pid))));
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
     }
+    let told = crate::facts::reuse("node-modules", "aa", Ok(None)).unwrap();
+    events.push((place.clone(), Event::Fact(told)));
     events.push((
         place.clone(),
         Event::StepEnd(end(Left::Code(101), Outcome::Failed, 71_000, Ok(65_000))),
@@ -173,6 +199,14 @@ fn wanted(names: &[&str]) -> Vec<String> {
 #[test]
 fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let mut f = red_run();
+    earlier(
+        &mut f,
+        &[
+            (4, "crate (macos)", RED_LOG),
+            (5, "crate (linux)", "2026-12-23T10:01:30.0000000Z error[E0001]: another\n"),
+            (6, "docs", RED_LOG),
+        ],
+    );
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert_eq!(
         text,
@@ -180,6 +214,8 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
+         \x20 SEEN BEFORE in 1 of 2 earlier failed jobs of its name: 4 crate (macos)\n\
+         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
          \x20 all of it: ./dev runs log 7 --job \"crate (linux)\""
     );
@@ -214,6 +250,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         \x20 flaky test: shop::it network::a_refused_connection\n\
         \x20   tests/it/network.rs:506:5:\n\
         \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
+        \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 Build: failed";
     assert!(text.contains(want), "{text}");
     assert_eq!(value["failed"][0]["flakyTests"], json!(["shop::it network::a_refused_connection"]));
@@ -231,7 +268,10 @@ fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     );
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(text.contains("not measured: the server has no log of it"), "{text}");
-    assert!(text.contains("its programs are not measured: it sent no record"), "{text}");
+    assert!(
+        text.contains("its programs are not measured: it sent no record, and the server has no log of it"),
+        "{text}"
+    );
     assert!(
         errors(&mut client(&mut Fake::default()), RUN, &[])
             .unwrap_err()
@@ -244,11 +284,15 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
     let mut f = red_run();
     let (value, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate"])).unwrap();
     let want = "crate (linux)\n\
+        \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
+        \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
-        \x20   rustc x2, 1 failed: longest 1m00s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
+        \x20   node-modules: 1 of 1 reused\n\
+        \x20   rustc x2, 1 failed: longest 1m11s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
         crate (windows)\n\
-        \x20 not measured: it was cancelled, and the server has no log of it\n";
+        \x20 not measured: it sent no record, and the server has no log of it\n";
     assert!(text.starts_with(want), "{text}");
+    assert!(text.contains("Not run, left out by the plan or by a condition: apps\n"), "{text}");
     assert_eq!(value["jobs"][0]["programs"]["steps"][0]["programs"][0]["count"], 2);
 }
 
@@ -259,6 +303,11 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
     let file = d.path().join(file_name());
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, record(None)).unwrap();
+    let env = |name: &str| match name {
+        "GITHUB_RUN_ID" => Some("7".to_string()),
+        "GITHUB_JOB" => Some("crate".to_string()),
+        _ => None,
+    };
     let said = |status: &str| {
         let args = WriteArgs {
             job_name: "crate (windows)".into(),
@@ -269,29 +318,29 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
             attempt: 1,
             output: None,
         };
-        let env = |name: &str| match name {
-            "GITHUB_RUN_ID" => Some("7".to_string()),
-            "GITHUB_JOB" => Some("crate".to_string()),
-            _ => None,
-        };
         write_for(&args, &env).unwrap().text
     };
     assert_eq!(said("failure").lines().count(), 1, "its record is uploaded");
-    let log: String = said("cancelled")
-        .lines()
-        .map(|l| format!("2026-12-23T10:02:00.0000000Z {l}\n"))
-        .collect();
+    let printed = said("cancelled");
+    let steps = StepsArgs {
+        dir: d.path().to_path_buf(),
+    };
+    assert!(
+        printed.ends_with(&steps_for(&steps, &env).text),
+        "an upload that failed prints the same"
+    );
+    let log: String = printed.lines().map(|l| format!("2026-12-23T10:02:00.0000000Z {l}\n")).collect();
     assert!(!log.contains("rustc"), "{log}");
     let mut f = red_run();
     f.log(3, &log);
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
     let want = "crate (windows)\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
-        \x20   its programs are not measured, the record is not whole: of a cancelled job only the steps come, through its log\n";
+        \x20   its programs are not measured, the record is not whole: its record did not arrive, only its steps, through its log\n";
     assert!(text.starts_with(want), "{text}");
     f.log(3, "2026-12-23T10:02:00.0000000Z nothing recorded\n");
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
-    assert!(text.contains("it was cancelled, and its log names no recorded step"), "{text}");
+    assert!(text.contains("it sent no record, and its log names no recorded step"), "{text}");
 }
 
 #[test]
@@ -315,14 +364,17 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     ]
     .join("\n");
     let runs = tempfile::tempdir().unwrap();
-    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T095910.000Z", "sh", 1000).unwrap();
-    log.finish(&RunEnd {
-        exit: 3,
-        seconds: 80.0,
-        hung: false,
-        class: None,
-        quiet_max_secs: None,
-    });
+    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T095910.000Z", "sh", Keep::Off).unwrap();
+    log.finish(
+        "",
+        &RunEnd {
+            exit: 3,
+            seconds: 80.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        },
+    );
     let around = Landing {
         events: &events,
         runs: runs.path(),
@@ -360,7 +412,7 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
         of(runs.path()),
         [first, "09:59:00 local | no log of this machine carries the id land-1"]
     );
-    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T100000.000Z", "sh", 1000).unwrap();
+    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T100000.000Z", "sh", Keep::Off).unwrap();
     let going = "10:00:00 local | pre-push-5: no end written (it still runs, or was killed)";
     let begins = format!("10:00:00 local | pre-push-5 begins: {}", log.path().display());
     assert_eq!(of(runs.path()), [first, &begins, going]);
@@ -431,4 +483,30 @@ fn following_ends_with_the_run_the_time_or_the_reader_and_not_with_a_server_that
         Stopped::Over
     );
     assert_eq!(follow(&mut c, Follow::new(RUN, &[]), &mut || true, &mut |_| false), Stopped::Reader);
+}
+
+#[test]
+fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost() {
+    let mut f = red_run();
+    let at = "2026-12-23T10:00:05.0000000Z";
+    f.log(
+        1,
+        &format!("{at} echo \"::warning::a script's own text\"\n{at} ::warning::slot 3 is busy\n{at} ::warning::the build runs without the compile cache.\n"),
+    );
+    f.log(
+        2,
+        &format!("{at} ::warning file=a.rs,line=1::slot 14 is busy\n{at} ::warning::src/a.rs:12: a check found this\n{at} ::warning::slot 9 is busy\n"),
+    );
+    f.forget_log(3);
+    let helpers = ["without the compile cache".to_string()];
+    let (value, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
+    assert_eq!(
+        text,
+        "2 different warnings:\n\
+         \x20 HELPER NOT LIVE: the build runs without the compile cache., in crate (linux); the compile steps of these jobs took 1m11s\n\
+         \x20 slot 3 is busy (3 times), in crate (linux), docs\n\
+         \x20 and 1 findings of checks about places in the code, in docs\n\
+         \x20 not measured: crate (windows): the server has no log of it"
+    );
+    assert_eq!(value["warnings"][0]["helper"], true);
 }

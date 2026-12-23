@@ -105,6 +105,7 @@ fn real_main() -> i32 {
             cfg.slots = s;
         }
         cfg.verbose |= r.verbose;
+        cfg.copy &= !r.no_copy;
         if let Some(f) = &r.log_file {
             cfg.log_file = Some(f.into());
         }
@@ -192,7 +193,7 @@ fn real_main() -> i32 {
             let req = Request {
                 name: paddock_throttle::timefmt::oneline(&r.name),
                 cwd: paddock_throttle::timefmt::oneline(&cwd_text),
-                cmdline: paddock_throttle::mask::mask_cmd(&r.command),
+                cmdline: paddock_throttle::mask::mask_cmd(&r.command, &h.cfg.secrets),
                 high: r.high,
                 expected_secs: row
                     .as_deref()
