@@ -332,6 +332,23 @@ impl JobTimes {
     }
 }
 
+/// One job of the server's list of all jobs: its times, and the run it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListedJob {
+    /// The run.
+    pub run: u64,
+    /// Which attempt of the run listed it. A new attempt lists every job of the run again, under new ids and with a new `created`, also the
+    /// ones that did not run again: those keep their old start and end.
+    pub attempt: u64,
+    /// Its name, runner, times and steps.
+    pub times: JobTimes,
+}
+
+/// The most pages one bulk read asks for together.
+const TOGETHER: u64 = 8;
+/// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
+const MAX_PAGES: u64 = 200;
+
 /// A time field of `v` in microseconds; `None` when it is missing, empty or not a time (Gitea writes `0001-01-01` for "never").
 fn micros(v: &Value, key: &str) -> Option<i64> {
     let ms = ts(v[key].as_str().unwrap_or(""))?;
@@ -453,13 +470,17 @@ impl<'a> Client<'a> {
 
     /// The text of `path` at commit `sha` (`GET .../raw/<path>?ref=<sha>`); `Ok(None)` when that commit has no such file (404).
     pub fn file_at(&mut self, sha: &str, path: &str) -> Result<Option<String>, String> {
-        let url = format!(
+        let url = self.raw_url(sha, path);
+        self.retry(|c| c.http.get_text(&url, &c.token))
+    }
+
+    fn raw_url(&self, sha: &str, path: &str) -> String {
+        format!(
             "{}/api/v1/repos/{}/raw/{}?ref={sha}",
             self.server.trim_end_matches('/'),
             self.repo,
             encode_path(path)
-        );
-        self.retry(|c| c.http.get_text(&url, &c.token))
+        )
     }
 
     /// Page `page` of the run list (50 a page), an empty page for a missing one.
@@ -489,6 +510,84 @@ impl<'a> Client<'a> {
                 Err(e) => Err(e),
             })
             .collect()
+    }
+
+    /// Every job created from `from` to `to` (microseconds), of every run, from the server's one list of all jobs: a bulk read, so a
+    /// window costs its pages and a short search for the first of them, never a request per run.
+    pub fn jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        let raw = self.window("jobs", "jobs", false, from, to)?;
+        Ok(raw
+            .iter()
+            .map(|j| ListedJob {
+                run: j["run_id"].as_u64().unwrap_or(0),
+                attempt: j["run_attempt"].as_u64().unwrap_or(1),
+                times: JobTimes::from_json(j),
+            })
+            .collect())
+    }
+
+    /// Every run created from `from` to `to` (microseconds), read as [`Client::jobs_between`] reads the jobs.
+    pub fn runs_between(&mut self, from: i64, to: i64) -> Result<Vec<RunInfo>, String> {
+        let raw = self.window("runs", "workflow_runs", true, from, to)?;
+        Ok(raw.iter().map(RunInfo::from_json).collect())
+    }
+
+    /// The items of `list` created from `from` to `to`, oldest first. The server sorts its lists by id, which is the order of creation:
+    /// `newest_first` says from which end.
+    fn window(&mut self, list: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<Vec<Value>, String> {
+        let base = format!("{}/{list}?limit=50&page=", self.api());
+        let first = self.http.get_json(&format!("{base}1"), &self.token)?;
+        let pages = first["total_count"]
+            .as_u64()
+            .ok_or_else(|| format!("the server's list of {list} has no `total_count`"))?
+            .div_ceil(50);
+        // Places count from the oldest page, whatever end the server begins at.
+        let page = |place: u64| if newest_first { pages + 1 - place } else { place };
+        let mut read = |places: &[u64]| -> Result<Vec<Vec<Value>>, String> {
+            let urls: Vec<String> = places.iter().map(|p| format!("{base}{}", page(*p))).collect();
+            let bodies: Result<Vec<Value>, String> = self.http.get_json_many(&urls, &self.token).into_iter().collect();
+            Ok(bodies?
+                .into_iter()
+                .map(|b| {
+                    let mut items = b[key].as_array().cloned().unwrap_or_default();
+                    items.sort_by_key(|i| i["id"].as_u64());
+                    items
+                })
+                .collect())
+        };
+        let starts = |items: &[Value]| items.first().and_then(|i| micros(i, "created_at"));
+        // The last page that begins before the window: eight looks at a time.
+        let (mut low, mut high) = (1, pages.max(1));
+        while high - low > TOGETHER {
+            let step = (high - low).div_ceil(TOGETHER);
+            let looks: Vec<u64> = (1..=TOGETHER).map(|n| low + n * step).filter(|p| *p <= high).collect();
+            let before = read(&looks)?
+                .iter()
+                .take_while(|items| starts(items).is_some_and(|t| t < from))
+                .count();
+            high = looks.get(before).map_or(high, |p| p - 1);
+            low = if before == 0 { low } else { looks[before - 1] };
+        }
+        let mut out: Vec<Value> = Vec::new();
+        for place in (low..=pages).step_by(usize::try_from(TOGETHER).unwrap_or(1)) {
+            if place - low > MAX_PAGES {
+                return Err(format!(
+                    "the window holds more than {} {list}: ask for fewer landings",
+                    MAX_PAGES * 50
+                ));
+            }
+            let places: Vec<u64> = (place..(place + TOGETHER).min(pages + 1)).collect();
+            let batch = read(&places)?;
+            let over = batch.iter().any(|items| starts(items).is_some_and(|t| t > to));
+            out.extend(batch.into_iter().flatten());
+            if over {
+                break;
+            }
+        }
+        out.retain(|i| micros(i, "created_at").is_some_and(|t| (from..=to).contains(&t)));
+        out.sort_by_key(|i| i["id"].as_u64());
+        out.dedup_by_key(|i| i["id"].as_u64());
+        Ok(out)
     }
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
@@ -592,6 +691,35 @@ impl<'a> Client<'a> {
                 })
                 .unwrap_or_default(),
         ))
+    }
+
+    /// The file `path` at each commit of `shas`, asked eight at a time; `Ok(None)` where the server has none (404).
+    pub fn file_at_each(&mut self, shas: &[&str], path: &str) -> Vec<Result<Option<String>, String>> {
+        let urls: Vec<String> = shas.iter().map(|sha| self.raw_url(sha, path)).collect();
+        self.texts(&urls)
+    }
+
+    /// Gives the log of each job of `jobs` to `each`, `Ok(None)` where the server has none (404): eight are asked for and in memory at a
+    /// time. The server has no list of logs, so this is one request per log, and the caller names only the logs it reads.
+    pub fn each_log(&mut self, jobs: &[u64], mut each: impl FnMut(u64, Result<Option<String>, String>)) {
+        for some in jobs.chunks(usize::try_from(TOGETHER).unwrap_or(1)) {
+            let urls: Vec<String> = some.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
+            for (job, text) in some.iter().zip(self.texts(&urls)) {
+                each(*job, text);
+            }
+        }
+    }
+
+    fn texts(&mut self, urls: &[String]) -> Vec<Result<Option<String>, String>> {
+        let mut out = Vec::with_capacity(urls.len());
+        for some in urls.chunks(usize::try_from(TOGETHER).unwrap_or(1)) {
+            out.extend(self.http.get_text_many(some, &self.token).into_iter().map(|r| match r {
+                Ok(text) => Ok(Some(text)),
+                Err(e) if is_not_found(&e) => Ok(None),
+                Err(e) => Err(e),
+            }));
+        }
+        out
     }
 
     /// A job's log (read through the planner's reader); `Ok(None)` when the server has none (404).
@@ -745,5 +873,44 @@ mod tests {
         let mut j = named(&jobs_7880(), 34496).clone();
         j.end = j.start;
         assert!(!j.is_caller() && j.never_ran());
+    }
+
+    /// A list of `n` jobs, one a minute from minute 0, as the server pages it.
+    fn listed(n: u64) -> Fake {
+        let mut f = Fake::default();
+        let jobs: Vec<Value> = (0..n)
+            .map(|i| {
+                let at = format!("2026-12-{:02}T{:02}:{:02}:00Z", 1 + i / 1440, i / 60 % 24, i % 60);
+                serde_json::json!({"id": i + 1, "run_id": i / 30, "created_at": at})
+            })
+            .collect();
+        for (p, page) in jobs.chunks(50).enumerate() {
+            let body = serde_json::json!({"total_count": n, "jobs": page});
+            f.json(
+                &format!("https://gitea.invalid/api/v1/repos/o/r/actions/jobs?limit=50&page={}", p + 1),
+                body,
+            );
+        }
+        f
+    }
+
+    #[test]
+    fn a_window_of_the_job_list_is_found_with_few_requests_and_holds_every_job() {
+        let minute = |m: i64| (crate::rfc3339::parse_ms("2026-12-01T00:00:00Z").unwrap() * 1000.0) as i64 + m * 60_000_000;
+        for (from, to) in [(20_000, 20_400), (0, 10), (29_990, 40_000), (25_049, 25_051)] {
+            let mut f = listed(30_000);
+            let jobs = Client::new(&mut f, "https://gitea.invalid", "o/r", "t")
+                .jobs_between(minute(from), minute(to))
+                .unwrap();
+            let want: Vec<u64> = (from..=to.min(29_999)).map(|m| m as u64 + 1).collect();
+            assert_eq!(jobs.iter().map(|j| j.times.id).collect::<Vec<_>>(), want);
+            // 600 pages: the first page, three rounds of eight looks at most, then the window's pages in rounds of eight.
+            assert!(f.requested().len() <= 1 + 3 * 8 + 8 + 16, "{from}: {}", f.requested().len());
+        }
+        let mut f = listed(30_000);
+        let e = Client::new(&mut f, "https://gitea.invalid", "o/r", "t")
+            .jobs_between(minute(0), minute(30_000))
+            .unwrap_err();
+        assert!(e.contains("more than 10000 jobs"), "{e}");
     }
 }

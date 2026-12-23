@@ -49,6 +49,7 @@ mod scope;
 mod setup_rust;
 mod setup_windows_tests;
 mod slot;
+mod step;
 mod test_cache;
 mod test_cost;
 mod test_results;

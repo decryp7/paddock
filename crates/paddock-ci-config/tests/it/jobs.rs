@@ -530,7 +530,7 @@ fn runner_jobs_read_labels_matrix_and_calls_without_expanding_legs() {
 #[test]
 fn runner_jobs_carry_the_name_the_needs_and_the_steps_that_use_an_action() {
     let jobs = runner_jobs(
-        "jobs:\n  plan:\n    name: Plan it\n    steps:\n      - run: x\n      - uses: ./.gitea/actions/runner-wait\n  t:\n    needs: [plan]\n    runs-on: macos-latest\n",
+        "jobs:\n  plan:\n    name: Plan it\n    steps:\n      - run: x\n      - uses: ./.gitea/actions/runner-wait\n  t:\n    needs: [plan]\n    continue-on-error: true\n    runs-on: macos-latest\n",
     )
     .expect("read");
     assert_eq!(
@@ -542,6 +542,7 @@ fn runner_jobs_carry_the_name_the_needs_and_the_steps_that_use_an_action() {
         (jobs[1].name.as_str(), jobs[1].needs.as_slice()),
         ("t", ["plan".to_string()].as_slice())
     );
+    assert_eq!((jobs[0].optional, jobs[1].optional), (false, true));
 }
 
 #[test]

@@ -22,7 +22,14 @@ fn names_in(text: &str) -> Vec<&'static str> {
 
 #[test]
 fn the_generic_core_names_no_project_host_or_outside_module() {
-    for (file, text) in [("model.rs", include_str!("model.rs")), ("trace.rs", include_str!("trace.rs"))] {
+    let core = [
+        ("model.rs", include_str!("model.rs")),
+        ("schedule.rs", include_str!("schedule.rs")),
+        ("settings.rs", include_str!("settings.rs")),
+        ("trace.rs", include_str!("trace.rs")),
+        ("worklog.rs", include_str!("worklog.rs")),
+    ];
+    for (file, text) in core {
         assert_eq!(names_in(text), Vec::<&str>::new(), "{file} names something outside the core");
     }
 }

@@ -1010,7 +1010,8 @@ new phase through. `Table` renders text, CSV or JSON with bounded cells and a tr
 uncovered `NotMeasured` 6 (report-only findings never mask it; an empty run, and `NotApplicable` in a whole-tree run, count as
 not measured), else 0. `Optional::parse` reads `docs/optional-measurements.toml`: an entry excuses a not-measured item only on
 its leg and OS, before it expires, and in a release run (`RunKind::detect`) only when a leg of its `measured_on` ran the same
-measurement green. `Verdict::exit`, `json` and `table` are the only ways out.
+measurement green. `Verdict::exit`, `json` and `table` are the only ways out. `Measured<T>` is the same rule for a number: a value, or the
+reason why there is none. A sum with a gap is the gap; `Measured::over` (a mean, a median) leaves the gaps out and says how many parts it covers.
 
 ## `cargo-paddock-plugin` (plan X51, ADR 0001)
 
@@ -2157,7 +2158,7 @@ declared data are passed in; no file or process I/O), `publish = false`.
 The core of `throttle`, moved out of `tools/throttle` with every behaviour intact so that a second program can take a slot through
 the same code. Library name `paddock_throttle`; modules as in the tool's README (`lock` and `core` admission and the pure slot rule,
 `slotfile` the kernel locks, `gate` load, `runner` the run, `hang` and `waitfor` the stall and queue detectors, `log` and `capture` the
-logs, `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
+logs, `programs` the record of the programs a step ran (types and strict reader; ADR 0118's amendment of 2026-12-22), `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
 clock, fake process table and fake load. No Tauri, no feature flags.
 
 ## `paddock-shim` (user decision 77, 2026-11-26)

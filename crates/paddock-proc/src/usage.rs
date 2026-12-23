@@ -21,9 +21,35 @@ pub struct CpuSample {
     pub started: Option<StartTime>,
     /// Whether the process is stopped (by a signal, App Tamer), from the same call; `None` when the OS call did not say.
     pub stopped: Option<bool>,
+    /// The CPU time of the children it has waited for, and theirs, in microseconds, from the same process; `None` where the OS does not
+    /// keep it (Windows). It is not in `micros`.
+    pub waited_micros: Option<u64>,
     /// The bytes the process has read and written so far (files, and on Linux and Windows pipes and devices too), read right after
-    /// the CPU time; `None` when the OS did not say. A progress signal only: it never falls while the process lives.
-    pub io_bytes: Option<u64>,
+    /// the CPU time; `None` when the OS did not say. They never fall while the process lives.
+    pub io: Option<IoBytes>,
+}
+
+/// The bytes a process moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IoBytes {
+    /// Read.
+    pub read: u64,
+    /// Written.
+    pub written: u64,
+    /// Moved by calls that are neither (Windows only).
+    pub other: u64,
+}
+
+impl IoBytes {
+    /// Whether a process's count holds those of the children it waited for (Linux adds them when it collects a child).
+    pub const HOLDS_WAITED: bool = cfg!(target_os = "linux");
+
+    /// All of them: a progress signal.
+    pub fn total(self) -> u64 {
+        self.read
+            .saturating_add(self.written)
+            .saturating_add(self.other)
+    }
 }
 
 /// `pid -> row` for real processes only.
@@ -311,8 +337,20 @@ pub fn parse_pss(smaps_rollup: &str) -> Option<u64> {
 /// after the last `)` because the name may hold spaces and parentheses) over `hz` ticks a second. `None` when malformed.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn cpu_micros_from_stat(stat: &str, hz: u64) -> Option<u64> {
+    ticks_from_stat(stat, 11, hz)
+}
+
+/// The CPU time of the waited-for children from the same text: `cutime` + `cstime` (fields 16 and 17).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn waited_micros_from_stat(stat: &str, hz: u64) -> Option<u64> {
+    ticks_from_stat(stat, 13, hz)
+}
+
+/// Two tick counts next to each other, `skip` fields after the state, in microseconds.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn ticks_from_stat(stat: &str, skip: usize, hz: u64) -> Option<u64> {
     let rest = &stat[stat.rfind(')')? + 1..];
-    let mut f = rest.split_ascii_whitespace().skip(11);
+    let mut f = rest.split_ascii_whitespace().skip(skip);
     let user: u64 = f.next()?.parse().ok()?;
     let system: u64 = f.next()?.parse().ok()?;
     user.checked_add(system)?
@@ -569,7 +607,7 @@ pub fn tree_cpu_time_from(
 pub struct Progress {
     /// User + system CPU time of the tree, microseconds.
     pub cpu_micros: u64,
-    /// Bytes the tree read and wrote (see [`CpuSample::io_bytes`]); a process the OS gives no count for adds 0.
+    /// Bytes the tree read and wrote (see [`CpuSample::io`]); a process the OS gives no count for adds 0.
     pub io_bytes: u64,
 }
 
@@ -612,7 +650,7 @@ pub fn tree_progress_from(source: &impl ProcessSource, root: ProcessId) -> Optio
             .filter(|s| s.started.is_none_or(|t| t == expected))
             .map(|s| Progress {
                 cpu_micros: s.micros,
-                io_bytes: s.io_bytes.unwrap_or(0),
+                io_bytes: s.io.map_or(0, IoBytes::total),
             })
     })
 }
@@ -861,7 +899,11 @@ mod tests {
                 micros: u64::from(pid) * 10_000,
                 started,
                 stopped: None,
-                io_bytes: Some(u64::from(pid)),
+                waited_micros: None,
+                io: Some(IoBytes {
+                    read: u64::from(pid),
+                    ..IoBytes::default()
+                }),
             })
         }
         fn table(&self) -> Table {

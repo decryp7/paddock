@@ -304,8 +304,8 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
     });
     broken("the token is passed to the whole job", &|t| {
         t.replacen(
-            "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    steps:",
-            "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    env:\n      CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n    steps:",
+            "      DEVKIT_RECORD: ''\n",
+            "      DEVKIT_RECORD: ''\n      CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n",
             1,
         )
     });

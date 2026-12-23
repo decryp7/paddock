@@ -193,7 +193,8 @@ mod tests {
             micros: 1,
             started: started.map(StartTime::from_micros),
             stopped,
-            io_bytes: None,
+            waited_micros: None,
+            io: None,
         };
         let never = || -> Option<StartTime> { panic!("the sample carried the identity") };
         assert_eq!(

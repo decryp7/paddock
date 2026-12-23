@@ -1,0 +1,501 @@
+//! `ci step` with the real program: a recorded step has the exit code, the signal, the output and the end that it has without the launcher.
+#![allow(clippy::unwrap_used)]
+
+use paddock_testkit::TestCommand;
+use paddock_throttle::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
+use std::path::PathBuf;
+use std::process::{ExitStatus, Output};
+
+const SETTINGS: &str = include_str!("../../../../docs/runs.toml");
+
+/// A checkout with the settings, and the folder a job writes into.
+struct Job {
+    dir: tempfile::TempDir,
+}
+
+impl Job {
+    fn new() -> Job {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("repo/.git")).unwrap();
+        std::fs::create_dir_all(dir.path().join("repo/docs")).unwrap();
+        std::fs::write(dir.path().join("repo/docs/runs.toml"), SETTINGS).unwrap();
+        Job { dir }
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.dir.path().join("repo")
+    }
+
+    fn records(&self) -> PathBuf {
+        self.dir.path().join("temp/job-record")
+    }
+
+    /// `ci step <args>` as a CI job runs it, recorded or not.
+    fn step(&self, recorded: bool, args: &[&str]) -> TestCommand {
+        let mut c = self.ci(recorded);
+        c.arg("step").args(args);
+        c
+    }
+
+    fn ci(&self, recorded: bool) -> TestCommand {
+        let mut c = crate::dev_bin::command();
+        c.arg("ci").current_dir(self.repo());
+        c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+        c.env("RUNNER_TEMP", self.dir.path().join("temp"));
+        if recorded {
+            c.env("DEVKIT_RECORD", "1");
+        } else {
+            c.env_remove("DEVKIT_RECORD");
+        }
+        c
+    }
+
+    /// The steps of every record, each file whole.
+    fn steps(&self) -> Vec<Vec<Line>> {
+        self.run().steps.into_iter().map(|s| s.lines).collect()
+    }
+
+    /// The record of the job, all of it whole.
+    fn run(&self) -> read::RunRecord {
+        let trace = Id::new("ci-77-1-quick-checks").unwrap();
+        let run = read::read_folder(&self.records(), &trace).unwrap();
+        assert_eq!(run.refused, Vec::<String>::new());
+        for step in &run.steps {
+            assert!(step.whole(), "{:?}", step.why);
+        }
+        run
+    }
+}
+
+/// What a shell makes of an end.
+fn shell_code(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn end_of(step: &[Line]) -> (Left, Outcome) {
+    match &step.last().unwrap().event {
+        Event::StepEnd(e) => (e.left, e.outcome),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_exit_code_is_the_commands_own() {
+    let job = Job::new();
+    let codes = [0, 1, 2, 101, 124, 126, 127, 130, 255];
+    for code in codes {
+        let script = format!("exit {code}");
+        for recorded in [false, true] {
+            let out = job.step(recorded, &["--", "bash", "-c", &script]).output().unwrap();
+            assert_eq!(shell_code(out.status), code, "recorded {recorded}: {}", text(&out.stderr));
+            assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        }
+    }
+    let ends: Vec<(Left, Outcome)> = job.steps().iter().map(|s| end_of(s)).collect();
+    assert_eq!(ends.len(), codes.len(), "one record for each recorded step, none for the others");
+    for code in codes {
+        let outcome = if code == 0 { Outcome::Ok } else { Outcome::Failed };
+        assert!(ends.contains(&(Left::Code(code), outcome)), "{code}: {ends:?}");
+    }
+}
+
+/// A crash is a 32-bit code there; a launcher that kept the low byte would make some of them a success.
+#[cfg(windows)]
+#[test]
+fn a_windows_crash_code_is_kept_whole() {
+    let job = Job::new();
+    let access_violation = 0xC000_0005_u32 as i32;
+    let script = format!("exit {access_violation}");
+    for recorded in [false, true] {
+        let out = job.step(recorded, &["--", "cmd", "/c", &script]).output().unwrap();
+        assert_eq!(out.status.code(), Some(access_violation), "recorded {recorded}");
+    }
+}
+
+#[test]
+fn arguments_and_output_pass_unchanged() {
+    let job = Job::new();
+    let odd = ["a  b", "q\"uo'te", "", "*", "$HOME", "--name", "-- x", "\u{e4}"];
+    let script = "printf '[%s]' \"$@\"; printf 'one\\n'; printf 'two\\n' >&2; printf '\\377\\n'; printf 'three' >&2; exit 4";
+    let mut args = vec!["--name", "odd", "--", "bash", "-c", script, "x"];
+    args.extend(odd);
+    let run = |recorded| job.step(recorded, &args).output().unwrap();
+    let (plain, recorded): (Output, Output) = (run(false), run(true));
+    // Git's bash on Windows splits quotes and stars its own way, whoever starts it: what it prints without the tool is what counts.
+    let mut bare = TestCommand::new("bash");
+    let bare = bare.args(["-c", script, "x"]).args(odd).current_dir(job.repo()).output().unwrap();
+    assert_eq!((&plain.stdout, &plain.stderr), (&bare.stdout, &bare.stderr));
+    let want: String = odd.iter().map(|a| format!("[{a}]")).collect();
+    assert!(cfg!(windows) || text(&plain.stdout).starts_with(&want), "{}", text(&plain.stdout));
+    assert_eq!((&plain.stdout, &plain.stderr), (&recorded.stdout, &recorded.stderr));
+    assert_eq!((plain.status.code(), recorded.status.code()), (Some(4), Some(4)));
+    let steps = job.steps();
+    let Event::StepEnd(end) = &steps[0].last().unwrap().event else {
+        panic!()
+    };
+    assert_eq!(end.used.output_bytes, Ok((plain.stdout.len() + plain.stderr.len()) as u64));
+}
+
+/// The command has ended, its last output is still on the way, and who reads it is slow: every byte arrives.
+#[test]
+fn the_last_output_waits_for_a_slow_reader() {
+    use std::io::Read;
+    const ALL: usize = 200 * 1024;
+    // More than the pipe to the reader holds, less than what fits on the whole way: the command can end.
+    const LATE: usize = 70 * 1024;
+    let job = Job::new();
+    let script = format!("head -c {ALL} /dev/zero");
+    let mut child = job
+        .step(true, &["--", "bash", "-c", &script])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut got = vec![0; ALL - LATE];
+    out.read_exact(&mut got).unwrap();
+    let launcher = paddock_proc::ProcessId::of(child.id()).unwrap();
+    // Longer than it waits for output of which nothing comes.
+    let busy = std::time::Duration::from_secs(2);
+    let left = paddock_testkit::wait::poll_until_within(busy, || launcher.has_ended());
+    assert!(!left, "the launcher left while its reader still had output to get");
+    out.read_to_end(&mut got).unwrap();
+    assert_eq!((got.len(), child.wait().unwrap().code()), (ALL, Some(0)));
+}
+
+/// What `ci step -- bash -c <script> <to> | head -1` prints, and the step's exit code below it.
+fn read_one_line(job: &Job, recorded: bool, script: &str, to: &str) -> String {
+    let mut c = TestCommand::new("bash");
+    c.current_dir(job.repo()).env("DEV", crate::dev_bin::PATH).env("SCRIPT", script);
+    c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+    c.env("RUNNER_TEMP", job.dir.path().join("temp"));
+    c.env("DEVKIT_RECORD", if recorded { "1" } else { "" });
+    let line = format!("\"$DEV\" ci step -- bash -c \"$SCRIPT\" {to} | head -1; echo \"${{PIPESTATUS[0]}}\"");
+    text(&c.args(["-c", &line]).output().unwrap().stdout)
+}
+
+/// The command ends by the closed pipe, as without the launcher. On Windows a program of Git's bash that ends by SIGPIPE has the exit
+/// code 0x0d00, of which the shell shows the low byte, 0.
+#[test]
+fn a_closed_output_ends_the_command_as_without_the_launcher() {
+    let job = Job::new();
+    for (script, to) in [("exec yes", ""), ("exec yes >&2", "2>&1 >/dev/null")] {
+        let (plain, recorded) = (read_one_line(&job, false, script, to), read_one_line(&job, true, script, to));
+        assert!(plain.starts_with("y\n") && (cfg!(windows) || !plain.ends_with("\n0\n")), "{plain}");
+        assert_eq!(plain, recorded, "{script}");
+    }
+}
+
+#[test]
+fn a_command_that_is_not_there_is_127() {
+    let job = Job::new();
+    for recorded in [false, true] {
+        let out = job.step(recorded, &["--", "no-such-program-here"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(127));
+        let said = text(&out.stderr);
+        assert!(said.contains("`no-such-program-here`") && said.lines().count() == 1, "{said}");
+    }
+}
+
+#[test]
+fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
+    let job = Job::new();
+    let git = |args: &[&str]| {
+        let mut c = TestCommand::new("git");
+        c.args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ]);
+        assert!(c.args(args).current_dir(job.repo()).output().unwrap().status.success(), "{args:?}");
+    };
+    std::fs::remove_dir(job.repo().join(".git")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "one"]);
+    let args = |script| ["--name", "Build it", "--kind", "compile", "--", "bash", "-c", script];
+    for script in ["true", "true", "exit 0"] {
+        assert!(job.step(true, &args(script)).output().unwrap().status.success());
+    }
+    let mut keys = Vec::new();
+    for step in job.steps() {
+        let first = &step[0];
+        assert!(matches!(&first.event, Event::StepStart(s, Work::Compile) if s.program.as_str() == "bash"));
+        assert_eq!(
+            (first.place.step.as_str(), first.place.job.as_ref().unwrap().as_str()),
+            ("Build it", "Quick checks")
+        );
+        keys.extend(step.iter().filter_map(|l| match &l.event {
+            Event::Fact(Fact::Reuse(r)) => {
+                assert!(r.kind.as_str() == "tree" && matches!(r.answer, ReuseAnswer::Miss(_)));
+                Some(r.key.as_str().to_string())
+            }
+            Event::Fact(other) => panic!("{other:?}"),
+            _ => None,
+        }));
+    }
+    keys.sort();
+    assert_eq!(keys.len(), 3);
+    keys.dedup();
+    assert_eq!(keys.len(), 2, "the same step twice, and another command: {keys:?}");
+}
+
+/// Whatever keeps the record from being written costs one line and never the step.
+#[test]
+fn a_step_that_cannot_be_recorded_runs_all_the_same() {
+    let run = |job: &Job, change: &dyn Fn(&mut TestCommand)| {
+        let mut c = job.step(true, &["--", "bash", "-c", "printf out; exit 3"]);
+        change(&mut c);
+        let out = c.output().unwrap();
+        assert_eq!((out.status.code(), text(&out.stdout)), (Some(3), "out".into()));
+        assert!(!job.records().join("ci-77-1-quick-checks").is_dir());
+        text(&out.stderr)
+    };
+    let one_line = |said: String, why: &str| {
+        assert!(
+            said.lines().count() == 1 && said.contains("not recorded") && said.contains(why),
+            "{said}"
+        );
+    };
+    one_line(run(&Job::new(), &|c| _ = c.env_remove("GITHUB_RUN_ID")), "GITHUB_RUN_ID");
+    one_line(run(&Job::new(), &|c| _ = c.env_remove("RUNNER_TEMP")), "RUNNER_TEMP");
+    let job = Job::new();
+    std::fs::write(job.repo().join("docs/runs.toml"), "[record]\n").unwrap();
+    one_line(run(&job, &|_| {}), "docs/runs.toml");
+    let job = Job::new();
+    std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+    std::fs::write(job.records(), "a file where the folder should be").unwrap();
+    one_line(run(&job, &|_| {}), "job-record");
+    // Switched off in the settings: nothing to say.
+    let job = Job::new();
+    std::fs::write(
+        job.repo().join("docs/runs.toml"),
+        SETTINGS.replace("enabled = true", "enabled = false"),
+    )
+    .unwrap();
+    assert_eq!(run(&job, &|_| {}), "");
+}
+
+#[test]
+fn a_step_inside_a_step_has_a_record_of_its_own_below_the_first() {
+    let job = Job::new();
+    let dev = crate::dev_bin::PATH;
+    let args = [
+        "--name", "outer", "--", dev, "ci", "step", "--name", "inner", "--", "bash", "-c", "exit 0",
+    ];
+    let out = job.step(true, &args).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let steps = job.steps();
+    assert_eq!(steps.len(), 2);
+    let of = |name: &str| steps.iter().find(|s| s[0].place.step.as_str() == name).unwrap();
+    let (outer, inner) = (&of("outer")[0].place, &of("inner")[0].place);
+    assert_eq!((&outer.parent, &inner.parent), (&None, &Some(outer.span.clone())));
+    assert_eq!(outer.trace, inner.trace);
+}
+
+/// The lines of `ci run` keep their exit codes and their log, and each has a record of its own.
+#[test]
+fn the_lines_of_a_phase_are_recorded_one_by_one() {
+    let job = Job::new();
+    std::fs::create_dir(job.repo().join("ui")).unwrap();
+    let contract = r#"{"checks": ["printf one", "exit 7"], "slow": ["sleep 600"]}"#;
+    std::fs::write(job.repo().join("ui").join("paddock.ci.json"), contract).unwrap();
+    let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "ui"]).args(args).output().unwrap();
+    // The times in the log differ from run to run.
+    let log = |out: &Output| {
+        text(&out.stdout)
+            .lines()
+            .filter(|l| !l.contains(" s)") && !l.starts_with("ci run"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (plain, recorded) = (run(false, &["checks"]), run(true, &["checks", "--kind", "check"]));
+    assert_eq!(
+        (plain.status.code(), recorded.status.code()),
+        (Some(7), Some(7)),
+        "{}",
+        text(&recorded.stderr)
+    );
+    assert_eq!(log(&plain), log(&recorded));
+    let out = run(true, &["slow", "--max-secs", "1"]);
+    assert_eq!(out.status.code(), Some(124), "{}", text(&out.stdout));
+    let mut found: Vec<_> = job
+        .steps()
+        .iter()
+        .map(|s| (s[0].place.step.as_str().to_string(), end_of(s).1))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let want = [
+        ("ui checks 1/2", Outcome::Ok),
+        ("ui checks 2/2", Outcome::Failed),
+        ("ui slow", Outcome::Cancelled),
+    ];
+    assert_eq!(found, want.map(|(n, o)| (n.to_string(), o)));
+}
+
+#[cfg(unix)]
+mod processes {
+    use super::*;
+    use paddock_proc::ProcessId;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    #[test]
+    fn a_command_that_dies_by_a_signal_looks_the_same_to_a_shell() {
+        let job = Job::new();
+        for recorded in [false, true] {
+            let out = job.step(recorded, &["--", "bash", "-c", "kill -9 $$"]).output().unwrap();
+            assert_eq!(shell_code(out.status), 137, "recorded {recorded}");
+        }
+        assert_eq!(end_of(&job.steps()[0]), (Left::Signal(9), Outcome::Failed));
+    }
+
+    /// The process that wrote its id into `file`.
+    fn told(file: &Path) -> ProcessId {
+        paddock_testkit_start::recorded::read_pid_file(file, "the script").expect_running("the script's process")
+    }
+
+    /// A launcher inside another sees the same programs: each is counted once, where it ran.
+    #[test]
+    fn a_step_inside_a_step_counts_its_programs_once() {
+        let job = Job::new();
+        // Ends once both launchers have written the helper down.
+        let script = format!(
+            "sleep 600 & p=$!; until [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
+            job.records().display()
+        );
+        let dev = crate::dev_bin::PATH;
+        let inner = [
+            "--name", "outer", "--", dev, "ci", "step", "--name", "inner", "--", "bash", "-c", &script,
+        ];
+        let out = job.step(true, &inner).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let pid: u32 = text(&out.stdout).trim().parse().unwrap();
+        let run = job.run();
+        let place = |name: &str| {
+            run.steps
+                .iter()
+                .filter_map(|s| s.place())
+                .find(|p| p.step.as_str() == name)
+                .unwrap()
+        };
+        assert_eq!(place("inner").parent.as_ref(), Some(&place("outer").span));
+        assert_eq!(place("outer").parent, None);
+        let programs = run.programs();
+        let found: Vec<_> = programs
+            .iter()
+            .filter(|p| p.start.process.pid() == pid)
+            .map(|p| p.step.step.as_str())
+            .collect();
+        assert_eq!(found, ["inner"]);
+    }
+
+    /// A compiler cache's server holds the step's output open; the step ends when its command does.
+    #[test]
+    fn a_helper_that_holds_the_output_does_not_hold_the_step() {
+        let job = Job::new();
+        let file = job.dir.path().join("pid");
+        let script = format!("sleep 600 & echo $! > '{}'; printf done", file.display());
+        let out = job.step(true, &["--", "bash", "-c", &script]).output().unwrap();
+        let helper = told(&file);
+        let runs = helper.confirmed_running();
+        paddock_proc::kill_tree(helper);
+        assert!(runs, "the step waited for its helper, or ended it");
+        assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "done".into()));
+        assert!(
+            text(&out.stderr).contains("goes on, but can no longer print"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+
+    /// What the launcher has to say about a helper has no reader either.
+    #[test]
+    fn a_closed_output_with_a_helper_left_behind_changes_nothing() {
+        let job = Job::new();
+        let file = job.dir.path().join("pid");
+        let script = format!("sleep 600 >/dev/null 2>&1 & echo $! > '{}'; exec yes", file.display());
+        let plain = read_one_line(&job, false, &script, "2>&1");
+        // Without the launcher nobody else ends it.
+        paddock_proc::kill_tree(told(&file));
+        assert!(plain.starts_with("y\n") && (cfg!(windows) || !plain.ends_with("\n0\n")), "{plain}");
+        assert_eq!(plain, read_one_line(&job, true, &script, "2>&1"));
+    }
+
+    #[test]
+    fn a_stop_reaches_the_command_and_the_launcher_ends_by_it() {
+        let job = Job::new();
+        let (file, saw) = (job.dir.path().join("pid"), job.dir.path().join("saw"));
+        let script = format!(
+            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; while :; do sleep 0.1; done",
+            saw.display(),
+            file.display()
+        );
+        let mut child = job
+            .step(true, &["--", "bash", "-c", &script])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let command = told(&file);
+        let launcher = ProcessId::of(child.id()).unwrap();
+        assert_ne!(command, launcher);
+        assert!(paddock_proc::ask(launcher));
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), Some(15), "{status:?}");
+        assert!(saw.exists(), "the command was not told");
+        assert!(!command.confirmed_running());
+        assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
+    }
+
+    /// The command has ended, nobody reads its last output, and the job is stopped: the launcher ends by the stop, as the command would.
+    #[test]
+    fn a_stop_ends_a_launcher_whose_reader_does_not_read() {
+        let job = Job::new();
+        let file = job.dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec head -c {} /dev/zero", file.display(), 70 * 1024);
+        let mut child = job
+            .step(true, &["--", "bash", "-c", &script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let command = told(&file);
+        paddock_testkit::wait::wait_until("the end of the step's command", || command.has_ended());
+        let launcher = ProcessId::of(child.id()).unwrap();
+        assert!(paddock_proc::ask(launcher));
+        assert_eq!(child.wait().unwrap().signal(), Some(15));
+        assert_eq!(end_of(&job.steps()[0]), (Left::Code(0), Outcome::Cancelled));
+    }
+
+    #[test]
+    fn a_launcher_that_is_killed_leaves_nothing_running() {
+        if paddock_proc::effective_uid() == 0 {
+            paddock_testkit::not_measured!(
+                "the guard of a step's programs does not run as root",
+                "run this test as another user"
+            );
+        }
+        let job = Job::new();
+        let file = job.dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; while :; do sleep 0.1; done", file.display());
+        let mut child = job
+            .step(true, &["--", "bash", "-c", &script])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let command = told(&file);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        paddock_testkit::wait::wait_until("the end of the step's command", || !command.confirmed_running());
+    }
+}

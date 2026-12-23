@@ -1,3 +1,4 @@
+use super::scrub;
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
 use crate::runs::{adapt_ci, model::human, trace};
@@ -91,15 +92,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
 /// The time of the reading, in microseconds since the epoch: what a job that is still queued waits up to.
 fn now_micros() -> i64 {
     crate::ci_runs::time::now_secs() * 1_000_000
-}
-
-/// The error text with the token cut out: the token never reaches an error text (decision 834).
-fn scrub(text: &str, token: &str) -> String {
-    if token.is_empty() {
-        text.to_string()
-    } else {
-        text.replace(token, "[token]")
-    }
 }
 
 fn write_trace(path: &Path, text: &str) -> Result<(), CliError> {

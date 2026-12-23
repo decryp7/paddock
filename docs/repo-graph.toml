@@ -201,6 +201,13 @@ name = "gate-rows-config"
 files = ["docs/gate-rows.toml"]
 reaches = ["project:paddock-dev"]
 
+[[input]]
+# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/runs/settings.rs,
+# its one reader).
+name = "runs-settings"
+files = ["docs/runs.toml"]
+reaches = ["project:paddock-dev"]
+
 # The pins of the features Cargo resolves for watched crates (`./dev locks guard`, run by the crates job and train gates).
 [[input]]
 name = "shared-crate-features"

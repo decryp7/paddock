@@ -518,7 +518,7 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
                 || tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
-            optional: body.get_text("continue-on-error") == Some("true"),
+            optional: optional(body),
             result_record: result_record(steps),
         });
     }
@@ -621,6 +621,8 @@ pub struct RunnerJob {
     pub needs: Vec<String>,
     /// The `uses:` of each step (a step without one is left out).
     pub step_uses: Vec<String>,
+    /// Whether its failure never fails the run ([`Job::optional`]).
+    pub optional: bool,
 }
 
 /// What starts a workflow (`on:`).
@@ -731,6 +733,7 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
             };
             RunnerJob {
                 id: id.clone(),
+                optional: optional(body),
                 runs_on,
                 uses: body.get_text("uses").map(str::to_string),
                 matrix,
@@ -747,6 +750,11 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
             }
         })
         .collect())
+}
+
+/// Whether a job is optional ([`Job::optional`]).
+fn optional(body: &Node) -> bool {
+    body.get_text("continue-on-error") == Some("true")
 }
 
 /// [`render`] of a raw `name:` template.
