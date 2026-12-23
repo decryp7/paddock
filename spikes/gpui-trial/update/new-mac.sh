@@ -8,7 +8,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 app="$out/Paddock Shell Demo.app" c="$out/Paddock Shell Demo.app/Contents"
 rm -rf "$app"; mkdir -p "$c/MacOS" "$c/Resources"
 cp "$program" "$c/MacOS/paddock-shell-demo"
-cp "$here/../app/assets/icon.icns" "$here/../app/assets/"OFL-*.txt "$c/Resources/"
+cp "$here/../../../apps/shell-demo/src-tauri/icons/icon.icns" "$here/../app/assets/"OFL-*.txt "$c/Resources/"
 cat > "$c/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

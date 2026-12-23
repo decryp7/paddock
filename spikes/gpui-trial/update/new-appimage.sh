@@ -15,7 +15,7 @@ Exec=paddock-shell-demo
 Icon=paddock-shell-demo
 Categories=Development;
 D
-cp "$here/../app/assets/128x128.png" "$out/paddock-shell-demo.png"
+cp "$here/../../../apps/shell-demo/src-tauri/icons/128x128.png" "$out/paddock-shell-demo.png"
 ( cd "$out" && APPIMAGE_EXTRACT_AND_RUN=1 LINUXDEPLOY_OUTPUT_VERSION=0.2.0 \
   PATH="$tools:$PATH" "$tools/linuxdeploy-x86_64.AppImage" --appdir AppDir --executable AppDir/usr/bin/paddock-shell-demo \
   --desktop-file paddock-shell-demo.desktop --icon-file paddock-shell-demo.png --output appimage )

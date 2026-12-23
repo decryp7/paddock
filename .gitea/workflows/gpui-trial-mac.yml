@@ -1,0 +1,61 @@
+# Throwaway trial (never lands): proof 2 of the move to GPUI on the Mac runner: the old Tauri demo (shell-demo, old-side patch applied in this
+# checkout only) updates itself to the GPUI trial program, with a key pair made in the job and a feed on 127.0.0.1. Only a manual dispatch starts
+# it. HOME is a folder of this job; the run leaves nothing (its last step always removes the job's folder).
+name: gpui-trial-mac
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Token the dispatcher puts in the run title"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mac:
+    name: gpui-trial-mac (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.gitea/actions/job-tmpdir
+
+      - name: Rust version of the family
+        id: rust
+        run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+
+      - name: Update proof 2, the old and the new program
+        id: build
+        timeout-minutes: 60
+        run: bash spikes/gpui-trial/update/mac-proof.sh build
+
+      - name: Update proof 2, the update run
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash spikes/gpui-trial/update/mac-proof.sh run
+
+      - name: Remove everything of this job's folder
+        if: always()
+        run: bash spikes/gpui-trial/update/mac-proof.sh clean
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove
