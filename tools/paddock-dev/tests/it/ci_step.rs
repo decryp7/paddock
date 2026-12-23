@@ -254,7 +254,7 @@ fn the_lines_of_a_phase_are_recorded_one_by_one() {
     let job = Job::new();
     std::fs::create_dir(job.repo().join("ui")).unwrap();
     let contract = r#"{"checks": ["printf one", "exit 7"], "slow": ["sleep 600"]}"#;
-    std::fs::write(job.repo().join("ui/paddock.ci.json"), contract).unwrap();
+    std::fs::write(job.repo().join("ui").join("paddock.ci.json"), contract).unwrap();
     let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "ui"]).args(args).output().unwrap();
     // The times in the log differ from run to run.
     let log = |out: &Output| {

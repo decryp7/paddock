@@ -19,6 +19,22 @@ pub struct Cmd {
     pub conditional: bool,
 }
 
+/// The command a line starts through the launcher (`./dev ci step --name x -- cargo test` is `cargo test`, the variables before it kept);
+/// any other line as it is. What a check asks of a command it asks of this one: the launcher only stands around it.
+pub fn launched(text: &str) -> String {
+    let Some((before, options)) = text.split_once(" ci step ") else {
+        return text.to_string();
+    };
+    let (vars, tool) = before.rsplit_once(' ').unwrap_or(("", before));
+    let tool = tool.trim_matches('"');
+    let is_dev = matches!(tool, "dev" | "$dev" | "${dev}") || tool.ends_with("/dev");
+    let only_vars = vars.split_whitespace().all(|w| w.contains('='));
+    match options.split_once("-- ").filter(|(o, _)| o.is_empty() || o.ends_with(' ')) {
+        Some((_, command)) if is_dev && only_vars => format!("{vars} {}", command.trim_start()).trim_start().to_string(),
+        _ => text.to_string(),
+    }
+}
+
 /// Normalises a slash path (`a/b/../c` is `a/c`); `None` when it climbs out of the root.
 pub fn normalise(path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
@@ -425,7 +441,7 @@ pub fn commands_with_tools(script: &str, start: Option<String>, opts: Opts, tool
             }
             let conditional = guarded_line || (test_before && *sep == Sep::And) || (*sep == Sep::Or && !tail_true);
             out.push(Cmd {
-                text,
+                text: launched(&text),
                 line: idx,
                 cwd: cwd.clone(),
                 report_only: set_plus_e
@@ -452,6 +468,22 @@ mod tests {
         c.iter()
             .map(|c| (c.text.as_str(), c.cwd.as_deref(), c.report_only, c.conditional))
             .collect()
+    }
+
+    #[test]
+    fn a_command_behind_the_launcher_is_read_as_itself() {
+        let block = "../dev ci step --name \"Tests (all), two\" --kind test -- cargo nextest run --workspace -- -x | tee log\nA=1 \"$dev\" ci step -- npm ci || rc=1";
+        let c = commands(block, Some("crates".into()));
+        let text: Vec<&str> = c.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text[0], "cargo nextest run --workspace -- -x");
+        assert!(text.contains(&"A=1 npm ci"), "{text:?}");
+        for other in [
+            "./dev ci step --name x",
+            "./dev ci run ui specs -- x",
+            "echo \"use ./dev ci step -- npm ci\"",
+        ] {
+            assert_eq!(launched(other), other);
+        }
     }
 
     #[test]

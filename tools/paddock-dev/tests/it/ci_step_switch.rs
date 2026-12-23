@@ -40,7 +40,9 @@ fn publishing(y: &Yaml) -> BTreeSet<String> {
     texts(y, &mut all);
     let mut found = BTreeSet::new();
     for text in all {
-        for rest in text.split("secrets").skip(1) {
+        // Only an expression names one: `-p paddock-secrets` is a package.
+        let expressions = text.split("${{").skip(1).filter_map(|t| t.split("}}").next());
+        for rest in expressions.flat_map(|e| e.split("secrets").skip(1)) {
             let name = rest.strip_prefix('.').unwrap_or("(not by its name)");
             let name: String = name.chars().take_while(|c| *c != ' ' && *c != '}' && *c != ')').collect();
             if !HARMLESS.contains(&name.as_str()) {
