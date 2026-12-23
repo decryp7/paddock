@@ -27,6 +27,8 @@ struct Fake {
     prep_merge: Option<Result<Merge, String>>,
     prep_push_check: Option<Result<(), String>>,
     prep_panics: bool,
+    /// What the demo installers' hold answers (default: clear).
+    installers: crate::ci_runs::installers::Hold,
     /// The tool hash at a rev (default `t1`).
     tool_by_rev: Vec<(String, String)>,
     /// The head of each branch named here, before the `heads` queue.
@@ -152,6 +154,7 @@ impl Default for Fake {
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
             held: Held::Landable,
+            installers: crate::ci_runs::installers::Hold::Clear("the installers are built at c5".into()),
             remote: None,
             pushed: None,
             calls: Vec::new(),
@@ -354,6 +357,10 @@ impl Ports for Fake {
         self.log(format!("landing-held {}", &head[..1]));
         self.tools.push("the merged tree's tool t1".into());
         self.held.clone()
+    }
+    fn installers_hold(&mut self, head: &str) -> crate::ci_runs::installers::Hold {
+        self.log(format!("installers {}", &head[..1]));
+        self.installers.clone()
     }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
         self.log(format!("push-main {}", &head[..1]));
@@ -864,6 +871,28 @@ fn rule_54_runs_once_with_the_gates_decided_before_it_from_the_counting_run() {
         assert_eq!(stopped_at(&land(&mut f)), Some((Step::Rule54, kind)));
         assert!(!has(&f, "landing-held b") && !has(&f, "push-main b"));
     }
+}
+
+/// Decision 930 of 2026-12-23, test 9: a red installer stops the line right after the head is read, before the landing worktree, the push
+/// check and any dispatch, so no CI run is spent on a landing that cannot go on; an unreadable state stops it as not measured. Positive
+/// control: the clear hold lands, and the hold was asked once with the branch's head.
+#[test]
+fn a_red_installer_stops_the_landing_before_any_work_and_no_dispatch_is_made() {
+    use crate::ci_runs::installers::Hold;
+    for (installers, kind) in [
+        (Hold::Refused("run 5 red".into()), StopKind::Refused),
+        (Hold::NotHeld("still owed after the daily run".into()), StopKind::NotMeasured),
+    ] {
+        let mut f = Fake { installers, ..Fake::default() };
+        assert_eq!(stopped_at(&land(&mut f)), Some((Step::Installers, kind)));
+        for later in ["prepare", "dispatch", "push-main b"] {
+            assert!(!f.calls.iter().any(|c| c.starts_with(later)), "{later} ran after the hold: {:?}", f.calls);
+        }
+        assert!(has(&f, "installers b"), "{:?}", f.calls);
+    }
+    let mut ok = Fake::default();
+    assert!(!matches!(land(&mut ok), Ended::Stopped { .. }), "a clear hold lands");
+    assert_eq!(ok.calls.iter().filter(|c| c.starts_with("installers")).count(), 1);
 }
 
 #[test]

@@ -276,6 +276,60 @@ fn bundles_wanted(root: &Path, graph: &crate::plan::RepoGraph) -> Result<BTreeSe
     Ok(crate::ci_runs::rule54::Register::parse(&text)?.bundles_wanted(&capable))
 }
 
+/// What the installers owe at the head of a checkout, `./dev ci installers-owed` ([`crate::cmd::ci`]): the apps the register wants built, which of
+/// them the change since `base` makes due, and their legs for installers.yml.
+pub(crate) struct Owed {
+    /// What was decided for each wanted app.
+    pub(crate) due: BTreeMap<String, crate::plan_ci::Due>,
+    /// The legs of the `bundle` job (one per runner, [`crate::plan_ci::bundle_legs`]).
+    pub(crate) legs: Vec<Value>,
+}
+
+/// The installers owed at `HEAD` of `root` since `base` (the last settled commit of main; `None`: no base, so everything). The planner is the
+/// one `--ci` uses (the repository graph's reach, [`graph_reach`]); a graph that cannot be read makes every wanted app due, said in the log
+/// (the side that builds more).
+pub(crate) fn installers_owed(root: &Path, base: Option<&str>, log: &dyn Fn(&str)) -> Result<Owed, CliError> {
+    let history = GitHistory::new(root, TIMEOUT);
+    let asked_for = Request {
+        files: Vec::new(),
+        all: base.is_none(),
+        explain: true,
+        root: None,
+        base: base.map(str::to_string),
+        head: "HEAD".into(),
+    };
+    let req = crate::repo_model::pinned(root, &asked_for);
+    let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
+    let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
+    let (everything, installers) = match graph_reach(root, &history, &req, &graph) {
+        Ok((world, reached)) => {
+            let plan = crate::plan_graph::plan(&reached, &world, &graph, root, &planner.lint_phases);
+            let apps: BTreeSet<String> = plan["installers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(str::to_string))
+                .collect();
+            (plan["all"] == Value::Bool(true), apps)
+        }
+        Err(e) => {
+            log(&format!(
+                "::notice::the repository graph could not be read ({e}); every installer is due. Next: fix the cause and run it again"
+            ));
+            (true, BTreeSet::new())
+        }
+    };
+    let wanted = bundles_wanted(root, &graph).map_err(fail)?;
+    let due = crate::plan_ci::due_apps(&crate::plan_ci::BundleAsk {
+        wanted: &wanted,
+        everything,
+        installers: &installers,
+    });
+    let due_set: BTreeSet<String> = due.iter().filter(|(_, d)| d.due).map(|(a, _)| a.clone()).collect();
+    let legs = crate::plan_ci::bundle_legs(&graph, &due_set).map_err(fail)?;
+    Ok(Owed { due, legs })
+}
+
 /// The phase of rule 54's register in the checkout `root` (decision 431's one switch), for the landing run's switch. A tree without the
 /// register has no phase (382's switch, the side that tests more); a register that does not parse stops the plan (ER-33).
 fn landing_phase(root: &Path) -> Result<Option<crate::ci_runs::rule54::Phase>, String> {
@@ -633,57 +687,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     plan["filters"] = package_filters(&plan, &graph, narrow);
     plan["webkit"] = serde_json::json!(wants_webkit(env));
     let mut outputs = ci_outputs(&plan, &legs);
-    // The installers this run owes (rule 54, user decision 784 (e)): which apps the register wants built, which of them this run's change
-    // makes due, their legs and the record the scope line carries. A reused run plans nothing and records nothing.
-    let reuse_run = env("PLAN_REUSE").as_deref() == Some("true");
-    let installers: BTreeSet<String> = planned["installers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| a.as_str().map(str::to_string))
-        .collect();
-    let none_because = if narrow {
-        Some("a member run builds no installers: the landing run of the final head builds them")
-    } else if reference.starts_with("refs/tags/") {
-        Some("a tag run of ci.yml builds no installers: the app's own release workflow does")
-    } else if plan_app.is_some() || env("PLAN_RELEASE").is_some_and(|v| !v.is_empty()) {
-        Some("an app's own gates (a release workflow's call of ci.yml) build no demo installers: the counting landing run does")
-    } else {
-        None
-    };
-    let mut wanted = bundles_wanted(root, &graph).map_err(fail)?;
-    // A full check (the nightly) that is no landing builds installers only for the apps it plans: with the demos out of the nightly, theirs too.
-    let unplanned = if full_check && !landing {
-        crate::active_apps::take_unplanned(&mut wanted, &inactive)
-    } else {
-        None
-    };
-    let none_because = none_because.or(unplanned.as_deref());
-    let (bundle_record, due) = crate::plan_ci::bundle_record(&crate::plan_ci::BundleAsk {
-        wanted: &wanted,
-        everything: planned["all"] == Value::Bool(true),
-        installers: &installers,
-        none_because,
-        head: &req.head,
-    });
-    let bundle_legs = if reuse_run {
-        Vec::new()
-    } else {
-        crate::plan_ci::bundle_legs(&graph, &due).map_err(fail)?
-    };
-    for (app, entry) in &bundle_record.apps {
-        let word = if matches!(entry, crate::run_scope::BundleEntry::Due(_)) {
-            "due"
-        } else {
-            "not due"
-        };
-        log(&format!("bundles: {app} {word}: {}", entry.why()));
-    }
-    if !bundle_record.note.is_empty() {
-        log(&format!("::notice::bundles: {}", bundle_record.note));
-    }
-    outputs.push(("bundle_legs".into(), serde_json::to_string(&bundle_legs).unwrap_or_default()));
-    outputs.push(("any_bundle".into(), (!bundle_legs.is_empty()).to_string()));
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
     outputs.extend(ws.outputs);
@@ -785,7 +788,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate_legs: emitted_legs.get("crate").unwrap_or(&empty),
             paddock_dev_legs: emitted_legs.get("paddock-dev").unwrap_or(&empty),
             apps: &legs,
-            bundles: &bundle_legs,
         },
         &log,
     );
@@ -794,7 +796,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
-        .with_bundles((!reuse_run).then_some(bundle_record))
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
@@ -1158,14 +1159,6 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         "{}",
         ci_scope(Scope::default(), true, need, true).with_inactive(inactive.clone()).line()
     );
-    // Every installer leg the register wants: a failed `bundle` leg of the earlier run reruns from this matrix, and an everything rerun runs
-    // them all (a rerun is never a landing's counting run, so it writes no bundles record).
-    // A rerun of everything in a full check builds none for an app it does not plan (a failed leg of a rerun is asked for by name).
-    let mut wanted = bundles_wanted(root, &graph).map_err(fail)?;
-    if crate::active_apps::full_check(env) && plan.everything.is_some() {
-        crate::active_apps::take_unplanned(&mut wanted, &inactive);
-    }
-    let bundle_all = crate::plan_ci::bundle_legs(&graph, &wanted).map_err(fail)?;
     if let Some(why) = &plan.everything {
         println!("::warning::dev plan --since-run {id}: {why}; this run tests everything");
         let reason = format!("everything: the rerun of run {id} cannot be narrowed ({why})");
@@ -1175,12 +1168,10 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         // uses; without them both jobs ran with an empty matrix and failed unstarted (run 11185, also on main).
         let ws = workspace_legs_of(root, env, &graph, &everything, &|l| crate::log_text::eline(l))?;
         outputs.extend(ws.outputs);
-        outputs.push(("bundle_legs".into(), serde_json::to_string(&bundle_all).unwrap_or_default()));
-        outputs.push(("any_bundle".into(), (!bundle_all.is_empty()).to_string()));
         write_ci(env, &outputs, &summary(&everything, &reason, &legs, &graph.configs))?;
         return Ok(Report::new(serde_json::json!({ "sinceRun": id, "everything": why }), String::new()));
     }
-    let outputs = plan.ci_outputs(&legs, &bundle_all, &mut |w| println!("{w}"));
+    let outputs = plan.ci_outputs(&legs, &mut |w| println!("{w}"));
     eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
     write_ci(env, &outputs, &plan.summary())?;
     Ok(Report::new(plan.to_json(), String::new()))

@@ -483,76 +483,101 @@ pub fn bundle_decl(app: &Value, name: &str) -> Result<Option<BundleDecl>, String
     Ok(Some(BundleDecl { legs, sidecars }))
 }
 
-/// The legs of ci.yml's `bundle` job: one object per due app and runner of its `bundle` block (`app`, `os`, `bundles`, `registry` (the
-/// host of the container's registry, empty off Linux), `image` (the container's name and tag, empty off Linux), `sidecars` one per
-/// line). No leg holds the repository owner's name: the runner drops a job output that contains a value it masks, and the job joins
-/// `registry`, `github.repository_owner` and `image` itself (run 11180). The tool names no app: what is built, and where, is the
-/// contract's. An app that is due and declares no block is an error (the caller asked for installers the app cannot make).
+/// How many apps one runner's installer job builds, one after the other (the two `Installers of <app>` slots of installers.yml's `bundle`
+/// job; a test counts them). A runner that would build more is an error with its cause, never a silently skipped app.
+pub const SLOTS: usize = 2;
+
+/// The legs of installers.yml's `bundle` job: one object per runner (and image) that has a due app. A leg holds the runner (`os`), the
+/// container (`registry`, the host of its registry, and `image`, its name and tag; both empty off Linux) and its apps in slots, `app1`,
+/// `bundles1`, `sidecars1` (one per line), then the same with `2`; an unused slot is empty. No leg holds the repository owner's name: the
+/// runner drops a job output that contains a value it masks, and the job joins `registry`, `github.repository_owner` and `image` itself
+/// (run 11180). The tool names no app: what is built, and where, is the contract's. An app that is due and declares no block is an error
+/// (the caller asked for installers the app cannot make), and so is a runner with more apps than [`SLOTS`].
 pub fn bundle_legs(graph: &RepoGraph, due: &std::collections::BTreeSet<String>) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
+    // (os, image) -> the apps of that runner: app, its bundles and sidecars
+    let mut runners: std::collections::BTreeMap<(String, String), Vec<(String, String, String)>> = std::collections::BTreeMap::new();
     for app in due {
         let decl = bundle_decl(graph.config(app), app)?
             .ok_or_else(|| format!("apps/{app}/paddock.ci.json has no \"bundle\" block, so it has no installers to plan"))?;
-        // The registry host is the project's one constant, never a literal of a workflow (C186).
-        let host = crate::ci_server::REAL.trim_start_matches("https://");
         for (os, bundles, image) in &decl.legs {
-            let registry = if image.is_empty() { "" } else { host };
-            out.push(json!({ "app": app, "os": os, "bundles": bundles, "registry": registry, "image": image, "sidecars": decl.sidecars.join("\n") }));
+            runners
+                .entry((os.clone(), image.clone()))
+                .or_default()
+                .push((app.clone(), bundles.clone(), decl.sidecars.join("\n")));
         }
     }
-    Ok(out)
+    // The registry host is the project's one constant, never a literal of a workflow (C186).
+    let host = crate::ci_server::REAL.trim_start_matches("https://");
+    runners
+        .into_iter()
+        .map(|((os, image), apps)| {
+            if apps.len() > SLOTS {
+                return Err(format!(
+                    "the {os} runner would build {} apps ({}) but installers.yml's bundle job has {SLOTS} slots: add a slot (a step `Installers of ${{{{ matrix.app<n> }}}}` and the leg's fields) in the same change",
+                    apps.len(),
+                    apps.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            let mut leg = serde_json::Map::new();
+            leg.insert("os".into(), json!(os));
+            leg.insert("registry".into(), json!(if image.is_empty() { "" } else { host }));
+            leg.insert("image".into(), json!(image));
+            for n in 0..SLOTS {
+                let (app, bundles, sidecars) = apps.get(n).cloned().unwrap_or_default();
+                leg.insert(format!("app{}", n + 1), json!(app));
+                leg.insert(format!("bundles{}", n + 1), json!(bundles));
+                leg.insert(format!("sidecars{}", n + 1), json!(sidecars));
+            }
+            Ok(Value::Object(leg))
+        })
+        .collect()
 }
 
-/// What the plan needs to decide the installers of a run.
+/// What the plan needs to decide which installers a run owes.
 pub struct BundleAsk<'a> {
     /// The apps the register wants built that declare installers.
     pub wanted: &'a std::collections::BTreeSet<String>,
-    /// The plan is everything (the whole tree, or a model that could not be read: the planner cannot decide, so it is due).
+    /// The plan is everything (no settled base, or a model that could not be read: the planner cannot decide, so it is due).
     pub everything: bool,
     /// The apps whose installers the change reaches: their code, a shared crate or a UI package they build from (reach `code`), or what
     /// the installers are made from (reach `release`); never a check a release job runs (reach `gate`, rule 54 (a0)). The plan's `installers`.
     pub installers: &'a std::collections::BTreeSet<String>,
-    /// Why this run builds no installers at all (a member run: the final head's run builds them), when it does not.
-    pub none_because: Option<&'a str>,
-    /// The commit the plan runs for.
-    pub head: &'a str,
 }
 
-/// The record of a run's installers (one entry per wanted app) and the apps that are due. Due: the plan is everything, or the change
-/// reaches the app's installers; otherwise not due, with the reason. A run that builds none says so once (`Bundles::none`), for no app.
-pub fn bundle_record(a: &BundleAsk) -> (crate::run_scope::Bundles, std::collections::BTreeSet<String>) {
-    use crate::run_scope::{BundleEntry, Bundles};
-    let mut apps = std::collections::BTreeMap::new();
-    let mut due = std::collections::BTreeSet::new();
-    for app in a.wanted {
-        let entry = if a.none_because.is_some() {
-            // A run that builds none records no per-app decision: `Bundles::none` says so once.
-            continue;
-        } else if a.everything {
-            due.insert(app.clone());
-            BundleEntry::Due("the plan is everything (the whole tree, or the repository graph could not be read)".into())
-        } else if a.installers.contains(app) {
-            due.insert(app.clone());
-            BundleEntry::Due("the change reaches the app's code or what its installers are made from (the repository graph's code or release reach, never a check a release job runs)".into())
-        } else {
-            BundleEntry::NotDue("the change reaches neither the app nor anything its installers are made from".into())
-        };
-        apps.insert(app.clone(), entry);
-    }
-    let note = if a.wanted.is_empty() {
-        "no app is wanted built: docs/ci-rule54.toml names no phase app and no app in release preparation that declares installers, so this run judges no installer".to_string()
-    } else {
-        String::new()
-    };
-    (
-        Bundles {
-            head: a.head.to_string(),
-            apps,
-            note,
-            none: a.none_because.map(str::to_string).unwrap_or_default(),
-        },
-        due,
-    )
+/// What was decided for one app: due, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// Whether its installers are built by this run.
+    pub due: bool,
+    /// Why (what reached them, or that nothing did).
+    pub why: &'static str,
+}
+
+/// The installers a run owes, one entry per wanted app. Due: the plan is everything, or the change reaches the app's installers; otherwise
+/// not due, with the reason.
+pub fn due_apps(a: &BundleAsk) -> std::collections::BTreeMap<String, Due> {
+    a.wanted
+        .iter()
+        .map(|app| {
+            let d = if a.everything {
+                Due {
+                    due: true,
+                    why: "the plan is everything (no settled base, or the repository graph could not be read)",
+                }
+            } else if a.installers.contains(app) {
+                Due {
+                    due: true,
+                    why: "the change reaches the app's code or what its installers are made from (the repository graph's code or release reach, never a check a release job runs)",
+                }
+            } else {
+                Due {
+                    due: false,
+                    why: "the change reaches neither the app nor anything its installers are made from",
+                }
+            };
+            (app.clone(), d)
+        })
+        .collect()
 }
 
 /// Whether this run wants the WebKit tests and the reference apps' end-to-end jobs: a tag, the nightly, or a manual run that asked for
@@ -707,11 +732,10 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
 /// not empty", so only a rerun that names `app` or `bundle` with no legs can show the gap there). Run 11180's `bundle` is another case: the
 /// runner dropped the whole output after the plan, which no plan-side check can see; the two owner tests of `tests/it/bundle_due.rs` guard that,
 /// for the owner's name only. A test reads every `fromJSON(needs.plan.outputs.<list>)` matrix of ci.yml and fails for one this table lacks.
-pub const MATRIX_OUTPUTS: [(&str, &str, &str); 4] = [
+pub const MATRIX_OUTPUTS: [(&str, &str, &str); 3] = [
     ("crates", "crate_legs", "crate"),
     ("paddock_dev", "paddock_dev_legs", "paddock-dev"),
     ("any_app", "apps", "app"),
-    ("any_bundle", "bundle_legs", "bundle"),
 ];
 
 /// Whether the job's matrix list is empty: no text, or an empty JSON list.
@@ -1678,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn an_apps_bundle_block_is_its_legs_and_the_tool_names_no_app() {
+    fn an_apps_bundle_block_is_its_legs_one_per_runner_and_the_tool_names_no_app() {
         let graph = graph_with(
             vec![
                 ("alpha", bundle_block()),
@@ -1693,27 +1717,26 @@ mod tests {
             "only the apps that declare the block"
         );
         let legs = bundle_legs(&graph, &apps_of(&["gamma", "alpha"])).unwrap();
-        let named: Vec<(&str, &str, &str)> = legs
+        let named: Vec<(&str, &str, &str, &str)> = legs
             .iter()
             .map(|l| {
                 (
-                    l["app"].as_str().unwrap(),
                     l["os"].as_str().unwrap(),
-                    l["bundles"].as_str().unwrap(),
+                    l["app1"].as_str().unwrap(),
+                    l["app2"].as_str().unwrap(),
+                    l["bundles2"].as_str().unwrap(),
                 )
             })
             .collect();
         assert_eq!(
             named,
-            [
-                ("alpha", "ubuntu-latest", "deb,appimage"),
-                ("alpha", "windows-latest", "nsis"),
-                ("gamma", "ubuntu-latest", "deb,appimage"),
-                ("gamma", "windows-latest", "nsis"),
-            ],
-            "one leg per due app and declared runner, in app order"
+            [("ubuntu-latest", "alpha", "gamma", "deb,appimage"), ("windows-latest", "alpha", "gamma", "nsis")],
+            "one leg per runner, its apps one after the other in app order"
         );
-        assert!(legs.iter().all(|l| l["sidecars"] == "the-agent"));
+        assert!(legs.iter().all(|l| l["sidecars1"] == "the-agent" && l["sidecars2"] == "the-agent"));
+        // One due app leaves the second slot empty, never missing (the workflow reads `matrix.app2`).
+        let one = bundle_legs(&graph, &apps_of(&["alpha"])).unwrap();
+        assert!(one.iter().all(|l| l["app2"] == "" && l["bundles2"] == "" && l["sidecars2"] == ""), "{one:?}");
         // A Linux leg never has an empty image and a leg of another system never has one (the job takes `container:` from it).
         assert!(
             legs.iter()
@@ -1733,7 +1756,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            images[..2],
+            images,
             [
                 ("ubuntu-latest", crate::ci_server::REAL.trim_start_matches("https://"), "garage:t-1"),
                 ("windows-latest", "", "")
@@ -1748,6 +1771,17 @@ mod tests {
         let err = bundle_legs(&graph, &apps_of(&["beta"])).unwrap_err();
         assert!(err.contains("apps/beta/paddock.ci.json") && err.contains("bundle"), "{err}");
         assert!(bundle_legs(&graph, &apps_of(&[])).unwrap().is_empty());
+    }
+
+    /// Positive control of the slots: a third app on one runner is refused with the cause, never built without a slot or dropped.
+    #[test]
+    fn a_runner_with_more_apps_than_slots_is_refused_with_the_cause() {
+        let names = ["a1", "a2", "a3"];
+        let graph = graph_with(names.iter().map(|n| (*n, bundle_block())).collect(), Graph::default());
+        let err = bundle_legs(&graph, &apps_of(&names)).unwrap_err();
+        assert!(err.contains("3 apps") && err.contains("2 slots") && err.contains("installers.yml"), "{err}");
+        assert_eq!(SLOTS, 2);
+        assert!(bundle_legs(&graph, &apps_of(&names[..2])).is_ok());
     }
 
     #[test]
@@ -1782,66 +1816,35 @@ mod tests {
         wanted: &'a std::collections::BTreeSet<String>,
         installers: &'a std::collections::BTreeSet<String>,
         everything: bool,
-        none_because: Option<&'a str>,
     ) -> BundleAsk<'a> {
         BundleAsk {
             wanted,
             everything,
             installers,
-            none_because,
-            head: "0123456789abcdef0123456789abcdef01234567",
         }
     }
 
     #[test]
     fn an_app_is_due_when_the_change_reaches_its_code_or_installers_or_the_plan_is_everything_and_never_otherwise() {
-        use crate::run_scope::BundleEntry;
         let wanted = apps_of(&["alpha", "beta", "gamma"]);
         let none = apps_of(&[]);
+        let due_of = |d: &std::collections::BTreeMap<String, Due>| -> std::collections::BTreeSet<String> {
+            d.iter().filter(|(_, d)| d.due).map(|(a, _)| a.clone()).collect()
+        };
         // Its installers' inputs changed.
-        let (rec, due) = bundle_record(&ask(&wanted, &apps_of(&["alpha"]), false, None));
-        assert_eq!(due, apps_of(&["alpha"]));
-        assert!(matches!(rec.apps["alpha"], BundleEntry::Due(_)) && matches!(rec.apps["beta"], BundleEntry::NotDue(_)));
-        assert_eq!(rec.head, "0123456789abcdef0123456789abcdef01234567");
-        assert!(rec.note.is_empty() && rec.none.is_empty());
+        let d = due_apps(&ask(&wanted, &apps_of(&["alpha"]), false));
+        assert_eq!(due_of(&d), apps_of(&["alpha"]));
+        assert!(d["alpha"].due && !d["beta"].due);
         // A change that reaches neither (tools/paddock-dev, docs): not due, and it says what it did not reach.
-        let (rec, due) = bundle_record(&ask(&wanted, &none, false, None));
-        assert!(due.is_empty());
-        assert!(
-            rec.apps
-                .values()
-                .all(|e| matches!(e, BundleEntry::NotDue(w) if w.contains("neither the app"))),
-            "{rec:?}"
-        );
-        // The planner cannot decide (everything, an unreadable model): every wanted app is due.
-        let (rec, due) = bundle_record(&ask(&wanted, &none, true, None));
-        assert_eq!(due, wanted);
-        assert!(rec.apps.values().all(|e| matches!(e, BundleEntry::Due(_))));
+        let d = due_apps(&ask(&wanted, &none, false));
+        assert!(due_of(&d).is_empty());
+        assert!(d.values().all(|e| e.why.contains("neither the app")), "{d:?}");
+        // The planner cannot decide (everything, an unreadable model, no settled base): every wanted app is due.
+        let d = due_apps(&ask(&wanted, &none, true));
+        assert_eq!(due_of(&d), wanted);
         // An app that is reached but not wanted is not recorded (the register's wish decides what is judged).
-        let (rec, due) = bundle_record(&ask(&apps_of(&["beta"]), &apps_of(&["alpha"]), false, None));
-        assert!(due.is_empty() && rec.apps.len() == 1 && rec.apps.contains_key("beta"));
-    }
-
-    /// Review P1-3: a run that builds no installers (a member run, a tag run of ci.yml, an app's own gates) is a state of its own, `none`,
-    /// never a per-app "not due" that `covers` would accept. Even a plan that is everything builds nothing there.
-    #[test]
-    fn a_run_that_builds_none_says_so_once_and_records_no_decision_for_an_app() {
-        let wanted = apps_of(&["alpha", "beta"]);
-        let reached = apps_of(&["alpha"]);
-        let (rec, due) = bundle_record(&ask(&wanted, &reached, true, Some("a member run builds none")));
-        assert!(due.is_empty() && rec.apps.is_empty(), "{rec:?}");
-        assert!(rec.none.contains("member run"), "{rec:?}");
-    }
-
-    #[test]
-    fn nothing_wanted_is_said_in_the_record_never_left_as_an_empty_list() {
-        let (rec, due) = bundle_record(&ask(&apps_of(&[]), &apps_of(&["alpha"]), false, None));
-        assert!(due.is_empty() && rec.apps.is_empty());
-        assert!(
-            rec.note.contains("judges no installer") && rec.note.contains("docs/ci-rule54.toml"),
-            "{}",
-            rec.note
-        );
+        let d = due_apps(&ask(&apps_of(&["beta"]), &apps_of(&["alpha"]), false));
+        assert!(due_of(&d).is_empty() && d.len() == 1 && d.contains_key("beta"));
     }
 }
 
@@ -2001,8 +2004,6 @@ mod partition_tests {
             ("paddock_dev_legs", r#"[{"os":"x"}]"#),
             ("any_app", "false"),
             ("apps", "[]"),
-            ("any_bundle", "false"),
-            ("bundle_legs", "[]"),
         ]);
         assert_eq!(matrix_gaps(&fine), Ok(()), "positive control: legs for every switched-on job");
         // The lists removed (run 11185: the rerun-everything plan wrote the switches only): red, naming both jobs.
@@ -2013,16 +2014,17 @@ mod partition_tests {
             "{e}"
         );
         // An empty list is the same as none.
-        let empty = on(&[("any_bundle", "true"), ("bundle_legs", "[]")]);
-        assert!(matrix_gaps(&empty).unwrap_err().contains("job bundle"));
+        let empty = on(&[("crates", "true"), ("crate_legs", "[]")]);
+        assert!(matrix_gaps(&empty).unwrap_err().contains("job crate"));
         // A rerun that names other jobs does not switch this one on.
         let other = on(&[("crates", "true"), ("rerun_jobs", r#"["ui"]"#)]);
         assert_eq!(matrix_gaps(&other), Ok(()));
         // A rerun that names a job with no legs is red whatever the switch says (a failed-only round after a failed `app` leg that planned none).
         let named = on(&[("any_app", "false"), ("apps", "[]"), ("rerun_jobs", r#"["app"]"#)]);
         assert!(matrix_gaps(&named).unwrap_err().contains("job app runs"));
+        // ci.yml has no installer job any more (decision 930 of 2026-12-23): a rerun that names one asks for no legs.
         let bundle = on(&[("any_bundle", "false"), ("bundle_legs", "[]"), ("rerun_jobs", r#"["bundle"]"#)]);
-        assert!(matrix_gaps(&bundle).unwrap_err().contains("job bundle runs"));
+        assert_eq!(matrix_gaps(&bundle), Ok(()));
     }
 
     /// Every matrix ci.yml reads from the plan has its guard entry: a new `fromJSON(needs.plan.outputs.<list>)` matrix without one fails here.
@@ -2031,12 +2033,25 @@ mod partition_tests {
         let ci = include_str!("../../../.gitea/workflows/ci.yml");
         let re = regex::Regex::new(r"include: \$\{\{ fromJSON\(needs\.plan\.outputs\.([a-z_]+)\) \}\}").unwrap();
         let used: std::collections::BTreeSet<&str> = re.captures_iter(ci).map(|c| c.get(1).unwrap().as_str()).collect();
-        assert!(used.len() >= 4, "positive control: the matrices were found: {used:?}");
+        assert!(used.len() >= 3, "positive control: the matrices were found: {used:?}");
         for list in used {
             assert!(
                 MATRIX_OUTPUTS.iter().any(|(_, l, _)| *l == list),
                 "ci.yml runs a matrix from plan output {list}: add it to MATRIX_OUTPUTS"
             );
         }
+        assert!(!ci.contains("bundle_legs"), "ci.yml plans no installer leg: installers.yml does (decision 930 of 2026-12-23)");
+    }
+
+    /// The matrix of installers.yml is the one list `./dev ci installers-owed` writes, and the job runs only when that command says there is
+    /// something (`any_bundle`): a second matrix there would be unguarded.
+    #[test]
+    fn installers_yml_reads_one_planned_matrix_and_the_command_writes_it() {
+        let wf = include_str!("../../../.gitea/workflows/installers.yml");
+        let re = regex::Regex::new(r"include: \$\{\{ fromJSON\(needs\.plan\.outputs\.([a-z_]+)\) \}\}").unwrap();
+        let used: Vec<&str> = re.captures_iter(wf).map(|c| c.get(1).unwrap().as_str()).collect();
+        assert_eq!(used, ["bundle_legs"], "positive control: the matrix was found");
+        let cmd = include_str!("cmd/ci/installers_owed.rs");
+        assert!(cmd.contains("any_bundle={any}\nbundle_legs={legs}"), "the command writes both outputs together");
     }
 }

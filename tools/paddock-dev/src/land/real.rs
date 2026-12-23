@@ -1295,6 +1295,11 @@ impl Ports for Real {
         held_of(ran.code, ran.why("ci landing-held"))
     }
 
+    fn installers_hold(&mut self, head: &str) -> crate::ci_runs::installers::Hold {
+        // In-process: the tool that lands is the one that knows the hold, and `origin/main` was fetched by the step before.
+        crate::ci_runs::installers::landing_hold(crate::ci_runs::SERVER, crate::ci_server::REPO, &self.root, head)
+    }
+
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         // A plain push: the server refuses anything but a fast-forward of main, and the pre-push hook holds it on landing-held.

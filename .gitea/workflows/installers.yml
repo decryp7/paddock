@@ -1,0 +1,276 @@
+# The demo installers, built on main right after a landing (decision 930 of 2026-12-23, replaces decision 784 (e): ci.yml's `bundle` job).
+# A landing's own run (ci.yml) builds and tests no installer; this workflow builds, for each app with a `bundle` block, what the change since
+# the last SETTLED commit of main reaches (`./dev ci installers-owed`; the module tools/paddock-dev/src/ci_runs/installers.rs holds every
+# definition: counts, settled, base, red, owed, hold). Only a run of this file on `refs/heads/main` whose job `settled` passed is proof that a
+# commit's installers were built; the colour of a run is never read (a yielded run is green, and built nothing).
+#
+# Triggers: a push to main (after the landing), once a day (07:43 local, after the nightly's longest end and far from the backup window) and
+# by hand. A push run gives way to a landing in CI (`schedule-skip`, asked in the plan job only and only for a push); the daily run and a run
+# started by hand never give way, so a debt lasts a day at most and a held line can be opened by hand (`./dev ci dispatch installers.yml
+# --ref main`). A run of another branch (a trial) settles and holds nothing: the readers count only main.
+#
+# One job per runner builds every due app of that runner one after the other with one setup (`bundle-setup`, then `bundle-build` for each
+# app, then the slot's release): a runner's slot is held once, so two Windows installers never run at once and no `max-parallel` is needed.
+# A red job names the app in its step ("Installers of <app>"). Nothing is published, uploaded or signed, no secret reaches a build job
+# (ER-54), and there is no tag trigger: a tag builds, checks and releases through `<app>-release.yml` as before.
+
+name: installers
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "43 23 * * *"
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+
+# The job token only reads. Only the plan job also reads the Actions runs (the settled base, the yield question).
+permissions:
+  contents: read
+
+concurrency:
+  # A run of a branch never queues in front of main's run, and a push never pushes the waiting daily run out. No cancel: an older run's
+  # diff would be lost (the base is the last settled commit, so a dropped one is harmless, but a running one has built something).
+  group: installers-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  PADDOCK_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
+
+jobs:
+  plan:
+    name: plan (installers owed)
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    outputs:
+      # `true`: this push run gave way to a landing in CI and built nothing (`settled` then does not run).
+      yielded: ${{ steps.yield.outputs.skip }}
+      # One leg per runner (os, registry, image and up to two apps with their bundles and sidecars), and whether there is any: the name
+      # `any_bundle` stays, repo_model/ci.rs and jobs.rs read it as "every app".
+      bundle_legs: ${{ steps.owed.outputs.bundle_legs }}
+      any_bundle: ${{ steps.owed.outputs.any_bundle }}
+      # The plan job's own ./dev, handed to the Linux leg as the artifact `dev-tool-linux`: its input hash and the SHA-256 of the file.
+      dev_tool_hash: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.hash || '' }}
+      dev_tool_sha256: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.sha256 || '' }}
+    env:
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      # The whole history (the base is an ancestor of the head), every commit and listing, only this commit's file contents (as ci.yml's plan).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.gitea/actions/dev-tool-cache
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      # The one place that asks whether to give way, and only for a push: a landing in CI (or queued) means main is about to move, so this
+      # run ends here, builds nothing and `settled` does not run (so the commit stays owed). Fails open when the runs cannot be read.
+      - name: Yield to a landing (a push only)
+        id: yield
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != push ]; then echo "skip=false" >> "$GITHUB_OUTPUT"; echo "installers: this run never gives way ($EVENT)"; exit 0; fi
+          out=$(mktemp)
+          if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow installers.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::installers: ./dev ci schedule-skip did not run; this run proceeds (fail open)"; skip=false; fi
+          echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
+
+      # What is due: the settled base (the nearest commit of main, among the ancestors of this one, whose `settled` job passed), the planner's
+      # reach of base..head, and one line `installers scope: {...}` for people (nothing decides on it). No base or an unreadable run list: everything is due.
+      - name: What the installers owe
+        id: owed
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        run: ./dev ci installers-owed
+
+      - name: Keep this run's ./dev for the Linux installer legs
+        id: devtool
+        if: ${{ steps.owed.outputs.any_bundle == 'true' }}
+        continue-on-error: true
+        run: |
+          # `./dev --wrapper-hash` prints the hash, then `clean` or `dirty`, on stdout (and its explanation on stderr): take the first line only
+          out=$(./dev --wrapper-hash) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
+          hash=${out%%$'\n'*}
+          [[ $hash =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash printed no hash; the legs build their own."; exit 0; }
+          host=$(rustc -vV | sed -n 's/^host: //p') || { echo "::warning::dev-tool hand-over: rustc did not report its host; the legs build their own."; exit 0; }
+          src="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$hash/paddock-dev-$host"
+          got=""
+          if [ -x "$src" ]; then got=$("$src" self hash 2>&1) || got=""; fi
+          if grep -qx "embedded $hash" <<<"$got"; then
+            mkdir -p "$RUNNER_TEMP/dev-tool" && cp "$src" "$RUNNER_TEMP/dev-tool/paddock-dev" || { echo "::warning::dev-tool hand-over: the tool could not be copied; the legs build their own."; exit 0; }
+            echo "hash=$hash" >> "$GITHUB_OUTPUT"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/dev-tool/paddock-dev" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo "dev-tool hand-over: $hash for $host, $(wc -c < "$RUNNER_TEMP/dev-tool/paddock-dev") bytes"
+          else
+            echo "::warning::dev-tool hand-over: no tool for hash $hash at $src; the legs build their own."
+          fi
+      - name: Hand over this run's ./dev
+        id: hand-over-dev
+        if: ${{ steps.devtool.outputs.hash != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: dev-tool-linux
+          path: ${{ runner.temp }}/dev-tool/paddock-dev
+          retention-days: 1
+          if-no-files-found: warn
+      - name: Say that the ./dev hand-over was not uploaded
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.hand-over-dev.outcome == 'failure' }}
+        run: |
+          echo "::warning::dev-tool hand-over: record not uploaded (the artifact service failed or timed out); the Linux installer legs build their own ./dev."
+
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: plan (installers owed)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+
+  # One job per runner: every due app of that runner, one after the other, with one setup. The apps of a leg are two slots at most
+  # (`SLOTS` in tools/paddock-dev/src/plan_ci.rs; the plan stops with the cause when a runner would have a third, and a test counts the
+  # slots below). No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local means no tool is downloaded and no read credential is needed.
+  # The host legs start the host's tool for their slot (`job-isolation acquire`), the step "Kept build folder (Windows)" of bundle-build
+  # starts it for a folder name, and the job-record step once more; with `local` a leg takes the tool from the host's `bin` when the crate
+  # or prebuild job already built it, else it builds it under the host's one lock. The Linux leg takes the plan job's binary as an artifact.
+  bundle:
+    name: bundle (${{ matrix.os }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.any_bundle == 'true' && needs.plan.outputs.bundle_legs != '[]' }}
+    runs-on: ${{ matrix.os }}
+    # The image (name and tag) comes from the app's `bundle` block through the plan; its registry host is ci_server::REAL's (no new site literal, C186) and its owner is this repository's, joined here because the runner drops a job output that holds the owner's name (run 11180).
+    container: ${{ matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
+    env:
+      # Never a tag run here: the tool is read from the shared `bin` by content hash and a miss builds into it, never asking a store or
+      # sending a token (the job has no read credential: ER-54).
+      PADDOCK_DEV_DOWNLOAD: local
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      # The Linux leg's ./dev is the plan job's binary (the same image and Rust, so the same hash), received as the run's artifact
+      # `dev-tool-linux` through the one script that unpacks a foreign archive (the receiver reads the run's artifact token, ACTIONS_RUNTIME_TOKEN, and nothing else: ER-54). The file is used
+      # only when its SHA-256 is the one the plan job output and it reports that hash as its own; the wrapper then uses it only if its own
+      # hash for this tree is the same (a file for another hash is ignored); any failure is a warning and the leg builds its own tool. Never on a tag or a release run. It comes before bundle-app, whose
+      # first step starts ./dev.
+      - name: This run's ./dev (Linux)
+        if: ${{ runner.os == 'Linux' && needs.plan.outputs.dev_tool_hash != '' }}
+        continue-on-error: true
+        env:
+          WANT_HASH: ${{ needs.plan.outputs.dev_tool_hash }}
+          WANT_SHA256: ${{ needs.plan.outputs.dev_tool_sha256 }}
+        run: |
+          recv="$RUNNER_TEMP/dev-tool-recv"
+          skip() { echo "::warning::dev-tool hand-over: $1; this leg builds its own ./dev."; rm -rf "$recv"; exit 0; }
+          # The receiver writes only below its working folder (an absolute entry is refused), so it runs in the job's temp folder.
+          (cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/conformance/ci/receive-artifacts.mjs" --max-bytes 300000000 --artifact dev-tool-linux --entry "paddock-dev=dev-tool-recv/paddock-dev") || skip "the artifact was not received"
+          [ "$(sha256sum "$recv/paddock-dev" | cut -d' ' -f1)" = "$WANT_SHA256" ] || skip "its SHA-256 is not the plan job's"
+          chmod +x "$recv/paddock-dev"
+          got=$("$recv/paddock-dev" self hash 2>&1) || skip "it did not run: $got"
+          grep -qx "embedded $WANT_HASH" <<<"$got" || skip "it is not built for hash $WANT_HASH"
+          host=$(rustc -vV | sed -n 's/^host: //p') || skip "rustc did not report its host"
+          dest="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$WANT_HASH"
+          mkdir -p "$dest" || skip "$dest cannot be made"
+          mv "$recv/paddock-dev" "$dest/paddock-dev-$host" || skip "the file could not be moved to $dest"
+          echo "dev-tool hand-over: $WANT_HASH for $host in place"
+          [[ $WANT_HASH =~ ^[0-9a-f]{40}$ ]] || skip "the plan job's hash is not a hash"
+          out=$(./dev --wrapper-hash) || out=
+          mine=${out%%$'\n'*}
+          [ "$mine" = "$WANT_HASH" ] || echo "::warning::dev-tool hand-over: this leg's ./dev --wrapper-hash is ${mine:-unreadable} but the plan job's is $WANT_HASH; the wrapper will ignore the file."
+
+      - uses: ./.gitea/actions/bundle-setup
+        with:
+          node-caches: "true"
+          cache-name: bundle-installers
+
+      # Slot 1 and 2: the leg's apps, one after the other. The step is named after the app, so a red names it.
+      - name: Installers of ${{ matrix.app1 }}
+        uses: ./.gitea/actions/bundle-build
+        with:
+          app: ${{ matrix.app1 }}
+          bundles: ${{ matrix.bundles1 }}
+          sidecars: ${{ matrix.sidecars1 }}
+
+      - name: Installers of ${{ matrix.app2 }}
+        if: ${{ matrix.app2 != '' }}
+        uses: ./.gitea/actions/bundle-build
+        with:
+          app: ${{ matrix.app2 }}
+          bundles: ${{ matrix.bundles2 }}
+          sidecars: ${{ matrix.sidecars2 }}
+
+      # The slot back, whatever happened.
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
+
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: bundle (${{ matrix.os }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  # The proof: it passes in exactly two cases, and everything else (also an empty output: run 11180, the runner dropped the plan's output)
+  # fails. (a) nothing is due: `any_bundle` is false, the legs are [] and the bundle job was skipped. (b) something is due: `any_bundle` is
+  # true, the legs are not [] and the bundle job, every leg of it, succeeded. A skipped, cancelled or failed leg, or a plan that yielded, never
+  # settles (a yielded run does not run this job at all). The readers (ci_runs/installers.rs) accept a run only when THIS job passed.
+  settled:
+    name: settled
+    needs: [plan, bundle]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.yielded != 'true' }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    steps:
+      - name: Every due installer job passed, or nothing was due
+        env:
+          ANY: ${{ needs.plan.outputs.any_bundle }}
+          LEGS: ${{ needs.plan.outputs.bundle_legs }}
+          BUNDLE: ${{ needs.bundle.result }}
+        run: |
+          echo "installers settled: any_bundle='$ANY' legs='$LEGS' bundle job='$BUNDLE'"
+          if [ "$ANY" = false ] && [ "$LEGS" = '[]' ] && [ "$BUNDLE" = skipped ]; then echo "nothing was due: settled"; exit 0; fi
+          if [ "$ANY" = true ] && [ -n "$LEGS" ] && [ "$LEGS" != '[]' ] && [ "$BUNDLE" = success ]; then echo "every due installer job passed: settled"; exit 0; fi
+          echo "::error::installers not settled: any_bundle='$ANY', legs='$LEGS', the bundle job's result '$BUNDLE'. Only 'nothing due, bundle skipped' or 'something due, every leg succeeded' settles a commit. Next: read the plan job and the bundle legs of this run."
+          exit 1

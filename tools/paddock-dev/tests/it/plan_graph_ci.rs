@@ -281,62 +281,22 @@ fn the_real_tree_declares_the_publisher_as_an_input_of_uis_publish_dry_run() {
     );
 }
 
-/// Rule 54 (decision 784 (e)), the two ends of the scope line: a `base` dispatch (a member run, which `landing-held` never counts) whose
-/// change marks everything, run through the real path from `plan --ci` to the reader of its scope line. The plan says the run builds no
-/// installers, and the record read back from that very line is refused by `covers`, so the member run cannot settle them for a landing.
+/// Decision 930 of 2026-12-23: the plan job of ci.yml plans no installer. Whatever the change (here one that marks everything, the case that
+/// used to build every installer), the run writes neither `bundle_legs` nor `any_bundle` and its scope line holds no `bundles` record;
+/// installers.yml owns them (`./dev ci installers-owed`). Red when the planner writes the outputs again.
 #[test]
-fn a_base_dispatch_that_marks_everything_settles_no_installers() {
-    use std::collections::{BTreeMap, BTreeSet};
-    let (out, log) = plan_job_with(true, &[("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")]);
-    assert_eq!(out["code"], json!(0), "the plan job ends well: {log}");
-    assert!(log.contains("\"whole\":true"), "the change marks everything: {log}");
-    let declared = paddock_dev::run_scope::read(&log)
-        .expect("a scope line")
-        .expect("a scope line that reads");
-    let bundles = declared.bundles.expect("the scope line carries a bundles record");
-    let wanted: BTreeSet<String> = ["x".to_string()].into();
-    let refused = bundles.covers(&bundles.head, &wanted, &BTreeMap::new());
-    assert!(refused.is_err(), "a member run's record settles nothing: {refused:?}");
-    // The `none` state itself is what refuses: with nothing wanted a record without it would settle (Ok), so this fails if `covers` ignores it.
-    let nothing_wanted = bundles.covers(&bundles.head, &BTreeSet::new(), &BTreeMap::new());
-    assert!(
-        !bundles.none.is_empty() && nothing_wanted.is_err(),
-        "a record that builds none settles nothing, even when nothing is wanted: {nothing_wanted:?}"
-    );
-    assert_eq!(
-        out["outputs"]["any_bundle"],
-        json!("false"),
-        "a member run starts no bundle leg: {out}"
-    );
-}
-
-/// Review P2 of 784e: an app's own gates (a release workflow's call of ci.yml: `PLAN_APP`, or `PLAN_RELEASE=true`) build no demo installers,
-/// even though they plan without a base. The same dispatch without those variables is the landing shape and builds them. Red when the
-/// `PLAN_APP` / `PLAN_RELEASE` branch of `plan_cmd` is removed: the two runs below would then say `any_bundle=true`.
-#[test]
-fn an_apps_own_gates_build_no_installers_and_the_same_run_without_them_does() {
+fn the_plan_job_of_ci_yml_plans_no_installer_whatever_the_change() {
     let edit: &[(&str, &str)] = &[("docs/readme.md", "# readme, edited\n")];
-    let (landing, log) = plan_job_env(true, edit, &[], false);
-    assert_eq!(
-        landing["outputs"]["any_bundle"],
-        json!("true"),
-        "a run without a base is the landing shape: {log}"
-    );
-    let none_of = |log: &str| {
-        let declared = paddock_dev::run_scope::read(log)
-            .expect("a scope line")
-            .expect("a scope line that reads");
-        declared.bundles.expect("a bundles record").none
-    };
-    assert!(none_of(&log).is_empty(), "the landing shape records no `none`");
-    for (name, vars) in [("PLAN_APP", [("PLAN_APP", "x")]), ("PLAN_RELEASE", [("PLAN_RELEASE", "true")])] {
-        let (out, log) = plan_job_env(true, edit, &vars, false);
+    for (name, change, vars) in [
+        ("everything marked", vec![("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")], vec![]),
+        ("a landing shape", edit.to_vec(), vec![]),
+        ("an app's own gates", edit.to_vec(), vec![("PLAN_APP", "x")]),
+    ] {
+        let (out, log) = plan_job_env(true, &change, &vars, false);
         assert_eq!(out["code"], json!(0), "{name}: the plan job ends well: {log}");
-        assert_eq!(
-            out["outputs"]["any_bundle"],
-            json!("false"),
-            "{name}: an app's own gates start no bundle leg: {log}"
-        );
-        assert!(!none_of(&log).is_empty(), "{name}: the record says it builds none: {log}");
+        for key in ["any_bundle", "bundle_legs"] {
+            assert!(out["outputs"].get(key).is_none(), "{name}: the plan wrote {key}: {out}");
+        }
+        assert!(!log.contains("\"bundles\""), "{name}: the scope line holds an installer record: {log}");
     }
 }

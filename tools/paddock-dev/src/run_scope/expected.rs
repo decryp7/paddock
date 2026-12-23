@@ -26,7 +26,7 @@ pub struct Expected {
 /// The expected jobs of a run by display name.
 pub type ExpectedMap = BTreeMap<String, Expected>;
 
-/// The legs the planner emitted for the three planned matrices of ci.yml.
+/// The legs the planner emitted for the planned matrices of ci.yml.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PlannedLegs<'a> {
     /// `crate_legs`.
@@ -35,8 +35,6 @@ pub struct PlannedLegs<'a> {
     pub paddock_dev_legs: &'a [Value],
     /// `apps`.
     pub apps: &'a [Value],
-    /// `bundle_legs`: the installer legs of the apps the run owes them (rule 54, user decision 784 (e)).
-    pub bundles: &'a [Value],
 }
 
 /// The job model of a workflow text with the declared projects of the inputs file text.
@@ -200,7 +198,6 @@ fn legs_of(job: &Job, planned: &PlannedLegs) -> Result<Vec<Leg>, String> {
                 ("crate", "crate_legs") => planned.crate_legs,
                 ("paddock-dev", "paddock_dev_legs") => planned.paddock_dev_legs,
                 ("app", "apps") => planned.apps,
-                ("bundle", "bundle_legs") => planned.bundles,
                 _ => return Err(format!("job {} has planned legs `{output}` that the planner does not name", job.id)),
             };
             legs.iter().map(text_leg).collect()

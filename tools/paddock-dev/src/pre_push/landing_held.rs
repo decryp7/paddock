@@ -14,23 +14,37 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
     let landing = landing_from(
         verdict,
         &|run| crate::ci_runs::tested_apps(server, repo, workflow, run),
-        &|run| crate::ci_runs::bundles_cover(server, repo, workflow, run, sha, root),
         &|tested| crate::ci_runs::rule54::landing_state(server, repo, root, sha, tested),
     );
     // A red nightly holds trains (user decision 359): report-only until its first green use is recorded (ER-41).
     let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
     let register = std::fs::read_to_string(root.join(crate::registers::DISPATCH_GUARDS)).map_err(|e| e.to_string());
     let mode = dispatch_guards::mode_of(register.as_deref().map_err(String::as_str), dispatch_guards::Guard::RedNightly);
-    with_nightly(landing, &hold, &mode, &mut |l| eprintln!("{l}"))
+    let landing = with_nightly(landing, &hold, &mode, &mut |l| eprintln!("{l}"));
+    // The demo installers (decision 930 of 2026-12-23): always blocking, no mode and no recorded first run (ER-41: new checks block from day one).
+    let installers = crate::ci_runs::installers::landing_hold(server, repo, root, sha);
+    eprintln!("installers: {}", installers.line());
+    with_installers(landing, &installers)
+}
+
+/// The landing with the installers' hold applied: a red installer refuses a landing that is not its recorded fix, and a state that could not
+/// be read or that the daily run left owed leaves the landing not held (ER-33); a refusal for another reason stays that refusal.
+pub fn with_installers(landing: Landing, hold: &crate::ci_runs::installers::Hold) -> Landing {
+    use crate::ci_runs::installers::Hold;
+    match (landing, hold) {
+        (Landing::Refused(why), _) => Landing::Refused(why),
+        (_, Hold::Refused(why)) => Landing::Refused(why.clone()),
+        (Landing::Landable, Hold::NotHeld(why)) => Landing::NotHeld(why.clone()),
+        (other, _) => other,
+    }
 }
 
 /// The CI verdict and rule 54 joined into a landing, with what reads the server and the repository given (so a test can hold each side):
-/// red refuses, anything not measured is not held, and green lands only when the counting run's bundles record settles the installers it
-/// owes (`bundles`, user decision 784 (e): a missing or unreadable record is not held) and rule 54 says it applies and holds, or does not apply.
+/// red refuses, anything not measured is not held, and green lands only when rule 54 says it applies and holds, or does not apply. The demo
+/// installers are not asked of the counting run: they are built after the landing (decision 930 of 2026-12-23) and [`with_installers`] holds a red one.
 pub fn landing_from(
     v: verdict::Verdict,
     tested_apps: &dyn Fn(u64) -> std::collections::BTreeSet<String>,
-    bundles: &dyn Fn(u64) -> Result<String, String>,
     rule54: &dyn Fn(&std::collections::BTreeSet<String>) -> crate::ci_runs::rule54::record::Rule54State,
 ) -> Landing {
     let mut tested = std::collections::BTreeSet::new();
@@ -38,13 +52,6 @@ pub fn landing_from(
         verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
             // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
             tested = tested_apps(run);
-            // The installers it owes are in its own record, for this commit: no record, no landing (user decision 784 (e)). Judged before
-            // rule 54, so no state exists where neither reads the demos.
-            match bundles(run) {
-                Ok(notice) if notice.is_empty() => {}
-                Ok(notice) => eprintln!("::notice::landing: {notice}"),
-                Err(why) => return Landing::NotHeld(format!("the installers: {why}")),
-            }
             Ci::Green
         }
         verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
@@ -131,17 +138,16 @@ mod tests {
     #[test]
     fn a_landing_is_green_ci_and_rule_54_and_nothing_less() {
         let no_apps = |_: u64| BTreeSet::new();
-        let settled = |_: u64| Ok(String::new());
         let applies = |s: Rule54State| move |_: &BTreeSet<String>| s.clone();
         let green = || verdict::Verdict::Green { run: 7 };
         let (not_applicable, missing) = (
             applies(Rule54State::NotApplicable),
             applies(Rule54State::NotHeld("no record".into())),
         );
-        assert_eq!(landing_from(green(), &no_apps, &settled, &not_applicable), Landing::Landable);
+        assert_eq!(landing_from(green(), &no_apps, &not_applicable), Landing::Landable);
         let fix = verdict::Verdict::GreenWithFixItems { run: 7, items: Vec::new() };
         assert_eq!(
-            landing_from(fix, &no_apps, &settled, &not_applicable),
+            landing_from(fix, &no_apps, &not_applicable),
             Landing::Landable,
             "FLAKY in untouched code lands"
         );
@@ -149,7 +155,7 @@ mod tests {
             run: Some(7),
             reason: "job x failed".into(),
         };
-        assert!(matches!(landing_from(red, &no_apps, &settled, &not_applicable), Landing::Refused(w) if w.contains("job x failed")));
+        assert!(matches!(landing_from(red, &no_apps, &not_applicable), Landing::Refused(w) if w.contains("job x failed")));
         for v in [
             verdict::Verdict::NotMeasured("the run is cancelled".into()),
             verdict::Verdict::Red {
@@ -158,50 +164,40 @@ mod tests {
             },
         ] {
             assert!(
-                !matches!(landing_from(v, &no_apps, &settled, &not_applicable), Landing::Landable),
+                !matches!(landing_from(v, &no_apps, &not_applicable), Landing::Landable),
                 "never landable"
             );
         }
         assert!(matches!(
-            landing_from(verdict::Verdict::NotMeasured("x".into()), &no_apps, &settled, &not_applicable),
+            landing_from(verdict::Verdict::NotMeasured("x".into()), &no_apps, &not_applicable),
             Landing::NotHeld(_)
         ));
-        assert!(matches!(landing_from(green(), &no_apps, &settled, &missing), Landing::NotHeld(w) if w == "no record"));
+        assert!(matches!(landing_from(green(), &no_apps, &missing), Landing::NotHeld(w) if w == "no record"));
         let red54 = applies(Rule54State::Failed(vec!["shell-demo".into()]));
-        assert!(matches!(landing_from(green(), &no_apps, &settled, &red54), Landing::Refused(w) if w.contains("shell-demo")));
+        assert!(matches!(landing_from(green(), &no_apps, &red54), Landing::Refused(w) if w.contains("shell-demo")));
     }
 
-    /// User decision 784 (e): the demos' installers are judged by the counting run's own bundles record. A record that is missing, for another
-    /// commit or without a leg of a due app leaves the landing not held, whatever rule 54 says; a red run stays refused (its reason is the
-    /// stronger answer), and the bundles are not even asked for it.
+    /// Decision 930 of 2026-12-23: the demos' installers are built after the landing, so the counting run is judged on CI and rule 54 alone
+    /// (a landing no longer rests on a bundles record), and the installers' hold joins it: a red installer refuses a landing that is not its
+    /// recorded fix, a state that cannot be read or that the daily run left owed leaves it not held, and another refusal stays.
     #[test]
-    fn a_landing_needs_the_counting_runs_bundles_record_to_settle_the_installers() {
-        let no_apps = |_: u64| BTreeSet::new();
-        let not_applicable = |_: &BTreeSet<String>| Rule54State::NotApplicable;
-        let green = || verdict::Verdict::Green { run: 7 };
-        let unsettled = |_: u64| Err("run 7: its scope line holds no bundles record, so it settles no installer".to_string());
-        match landing_from(green(), &no_apps, &unsettled, &not_applicable) {
-            Landing::NotHeld(why) => assert!(why.starts_with("the installers: ") && why.contains("no bundles record"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        // Positive control: the same run with a settled record lands.
-        let settled = |_: u64| Ok(String::new());
-        assert_eq!(landing_from(green(), &no_apps, &settled, &not_applicable), Landing::Landable);
-        // A nothing-wanted record lands too, and says so (the notice is printed, never silent): the landing is not blocked by a register
-        // that wants no installer, but the line shows it.
-        let says = |_: u64| Ok("no app is wanted built".to_string());
-        assert_eq!(landing_from(green(), &no_apps, &says, &not_applicable), Landing::Landable);
-        let asked = std::cell::Cell::new(false);
-        let spy = |_: u64| {
-            asked.set(true);
-            Err("never read".to_string())
-        };
-        let red = verdict::Verdict::Red {
-            run: Some(7),
-            reason: "job x failed".into(),
-        };
-        assert!(matches!(landing_from(red, &no_apps, &spy, &not_applicable), Landing::Refused(_)));
-        assert!(!asked.get(), "a red run is refused without reading its installers");
+    fn the_installers_hold_refuses_a_red_line_and_leaves_an_unread_one_not_held() {
+        use crate::ci_runs::installers::Hold as Inst;
+        let refused = Inst::Refused("the installers are red: run 5".into());
+        let unread = Inst::NotHeld("the runs of installers.yml on main cannot be read (HTTP 500)".into());
+        let clear = Inst::Clear("the installers are built at c5".into());
+        // Positive control: a clear hold changes nothing.
+        assert_eq!(with_installers(Landing::Landable, &clear), Landing::Landable);
+        assert!(matches!(with_installers(Landing::Landable, &refused), Landing::Refused(w) if w.contains("run 5")));
+        // A red installer refuses even a landing that is only not held yet: the refusal is the stronger answer.
+        assert!(matches!(with_installers(Landing::NotHeld("slow rows".into()), &refused), Landing::Refused(_)));
+        assert!(matches!(with_installers(Landing::Landable, &unread), Landing::NotHeld(w) if w.contains("cannot be read")));
+        // Another refusal stays, and another not-held reason stays.
+        let red_ci = Landing::Refused("CI is red".into());
+        assert_eq!(with_installers(red_ci.clone(), &refused), red_ci);
+        assert_eq!(with_installers(red_ci.clone(), &unread), red_ci);
+        let slow = Landing::NotHeld("slow rows unfinished".into());
+        assert_eq!(with_installers(slow.clone(), &unread), slow);
     }
 
     fn held() -> Hold {

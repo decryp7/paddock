@@ -26,6 +26,7 @@ pub mod gate_config;
 pub mod gate_job;
 pub mod green;
 pub mod infra;
+pub mod installers;
 pub mod job_record;
 pub mod landing;
 pub mod logfind;
@@ -171,25 +172,6 @@ pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::c
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, server, repo, &token);
     verdict::apps_tested_by(&mut client, workflow, run).unwrap_or_default()
-}
-
-/// What the counting run `run` of `workflow` settles of the installers the register wants built at `sha` (rule 54, user decision 784 (e)):
-/// the apps are `docs/ci-rule54.toml`'s wish at that commit among the apps with a `bundle` block, the record is the run's own scope line
-/// (for that exact commit), and a `due` app's legs are in the run's expected jobs, which the verdict has shown ran. `Ok` holds a notice to
-/// print (empty when none); `Err` says why the landing is not held. Without a token or a readable record nothing is settled (ER-33).
-pub fn bundles_cover(server: &str, repo: &str, workflow: &str, run: u64, sha: &str, root: &std::path::Path) -> Result<String, String> {
-    let git = crate::git::Git::new(root);
-    let src = rule54::AtRev {
-        git: &git,
-        rev: sha.to_string(),
-    };
-    let register = rule54::Register::read(&src)?;
-    let wanted = register.bundles_wanted(&rule54::bundle_capable(&src)?);
-    let token = token().map_err(|e| format!("the run's bundles record cannot be read: {e}"))?;
-    let mut http = CurlHttp;
-    let mut client = Client::new(&mut http, server, repo, &token);
-    let (record, expected) = verdict::bundles_of(&mut client, workflow, run)?;
-    record.covers(sha, &wanted, &expected)
 }
 
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s

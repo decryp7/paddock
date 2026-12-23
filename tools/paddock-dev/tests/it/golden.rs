@@ -1441,11 +1441,9 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     // y and the foundation stay; a landing that reaches the demo plans both as before, also as a full check. Mutating the call in `ci` to
     // ignore the setting fails here.
     let on = std::fs::read_to_string(&active).unwrap();
-    let bundles = |out: &str| out.lines().find_map(|l| l.strip_prefix("bundle_legs=")).unwrap().to_string();
-    assert!(
-        bundles(&out).contains("\"app\":\"z\""),
-        "the nightly builds the demo's installers: {out}"
-    );
+    // Decision 930 of 2026-12-23: no plan of ci.yml writes installer legs any more (installers.yml builds them after the landing).
+    let no_installer_outputs = |out: &str| !out.lines().any(|l| l.starts_with("bundle_legs=") || l.starts_with("any_bundle="));
+    assert!(no_installer_outputs(&out), "the plan of ci.yml plans no installer: {out}");
     std::fs::write(&active, format!("{on}\nnightly_demos = false\n")).unwrap();
     let (out, _, _, stderr) = run(&nightly);
     let legs = app_legs(&out);
@@ -1453,24 +1451,18 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         legs.is_empty(),
         "the active app y is no leg of ci.yml, so the nightly has no app leg: {legs:?}"
     );
-    assert_eq!(bundles(&out), "[]", "and builds no installers of an app it does not plan");
     for foundation in ["crates=true", "ui=true", "conformance=true"] {
         assert!(out.lines().any(|l| l == foundation), "the foundation stays, {foundation}: {out}");
     }
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
     assert_eq!(scope.inactive, ["x", "z"].map(String::from).into(), "{}", scope.line());
     assert!(scope.covers_app("z").is_err(), "a nightly is never the demo's run then");
-    assert!(
-        scope.bundles.as_ref().is_some_and(|b| b.none.contains("z")),
-        "the record says why no installer is built: {}",
-        scope.line()
-    );
     let mut full_landing = landing.to_vec();
     full_landing.push(("PLAN_FULL_OS", "true"));
     for landing in [landing.to_vec(), full_landing] {
         let (out, _, _, stderr) = run(&landing);
         assert!(app_legs(&out).iter().any(|l| l.starts_with("z@")), "a landing plans it: {stderr}");
-        assert!(bundles(&out).contains("\"app\":\"z\""), "with its installers: {out}");
+        assert!(no_installer_outputs(&out), "and still no installer leg of ci.yml: {out}");
     }
     std::fs::write(&active, &on).unwrap();
     let mut weekly = nightly.to_vec();

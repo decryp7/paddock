@@ -87,6 +87,8 @@ pub enum Step {
     Fetch,
     /// The branch's head and whether it holds main.
     Head,
+    /// The demo installers' hold (decision 930 of 2026-12-23): a red `installers.yml` run on main stops the line before any CI run is spent.
+    Installers,
     /// The landing worktree at the head.
     Prepare,
     /// The merge of main into the branch.
@@ -142,6 +144,7 @@ impl Step {
             Step::Preflight => "preflight",
             Step::Fetch => "fetch",
             Step::Head => "head",
+            Step::Installers => "installers",
             Step::Prepare => "prepare",
             Step::MergeMain => "merge-main",
             Step::TreeTool => "tree-tool",
@@ -384,6 +387,8 @@ pub trait Ports {
     fn rule54(&mut self, branch: &str, head: &str, gates: Gates) -> Rule54;
     /// `ci landing-held --sha <head>`.
     fn landing_held(&mut self, head: &str) -> Held;
+    /// The demo installers' hold for a landing of `head` ([`crate::ci_runs::installers::hold`]): red, owed after the daily run, unreadable or clear.
+    fn installers_hold(&mut self, head: &str) -> crate::ci_runs::installers::Hold;
     /// Pushes `head` to main (a fast-forward from `old_main`, never forced).
     fn push_main(&mut self, head: &str, old_main: &str) -> Result<(), String>;
     /// main on origin, read with `git ls-remote`.
@@ -853,6 +858,26 @@ fn land_inner(
                 sha: head,
             });
         }
+        // The installers' hold, before prepare, the push check and the dispatch: a red installer stops the line here, so no CI run is lost on a
+        // landing that cannot go on (decision 930 of 2026-12-23). The line is printed at every landing and recorded as the step's event.
+        traced(ports, ev, Step::Installers, branch, "the demo installers' hold (installers.yml on main)", |p| {
+            use crate::ci_runs::installers::Hold;
+            match p.installers_hold(&head) {
+                Hold::Clear(line) => Ok(((), line)),
+                Hold::Refused(why) => Err(stop(
+                    Step::Installers,
+                    StopKind::Refused,
+                    why,
+                    "an installer is red on main: only its recorded fix lands (rule 63); nothing was prepared or pushed",
+                )),
+                Hold::NotHeld(why) => Err(stop(
+                    Step::Installers,
+                    StopKind::NotMeasured,
+                    why,
+                    "the installers are not held yet: read why (the next step is in it), then run `./dev land` again",
+                )),
+            }
+        })?;
         let ready = match prepared.take() {
             Some(p) if holds => {
                 ev.note(&format!(

@@ -1,0 +1,78 @@
+name: bundle-build
+description: "One app's installers inside a job that `bundle-setup` has prepared (rule 54, decision 930 of 2026-12-23): its build folder (macOS and Windows), `scripts/demo/bundle.sh <app> <bundles>`, the macOS .app and .dmg check (`macos-verify` rule 23), the bundled sidecars' --self-test on Linux and Windows (`sidecar-self-test`), and the upload only when asked to (a tag's release job reads it). A job that builds two apps uses it twice, with one setup. It takes no secret and sets none (ER-54)."
+inputs:
+  app:
+    description: "The app (the folder under apps/), e.g. shell-demo."
+    required: true
+  bundles:
+    description: "The bundle list of this runner: deb,appimage | nsis | app,dmg (apps/<app>/paddock.ci.json `bundle.legs`)."
+    required: true
+  sidecars:
+    description: "The app's sidecars, one per line (apps/<app>/paddock.ci.json `bundle.sidecars`); empty: none to start."
+    default: ""
+  upload:
+    description: "`true` uploads apps/<app>/dist/* as the artifact `paddock-<app>-<runner os>` (a tag's release job reads it); anything else publishes nothing."
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Build folder of the job (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: |
+        echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
+
+    - name: Kept build folder (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+      run: |
+        dir="$(bash conformance/ci/kit.sh isolation path target "$APP")"
+        echo "CARGO_TARGET_DIR=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
+
+    - name: Build the installers
+      shell: bash
+      env:
+        CI: "true"
+        # This step runs package code, which needs no cache token (tools/paddock-dev/tests/it/job_credentials.rs).
+        ACTIONS_RUNTIME_TOKEN: ''
+        APP: ${{ inputs.app }}
+        BUNDLES: ${{ inputs.bundles }}
+      run: |
+        bash scripts/demo/bundle.sh "$APP" "$BUNDLES"
+
+    # Rule 23: sealed ad-hoc, hardened runtime off, `codesign --verify --deep --strict` on the .app and on the app inside
+    # the DMG, every Mach-O with the app's TeamIdentifier, the agent started with --self-test; the app is never started.
+    - name: Verify the .app and the DMG (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        ACTIONS_RUNTIME_TOKEN: ''
+        APP: ${{ inputs.app }}
+      run: bash scripts/demo/verify-macos.sh "$APP"
+
+    # Rule 23 on Linux and Windows: the sidecars (externalBin) start with --self-test; on Linux from the .deb's own files (unpacked,
+    # never installed), on Windows from the copy the installer bundles.
+    - name: The bundled sidecars start (Linux)
+      if: runner.os == 'Linux' && inputs.sidecars != ''
+      uses: ./.gitea/actions/sidecar-self-test
+      with:
+        deb: apps/${{ inputs.app }}/dist/*.deb
+        sidecars: ${{ inputs.sidecars }}
+
+    - name: The bundled sidecars start (Windows)
+      if: runner.os == 'Windows' && inputs.sidecars != ''
+      uses: ./.gitea/actions/sidecar-self-test
+      with:
+        dir: apps/${{ inputs.app }}/src-tauri/binaries
+        sidecars: ${{ inputs.sidecars }}
+
+    - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+      if: inputs.upload == 'true'
+      with:
+        name: paddock-${{ inputs.app }}-${{ runner.os }}
+        path: apps/${{ inputs.app }}/dist/*
+        if-no-files-found: error
