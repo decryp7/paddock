@@ -167,6 +167,64 @@ const END_VERSION: u64 = 1;
 /// from one an older throttle wrote (which never gets one) at once, instead of waiting for a record that will not come.
 pub const LOG_HEADER: &str = "throttle: run-log v1; the last line is the run's end record";
 
+/// What stands before the run's id in a log's second line.
+const RUN_LINE: &str = "throttle: run ";
+
+/// The run ([`crate::programs::RUN_ID_VAR`]) a log belongs to, from its first bytes. `None` for a log without the line (an older one).
+pub fn run_of(head: &str) -> Option<&str> {
+    let mut lines = head.lines();
+    lines.next().filter(|l| *l == LOG_HEADER)?;
+    lines.next()?.strip_prefix(RUN_LINE)
+}
+
+/// One run log, as [`logs_of`] finds it.
+#[derive(Debug, PartialEq)]
+pub struct Found {
+    /// The folder it is in: who started the command.
+    pub agent: String,
+    /// The log.
+    pub path: PathBuf,
+    /// When it was opened, as its name says ([`crate::timefmt::stamp_text`]).
+    pub stamp: String,
+    /// How it ended; `None` when no end is written (it still runs, or was killed).
+    pub end: Option<RunEnd>,
+}
+
+/// The logs under `runs` that belong to the run `id` and were opened from `from` to `to` (stamps), by time. `Err` when the folder cannot be
+/// read.
+pub fn logs_of(runs: &Path, id: &str, from: &str, to: &str) -> std::io::Result<Vec<Found>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    // No limit on the folders: a push makes one per row, so there are thousands, and a cut list would leave logs out without a word.
+    for folder in std::fs::read_dir(runs)? {
+        let folder = folder?;
+        for (name, path) in run_logs(&folder.path()) {
+            let stamp = &name[..STAMP];
+            if stamp < from || stamp > to {
+                continue;
+            }
+            let mut head = Vec::new();
+            // One that is gone or cannot be read now is a log without the line.
+            let _ = File::open(&path).and_then(|f| f.take(HEAD_BYTES).read_to_end(&mut head));
+            if run_of(&String::from_utf8_lossy(&head)) == Some(id) {
+                out.push(Found {
+                    agent: folder.file_name().to_string_lossy().into_owned(),
+                    stamp: stamp.into(),
+                    end: read_end_of(&path),
+                    path,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| (&a.stamp, &a.path).cmp(&(&b.stamp, &b.path)));
+    Ok(out)
+}
+
+/// The length of the time in a log's name.
+const STAMP: usize = 20;
+/// More than a log's own two lines.
+const HEAD_BYTES: u64 = 1024;
+
 /// Whether the log whose first bytes are `head` was written by a throttle that writes the end record: `None` while the log is empty (it
 /// cannot be told yet), `Some(true)` with the header as its first line, `Some(false)` with anything else first.
 pub fn writes_end_record(head: &str) -> Option<bool> {
@@ -275,8 +333,9 @@ pub struct RunLog {
 }
 
 impl RunLog {
-    /// Creates `<runs>/<agent>/<stamp>-<short>.log` (a new file; `-2` ... `-9` when the name is taken).
+    /// Creates `<runs>/<agent>/<stamp>-<short>.log` (a new file; `-2` ... `-9` when the name is taken) of the run `id`.
     pub fn create(
+        id: &str,
         runs: &Path,
         agent: &str,
         stamp: &str,
@@ -295,8 +354,9 @@ impl RunLog {
             let path = dir.join(name);
             match File::options().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
-                    // The header is the log's first line (not counted against `max`: a log is never empty of it).
-                    let _ = writeln!(file, "{LOG_HEADER}");
+                    // The log's own first two lines (not counted against `max`: a log is never empty of them). An id is one line.
+                    let id = id.lines().next().unwrap_or("");
+                    let _ = writeln!(file, "{LOG_HEADER}\n{RUN_LINE}{id}");
                     return Ok(RunLog {
                         path,
                         file: Mutex::new(file),
@@ -371,7 +431,8 @@ mod tests {
     #[test]
     fn the_class_and_the_quiet_gap_are_read_back_from_the_log_on_disk() {
         let d = tempfile::tempdir().unwrap();
-        let log = RunLog::create(d.path(), "A", "20261125T072833.123Z", "cargo", 1000).unwrap();
+        let log =
+            RunLog::create("r-1", d.path(), "A", "20261125T072833.123Z", "cargo", 1000).unwrap();
         log.write(b"output\n");
         log.finish(&RunEnd {
             exit: 0,
@@ -450,8 +511,15 @@ mod tests {
             Some(false)
         );
         let dir = tempfile::tempdir().unwrap();
-        let log =
-            RunLog::create(dir.path(), "agent", "20261215T000000.000Z", "h", 1 << 20).unwrap();
+        let log = RunLog::create(
+            "r-1",
+            dir.path(),
+            "agent",
+            "20261215T000000.000Z",
+            "h",
+            1 << 20,
+        )
+        .unwrap();
         assert_eq!(
             writes_end_record(&std::fs::read_to_string(log.path()).unwrap()),
             Some(true),
@@ -462,8 +530,15 @@ mod tests {
     #[test]
     fn a_run_log_ends_with_its_record_after_throttles_own_notes() {
         let dir = tempfile::tempdir().unwrap();
-        let log =
-            RunLog::create(dir.path(), "agent", "20261215T000000.000Z", "t", 1 << 20).unwrap();
+        let log = RunLog::create(
+            "r-1",
+            dir.path(),
+            "agent",
+            "20261215T000000.000Z",
+            "t",
+            1 << 20,
+        )
+        .unwrap();
         log.write(b"output\n");
         log.note("throttle: agent summary: exit 0, 1.0 s, ran");
         let end = RunEnd {
@@ -529,6 +604,40 @@ mod tests {
     }
 
     #[test]
+    fn the_logs_of_a_run_are_found_by_its_id_and_time_in_every_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let log = |id: &str, agent: &str, second: u32| {
+            let stamp = format!("20261125T0728{second:02}.000Z");
+            RunLog::create(id, d.path(), agent, &stamp, "sh", 1000).unwrap()
+        };
+        let (late, early) = (log("land-1", "A", 30), log("land-1", "B", 10));
+        log("land-11", "A", 20);
+        log("land-1", "A", 50);
+        let end = RunEnd {
+            exit: 3,
+            seconds: 1.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        };
+        early.finish(&end);
+        // An older log, whose command printed the line itself.
+        let old = d.path().join("A/20261125T072821.000Z-sh.log");
+        std::fs::write(&old, format!("make\n{RUN_LINE}land-1\n")).unwrap();
+        let of = |from, to| logs_of(d.path(), "land-1", from, to).unwrap();
+        let found = of("20261125T072810.000Z", "20261125T072830.000Z");
+        let seen: Vec<_> = found
+            .iter()
+            .map(|f| (f.agent.as_str(), f.path.as_path(), f.end.clone()))
+            .collect();
+        assert_eq!(
+            seen,
+            [("B", early.path(), Some(end)), ("A", late.path(), None)]
+        );
+        assert!(logs_of(&d.path().join("none"), "land-1", "", "9").is_err());
+    }
+
+    #[test]
     fn names() {
         let c = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         assert_eq!(short_name(&c("cargo test -p x")), "cargo-test");
@@ -547,8 +656,9 @@ mod tests {
     #[test]
     fn the_log_takes_output_up_to_its_limit_and_says_where_it_stopped() {
         let d = tempfile::tempdir().unwrap();
-        let log = RunLog::create(d.path(), "A", "20261125T072833.123Z", "sh", 10).unwrap();
-        let second = RunLog::create(d.path(), "A", "20261125T072833.123Z", "sh", 10).unwrap();
+        let log = RunLog::create("r-1", d.path(), "A", "20261125T072833.123Z", "sh", 10).unwrap();
+        let second =
+            RunLog::create("r-1", d.path(), "A", "20261125T072833.123Z", "sh", 10).unwrap();
         assert!(second.path().to_string_lossy().ends_with("-sh-2.log"));
         log.write(b"0123456");
         log.write(b"789abc");
@@ -556,7 +666,7 @@ mod tests {
         let text = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             text.starts_with(&format!(
-                "{LOG_HEADER}\n0123456789\n[throttle: this log stops at 10 bytes"
+                "{LOG_HEADER}\n{RUN_LINE}r-1\n0123456789\n[throttle: this log stops at 10 bytes"
             )),
             "{text}"
         );

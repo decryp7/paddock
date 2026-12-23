@@ -1,10 +1,11 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Stopped, errors, follow, lines, programs_of};
+use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_proc::{ProcessId, StartTime};
+use paddock_throttle::capture::{RunEnd, RunLog};
 use paddock_throttle::programs::{
     End, Event, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Span, Start, Title, Unread, Used, Work,
 };
@@ -231,16 +232,32 @@ fn a_record_that_is_cut_shows_its_step_and_no_program() {
 fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     let mut f = red_run();
     let events = [
-        r#"{"@t":"2026-12-23T09:59:00Z","Event":"start","EventId":"a","Step":"wait","Branch":"x"}"#,
+        r#"{"@t":"2026-12-23T09:59:00Z","SessionId":"land-1","Event":"start","EventId":"a","Step":"wait","Branch":"x"}"#,
         r#"{"@t":"2026-12-23T09:59:01Z","Event":"run","Run":7,"Branch":"x"}"#,
         r#"{"@t":"2026-12-23T10:01:20Z","Event":"end","EventId":"a","Step":"wait","Branch":"x","Outcome":"ok"}"#,
     ]
     .join("\n");
-    let all = lines(&mut client(&mut f), RUN, &[], Some(&events)).unwrap();
+    let runs = tempfile::tempdir().unwrap();
+    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T095910.000Z", "sh", 1000).unwrap();
+    log.finish(&RunEnd {
+        exit: 3,
+        seconds: 80.0,
+        hung: false,
+        class: None,
+        quiet_max_secs: None,
+    });
+    let around = Landing {
+        events: &events,
+        runs: runs.path(),
+    };
+    let all = lines(&mut client(&mut f), RUN, &[], Some(&around)).unwrap();
+    let begins = format!("09:59:10 local | pre-push-5 begins: {}", log.path().display());
     let want = [
         "09:59:00 landing | wait begins",
+        &begins,
         "10:00:00 crate (windows) | not measured: the server has no log of it",
         "10:00:05 crate (linux) | ::error::a passing control prints this",
+        "10:00:30 local | pre-push-5: exit 3 after 1m20s",
         "10:01:00 crate (linux) | building",
         "10:01:10 docs | fine",
         "10:01:20 landing | wait: ok after 2m20s",
@@ -249,8 +266,29 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
         "10:02:00 crate (linux) | ##[error]Process completed with exit code 101.",
     ];
     assert_eq!(all, want);
-    let one = lines(&mut client(&mut f), RUN, &wanted(&["docs"]), Some(&events)).unwrap();
+    let one = lines(&mut client(&mut f), RUN, &wanted(&["docs"]), Some(&around)).unwrap();
     assert_eq!(one, ["10:01:10 docs | fine"], "one job alone, without the landing");
+    let named = "09:59:01 landing | waits for CI run 7: ./dev runs log 7".to_string();
+    assert_eq!(landing(&around)[1..3], [named, begins]);
+}
+
+/// A landing that stopped, or still is, before any CI run.
+#[test]
+fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
+    let events = r#"{"@t":"2026-12-23T09:59:00Z","SessionId":"land-1","Event":"start","EventId":"a","Step":"push-check","Branch":"x"}"#;
+    let runs = tempfile::tempdir().unwrap();
+    let of = |runs: &std::path::Path| landing(&Landing { events, runs });
+    let first = "09:59:00 landing | push-check begins";
+    assert_eq!(
+        of(runs.path()),
+        [first, "09:59:00 local | no log of this machine carries the id land-1"]
+    );
+    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T100000.000Z", "sh", 1000).unwrap();
+    let going = "10:00:00 local | pre-push-5: no end written (it still runs, or was killed)";
+    let begins = format!("10:00:00 local | pre-push-5 begins: {}", log.path().display());
+    assert_eq!(of(runs.path()), [first, &begins, going]);
+    let none = of(&runs.path().join("none"));
+    assert!(none[1].starts_with("09:59:00 local | not measured: "), "{none:?}");
 }
 
 #[test]

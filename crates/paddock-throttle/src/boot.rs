@@ -54,7 +54,8 @@ pub fn config(with_dev_targets: bool) -> (Config, Vec<String>, Option<PathBuf>) 
 
 /// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one.
 pub fn run_id(clock: &dyn Clock, pid: u32) -> String {
-    env_get("DEVKIT_RUN_ID").unwrap_or_else(|| format!("{:x}-{:x}", clock.now_micros(), pid))
+    env_get(crate::programs::RUN_ID_VAR)
+        .unwrap_or_else(|| format!("{:x}-{:x}", clock.now_micros(), pid))
 }
 
 /// A participant over the real ports: its troubleshooting log under the lock folder, `warnings` said and logged, and its lines on stderr

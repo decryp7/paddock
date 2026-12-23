@@ -206,7 +206,7 @@ fn supervised(
 
     let mut cmd = command(real);
     cmd.args(args);
-    cmd.env("DEVKIT_RUN_ID", &run_id);
+    cmd.env(paddock_throttle::programs::RUN_ID_VAR, &run_id);
     if admitted.is_some() {
         let held = format!("{run_id}:{}", h.pid);
         cmd.env(HELD_VAR, &held).env("HEAVY_HELD", &held);

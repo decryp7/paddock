@@ -2,7 +2,7 @@ use super::scrub;
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
 use crate::runs::landing_events;
-use crate::runs::log::{self, Follow, Stopped};
+use crate::runs::log::{self, Follow, Landing, Stopped};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
 use std::time::{Duration, Instant};
@@ -13,16 +13,17 @@ pub const ORDER: u32 = 30;
 /// How long one `--follow` waits between two looks at the server: a look reads the whole log of every running job.
 const LOOK: Duration = Duration::from_secs(10);
 
-/// Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps between them. `--errors` says
-/// only why it is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes.
+/// Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this
+/// machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says
+/// only why a run is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes.
 /// Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of
 /// two jobs' lines is only that good.
 #[derive(clap::Args)]
 #[command(group(clap::ArgGroup::new("view").args(["errors", "program", "follow"])))]
 pub(crate) struct Args {
-    /// The CI run.
-    #[arg(value_name = "RUN")]
-    run: u64,
+    /// The CI run, or a landing's id.
+    #[arg(value_name = "RUN", value_parser = which)]
+    run: Which,
     /// Only this job: its name, or a part of it that fits several. Repeatable.
     #[arg(long, value_name = "NAME")]
     job: Vec<String>,
@@ -46,11 +47,63 @@ pub(crate) struct Args {
     server: String,
 }
 
-pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
-    Flow::Report(execute(&args, io))
+/// What is asked for.
+#[derive(Clone)]
+enum Which {
+    Ci(u64),
+    /// Its id: one folder's name.
+    Landing(String),
 }
 
-fn execute(a: &Args, io: &mut Io<'_>) -> Result<Report, CliError> {
+fn which(s: &str) -> Result<Which, String> {
+    if let Ok(n) = s.parse() {
+        return Ok(Which::Ci(n));
+    }
+    let id = s
+        .strip_prefix("land-")
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+    id.then(|| Which::Landing(s.into()))
+        .ok_or_else(|| "neither a CI run's number nor a landing's id (land-...)".into())
+}
+
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
+    Flow::Report(match &args.run {
+        Which::Ci(run) => execute(&args, *run, io),
+        Which::Landing(id) => landing(&args, id),
+    })
+}
+
+/// The folder of this machine's run logs.
+fn local_runs() -> std::path::PathBuf {
+    paddock_throttle::boot::config(true).0.runs_dir()
+}
+
+fn landing(a: &Args, id: &str) -> Result<Report, CliError> {
+    if a.errors || a.program || a.follow || !a.job.is_empty() {
+        return Err(CliError::usage("--errors, --program, --follow and --job are for a CI run.")
+            .with_hint("`./dev runs log <landing>` names its CI runs."));
+    }
+    let events = super::open::land_dir()
+        .ok_or("not inside a checkout of the repository".to_string())
+        .and_then(|d| {
+            let file = d.join(id).join("events.clef");
+            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))
+        })
+        .map_err(|e| {
+            CliError::new(
+                Exit::NotMeasured,
+                format!("::error::runs log: landing {id}: {e}. Next step: check the id; a landing's files are kept for 14 days."),
+            )
+        })?;
+    let runs = local_runs();
+    let lines = log::landing(&Landing {
+        events: &events,
+        runs: &runs,
+    });
+    Ok(Report::new(serde_json::json!({"landing": id, "lines": lines}), lines.join("\n")))
+}
+
+fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
     let token = token()?;
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
@@ -59,28 +112,30 @@ fn execute(a: &Args, io: &mut Io<'_>) -> Result<Report, CliError> {
             Exit::NotMeasured,
             format!(
                 "::error::runs log: run {}: {}. Next step: check the run id and the job's name, and that GITEA_TOKEN can read the repository.",
-                a.run,
+                run,
                 scrub(&e, &token)
             ),
         )
     };
     if a.follow {
-        return follow(a, &mut client, io, &token);
+        return follow(a, run, &mut client, io, &token);
     }
     if a.errors {
-        let (value, text) = log::errors(&mut client, a.run, &a.job).map_err(not_measured)?;
+        let (value, text) = log::errors(&mut client, run, &a.job).map_err(not_measured)?;
         return Ok(Report::new(value, text));
     }
     if a.program {
-        let (value, text) = log::programs_of(&mut client, a.run, &a.job).map_err(not_measured)?;
+        let (value, text) = log::programs_of(&mut client, run, &a.job).map_err(not_measured)?;
         return Ok(Report::new(value, text));
     }
-    let events = super::open::land_dir().and_then(|d| landing_events::find(&d, a.run));
-    let lines = log::lines(&mut client, a.run, &a.job, events.as_ref().map(|(_, t)| t.as_str())).map_err(not_measured)?;
-    Ok(Report::new(serde_json::json!({"run": a.run, "lines": lines}), lines.join("\n")))
+    let events = super::open::land_dir().and_then(|d| landing_events::find(&d, run));
+    let runs = local_runs();
+    let around = events.as_ref().map(|(_, t)| Landing { events: t, runs: &runs });
+    let lines = log::lines(&mut client, run, &a.job, around.as_ref()).map_err(not_measured)?;
+    Ok(Report::new(serde_json::json!({"run": run, "lines": lines}), lines.join("\n")))
 }
 
-fn follow(a: &Args, client: &mut Client<'_>, io: &mut Io<'_>, token: &str) -> Result<Report, CliError> {
+fn follow(a: &Args, run: u64, client: &mut Client<'_>, io: &mut Io<'_>, token: &str) -> Result<Report, CliError> {
     let until = Instant::now() + a.max;
     let mut pause = || {
         let left = until.saturating_duration_since(Instant::now());
@@ -90,7 +145,7 @@ fn follow(a: &Args, client: &mut Client<'_>, io: &mut Io<'_>, token: &str) -> Re
     // With --json the one object comes at the end, and the lines go where messages go.
     let out = if io.json { &mut *io.err } else { &mut *io.out };
     let mut say = |l: &str| crate::log_text::write_line(out, &scrub(l, token)).is_ok();
-    let how = match log::follow(client, Follow::new(a.run, &a.job), &mut pause, &mut say) {
+    let how = match log::follow(client, Follow::new(run, &a.job), &mut pause, &mut say) {
         Stopped::Over => "is over",
         Stopped::Reader => "is no longer followed",
         Stopped::Time => {
@@ -98,13 +153,27 @@ fn follow(a: &Args, client: &mut Client<'_>, io: &mut Io<'_>, token: &str) -> Re
                 Exit::NotMeasured,
                 format!(
                     "::error::runs log: run {} still goes after --max. Next step: run the command again.",
-                    a.run
+                    run
                 ),
             ));
         }
     };
     Ok(Report::new(
-        serde_json::json!({"run": a.run, "followed": how}),
-        format!("run {} {how}", a.run),
+        serde_json::json!({"run": run, "followed": how}),
+        format!("run {} {how}", run),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_a_number_or_a_landings_id_and_never_a_path() {
+        assert!(matches!(which("11811"), Ok(Which::Ci(11811))));
+        assert!(matches!(which("land-20261223102424-39310"), Ok(Which::Landing(_))));
+        for bad in ["", "land-", "land-../../x", "land-1/..", "main"] {
+            assert!(which(bad).is_err(), "{bad}");
+        }
+    }
 }

@@ -86,6 +86,12 @@ pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
         .map(branch)
 }
 
+/// The landing's id, which what it started carries too.
+pub fn id(text: &str) -> Option<String> {
+    let first = text.lines().find_map(|l| serde_json::from_str::<Value>(l).ok())?;
+    first["SessionId"].as_str().map(str::to_string)
+}
+
 /// Every run the file's landing waited on: its id, the branch and when the landing named it, in the file's order.
 pub fn runs(text: &str) -> Vec<(u64, String, Micros)> {
     let mut out: Vec<(u64, String, Micros)> = Vec::new();
