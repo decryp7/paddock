@@ -2,11 +2,10 @@
 // (node-caches called a partial restore "miss"), and the `cache-report:` line is the format `ci cache-audit` reads.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PADDOCK } from './helpers.mjs';
+import { PADDOCK, makeTempDir } from './helpers.mjs';
 
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'cache-report.sh');
 const sh = (...args) => {
@@ -43,16 +42,12 @@ test('a save step is reported from its own outcome: success is saved, anything e
 });
 
 test("a job that is recorded keeps the line for its record, any other keeps nothing", () => {
-  const temp = mkdtempSync(join(tmpdir(), 'cache-report-'));
-  try {
-    const kept = join(temp, 'job-record', 'cache-reports.txt');
-    const line = (env) => spawnSync('bash', [SCRIPT, 'line', 'npm', 'k', 'true', 'k', 'pending'], { env: { PATH: '/usr/bin:/bin', RUNNER_TEMP: temp, ...env }, encoding: 'utf8' });
-    assert.equal(line({}).status, 0);
-    assert.equal(existsSync(kept), false);
-    assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
-    assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
-    assert.equal(readFileSync(kept, 'utf8'), 'cache-report: name=npm outcome=exact saved=pending key=k\n'.repeat(2));
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
-  }
+  const temp = makeTempDir('cache-report-');
+  const kept = join(temp, 'job-record', 'cache-reports.txt');
+  const line = (env) => spawnSync('bash', [SCRIPT, 'line', 'npm', 'k', 'true', 'k', 'pending'], { env: { PATH: '/usr/bin:/bin', RUNNER_TEMP: temp, ...env }, encoding: 'utf8' });
+  assert.equal(line({}).status, 0);
+  assert.equal(existsSync(kept), false);
+  assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
+  assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
+  assert.equal(readFileSync(kept, 'utf8'), 'cache-report: name=npm outcome=exact saved=pending key=k\n'.repeat(2));
 });
