@@ -195,9 +195,10 @@ fn card(e: &Entry, marks: &[Mark], now: &Now) -> String {
         .iter()
         .map(|(look, says)| format!("<span class=\"mark {look}\">{}</span>", safe(says)))
         .collect();
+    // The style shows the first lines of a long title; the whole of it is what the pointer shows.
+    let title = safe(&e.title);
     format!(
-        "<li><p>{}</p>{marks}<p class=\"foot\">{}</p></li>\n",
-        safe(&e.title),
+        "<li><p class=\"title\" title=\"{title}\">{title}</p>{marks}<p class=\"foot\">{}</p></li>\n",
         safe(&foot.join(" \u{b7} "))
     )
 }

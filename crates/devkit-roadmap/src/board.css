@@ -18,6 +18,7 @@ h2 .count { font-weight: 400; color: var(--soft); }
 ol { list-style: none; margin: 0; padding: 0; }
 ol li { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin: 0 0 6px; padding: 7px 8px; }
 ol li p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+ol li .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
 ol li .foot, .none, footer { color: var(--soft); font-size: 13px; }
 ol li .foot { margin-top: 3px; }
 .mark { display: inline-block; margin: 4px 4px 0 0; padding: 1px 7px; border-radius: 9px; font-size: 12px; background: var(--plain); color: var(--text); }

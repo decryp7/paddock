@@ -22,8 +22,6 @@ serde_json = "1"
 toml = "0.9"
 
 [dev-dependencies]
-# The board is looked at in the pinned test browser, without a window.
-paddock-chromium = { workspace = true, features = ["test-support"] }
 # The never-panics test of every crate that parses text (conformance C36), and git repositories copied from one template.
 paddock-testkit = { workspace = true }
 tempfile = "3"

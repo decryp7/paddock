@@ -178,13 +178,6 @@ pub fn find_for_tests() -> Option<Browser> {
     find_for_tests_with(this_os(), &|k| std::env::var(k).ok(), &|p| p.is_file())
 }
 
-/// Whether a test that finds no browser must fail instead of saying that it measured nothing: `PADDOCK_REQUIRE_TEST_BROWSER` is set,
-/// as in CI, whose machines have the pinned one.
-#[cfg(any(test, feature = "test-support"))]
-pub fn required_for_tests() -> bool {
-    std::env::var("PADDOCK_REQUIRE_TEST_BROWSER").is_ok_and(|v| !v.is_empty())
-}
-
 /// [`find_for_tests`] with the OS, the environment and the file check injected.
 #[cfg(any(test, feature = "test-support"))]
 pub fn find_for_tests_with(

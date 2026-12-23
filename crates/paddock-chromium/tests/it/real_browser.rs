@@ -156,8 +156,9 @@ const INSTALL_BROWSER: &str = "from the repository root, run `node conformance/c
 fn require_browser() -> Option<paddock_chromium::discover::Browser> {
     let exe = found();
     if exe.is_none() {
+        let required = std::env::var("PADDOCK_REQUIRE_TEST_BROWSER").is_ok_and(|v| !v.is_empty());
         assert!(
-            !paddock_chromium::discover::required_for_tests(),
+            !required,
             "PADDOCK_REQUIRE_TEST_BROWSER is set but CHROMIUM_TEST_PATH names no Chrome for Testing"
         );
     }

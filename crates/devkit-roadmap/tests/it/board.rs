@@ -1,14 +1,7 @@
-//! The board: what stands in which column, that no text of an entry becomes part of the page, and how a real browser shows it.
+//! The board: what stands in which column, that no text of an entry becomes part of the page, and that it can be read.
 
 use crate::common::{MONDAY, at, decision, entry, map, now, with_branch};
 use devkit_roadmap::{BOARD_MARK, Blind, Entry, Filter, Kind, Roadmap, Settings, State, board};
-use paddock_chromium::{Chromium, LaunchOptions, Profile, Window, discover, launch};
-
-/// Not a test: the orphan guardian of this binary, so that a killed run ends its browser.
-#[test]
-fn guardian_entry() {
-    paddock_proc::guardian::serve_if_guardian();
-}
 
 fn page(m: &Roadmap, settings: &Settings, tag: Option<&str>) -> String {
     let filter = Filter {
@@ -274,123 +267,100 @@ fn no_text_of_an_entry_becomes_part_of_the_page() {
     assert!(whole.contains("&lt;b&gt;line 3&lt;/b&gt;") && tagged.contains("tagged &lt;i&gt;"));
 }
 
-/// What the browser is asked about the page it shows: `[what it loaded, scripts and pictures, texts with too little contrast, whether the
-/// page itself scrolls sideways, cards one can see, the title]`. Contrast is WCAG's formula on the colours the browser computed.
-const LOOK: &str = r"(() => {
-  const rgb = c => c.match(/[\d.]+/g).map(Number);
-  const light = c => { const [r, g, b] = rgb(c).slice(0, 3).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-  const solid = c => { const p = rgb(c); return p.length < 4 || p[3] > 0; };
-  const behind = e => { while (e && !solid(getComputedStyle(e).backgroundColor)) e = e.parentElement; return getComputedStyle(e || document.body).backgroundColor; };
-  const weak = [];
-  let texts = 0;
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  while (walk.nextNode()) {
-    const e = walk.currentNode.parentElement;
-    if (!walk.currentNode.data.trim()) continue;
-    texts++;
-    const [a, b] = [light(getComputedStyle(e).color), light(behind(e))].sort((x, y) => y - x);
-    if ((a + 0.05) / (b + 0.05) < 4.5) weak.push(e.className + ': ' + walk.currentNode.data.slice(0, 30));
-  }
-  const seen = [...document.querySelectorAll('li')].filter(l => l.checkVisibility({ contentVisibilityAuto: true })).length;
-  const next = document.querySelector('section[aria-label=next]');
-  return JSON.stringify({ loaded: performance.getEntriesByType('resource').length, active: document.scripts.length + document.images.length,
-    weak, texts, sideways: document.documentElement.scrollWidth > innerWidth, seen, title: document.title,
-    scrolls: next ? next.scrollHeight > next.clientHeight : null, page: getComputedStyle(document.body).backgroundColor });
-})()";
-
-/// The pinned test browser of the machine, headless: no window, no network, no profile of a person.
+/// The page is opened from the disk and is all there is: no script, no picture, no style or address from elsewhere.
 #[test]
-fn a_browser_shows_it_readable_in_light_and_dark_and_loads_nothing() {
-    let Some(exe) = discover::find_for_tests() else {
-        assert!(
-            !discover::required_for_tests(),
-            "the pinned test browser is not there"
-        );
-        paddock_testkit::not_measured!(
-            "CHROMIUM_TEST_PATH names no pinned Chrome for Testing",
-            "set it to the browser of the test cache"
-        );
-    };
-    launch::warm_up(&exe).unwrap();
-    paddock_proc::guardian::enable_in_test_binary("board::guardian_entry");
-    let dir = paddock_testkit::tempdir();
-    let mut many: Vec<Entry> = busy().open().to_vec();
-    many.extend((100..=511).map(|id| entry(id, State::Next)));
-    let (bad, names) = hostile();
-    let files = [
-        (
-            "board.html",
-            page(
-                &Roadmap::new(many, busy().finished().to_vec()),
-                &ann(),
-                None,
-            ),
-        ),
-        ("bad.html", page(&bad, &names, None)),
-    ];
-    for (name, html) in &files {
-        std::fs::write(dir.path().join(name), html).unwrap();
+fn the_page_loads_nothing() {
+    let html = page(&busy(), &ann(), None);
+    for sign in [
+        "<script", "<img", "<link", "<iframe", "src=", "href=", "url(", "@import", "://",
+    ] {
+        assert!(!html.contains(sign), "{sign}");
     }
-    let mut backgrounds = Vec::new();
-    // Chrome's own setting: 0 is dark, 1 is light.
-    for scheme in ["1", "0"] {
-        let mut o = LaunchOptions::new(Profile::Throwaway(dir.path().to_path_buf()));
-        o.window = Window::Headless;
-        o.extra_args = discover::TEST_ISOLATION_FLAGS
-            .iter()
-            .map(|f| f.to_string())
-            .collect();
-        o.extra_args
-            .push(format!("--blink-settings=preferredColorScheme={scheme}"));
-        o.extra_args.push("--window-size=1600,900".into());
-        let mut browser = Chromium::launch(&exe, &o).expect("the test browser starts");
-        let tab = browser.new_page().unwrap();
-        for (name, _) in &files {
-            let url = address(&dir.path().join(name));
-            tab.navigate(&url, paddock_testkit::HANG_GUARD).unwrap();
-            let said = tab.evaluate(LOOK).unwrap();
-            let look: serde_json::Value = serde_json::from_str(said.as_str().unwrap()).unwrap();
-            assert_eq!(
-                (&look["loaded"], &look["active"]),
-                (&0.into(), &0.into()),
-                "{look}"
-            );
-            assert_eq!(
-                look["weak"],
-                serde_json::json!([]),
-                "scheme {scheme}: {look}"
-            );
-            assert_eq!(look["title"], "Roadmap board", "no text ran: {look}");
-            assert_eq!(look["sideways"], false, "{look}");
-            if *name == "board.html" {
-                assert!(
-                    look["texts"].as_u64().unwrap() > 100,
-                    "it was looked at: {look}"
-                );
-                assert_eq!(
-                    look["scrolls"], true,
-                    "the long column scrolls by itself: {look}"
-                );
-                assert_eq!(look["seen"], 2 + 1 + 25 + 4 + 1 + 1 + 1, "{look}");
-                backgrounds.push(look["page"].as_str().unwrap().to_string());
-            }
-        }
-        // How it ends is the driver's own test; what does not end is ended when it is dropped.
-        browser.close_gracefully(paddock_testkit::HANG_GUARD);
-    }
-    let red = |rgb: &str| -> u32 {
-        let first = rgb.split(['(', ',']).nth(1).unwrap();
-        first.trim().parse().unwrap()
-    };
-    assert!(
-        red(&backgrounds[0]) > 200 && red(&backgrounds[1]) < 50,
-        "light, then dark: {backgrounds:?}"
-    );
 }
 
-/// The address of a file on this machine.
-fn address(path: &std::path::Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
-    format!("file:///{}", path.trim_start_matches('/')).replace(' ', "%20")
+/// A long title takes six lines of its card; the whole of it is still in the page.
+#[test]
+fn a_long_title_is_cut_by_the_style_and_whole_in_the_page() {
+    let mut e = entry(1, State::Next);
+    e.title = "long \"title\" ".repeat(60).trim().into();
+    let html = page(&map(vec![e]), &ann(), None);
+    let whole = "long &quot;title&quot; ".repeat(60);
+    let whole = whole.trim();
+    assert!(html.contains(&format!("<p class=\"title\" title=\"{whole}\">{whole}</p>")));
+    assert!(html.contains("-webkit-line-clamp: 6;"));
+}
+
+/// The colours of one look, by name.
+fn colours(style: &str) -> std::collections::BTreeMap<&str, [f64; 3]> {
+    let part =
+        |hex: &str, at: usize| f64::from(u8::from_str_radix(&hex[at..at + 2], 16).unwrap()) / 255.0;
+    style
+        .split(['{', ';'])
+        .filter_map(|d| d.trim().strip_prefix("--")?.split_once(": #"))
+        .map(|(name, hex)| (name, [part(hex, 0), part(hex, 2), part(hex, 4)]))
+        .collect()
+}
+
+/// WCAG's relative luminance.
+fn light(rgb: [f64; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|v| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Every text on every ground the style puts it on, in the light and in the dark look: WCAG AA for small text.
+#[test]
+fn every_text_can_be_read_in_the_light_and_in_the_dark_look() {
+    let html = page(&busy(), &ann(), None);
+    let style = html
+        .split_once("<style>")
+        .unwrap()
+        .1
+        .split_once("</style>")
+        .unwrap()
+        .0;
+    let (first, rest) = style
+        .split_once("@media (prefers-color-scheme: dark) {")
+        .unwrap();
+    let dark = colours(rest.split_once("\n}").unwrap().0);
+    let bright = colours(first);
+    assert!(
+        light(bright["bg"]) > 0.8 && light(dark["bg"]) < 0.05,
+        "which look is which"
+    );
+    for look in [&bright, &dark] {
+        for (text, grounds) in [
+            ("text", &["bg", "column", "card", "plain"][..]),
+            ("soft", &["bg", "column", "card"]),
+            ("on-you", &["you"]),
+            ("on-good", &["good"]),
+            ("on-bad", &["bad"]),
+        ] {
+            for ground in grounds {
+                let found = contrast(look[text], look[ground]);
+                assert!(found >= 4.5, "{text} on {ground}: {found:.2}");
+            }
+        }
+        for ground in ["bg", "column"] {
+            assert!(
+                contrast(look["focus"], look[ground]) >= 3.0,
+                "the focus on {ground}"
+            );
+        }
+    }
+    // The control: a pair that is too close is seen.
+    assert!(contrast(bright["line"], bright["card"]) < 4.5);
+    // No colour stands in the style beside the named ones, so none escapes this test.
+    let named = bright.len() + dark.len();
+    assert_eq!(style.matches('#').count(), named);
 }

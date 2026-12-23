@@ -1075,7 +1075,6 @@ name = "devkit-roadmap"
 version = "0.1.0"
 dependencies = [
  "jiff",
- "paddock-chromium",
  "paddock-env",
  "paddock-git",
  "paddock-proc",
