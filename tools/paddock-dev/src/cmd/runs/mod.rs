@@ -14,6 +14,7 @@ pub(crate) struct Args {
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod log;
 mod open;
+mod watch;
 mod why;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_runs.rs"));

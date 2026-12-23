@@ -3,10 +3,10 @@
 
 use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of};
 use crate::ci_runs::client::Client;
-use crate::ci_runs::job_record::{WriteArgs, write_for};
+use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_proc::{ProcessId, StartTime};
-use paddock_throttle::capture::{RunEnd, RunLog};
+use paddock_throttle::capture::{Keep, RunEnd, RunLog};
 use paddock_throttle::programs::{
     End, Event, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Span, Start, Title, Unread, Used, Work,
 };
@@ -231,7 +231,10 @@ fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     );
     let (_, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert!(text.contains("not measured: the server has no log of it"), "{text}");
-    assert!(text.contains("its programs are not measured: it sent no record"), "{text}");
+    assert!(
+        text.contains("its programs are not measured: it sent no record, and the server has no log of it"),
+        "{text}"
+    );
     assert!(
         errors(&mut client(&mut Fake::default()), RUN, &[])
             .unwrap_err()
@@ -247,7 +250,7 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   rustc x2, 1 failed: longest 1m00s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
         crate (windows)\n\
-        \x20 not measured: it was cancelled, and the server has no log of it\n";
+        \x20 not measured: it sent no record, and the server has no log of it\n";
     assert!(text.starts_with(want), "{text}");
     assert_eq!(value["jobs"][0]["programs"]["steps"][0]["programs"][0]["count"], 2);
 }
@@ -259,6 +262,11 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
     let file = d.path().join(file_name());
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, record(None)).unwrap();
+    let env = |name: &str| match name {
+        "GITHUB_RUN_ID" => Some("7".to_string()),
+        "GITHUB_JOB" => Some("crate".to_string()),
+        _ => None,
+    };
     let said = |status: &str| {
         let args = WriteArgs {
             job_name: "crate (windows)".into(),
@@ -269,29 +277,29 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
             attempt: 1,
             output: None,
         };
-        let env = |name: &str| match name {
-            "GITHUB_RUN_ID" => Some("7".to_string()),
-            "GITHUB_JOB" => Some("crate".to_string()),
-            _ => None,
-        };
         write_for(&args, &env).unwrap().text
     };
     assert_eq!(said("failure").lines().count(), 1, "its record is uploaded");
-    let log: String = said("cancelled")
-        .lines()
-        .map(|l| format!("2026-12-23T10:02:00.0000000Z {l}\n"))
-        .collect();
+    let printed = said("cancelled");
+    let steps = StepsArgs {
+        dir: d.path().to_path_buf(),
+    };
+    assert!(
+        printed.ends_with(&steps_for(&steps, &env).text),
+        "an upload that failed prints the same"
+    );
+    let log: String = printed.lines().map(|l| format!("2026-12-23T10:02:00.0000000Z {l}\n")).collect();
     assert!(!log.contains("rustc"), "{log}");
     let mut f = red_run();
     f.log(3, &log);
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
     let want = "crate (windows)\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
-        \x20   its programs are not measured, the record is not whole: of a cancelled job only the steps come, through its log\n";
+        \x20   its programs are not measured, the record is not whole: its record did not arrive, only its steps, through its log\n";
     assert!(text.starts_with(want), "{text}");
     f.log(3, "2026-12-23T10:02:00.0000000Z nothing recorded\n");
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
-    assert!(text.contains("it was cancelled, and its log names no recorded step"), "{text}");
+    assert!(text.contains("it sent no record, and its log names no recorded step"), "{text}");
 }
 
 #[test]
@@ -315,14 +323,17 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     ]
     .join("\n");
     let runs = tempfile::tempdir().unwrap();
-    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T095910.000Z", "sh", 1000).unwrap();
-    log.finish(&RunEnd {
-        exit: 3,
-        seconds: 80.0,
-        hung: false,
-        class: None,
-        quiet_max_secs: None,
-    });
+    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T095910.000Z", "sh", Keep::Off).unwrap();
+    log.finish(
+        "",
+        &RunEnd {
+            exit: 3,
+            seconds: 80.0,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        },
+    );
     let around = Landing {
         events: &events,
         runs: runs.path(),
@@ -360,7 +371,7 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
         of(runs.path()),
         [first, "09:59:00 local | no log of this machine carries the id land-1"]
     );
-    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T100000.000Z", "sh", 1000).unwrap();
+    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T100000.000Z", "sh", Keep::Off).unwrap();
     let going = "10:00:00 local | pre-push-5: no end written (it still runs, or was killed)";
     let begins = format!("10:00:00 local | pre-push-5 begins: {}", log.path().display());
     assert_eq!(of(runs.path()), [first, &begins, going]);

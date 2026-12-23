@@ -91,4 +91,6 @@ runs:
       env:
         ACTIONS_RUNTIME_TOKEN: ''
       run: |
-        echo "::warning::job result record not uploaded (the artifact service failed or timed out, see the step above); the readers grade this job not measured from its log if its report is lost."
+        echo "::warning::job result record not uploaded (the server refused it, failed or timed out, see the step above; it is $(du -sk "$RUNNER_TEMP/job-record" | cut -f1) KiB): its steps follow, the rest is lost. The readers grade this job not measured from its log if its report is lost."
+        cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+        ./dev ci job-record steps --dir "$RUNNER_TEMP/job-record" || echo "::warning::and the steps cannot be read (exit $?)."

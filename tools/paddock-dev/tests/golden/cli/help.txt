@@ -319,6 +319,7 @@ Usage: dev ci job-record [OPTIONS] <COMMAND>
 
 Commands:
   write  Write this job's result record to a file and name the artifact for the upload step (the `job-record` action runs it)
+  steps  Print the start and end of each step this job recorded, when its record could not be uploaded: `./dev runs log` reads them from the log
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -339,6 +340,16 @@ Options:
       --attempt <ATTEMPT>    The run attempt (`github.run_attempt`)
       --output <OUTPUT>      The step outputs file (`$GITHUB_OUTPUT`): `name` and `path` are appended for the upload step
   -h, --help                 Print help
+
+=== ci job-record steps
+Print the start and end of each step this job recorded, when its record could not be uploaded: `./dev runs log` reads them from the log
+
+Usage: dev ci job-record steps [OPTIONS] --dir <DIR>
+
+Options:
+      --dir <DIR>  The folder the record was written to
+      --json       Write exactly one JSON object to standard output (errors included)
+  -h, --help       Print help
 
 === ci test-results
 The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
@@ -1405,6 +1416,7 @@ Arguments:
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
       --stall <SECONDS>  End the command when it has written nothing and its processes used no CPU for this many seconds (heavy's hang detector, `heavy run --stall`; passed as `THROTTLE_STALL`). Off unless given: pick it from the step's measured quiet gaps, with a wide margin
+      --no-copy          Keep none of the command's output in its run log (passed as `THROTTLE_NO_COPY`): for one that prints a secret in a form the log's masking cannot know, such as Base64. The log still says when it ran and how it ended
   -h, --help             Print help
 
 === throttle-install
@@ -3181,9 +3193,10 @@ Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, fr
 Usage: dev runs [OPTIONS] <COMMAND>
 
 Commands:
-  open  Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
-  why   Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
-  log   Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says only why a run is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes. Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of two jobs' lines is only that good
+  open   Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+  why    Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
+  log    Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says only why a run is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes. Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of two jobs' lines is only that good
+  watch  Shows what runs now: the commands on this machine with their programs, cores and last line, the landing that is under way, and the CI's unfinished runs with the step each job is in. Refreshes until it is stopped. Reads only
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -3233,6 +3246,20 @@ Options:
       --program          The programs each recorded step started: how many, how long, what they used
       --follow           Shows new lines until the run ends
       --max <DURATION>   The longest to follow [default: 3h]
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
+
+=== runs watch
+Shows what runs now: the commands on this machine with their programs, cores and last line, the landing that is under way, and the CI's unfinished runs with the step each job is in. Refreshes until it is stopped. Reads only
+
+Usage: dev runs watch [OPTIONS]
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --once             Shows it one time
+      --no-ci            Leaves the CI out
+      --max <DURATION>   The longest to watch [default: 3h]
       --repo <REPO>      The repository [default: decryp7/paddock]
       --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
   -h, --help             Print help

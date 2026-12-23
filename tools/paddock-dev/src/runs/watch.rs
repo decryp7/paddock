@@ -1,0 +1,378 @@
+// ci-runs-reader: shows what the server says runs now; no pass/fail verdict on a commit
+//! `./dev runs watch`: what runs now, on this machine and in the CI. It reads the run logs whose writer still lives, the record beside each, the
+//! newest landing's events and the server's unfinished runs; it starts, stops and stores nothing. What cannot be read says so (ER-33).
+
+use super::landing_events;
+use super::model::{Micros, human};
+use crate::ci_runs::client::{Client, JobTimes, RunInfo};
+use crate::log_text::plain;
+use paddock_proc::ProcessId;
+use paddock_throttle::capture::{Found, record_of, running};
+use paddock_throttle::launch::{LocalFacts, read_local};
+use paddock_throttle::programs::{Event, Line};
+use paddock_throttle::timefmt::parse_rfc3339_micros;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How much of a log's end is read for its last line.
+const TAIL: u64 = 4096;
+/// The longest command or last line that is shown.
+const WIDE: usize = 140;
+
+/// One command that runs on this machine.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Local {
+    /// Who started it.
+    pub agent: String,
+    /// The run it belongs to, a landing's id for one.
+    pub run: String,
+    /// When it started.
+    pub start: Micros,
+    /// Its log.
+    pub log: PathBuf,
+    /// Its command line and the busiest other programs, as its record says.
+    pub facts: LocalFacts,
+    /// The programs below it that run now, by name with their number.
+    pub programs: BTreeMap<String, usize>,
+    /// The cores it uses with everything below it; `None` before the second look and when it cannot be read.
+    pub cores: Option<f64>,
+    /// When something was last written into its log, and the last line there.
+    pub said: Option<(Micros, String)>,
+}
+
+/// What a landing does now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landing {
+    /// Its id.
+    pub id: String,
+    /// The steps without an end: name, branch and start.
+    pub steps: Vec<(String, String, Micros)>,
+}
+
+/// A run of the CI that is not over, with its jobs or why they cannot be read.
+pub type CiRun = (RunInfo, Result<Vec<JobTimes>, String>);
+
+/// Looks at this machine again and again.
+#[derive(Default)]
+pub struct Watcher {
+    over: HashSet<PathBuf>,
+    /// The processor time of each command at the last look.
+    used: HashMap<PathBuf, (Instant, Duration)>,
+}
+
+impl Watcher {
+    /// The commands that run now.
+    pub fn look(&mut self, runs: &Path) -> Result<Vec<Local>, String> {
+        let found = running(runs, &mut self.over).map_err(|e| format!("{} cannot be read: {e}", runs.display()))?;
+        let mut used = std::mem::take(&mut self.used);
+        // per-item: a few files of each command that runs now, a handful
+        Ok(found
+            .into_iter()
+            .map(|f| {
+                let (mut local, root) = of(&f);
+                let now = root.and_then(paddock_proc::tree_cpu_time).map(|cpu| (Instant::now(), cpu));
+                if let (Some((at, cpu)), Some((then, before))) = (now, used.remove(&f.path)) {
+                    let passed = at.duration_since(then).as_secs_f64();
+                    local.cores = (passed > 0.0).then(|| cpu.saturating_sub(before).as_secs_f64() / passed);
+                }
+                if let Some(now) = now {
+                    self.used.insert(f.path, now);
+                }
+                local
+            })
+            .collect())
+    }
+}
+
+/// A running command from its files, and its process.
+fn of(f: &Found) -> (Local, Option<ProcessId>) {
+    let (said, run) = tail(&f.path);
+    let mut out = Local {
+        agent: f.agent.clone(),
+        run,
+        start: stamp(&f.stamp).unwrap_or(0),
+        log: f.path.clone(),
+        said,
+        ..Local::default()
+    };
+    let mut root = None;
+    // `<log>.record/<run>/`: one record, of this command.
+    let inside = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+    };
+    for file in inside(record_of(&f.path)).flat_map(inside) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let text = || std::fs::read_to_string(&file).unwrap_or_default();
+        if name.starts_with("local-") {
+            out.facts = read_local(&text());
+        } else if name.starts_with("programs-") {
+            (root, out.programs) = alive(&text());
+        }
+    }
+    (out, root)
+}
+
+/// The command's process and the programs that have started and not ended, of a record that is still being written.
+fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>) {
+    let (mut root, mut open) = (None, HashMap::new());
+    // The last line can be half written.
+    for line in record.lines().filter_map(|l| Line::parse(l.as_bytes()).ok()) {
+        match line.event {
+            Event::StepStart(s, _) => root = Some(s.process),
+            Event::ProgramStart(s) => {
+                open.insert(line.place.span, s.program.as_str().to_string());
+            }
+            Event::ProgramEnd(_) => {
+                open.remove(&line.place.span);
+            }
+            _ => {}
+        }
+    }
+    let mut programs = BTreeMap::new();
+    for name in open.into_values() {
+        *programs.entry(name).or_default() += 1;
+    }
+    (root, programs)
+}
+
+/// The time and text of the last thing said in a log, and the run it belongs to.
+fn tail(log: &Path) -> (Option<(Micros, String)>, String) {
+    let read = || -> std::io::Result<(Micros, String, String)> {
+        let mut file = std::fs::File::open(log)?;
+        let meta = file.metadata()?;
+        let at = meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let mut head = Vec::new();
+        Read::by_ref(&mut file).take(TAIL).read_to_end(&mut head)?;
+        let mut end = Vec::new();
+        file.seek(SeekFrom::Start(meta.len().saturating_sub(TAIL)))?;
+        file.read_to_end(&mut end)?;
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        Ok((Micros::try_from(at.as_micros()).unwrap_or(0), text(&head), text(&end)))
+    };
+    let Ok((at, head, end)) = read() else {
+        return (None, String::new());
+    };
+    let run = paddock_throttle::capture::run_of(&head).unwrap_or("").to_string();
+    // The log's own first two lines are nothing the command said.
+    let own = |l: &&str| l.starts_with("throttle: run");
+    let last = end.lines().rev().find(|l| !l.trim().is_empty() && !own(l));
+    (last.map(|l| (at, plain(l).trim().to_string())), run)
+}
+
+/// The time in a log's name, `20261223T100000.000Z`.
+pub(super) fn stamp(s: &str) -> Option<Micros> {
+    let p = |r: std::ops::Range<usize>| s.get(r);
+    let iso = format!(
+        "{}-{}-{}T{}:{}:{}000Z",
+        p(0..4)?,
+        p(4..6)?,
+        p(6..8)?,
+        p(9..11)?,
+        p(11..13)?,
+        p(13..19)?
+    );
+    parse_rfc3339_micros(&iso).and_then(|at| Micros::try_from(at).ok())
+}
+
+/// The newest landing in `dir`, when its process still runs. Its folder is `land-<14 digits of time>-<process>`.
+pub fn landing(dir: &Path) -> Option<Landing> {
+    let id = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.starts_with("land-"))
+        .max()?;
+    let pid = id.rsplit('-').next()?.parse().ok()?;
+    let events = std::fs::read_to_string(dir.join(&id).join("events.clef")).ok()?;
+    let (spans, _) = landing_events::parse(&events);
+    let first = spans.iter().map(|s| s.start).min()?;
+    // A number that was handed on belongs to a program that started later.
+    let started = ProcessId::of(pid)?.started().as_micros();
+    if Micros::try_from(started).unwrap_or(Micros::MAX) > first {
+        return None;
+    }
+    let open = spans.into_iter().filter(|s| s.end.is_none());
+    Some(Landing {
+        id,
+        steps: open.map(|s| (s.step, s.branch, s.start)).collect(),
+    })
+}
+
+/// The runs of the CI that are not over, the oldest first.
+pub fn ci(c: &mut Client<'_>) -> Result<Vec<CiRun>, String> {
+    let mut runs: BTreeMap<u64, RunInfo> = BTreeMap::new();
+    for state in ["in_progress", "queued"] {
+        let page = c.runs_page_where(1, &format!("status={state}"))?;
+        runs.extend(page.runs.into_iter().map(|r| (r.id, r)));
+    }
+    // per-item: the server has no request for the jobs of several runs, and only a few run at once
+    Ok(runs
+        .into_values()
+        .map(|r| {
+            let jobs = c
+                .job_times(r.id)
+                .and_then(|j| j.ok_or_else(|| "the server has no jobs of it".into()));
+            (r, jobs)
+        })
+        .collect())
+}
+
+/// Everything one look found.
+#[derive(Debug, Clone)]
+pub struct View {
+    /// The commands on this machine.
+    pub local: Result<Vec<Local>, String>,
+    /// The landing that is under way.
+    pub landing: Option<Landing>,
+    /// The CI's runs, and when the server was asked; `None` when it was not to be.
+    pub ci: Option<(Micros, Result<Vec<CiRun>, String>)>,
+}
+
+impl Default for View {
+    /// Nothing was looked at yet.
+    fn default() -> View {
+        View {
+            local: Ok(Vec::new()),
+            landing: None,
+            ci: None,
+        }
+    }
+}
+
+fn cut(text: &str) -> String {
+    let mut out: String = text.chars().take(WIDE).collect();
+    if out.len() < text.len() {
+        out.push_str("...");
+    }
+    out
+}
+
+fn list<T>(all: &[(String, T)], show: impl Fn(&T) -> String) -> String {
+    let all: Vec<String> = all.iter().map(|(n, v)| format!("{n} {}", show(v))).collect();
+    all.join(", ")
+}
+
+impl View {
+    /// The lines for a person, at the time `now`.
+    pub fn text(&self, now: Micros) -> Vec<String> {
+        let since = |at: Micros| human(now - at);
+        let mut out = Vec::new();
+        match &self.local {
+            Err(why) => out.push(format!("this machine: not measured: {why}")),
+            Ok(all) if all.is_empty() => out.push("this machine: no command of ours runs".into()),
+            Ok(all) => {
+                out.push(format!("this machine, running: {}", all.len()));
+                for l in all {
+                    let cores = l.cores.map_or_else(|| "cores not measured".into(), |c| format!("{c:.1} cores"));
+                    let what = l.facts.command.as_deref().map_or("its command is not recorded".into(), cut);
+                    out.push(format!("  {}  {}  {cores}  {what}", l.agent, since(l.start)));
+                    if !l.programs.is_empty() {
+                        let name = |(n, c): (&String, &usize)| if *c > 1 { format!("{n} x{c}") } else { n.clone() };
+                        let names: Vec<String> = l.programs.iter().map(name).collect();
+                        out.push(format!("    runs: {}", names.join(", ")));
+                    }
+                    out.push(match &l.said {
+                        Some((at, line)) => format!("    said {} ago: {}", since(*at), cut(line)),
+                        None => "    said nothing yet".into(),
+                    });
+                }
+                if let Some(f) = all.iter().rev().map(|l| &l.facts).find(|f| !f.cores.is_empty()) {
+                    out.push(format!("  other programs, cores: {}", list(&f.cores, |c| format!("{c:.1}"))));
+                    let gib = |b: &u64| format!("{:.1} GiB", *b as f64 / f64::from(1 << 30));
+                    out.push(format!("  other programs, memory: {}", list(&f.bytes, gib)));
+                }
+            }
+        }
+        if let Some(l) = &self.landing {
+            out.push(format!("landing {}", l.id));
+            for (step, branch, start) in &l.steps {
+                out.push(format!("  {step} ({branch}) for {}", since(*start)));
+            }
+        }
+        match &self.ci {
+            None => {}
+            Some((_, Err(why))) => out.push(format!("CI: not measured: {why}")),
+            Some((_, Ok(runs))) if runs.is_empty() => out.push("CI: nothing runs".into()),
+            Some((at, Ok(runs))) => {
+                out.push(format!("CI, asked {} ago, running: {}", since(*at), runs.len()));
+                for (run, jobs) in runs {
+                    out.extend(ci_lines(run, jobs, now));
+                }
+            }
+        }
+        out
+    }
+
+    /// The same for a program.
+    pub fn json(&self) -> Value {
+        let local = |l: &Local| {
+            json!({
+                "agent": l.agent, "run": l.run, "startMicros": l.start, "log": l.log, "command": l.facts.command,
+                "programs": l.programs, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
+                "said": l.said.as_ref().map(|s| &s.1), "otherCores": l.facts.cores, "otherBytes": l.facts.bytes,
+            })
+        };
+        let job = |j: &JobTimes| {
+            json!({
+                "job": j.name, "status": j.status, "conclusion": j.conclusion, "startMicros": j.started,
+                "step": running_step(j).map(|s| s.0),
+            })
+        };
+        let run = |(r, jobs): &CiRun| {
+            let list: Option<Vec<Value>> = jobs.as_ref().ok().map(|all| all.iter().map(job).collect());
+            json!({"run": r.id, "workflow": r.workflow(), "branch": r.head_branch, "jobs": list, "notMeasured": jobs.as_ref().err()})
+        };
+        let ci = self.ci.as_ref().map(|(at, runs)| {
+            let list: Option<Vec<Value>> = runs.as_ref().ok().map(|all| all.iter().map(run).collect());
+            json!({"askedMicros": at, "runs": list, "notMeasured": runs.as_ref().err()})
+        });
+        let here: Option<Vec<Value>> = self.local.as_ref().ok().map(|all| all.iter().map(local).collect());
+        json!({
+            "local": here, "localNotMeasured": self.local.as_ref().err(),
+            "landing": self.landing.as_ref().map(|l| json!({"id": l.id, "steps": l.steps})), "ci": ci,
+        })
+    }
+}
+
+/// The step a job is in, and since when.
+fn running_step(j: &JobTimes) -> Option<(&str, Micros)> {
+    let step = j.steps.iter().rev().find(|s| s.started.is_some() && s.completed.is_none())?;
+    Some((&step.name, step.started?))
+}
+
+fn ci_lines(run: &RunInfo, jobs: &Result<Vec<JobTimes>, String>, now: Micros) -> Vec<String> {
+    let head = format!("  run {}  {} on {}", run.id, run.workflow(), run.head_branch);
+    let jobs = match jobs {
+        Ok(jobs) => jobs,
+        Err(why) => return vec![format!("{head}: not measured: {why}")],
+    };
+    let over: Vec<&JobTimes> = jobs.iter().filter(|j| !j.conclusion.is_empty()).collect();
+    let good = |j: &JobTimes| matches!(j.conclusion.as_str(), "success" | "skipped");
+    let red: Vec<&str> = over.iter().filter(|j| !good(j)).map(|j| j.name.as_str()).collect();
+    let going: Vec<&JobTimes> = jobs.iter().filter(|j| j.conclusion.is_empty() && j.started.is_some()).collect();
+    let mut out = vec![format!(
+        "{head}: {} of {} jobs over, {} run, {} wait",
+        over.len(),
+        jobs.len(),
+        going.len(),
+        jobs.len() - over.len() - going.len()
+    )];
+    if !red.is_empty() {
+        out.push(format!("    not green: {} (./dev runs log {} --errors)", red.join(", "), run.id));
+    }
+    for j in going {
+        let took = human(now - j.started.unwrap_or(now));
+        let step = running_step(j).map_or_else(
+            || "between two steps".into(),
+            |(name, at)| format!("{name} for {}", human(now - at)),
+        );
+        out.push(format!("    {}  {took}  {step}", j.name));
+    }
+    out
+}

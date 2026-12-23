@@ -74,7 +74,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 }
 
 /// The folder of this machine's run logs.
-fn local_runs() -> std::path::PathBuf {
+pub(super) fn local_runs() -> std::path::PathBuf {
     paddock_throttle::boot::config(true).0.runs_dir()
 }
 

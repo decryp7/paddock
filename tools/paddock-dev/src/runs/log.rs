@@ -102,7 +102,7 @@ impl Landing<'_> {
             Ok(all) if all.is_empty() => out.push((from, format!("local | no log of this machine carries the id {id}"))),
             Ok(all) => {
                 for l in all {
-                    let at = read_stamp(&l.stamp).unwrap_or(from);
+                    let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
                     out.push(match l.end {
                         Some(e) => {
@@ -117,13 +117,6 @@ impl Landing<'_> {
         }
         out
     }
-}
-
-/// The time in a log's name.
-fn read_stamp(s: &str) -> Option<Micros> {
-    let p = |r: std::ops::Range<usize>| s.get(r);
-    let iso = format!("{}-{}-{}T{}:{}:{}", p(0..4)?, p(4..6)?, p(6..8)?, p(9..11)?, p(11..13)?, p(13..20)?);
-    crate::rfc3339::parse_ms(&iso).map(|ms| (ms * 1000.0).round() as Micros)
 }
 
 /// By time. Lines of one time stay in the order they came in: a job's own order is never changed.
@@ -177,37 +170,42 @@ fn records(c: &mut Client<'_>, run: u64, jobs: &[&TimedJob]) -> Result<Vec<Progr
     // The list holds the server's first page only; a job that is not on it is asked for by name.
     let listed = c.all_run_artifacts(run)?.unwrap_or_default();
     let attempt = c.run(run)?.map_or(1, |r| r.run_attempt.max(1));
-    let mut in_log: BTreeMap<u64, Programs> = BTreeMap::new();
-    let cancelled: Vec<u64> = jobs.iter().filter(|j| j.outcome == JobOutcome::Cancelled).map(|j| j.id).collect();
-    c.each_log(&cancelled, |id, log| {
-        let steps = match log {
-            Ok(Some(log)) => Ok(programs::view(&steps_in_log(&log))),
-            Ok(None) => Err("it was cancelled, and the server has no log of it".into()),
-            Err(e) => Err(format!("it was cancelled, and its log cannot be read: {e}")),
-        };
-        in_log.insert(id, steps);
-    });
-    // per-item: an artifact is one download, and the server has no request for several
-    Ok(jobs
+    // per-item: only a job without an artifact in the list is asked for, and the server has no request for several
+    let found = jobs
         .iter()
         .map(|j| {
             let prefix = format!("{ARTIFACT_PREFIX}-{}-a", slug(&j.name));
             let tried = |name: &str| name.strip_prefix(&prefix).and_then(|n| n.parse::<u64>().ok());
-            let mut found = listed
-                .iter()
-                .filter(|a| tried(&a.name).is_some())
-                .max_by_key(|a| tried(&a.name))
-                .cloned();
-            if found.is_none() {
-                found = c.run_artifacts(run, &artifact_name(&j.name, attempt))?.unwrap_or_default().pop();
+            let newest = listed.iter().filter(|a| tried(&a.name).is_some()).max_by_key(|a| tried(&a.name));
+            match newest {
+                Some(a) => Ok(Some(a.clone())),
+                None => Ok(c.run_artifacts(run, &artifact_name(&j.name, attempt))?.unwrap_or_default().pop()),
             }
-            let Some(a) = found else {
-                return match (j.outcome == JobOutcome::Unfinished, in_log.remove(&j.id)) {
-                    (true, _) => Err("it still runs: its record comes when it ends".into()),
-                    (_, Some(Ok(p))) if p == JobPrograms::default() => Err("it was cancelled, and its log names no recorded step".into()),
-                    (_, Some(steps)) => steps,
-                    _ => Err("it sent no record".into()),
-                };
+        })
+        .collect::<Vec<Result<_, String>>>();
+    // The server took none, from a cancelled job for one: then its steps are in its log.
+    let without: Vec<u64> = std::iter::zip(jobs, &found)
+        .filter(|(j, a)| matches!(a, Ok(None)) && j.outcome != JobOutcome::Unfinished)
+        .map(|(j, _)| j.id)
+        .collect();
+    let mut in_log: BTreeMap<u64, Programs> = BTreeMap::new();
+    c.each_log(&without, |id, log| {
+        let steps = match log {
+            Ok(Some(log)) => match programs::view(&steps_in_log(&log)) {
+                none if none == JobPrograms::default() => Err("it sent no record, and its log names no recorded step".into()),
+                steps => Ok(steps),
+            },
+            Ok(None) => Err("it sent no record, and the server has no log of it".into()),
+            Err(e) => Err(format!("it sent no record, and its log cannot be read: {e}")),
+        };
+        in_log.insert(id, steps);
+    });
+    // per-item: an artifact is one download, and the server has no request for several
+    Ok(std::iter::zip(jobs, found)
+        .map(|(j, found)| {
+            let Some(a) = found? else {
+                let unfinished = || Err("it still runs: its record comes when it ends".into());
+                return in_log.remove(&j.id).unwrap_or_else(unfinished);
             };
             if a.expired {
                 return Err("its record is past its 14 days".into());
