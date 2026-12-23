@@ -310,11 +310,11 @@ files = ["apps/**/Cargo.toml", "apps/**/Cargo.lock", "crates/**/Cargo.toml", "cr
 reaches = ["project:c99"]
 adds = true
 
-# A data file in an app's Cargo package that a kept spec of the page reads: a change to it (a renamed command) runs both halves of
-# the app, so the spec that compares the page with it runs (decision 938 of 2026-12-23).
+# A data file in an app's Cargo package that a kept spec of the page reads: a change to it (a renamed command, a changed unit
+# case) runs both halves of the app, so the spec that compares the page with it runs (decision 938 of 2026-12-23).
 [[input]]
 name = "page-spec-reads"
-files = ["apps/*/app/src-tauri/dialog-contracts.json"]
+files = ["apps/*/app/src-tauri/dialog-contracts.json", "apps/debrief/crates/debrief-plugin-api/units-cases.json"]
 reaches = ["app:{1}"]
 adds = true
 
