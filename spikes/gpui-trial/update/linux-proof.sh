@@ -85,7 +85,7 @@ run)
     rm -rf "$work/srv"; cp -r "$out/$feed" "$work/srv"
     say "== $mode"
     bash "$u/run-linux.sh" "$1" "$2" || say "FAIL: $mode"
-    [ "$1" = deb ] && { dpkg -r paddock-shell-demo > /dev/null 2>&1 || true; }
+    if [ "$1" = deb ]; then dpkg -r paddock-shell-demo > /dev/null 2>&1 || true; fi
   done
   ;;
 esac

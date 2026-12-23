@@ -67,7 +67,7 @@ index 1549f9d..ffec05e 100644
  
 +/// THROWAWAY (update proof): `--update-now` checks, downloads, installs and starts again by itself, one log line each.
 +fn update_now() -> bool {
-+    std::env::args().skip(1).any(|a| a == "--update-now")
++    std::env::args().skip(1).any(|a| a == "--update-now") || std::env::var_os("PADDOCK_UPDATE_NOW").is_some()
 +}
 +
 +fn spawn_update_now<R: Runtime>(app: tauri::AppHandle<R>) {

@@ -18,7 +18,14 @@ winps() { # winps <what>: the processes of this proof (pid, parent, name, comman
 }
 not_measured() { echo "::error::NOT MEASURED: $1"; exit 6; }
 uninstall_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-entries() { reg query "$uninstall_key" /s /f "Paddock Shell Demo" 2> /dev/null | grep -c 'DisplayName' || true; }
+entries() { # the uninstall entries of this program: HKCU and HKLM, 32-bit and 64-bit view (the count only; entry_keys prints them)
+  n=0; for hive in HKCU HKLM; do for view in 32 64; do
+    c=$(MSYS2_ARG_CONV_EXCL='*' reg query "$hive\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall" /s /f "Paddock Shell Demo" /reg:$view 2> /dev/null | grep -c 'DisplayName') || c=0
+    n=$((n + c))
+  done; done; echo "$n"
+}
+entry_keys() { for hive in HKCU HKLM; do for view in 32 64; do MSYS2_ARG_CONV_EXCL='*' reg query "$hive\\Software" /s /f "Paddock Shell Demo" /reg:$view 2> /dev/null | grep -E '^HKEY' | sed "s|^|[$hive $view-bit] |"; done; done | tr '\n' '|' | cut -c1-900; }
+watch() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$u/winwatch.ps1")" "$(cygpath -w "$main")" "$1" 2>&1 | tr -d '\r' | cut -c1-400 | sed -n '1,60p' | while IFS= read -r line; do say "$line"; done; }
 site() { echo "$LOCALAPPDATA/Paddock Shell Demo"; }
 
 case "${1:?build, run or clean}" in
@@ -93,19 +100,25 @@ run)
   fi
   say "old installer done"
   check "the old program is installed for this user" '[ -d "$(site)" ]'
-  say "uninstall entries after the old install: $(entries)"
+  say "uninstall entries after the old install: $(entries); keys: $(entry_keys)"
   mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"
   main=""; for f in "$(site)"/*.exe; do case "$f" in *ninstall*) ;; *) main=$f; break ;; esac; done
-  say "starting the old program: $main --update-now"
-  "$main" --update-now > "$work/old-run.log" 2>&1 < /dev/null &
-  for _ in $(seq 240); do [ -s "$data/trial.log" ] && break; sleep 1; done
+  say "starting the old program: $main (PADDOCK_UPDATE_NOW=1 in its environment, no argument that a relaunch could carry)"
+  PADDOCK_UPDATE_NOW=1 "$main" > "$work/old-run.log" 2>&1 < /dev/null &
+  for i in $(seq 240); do
+    [ -s "$data/trial.log" ] && break
+    if [ "$i" = 8 ] || [ "$i" = 40 ]; then watch "after $i s"; fi
+    sleep 1
+  done
   sleep 3
   if [ ! -s "$data/trial.log" ]; then
     winps "after the wait for the new program"
+    watch "after the wait for the new program"
     for f in "$(site)"/logs/*; do [ -f "$f" ] && say "log $f, errors and install lines: $(grep -iE 'install|update|fail|error' "$f" 2> /dev/null | tail -n 12 | cut -c1-260 | tr '\n' '|' | cut -c1-1800)"; done
   fi
   check "the new program wrote its first line" '[ -s "$data/trial.log" ]'
   check "the changed setting's file is still in the same data folder" '[ -f "$data/canary.txt" ]'
+  say "uninstall entries now: $(entries); keys: $(entry_keys)"
   check "exactly one uninstall entry" '[ "$(entries)" = 1 ]'
   say "files of the program folder: $(ls "$(site)" | tr '\n' ' ')"
   check "no file of the old version stays (no old agent or resources)" '[ -z "$(ls "$(site)" | grep -i "agent")" ]'
