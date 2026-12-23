@@ -1,4 +1,4 @@
-//! The command line: `run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file F] <agent> [--] <cmd...>`
+//! The command line: `run [--high] [--no-gate] [--light] [--low] [--no-copy] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file F] <agent> [--] <cmd...>`
 //! and `status`. Hand parsed to keep plock's exact shape (options first, the agent name, an optional `--`, the command).
 
 /// What was asked.
@@ -57,6 +57,8 @@ pub struct RunArgs {
     pub stall: Option<f64>,
     /// Slot count override.
     pub slots: Option<u32>,
+    /// Keep none of the command's output in the run log.
+    pub no_copy: bool,
     /// Echo log events to stderr.
     pub verbose: bool,
     /// Log file override.
@@ -68,7 +70,7 @@ pub struct RunArgs {
 }
 
 /// Usage text.
-pub const USAGE: &str = "usage: throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent-name> -- <command...>\n       throttle status\n       throttle quiet-report   (the longest quiet gap per command class, from the end records of the run logs; the hang detector's limits rest on it)\n       throttle dir   (print the lock folder: THROTTLE_DIR, else config.toml `dir`, else the per-user state folder)\n       throttle mark [--remove] ci-<name> --pid P   (a CI job on this host: normal runs yield while it lives, up to THROTTLE_CI_MAX)\n       throttle shims install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through a slot; put <dir> first on PATH to use them)\nExit codes: the command's own; 64 usage, 75 lock not taken, 78 refused (home guard), 79 queue limit or stalled queue, 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.\n";
+pub const USAGE: &str = "usage: throttle run [--high] [--no-gate] [--light] [--low] [--no-copy] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent-name> -- <command...>\n       throttle status\n       throttle quiet-report   (the longest quiet gap per command class, from the end records of the run logs; the hang detector's limits rest on it)\n       throttle dir   (print the lock folder: THROTTLE_DIR, else config.toml `dir`, else the per-user state folder)\n       throttle mark [--remove] ci-<name> --pid P   (a CI job on this host: normal runs yield while it lives, up to THROTTLE_CI_MAX)\n       throttle shims install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through a slot; put <dir> first on PATH to use them)\nExit codes: the command's own; 64 usage, 75 lock not taken, 78 refused (home guard), 79 queue limit or stalled queue, 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.\n";
 
 /// Parses the arguments after the program name. Err is the message to print (exit 64).
 pub fn parse(args: &[String]) -> Result<Cli, String> {
@@ -96,6 +98,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
                     "--no-gate" => r.no_gate = true,
                     "--light" => r.light = true,
                     "--low" => r.low = true,
+                    "--no-copy" => r.no_copy = true,
                     "--verbose" => r.verbose = true,
                     "--gate-load" => {
                         let v = value("a number")?;
@@ -296,7 +299,7 @@ mod tests {
     #[test]
     fn new_options() {
         let Ok(Cli::Run(r)) =
-            p("run --gate-load 12.5 --slots 3 --low --verbose --log-file /x/y A -- c")
+            p("run --gate-load 12.5 --slots 3 --low --no-copy --verbose --log-file /x/y A -- c")
         else {
             panic!("not run")
         };
@@ -305,10 +308,11 @@ mod tests {
                 r.gate_load,
                 r.slots,
                 r.low,
+                r.no_copy,
                 r.verbose,
                 r.log_file.as_deref()
             ),
-            (Some(12.5), Some(3), true, true, Some("/x/y"))
+            (Some(12.5), Some(3), true, true, true, Some("/x/y"))
         );
     }
 }

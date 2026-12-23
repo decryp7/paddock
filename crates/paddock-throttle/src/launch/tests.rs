@@ -365,9 +365,9 @@ fn a_file_that_is_there_is_never_written_into() {
     assert!(steps.len() == 1 && steps[0].whole(), "{steps:?}");
 }
 
-/// What has no room is counted in the last line, so a reader sees that the rest is not all.
+/// What a slow disk leaves no room for is counted in the last line, so a reader sees that the rest is not all. Facts wait for the disk.
 #[test]
-fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
+fn a_step_with_very_many_lines_keeps_its_end_and_counts_what_is_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let mut writer = Writer::start(record::make(&a_file(dir.path())).unwrap()).unwrap();
     writer.line(&start_line("one"));
@@ -381,12 +381,23 @@ fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
         writer.line(&a_line("one", Event::Sample(sample)));
     }
     writer.lost(3);
+    let service = Fact::Service(crate::programs::Service {
+        service: crate::programs::Slug::new("package-registry").unwrap(),
+        tries: 1,
+        duration_ms: 1,
+        answer: crate::programs::Answer::Status(200),
+    });
+    let until = Instant::now() + HANG_GUARD;
+    for _ in 0..20_000 {
+        writer.fact(&a_line("one", Event::Fact(service.clone())), until);
+    }
     writer.end(end_line("one"), HANG_GUARD).unwrap();
     let step = steps(dir.path(), "one").remove(0);
     assert!(step.whole(), "{:?}", step.why);
+    let is_fact = |l: &&Line| matches!(l.event, Event::Fact(_));
+    assert_eq!(step.lines.iter().filter(is_fact).count(), 20_000);
     let kept = u64::try_from(step.lines.len()).unwrap() - 2;
-    assert_eq!(kept + step.dropped, 20_003);
-    assert!(step.dropped > 3);
+    assert_eq!(kept + step.dropped, 40_003);
 }
 
 #[cfg(target_os = "linux")]
@@ -510,6 +521,7 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
         sample: Duration::from_secs(1),
         listed: Arc::new(|p| p == "cc"),
         key: Some(Box::new(move || Some(key))),
+        local: None,
     };
     let begun = Instant::now();
     let mut due = stop;
@@ -661,6 +673,7 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
         // Only the name as typed is asked for before the step runs.
         listed: Arc::new(|p| p == "cc" || panic!("a name")),
         key: Some(Box::new(|| panic!("a key"))),
+        local: None,
     };
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(step, record, &mut || panic!("a stop"))
@@ -692,6 +705,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         sample: Duration::from_secs(1),
         listed: Arc::new(|_| true),
         key: None,
+        local: None,
     };
     let gone = paddock_proc::command(dir.path().join("gone"));
     match run(step(gone), record(dir.path().join("a")), &mut || None) {

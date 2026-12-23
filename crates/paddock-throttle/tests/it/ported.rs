@@ -2,7 +2,7 @@
 
 use crate::helpers::*;
 use paddock_throttle::lock::{Acquirer, Poll};
-use paddock_throttle::mask::mask_cmd;
+use paddock_throttle::mask::{Secrets, mask_cmd};
 use std::fs;
 use std::sync::atomic::Ordering;
 
@@ -357,7 +357,10 @@ fn the_owner_record_has_six_lines() {
 }
 
 fn args(v: &[&str]) -> String {
-    mask_cmd(&v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())
+    mask_cmd(
+        &v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+        &Secrets::default(),
+    )
 }
 
 #[test]

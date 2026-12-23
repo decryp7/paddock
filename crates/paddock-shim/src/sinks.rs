@@ -1,7 +1,6 @@
 //! The sinks built now: the run log and the stall report. (Output capture and Pitcrew are later sinks of the same stream.)
 
 use crate::event::{RunEvent, Sink};
-use paddock_throttle::capture::MAX_LOG_BYTES;
 use paddock_throttle::clock::Clock;
 use paddock_throttle::log::Logger;
 use paddock_throttle::timefmt::{day_text, rfc3339_micros};
@@ -65,9 +64,6 @@ impl RunLogSink {
         let dir = self.runs.join(AGENT);
         std::fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{}.log", day_text(self.clock.now_secs())));
-        if std::fs::metadata(&file).is_ok_and(|m| m.len() >= MAX_LOG_BYTES) {
-            return Ok(());
-        }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

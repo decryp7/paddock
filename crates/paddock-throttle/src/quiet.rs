@@ -41,6 +41,16 @@ pub const ALL: [Class; 7] = [
 ];
 
 impl Class {
+    /// What such a command is for, as a record says it.
+    pub fn work(self) -> crate::programs::Work {
+        use crate::programs::Work;
+        match self {
+            Class::CargoBuild => Work::Compile,
+            Class::CargoTest | Class::Playwright => Work::Test,
+            _ => Work::Other,
+        }
+    }
+
     /// The name written into the end record and shown in the report.
     pub fn name(self) -> &'static str {
         match self {

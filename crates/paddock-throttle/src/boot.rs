@@ -48,8 +48,16 @@ pub fn config(with_dev_targets: bool) -> (Config, Vec<String>, Option<PathBuf>) 
         None
     };
     let host = Host::real(dev_targets.clone());
-    let (cfg, warnings) = Config::from_env(&env_get, &host);
+    let (mut cfg, warnings) = Config::from_env(&env_get, &host);
+    cfg.record = records_here(&env_get);
+    cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
     (cfg, warnings, dev_targets)
+}
+
+/// Whether a command's programs are recorded beside its run log: on a developer's machine unless [`crate::programs::RECORD_VAR`] is `0`. In
+/// CI the launcher of the step records them, without the command line and without the names of other programs.
+fn records_here(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get("CI").is_none() && get(crate::programs::RECORD_VAR).as_deref() != Some("0")
 }
 
 /// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one.
@@ -98,4 +106,19 @@ pub fn throttle_with(
         pid,
         say,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_recorded_here_and_never_in_ci() {
+        let on = |vars: &[(&str, &str)]| {
+            let get = |k: &str| vars.iter().find(|v| v.0 == k).map(|v| v.1.to_string());
+            records_here(&get)
+        };
+        assert!(on(&[]) && on(&[("DEVKIT_RECORD", "1")]));
+        assert!(!on(&[("DEVKIT_RECORD", "0")]) && !on(&[("CI", "true"), ("DEVKIT_RECORD", "1")]));
+    }
 }

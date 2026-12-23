@@ -7,7 +7,7 @@ real ports (user decision 77, 2026-11-26). Everything else is the shared crate `
 are there, as are the fake-world tests `tests/it/{ported,slots,priority,share,admission,logging,filelock}.rs`).
 
 ```sh
-throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
+throttle run [--high] [--no-gate] [--light] [--low] [--no-copy] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
 throttle status
 ```
 
@@ -51,10 +51,21 @@ terminal only. This is ADR 0090's captured tool output in its minimal form: a wh
 names this very log, so queue lines that look like an ending and a nested run's record copied into the log are never an end. `./dev wait
 --run <log>` waits for it.
 
-The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** at most 128 MiB
-a log (the rest still reaches the terminal, and the log says where it stopped) and the newest 20 logs per agent; **eviction** at the
-start of every run: the agent's logs beyond the newest 20, and every agent's logs older than 14 days (`capture.rs`, the one place these
-numbers are decided).
+**Masked, and off when wanted.** Before a byte is written, the value of every variable whose name says secret (`paddock_env::secret_names`; a value
+under 6 characters or the path of something that exists is left alone) and every well-known token shape becomes `***`, also when two reads cut it;
+an unfinished line is held back for that until its end comes. A secret in another form (Base64, percent-encoded) gets through: for a command that
+prints one, `--no-copy` (or `THROTTLE_NO_COPY=1`, `./dev throttle --no-copy`) keeps no output; the log still says when it ran and how it ended.
+
+**Its record.** Beside `<log>.log` stands the folder `<log>.record`: the programs the command started with their time, processor use, memory and exit
+code, and in a file of its own the masked command line and the five busiest other programs, by name. It stays on this machine; in CI there is none,
+and `DEVKIT_RECORD=0` turns it off. `./dev runs watch` shows what runs now from it.
+
+**It never holds up the command.** A thread of its own writes the log from a buffer of 4 MiB. When a slow or full disk lets it fill up, output is left out of
+the log, never of the terminal; the log says where and how many bytes, and throttle says it at the end.
+
+The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** no limit (decision 1676
+of 2026-12-23); **eviction** once a day, beside the first run that finds it due: every log not written to for 14 days, whoever wrote it, and the
+folders left empty. A log whose run still lives is never touched (`capture.rs`, `clean`).
 
 **Hang detector, `--stall S`** (or `THROTTLE_STALL`; the flag wins). When the command has written nothing **and** its process tree (the
 command and everything below it, by identity) has used no CPU and read or written no bytes for `S` seconds, throttle says and logs

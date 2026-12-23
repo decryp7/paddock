@@ -4,7 +4,7 @@
 
 use super::model::{Micros, human};
 use crate::ci_runs::artifact::{unzip_one, zip_names};
-use paddock_throttle::programs::read::{MAX_FILES, RunRecord, read_step};
+use paddock_throttle::programs::read::{RunRecord, read_step};
 use paddock_throttle::programs::{End, Event, Id, Left, MAX_BYTES, Outcome, Reading, Span, Unread};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -66,11 +66,7 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
         let span = file.strip_prefix("programs-")?.strip_suffix(".clef")?;
         Some((n, Id::new(trace), Span::read(span)))
     });
-    for (n, (name, trace, span)) in files.enumerate() {
-        if n >= MAX_FILES {
-            run.refused.push(format!("more than {MAX_FILES} files"));
-            break;
-        }
+    for (name, trace, span) in files {
         let (Some(trace), Some(span)) = (trace, span) else {
             run.refused.push(format!("{name}: no usable name"));
             continue;
@@ -228,7 +224,10 @@ impl JobPrograms {
             }
             out.extend(s.groups.iter().map(|g| format!("  {}", g.text())));
             if s.dropped > 0 {
-                out.push(format!("  {} lines of this record were left out for its size", s.dropped));
+                out.push(format!(
+                    "  {} lines are not in this record (the disk was too slow, or a tool wrote one that cannot be read)",
+                    s.dropped
+                ));
             }
         }
         out.extend(self.refused.iter().map(|r| format!("not measured: {r}")));

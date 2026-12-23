@@ -1,10 +1,12 @@
 //! A whole `run`: home guard, queue, take, load gate, the command, release; every phase timed and logged.
 
-use crate::capture::{self, RunLog};
+use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
 use crate::hang::{HangWatch, Verdict};
+use crate::launch::{By, Observer, Record};
 use crate::lock::{Acquirer, Poll, Request, Throttle};
 use crate::mask::mask_text;
+use crate::programs::Id;
 use crate::status::Event;
 use crate::timefmt::clock_text;
 use paddock_proc::queue_stall::StallClock;
@@ -15,6 +17,7 @@ use serde_json::json;
 #[cfg(unix)]
 use std::io::IsTerminal;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -82,7 +85,10 @@ pub fn run_nested(
         &[
             ("Agent", json!(name)),
             ("HeldBy", json!(outer)),
-            ("Command", json!(args.join(" "))),
+            (
+                "Command",
+                json!(crate::mask::mask_cmd(args, &h.cfg.secrets)),
+            ),
         ],
     );
     let t = Instant::now();
@@ -697,9 +703,23 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         quiet_max_secs: quiet_max,
     };
     if let Some(l) = &run_log {
-        l.note(&format!("throttle: {summary}"));
         // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
-        l.finish(&end);
+        let lost = l.finish(&format!("throttle: {summary}"), &end);
+        if lost != capture::Lost::default() {
+            let why = lost
+                .why
+                .unwrap_or_else(|| "the disk was slower than the command".into());
+            let msg = format!(
+                "{} bytes of output are not in the run log: {why}",
+                lost.bytes
+            );
+            (h.say)(&msg);
+            h.log.warn(
+                "throttle.capture",
+                &msg,
+                &[("Path", json!(l.path().to_string_lossy()))],
+            );
+        }
     }
     // The caller's own copy of it (`THROTTLE_END_FILE`): how a caller learns "hung" without a queue line to read.
     if let Some(p) = &h.cfg.end_file {
@@ -795,38 +815,81 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
     code
 }
 
-/// Opens the run's log in `<runs>/<agent>/` after evicting old ones ([`crate::capture`]) and says where it is. `None` (said, never a
+/// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
+const LOCAL_CMD: usize = 1000;
+/// How often the machine's state is written into such a record.
+const SAMPLE: Duration = Duration::from_secs(5);
+
+/// The record of a command on this machine, beside its run log. `None` when it is off or cannot be made: the command runs without.
+fn observer(h: &Throttle, args: &[String], log: &RunLog) -> Option<Observer> {
+    if !h.cfg.record {
+        return None;
+    }
+    let of = |k: &str| crate::boot::env_get(k);
+    let made = Id::new(h.log.run_id())
+        .ok_or_else(|| "the run's id cannot name a folder".to_string())
+        .and_then(|trace| {
+            let record = Record {
+                folder: capture::record_of(log.path()),
+                trace,
+                parent: crate::launch::parent(of),
+                job: None,
+                sample: SAMPLE,
+                // Every name may stand here: the record stays on this machine.
+                listed: Arc::new(|_| true),
+                key: None,
+                local: Some(crate::mask::mask_cmd_to(args, &h.cfg.secrets, LOCAL_CMD)),
+            };
+            Observer::new(record, &args[0])
+        });
+    made.inspect_err(|why| {
+        h.log.warn(
+            "throttle.record",
+            &format!("this command is not recorded: {why}"),
+            &[],
+        );
+    })
+    .ok()
+}
+
+/// Cleans the folder of the run logs when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
+/// to the next.
+fn clean_run_logs(h: &Throttle, runs: PathBuf, now: std::time::SystemTime) {
+    let log = Arc::clone(&h.log);
+    let clean = move || {
+        let Some(c) = capture::clean_when_due(&runs, now) else {
+            return;
+        };
+        log.info(
+            "throttle.capture",
+            "old run logs removed",
+            &[
+                ("Removed", json!(c.logs)),
+                ("Folders", json!(c.folders)),
+                ("NotRemoved", json!(c.failed.len())),
+                (
+                    "FirstError",
+                    json!(
+                        c.failed
+                            .first()
+                            .map(|(p, e)| format!("{}: {e}", p.display()))
+                    ),
+                ),
+            ],
+        );
+    };
+    // No thread, no clean-up this time.
+    let _ = std::thread::Builder::new()
+        .name("throttle-clean".into())
+        .spawn(clean);
+}
+
+/// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
 /// failure of the run) when it cannot be written: the output still reaches the terminal.
 fn open_run_log(h: &Throttle, name: &str, args: &[String]) -> Option<Arc<RunLog>> {
     let runs = h.cfg.runs_dir();
     let agent = capture::clean_name(name, 64);
     let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
-    let pruned = capture::prune(
-        &runs,
-        &agent,
-        capture::KEEP_PER_AGENT,
-        capture::MAX_AGE,
-        now,
-    );
-    if !pruned.removed.is_empty() || !pruned.failed.is_empty() {
-        h.log.info(
-            "throttle.capture",
-            "old run logs removed",
-            &[
-                ("Removed", json!(pruned.removed.len())),
-                (
-                    "Failed",
-                    json!(
-                        pruned
-                            .failed
-                            .iter()
-                            .map(|(p, e)| format!("{}: {e}", p.display()))
-                            .collect::<Vec<_>>()
-                    ),
-                ),
-            ],
-        );
-    }
     let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
     match RunLog::create(
         h.log.run_id(),
@@ -834,9 +897,14 @@ fn open_run_log(h: &Throttle, name: &str, args: &[String]) -> Option<Arc<RunLog>
         &agent,
         &stamp,
         &capture::short_name(args),
-        capture::MAX_LOG_BYTES,
+        if h.cfg.copy {
+            capture::Keep::Masked(h.cfg.secrets.clone())
+        } else {
+            capture::Keep::Off
+        },
     ) {
         Ok(l) => {
+            clean_run_logs(h, runs, now);
             (h.say)(&format!("{name} run log {}", l.path().display()));
             h.log.info(
                 "throttle.capture",
@@ -895,7 +963,7 @@ fn pump(
                 let _ = out.flush();
             }
             if let Some(l) = &log {
-                l.write(chunk);
+                l.write(if to_stderr { Stream::Err } else { Stream::Out }, chunk);
             }
             bytes.fetch_add(n as u64, Ordering::SeqCst);
             if let Some(t) = &tail
@@ -965,6 +1033,10 @@ fn exec(
         )]
         cmd.process_group(0);
     }
+    let observer = run_log.as_ref().and_then(|l| observer(h, args, l));
+    if let Some(o) = &observer {
+        o.tell(&mut cmd);
+    }
     // Both streams are pipes: throttle copies them to its own and to the run log, and counts them for the hang detector.
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
@@ -975,6 +1047,9 @@ fn exec(
             } else {
                 exit::NOT_RUNNABLE
             };
+            if let Some(o) = observer {
+                o.discard();
+            }
             let msg = format!("cannot run '{}': {e}", args[0]);
             (h.say)(&format!("throttle: {msg}"));
             if let Some(l) = &run_log {
@@ -1024,6 +1099,20 @@ fn exec(
         "command started",
         &[("ChildPid", json!(child.id())), ("Slot", json!(slot))],
     );
+    let class = crate::quiet::classify(args);
+    let observing = match (observer, id) {
+        (Some(o), Some(root)) => {
+            let title = crate::programs::Title::given(Some(
+                &run_log.as_ref().map_or_else(String::new, |l| l.agent()),
+            ));
+            Some(o.start(root, title, class.work(), Arc::clone(&bytes)))
+        }
+        (Some(o), None) => {
+            o.discard();
+            None
+        }
+        (None, _) => None,
+    };
     let mut stopped: Option<i32> = None;
     let mut deadline: Option<Instant> = None;
     let run_end = opts.run_max.map(|m| Instant::now() + m);
@@ -1031,7 +1120,6 @@ fn exec(
     let t_start = Instant::now();
     let since_start = || u64::try_from(t_start.elapsed().as_micros()).unwrap_or(u64::MAX);
     // Always watched: with a limit it ends a hung command, without one it only measures the longest quiet stretch (decision 411).
-    let class = crate::quiet::classify(args);
     let mut hang = Some(match opts.stall {
         Some(d) => HangWatch::new(d, since_start()),
         None => HangWatch::measuring(since_start()),
@@ -1151,6 +1239,20 @@ fn exec(
         hang.as_ref()
             .map(|w| w.longest_quiet(since_start()).as_secs_f64()),
     );
+    if let Some(o) = observing {
+        let by = match stopped {
+            Some(code) => By::Stop(code),
+            None if hung || over_run => By::Limit,
+            None => By::Itself,
+        };
+        if let Err(why) = o.finish(status, by) {
+            h.log.warn(
+                "throttle.record",
+                &format!("the record of this command is not whole: {why}"),
+                &[],
+            );
+        }
+    }
     // The command ended, but a background process it started may still hold an output pipe open. Never wait for that
     // for long: give the pipes `drain` to run dry, keep watching for a stop request, then leave the readers behind.
     let closed = || open.load(Ordering::SeqCst) == 0;
@@ -1192,7 +1294,7 @@ fn exec(
     let tail_str = tail
         .lock()
         .ok()
-        .map(|t| mask_text(&tail_of(&t, 40, TAIL_BYTES)))
+        .map(|t| mask_text(&h.cfg.secrets.hide(&tail_of(&t, 40, TAIL_BYTES))))
         .filter(|t| !t.is_empty());
     if let Some(code) = stopped {
         return ended(code, "stopped by a signal to throttle".into(), tail_str);

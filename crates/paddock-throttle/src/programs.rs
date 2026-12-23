@@ -20,8 +20,8 @@
 //!   writes [`OTHER`] for the rest; a [`Slug`] holds no dot, so no address; a [`Key`] is a hash; a reason comes from a closed list. `Job` and
 //!   `Step` are text a person wrote: in a [`Title`] a word with the marks of a command, a path or an address is replaced by `?`, but it cannot
 //!   know a secret word, so a step's title is the name given to the launcher, never its command ([`Title::given`]).
-//! - **The size is bounded by dropping, never by refusing** ([`Room`]): the lines of programs, samples and facts have a share of
-//!   the file each, and what does not fit is left out and counted in `Dropped`.
+//! - **The file has no size limit; the memory has one** ([`Room`]): the lines that wait for the disk have a share for programs, samples and
+//!   facts each. What a slow disk leaves no room for is left out and counted in `Dropped`.
 
 mod keys;
 pub mod read;
@@ -35,8 +35,10 @@ use std::path::{Path, PathBuf};
 
 /// The format version, the key `V` of every line.
 pub const V: u64 = 1;
-/// The largest file a reader takes. A writer keeps below it with [`Room`].
-pub const MAX_BYTES: usize = 2 << 20;
+/// The most a reader takes into memory of one file: a guard against a broken file, far above any record.
+pub const MAX_BYTES: usize = 256 << 20;
+/// The most a writer keeps in memory for a slow disk ([`Room`]).
+pub const WAITING: usize = 2 << 20;
 /// The longest line, its line break not counted.
 pub const MAX_LINE: usize = 4096;
 /// The program name written for a program the settings do not list.
@@ -261,9 +263,23 @@ const OWN: usize = 3 * (MAX_LINE + 1);
 /// The most a `program.end` is longer than its `program.start`: both have the same place, and the rest of an end is numbers and words.
 const END_MORE: usize = 1024;
 
-/// What a launcher may still write into its file. Asked for every line, before it is handed to a writer, so that `Lines` and `Dropped`
-/// together are everything that was offered. The lines of programs, of samples and of facts have a share each: a step that starts thousands
-/// of programs loses some of them, never its result, a sample or a fact.
+/// What a share of [`Room`] is kept for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Share {
+    /// The step's own lines, which always have room.
+    Own,
+    /// Starts and ends of programs.
+    Programs,
+    /// Samples of the machine.
+    Samples,
+    /// Facts of the step's tools.
+    Facts,
+}
+
+/// The memory left for lines that wait for the disk. Asked for every line, before it is handed to a writer, so that `Lines` and `Dropped`
+/// together are everything that was offered; the writer gives the room back when a line is written ([`Room::written`]). The lines of
+/// programs, of samples and of facts have a share each: on a disk that does not keep up, a step that starts thousands of programs loses some
+/// of them, never its result, a sample or a fact.
 #[derive(Debug)]
 pub struct Room {
     programs: usize,
@@ -276,9 +292,9 @@ pub struct Room {
 }
 
 impl Default for Room {
-    /// The room of a new file.
+    /// The room before anything waits.
     fn default() -> Room {
-        let share = (MAX_BYTES - OWN) / 8;
+        let share = (WAITING - OWN) / 8;
         Room {
             programs: 6 * share,
             samples: share,
@@ -329,6 +345,31 @@ impl Room {
             &mut self.dropped
         }) += 1;
         taken
+    }
+
+    /// The share a line takes its room from.
+    pub fn share(line: &Line) -> Share {
+        match &line.event {
+            Event::StepStart(..) | Event::StepEnd(_) | Event::RecordEnd { .. } => Share::Own,
+            Event::ProgramStart(_) | Event::ProgramEnd(_) => Share::Programs,
+            Event::Sample(_) => Share::Samples,
+            Event::Fact(_) => Share::Facts,
+        }
+    }
+
+    /// A line of `size` bytes with its line break is on the disk: its room is free again.
+    pub fn written(&mut self, share: Share, size: usize) {
+        match share {
+            Share::Own => {}
+            Share::Programs => self.programs += size,
+            Share::Samples => self.samples += size,
+            Share::Facts => self.facts += size,
+        }
+    }
+
+    /// Whether any fact has room now.
+    pub fn has_room_for_a_fact(&self) -> bool {
+        self.facts > MAX_LINE
     }
 
     /// Counts lines that never became one of the record: the refused ones of the facts file ([`read::Facts::lost`]).
