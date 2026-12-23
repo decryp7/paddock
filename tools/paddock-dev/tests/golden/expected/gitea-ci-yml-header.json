@@ -2,7 +2,6 @@
  "all": false,
  "crates": true,
  "ui": true,
- "eslint": false,
  "conformance": true,
  "c99": false,
  "tools": false,

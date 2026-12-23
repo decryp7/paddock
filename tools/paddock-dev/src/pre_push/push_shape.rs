@@ -41,7 +41,6 @@ use crate::gate_rows as rows;
 /// ([`crate::trailers::measurement_refusal`]).
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/", crate::trailers::MEASURE_PREFIX];
 
-
 /// The refs of remote gate rows (user decision 481a): `gate/<branch>/<short sha>`, pushed by the tool from inside a gate run, carrying a
 /// commit whose rows that run already judges. A push of nothing else runs no gate (a nested gate would queue behind its own parent); a
 /// gate ref beside any other ref is the full gate (fail closed, ER-33). Such a ref never lands: the main guard and landing-held read none.
@@ -575,7 +574,9 @@ mod measure_tests {
         let shape = classify(&line("refs/heads/measure/load"), &|_| false);
         assert_eq!(shape, Shape::Scratch);
         assert!(shape.rule().gate && shape.rule().skip_slow && !shape.rule().leaves_record());
-        let mixed = classify(&format!("{}{}", line("refs/heads/measure/load"), line("refs/heads/fix/x")), &|_| false);
+        let mixed = classify(&format!("{}{}", line("refs/heads/measure/load"), line("refs/heads/fix/x")), &|_| {
+            false
+        });
         assert_ne!(mixed, Shape::Scratch);
     }
 }

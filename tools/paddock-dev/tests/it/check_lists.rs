@@ -151,10 +151,7 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
         .collect();
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
     assert!(!rust.contains(&"C07"), "C07 has a JavaScript module: {rust:?}");
-    assert!(
-        rust.contains(&"C39"),
-        "C39 has no JavaScript module: {rust:?}"
-    );
+    assert!(rust.contains(&"C39"), "C39 has no JavaScript module: {rust:?}");
     let row = out[1]
         .1
         .lines()

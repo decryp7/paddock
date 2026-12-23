@@ -1169,11 +1169,7 @@ mod tests {
         going.iter_mut().find(|(n, _)| n == "crate (windows-latest)").unwrap().1 = JobOutcome::Unfinished;
         assert!(matches!(check_ran(&d, &going), Err(RanProblem::NotRun(m)) if m.contains("not finished")));
         // A declared job with no job of that name: the declaration cannot be checked.
-        let gone: Vec<_> = all
-            .iter()
-            .filter(|(n, _)| !n.starts_with("conformance"))
-            .cloned()
-            .collect();
+        let gone: Vec<_> = all.iter().filter(|(n, _)| !n.starts_with("conformance")).cloned().collect();
         assert!(matches!(check_ran(&d, &gone), Err(RanProblem::Missing(m)) if m.contains("conformance")));
         let no_leg: Vec<_> = all
             .iter()
@@ -1329,7 +1325,10 @@ mod tests {
                 "{jobs:?}"
             );
         }
-        assert!(jobs.contains("ui") && !jobs.contains("e2e") && !jobs.contains("e2e-webkit"), "{jobs:?}");
+        assert!(
+            jobs.contains("ui") && !jobs.contains("e2e") && !jobs.contains("e2e-webkit"),
+            "{jobs:?}"
+        );
         // Positive control: no UI reached, no ui job.
         let no_ui = scope_of(&model(), &json!({"crates": true}), &[], true, &os(), &[]).jobs;
         assert!(!no_ui.contains("ui") && no_ui.contains("crate@ubuntu-latest"), "{no_ui:?}");

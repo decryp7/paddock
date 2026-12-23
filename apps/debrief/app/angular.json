@@ -135,19 +135,6 @@
             ]
           }
         },
-        "lint": {
-          "builder": "@angular-eslint/builder:lint",
-          "options": {
-            "lintFilePatterns": [
-              "src/**/*.ts",
-              "src/**/*.html",
-              "scripts/**/*.ts"
-            ],
-            "maxWarnings": 0,
-            "applySuppressions": true,
-            "suppressionsLocation": "eslint-suppressions.json"
-          }
-        },
         "extract-i18n": {
           "builder": "@angular/build:extract-i18n",
           "options": {

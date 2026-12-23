@@ -1,6 +1,6 @@
 # The monorepo's CI (ADR 0014 §6): a plan job decides which projects a change reaches (./dev plan: the Cargo and
 # npm graphs plus the frontendDist and config-path edges), then only those run: the shared UI package and its entry points,
-# the reference apps, the Rust crates, the conformance, tools and ESLint packages, and one matrix leg per affected app
+# the reference apps, the Rust crates, the conformance and tools packages, and one matrix leg per affected app
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
 # push to main, the `base` input of a manual run, the `landing_base` input of a landing run (the base the dispatch chose: a complete green run or a green landing run of its own diff); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
@@ -109,7 +109,6 @@ jobs:
     outputs:
       crates: ${{ steps.plan.outputs.crates }}
       ui: ${{ steps.plan.outputs.ui }}
-      eslint: ${{ steps.plan.outputs.eslint }}
       conformance: ${{ steps.plan.outputs.conformance }}
       c99: ${{ steps.plan.outputs.c99 }}
       tools: ${{ steps.plan.outputs.tools }}
@@ -616,11 +615,11 @@ jobs:
 
   ui:
     needs: [plan]
-    # Also the ESLint preset's tests and the family icons' checks, as steps of their own projects (one job instead of three, user
+    # Also the family icons' checks, as steps of their own projects (one job instead of three, user
     # 2026-11-24). Each check step runs when the planner marks its own project, and the setup steps when it marks any of the three; the
     # job itself asks only rerun_jobs, so each check is gated by its own project alone (C100 reads a job condition into every line).
     if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["ui"]'), 'ui') }}
-    name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+    name: ui (tokens, contrast, components, entry points, publish dry run, icons)
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -658,11 +657,11 @@ jobs:
           base: ${{ inputs.base || 'origin/main' }}
 
       - uses: ./.gitea/actions/node-caches
-        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
+        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
 
       # One npm workspace for the repo (ADR 0014 §1): the root lock installs every package.
       - name: Install
-        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
+        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
         working-directory: .
         env:
           ACTIONS_RUNTIME_TOKEN: ''
@@ -676,13 +675,6 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui tokens
-
-      # The Paddock ESLint preset (rules 27 to 39 and the angular-eslint template and accessibility rules) over every ui project.
-      - name: Lint
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui lint
 
       - name: Component specs
         if: needs.plan.outputs.ui == 'true'
@@ -729,13 +721,6 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui publish-dry-run
 
-      # @decryp7/paddock-eslint (eslint/, plan X11): RuleTester cases per rule and the preset run through ESLint on temp files.
-      - name: ESLint preset (rules 27 to 39)
-        if: needs.plan.outputs.eslint == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run eslint tests
-
       # The family icons (icons/): the pipeline's tests (seam scan, coverage, tray shapes, .icns frames, docs copies) and the check that
       # every installed copy in the apps and the docs equals the build. Without the second step a hand edit of an app's icons goes unnoticed.
       - name: Icon tests
@@ -757,7 +742,7 @@ jobs:
       - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          job-name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+          job-name: ui (tokens, contrast, components, entry points, publish dry run, icons)
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 

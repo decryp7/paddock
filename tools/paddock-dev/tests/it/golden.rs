@@ -1113,28 +1113,19 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
     match job {
         Some(job) => {
             assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-            let have: std::collections::BTreeSet<String> = [
-                "crates",
-                "ui",
-                "eslint",
-                "conformance",
-                "c99",
-                "tools",
-                "icons",
-                "ciImage",
-                "paddockDev",
-            ]
-            .iter()
-            .filter(|k| got[**k] == true)
-            .map(|k| {
-                if *k == "paddockDev" {
-                    "paddock-dev".to_string()
-                } else {
-                    k.to_string()
-                }
-            })
-            .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
-            .collect();
+            let have: std::collections::BTreeSet<String> =
+                ["crates", "ui", "conformance", "c99", "tools", "icons", "ciImage", "paddockDev"]
+                    .iter()
+                    .filter(|k| got[**k] == true)
+                    .map(|k| {
+                        if *k == "paddockDev" {
+                            "paddock-dev".to_string()
+                        } else {
+                            k.to_string()
+                        }
+                    })
+                    .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+                    .collect();
             let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| *j == job).unwrap().1;
             let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
             want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));

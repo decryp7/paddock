@@ -474,6 +474,11 @@ commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
 moved_to = "nothing: no e2e spec and no e2e lint block is left, so there is no exception list to hold"
 
 [[retired]]
+id = "C140"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: the ESLint rule whose opt-outs it counted is removed"
+
+[[retired]]
 id = "C156"
 commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
 moved_to = "nothing: no axe scan is left to hold still"
@@ -586,7 +591,7 @@ moved_to = "nothing: rule 79 (read declared data through its accessor) stays a r
 [[retired]]
 id = "C133"
 commit = "036ae3a44"
-moved_to = "the ESLint rule paddock/e2e-pinned-clock (eslint/src/rules/e2e-pinned-clock.cjs) keeps the pinned-clock imports and pages; a reason on an opt-out and waits over an empty set stay review rules (its report-only phase found two opt-outs without a reason beside them, no defect)"
+moved_to = "an ESLint rule of the e2e files; ESLint and the browser tests were removed (decision 938), so nothing keeps it now"
 
 [[retired]]
 id = "C144"

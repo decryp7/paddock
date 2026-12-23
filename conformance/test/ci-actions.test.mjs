@@ -612,7 +612,7 @@ test('the sccache-stats action prints the statistics and tolerates a missing scc
     }
     return found;
   };
-  const rustJobs = ['paddock-dev', 'ui', 'e2e', 'e2e-webkit', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare and the heavy tool; conformance: ./dev gates check (C100, ADR 0060)
+  const rustJobs = ['paddock-dev', 'ui', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare and the heavy tool; conformance: ./dev gates check (C100, ADR 0060)
   assert.deepEqual(jobsUsing('setup-rust'), rustJobs, 'setup-rust in every job that builds Rust');
   assert.deepEqual(jobsUsing('sccache-stats'), rustJobs, 'stats after each');
   assert.doesNotMatch(ci, /setup-rust\n\s+if: runner\.os/, 'no OS leg is left out');
@@ -1055,41 +1055,11 @@ test('the test browser of a host job lives in a kept folder of its job slot, out
   assert.ok(ci.indexOf('PADDOCK_TEST_BROWSER_DIR') < ci.indexOf('uses: ./.gitea/actions/install-test-browser'), 'the folder is chosen before the browser is installed');
 });
 
-test('the WebKit job runs on Linux in the CI image when the planner says so (a v* tag, the nightly, the webkit input) and runs the three WebKit projects', () => {
-  const ci = read(join(WORKFLOWS, 'ci.yml'));
-  const on = ci.match(/^on:\n((?:[ \t]+.*\n|\n)+)/m)?.[1] ?? '';
-  assert.match(on, /push:\n\s+branches: \[main\]\n\s+tags: \["v\*"\]/, 'a push is only main or a v* tag');
-  const job = ci.match(/^  e2e-webkit:\n((?:    .*\n|\n)+)/m)?.[1] ?? '';
-  assert.notEqual(job, '', 'the e2e-webkit job exists');
-  // The CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), where Playwright's WebKit cannot
-  // register with WindowServer: the job runs Playwright's WebKit on Linux, in the image that bakes it in.
-  assert.match(job, /^    runs-on: ubuntu-latest$/m);
-  assert.match(job, /^      image: dev\.decryptology\.net\/decryp7\/paddock-ci:v\d+$/m);
-  assert.doesNotMatch(job, /macos|caffeinate/);
-  // One expression for WebKit (ADR 0113): the planner's `webkit` output (plan_ci::wants_webkit: a tag, the nightly, the webkit input),
-  // which the scope the run declares also reads. The workflow keeps no second condition that could drift from it. The Chromium reference
-  // job reads the same value (user, 2026-11-24: the reference apps' browser jobs are the nightly's, never a branch's or a train's).
-  for (const id of ['e2e-webkit', 'e2e']) {
-    const block = ci.match(new RegExp(`^  ${id}:\\n((?:    .*\\n|\\n)+)`, 'm'))?.[1] ?? '';
-    const cond = block.match(/^    if: (.*)$/m)?.[1] ?? '';
-    assert.match(cond, /needs\.plan\.outputs\.webkit == 'true'/, `${id}: the planner decides whether it runs`);
-    assert.doesNotMatch(cond, /pull_request|inputs\.webkit|github\.ref/);
-  }
-  for (const project of ['gallery-webkit', 'shell-demo-webkit', 'workbench-demo-webkit']) assert.match(job, new RegExp(`--project=${project}`));
-  assert.match(job, /PADDOCK_WEBKIT: "1"/, 'the projects exist only with PADDOCK_WEBKIT');
-});
-
 test('the nextest ci profile has no time limit of its own: every test has the default profile\'s one guard (C114; user decision 693)', () => {
   const text = read(join(PADDOCK, 'crates', '.config', 'nextest.toml'));
   const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
   assert.doesNotMatch(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout/m, 'the ci profile inherits the one guard');
   assert.match(text, /^\[profile\.default\]\n(?:#.*\n)*slow-timeout = \{ period = "60s", terminate-after = 15 \}$/m, 'SLOW at 60 s, stopped at 15 minutes');
-});
-
-test('the shared UI Playwright config never retries a test (rule 5: a flaky test is fixed, not retried)', () => {
-  const text = read(join(PADDOCK, 'ui', 'playwright.config.ts'));
-  const retries = [...text.matchAll(/^\s*retries:\s*(.+?),?$/gm)].map((m) => m[1]);
-  assert.deepEqual(retries, ['0'], 'every retries setting is 0, also on CI');
 });
 
 test('paddock-dev has the same nextest ci profile as the crates, with no time limit of its own', () => {
@@ -1215,37 +1185,6 @@ test('every app workspace has a nextest ci profile with one retry and no time li
     assert.doesNotMatch(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout/m, `${app}: the ci profile inherits the one guard (user decision 693)`);
     assert.match(ci, /^retries = 1$/m, `${app}: one retry only (ER-12)`);
     assert.match(ci, /^flaky-result = "fail"$/m, `${app}: a retry must not turn the run green (ER-12)`);
-  }
-});
-
-test('every e2e job of every kit app, ci.yml and debrief.yml runs on a port no other job uses', () => {
-  const ports = [];
-  for (const app of KIT_APPS) {
-    const c = ciContract(app);
-    const shards = c.e2eShards ?? 1;
-    for (const line of c.e2e ?? []) {
-      const range = /PORT=\$\(\((\d+) \+ E2E_INDEX\)\)/.exec(line);
-      if (range) for (let i = 1; i <= shards; i += 1) ports.push([`${app} e2e shard ${i}`, Number(range[1]) + i]);
-      else if (/PORT=\d+/.test(line)) ports.push([`${app} e2e`, Number(/PORT=(\d+)/.exec(line)[1])]);
-      else if (/playwright test/.test(line)) assert.fail(`${app}: "${line}" names no port: another job could hold the default`);
-    }
-    for (const line of c.e2eWebkit ?? []) {
-      const m = /PORT=(\d+)/.exec(line);
-      if (m) ports.push([`${app} webkit`, Number(m[1])]);
-      else if (/playwright test/.test(line)) assert.fail(`${app}: "${line}" names no port`);
-    }
-  }
-  for (const file of ['ci.yml', 'debrief.yml']) {
-    for (const m of read(join(WORKFLOWS, file)).matchAll(/^\s*\w*PORT: (.+)$/gm)) {
-      for (const n of m[1].matchAll(/['"](\d{4})['"]/g)) ports.push([`${file} ${m[0].trim()}`, Number(n[1])]);
-      for (const n of m[1].matchAll(/"(\d{3})\$\{\{ matrix\.shard \}\}"/g)) for (const sh of [1, 2]) ports.push([`${file} ${m[0].trim()} shard ${sh}`, Number(`${n[1]}${sh}`)]);
-    }
-  }
-  assert.ok(ports.length >= 10, `found the ports (${ports.length})`);
-  const seen = new Map();
-  for (const [who, port] of ports) {
-    assert.ok(!seen.has(port), `port ${port} is used by both "${seen.get(port)}" and "${who}"`);
-    seen.set(port, who);
   }
 });
 
@@ -1502,26 +1441,6 @@ test('Debrief runs its installers and real-app smoke tests only on main, debrief
   for (const n of ['bundle', 'rust-test-macos']) assert.ok(needsOf(smoke).includes(n), `tauri-smoke: after ${n}`);
   // The release needs them, and a tag run is always a full run.
   assert.ok(['bundle', 'tauri-smoke'].every((n) => needsOf(workflowJob(loadWorkflow('debrief.yml'), 'release')).includes(n)));
-});
-
-test('Debrief\'s end-to-end tests run sharded on the image\'s browsers with kept caches, WebKit only on full runs', () => {
-  const block = jobBlock(debriefYml(), 'e2e');
-  // The shards come from the plan job: every shard, or the failed ones in a since_run rerun of failures.
-  const wf = loadWorkflow('debrief.yml');
-  assert.equal(expr(workflowJob(wf, 'e2e').strategy.matrix.include), 'fromJSON(needs.plan.outputs.e2e_shards)');
-  const planRun = stepsOf(workflowJob(wf, 'plan')).map((st) => st.run ?? '').join('\n');
-  const shards = JSON.parse(planRun.match(/e2e_shards=(\[[^\]]*\])/)?.[1] ?? '[]').map((l) => l.shard);
-  assert.ok(shards.length >= 2, 'sharded');
-  assert.deepEqual(shards, shards.map((_, i) => i + 1));
-  assert.match(block, new RegExp(`--shard=\\$\\{\\{ matrix\\.shard \\}\\}/${shards.length} `), 'every shard runs its part');
-  assert.match(block, /uses: \.\/\.gitea\/actions\/node-caches\n\s+with:\n\s+angular-dir: apps\/debrief\/app\n\s+name: debrief-e2e-\$\{\{ matrix\.shard \}\}/, 'one Angular cache per shard');
-  assert.match(block, /DEBRIEF_E2E_PORT: "435\$\{\{ matrix\.shard \}\}"/, 'one port per shard');
-  assert.match(block, /needs\.plan\.outputs\.full != 'true' && '--project=chromium'/, 'branch runs test in Chromium only (rule 3)');
-  // The W0 shell baseline is a manual, macOS-only baseline: never in the default projects (CI 6381 failed every screenshot).
-  const pw = read(join(PADDOCK, 'apps', 'debrief', 'app', 'playwright.config.ts'));
-  assert.match(pw, /name: 'chromium', testIgnore: SHELL_BASELINE/);
-  assert.match(pw, /name: 'webkit', testIgnore: \[PROD_CSP, SHELL_BASELINE\]/);
-  assert.match(pw, /\.\.\.\(BASELINE\n?\s*\?/, 'its projects exist only with DEBRIEF_SHELL_BASELINE');
 });
 
 // Debrief's shell tests each start the plugins binary and its plugin processes; fourteen at once loaded the Mac runner to
@@ -2456,25 +2375,6 @@ test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); 
   // ./dev ci build-jobs needs rustc: it comes after the toolchain step (kit.sh falls back to the script where there is none).
   assert.ok(setup.indexOf('- name: Rust toolchain') < setup.indexOf('- name: Build jobs for this runner'), 'build-jobs after the toolchain');
   assert.match(read(join(ACTIONS, 'build-jobs', 'action.yml')), /conformance\/ci\/kit\.sh" build-jobs "\$SPLIT"/, 'the build-jobs action runs ./dev ci build-jobs through the kit shim');
-});
-
-test('every workflow step that runs the ui Playwright config provides every port variable that config requires on CI', () => {
-  const config = read(join(PADDOCK, 'ui', 'playwright.config.ts'));
-  const required = [...config.matchAll(/e2ePort\('([A-Z_]+)'/g)].map((m) => m[1]);
-  assert.ok(required.length >= 3, 'ui/playwright.config.ts names its port variables with e2ePort');
-  let checked = 0;
-  for (const f of workflowFiles()) {
-    const text = read(join(WORKFLOWS, f));
-    const uiShard = /^\s*working-directory: ui\s*$/m;
-    for (const step of text.split(/\n\s*- (?=name:|uses:|run:)/)) {
-      if (!/playwright test/.test(step) || !uiShard.test(step)) continue;
-      checked++;
-      for (const name of required) {
-        assert.match(step, new RegExp(`\\b${name}\\b`), `${f}: a step runs the ui Playwright config without setting ${name} (e2ePort refuses a default on CI)`);
-      }
-    }
-  }
-  assert.ok(checked >= 2, 'the check found the release workflows\' ui Playwright steps');
 });
 
 test('the plan job guard keeps CI green under the documented C100 rollback (--warn) and fails when the line is gone', () => {

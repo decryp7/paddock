@@ -27,8 +27,6 @@
     "npm run build -w ui",
     "cd apps/spotter/app",
     "../../../dev audit npm",
-    "npm run lint",
-    "npm run lint:report",
     "npx ng build",
     "npx ng test --watch=false"
   ],

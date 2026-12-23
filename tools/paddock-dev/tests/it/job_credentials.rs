@@ -861,7 +861,6 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
     let ui_step = "      - name: Contrast and CVD checks\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
-    let lint = "      - name: Lint\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
         (
@@ -881,12 +880,6 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             ui_step.to_string(),
             format!("{ui_step}{token}"),
             "step \"Contrast and CVD checks\" runs package code and gets BUILD_INPUTS_TOKEN",
-        ),
-        (
-            "ci.yml",
-            lint.to_string(),
-            format!("{lint}          K: ${{{{ secrets['BUILD_INPUTS_TOKEN'] }}}}\n"),
-            "step \"Lint\" runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
             "app-release.yml",

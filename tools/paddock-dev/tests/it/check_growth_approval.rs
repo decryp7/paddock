@@ -406,7 +406,9 @@ fn a_record_the_branch_adds_with_no_growth_behind_it_is_still_stale() {
 fn c53_counts(count_on_main: u32, count_on_topic: Option<u32>, record_on_main: bool) -> TempDir {
     // `count` sites with one hash: one key, counted.
     let sites = |n: u32| {
-        let list: Vec<String> = (1..=n).map(|i| format!("{{\"file\":\"a.rs\",\"line\":{i},\"hash\":\"h1\"}}")).collect();
+        let list: Vec<String> = (1..=n)
+            .map(|i| format!("{{\"file\":\"a.rs\",\"line\":{i},\"hash\":\"h1\"}}"))
+            .collect();
         format!("{{\"sites\":[{}]}}", list.join(","))
     };
     let d = tempfile::tempdir().unwrap();

@@ -364,7 +364,11 @@ mod tests {
     fn a_measurement_branch_is_refused_with_its_reason() {
         for bad in ["measure/x", "origin/measure/x", "refs/heads/measure/x", "sync/measure/x/abc1234"] {
             let e = check_branch(bad).unwrap_err();
-            assert!(e.message.contains("is a measurement branch") && e.message.contains("never lands"), "{bad}: {}", e.message);
+            assert!(
+                e.message.contains("is a measurement branch") && e.message.contains("never lands"),
+                "{bad}: {}",
+                e.message
+            );
         }
         for good in ["feat/measure", "fix/measure/x", "measured/x"] {
             assert!(check_branch(good).is_ok(), "{good}");

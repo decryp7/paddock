@@ -32,7 +32,6 @@ import C128 from './C128-recorded-pid.mjs';
 import C135 from './C135-leak-detector-opt-outs.mjs';
 import C136 from './C136-unit-live-feeds.mjs';
 import C138 from './C138-owned-scroll.mjs';
-import C140 from './C140-per-item-opt-outs.mjs';
 import C143 from './C143-spawn-joined-path.mjs';
 import C167 from './C167-growth-test-history.mjs';
 import C169 from './C169-write-atomic.mjs';
@@ -40,4 +39,4 @@ import C171 from './C171-abs-path-literals.mjs';
 import C172 from './C172-no-local-vm.mjs';
 
 /** Every check, in id order. A check is { id, title, rule, run(ctx) -> findings[] | Promise<findings[]> }. */
-export const checks = [C07, C08, C13, C23, C30, C35, C36, C37, C43, C45, C48, C50, C54, C56, C59, C71, C85, C91, C98, C99, C104, C110, C111, C113, C114, C115, C116, C117, C128, C135, C136, C138, C140, C143, C167, C169, C171, C172];
+export const checks = [C07, C08, C13, C23, C30, C35, C36, C37, C43, C45, C48, C50, C54, C56, C59, C71, C85, C91, C98, C99, C104, C110, C111, C113, C114, C115, C116, C117, C128, C135, C136, C138, C143, C167, C169, C171, C172];

@@ -11,9 +11,8 @@
     "editor.formatOnSave": true
   },
 
-  // The UI lives in app/: use its TypeScript, ESLint config and Prettier settings.
+  // The UI lives in app/: use its TypeScript config and Prettier settings.
   "js/ts.tsdk.path": "app/node_modules/typescript/lib",
-  "eslint.workingDirectories": ["app"],
   "[typescript]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
   "[html]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
   "[scss]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },

@@ -4,11 +4,6 @@
     "cd ui",
     "npm run test:tokens"
   ],
-  "lint": [
-    "cd ui",
-    "npm run lint",
-    "npm run lint:report"
-  ],
   "specs": [
     "cd ui",
     "npm test"

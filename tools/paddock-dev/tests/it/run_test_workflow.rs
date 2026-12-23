@@ -78,11 +78,7 @@ fn problems(text: &str) -> Vec<String> {
         let mut all = Vec::new();
         strings(&job, &mut all);
         let env = &job["env"];
-        for (input, var) in [
-            ("workspace", "WORKSPACE"),
-            ("filter", "FILTER"),
-            ("stress", "STRESS"),
-        ] {
+        for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
             }
@@ -176,7 +172,11 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             "every step sees BUILD_INPUTS_TOKEN",
         ),
         (
-            real.replacen("          ACTIONS_RUNTIME_TOKEN: ''\n        run: |", "          X: ''\n        run: |", 1),
+            real.replacen(
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: |",
+                "          X: ''\n        run: |",
+                1,
+            ),
             "the tests see the runner's cache token",
         ),
     ];

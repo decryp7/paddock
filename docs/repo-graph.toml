@@ -42,10 +42,6 @@ id = "ui"
 folder = "ui"
 
 [[project]]
-id = "eslint"
-folder = "eslint"
-
-[[project]]
 id = "conformance"
 folder = "conformance"
 
@@ -261,11 +257,6 @@ except = ["templates/**", "scripts/**"]
 name = "demo-readmes"
 files = ["apps/shell-demo/README.md", "apps/workbench-demo/README.md"]
 reaches = ["project:tools"]
-
-[[input]]
-name = "lint-wiring"
-files = ["apps/*/app/eslint*.js", "apps/*/app/eslint*.cjs", "apps/*/app/eslint*.mjs", "apps/*/app/eslint-suppressions.json", "apps/*/app/angular.json", "apps/*/app/package.json", "apps/*/paddock.ci.json", "ui/eslint*.js", "ui/eslint*.cjs", "ui/eslint*.mjs", "ui/eslint-suppressions.json", "ui/angular.json", "ui/package.json", "ui/paddock.ci.json"]
-reaches = ["owner", "project:eslint"]
 
 [[input]]
 name = "conformance-config"

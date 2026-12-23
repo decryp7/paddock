@@ -575,7 +575,6 @@ pub fn only_app(plan: &Value, app: &str) -> Value {
         "all",
         "crates",
         "ui",
-        "eslint",
         "conformance",
         "c99",
         "tools",
@@ -754,7 +753,7 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::coll
         "| Project | Runs |".into(),
         "|---|---|".into(),
     ];
-    for p in ["crates", "ui", "eslint", "conformance", "c99", "tools", "paddockDev"] {
+    for p in ["crates", "ui", "conformance", "c99", "tools", "paddockDev"] {
         lines.push(format!("| {p} | {} |", yes(plan[p].as_bool().unwrap_or(false))));
     }
     for l in legs {
@@ -1473,7 +1472,7 @@ mod tests {
 
     #[test]
     fn only_app_keeps_one_app_both_halves_and_no_other_project() {
-        let full = json!({"all": true, "crates": true, "ui": true, "eslint": true, "conformance": true, "c99": true, "tools": true, "icons": true, "ciImage": true, "paddockDev": true, "docs": true, "apps": ["a", "b"], "kinds": {"a": ["rust"]}, "packages": {"p": ["x"]}});
+        let full = json!({"all": true, "crates": true, "ui": true, "conformance": true, "c99": true, "tools": true, "icons": true, "ciImage": true, "paddockDev": true, "docs": true, "apps": ["a", "b"], "kinds": {"a": ["rust"]}, "packages": {"p": ["x"]}});
         let only = only_app(&full, "b");
         assert_eq!(only["apps"], json!(["b"]));
         assert_eq!(only["kinds"], json!({"b": ["rust", "ui"]}));
@@ -1481,7 +1480,6 @@ mod tests {
             "all",
             "crates",
             "ui",
-            "eslint",
             "conformance",
             "c99",
             "tools",
@@ -1573,7 +1571,8 @@ mod tests {
 
     #[test]
     fn the_job_outputs_and_summary_name_every_leg() {
-        let plan = json!({"crates": true, "ui": false, "eslint": false, "conformance": true, "tools": false, "icons": false, "paddockDev": true, "docs": false});
+        let plan =
+            json!({"crates": true, "ui": false, "conformance": true, "tools": false, "icons": false, "paddockDev": true, "docs": false});
         let legs = vec![
             json!({"app": "x", "os": LINUX, "rust": true, "ui": true, "filter": "package(=a)", "e2e_leg": "", "e2e_shard": ""}),
             json!({"app": "x", "os": "macos-latest", "rust": true, "ui": false, "filter": "", "e2e_leg": "", "e2e_shard": ""}),

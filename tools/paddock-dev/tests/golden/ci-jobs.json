@@ -10,7 +10,6 @@
  ],
  "ui": [
   "ui",
-  "eslint",
   "icons"
  ],
  "conformance": [

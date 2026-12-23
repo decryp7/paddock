@@ -32,20 +32,15 @@ app	dyno	ubuntu-latest	apps/dyno/app	../../../dev audit npm
 app	dyno	ubuntu-latest	apps/dyno/app	PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=1/2
 app	dyno	ubuntu-latest	apps/dyno/app	PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=2/2
 app	dyno	ubuntu-latest	apps/dyno/app	PW_PORT=4362 npx playwright test --project=webkit --workers=1
-app	dyno	ubuntu-latest	apps/dyno/app	TZ=Pacific/Auckland npx ng test --watch=false
 app	dyno	ubuntu-latest	apps/dyno/app	node ../../../conformance/ci/check-index.mjs dist/dyno-app/browser/index.html
-app	dyno	ubuntu-latest	apps/dyno/app	npm run lint
-app	dyno	ubuntu-latest	apps/dyno/app	npm run lint:report
 app	dyno	ubuntu-latest	apps/dyno/app	npx ng build
-app	dyno	ubuntu-latest	apps/dyno/app	npx ng test --watch=false --coverage
+app	dyno	ubuntu-latest	apps/dyno/app	npx ng test --watch=false
 app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
 app	pitcrew	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitcrew --root apps/pitcrew --only C13 --paddock .
 app	pitcrew	ubuntu-latest		npm run build -w ui
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	../../../dev audit npm
-app	pitcrew	ubuntu-latest	apps/pitcrew/app	npm run lint
-app	pitcrew	ubuntu-latest	apps/pitcrew/app	npm run lint:report
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng build
-app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng test --watch=false --coverage
+app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng test --watch=false
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
 app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13,C85 --paddock .
 app	pitwall	ubuntu-latest		npm run build -w ui
@@ -59,12 +54,9 @@ app	pitwall	ubuntu-latest	apps/pitwall/app	../../../dev audit npm
 app	pitwall	ubuntu-latest	apps/pitwall/app	PW_E2E_PREBUILT=1 PW_E2E_PORT=$((4390 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=1/2
 app	pitwall	ubuntu-latest	apps/pitwall/app	PW_E2E_PREBUILT=1 PW_E2E_PORT=$((4390 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=2/2
 app	pitwall	ubuntu-latest	apps/pitwall/app	PW_E2E_PREBUILT=1 PW_E2E_PORT=4393 npx playwright test --project=webkit --workers=1
-app	pitwall	ubuntu-latest	apps/pitwall/app	node ../scripts/ci/ui-coverage-guard.mjs --min 80 --dir coverage
 app	pitwall	ubuntu-latest	apps/pitwall/app	npm run check:index
-app	pitwall	ubuntu-latest	apps/pitwall/app	npm run lint
-app	pitwall	ubuntu-latest	apps/pitwall/app	npm run lint:report
 app	pitwall	ubuntu-latest	apps/pitwall/app	npx ng build
-app	pitwall	ubuntu-latest	apps/pitwall/app	npx ng test --watch=false --coverage
+app	pitwall	ubuntu-latest	apps/pitwall/app	npx ng test --watch=false
 app	shell-demo	ubuntu-latest		node scripts/demo-release.mjs shell-demo icons
 app	shell-demo	ubuntu-latest		node scripts/demo-release.mjs shell-demo notes "$RUNNER_TEMP/notes.md"
 app	shell-demo	ubuntu-latest		node scripts/demo-release.mjs shell-demo version
@@ -77,10 +69,8 @@ app	spotter	ubuntu-latest	apps/spotter/app	../../../dev audit npm
 app	spotter	ubuntu-latest	apps/spotter/app	PW_PORT=$((4369 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=1/2
 app	spotter	ubuntu-latest	apps/spotter/app	PW_PORT=$((4369 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 --fully-parallel --shard=2/2
 app	spotter	ubuntu-latest	apps/spotter/app	PW_PORT=4372 npx playwright test --project=webkit --workers=1
-app	spotter	ubuntu-latest	apps/spotter/app	npm run lint
-app	spotter	ubuntu-latest	apps/spotter/app	npm run lint:report
 app	spotter	ubuntu-latest	apps/spotter/app	npx ng build
-app	spotter	ubuntu-latest	apps/spotter/app	npx ng test --watch=false --coverage
+app	spotter	ubuntu-latest	apps/spotter/app	npx ng test --watch=false
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo icons
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo notes "$RUNNER_TEMP/notes.md"
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo version
@@ -755,10 +745,10 @@ job	tools			v=${v%%$'\n'*
 job	tools			{
 job	tools			} >> "$GITHUB_ENV"
 job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	ui			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	ui			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	ui			"${DEVCMD[@]}" start-check --needs "own-network"
 job	ui			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
-job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
+job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	ui			*) printf '%d' $((v / 1048576
@@ -981,13 +971,10 @@ job	ui			toolchains=$(rustup toolchain list 2>/dev/null || true
 job	ui			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	ui			{
 job	ui			} >> "$GITHUB_ENV"
-job	ui		eslint	npm test
 job	ui		icons	npm test
 job	ui		ui	../dev packages publish --skip-build
 job	ui		ui	npm run build
 job	ui		ui	npm run i18n:check
-job	ui		ui	npm run lint
-job	ui		ui	npm run lint:report
 job	ui		ui	npm run shell-demo:build
 job	ui		ui	npm run test:scripts
 job	ui		ui	npm run test:tokens

@@ -31,8 +31,6 @@
     "npm run build -w ui",
     "cd apps/pitwall/app",
     "../../../dev audit npm",
-    "npm run lint",
-    "npm run lint:report",
     "npx ng build",
     "npm run check:index",
     "npx ng test --watch=false"

@@ -505,6 +505,13 @@ jobs:
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
 
       # A since_run rerun narrowed to the failed tests passes their nextest filter (the plan job's rust_test_macos_filter).
+      # The macOS smoke script's own tests: here, on every main run, since the smoke job runs for a fix release only.
+      - name: macOS smoke script tests
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node --test scripts/ci/macos-smoke.test.mjs
+
       - name: Tests (workspace)
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
@@ -673,7 +680,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
@@ -796,14 +803,6 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: npm run lint
 
-      # The report-only ESLint rules (ER-41; eslint.config.js, DEBRIEF_LINT_REPORT=1): warnings in the log, until each rule's first
-      # green run makes it an error in `npm run lint`. C100 counts this line as the gate of `lint:report`.
-      - name: Lint (report-only rules)
-        if: needs.plan.outputs.frontend_include == ''
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm run lint:report
-
       # Needs the installed TypeScript (a type-checked call-graph walk), so it runs here and not with the other script tests.
       - name: Dialog command lint tests
         if: needs.plan.outputs.frontend_include == ''
@@ -866,14 +865,15 @@ jobs:
   # A few WebdriverIO smoke tests of the real app (engine + shell + production UI, no mock), through
   # tauri-driver: msedgedriver for WebView2 on Windows, WebKitWebDriver under Xvfb on Linux (both in place: the image's,
   # the host's). macOS has no WKWebView driver. Locally: see docs/testing-manual.md ("Smoke tests of the real app").
-  # Full runs only (main, debrief-v* tags, nightly, `bundles: true`), never on branch or pull request runs.
+  # For a Debrief fix release only (decision 938: Debrief is frozen): a debrief-v* tag or a manual run, never a push or the
+  # weekly run. It is the one test that starts the built app with its sidecars.
   tauri-smoke:
     name: real-app smoke (${{ matrix.os }})
     # After the bundle and the macOS Rust tests: the macOS leg's start-up benchmark is a timing gate and must not share the
     # runner with this run's heavy builds (debrief.yml 8007 measured 1.8x its budgets beside the LTO bundle job). A failed
     # bundle or test leg does not skip the smoke (!cancelled); a failed rust-lint still does.
     needs: [plan, rust-lint, bundle, rust-test-macos]
-    if: ${{ !cancelled() && needs.rust-lint.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["tauri-smoke"]'), 'tauri-smoke') }}
+    if: ${{ !cancelled() && needs.rust-lint.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["tauri-smoke"]'), 'tauri-smoke') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1070,7 +1070,6 @@ jobs:
         run: |
           app=$(find "$PADDOCK_BUILD_FOLDER/debug/bundle/macos" -maxdepth 1 -name '*.app'); app=${app%%$'\n'*}
           [ -d "$app" ] || { echo "::error::no debug .app was built"; exit 1; }
-          node --test scripts/ci/macos-smoke.test.mjs
           bash scripts/ci/macos-verify-bundle.sh "$app"
           bash scripts/ci/macos-smoke.sh "$app"
 
@@ -1593,8 +1592,8 @@ jobs:
   # while Debrief is not in release preparation, so each need is read by its own result, and the bundle only when the plan asked for it.
   nightly-mark:
     name: nightly-mark
-    needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, tauri-smoke, bundle]
-    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success' && needs.frontend.result == 'success' && needs.tauri-smoke.result == 'success' && (needs.bundle.result == 'success' || needs.plan.outputs.installers != 'true')
+    needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, bundle]
+    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success' && needs.frontend.result == 'success' && (needs.bundle.result == 'success' || needs.plan.outputs.installers != 'true')
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3

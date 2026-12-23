@@ -86,11 +86,6 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src/app/diagnostics/diagnostics.spec.ts",
-      "site": "expect(performance.now() - started).toBeLessThan(50);",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "apps/debrief/crates/chromium-driver/src/launch.rs",
       "site": "assert!(start.elapsed() < Duration::from_secs(5), \"bounded\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
@@ -714,16 +709,6 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/spotter/app/src/app/features/dashboard/dashboard-page.spec.ts",
-      "site": "expect(until - before).toBeGreaterThan(0);",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "apps/spotter/app/src/app/features/dashboard/dashboard-page.spec.ts",
-      "site": "expect(until - before).toBeLessThanOrEqual(24 * 3_600_000 + 5_000);",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "apps/spotter/crates/spotter-engine/tests/engine_robustness.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(2), \"the timeout was honoured\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
@@ -877,18 +862,8 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "tools/paddock-dev/src/pre_push/heavy_tool.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "tools/paddock-dev/tests/it/worktree/ops.rs",
       "site": "assert!(took < Duration::from_millis(1000), \"a claim waited {took:?} behind an add\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
-      "path": "ui/projects/paddock-e2e/selftest/settle.shot.ts",
-      "site": "expect(Date.now() - t, 'settling waited for transitions that restart').toBeLessThan(800);",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     }
   ]

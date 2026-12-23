@@ -105,9 +105,7 @@ fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_
 }
 
 #[test]
-fn graph_uis_eslint_config_reaches_the_preset_and_docs_mark_only_the_link_check() {
-    let r = run(&["eslint/src/preset.cjs"]);
-    assert!(r["eslint"] == true && r["ui"] == true);
+fn graph_docs_mark_only_the_link_check() {
     // Built, not quoted: a contracts test fails on a quoted repo markdown path no DOC_INPUTS entry declares.
     let adr = format!("docs/adr/{}", "0014-monorepo-under-paddock.md");
     let d = run(&[adr.as_str(), "crates/paddock-jobs/README.md", "README.md", "diagrams/paddock.xml"]);
@@ -260,7 +258,7 @@ fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
     let only = only_app(&plan_of(&[], true), "pitcrew");
     assert_eq!(only["apps"], json!(["pitcrew"]));
     assert_eq!(only["kinds"], json!({"pitcrew": ["rust", "ui"]}));
-    for k in ["crates", "ui", "eslint", "conformance", "tools", "icons", "all"] {
+    for k in ["crates", "ui", "conformance", "tools", "icons", "all"] {
         assert_eq!(only[k], false, "{k}");
     }
     let rows: Vec<(String, bool, bool, String)> = legs(
@@ -671,12 +669,7 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
         );
     }
     let plan = &wf.jobs.iter().find(|(k, _)| k == "plan").unwrap().1;
-    for out in [
-        "rerun_jobs",
-        "rust_test_filter",
-        "rust_test_macos_filter",
-        "frontend_include",
-    ] {
+    for out in ["rerun_jobs", "rust_test_filter", "rust_test_macos_filter", "frontend_include"] {
         assert!(
             plan.contains(&format!("      {out}: ${{{{ steps.plan.outputs.{out} }}}}")),
             "plan output {out}"
@@ -1074,7 +1067,7 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
     for f in ["rust-toolchain.toml", "package.json", ".npmrc", "tsconfig/base.json"] {
         let r = run(&[f]);
         // `all` is the unowned-file flag: a global input reaches every project without it.
-        for k in ["crates", "ui", "eslint", "conformance", "tools"] {
+        for k in ["crates", "ui", "conformance", "tools"] {
             assert_eq!(r[k], true, "{f} {k}");
         }
         assert_eq!(names(&r["apps"]), apps(), "{f}");
