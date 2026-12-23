@@ -548,6 +548,39 @@ mod tests {
         drop(c);
     }
 
+    /// What Windows does with the program file of a process that ended while a handle to it is kept: it can be deleted. Only a running
+    /// image locks its file; at exit the image section is unmapped, and the process object that a kept handle holds does not pin it.
+    /// Measured: ci.yml trial 9618, job 57730 (the 2 December branch): `deleting ... gave Ok(())`. Microsoft Learn ("Terminating a
+    /// process") says only that the process object lives until the last handle closes; the file claim rests on that measurement, and this
+    /// test pins it (so an install's stop may wait for the end alone). A copy of the test binary in a temp folder; nothing else is touched.
+    #[cfg(windows)]
+    #[test]
+    fn the_program_of_an_ended_process_whose_handle_is_kept_can_be_deleted() {
+        use crate::testchild::{Mode, child_of};
+        use paddock_testkit::wait::{HANG_GUARD, poll_until_within};
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("paddock-proc-image-probe.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let c = crate::Supervised::spawn(child_of(&exe, Mode::Sleep)).unwrap();
+        let id = ProcessId::of(c.id().unwrap()).unwrap();
+        assert!(
+            std::fs::remove_file(&exe).is_err(),
+            "precondition: a running image locks its file"
+        );
+        crate::kill_tree(id);
+        assert!(
+            poll_until_within(HANG_GUARD, || id.has_ended()),
+            "ended while the child is kept"
+        );
+        // Not waited for and not dropped: `c` still holds the process object.
+        let deleted = std::fs::remove_file(&exe);
+        assert!(
+            deleted.is_ok(),
+            "an ended process's kept handle does not lock its program: {deleted:?}"
+        );
+        drop(c);
+    }
+
     #[test]
     fn a_start_time_within_the_clock_slack_may_be_the_same_start() {
         assert!(at(5_000_000).is_near(at(5_000_000 + CLOCK_SLACK_MICROS)));
