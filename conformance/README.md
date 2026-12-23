@@ -65,7 +65,6 @@ The Rust checks (generated from each check's `impl Check`):
 | C120 | No guessing of the cargo build-folder layout | both | gate | all | ported |
 | C123 | a Rust test starts ./dev, cargo or node only through paddock_testkit::TestCommand | root | gate | all | ported |
 | C131 | A golden file holds no value of the machine that captured it | root | gate | all | ported |
-| C139 | the exceptions to paddock/e2e-ready-reads (eslint-suppressions.json) only shrink | root | gate | all | ported |
 | C141 | every setup-rust use passes the S3 cache key in its own with:, and nothing else names it | root | gate | all | ported |
 | C145 | docs/lessons.md keeps its format: a blank line before every heading, one title, no repeated heading | root | gate | all | born in Rust |
 | C154 | specs wait on a condition, not a fixed time, and put the real timers back after faking them | root | gate | all | ported |

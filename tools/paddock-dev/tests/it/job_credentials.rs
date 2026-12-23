@@ -40,25 +40,19 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 22] = [
+const EXPECTED: [&str; 16] = [
     "app-release.yml bundle",
     "ci.yml app",
     "ci.yml bundle",
     "ci.yml conformance",
-    "ci.yml e2e",
-    "ci.yml e2e-webkit",
     "ci.yml ui",
     "debrief.yml bundle",
-    "debrief.yml e2e",
     "debrief.yml frontend",
     "debrief.yml licences",
     "debrief.yml tauri-smoke",
-    "dyno-screenshots.yml screenshots",
-    "nightly.yml dialog-commands",
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
     "publish.yml gates",
-    "run-test.yml run-test",
     "shell-demo-release.yml bundle",
     "shell-demo-release.yml gates",
     "workbench-demo-release.yml bundle",
@@ -881,12 +875,6 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance paddock\n".to_string(),
             "          X: ''\n        run: ./dev ci run conformance paddock\n".to_string(),
             "conformance: step \"Paddock itself (applicable checks)\" runs package code or comes after it",
-        ),
-        (
-            "run-test.yml",
-            clean.to_string(),
-            format!("{token}{clean}"),
-            "runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
             "ci.yml",

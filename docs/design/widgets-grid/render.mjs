@@ -19,7 +19,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../../..');
 const require = createRequire(process.env.PADDOCK_NODE_MODULES ? join(process.env.PADDOCK_NODE_MODULES, 'x.js') : join(root, 'ui/package.json'));
 const sass = require('sass');
-const { chromium } = require('@playwright/test');
+const { chromium } = require('playwright-core');
 
 const work = mkdtempSync(join(tmpdir(), 'widgets-grid-mock-'));
 // The tokens and the Material bridge (the --mat-* component tokens, e.g. the disabled outlined button), as the apps load them.

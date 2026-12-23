@@ -13,12 +13,6 @@
   "eslint",
   "icons"
  ],
- "e2e": [
-  "ui"
- ],
- "e2e-webkit": [
-  "ui"
- ],
  "conformance": [
   "conformance"
  ],

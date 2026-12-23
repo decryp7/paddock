@@ -1,5 +1,5 @@
 //! `./dev packages publish` (ADR 0123 §6, decision 81a; ADR 0022 row 40): publishes every Paddock package, the crates to the Gitea cargo
-//! registry `decryp7`, the npm packages (`@decryp7/paddock-ui` with all its entry points, `@decryp7/paddock-e2e`) to the Gitea npm registry,
+//! registry `decryp7`, the npm packages (`@decryp7/paddock-ui` with all its entry points) to the Gitea npm registry,
 //! then the Gitea release. It is the port of `scripts/publish.mjs`, which it replaces: the same decisions, messages and error paths, and
 //! `jobs::crate_coverage` of `paddock-ci-config` instead of the script's own reading of the CI model.
 //!

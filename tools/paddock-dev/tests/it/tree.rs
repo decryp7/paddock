@@ -105,16 +105,6 @@ fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_
 }
 
 #[test]
-fn graph_the_e2e_port_and_build_guard_mark_the_ui_half_of_every_app() {
-    for f in ["ui/projects/paddock-e2e/src/env.ts", "ui/projects/paddock-e2e/src/build-guard.ts"] {
-        let r = run(&[f]);
-        for a in apps() {
-            assert!(list(&r["apps"]).contains(&a.as_str()), "{f} reaches {a}");
-        }
-    }
-}
-
-#[test]
 fn graph_uis_eslint_config_reaches_the_preset_and_docs_mark_only_the_link_check() {
     let r = run(&["eslint/src/preset.cjs"]);
     assert!(r["eslint"] == true && r["ui"] == true);
@@ -455,14 +445,6 @@ fn every_ci_yml_job_is_in_the_job_table_and_asks_rerun_jobs() {
             .unwrap_or_else(|| panic!("job {key} has no if"));
         assert!(cond.contains(&gate), "job {key}: its if asks rerun_jobs ({gate})");
     }
-    // The reference e2e jobs run in a rerun of their failure even without the planner's webkit output.
-    for job in ["e2e-webkit", "e2e"] {
-        let text = &wf.jobs.iter().find(|(k, _)| k == job).unwrap().1;
-        assert!(
-            text.contains(&format!("|| contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), '{job}')")),
-            "{job}"
-        );
-    }
     // The matrices read their legs from the plan step, which writes every OS itself when it plans no rerun of them.
     for (job, output) in [("crate", "crate_legs"), ("paddock-dev", "paddock_dev_legs")] {
         let text = &wf.jobs.iter().find(|(k, _)| k == job).unwrap().1;
@@ -681,7 +663,8 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
             "job {key} needs the plan"
         );
     }
-    for k in app.full_only.iter().chain(app.full_changes).chain(app.never_manual) {
+    // Not `full_changes`: it names the browser job of older runs (plan_since::APP_WORKFLOWS).
+    for k in app.full_only.iter().chain(app.never_manual) {
         assert!(
             wf.jobs.iter().any(|(j, _)| j == k),
             "APP_WORKFLOWS names {k}, which debrief.yml does not have"

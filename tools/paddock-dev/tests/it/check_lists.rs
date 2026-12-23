@@ -152,8 +152,8 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
     assert!(!rust.contains(&"C07"), "C07 has a JavaScript module: {rust:?}");
     assert!(
-        rust.contains(&"C139"),
-        "C139 has had no JavaScript module since 2026-12-11: {rust:?}"
+        rust.contains(&"C39"),
+        "C39 has no JavaScript module: {rust:?}"
     );
     let row = out[1]
         .1
@@ -266,7 +266,7 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     let contract = d.path().join(CONTRACT);
     let mut c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
     c["conformance"]["skip"]["C998"] = serde_json::json!("see docs/gates.toml [[not_gated]] C998");
-    c["conformance"]["strict"] = serde_json::json!(["C997", "C139"]);
+    c["conformance"]["strict"] = serde_json::json!(["C997", "C39"]);
     std::fs::write(&contract, serde_json::to_string_pretty(&c).unwrap() + "\n").unwrap();
     let out: std::collections::BTreeMap<_, _> = lists::generate(d.path(), &check::registry()).unwrap().into_iter().collect();
     let tooling: serde_json::Value = serde_json::from_str(&out[TOOLING]).unwrap();
@@ -286,7 +286,7 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     assert!(!skip.contains_key("C998") && skip.contains_key("C07"), "{skip:?}");
     assert_eq!(
         contract["conformance"]["strict"],
-        serde_json::json!(["C139"]),
+        serde_json::json!(["C39"]),
         "a strict id no host runs is dropped, a Rust check stays"
     );
 }

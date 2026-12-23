@@ -256,6 +256,15 @@ runs:
         APP: ${{ inputs.app }}
       run: ./dev ci run "$APP" ui
 
+    # A release or CI run of an Angular app has no browser job any more. Said aloud here, so a green run is never read as one that tested the pages.
+    - name: Browser tests removed (${{ inputs.app }})
+      if: ${{ inputs.ui == 'true' }}
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        ACTIONS_RUNTIME_TOKEN: ''
+      run: 'echo "::notice::$APP: browser tests removed 23 December (decision 938): this run does not test the UI in a browser"'
+
     - name: End-to-end tests (${{ inputs.app }} ${{ inputs.e2e-shard }})
       if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.prepare.outcome != 'failure' && inputs.e2e-checks != '' }}
       shell: bash

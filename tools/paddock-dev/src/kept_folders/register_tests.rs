@@ -25,7 +25,6 @@ pub const TEXT_MARKERS: &[&str] = &[
     "PADDOCK_DEV_TARGET_DIR",
     "SCCACHE_DIR",
     "PADDOCK_DEV_HOME",
-    "PADDOCK_PLAYWRIGHT_BROWSERS",
 ];
 
 /// One declared kept folder.

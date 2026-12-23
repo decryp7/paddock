@@ -161,6 +161,7 @@ pub const APP_WORKFLOWS: &[AppWorkflow] = &[AppWorkflow {
     file: "debrief.yml",
     full_input: "bundles",
     full_only: &["tauri-smoke", "bundle"],
+    // `e2e` is the browser job of runs before decision 938, which a rerun of failures still reads; debrief.yml has it no more.
     full_changes: &["e2e"],
     never_manual: &["release", "nightly-mark"],
     shard_jobs: &["e2e"],

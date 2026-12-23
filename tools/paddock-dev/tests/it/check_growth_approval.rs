@@ -107,12 +107,6 @@ impl List {
 fn lists() -> Vec<List> {
     vec![
         List {
-            id: "C139",
-            keys: &["e2e/a.spec.ts\0paddock/e2e-ready-reads"],
-            tree: c139_tree,
-            run: c139_run,
-        },
-        List {
             id: "C173",
             keys: &["scripts/hidden.sh\0tooling file"],
             tree: c173_tree,
@@ -139,20 +133,6 @@ fn options(root: &Path, id: &str) -> RunOptions {
         ci: Some(false),
         main_run: false,
     }
-}
-
-// C139: the ui list's count goes from 1 to 2.
-const R: &str = "paddock/e2e-ready-reads";
-fn c139_tree() -> TempDir {
-    let supp = |n: u32| format!("{{\"e2e/a.spec.ts\":{{\"{R}\":{{\"count\":{n}}}}}}}");
-    repo(
-        "growth-approval-c139",
-        &[("ui/e2e/a.spec.ts", "const a = 1;\n"), ("ui/eslint-suppressions.json", &supp(1))],
-        &[("ui/eslint-suppressions.json", &supp(2))],
-    )
-}
-fn c139_run(root: &Path) -> Vec<Finding> {
-    run_checks(&options(root, "C139"), &registry()).unwrap().findings
 }
 
 // C173: the allow list gains an entry (the blocking spec, as the reader's own blocking users have).
@@ -423,27 +403,27 @@ fn a_record_the_branch_adds_with_no_growth_behind_it_is_still_stale() {
 
 /// A spent record cannot approve a repeat of the same key (count 1 to 2 landed with its record; 2 to 3 on a branch has the same digest):
 /// the repeat needs its own record. Main's own tip, where the record landed with its growth, stays unfiltered.
-fn c139_counts(count_on_main: u32, count_on_topic: Option<u32>, record_on_main: bool) -> TempDir {
-    let supp = |n: u32| format!("{{\"e2e/a.spec.ts\":{{\"{R}\":{{\"count\":{n}}}}}}}");
+fn c53_counts(count_on_main: u32, count_on_topic: Option<u32>, record_on_main: bool) -> TempDir {
+    // `count` sites with one hash: one key, counted.
+    let sites = |n: u32| {
+        let list: Vec<String> = (1..=n).map(|i| format!("{{\"file\":\"a.rs\",\"line\":{i},\"hash\":\"h1\"}}")).collect();
+        format!("{{\"sites\":[{}]}}", list.join(","))
+    };
     let d = tempfile::tempdir().unwrap();
-    write(d.path(), "ui/e2e/a.spec.ts", "const a = 1;\n");
-    write(d.path(), "ui/eslint-suppressions.json", &supp(1));
+    write(d.path(), "a.rs", "fn main() {}\n");
+    write(d.path(), "conformance/baselines/C53.json", &sites(1));
     git(d.path(), &["init", "-q", "-b", "main"]);
     git(d.path(), &["add", "."]);
     git(d.path(), &["commit", "-q", "-m", "base"]);
-    write(d.path(), "ui/eslint-suppressions.json", &supp(count_on_main));
+    write(d.path(), "conformance/baselines/C53.json", &sites(count_on_main));
     if record_on_main {
-        write(
-            d.path(),
-            "docs/gates.toml",
-            &gates("C139", "user", 1, &digest(&["e2e/a.spec.ts\0paddock/e2e-ready-reads"])),
-        );
+        write(d.path(), "docs/gates.toml", &gates("C53", "user", 1, &digest(&["a.rs\0h1"])));
     }
     git(d.path(), &["add", "."]);
     git(d.path(), &["commit", "-q", "-m", "the growth landed with its record"]);
     if let Some(n) = count_on_topic {
         git(d.path(), &["checkout", "-q", "-b", "topic"]);
-        write(d.path(), "ui/eslint-suppressions.json", &supp(n));
+        write(d.path(), "conformance/baselines/C53.json", &sites(n));
         git(d.path(), &["add", "."]);
         git(d.path(), &["commit", "-q", "-m", "topic"]);
     }
@@ -451,7 +431,7 @@ fn c139_counts(count_on_main: u32, count_on_topic: Option<u32>, record_on_main: 
 }
 
 fn growth_of(d: &TempDir) -> Vec<Finding> {
-    c139_run(d.path())
+    c53_run(d.path())
         .into_iter()
         .filter(|f| f.base == Some(BaseFinding::Growth))
         .collect()
@@ -459,7 +439,7 @@ fn growth_of(d: &TempDir) -> Vec<Finding> {
 
 #[test]
 fn a_spent_record_does_not_approve_a_repeat_of_the_same_key_on_a_branch() {
-    let d = c139_counts(2, Some(3), true);
+    let d = c53_counts(2, Some(3), true);
     let found = growth_of(&d);
     assert_eq!(found.len(), 1, "the repeat (2 to 3) needs its own record: {found:?}");
     assert_eq!(found[0].severity, Severity::Error);
@@ -467,13 +447,13 @@ fn a_spent_record_does_not_approve_a_repeat_of_the_same_key_on_a_branch() {
 
 #[test]
 fn main_s_own_growth_with_its_record_is_judged_unfiltered() {
-    let d = c139_counts(2, None, true);
+    let d = c53_counts(2, None, true);
     assert!(
         growth_of(&d).is_empty(),
         "the record that landed with its growth approves it on main"
     );
     // Positive control: the same growth with no record is a finding.
-    assert_eq!(growth_of(&c139_counts(2, None, false)).len(), 1);
+    assert_eq!(growth_of(&c53_counts(2, None, false)).len(), 1);
 }
 
 /// Fourth case: main dropped the record (a landing removed it), the branch still carries it and has not merged main: the merge base

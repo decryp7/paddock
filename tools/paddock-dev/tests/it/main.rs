@@ -16,7 +16,6 @@ mod check_c112;
 mod check_c120;
 mod check_c123;
 mod check_c131;
-mod check_c139;
 mod check_c145;
 mod check_c15;
 mod check_c16;

@@ -144,7 +144,6 @@ mod declared {
                 "conformance",
             ),
             ("per-machine", "apps/dyno/app/src-tauri/windows/hooks.nsh", "conformance"),
-            ("e2e-guards", "ui/projects/paddock-e2e/src/env.ts", "app:dyno"),
             ("notices", "scripts/notices.sh", "app:dyno"),
             ("generated-bindings", "ui/projects/paddock-ui/src/generated/health.ts", "crates"),
             ("templates", "templates/brief-template.toml", "paddock-dev"),

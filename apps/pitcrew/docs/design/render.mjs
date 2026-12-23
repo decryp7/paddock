@@ -18,7 +18,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../../../..');
 const require = createRequire(process.env.PADDOCK_NODE_MODULES ? join(process.env.PADDOCK_NODE_MODULES, 'x.js') : join(root, 'ui/package.json'));
 const sass = require('sass');
-const { chromium } = require('@playwright/test');
+const { chromium } = require('playwright-core');
 
 const work = mkdtempSync(join(tmpdir(), 'pitcrew-env-mock-'));
 const css = sass.compile(join(root, 'ui/projects/paddock-ui/scss/entry-tokens.scss'), { style: 'expanded' }).css;

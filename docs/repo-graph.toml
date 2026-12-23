@@ -147,10 +147,10 @@ files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
-# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular and Playwright config of the
+# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular config of the
 # tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
 name = "test-results-producer-configs"
-files = ["ui/angular.json", "ui/playwright.config.ts"]
+files = ["ui/angular.json"]
 reaches = ["project:paddock-dev"]
 adds = true
 
@@ -429,12 +429,6 @@ adds = true
 [[input]]
 name = "icon-tools"
 files = ["icons/tools/**", "icons/package.json"]
-reaches = ["apps"]
-adds = true
-
-[[input]]
-name = "e2e-guards"
-files = ["ui/projects/paddock-e2e/src/env.ts", "ui/projects/paddock-e2e/src/build-guard.ts"]
 reaches = ["apps"]
 adds = true
 

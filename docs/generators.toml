@@ -202,8 +202,8 @@ regenerate = "none: fix what it names (a version, a manifest), then `npm run bui
 paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "tools/paddock-dev/src/packages/**", "crates/paddock-ci-config/**"]
 outputs = []
 cost = "heavy"
-needs = ["ui-dist", "ui-e2e-dist"]
-requires = ["ui/dist/paddock-ui/package.json", "ui/dist/paddock-e2e/package.json"]
+needs = ["ui-dist"]
+requires = ["ui/dist/paddock-ui/package.json"]
 
 # ---- message catalogues -------------------------------------------------------------------------------------------------
 

@@ -1535,6 +1535,10 @@ jobs:
       # A release job: ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
+      - name: Browser tests removed
+        working-directory: .
+        run: 'echo "::notice::debrief: browser tests removed 23 December (decision 938): this release is not tested in a browser"'
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false

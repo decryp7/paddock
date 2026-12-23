@@ -22,8 +22,6 @@ pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("dev-tool-prebuild", &["paddock-dev"]),
     ("paddock-dev", &["paddock-dev"]),
     ("ui", &["ui", "eslint", "icons"]),
-    ("e2e", &["ui"]),
-    ("e2e-webkit", &["ui"]),
     ("conformance", &["conformance"]),
     ("tools", &["tools"]),
     ("crates", &["crates"]),

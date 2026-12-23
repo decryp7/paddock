@@ -76,22 +76,6 @@ fn every_vitest_target_writes_its_json_report_under_the_folder_the_action_collec
     assert!(targets >= 7, "{targets} vitest targets found");
 }
 
-#[test]
-fn every_playwright_config_adds_the_json_results_reporter() {
-    let mut files = tracked("app/playwright.config.ts", &["apps"]);
-    files.push(repo().join("ui/playwright.config.ts"));
-    assert!(files.len() >= 6, "{files:?}");
-    for f in files {
-        // A TypeScript config has no parser here (ER-42's exception): the call itself is the contract, and `resultsReporters` has its own test.
-        let text = std::fs::read_to_string(&f).unwrap();
-        assert!(
-            text.contains("...resultsReporters()"),
-            "{}: reporter must spread resultsReporters() (decision 398)",
-            f.display()
-        );
-    }
-}
-
 // The reach of the search that finds these reports (`ci_runs::results_find`): a Cargo workspace's `target` within `TARGET_DEPTH` folders of
 // the checkout root and an Angular project's `.angular` within `ANGULAR_DEPTH`. A new app layout that goes deeper would lose its reports
 // without a word (the job would read as "no tests"), so these tests say so.

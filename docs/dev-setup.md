@@ -43,7 +43,6 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | `cargo-deny`, `cargo-llvm-cov` | licence and advisory gate, coverage | `cargo install --locked cargo-deny cargo-llvm-cov` | same | same |
 | `cargo-hakari`, `cargo-machete` | one feature set per dependency, unused dependencies | `cargo install --locked cargo-hakari cargo-machete` (or the prebuilt release binaries) | same | same |
 | Docker (or OrbStack) | run the Linux CI image locally before pushing | Docker Desktop or OrbStack | docker | Docker Desktop |
-| Playwright browsers | e2e: Chromium in branches, Chromium + WebKit on the combined branch and in CI | `npx playwright install chromium webkit` in `app/` | `npx playwright install --with-deps chromium webkit` | `npx playwright install chromium` |
 | Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
 
 ## Git hooks
@@ -122,7 +121,7 @@ cache on a cold one, waited for under the cache's own per-key lock); `ui/dist` i
 (`./dev deps ui`). A generator's NOT MEASURED line names that command, never `npm ci`.
 
 - **Keys.** `node_modules`: `package-lock.json`, the Node version and the platform. `ui/dist`: the build guard's own content hashes
-  (`sourceHash` in `@decryp7/paddock-e2e`, read from Node), the `node_modules` key and the hash of `ui/angular.json`,
+  (`sourceHash` in `ui/scripts/source-hash.ts`, read from Node), the `node_modules` key and the hash of `ui/angular.json`,
   `ui/package.json`, `ui/tsconfig.json`, `ui/scripts/` and `tsconfig/`. A changed lockfile or source is a new key (a miss), never an
   edit of an old entry.
 - **Owner, lock, size, eviction (ER-51).** Owner: `./dev deps` (`owner.json` in the folder). One kernel file lock per key
@@ -496,7 +495,6 @@ other (different lock files), so the move is made once, at a quiet moment, as it
   `main`. Never `git stash` (it is shared by all worktrees).
 - Own `CARGO_TARGET_DIR` per worktree (`~/.<app>-target-<task>`). Seed a new one as a copy-on-write clone of a recent one
   to skip the first build: `cp -c -R ~/.<app>-target-<old> ~/.<app>-target-<new>` (APFS; no extra disk until it changes).
-- Own e2e port per worktree (each app's Playwright config reads it from the environment and requires it in CI).
 - Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
   browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example
@@ -559,7 +557,6 @@ signed; CI builds are never signed.
 | --- | --- | --- |
 | `~/gitea-runner/gitea-runner` | `net.decryptology.gitea-runner` (by its path) | `tools/mac-runner-move.sh install` (as you, after the old runner stopped) |
 | Chrome for Testing (`install-test-browser`, every copy and pin) | `com.google.chrome.for.testing` (by bundle id) | `conformance/ci/install-test-browser.mjs` after each install |
-| Playwright's browsers (any CI job; today Dyno's screenshots) | Chromium's and WebKit's bundle ids; the headless shell `net.decryptology.paddock.ci.chrome-headless-shell` | `conformance/ci/playwright-browsers.sh`, the one install point: one fixed folder on the boot disk, `~/Library/Caches/paddock-ci/ms-playwright`, for every Playwright version |
 
 The keychain is a file of its own, `~/Library/Keychains/paddock-ci-signing.keychain-db`, unlocked with the random password in
 `~/.config/paddock/ci-signing.pass` (0600), because the daemon has no unlocked login keychain and no window for a dialog. The CI
@@ -587,9 +584,7 @@ developer's Mac and the tests never sign, even with the identity in place.
    after the next Mac run `log show --last 1h --predicate 'subsystem == "com.apple.TCC" AND eventMessage CONTAINS "Removable"'`.
 
 **After a runner update:** replace the binary, then run step 2 again. The Full Disk Access entry stays (same path, same DR).
-**A new browser pin** is signed by CI and needs nothing. **Not needed:** an entry for Playwright's browsers (they live on the boot
-disk and are signed for when they do touch the volume; add `chrome-headless-shell` only if the TCC log names it, as its entry is by
-path and the path holds Playwright's revision), and for `pitcrew-service` (CI runs it only as a child of the runner).
+**A new browser pin** is signed by CI and needs nothing. **Not needed:** an entry for `pitcrew-service` (CI runs it only as a child of the runner).
 **Rotating the certificate** (it is valid for 10 years) means: move the keychain away, `create`, then steps 2 and 3 again.
 
 ### The volume access check (user decision 419)
@@ -599,9 +594,7 @@ runner's own teardown (rule 54 run 10353). The cause is macOS privacy control (R
 macOS job, the `acquire` of the `job-isolation` action, first reads and writes the work folder, the job temp folder and the CI
 home (`volume_check` in `conformance/ci/job-isolation.sh` and `ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
 for the runner: <what> (<the system's words>); re-grant it in System Settings > Privacy & Security ..., then rerun`. After you re-grant
-it (Removable Volumes, and Full Disk Access for the runner), rerun the job. Playwright's browsers already have one fixed folder on the
-boot disk (`conformance/ci/playwright-browsers.sh`, see the table above), so a browser update never creates a new process identity on
-the volume.
+it (Removable Volumes, and Full Disk Access for the runner), rerun the job.
 
 ## Things that cost time when forgotten
 

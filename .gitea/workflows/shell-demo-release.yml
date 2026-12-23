@@ -96,8 +96,7 @@ jobs:
           npm run build
           npm run i18n:check
           npm run shell-demo:build
-          npx playwright install --with-deps chromium
-          npx playwright test --project=shell-demo
+          echo "::notice::shell-demo: browser tests removed 23 December (decision 938): this release is not tested in a browser"
 
       - name: App (fmt, clippy, tests on the mock runtime, advisories)
         working-directory: apps/shell-demo/src-tauri

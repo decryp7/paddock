@@ -767,10 +767,9 @@ mod tests {
     fn a_run_that_covers_every_job_engine_app_and_test_is_complete() {
         let d = declared(true, &["", ""]);
         assert_eq!(d.complete(), Ok(()), "{}", d.line());
-        // The scope has what it should: the crate jobs on each runner, both engines, the e2e WebKit leg.
+        // The scope has what it should: the crate jobs on each runner and no browser engine (decision 938: no browser job is left).
         assert!(d.need.jobs.contains("crate@macos-latest") && d.need.jobs.contains("ui"));
-        assert_eq!(d.need.engines, ["chromium", "webkit"].map(String::from).into());
-        assert!(d.need.apps.contains("dyno@ubuntu-latest:e2e-webkit"));
+        assert!(d.need.engines.is_empty(), "{:?}", d.need.engines);
     }
 
     #[test]
@@ -787,7 +786,7 @@ mod tests {
         assert_eq!(d.lands(), Ok(()));
         // Positive control: dropping a leg the need has still breaks it.
         let mut short = d.clone();
-        short.ran.apps.remove("dyno@ubuntu-latest:e2e-webkit");
+        short.ran.apps.remove("dyno@macos-latest");
         assert!(short.complete().is_err());
     }
 
@@ -987,12 +986,13 @@ mod tests {
 
     #[test]
     fn a_run_missing_one_engine_is_not_complete_and_the_positive_control_with_it_is() {
-        // The D4 hole: a full run without WebKit. Without the engine the same run, in the same scope function, is incomplete.
-        let without = declared(false, &[]);
+        // The reader still holds an older declaration to its engines (the D4 hole: a full run without WebKit).
+        let mut without = declared(true, &[]);
+        without.need.engines.insert("webkit".into());
         let why = without.complete().unwrap_err();
         assert!(why.contains("engines webkit"), "{why}");
-        assert!(why.contains("dyno@ubuntu-latest:e2e-webkit"), "the missing leg is named too: {why}");
-        assert_eq!(declared(true, &[]).complete(), Ok(()));
+        without.ran.engines.insert("webkit".into());
+        assert_eq!(without.complete(), Ok(()));
     }
 
     #[test]
@@ -1152,12 +1152,12 @@ mod tests {
         let all = run_jobs(&d, "success");
         assert!(all.len() > 8, "a positive control: the declaration has jobs ({})", all.len());
         assert_eq!(check_ran(&d, &all), Ok(()));
-        // The WebKit job skipped (the plan's webkit output dropped): the run declared WebKit and did not run it.
+        // A declared job skipped: the run declared it and did not run it.
         let mut skipped = all.clone();
-        let webkit = skipped.iter_mut().find(|(n, _)| n.starts_with("reference apps in WebKit")).unwrap();
-        webkit.1 = JobOutcome::Skipped;
+        let conformance = skipped.iter_mut().find(|(n, _)| n.starts_with("conformance")).unwrap();
+        conformance.1 = JobOutcome::Skipped;
         assert!(
-            matches!(check_ran(&d, &skipped), Err(RanProblem::NotRun(m)) if m.contains("e2e-webkit")),
+            matches!(check_ran(&d, &skipped), Err(RanProblem::NotRun(m)) if m.contains("conformance")),
             "{:?}",
             check_ran(&d, &skipped)
         );
@@ -1171,10 +1171,10 @@ mod tests {
         // A declared job with no job of that name: the declaration cannot be checked.
         let gone: Vec<_> = all
             .iter()
-            .filter(|(n, _)| !n.starts_with("reference apps in WebKit"))
+            .filter(|(n, _)| !n.starts_with("conformance"))
             .cloned()
             .collect();
-        assert!(matches!(check_ran(&d, &gone), Err(RanProblem::Missing(m)) if m.contains("e2e-webkit")));
+        assert!(matches!(check_ran(&d, &gone), Err(RanProblem::Missing(m)) if m.contains("conformance")));
         let no_leg: Vec<_> = all
             .iter()
             .filter(|(n, _)| n != "app dyno (ubuntu-latest, e2e-webkit)")
@@ -1322,23 +1322,16 @@ mod tests {
     #[test]
     fn the_jobs_of_a_scope_come_from_the_job_model() {
         let plan = json!({"crates": true, "paddockDev": true, "ui": true});
-        let on = |webkit: bool| scope_of(&model(), &plan, &[], webkit, &os(), &[]).jobs;
-        let with = on(true);
+        let jobs = scope_of(&model(), &plan, &[], true, &os(), &[]).jobs;
         for os in os() {
             assert!(
-                with.contains(&format!("crate@{os}")) && with.contains(&format!("paddock-dev@{os}")),
-                "{with:?}"
+                jobs.contains(&format!("crate@{os}")) && jobs.contains(&format!("paddock-dev@{os}")),
+                "{jobs:?}"
             );
         }
-        // The reference-app jobs are the model's jobs that read the plan's `webkit` output; WebKit not wanted leaves them out.
-        assert!(with.contains("e2e") && with.contains("e2e-webkit"), "{with:?}");
-        let without = on(false);
-        assert!(
-            !without.contains("e2e") && !without.contains("e2e-webkit") && without.contains("crate@macos-latest"),
-            "{without:?}"
-        );
-        // Positive control: no UI reached, no reference-app jobs even when WebKit is wanted.
+        assert!(jobs.contains("ui") && !jobs.contains("e2e") && !jobs.contains("e2e-webkit"), "{jobs:?}");
+        // Positive control: no UI reached, no ui job.
         let no_ui = scope_of(&model(), &json!({"crates": true}), &[], true, &os(), &[]).jobs;
-        assert!(!no_ui.contains("e2e") && no_ui.contains("crate@ubuntu-latest"), "{no_ui:?}");
+        assert!(!no_ui.contains("ui") && no_ui.contains("crate@ubuntu-latest"), "{no_ui:?}");
     }
 }
