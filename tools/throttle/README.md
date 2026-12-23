@@ -65,7 +65,7 @@ the log, never of the terminal; the log says where and how many bytes, and throt
 
 The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** no limit (decision 1676
 of 2026-12-23); **eviction** once a day, beside the first run that finds it due: every log not written to for 14 days, whoever wrote it, and the
-folders left empty. A log whose run still lives is never touched (`capture.rs`, `clean`).
+folders it emptied or that stood empty for a day. A log whose run still lives is never touched (`capture.rs`, `clean`).
 
 **Hang detector, `--stall S`** (or `THROTTLE_STALL`; the flag wins). When the command has written nothing **and** its process tree (the
 command and everything below it, by identity) has used no CPU and read or written no bytes for `S` seconds, throttle says and logs
