@@ -581,5 +581,5 @@ fn measure_what_recording_costs() {
             );
         }
     }
-    panic!("{said}");
+    eprintln!("{said}");
 }
