@@ -878,11 +878,22 @@ pub fn private_working_set(pid: u32) -> Option<u64> {
     }
 }
 
-/// `(pid, parent)` of every process, from one snapshot (`CreateToolhelp32Snapshot`: Windows has no per-parent call). The
+/// `(pid, parent)` of every process, from [`process_list`].
+#[cfg(windows)]
+pub fn process_parents() -> Option<Vec<(u32, u32)>> {
+    Some(
+        process_list()?
+            .into_iter()
+            .map(|p| (p.pid, p.parent))
+            .collect(),
+    )
+}
+
+/// Every process, from one snapshot (`CreateToolhelp32Snapshot`: Windows has no per-parent call). The
 /// snapshot is a full list of the machine's processes and threads, but reads no memory, command lines or times, so it is
 /// lighter than a full refresh; callers take it at most once per tree walk.
 #[cfg(windows)]
-pub fn process_parents() -> Option<Vec<(u32, u32)>> {
+pub fn process_list() -> Option<Vec<crate::look::Listed>> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -900,7 +911,12 @@ pub fn process_parents() -> Option<Vec<(u32, u32)>> {
         let mut list = Vec::new();
         let mut ok = Process32FirstW(snap, &raw mut entry);
         while ok != 0 {
-            list.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            let name = entry.szExeFile.split(|c| *c == 0).next();
+            list.push(crate::look::Listed {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                console_host: name.is_some_and(crate::look::is_console_host),
+            });
             ok = Process32NextW(snap, &raw mut entry);
         }
         CloseHandle(snap);

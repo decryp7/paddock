@@ -99,9 +99,11 @@ impl Job {
 
     /// [`Job::members`] without the console hosts Windows itself put there.
     pub(crate) fn programs(&self) -> Option<Vec<crate::ProcessId>> {
-        let mut found = self.members()?;
-        found.retain(|m| !crate::look::is_console_host(crate::look::program_name(*m).as_deref()));
-        Some(found)
+        let found = self.members()?;
+        Some(crate::look::programs(
+            found,
+            crate::sys::process_list().as_deref(),
+        ))
     }
 
     /// Puts `child` into a new kill-on-close job. Processes it starts afterwards join the job too (nested jobs: Windows 8

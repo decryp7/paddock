@@ -103,8 +103,8 @@ impl Looker {
     pub fn look(&self, known: &[ProcessId]) -> Vec<TreeRow> {
         let source = OsSource::default();
         #[cfg(windows)]
-        if let Some(members) = self.job.as_ref().and_then(|j| j.programs()) {
-            return job_rows(&source, &members, crate::sys::process_parents());
+        if let Some(members) = self.job.as_ref().and_then(|j| j.members()) {
+            return job_rows(&source, members, crate::sys::process_list().as_deref());
         }
         let mut roots = vec![self.root];
         roots.extend(known.iter().filter(|k| **k != self.root));
@@ -126,14 +126,54 @@ impl Looker {
     }
 }
 
-/// The rows of a job's members, their parents looked up among themselves in one listing of (pid, parent pid).
+/// One process of a listing of the machine.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Listed {
+    pub(crate) pid: u32,
+    pub(crate) parent: u32,
+    /// Whether it is Windows' console host. The system starts one beside a console program that gets no window, in the same job, and ends
+    /// it with that program: no tool asked for it, so it is no program of a tree and no helper that was left behind.
+    pub(crate) console_host: bool,
+}
+
+/// Whether the program `name` is Windows' console host. The listing's name is asked: one that is only just starting, or ending, cannot be
+/// asked for its name itself (CI run 11786).
+#[cfg(any(windows, test))]
+pub(crate) fn is_console_host(name: &[u16]) -> bool {
+    String::from_utf16_lossy(name).eq_ignore_ascii_case("conhost.exe")
+}
+
+/// The members of a job that are programs, by a listing taken after them: one it does not name has ended since. All of them without one.
+#[cfg(any(windows, test))]
+pub(crate) fn programs(members: Vec<ProcessId>, listed: Option<&[Listed]>) -> Vec<ProcessId> {
+    let Some(listed) = listed else {
+        return members;
+    };
+    let named: HashSet<u32> = listed
+        .iter()
+        .filter(|l| !l.console_host)
+        .map(|l| l.pid)
+        .collect();
+    members
+        .into_iter()
+        .filter(|m| named.contains(&m.pid()))
+        .collect()
+}
+
+/// The rows of a job's members that are programs, their parents looked up among themselves in one listing.
 #[cfg(any(windows, test))]
 fn job_rows(
     source: &impl ProcessSource,
-    members: &[ProcessId],
-    parents: Option<Vec<(u32, u32)>>,
+    members: Vec<ProcessId>,
+    listed: Option<&[Listed]>,
 ) -> Vec<TreeRow> {
-    let of: std::collections::HashMap<u32, u32> = parents.unwrap_or_default().into_iter().collect();
+    let members = programs(members, listed);
+    let of: std::collections::HashMap<u32, u32> = listed
+        .unwrap_or_default()
+        .iter()
+        .map(|l| (l.pid, l.parent))
+        .collect();
     let by_pid: std::collections::HashMap<u32, ProcessId> =
         members.iter().map(|m| (m.pid(), *m)).collect();
     members
@@ -149,13 +189,6 @@ fn job_rows(
             row(source, *m, parent)
         })
         .collect()
-}
-
-/// Whether the program `name` is Windows' console host. The system starts one beside a console program that gets no window, in the same job,
-/// and ends it with that program: no tool asked for it, so it is no program of a tree and no helper that was left behind.
-#[cfg(any(windows, test))]
-pub(crate) fn is_console_host(name: Option<&str>) -> bool {
-    name.is_some_and(|n| n.eq_ignore_ascii_case("conhost.exe"))
 }
 
 /// The file name of the program `id` runs now, `None` when it is gone. A program may become another one (`exec`): ask again.
@@ -259,20 +292,51 @@ mod tests {
     }
 
     #[test]
-    fn a_console_host_is_told_by_its_name_and_an_unread_name_is_no_console_host() {
-        assert!(is_console_host(Some("conhost.exe")) && is_console_host(Some("ConHost.EXE")));
-        assert!(!is_console_host(Some("cc.exe")) && !is_console_host(None));
+    fn a_console_host_is_told_by_its_name() {
+        let of = |name: &str| is_console_host(&name.encode_utf16().collect::<Vec<_>>());
+        assert!(of("conhost.exe") && of("ConHost.EXE"));
+        assert!(!of("cc.exe") && !of(""));
+    }
+
+    /// Processes of a listing as (pid, parent, console host).
+    fn listing(of: &[(u32, u32, bool)]) -> Vec<Listed> {
+        of.iter()
+            .map(|&(pid, parent, console_host)| Listed {
+                pid,
+                parent,
+                console_host,
+            })
+            .collect()
     }
 
     #[test]
     fn a_jobs_member_keeps_only_a_parent_that_is_older_and_in_the_job() {
         let src = Fake(&[(2, 10, 0), (3, 20, 0), (4, 5, 0)]);
-        let rows = job_rows(
-            &src,
-            &[id(2, 10), id(3, 20), id(4, 5)],
-            Some(vec![(2, 1), (3, 2), (4, 2)]),
-        );
+        let all = vec![id(2, 10), id(3, 20), id(4, 5)];
+        let listed = listing(&[(2, 1, false), (3, 2, false), (4, 2, false)]);
+        let rows = job_rows(&src, all, Some(&listed));
         assert_eq!(pairs(&rows), [(2, None), (3, Some(2)), (4, None)]);
-        assert_eq!(pairs(&job_rows(&src, &[id(3, 20)], None)), [(3, None)]);
+        assert_eq!(
+            pairs(&job_rows(&src, vec![id(3, 20)], None)),
+            [(3, None)],
+            "without a listing nothing is left out"
+        );
+    }
+
+    #[test]
+    fn a_console_host_and_a_member_that_ended_since_are_no_programs_of_a_job() {
+        let src = Fake(&[(2, 10, 0), (3, 20, 0), (4, 30, 0), (5, 40, 0)]);
+        let all = vec![id(2, 10), id(3, 20), id(4, 30), id(5, 40)];
+        // 3 is the host of 2; 5 is not listed any more.
+        let listed = listing(&[(2, 1, false), (3, 2, true), (4, 2, false)]);
+        assert_eq!(
+            programs(all.clone(), Some(&listed)),
+            [id(2, 10), id(4, 30)],
+            "what is left behind"
+        );
+        assert_eq!(
+            pairs(&job_rows(&src, all, Some(&listed))),
+            [(2, None), (4, Some(2))]
+        );
     }
 }
