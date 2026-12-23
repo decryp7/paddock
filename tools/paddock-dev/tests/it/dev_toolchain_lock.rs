@@ -35,7 +35,9 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 fn dash() -> PathBuf {
     find_tool("dash")
         .or_else(|| Some(PathBuf::from("/bin/dash")).filter(|p| p.is_file()))
-        .expect("not measured: `dash` is not installed here; install it (apt-get install dash) so the test of a failed `exec` redirection runs")
+        .expect(
+            "not measured: `dash` is not installed here; install it (apt-get install dash) so the test of a failed `exec` redirection runs",
+        )
 }
 
 /// What `./dev --install-toolchain` printed and how it ended.
@@ -68,7 +70,9 @@ struct Rig {
 impl Rig {
     /// `helper`: whether the copy has its `scripts/shell-lock.sh` beside it, as every checkout has.
     fn new(helper: bool) -> Rig {
-        let rig = Rig { dir: tempfile::tempdir().unwrap() };
+        let rig = Rig {
+            dir: tempfile::tempdir().unwrap(),
+        };
         let w = rig.dir.path();
         std::fs::create_dir_all(w.join("repo/scripts")).unwrap();
         std::fs::create_dir_all(w.join("bin")).unwrap();
@@ -131,7 +135,10 @@ impl Rig {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        Out { code: o.status.code().unwrap_or(-1), err: String::from_utf8_lossy(&o.stderr).into_owned() }
+        Out {
+            code: o.status.code().unwrap_or(-1),
+            err: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
     }
 
     fn sh(&self) -> Out {
@@ -187,7 +194,11 @@ fn an_ownerless_old_lock_folder_does_not_block_the_install() {
     let rig = Rig::new(true);
     std::fs::create_dir_all(rig.old_folder()).unwrap();
     let o = rig.sh();
-    assert!(o.installed() && !o.gave_up(), "an ownerless lock folder made ./dev wait: {}", o.all());
+    assert!(
+        o.installed() && !o.gave_up(),
+        "an ownerless lock folder made ./dev wait: {}",
+        o.all()
+    );
 }
 
 /// An old folder that has an owner (a run of an older `./dev`, alive or dead) is not read either, and it is left in place.
@@ -195,10 +206,18 @@ fn an_ownerless_old_lock_folder_does_not_block_the_install() {
 fn an_old_lock_folder_with_an_owner_blocks_nothing_and_is_kept() {
     let rig = Rig::new(true);
     std::fs::create_dir_all(rig.old_folder()).unwrap();
-    std::fs::write(rig.old_folder().join("owner"), format!("{}\nMon 30 Nov 12:00:00 2026\nmkdir\n", std::process::id())).unwrap();
+    std::fs::write(
+        rig.old_folder().join("owner"),
+        format!("{}\nMon 30 Nov 12:00:00 2026\nmkdir\n", std::process::id()),
+    )
+    .unwrap();
     let o = rig.sh();
     assert!(o.installed() && !o.gave_up(), "{}", o.all());
-    assert!(rig.old_folder().join("owner").is_file(), "./dev removed a lock folder it does not own: {}", o.all());
+    assert!(
+        rig.old_folder().join("owner").is_file(),
+        "./dev removed a lock folder it does not own: {}",
+        o.all()
+    );
 }
 
 /// A live install of the same pin holds the kernel lock: `./dev` waits for the bound, names the file, and installs nothing.
@@ -208,7 +227,11 @@ fn a_busy_kernel_lock_ends_with_the_error_line_and_installs_nothing() {
     let _holder = rig.holder();
     let o = rig.sh();
     assert!(o.gave_up() && !o.installed() && o.code == 1, "{}", o.all());
-    assert!(o.err.contains(&rig.flock_file().display().to_string()), "the line names the file that holds it: {}", o.all());
+    assert!(
+        o.err.contains(&rig.flock_file().display().to_string()),
+        "the line names the file that holds it: {}",
+        o.all()
+    );
     assert!(rig.fd9().is_empty(), "rustup ran under a lock another install holds");
 }
 
@@ -226,7 +249,12 @@ fn a_killed_holder_leaves_nothing_that_blocks() {
 fn rustup_inherits_the_lock_and_nothing_after_release_does() {
     let rig = Rig::new(true);
     let o = rig.sh();
-    assert_eq!(rig.fd9(), ["toolchain open", "--version closed"], "descriptor 9 in the install and after release: {}", o.all());
+    assert_eq!(
+        rig.fd9(),
+        ["toolchain open", "--version closed"],
+        "descriptor 9 in the install and after release: {}",
+        o.all()
+    );
 }
 
 /// The lock file is private (0600), whatever the caller's umask, so another account can neither read nor lock it.

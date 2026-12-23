@@ -192,7 +192,11 @@ fn c187_passes_the_shared_helper_and_its_two_callers() {
 #[test]
 fn c187_does_not_read_shell_test_files() {
     let text = shell_fixture("run-latest-acquire.sh.txt");
-    let (got, _, _) = found(&[(".claude/hooks/x.test.sh", &text), ("tools/paddock-dev/tests/fixtures/x.sh", &text), ("crates/a/src/lib.rs", "pub fn f() {}\n")]);
+    let (got, _, _) = found(&[
+        (".claude/hooks/x.test.sh", &text),
+        ("tools/paddock-dev/tests/fixtures/x.sh", &text),
+        ("crates/a/src/lib.rs", "pub fn f() {}\n"),
+    ]);
     assert!(got.is_empty(), "{got:?}");
 }
 
@@ -404,7 +408,11 @@ mod scan_shell_shapes {
     use paddock_dev::check::c187::{Kind, scan_shell};
 
     fn lines(text: &str) -> Vec<usize> {
-        scan_shell(text).into_iter().inspect(|s| assert_eq!(s.kind, Kind::ShellLock)).map(|s| s.line).collect()
+        scan_shell(text)
+            .into_iter()
+            .inspect(|s| assert_eq!(s.kind, Kind::ShellLock))
+            .map(|s| s.line)
+            .collect()
     }
 
     #[test]

@@ -87,7 +87,9 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
     let commit = if local {
         String::new()
     } else {
-        exec.run("git", &["rev-parse", "--verify", &format!("{base}^{{commit}}")], root, None)?.trim().to_string()
+        exec.run("git", &["rev-parse", "--verify", &format!("{base}^{{commit}}")], root, None)?
+            .trim()
+            .to_string()
     };
     if !text.starts_with("#!") {
         return Err(CliError::failure(format!(
@@ -100,8 +102,9 @@ pub fn install(exec: &dyn Exec, root: &Path, base: &str, local: bool, home: &Pat
     std::fs::create_dir_all(dir)
         .map_err(|e| CliError::failure(format!("cannot make {}: {e}.", dir.display())).with_hint("Fix the folder's permissions."))?;
     let helper_dest = dir.join(HELPER_NAME);
-    super::install::place_bytes(helper.as_bytes(), &helper_dest, false)
-        .map_err(|e| CliError::failure(format!("cannot write {}: {e}.", helper_dest.display())).with_hint("Fix the folder's permissions."))?;
+    super::install::place_bytes(helper.as_bytes(), &helper_dest, false).map_err(|e| {
+        CliError::failure(format!("cannot write {}: {e}.", helper_dest.display())).with_hint("Fix the folder's permissions.")
+    })?;
     super::install::place_bytes(text.as_bytes(), &dest, true)
         .map_err(|e| CliError::failure(format!("cannot write {}: {e}.", dest.display())).with_hint("Fix the folder's permissions."))?;
     let stamp_path = dir.join(STAMP_NAME);

@@ -1757,6 +1757,11 @@
       "reason": "permanent: first-run setup that runs before ./dev can be built"
     },
     {
+      "path": "scripts/shell-lock.sh",
+      "site": "tooling file",
+      "reason": "decision 1633 of 2026-12-23: ./dev and the hook launcher need the lock before the Rust tool exists"
+    },
+    {
       "path": "scripts/stage-paddock-setup.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"

@@ -410,7 +410,10 @@ fn is_exclusive_mkdir(command: Node, src: &str) -> bool {
         return false;
     }
     let mut cursor = command.walk();
-    let args: Vec<&str> = command.children_by_field_name("argument", &mut cursor).map(|a| text_of(a, src)).collect();
+    let args: Vec<&str> = command
+        .children_by_field_name("argument", &mut cursor)
+        .map(|a| text_of(a, src))
+        .collect();
     let parents = args
         .iter()
         .any(|a| *a == "--parents" || (a.starts_with('-') && !a.starts_with("--") && a.contains('p')));
@@ -604,7 +607,11 @@ impl Check for C187 {
         for f in ctx.files().iter().filter(|f| read(f) || shell_read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            let sites = if shell_read(f) { scan_shell(&text) } else { scan(&text, test_file(f)) };
+            let sites = if shell_read(f) {
+                scan_shell(&text)
+            } else {
+                scan(&text, test_file(f))
+            };
             for s in sites {
                 let (message, fix) = match s.kind {
                     Kind::Delete => (
