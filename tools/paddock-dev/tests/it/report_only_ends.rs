@@ -62,14 +62,14 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
                     bad.push(format!("{}:{}: {why}", f.display(), i + 1));
                 }
             }
-            let reports_only = l.contains("const MODE: Mode = Mode::ReportOnly;") || l.trim() == "Mode::ReportOnly" || l.contains("Some(\"report\") => Ok(Mode::ReportOnly)");
+            let reports_only = l.contains("const MODE: Mode = Mode::ReportOnly;") || l.trim() == "Mode::ReportOnly" || l.starts_with("pub const ENFORCED_PROFILES: &[&str] = &[];") || l.contains("Some(\"report\") => Ok(Mode::ReportOnly)");
             if reports_only && !lines[i.saturating_sub(1)].trim_start().starts_with(MARKER) {
                 bad.push(format!("{}:{}: a report-only mode with no `{MARKER}` marker on the line above", f.display(), i + 1));
             }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    assert!(markers >= 6, "the markers were not found ({markers}): the scan sees nothing");
+    assert!(markers >= 7, "the markers were not found ({markers}): the scan sees nothing");
 }
 
 /// The positive controls: a marker with a long span, no reason or a bad day is refused; the two good shapes pass.
