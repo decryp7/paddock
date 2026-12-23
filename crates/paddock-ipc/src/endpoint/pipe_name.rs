@@ -76,9 +76,8 @@ impl PipeName {
         &self.name
     }
 
-    /// Ends the connection of the instance `server`: its client end is closed and unread data is dropped. Call it on
-    /// every ending of a connection, panics and cancels included: dropping the server handle alone leaves the instance
-    /// alive while a client keeps its own handle.
+    /// Ends the connection of the instance `server`. Call it to end a write that is still pending; unread data is lost,
+    /// a reply the client has not read yet included. A connection with no write pending needs only the drop of its handle.
     pub fn disconnect(server: BorrowedHandle<'_>) -> io::Result<()> {
         disconnect(server)
     }

@@ -483,7 +483,7 @@ mod windows {
     }
 
     /// T5 (fact 7, on today's `Listener`): a client that opens and closes before `accept` must not stop the listener from
-    /// serving the next client. Red today by reading: `accept` keeps the same dead instance and `ERROR_NO_DATA` repeats.
+    /// serving the next client.
     /// Red before WP-4 (CI trial run 9595: every accept answered 232, the second client got 231); green with the anchor.
     #[test]
     fn t5_a_client_that_opened_and_closed_before_accept_does_not_stop_the_next_client() {
@@ -504,6 +504,7 @@ mod windows {
             })
         };
         let mut log = Vec::new();
+        let mut kinds = Vec::new();
         let mut served = false;
         // A dead instance answers at once every time, so six answers show it; a live one waits for the client.
         for _ in 0..6 {
@@ -519,7 +520,10 @@ mod windows {
                         other => log.push(format!("accepted a stream that read {other:?}")),
                     }
                 }
-                Err(e) => log.push(format!("accept: {e} ({:?})", e.raw_os_error())),
+                Err(e) => {
+                    kinds.push(e.kind());
+                    log.push(format!("accept: {e} ({:?})", e.raw_os_error()));
+                }
             }
         }
         drop(done);
@@ -529,6 +533,11 @@ mod windows {
         assert!(
             served,
             "the second client was never served; second client: {client:?}; accepts: {log:?}"
+        );
+        // Dyno's helper goes on at once after this kind, so a client that left must have no other.
+        assert!(
+            kinds.iter().all(|k| *k == std::io::ErrorKind::BrokenPipe),
+            "{kinds:?}"
         );
     }
 }

@@ -10,6 +10,7 @@
 
 ### Security
 
+- Any account on the computer could stop the administrator helper by connecting to it and leaving at once, about fifty times in a row (Windows). The helper no longer counts such a client as its own failure.
 - A damaged or crafted location database could make Dyno use very large amounts of memory and processor time while it opened the file or looked up an address (RUSTSEC-2026-0712, in the `maxminddb` library). The library is updated to 0.33.0, which puts limits on what one read may expand; a file over them is refused or answers nothing.
 
 ## [1.2.0] - 2026-11-21
