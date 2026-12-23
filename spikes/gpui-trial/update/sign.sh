@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# sign.sh <file> <private key file>: the .sig next to a package, in Tauri's format, with the throwaway key (empty password).
+set -euo pipefail
+file=$1 key=$2
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+( cd "$root" && TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$key" "$file" )

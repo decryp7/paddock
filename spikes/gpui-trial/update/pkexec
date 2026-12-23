@@ -1,0 +1,5 @@
+#!/bin/sh
+# A stand-in for pkexec in a container that has none: it runs its arguments as the current user (the job is root). The real
+# prompt of polkit is NOT MEASURED by the update proof.
+echo "pkexec stand-in: $*" >> "${PKEXEC_LOG:-/dev/null}"
+exec "$@"

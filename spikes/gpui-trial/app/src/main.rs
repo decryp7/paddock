@@ -46,6 +46,8 @@ fn args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "--hidden" => a.hidden = true,
+            // The old Tauri demo of the update proof starts this program again with the arguments it was started with.
+            "--update-now" => {}
             other => {
                 return Err(format!(
                     "unknown argument {other}; known: --data <folder>, --hidden, --selftest <name>, --write-events <rows> <file>"
@@ -70,10 +72,28 @@ fn write_events(rows: u64, path: &str) -> Result<(), String> {
 
 /// `Paddock trial data` beside the `.app` (or beside the program): deleting the folder they are in removes everything.
 fn default_data() -> Result<PathBuf, String> {
+    // The update proof (docs: brief G1, proof 2): built as the demo it replaces, this program keeps its data where the demo kept it.
+    if let Some(id) = option_env!("TRIAL_DATA_ID") {
+        return demo_data(id);
+    }
     let exe = std::env::current_exe().map_err(|e| format!("the program's own place is unknown: {e}"))?;
     let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
     let beside = bundle.unwrap_or(&exe).parent().ok_or("the program has no folder")?;
     Ok(beside.join("Paddock trial data"))
+}
+
+/// Where Tauri puts `app_data_dir()` for the identifier `id`: the folder the demo being replaced already uses.
+fn demo_data(id: &str) -> Result<PathBuf, String> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = var("HOME");
+    let base = if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        var("APPDATA")
+    } else {
+        var("XDG_DATA_HOME").or_else(|| home.map(|h| h.join(".local/share")))
+    };
+    Ok(base.ok_or("no home folder to find the data folder in")?.join(id))
 }
 
 struct FileLog(Mutex<File>);
