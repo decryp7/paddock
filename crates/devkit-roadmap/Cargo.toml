@@ -25,3 +25,8 @@ toml = "0.9"
 # The never-panics test of every crate that parses text (conformance C36), and git repositories copied from one template.
 paddock-testkit = { workspace = true }
 tempfile = "3"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root. `names.rs` walks the crate's own folder.
+test-reads = ["crates/devkit-roadmap/**"]
