@@ -1,9 +1,16 @@
-//! The record of the programs a step ran: one CLEF line (one JSON object) per event, in the file [`FILE`] (ADR 0118, amendment of
-//! 2026-12-22). This is the contract between the launcher that writes it and the views that read it; it starts and writes nothing.
+//! The record of the programs a step ran: one CLEF line (one JSON object) per event (ADR 0118, amendment of 2026-12-22). This is the
+//! contract between the launcher that writes it and the views that read it; it starts and writes nothing.
 //!
-//! - **One launcher writes one step.** Its lines open with `step.start` and close with `record.end`, which counts the lines before it. The
-//!   steps of a job follow one another in the file and never mix: a launcher that runs beside another writes a file of its own.
-//! - **The reader is strict** ([`Line::parse`], [`read::read_all`]). Every line carries the format version [`V`]. A record of another version
+//! - **One launcher writes one step into one file of its own,** [`file_of`]: `<folder>/<TraceId>/programs-<SpanId of the step>.clef`. A launcher
+//!   inside another, or beside it, has another span and so another file; nothing is ever appended to a file that exists. The file opens with
+//!   `step.start` and closes with `record.end`, which counts the lines before it. Between them the lines need not be in the order of `@t`.
+//! - **A run is the folder of its `TraceId`** ([`read::read_folder`]). Folders of other runs beside it are not looked at.
+//! - **A program can stand in two files:** a launcher also sees what a launcher inside it started, under the same `SpanId`. It is counted
+//!   once, in the innermost whole step ([`read::RunRecord::programs`]). The numbers of a `step.end` cover everything below the step, so
+//!   steps inside one another are never added up.
+//! - **Every start has its end.** A program's end is written exactly when its start was ([`Room`]); one that is left to run ends as
+//!   `released`. A step with a start or an end alone is not whole.
+//! - **The reader is strict** ([`Line::parse`], [`read::read_step`]). Every line carries the format version [`V`]. A file of another version
 //!   is refused as a whole, naming both versions. An unknown event, an unknown key, a missing key or a value of the wrong kind
 //!   refuses that line, and its step is then not whole. So a misspelled key is an error on the first run, not a view that says "not
 //!   measured" for ever. A new event or key raises [`V`].
@@ -11,29 +18,29 @@
 //!   is itself an answer and stands only in `Job`, `ParentSpanId`, `Signal`, `EndedBy`, `ReusedFrom` and `Reason`.
 //! - **Never in a line:** arguments, paths, variables. A program is written only through [`Program::of`], which knows the settings' list and
 //!   writes [`OTHER`] for the rest; a [`Slug`] holds no dot, so no address; a [`Key`] is a hash; a reason comes from a closed list. `Job` and
-//!   `Step` are text a person wrote: a [`Title`] refuses the marks of a command, a path or an address, but it cannot know a secret word, so
-//!   a step's title is the name given to the launcher, never its command ([`Title::given`]).
-//! - **The size is bounded by dropping, never by refusing** ([`Room`]): a step has a share of the file, and only the lines of its programs,
-//!   samples and facts are left out, counted in `Dropped`.
+//!   `Step` are text a person wrote: in a [`Title`] a word with the marks of a command, a path or an address is replaced by `?`, but it cannot
+//!   know a secret word, so a step's title is the name given to the launcher, never its command ([`Title::given`]).
+//! - **The size is bounded by dropping, never by refusing** ([`Room`]): the lines of programs, samples and facts have a share of
+//!   the file each, and what does not fit is left out and counted in `Dropped`.
 
 mod keys;
 pub mod read;
 
 use crate::timefmt::{parse_rfc3339_micros, rfc3339_micros};
 use keys::{Keys, Out};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
-/// The record's name, inside a job's record artifact and in a local run's folder.
-pub const FILE: &str = "programs.clef";
 /// The format version, the key `V` of every line.
 pub const V: u64 = 1;
-/// The largest record a reader takes. A writer keeps below it with [`Room`].
+/// The largest file a reader takes. A writer keeps below it with [`Room`].
 pub const MAX_BYTES: usize = 2 << 20;
 /// The longest line, its line break not counted.
 pub const MAX_LINE: usize = 4096;
 /// The program name written for a program the settings do not list.
 pub const OTHER: &str = "other";
-/// The title written when a step or job was given none, or one a [`Title`] cannot hold.
+/// The title written when a step or job was given none, or one of which no word can be kept.
 pub const UNNAMED: &str = "unnamed";
 
 /// `1` switches the recording on. Unset or anything else: the launcher only starts the command.
@@ -45,7 +52,21 @@ pub const PARENT_ID_VAR: &str = "DEVKIT_PARENT_ID";
 /// The file a tool appends its [`FactLine`]s to. The launcher makes one for each step. Unset: the tool writes nothing.
 pub const FACTS_FILE_VAR: &str = "DEVKIT_FACTS_FILE";
 
-/// Why a line, or a whole record, was not taken.
+/// The file of the step `span` of the run `trace`. An [`Id`] is a plain name, so it stays in `folder`. The launcher makes it new; when it is
+/// there already, or cannot be made, the step runs and is not recorded.
+pub fn file_of(folder: &Path, trace: &Id, span: &Id) -> PathBuf {
+    folder
+        .join(trace.as_str())
+        .join(format!("programs-{}.clef", span.as_str()))
+}
+
+/// The step whose file has this name; `None` for another file, `Some(None)` for a record's file with no usable span.
+fn span_of(file_name: &str) -> Option<Option<Id>> {
+    let span = file_name.strip_prefix("programs-")?.strip_suffix(".clef")?;
+    Some(Id::new(span))
+}
+
+/// Why a line, or a whole file, was not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// Written in another version of the format.
@@ -135,7 +156,7 @@ words! {
 }
 
 words! {
-    /// What the judge found. In report mode the program goes on, so `silence` and `spin` also stand beside an outcome of its own.
+    /// What the judge found. In report mode the program goes on, so every word also stands beside an outcome of its own.
     Judged {
         /// Working all the time.
         Alive = "alive",
@@ -143,6 +164,11 @@ words! {
         Silence = "silence",
         /// Processor time over the limit with no output, reading or writing.
         Spin = "spin",
+        /// Silent for longer than the limit, and proven to wait for a lock. A proof is one of two things that still hold at the look:
+        /// throttle's own status says that the program waits in its queue, or the last thing the program printed is cargo's line
+        /// "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason
+        /// to end the program: the job's own limit ends a wait that never does.
+        Waiting = "waiting",
     }
 }
 
@@ -229,57 +255,97 @@ words! {
     }
 }
 
-/// The lines a step always writes: `step.start`, `step.end` and `record.end`, each as long as a line can be.
+/// Room for the lines a step always writes: `step.start`, `step.end` and `record.end`, each as long as a line can be.
 const OWN: usize = 3 * (MAX_LINE + 1);
-/// The steps of one file whose own lines always have room.
-pub const STEPS: usize = 40;
+/// The most a `program.end` is longer than its `program.start`: both have the same place, and the rest of an end is numbers and words.
+const END_MORE: usize = 1024;
 
-/// What one step may still write. Its own three lines always fit; the lines of its programs, its samples and its facts are left out when
-/// its share is used, and the launcher counts them in `Dropped`. So a step that starts thousands of programs loses some of them, never
-/// its result, and takes no room from the steps after it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a launcher may still write into its file. Asked for every line, before it is handed to a writer, so that `Lines` and `Dropped`
+/// together are everything that was offered. The lines of programs, of samples and of facts have a share each: a step that starts thousands
+/// of programs loses some of them, never its result, a sample or a fact.
+#[derive(Debug)]
 pub struct Room {
-    share: usize,
     programs: usize,
+    samples: usize,
+    facts: usize,
+    /// The programs whose start was written, with the room kept for their end.
+    open: BTreeMap<Id, usize>,
+    lines: u64,
+    dropped: u64,
+}
+
+impl Default for Room {
+    /// The room of a new file.
+    fn default() -> Room {
+        let share = (MAX_BYTES - OWN) / 8;
+        Room {
+            programs: 6 * share,
+            samples: share,
+            facts: share,
+            open: BTreeMap::new(),
+            lines: 0,
+            dropped: 0,
+        }
+    }
 }
 
 impl Room {
-    /// The room of a step whose record begins after `file` bytes: half of what is free beside the own lines of [`STEPS`] steps. `None`
-    /// when not even its own lines fit: the step is then not recorded.
-    pub fn after(file: usize) -> Option<Room> {
-        (file + OWN <= MAX_BYTES).then(|| {
-            let share = MAX_BYTES.saturating_sub(STEPS * OWN + file) / 2;
-            // Programs stop first, so that samples and facts go on.
-            Room {
-                share,
-                programs: share / 4 * 3,
-            }
-        })
-    }
-
-    /// Whether this line is written. Asked once for each line; `text` is [`Line::text`].
-    pub fn takes(&mut self, event: &Event, text: &str) -> bool {
+    /// Whether this line is written; asked once for each. `text` is [`Line::text`]. A start takes the room of its end with it, so the end
+    /// is written exactly when the start was, however late it comes.
+    pub fn takes(&mut self, line: &Line, text: &str) -> bool {
         let size = text.len() + 1;
-        let program = match event {
-            Event::StepStart(..) | Event::StepEnd(_) | Event::RecordEnd { .. } => return true,
-            Event::ProgramStart(_) | Event::ProgramEnd(_) => size,
-            Event::Sample(_) | Event::Fact(_) => 0,
+        let fits = |left: &mut usize, size: usize| {
+            let fits = size <= *left;
+            *left -= if fits { size } else { 0 };
+            fits
         };
-        let fits = size <= self.share && program <= self.programs;
-        if fits {
-            self.share -= size;
-            self.programs -= program;
-        }
-        fits
+        let span = &line.place.span;
+        let taken = match &line.event {
+            Event::StepStart(..) | Event::StepEnd(_) => true,
+            // Counts the lines before it, not itself.
+            Event::RecordEnd { .. } => return true,
+            Event::ProgramStart(_) => {
+                let end = size + END_MORE;
+                let taken = !self.open.contains_key(span) && fits(&mut self.programs, size + end);
+                if taken {
+                    self.open.insert(span.clone(), end);
+                }
+                taken
+            }
+            Event::ProgramEnd(_) => match self.open.remove(span) {
+                Some(kept) => {
+                    self.programs += kept.saturating_sub(size);
+                    true
+                }
+                None => false,
+            },
+            Event::Sample(_) => fits(&mut self.samples, size),
+            Event::Fact(_) => fits(&mut self.facts, size),
+        };
+        *(if taken {
+            &mut self.lines
+        } else {
+            &mut self.dropped
+        }) += 1;
+        taken
     }
-}
 
-/// What a launcher writes before its first line into a file whose last byte is `last`: a line break when an earlier launcher was ended in
-/// the middle of a line, so that the broken line stays that step's.
-pub fn before_first_line(last: Option<u8>) -> &'static str {
-    match last {
-        None | Some(b'\n') => "",
-        Some(_) => "\n",
+    /// Counts lines that never became one of the record: the refused ones of the facts file ([`read::Facts::lost`]).
+    pub fn lost(&mut self, lines: u64) {
+        self.dropped += lines;
+    }
+
+    /// The programs whose start was written and whose end is still due. Each gets one before `step.end`, `released` when it is left to run.
+    pub fn open(&self) -> impl Iterator<Item = &Id> {
+        self.open.keys()
+    }
+
+    /// The last line's event: what was written and what was not.
+    pub fn end(&self) -> Event {
+        Event::RecordEnd {
+            lines: self.lines,
+            dropped: self.dropped,
+        }
     }
 }
 
@@ -307,8 +373,11 @@ macro_rules! text {
 }
 
 text! {
-    /// An id: `TraceId`, `SpanId`, `ParentSpanId`, `ReusedFrom`. ASCII letters, digits, `.`, `_`, `-`.
-    Id, 128, |t| t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    /// An id: `TraceId`, `SpanId`, `ParentSpanId`, `ReusedFrom`. ASCII letters, digits, `.`, `_`, `-`, with a letter or digit at both ends:
+    /// it names a folder and a file on every system ([`file_of`]). What stands in it is its maker's business.
+    Id, 128, |t| t.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && t.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 text! {
     /// The plain name of a service or a kind of key: lower-case words with hyphens, each begins with a letter and has at most 20
@@ -328,8 +397,11 @@ text! {
 }
 
 /// Whether a word may stand in a [`Title`]. A dot or a colon only ends a word (`172.16.1.1`, `host.net` and `http://` do not pass), and a
-/// slash stands only between digits (`2/3`).
+/// slash stands only between digits (`2/3`). `?` stands for a word that was refused.
 fn title_word(word: &str) -> bool {
+    if word == "?" {
+        return true;
+    }
     let plain = word.trim_end_matches(['.', ':', ')', ',']);
     let chars: Vec<char> = plain.chars().collect();
     let digit = |i: Option<usize>| {
@@ -351,11 +423,23 @@ fn title_word(word: &str) -> bool {
 }
 
 impl Title {
-    /// The title of a step or a job: the name it was given, [`UNNAMED`] when it was given none or one that does not fit. Never the
-    /// command in its place.
+    /// The title of a step or a job: the name it was given, with `?` for each word a title cannot hold (`Build ./dev` is `Build ?`) and
+    /// for what is past its length. [`UNNAMED`] when nothing was given or no word is left. Never the command in its place. A view that
+    /// compares a record with the job's list of steps sends the names of the list through here too.
     pub fn given(name: Option<&str>) -> Title {
-        name.and_then(Title::new)
-            .unwrap_or_else(|| Title(UNNAMED.into()))
+        let mut title = String::new();
+        for word in name.unwrap_or_default().split_whitespace() {
+            let word = if title_word(word) { word } else { "?" };
+            let gap = if title.is_empty() { "" } else { " " };
+            // Two characters stay free for the last `?`.
+            if title.chars().count() + gap.len() + word.chars().count() > 198 {
+                title += " ?";
+                break;
+            }
+            title = title + gap + word;
+        }
+        let kept = title.split(' ').any(|w| !matches!(w, "" | "?"));
+        Title(if kept { title } else { UNNAMED.into() })
     }
 }
 
@@ -564,6 +648,42 @@ pub enum Fact {
     Reuse(Reuse),
     /// `service`.
     Service(Service),
+    /// `build`.
+    Build(Build),
+}
+
+/// What one build did, as its program told it. With the samples it says why the same build takes longer another time: more packages were
+/// built, or others used the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    /// The program that built.
+    pub program: Program,
+    /// Packages built.
+    pub built: Reading<u64>,
+    /// Packages taken from the build folder as they were.
+    pub fresh: Reading<u64>,
+    /// Why the first of the built ones was not fresh.
+    pub stale: Reading<Stale>,
+}
+
+words! {
+    /// Why a package had to be built.
+    Stale {
+        /// Nothing had to be.
+        Nothing = "nothing",
+        /// The build folder did not have it.
+        NotBuilt = "not built before",
+        /// One of its own files, or the time of one, changed.
+        Source = "source",
+        /// A package it needs was built.
+        Dependency = "dependency",
+        /// Flags, features, profile or compiler changed.
+        Settings = "settings",
+        /// A variable it reads changed.
+        Environment = "environment",
+        /// Another reason.
+        Other = "other",
+    }
 }
 
 /// One line of the facts file: a fact and its time. The launcher knows the place; a line that names one is refused.
@@ -588,13 +708,13 @@ pub enum Event {
     ProgramEnd(End),
     /// `sample`.
     Sample(Sample),
-    /// `reuse` or `service`.
+    /// `reuse`, `service` or `build`.
     Fact(Fact),
-    /// `record.end`: the last line of a step's record.
+    /// `record.end`: the last line of a file ([`Room::end`]).
     RecordEnd {
-        /// The lines before this one, from the step's `step.start` on.
+        /// The lines before this one.
         lines: u64,
-        /// The lines the writer left out (the size limit, a full queue, a refused fact).
+        /// The lines that were left out: past a share, an end whose start was left out, a refused fact.
         dropped: u64,
     },
 }
@@ -806,6 +926,7 @@ impl Fact {
         match self {
             Fact::Reuse(_) => "reuse",
             Fact::Service(_) => "service",
+            Fact::Build(_) => "build",
         }
     }
 
@@ -831,6 +952,12 @@ impl Fact {
                     Answer::Word(w) => o.text("Answer", w.word()),
                 }
             }
+            Fact::Build(b) => {
+                o.text("Program", b.program.as_str());
+                o.reading("Built", b.built);
+                o.reading("Fresh", b.fresh);
+                o.word_reading("Stale", b.stale.map(Stale::word));
+            }
         }
     }
 
@@ -853,6 +980,12 @@ impl Fact {
                 tries: k.small("Tries")?,
                 duration_ms: k.num("DurationMs")?,
                 answer: k.answer("Answer")?,
+            })),
+            "build" => Ok(Fact::Build(Build {
+                program: k.typed("Program", Program::read)?,
+                built: k.reading("Built")?,
+                fresh: k.reading("Fresh")?,
+                stale: k.word_reading("Stale", Stale::of)?,
             })),
             other => Err(Refusal::Event(keys::shown(other))),
         }

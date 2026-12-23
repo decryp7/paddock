@@ -2,19 +2,32 @@
 //! broken form of them is refused or "not whole", with its reason. The samples are written by hand after the format's text; no
 //! recorder existed when they were made.
 
-use paddock_throttle::programs::read::{Facts, StepRecord, read_all, read_facts};
+use paddock_throttle::programs::read::*;
 use paddock_throttle::programs::*;
 use paddock_throttle::timefmt::{parse_rfc3339_micros, rfc3339_micros};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use std::path::Path;
 
 const LINUX: &str = include_str!("../fixtures/programs/linux.clef");
+const SECOND: &str = include_str!("../fixtures/programs/linux-second.clef");
 const WINDOWS: &str = include_str!("../fixtures/programs/windows.clef");
 const MACOS: &str = include_str!("../fixtures/programs/macos.clef");
 const FACTS: &str = include_str!("../fixtures/programs/facts.clef");
 
-fn steps(text: &str) -> Vec<StepRecord> {
-    read_all(text.as_bytes()).expect("a record of this version")
+fn id(text: &str) -> Id {
+    Id::new(text).unwrap_or_else(|| panic!("{text}"))
+}
+
+/// The step of a file named by the ids of its first line that can be read.
+fn read(text: &str) -> Result<StepRecord, String> {
+    let first = text.lines().find_map(|l| Line::parse(l.as_bytes()).ok());
+    let (trace, span) = first.map_or((id("t"), id("s")), |l| (l.place.trace, l.place.span));
+    read_step(&trace, &span, text.as_bytes())
+}
+
+fn step(text: &str) -> StepRecord {
+    read(text).expect("a record of this version")
 }
 
 /// Line `n` (from 0) of a sample with `change` made to its object.
@@ -30,7 +43,12 @@ fn refused(line: &str) -> Refusal {
 
 #[test]
 fn every_line_of_the_samples_reads_back_as_it_was_written() {
-    for (name, text) in [("linux", LINUX), ("windows", WINDOWS), ("macos", MACOS)] {
+    for (name, text) in [
+        ("linux", LINUX),
+        ("second", SECOND),
+        ("windows", WINDOWS),
+        ("macos", MACOS),
+    ] {
         for (n, l) in text.lines().enumerate() {
             let line =
                 Line::parse(l.as_bytes()).unwrap_or_else(|e| panic!("{name} line {}: {e}", n + 1));
@@ -41,28 +59,23 @@ fn every_line_of_the_samples_reads_back_as_it_was_written() {
             assert_eq!(got, want, "{name} line {}", n + 1);
             assert_eq!(Line::parse(line.text().as_bytes()), Ok(line));
         }
-        assert!(steps(text).iter().all(StepRecord::whole), "{name}");
+        assert_eq!(step(text).why, None, "{name}");
     }
 }
 
 #[test]
-fn a_record_is_read_step_by_step() {
-    let s = steps(LINUX);
-    assert_eq!(
-        s.iter()
-            .map(|s| (s.lines.len(), s.dropped))
-            .collect::<Vec<_>>(),
-        [(8, 0), (2, 3)]
-    );
-    let Event::ProgramEnd(e) = &steps(WINDOWS)[0].lines[4].event else {
+fn a_step_is_read_from_its_file() {
+    let of = |text| (step(text).lines.len(), step(text).dropped);
+    assert_eq!((of(LINUX), of(SECOND)), ((8, 0), (3, 3)));
+    let Event::ProgramEnd(e) = &step(WINDOWS).lines[4].event else {
         panic!("not an end")
     };
     assert_eq!(
         (e.left, e.outcome),
         (Left::Code(-1_073_741_819), Outcome::Failed)
     );
-    let mac = steps(MACOS);
-    let Event::ProgramEnd(e) = &mac[0].lines[6].event else {
+    let mac = step(MACOS);
+    let Event::ProgramEnd(e) = &mac.lines[6].event else {
         panic!("not an end")
     };
     assert_eq!(
@@ -87,34 +100,26 @@ fn an_unknown_key_event_or_word_is_refused_by_name() {
     assert_eq!(refused(&word), Refusal::Value("Outcome"));
     let gone = changed(LINUX, 7, |o| drop(o.remove("CpuMs")));
     assert_eq!(refused(&gone), Refusal::Missing("CpuMs"));
-    // Each makes its own step not whole and leaves the other one alone.
     for bad in [key, event] {
-        let s = steps(&LINUX.replacen(LINUX.lines().next().unwrap(), &bad, 1));
-        assert!(!s[0].whole() && s[1].whole(), "{s:?}");
+        let why = step(&LINUX.replacen(LINUX.lines().next().unwrap(), &bad, 1)).why;
         assert!(
-            s[0].why.as_ref().unwrap().starts_with("line 1: unknown "),
-            "{:?}",
-            s[0].why
+            why.as_ref().unwrap().starts_with("line 1: unknown "),
+            "{why:?}"
         );
     }
 }
 
 #[test]
-fn another_version_refuses_the_whole_record_naming_both() {
-    let two = changed(LINUX, 9, |o| {
+fn another_version_refuses_the_whole_file_naming_both() {
+    let two = changed(LINUX, 7, |o| {
         o.insert("V".into(), json!(2));
         // Version 2 may hold anything: the version is judged first.
         o.insert("New".into(), json!(true));
     });
     assert_eq!(refused(&two), Refusal::Version(2));
-    let e = read_all(
-        LINUX
-            .replacen(LINUX.lines().nth(9).unwrap(), &two, 1)
-            .as_bytes(),
-    )
-    .unwrap_err();
+    let e = read(&LINUX.replacen(LINUX.lines().nth(7).unwrap(), &two, 1)).unwrap_err();
     assert!(
-        e.contains("line 10") && e.contains("version 2") && e.contains("version 1"),
+        e.contains("line 8") && e.contains("version 2") && e.contains("version 1"),
         "{e}"
     );
     let none = changed(LINUX, 0, |o| drop(o.remove("V")));
@@ -141,7 +146,7 @@ fn values_that_contradict_each_other_are_refused() {
     let cases = [
         (LINUX, 7, "Signal", json!(9), "ExitCode"),
         (LINUX, 7, "ExitCode", json!(101), "Outcome"),
-        (LINUX, 10, "ExitCode", json!(0), "Outcome"),
+        (SECOND, 2, "ExitCode", json!(0), "Outcome"),
         (LINUX, 6, "Outcome", json!("ok"), "Outcome"),
         (LINUX, 6, "Outcome", json!("failed"), "Outcome"),
         (LINUX, 6, "Outcome", json!("released"), "Outcome"),
@@ -152,6 +157,8 @@ fn values_that_contradict_each_other_are_refused() {
         (LINUX, 0, "Kind", json!("tests"), "Kind"),
         (LINUX, 7, "EndedBy", json!("judge"), "EndedBy"),
         (MACOS, 4, "Judged", json!("alive"), "Judged"),
+        (MACOS, 4, "Judged", json!("waiting"), "Judged"),
+        (SECOND, 1, "Stale", json!("file x"), "Stale"),
         (LINUX, 3, "Reason", json!("too old"), "Reason"),
         (LINUX, 4, "ReusedFrom", json!("ci-1"), "ReusedFrom"),
         (LINUX, 4, "Reason", Value::Null, "Reason"),
@@ -167,6 +174,14 @@ fn values_that_contradict_each_other_are_refused() {
         let line = changed(text, n, |o| drop(o.insert(key.into(), value.clone())));
         assert_eq!(refused(&line), Refusal::Value(blamed), "{key} = {value}");
     }
+    // A wait for a lock is a finding of its own; only it never ends a program (the case above).
+    let waiting = changed(LINUX, 7, |o| {
+        drop(o.insert("Judged".into(), json!("waiting")))
+    });
+    let Event::StepEnd(e) = Line::parse(waiting.as_bytes()).unwrap().event else {
+        panic!("not an end")
+    };
+    assert_eq!(e.judge.found, Ok(Judged::Waiting));
     let signal = changed(LINUX, 7, |o| {
         o.insert("ExitCode".into(), Value::Null);
         o.insert("Signal".into(), json!(9));
@@ -236,7 +251,7 @@ fn a_service_has_a_plain_name_and_never_an_address_or_a_token() {
 }
 
 #[test]
-fn a_title_is_a_name_and_a_command_a_path_or_an_address_becomes_unnamed() {
+fn a_title_keeps_its_words_and_puts_a_mark_for_a_path_an_address_or_a_setting() {
     for good in [
         "Tests with the optional features off",
         "crate (ubuntu-latest, 1/3)",
@@ -246,30 +261,52 @@ fn a_title_is_a_name_and_a_command_a_path_or_an_address_becomes_unnamed() {
     ] {
         assert_eq!(Title::given(Some(good)).as_str(), good);
     }
-    let token = "x a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
-    for bad in [
-        "curl -H Bearer 192.0.2.7",
-        "./run crates fmt",
-        "npm run build",
-        "cat /etc/hosts",
-        "to host.example",
-        "ask 192.0.2.7",
-        "TOKEN=abc",
-        "C:\\tools",
-        "echo $HOME",
-        "two\nlines",
-        token,
-        "",
+    let token = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
+    for (bad, want) in [
+        ("Build ./dev", "Build ?"),
+        ("Run ./.gitea/actions/setup-rust", "Run ?"),
+        ("cat /etc/hosts now", "cat ? now"),
+        ("to host.example", "to ?"),
+        ("ask 192.0.2.7", "ask ?"),
+        ("TOKEN=abc", UNNAMED),
+        ("C:\\tools", UNNAMED),
+        ("echo $HOME", "echo ?"),
+        ("two\nlines", "two lines"),
+        (token, UNNAMED),
+        ("", UNNAMED),
+        // No mark of a command: only the caller can keep it out, and the contract says so.
+        ("npm run build", "npm run build"),
     ] {
-        // `npm run build` has no mark of a command: only the caller can keep it out, and the contract says so.
-        let want = if bad == "npm run build" { bad } else { UNNAMED };
-        assert_eq!(Title::given(Some(bad)).as_str(), want, "{bad}");
-        if want == UNNAMED {
+        let title = Title::given(Some(bad));
+        assert_eq!(title.as_str(), want, "{bad}");
+        assert_eq!(Title::given(Some(want)), title, "a title given again stays");
+        assert_eq!(Title::new(want), Some(title));
+        if bad != want {
             let line = changed(LINUX, 0, |o| drop(o.insert("Step".into(), json!(bad))));
             assert_eq!(refused(&line), Refusal::Value("Step"), "{bad}");
         }
     }
     assert_eq!(Title::given(None).as_str(), UNNAMED);
+    let long = Title::given(Some(&"word ".repeat(90)));
+    assert!(long.as_str().ends_with("word ?") && Title::new(long.as_str()) == Some(long.clone()));
+    assert!((190..=200).contains(&long.as_str().len()));
+}
+
+#[test]
+fn an_id_is_a_plain_name_of_a_folder_and_a_file() {
+    let (trace, span) = (id("ci-12001-1-crates"), id("4100-1766484000000250-1"));
+    let file = file_of(Path::new("records"), &trace, &span);
+    let want = [
+        "records",
+        "ci-12001-1-crates",
+        "programs-4100-1766484000000250-1.clef",
+    ];
+    assert_eq!(file.iter().collect::<Vec<_>>(), want);
+    for bad in [".", "..", "a.", ".a", "-a", "a/b", "a\\b", "c:", ""] {
+        assert_eq!(Id::new(bad), None, "{bad}");
+        let line = changed(LINUX, 0, |o| drop(o.insert("TraceId".into(), json!(bad))));
+        assert_eq!(refused(&line), Refusal::Value("TraceId"), "{bad}");
+    }
 }
 
 /// The sample with the lines of `at` replaced, taken out (`None`) or, in `after`, followed by another line.
@@ -295,6 +332,7 @@ fn a_step_is_whole_only_with_one_end_and_nothing_of_another_step() {
     let with = |n: usize, key: &str, value: Value| {
         changed(LINUX, n, |o| drop(o.insert(key.into(), value.clone())))
     };
+    let other = |n: usize, key: &str, value: Value| edited(n, Some(with(n, key, value)), None);
     let cases = [
         (
             "no end",
@@ -312,190 +350,342 @@ fn a_step_is_whole_only_with_one_end_and_nothing_of_another_step() {
             "after `step.end`",
         ),
         (
+            "two starts",
+            counting(&edited(0, Some(line(0)), Some(line(0))), 9),
+            "second `step.start`",
+        ),
+        (
+            "a line after all",
+            edited(8, Some(line(8)), Some(line(2))),
+            "after `record.end`",
+        ),
+        (
+            "another run",
+            other(2, "TraceId", json!("ci-11999-1-ui")),
+            "line 3: `TraceId`",
+        ),
+        (
             "another step",
-            edited(2, Some(with(2, "Step", json!("Lint"))), None),
+            other(2, "Step", json!("Lint")),
             "line 3: `Step`",
         ),
-        (
-            "another job",
-            edited(1, Some(with(1, "Job", json!("ui"))), None),
-            "line 2: `Job`",
-        ),
+        ("another job", other(1, "Job", json!("ui")), "line 2: `Job`"),
         (
             "another span",
-            edited(2, Some(with(2, "SpanId", json!("s2"))), None),
+            other(2, "SpanId", json!("s2")),
             "line 3: `SpanId`",
         ),
         (
             "a program in the step's span",
-            edited(1, Some(with(1, "SpanId", json!("s1"))), None),
+            other(1, "SpanId", json!("s1")),
             "line 2: `SpanId`",
         ),
         (
             "another parent",
-            edited(3, Some(with(3, "ParentSpanId", json!("p"))), None),
+            other(3, "ParentSpanId", json!("p")),
             "line 4: `ParentSpanId`",
         ),
         (
             "another step's record.end",
-            edited(8, Some(with(8, "SpanId", json!("s2"))), None),
+            other(8, "SpanId", json!("s2")),
             "line 9: `SpanId`",
         ),
         (
             "a start from nowhere",
             edited(0, Some(line(2)), None),
-            "no `step.start`",
+            "not begin with `step.start`",
+        ),
+        (
+            "a start alone",
+            counting(&edited(6, None, None), 7),
+            "s1.1 has no end",
+        ),
+        (
+            "an end alone",
+            counting(&edited(1, None, None), 7),
+            "s1.1 ends without a start",
+        ),
+        (
+            "a program ends twice",
+            counting(&edited(6, Some(line(6)), Some(line(6))), 9),
+            "s1.1 ends twice",
+        ),
+        (
+            "a program starts twice",
+            counting(&edited(1, Some(line(1)), Some(line(1))), 9),
+            "s1.1 starts twice",
+        ),
+        (
+            "an end below another",
+            other(6, "ParentSpanId", json!("s9")),
+            "s1.1 has another parent",
         ),
     ];
     for (name, text, says) in cases {
-        let s = steps(&text);
-        let why = s[0].why.clone().unwrap_or_else(|| panic!("{name}: whole"));
+        let why = step(&text).why.unwrap_or_else(|| panic!("{name}: whole"));
         assert!(why.contains(says), "{name}: {why}");
-        assert!(
-            s.last().unwrap().whole() && s.len() == 2,
-            "{name}: the second step is untouched"
-        );
     }
 }
 
 #[test]
-fn a_file_with_lines_of_two_runs_is_refused() {
-    let other = |n: usize| {
-        changed(LINUX, n, |o| {
-            drop(o.insert("TraceId".into(), json!("ci-11999-1-ui")))
-        })
-    };
-    let one = edited(2, Some(other(2)), None);
-    let second_step: String = LINUX
+fn a_file_belongs_to_the_run_and_the_step_in_its_name() {
+    let (trace, span) = (id("ci-12001-1-crates"), id("s1"));
+    let why = |t: &Id, s: &Id| read_step(t, s, LINUX.as_bytes()).unwrap().why;
+    assert_eq!(why(&trace, &span), None);
+    assert!(why(&id("ci-1"), &span).unwrap().contains("`TraceId`"));
+    assert!(why(&trace, &id("s2")).unwrap().contains("`SpanId`"));
+}
+
+/// Puts `text` where a launcher would, with its run, span and parent changed.
+fn put(folder: &Path, text: &str, (trace, span, parent): (&str, &str, Option<&str>)) {
+    let all: String = text
         .lines()
-        .take(9)
-        .map(|l| format!("{l}\n"))
-        .chain((9..12).map(|n| other(n) + "\n"))
+        .map(|l| {
+            let mut l = Line::parse(l.as_bytes()).unwrap();
+            let program = matches!(l.event, Event::ProgramStart(_) | Event::ProgramEnd(_));
+            l.place.trace = id(trace);
+            if program {
+                l.place.parent = Some(id(span));
+            } else {
+                (l.place.span, l.place.parent) = (id(span), parent.map(id));
+            }
+            l.text() + "\n"
+        })
         .collect();
-    for (text, at) in [(one, "line 3"), (second_step, "line 10")] {
-        let e = read_all(text.as_bytes()).unwrap_err();
+    let file = file_of(folder, &id(trace), &id(span));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, all).unwrap();
+}
+
+#[test]
+fn a_run_is_read_from_the_files_of_its_launchers_and_no_other_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    // One launcher inside another, one beside them, and what an earlier job left.
+    put(at, LINUX, ("ci-2-1-crates", "a", None));
+    put(at, LINUX, ("ci-2-1-crates", "a-in", Some("a")));
+    put(at, SECOND, ("ci-2-1-crates", "b", None));
+    put(at, LINUX, ("ci-1-1-crates", "old", None));
+    let run = read_folder(at, &id("ci-2-1-crates")).unwrap();
+    let spans: Vec<&str> = run
+        .steps
+        .iter()
+        .map(|s| s.place().unwrap().span.as_str())
+        .collect();
+    assert_eq!((spans, &run.refused[..]), (vec!["a", "a-in", "b"], &[][..]));
+    assert!(run.steps.iter().all(StepRecord::whole));
+    // Both launchers of the nested pair saw the program `s1.1`: the inner one has it, and it is counted once.
+    let programs = run.programs();
+    assert_eq!(programs.len(), 1);
+    assert_eq!(
+        (
+            programs[0].step.span.as_str(),
+            programs[0].place.span.as_str()
+        ),
+        ("a-in", "s1.1")
+    );
+
+    // The inner record is cut: the outer one still knows the program.
+    let inner = file_of(at, &id("ci-2-1-crates"), &id("a-in"));
+    let text = std::fs::read_to_string(&inner).unwrap();
+    std::fs::write(&inner, &text[..text.len() / 2]).unwrap();
+    let run = read_folder(at, &id("ci-2-1-crates")).unwrap();
+    assert_eq!(run.programs()[0].step.span.as_str(), "a");
+
+    assert!(
+        read_folder(at, &id("ci-3-1-crates"))
+            .unwrap_err()
+            .contains("no record")
+    );
+}
+
+#[test]
+fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path();
+    let trace = id("ci-2-1-crates");
+    put(at, LINUX, ("ci-2-1-crates", "a", None));
+    let file = |span: &str| file_of(at, &trace, &id(span));
+    std::fs::write(file("empty"), "").unwrap();
+    std::fs::write(file("large"), vec![b' '; MAX_BYTES + 1]).unwrap();
+    std::fs::write(file("newer"), LINUX.replace("\"V\":1", "\"V\":2")).unwrap();
+    std::fs::create_dir(file("folder")).unwrap();
+    let folder = at.join("ci-2-1-crates");
+    std::fs::write(folder.join("programs-..clef"), LINUX).unwrap();
+    std::fs::write(folder.join("facts-a.clef"), FACTS).unwrap();
+    let run = read_folder(at, &trace).unwrap();
+    assert!(run.steps.len() == 1 && run.steps[0].whole());
+    let mut refused = run.refused;
+    refused.sort();
+    for (got, says) in refused.iter().zip([
+        "empty: ",
+        "folder: not a file",
+        "large: ",
+        "newer: line 1: ",
+        "no usable span",
+    ]) {
+        assert!(got.contains(says), "{refused:?}");
+    }
+    assert_eq!(refused.len(), 5, "{refused:?}");
+
+    for n in 0..MAX_FILES {
+        put(at, SECOND, ("ci-9-1-crates", &format!("s{n:04}"), None));
+    }
+    let full = || read_folder(at, &id("ci-9-1-crates")).unwrap();
+    assert_eq!((full().steps.len(), full().refused.len()), (MAX_FILES, 0));
+    put(at, SECOND, ("ci-9-1-crates", "s9998", None));
+    put(at, SECOND, ("ci-9-1-crates", "s9999", None));
+    assert_eq!(full().steps.len(), MAX_FILES);
+    assert!(
+        full().refused[0].starts_with("2 of 258 files are past"),
+        "{:?}",
+        full().refused
+    );
+}
+
+/// The lines a launcher has written: the ones [`Room`] took.
+#[derive(Default)]
+struct Written {
+    room: Room,
+    file: String,
+}
+
+impl Written {
+    fn put(&mut self, line: &Line) -> bool {
+        let text = line.text();
+        let taken = self.room.takes(line, &text);
+        if taken {
+            self.file += &(text + "\n");
+        }
+        taken
+    }
+
+    /// Line `n` of the sample, for program `span` when it is given.
+    fn line(n: usize, span: Option<&str>) -> Line {
+        let mut l = Line::parse(LINUX.lines().nth(n).unwrap().as_bytes()).unwrap();
+        if let Some(s) = span {
+            l.place.span = id(s);
+        }
+        l
+    }
+
+    fn close(mut self) -> StepRecord {
         assert!(
-            e.contains(at) && e.contains("ci-12001-1-crates") && e.contains("ci-11999-1-ui"),
-            "{e}"
+            self.put(&Written::line(7, None)),
+            "step.end always has room"
+        );
+        let end = Line {
+            event: self.room.end(),
+            ..Written::line(8, None)
+        };
+        assert!(self.put(&end), "record.end always has room");
+        assert!(self.file.len() <= MAX_BYTES, "{}", self.file.len());
+        let s = step(&self.file);
+        assert_eq!(s.why, None);
+        s
+    }
+}
+
+const START: usize = 1;
+const SAMPLE: usize = 2;
+const FACT: usize = 3;
+const END: usize = 6;
+
+#[test]
+fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
+    let mut w = Written::default();
+    assert!(w.put(&Written::line(0, None)) && w.put(&Written::line(START, Some("first"))));
+    let mut offered = 2;
+    for n in 0..3324 {
+        let span = format!("p{n}");
+        let started = w.put(&Written::line(START, Some(&span)));
+        assert_eq!(
+            w.put(&Written::line(END, Some(&span))),
+            started,
+            "{span}: an end goes with its start"
+        );
+        offered += 2;
+    }
+    assert_eq!(w.room.open().map(Id::as_str).collect::<Vec<_>>(), ["first"]);
+    assert!(
+        w.put(&Written::line(END, Some("first"))),
+        "the first program ends last"
+    );
+    let s = w.close();
+    let kept = s.lines.len() as u64;
+    assert!(
+        kept > 2_500 && s.dropped > 0,
+        "{kept} lines, {} left out",
+        s.dropped
+    );
+    assert_eq!(
+        kept + s.dropped,
+        offered + 2,
+        "every line is one of the two"
+    );
+    assert_eq!(
+        RunRecord {
+            steps: vec![s],
+            refused: vec![]
+        }
+        .programs()
+        .iter()
+        .filter(|p| p.place.span == id("first"))
+        .count(),
+        1
+    );
+}
+
+#[test]
+fn programs_that_all_run_at_once_keep_room_for_every_end() {
+    let mut w = Written::default();
+    w.put(&Written::line(0, None));
+    let started: Vec<String> = (0..5_000)
+        .map(|n| format!("p{n}"))
+        .filter(|s| w.put(&Written::line(START, Some(s))))
+        .collect();
+    assert!(started.len() > 500, "{}", started.len());
+    for s in &started {
+        assert!(w.put(&Written::line(END, Some(s))), "{s}");
+    }
+    assert!(
+        !w.put(&Written::line(END, Some("p4999"))),
+        "its start was left out"
+    );
+    w.close();
+}
+
+#[test]
+fn full_samples_or_programs_leave_room_for_a_fact_and_a_fact_for_them() {
+    let kinds = [START, SAMPLE, FACT];
+    for full in kinds {
+        let mut w = Written::default();
+        w.put(&Written::line(0, None));
+        let mut n = 0;
+        let mut next = |w: &mut Written, kind| {
+            n += 1;
+            let span = format!("p{n}");
+            let started = w.put(&Written::line(kind, (kind == START).then_some(&span)));
+            started && (kind != START || w.put(&Written::line(END, Some(&span))))
+        };
+        while next(&mut w, full) {}
+        for other in kinds.into_iter().filter(|k| *k != full) {
+            assert!(
+                next(&mut w, other),
+                "line {other} after a full share of line {full}"
+            );
+        }
+        assert!(
+            full != SAMPLE || w.file.lines().count() > 720,
+            "an hour of samples, one every 5 s"
+        );
+        w.room.lost(4);
+        assert_eq!(
+            w.close().dropped,
+            5,
+            "one line did not fit, four facts were refused"
         );
     }
-}
-
-#[test]
-fn a_launcher_ended_in_the_middle_of_a_line_does_not_hide_the_next_step() {
-    let second: String = LINUX.lines().skip(9).map(|l| format!("{l}\n")).collect();
-    let torn = &LINUX[..LINUX.lines().take(4).map(|l| l.len() + 1).sum::<usize>() + 60];
-    let joined =
-        |first: &str| format!("{first}{}{second}", before_first_line(first.bytes().last()));
-    let s = steps(&joined(torn));
-    assert_eq!(
-        s.iter().map(StepRecord::whole).collect::<Vec<_>>(),
-        [false, true],
-        "{s:?}"
-    );
-    let first: String = LINUX.lines().take(9).map(|l| format!("{l}\n")).collect();
-    assert_eq!(
-        joined(&first),
-        LINUX,
-        "no break is added after a whole line"
-    );
-    assert_eq!(before_first_line(None), "");
-}
-
-/// What a launcher writes for a step that starts `programs` programs and is looked at `samples` times.
-fn written(file: &mut String, step: usize, programs: usize, samples: usize) {
-    let mut room = Room::after(file.len()).expect("room for the step's own lines");
-    let sample_line = |n: usize| {
-        let mut l = Line::parse(LINUX.lines().nth(n).unwrap().as_bytes()).unwrap();
-        l.place.span = Id::new(&format!("s{step}")).unwrap();
-        l
-    };
-    let (mut lines, mut dropped) = (0, 0);
-    let mut put = |l: &Line| {
-        let text = l.text();
-        if room.takes(&l.event, &text) {
-            lines += 1;
-            *file += &(text + "\n");
-        } else {
-            dropped += 1;
-        }
-    };
-    put(&sample_line(0));
-    for n in 0..programs.max(samples) {
-        for at in [1, 6].into_iter().filter(|_| n < programs) {
-            let mut l = sample_line(at);
-            l.place.span = Id::new(&format!("s{step}.{n}")).unwrap();
-            put(&l);
-        }
-        if n < samples {
-            put(&sample_line(2));
-        }
-    }
-    put(&sample_line(7));
-    let mut end = sample_line(8);
-    end.event = Event::RecordEnd { lines, dropped };
-    *file += &(end.text() + "\n");
-}
-
-#[test]
-fn a_step_with_thousands_of_programs_loses_some_of_them_and_nothing_else() {
-    let mut file = String::new();
-    written(&mut file, 1, 3324, 700);
-    written(&mut file, 2, 5, 5);
-    let s = steps(&file);
-    assert!(
-        s.iter().all(StepRecord::whole),
-        "{:?}",
-        s.iter().map(|s| &s.why).collect::<Vec<_>>()
-    );
-    let count =
-        |s: &StepRecord, of: fn(&Event) -> bool| s.lines.iter().filter(|l| of(&l.event)).count();
-    let program = |e: &Event| matches!(e, Event::ProgramStart(_) | Event::ProgramEnd(_));
-    assert_eq!(
-        count(&s[0], |e| matches!(e, Event::Sample(_))),
-        700,
-        "samples go on"
-    );
-    let kept = count(&s[0], program);
-    assert!(
-        kept > 1000 && s[0].dropped == 2 * 3324 - kept as u64,
-        "{kept} kept, {} dropped",
-        s[0].dropped
-    );
-    assert_eq!(
-        (count(&s[1], program), s[1].dropped),
-        (10, 0),
-        "the next step has room"
-    );
-}
-
-#[test]
-fn every_step_of_a_job_full_of_large_ones_keeps_its_result() {
-    let mut file = String::new();
-    for step in 1..=STEPS {
-        written(&mut file, step, 3324, 100);
-    }
-    assert!(file.len() <= MAX_BYTES, "{}", file.len());
-    let s = steps(&file);
-    assert!(s.len() == STEPS && s.iter().all(StepRecord::whole));
-    assert_eq!(
-        Room::after(MAX_BYTES),
-        None,
-        "a step that cannot end is not begun"
-    );
-}
-
-#[test]
-fn programs_leave_room_for_the_samples_and_facts_after_them() {
-    let mut room = Room::after(0).expect("an empty file has room");
-    let line = |n: usize| Line::parse(LINUX.lines().nth(n).unwrap().as_bytes()).unwrap();
-    let (program, sample) = (line(1), line(2));
-    let mut fits = |l: &Line| room.takes(&l.event, &l.text());
-    let written = (0..MAX_BYTES).take_while(|_| fits(&program)).count();
-    assert!(written > 1_000 && !fits(&program), "{written}");
-    // An hour of samples, one every 5 s.
-    let samples = (0..720).filter(|_| fits(&sample)).count();
-    assert_eq!(samples, 720, "the programs took the room of the samples");
 }
 
 #[test]
@@ -526,69 +716,68 @@ fn the_longest_line_is_shorter_than_a_line_may_be() {
 }
 
 #[test]
-fn a_missing_line_a_missing_end_and_a_cut_file_are_not_whole() {
-    let without = |n: usize| {
-        let kept: Vec<&str> = LINUX
-            .lines()
-            .enumerate()
-            .filter(|(i, _)| *i != n)
-            .map(|(_, l)| l)
-            .collect();
-        kept.join("\n") + "\n"
-    };
-    let why = |text: &str| {
-        let s = steps(text);
-        assert!(
-            s.last().unwrap().whole(),
-            "the second step is untouched: {s:?}"
-        );
-        s[0].why.clone().expect("not whole")
-    };
-    assert!(
-        why(&without(2)).contains("wrote 8 lines and 7 are here"),
-        "{}",
-        why(&without(2))
-    );
-    assert!(
-        why(&without(8)).contains("no `record.end`"),
-        "{}",
-        why(&without(8))
-    );
-    assert!(!why(&without(0)).is_empty());
-
-    // Cut in the middle of a line, at every byte of the file: never whole to the end, never a panic.
-    for cut in 1..LINUX.len() - 1 {
-        let s = steps(&LINUX[..cut]);
-        assert!(s.len() < 2 || !s[1].whole(), "cut at {cut}");
+fn an_end_is_never_longer_than_the_room_its_start_kept() {
+    let mut place = Written::line(START, None);
+    place.place.step = Title::new(&vec!["\u{20000}".repeat(24); 8].join(" ")).unwrap();
+    let start = place.text().len();
+    for reading in [Ok(u64::MAX), Err(Unread::Gone)] {
+        let used = Used {
+            cpu_ms: reading,
+            idle_ms: reading,
+            peak_bytes: reading,
+            read_bytes: reading,
+            written_bytes: reading,
+            output_bytes: reading,
+            longest_quiet_ms: reading,
+            last_sign: Err(Unread::Gone),
+        };
+        let judge = Judge {
+            found: Err(Unread::Gone),
+            due: u64::MAX,
+            looks: u64::MAX,
+            not_measured: u64::MAX,
+        };
+        let looks = Looks {
+            taken: u64::MAX,
+            not_measured: u64::MAX,
+        };
+        let end = End {
+            left: Left::Unread(Unread::Gone),
+            outcome: Outcome::SteppedDown,
+            duration_ms: u64::MAX,
+            used,
+            looks,
+            judge,
+        };
+        let text = Line {
+            event: Event::ProgramEnd(end),
+            ..place.clone()
+        }
+        .text();
+        assert!(text.len() <= start + 1024, "{} after {start}", text.len());
     }
-    assert!(read_all(b"").is_err());
+}
+
+#[test]
+fn a_missing_line_a_missing_end_and_a_cut_file_are_not_whole() {
+    let why = |n: usize| step(&edited(n, None, None)).why.expect("not whole");
     assert!(
-        read_all(&vec![b' '; MAX_BYTES + 1])
-            .unwrap_err()
-            .contains("more than")
+        why(2).contains("wrote 8 lines and 7 are here"),
+        "{}",
+        why(2)
     );
+    assert!(why(8).contains("no `record.end`"), "{}", why(8));
+    // Cut at every byte: never whole, never a panic.
+    for cut in 1..LINUX.len() - 1 {
+        assert!(!step(&LINUX[..cut]).whole(), "cut at {cut}");
+    }
+    assert!(read("").unwrap_err().contains("empty"));
+    let large = read_step(&id("t"), &id("s"), &vec![b' '; MAX_BYTES + 1]);
+    assert!(large.unwrap_err().contains("more than"));
     assert_eq!(
         Line::parse(&vec![b' '; MAX_LINE + 1]),
         Err(Refusal::TooLong(MAX_LINE + 1))
     );
-}
-
-#[test]
-fn an_end_without_its_start_is_not_whole() {
-    let end = changed(LINUX, 8, |o| drop(o.insert("Lines".into(), json!(0))));
-    assert!(
-        steps(&end)[0]
-            .why
-            .as_ref()
-            .unwrap()
-            .contains("no `step.start`")
-    );
-    let other = LINUX.replacen(
-        LINUX.lines().nth(8).unwrap(),
-        LINUX.lines().nth(11).unwrap(),
-        1,
-    );
-    assert!(!steps(&other)[0].whole());
 }
 
 #[test]
@@ -598,7 +787,7 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
         refused,
         lost,
     } = read_facts(FACTS.as_bytes());
-    assert_eq!((facts.len(), refused.len(), lost), (3, 0, 0));
+    assert_eq!((facts.len(), refused.len(), lost), (4, 0, 0));
     let Ok(want) = Line::parse(LINUX.lines().nth(3).unwrap().as_bytes()) else {
         panic!("sample")
     };
@@ -616,7 +805,7 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
         refused,
         lost,
     } = read_facts(format!("{placed}\n{start}\n{two}\n{FACTS}").as_bytes());
-    assert_eq!((facts.len(), lost), (3, 3));
+    assert_eq!((facts.len(), lost), (4, 3));
     assert!(refused[0].contains("line 1: unknown key"), "{refused:?}");
     assert!(
         refused[1].contains("line 2: unknown event \"step.start\""),
@@ -688,7 +877,7 @@ proptest! {
     #[test]
     fn no_bytes_make_the_reader_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
         let _ = Line::parse(&bytes);
-        let _ = read_all(&bytes);
+        let _ = read_step(&id("t"), &id("s"), &bytes);
         let _ = read_facts(&bytes);
     }
 
@@ -697,9 +886,8 @@ proptest! {
     fn a_damaged_record_is_never_whole_with_lines_missing(at in 0..LINUX.len(), byte in 0x20u8..0x7f) {
         let mut b = LINUX.as_bytes().to_vec();
         b[at] = byte;
-        if let Ok(steps) = read_all(&b) {
-            let good = steps.iter().filter(|s| s.whole()).map(|s| s.lines.len()).sum::<usize>();
-            prop_assert!(steps.iter().any(|s| !s.whole()) || good == 10);
+        if let Ok(s) = read_step(&id("ci-12001-1-crates"), &id("s1"), &b) {
+            prop_assert!(!s.whole() || s.lines.len() == 8);
         }
     }
 
@@ -714,7 +902,6 @@ proptest! {
         };
         let judge = Judge { found: Ok(Judged::Silence), due: n[0], looks: n[1], not_measured: n[2] };
         let end = End { left, outcome, duration_ms, used, looks: Looks { taken: n[3], not_measured: n[4] }, judge };
-        let id = |s| Id::new(s).unwrap();
         let place = Place { trace: id("t"), span: id("s"), parent: Some(id("p")), job: None, step: Title::new("Größe").unwrap() };
         let line = Line { at, place, event: Event::ProgramEnd(end) };
         prop_assert!(line.text().len() <= MAX_LINE);
