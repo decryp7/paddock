@@ -56,7 +56,7 @@ The class "a list of what stays, made by hand" missed files twice. This command 
 it; every line it prints is to be read:
 
 ```sh
-kw='sanit|javascript:|redact|secret|token|path|overwrit|delet|discard|unsaved|encrypt|permission'
+kw='sanit|javascript:|redact|secret|token|path|overwrit|delet|discard|unsaved|encrypt|permission|ask|confirm|revoke|unsafe|refuse'
 git diff --no-renames --name-only --diff-filter=D fec45d056d -- '*.spec.ts' ':!*e2e*' | while read -r f; do t=$(git show "fec45d056d:$f"); why=
   printf '%s' "$t" | grep -qE "\.json['\"\`]|/generated/|readFileSync|(\.\./){4}" && why="$why data"
   { printf '%s\n' "$f"; printf '%s' "$t" | grep -E "^[[:space:]]*(it|test|describe)[.(]"; } | grep -qiE "$kw" && why="$why word"
@@ -65,10 +65,12 @@ git diff --no-renames --name-only --diff-filter=D fec45d056d -- '*.spec.ts' ':!*
   [ -n "$why" ] && echo "$f:$why"; done
 ```
 
-On 23 December 2026 it printed 128 files (word 103, data 27, script 3, command 3; a file may have several). Read, and
-left removed: the word is a design token, a model's token count, a displayed file or tree path, a drawn path, or a
-window or layout action; the data is a fixture's file name or the page's own sources read by a lint; the command or
-script hit is in a mock backend's spec.
+On 23 December 2026 it printed 245 files (word 221, data 27, script 3, command 3; a file may have several). Read, and
+left removed: the word is a design token, a model's token count, a displayed or drawn path, a window or layout action,
+"asks the engine" for a figure or again after a failure, a load or save error shown with Retry, or a part of another
+word (task, mask); the data is a fixture's file name or the page's own sources read by a lint; the command or script
+hit is in a mock backend's spec. The files that `ask`, `confirm`, `revoke`, `unsafe` and `refuse` added were read by
+the parts of their bodies that confirm, refuse, ask consent or must not call, the mock specs aside.
 
 ## Specs matched as data safety
 
