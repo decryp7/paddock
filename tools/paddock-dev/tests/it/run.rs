@@ -195,7 +195,7 @@ fn old_variables_are_named_once_in_a_call() {
     const INNER: &str = "RUN_STEP_TEST_INNER";
     if let Ok(dir) = std::env::var(INNER) {
         let dir = Path::new(&dir);
-        let env = std::env::vars().collect();
+        let env = paddock_env::vars().collect();
         let around = paddock_run::program::Around {
             state: Some(dir.join("state")),
             runs: Some(dir.join("logs")),

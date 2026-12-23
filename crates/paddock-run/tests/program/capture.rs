@@ -420,7 +420,7 @@ fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
         std::fs::read_dir(&logs)
             .unwrap()
             .flatten()
-            .any(|f| w.read(&f.path()).contains("old run logs removed"))
+            .any(|f| w.read(f.path()).contains("old run logs removed"))
     });
     assert!(!old.exists(), "the old day is gone");
     w.release();

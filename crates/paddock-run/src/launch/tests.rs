@@ -527,8 +527,9 @@ fn child() {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
-            paddock_proc::spawn_detached(&mut helper, env).unwrap();
+            let mut deaf = paddock_proc::spawn_detached(&mut helper, env).unwrap();
             stay();
+            deaf.wait().unwrap();
             0
         }
         "deaf" => {
