@@ -569,7 +569,7 @@ impl Written {
         l
     }
 
-    fn close(mut self) -> StepRecord {
+    fn read_back(mut self) -> StepRecord {
         assert!(
             self.put(&Written::line(7, None)),
             "step.end always has room"
@@ -611,7 +611,7 @@ fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
         w.put(&Written::line(END, Some("first"))),
         "the first program ends last"
     );
-    let s = w.close();
+    let s = w.read_back();
     let kept = s.lines.len() as u64;
     assert!(
         kept > 2_500 && s.dropped > 0,
@@ -652,7 +652,7 @@ fn programs_that_all_run_at_once_keep_room_for_every_end() {
         !w.put(&Written::line(END, Some("p4999"))),
         "its start was left out"
     );
-    w.close();
+    w.read_back();
 }
 
 #[test]
@@ -682,7 +682,7 @@ fn full_samples_or_programs_leave_room_for_a_fact_and_a_fact_for_them() {
         );
         w.room.lost(4);
         assert_eq!(
-            w.close().dropped,
+            w.read_back().dropped,
             5,
             "one line did not fit, four facts were refused"
         );
