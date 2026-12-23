@@ -4,7 +4,7 @@
 //! - the guard step exists, comes first, and reads `github.ref`;
 //! - no other workflow or action keeps npm or Angular caches through `actions/cache` on its own (it would need its own guard);
 //! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing), and
-//!   the ci.yml `bundle` job passes `node-caches` to `bundle-app`, which passes `key-scope: bundle` on to `node-caches`.
+//!   installers.yml's `bundle` job passes `node-caches` to `bundle-setup`, which passes `key-scope: bundle` on to `node-caches`.
 //!
 //! Each check has a red proof: the same function run on a planted text that breaks it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -193,27 +193,35 @@ fn the_check_for_a_mistyped_input_goes_red_on_a_planted_one() {
 }
 
 #[test]
-fn the_bundle_job_asks_for_the_caches_and_bundle_app_keeps_its_own_npm_key() {
-    let ci = std::fs::read_to_string(root().join(".gitea/workflows/ci.yml")).unwrap();
-    let doc = &YamlLoader::load_from_str(&ci).unwrap()[0];
+fn the_bundle_job_asks_for_the_caches_and_bundle_setup_keeps_its_own_npm_key() {
+    // Decision 930 of 2026-12-23: installers.yml's one `bundle` job per runner sets up once (`bundle-setup`) and builds each app after it.
+    let wf = std::fs::read_to_string(root().join(".gitea/workflows/installers.yml")).unwrap();
+    let doc = &YamlLoader::load_from_str(&wf).unwrap()[0];
     let bundle = doc["jobs"]["bundle"]["steps"].as_vec().unwrap();
     let step = bundle
         .iter()
-        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/bundle-app"))
-        .expect("the bundle job uses bundle-app");
+        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/bundle-setup"))
+        .expect("the bundle job uses bundle-setup");
     assert_eq!(step["with"]["node-caches"].as_str(), Some("true"));
-    assert!(declared("bundle-app").iter().any(|d| d == "node-caches"));
-    let inner = steps(&action("bundle-app"));
+    assert!(declared("bundle-setup").iter().any(|d| d == "node-caches"));
+    let inner = steps(&action("bundle-setup"));
     let call = inner
         .iter()
         .find(|s| s["uses"].as_str() == Some("./.gitea/actions/node-caches"))
-        .expect("bundle-app uses node-caches");
+        .expect("bundle-setup uses node-caches");
     assert_eq!(
         call["with"]["key-scope"].as_str(),
         Some("bundle"),
         "a bundle job installs a subset: it must not save under the shared key"
     );
     assert!(declared("node-caches").iter().any(|d| d == "key-scope"));
+    // bundle-app (a release workflow's one-app job) passes the same input on to the same setup.
+    let app = steps(&action("bundle-app"));
+    let setup = app
+        .iter()
+        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/bundle-setup"))
+        .expect("bundle-app uses bundle-setup");
+    assert!(setup["with"]["node-caches"].as_str().is_some_and(|v| v.contains("inputs.node-caches")));
 }
 
 /// The real command, on a tag and on a branch, over a workspace whose Angular cache is a link a branch run left.

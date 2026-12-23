@@ -20,6 +20,8 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       env:
+        # Not the first step of the job (the first app's package code ran before it): no cache token (tests/it/job_credentials.rs).
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: |
         echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/../.paddock-ci-target-$APP" >> "$GITHUB_ENV"
@@ -28,6 +30,8 @@ runs:
       if: runner.os == 'Windows'
       shell: bash
       env:
+        # As above: the first app's package code ran before this step.
+        ACTIONS_RUNTIME_TOKEN: ''
         APP: ${{ inputs.app }}
       run: |
         dir="$(bash conformance/ci/kit.sh isolation path target "$APP")"

@@ -317,9 +317,9 @@ fn a_step_or_a_trigger_in_another_form_is_seen() {
     }
 }
 
-/// The image of ci.yml's `bundle` job and the legs it comes from. The planner refuses a Linux leg without an image (`plan_ci::bundle_decl`, held by
-/// `bundle_due.rs`), so the empty value is only ever a macOS or Windows leg. It passes only in ci.yml,
-/// whose `plan` job is the planner, and only from a matrix with `include` and no other key: a list beside it makes legs of its own.
+/// The image of installers.yml's `bundle` job and the legs it comes from. The planner refuses a Linux leg without an image (`plan_ci::bundle_decl`, held by
+/// `bundle_due.rs`), so the empty value is only ever a macOS or Windows leg. It passes only in installers.yml,
+/// whose `plan` job is the planner (`./dev ci installers-owed`), and only from a matrix with `include` and no other key: a list beside it makes legs of its own.
 const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || ''";
 const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
 
@@ -342,7 +342,7 @@ fn jobs_without_a_container(file: &str, text: &str) -> Vec<String> {
         if value == PLANNED_IMAGE {
             let matrix = &job["strategy"]["matrix"];
             let only_include = matrix.as_hash().is_some_and(|m| m.len() == 1);
-            return file == "ci.yml" && of_a_matrix && only_include && matrix["include"].as_str() == Some(PLANNED_LEGS);
+            return file == "installers.yml" && of_a_matrix && only_include && matrix["include"].as_str() == Some(PLANNED_LEGS);
         }
         let value = value
             .strip_prefix("matrix.os == 'ubuntu-latest' && ")
@@ -421,7 +421,7 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     );
 
     let job_in = |file: &str, rest: &str| jobs_without_a_container(file, &format!("jobs:\n  a:\n{rest}    steps: []\n")).len();
-    let job = |rest: &str| job_in("ci.yml", rest);
+    let job = |rest: &str| job_in("installers.yml", rest);
     let matrix = |legs: &str| format!("    runs-on: ${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        {legs}\n");
     let image = |value: &str| format!("    container: ${{{{ matrix.os == 'ubuntu-latest' && {value} || '' }}}}\n");
     let planned = matrix("include: ${{ fromJSON(needs.plan.outputs.legs) }}");
@@ -451,7 +451,7 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     }
     // The same job in another workflow: a job called `plan` there could fill `bundle_legs` itself.
     let planned_job = format!("{}{planned_image}", matrix(&planned_legs));
-    assert_eq!((job_in("ci.yml", &planned_job), job_in("dev-tool.yml", &planned_job)), (0, 1));
+    assert_eq!((job_in("installers.yml", &planned_job), job_in("dev-tool.yml", &planned_job)), (0, 1));
     for good in [
         "    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n".to_string(),
         "    runs-on: macos-latest\n".into(),

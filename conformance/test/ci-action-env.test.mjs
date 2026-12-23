@@ -21,15 +21,24 @@ const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
  *   job-isolation, at the job's end, needs none after an acquire step that has it: the tool is there by then, and the job's answer
  *   (PADDOCK_DEV_JOB_DOWNLOAD, dev-tool-cache.sh) says where. It runs after packages' and the branch's own code, which must not get a credential.
  */
+// A job whose download setting is the cache-only `local` (ADR 0022 amendment: a tag takes "0", every other run reads the host's own folder and
+// never downloads) holds no read credential: a package's code runs in it (ER-54), and a token beside `local` is a finding of its own (ci-actions).
+const readsOnlyLocally = (env) => env.PADDOCK_DEV_DOWNLOAD === '"0"' || /^\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}$/.test(env.PADDOCK_DEV_DOWNLOAD ?? '');
 export const REQUIRED_ENV = {
   'setup-rust': [
     { name: 'PADDOCK_DEV_DOWNLOAD', value: /^"0"$|refs\/tags\//, why: 'the release expression (or "0" in a release job)' },
-    { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: (env) => env.PADDOCK_DEV_DOWNLOAD === '"0"', why: 'secrets.BUILD_INPUTS_TOKEN' },
+    { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: readsOnlyLocally, why: 'secrets.BUILD_INPUTS_TOKEN' },
   ],
   // job-isolation builds and runs ./dev (its acquire step), so it needs the same download setting and read credential.
   'job-isolation': [
     { name: 'PADDOCK_DEV_DOWNLOAD', value: /^"0"$|refs\/tags\//, why: 'the release expression (or "0" in a release job)' },
-    { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: (env) => env.PADDOCK_DEV_DOWNLOAD === '"0"', why: 'secrets.BUILD_INPUTS_TOKEN' },
+    { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: readsOnlyLocally, why: 'secrets.BUILD_INPUTS_TOKEN' },
+  ],
+  // bundle-setup runs job-isolation's acquire step (decision 930 of 2026-12-23): the same settings, and the later release step of the job
+  // finds its tool there.
+  'bundle-setup': [
+    { name: 'PADDOCK_DEV_DOWNLOAD', value: /^"0"$|refs\/tags\//, why: 'the release expression (or "0" in a release job)' },
+    { name: 'PADDOCK_DEV_TOKEN', value: /secrets\.BUILD_INPUTS_TOKEN/, unless: readsOnlyLocally, why: 'secrets.BUILD_INPUTS_TOKEN' },
   ],
 };
 
@@ -65,7 +74,8 @@ export function missingEnv(file, text, table = REQUIRED_ENV) {
         const env = { ...workflowEnv, ...jobEnv, ...step.env };
         for (const r of required) {
           if (r.unless?.(env)) continue;
-          const toolIsThere = () => users.some((s) => s.line < step.line && !isRelease(s) && r.value.test({ ...workflowEnv, ...jobEnv, ...s.env }[r.name] ?? ''));
+          const acquirers = parseSteps(job.text).filter((s) => /^\.\/(\.paddock\/)?\.gitea\/actions\/(?:job-isolation|bundle-setup)\/?$/.test((s.uses || '').trim()));
+          const toolIsThere = () => acquirers.some((s) => s.line < step.line && !isRelease(s) && r.value.test({ ...workflowEnv, ...jobEnv, ...s.env }[r.name] ?? ''));
           if (r.name === 'PADDOCK_DEV_TOKEN' && isRelease(step) && toolIsThere()) continue;
           const got = env[r.name];
           if (got === undefined) problems.push(`${file}:${job.id}:${r.name}: job ${job.id} (line ${job.line}) uses ${action} without ${r.name} (${r.why})`);
@@ -118,6 +128,15 @@ test('the checker itself: a job without the settings is named, one with them (jo
   assert.equal(wrong.length, 2, wrong.join('\n'));
   const stepLevel = "name: t\njobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        env:\n          PADDOCK_DEV_DOWNLOAD: \"0\"\n";
   assert.deepEqual(missingEnv('t.yml', stepLevel), [], 'env on the step that uses the action counts');
+});
+
+test('a job on the cache-only `local` setting needs no token, one with no setting still fails, and bundle-setup is an acquire step (decision 930)', () => {
+  const local = "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}";
+  const wf = (env) => `name: t\njobs:\n  b:\n    runs-on: x\n${env}    steps:\n      - uses: ./.gitea/actions/bundle-setup\n      - uses: ./.gitea/actions/job-isolation\n        if: always()\n        with:\n          mode: release\n`;
+  assert.deepEqual(missingEnv('t.yml', wf(`    env:\n      PADDOCK_DEV_DOWNLOAD: ${local}\n`)), [], 'local: no token, and the release step finds the tool');
+  assert.ok(missingEnv('t.yml', wf('')).length >= 2, 'positive control: no setting at all is reported for both actions');
+  const noAcquire = `name: t\njobs:\n  b:\n    runs-on: x\n    env:\n      PADDOCK_DEV_DOWNLOAD: "x"\n    steps:\n      - uses: ./.gitea/actions/job-isolation\n        with:\n          mode: release\n`;
+  assert.ok(missingEnv('t.yml', noAcquire).length >= 1, 'positive control: a release step with no acquire before it is judged');
 });
 
 test('job-isolation needs the same settings as setup-rust (it builds and runs ./dev)', () => {

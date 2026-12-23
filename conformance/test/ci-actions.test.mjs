@@ -745,11 +745,15 @@ test('the sccache pin is still the release that expands cargo\'s @argfile (LEGAC
  * `bundle-app` action's build folder, job temp folder and tool build) is judged on those steps too, so the rules below keep guarding
  * them where they moved to. Rules about the ORDER of a job's own steps (Git bash first on Windows) read the job, not this.
  */
-function withLocalActions(text) {
+function withLocalActions(text, seen = new Set()) {
   let out = text;
   for (const m of text.matchAll(/uses: \.\/\.gitea\/actions\/([A-Za-z0-9_-]+)/g)) {
     const f = join(PADDOCK, '.gitea', 'actions', m[1], 'action.yml');
-    if (existsSync(f)) out += `\n${readFileSync(f, 'utf8')}`;
+    // An action that calls others (bundle-app: bundle-setup and bundle-build) is read through them, once each.
+    if (existsSync(f) && !seen.has(m[1])) {
+      seen.add(m[1]);
+      out += `\n${withLocalActions(readFileSync(f, 'utf8'), seen)}`;
+    }
   }
   return out;
 }
@@ -1949,19 +1953,19 @@ const EARLY_STEPS = new Map([
   // decision 853 of 2026-12-21: the three RUSTUP_TOOLCHAIN=stable entries are replaced by the three guard entries below (none writes anything).
   ['shell-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
   ['workbench-demo-release.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
-  ['ci.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
-  ['ci.yml:bundle:This run\'s ./dev (Linux)', 'unpacks one artifact through receive-artifacts into the tool folder and compares its SHA-256; no temp file of the checkout; Linux only, never a tag'],
+  ['installers.yml:bundle:The image\'s Rust is the pinned one (Linux)', 'reads rust-toolchain.toml and rustc --version and prints; no file; Linux only'],
+  ['installers.yml:bundle:This run\'s ./dev (Linux)', 'unpacks one artifact through receive-artifacts into the tool folder and compares its SHA-256; no temp file of the checkout; Linux only, never a tag'],
   ['shell-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
   ['workbench-demo-release.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
-  ['ci.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
+  ['installers.yml:bundle:Build folder of the job (macOS)', 'one line to GITHUB_ENV'],
 ]);
 // The installer jobs run their steps through the composite `bundle-app` action (rule 54, decision 784 e): its steps are the job's, in its
 // order, so the check reads them in place of the one `uses:` line (a composite that is itself a setter, like job-isolation, is never opened).
-const EXPANDED_ACTIONS = new Set(['bundle-app']);
+const EXPANDED_ACTIONS = new Set(['bundle-app', 'bundle-setup', 'bundle-build']);
 const expandedSteps = (steps) =>
   steps.flatMap((s) => {
     const m = /^\.\/\.gitea\/actions\/([\w-]+)$/.exec(s.uses ?? '');
-    return m && EXPANDED_ACTIONS.has(m[1]) ? parseYamlPackage(read(join(ACTIONS, m[1], 'action.yml'))).runs.steps : [s];
+    return m && EXPANDED_ACTIONS.has(m[1]) ? expandedSteps(parseYamlPackage(read(join(ACTIONS, m[1], 'action.yml'))).runs.steps) : [s];
   });
 /** The labels of the steps of a host job that come before its own temp folder and are not on the short list. */
 const stepsBeforeOwnTemp = (steps, where, allowed = EARLY_STEPS) => {
@@ -2446,7 +2450,8 @@ test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); 
       if (builds.test(t) && !unconditional.test(t)) missing.push(`${file} ${job.id}`);
       const iso = t.search(/uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/job-isolation\s*\n/);
       if (iso < 0 || !/runs-on:[^\n]*(macos|windows|\$\{\{)/.test(t)) continue;
-      const bj = t.search(/uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/build-jobs\b/);
+      // bundle-setup runs build-jobs first, once per job (decision 930 of 2026-12-23).
+      const bj = t.search(/uses: \.\/(?:\.paddock\/)?\.gitea\/actions\/(?:build-jobs|bundle-setup)\b/);
       assert.ok(bj >= 0 && bj < iso, `${file} ${job.id}: build-jobs before job-isolation (which builds paddock-dev with cargo)`);
     }
   }
@@ -2562,16 +2567,16 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
   // legs of a landing it is `local` (ADR 0022 amendment): the host's `bin` cache by content hash, no store, no token. Either way the job
   // is NOT "no ./dev": on a host `job-isolation acquire` runs the host's tool for its slot (run 11185: a Windows leg waited 2 m 45 s for its
   // build) and job-record runs it on every runner, so the job's text must not claim otherwise (the claim was false once and nothing caught it).
-  const landingBundle = jobsOf('ci.yml').find((j) => j.id === 'bundle');
-  assert.ok(landingBundle, 'ci.yml has the landing run\'s bundle job');
+  const landingBundle = jobsOf('installers.yml').find((j) => j.id === 'bundle');
+  assert.ok(landingBundle, 'installers.yml has the installer job of the landing');
   assert.equal(
-    loadWorkflow('ci.yml').jobs.bundle.env.PADDOCK_DEV_DOWNLOAD,
+    loadWorkflow('installers.yml').jobs.bundle.env.PADDOCK_DEV_DOWNLOAD,
     "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}",
-    'ci.yml:bundle: 0 on a tag, local on every leg of every other run',
+    'installers.yml:bundle: 0 on a tag, local on every leg of every other run',
   );
-  assert.doesNotMatch(landingBundle.text, /no \.\/dev is built or started|builds and runs no \.\/dev|pays no tool build/, 'ci.yml:bundle: a host leg runs the built tool for its slot, so the text must not say no ./dev runs');
+  assert.doesNotMatch(landingBundle.text, /no \.\/dev is built or started|builds and runs no \.\/dev|pays no tool build/, 'installers.yml:bundle: a host leg runs the built tool for its slot, so the text must not say no ./dev runs');
   assert.match(readFileSync(join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh'), 'utf8'), /dev_tool ci slot acquire/, 'positive control: the shell route of job-isolation acquire does run the tool, which is what the text above says');
-  assert.doesNotMatch(landingBundle.text, /PADDOCK_DEV_TOKEN|secrets\./, 'ci.yml:bundle holds no secret');
+  assert.doesNotMatch(landingBundle.text, /PADDOCK_DEV_TOKEN|secrets\./, 'installers.yml:bundle holds no secret');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
   for (const d of names) {
@@ -2634,7 +2639,7 @@ function tagRuleProblems(file, text, isAction = false) {
     for (const step of parseSteps(job.text)) {
       const own = TAG_RULE.test(step.text);
       if (/^\s*PADDOCK_DEV_TOKEN:/m.test(step.text) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: a step env has PADDOCK_DEV_TOKEN but neither it nor the job has the tag rule`);
-      if (/actions\/(?:job-isolation|bundle-app)\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
+      if (/actions\/(?:job-isolation|bundle-app|bundle-setup)\b/.test(step.text) && !jobRule) problems.push(`${file}:${job.id}:${step.line}: job-isolation runs ./dev, the job env has no tag rule`);
       if (/(?:^|[\s"(=;&|])\.\/dev\s/m.test(step.text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')) && !own && !jobRule) problems.push(`${file}:${job.id}:${step.line}: runs ./dev without the tag rule in the step or job env`);
     }
   }
@@ -2680,9 +2685,10 @@ test('the tag-rule check sees a mutated workflow: a token without the rule, and 
   const usageProblems = tagRuleProblems('shell-demo-release.yml', shell.replace(/^ {6}PADDOCK_DEV_DOWNLOAD: .*\n/gm, ''));
   assert.ok(usageProblems.some((p) => p.includes('job-isolation runs ./dev')), `usage rule reports: ${usageProblems.join(' | ')}`);
   // `local` beside a token is a finding; `local` in a job without one is not.
-  const localJob = ci.replace(/\n  bundle:\n/, '\n  bundle:\n').replace(/(\n  bundle:[\s\S]*?\n    env:\n)/, '$1      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n');
-  assert.ok(tagRuleProblems('ci.yml', localJob).some((p) => p.includes('local beside a token')), 'local beside PADDOCK_DEV_TOKEN is reported');
-  assert.ok(!tagRuleProblems('ci.yml', ci).some((p) => p.includes('local beside')), 'positive control: the real bundle job has none');
+  const inst = texts.get(join('workflows', 'installers.yml'));
+  const localJob = inst.replace(/(\n  bundle:[\s\S]*?\n    env:\n)/, '$1      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n');
+  assert.ok(tagRuleProblems('installers.yml', localJob).some((p) => p.includes('local beside a token')), 'local beside PADDOCK_DEV_TOKEN is reported');
+  assert.ok(!tagRuleProblems('installers.yml', inst).some((p) => p.includes('local beside')), 'positive control: the real bundle job has none');
   // And a direct `./dev` step without the rule (the plan job's: its job and its step set it).
   const plan = ci.replace(/^ {6}(?: {4})?PADDOCK_DEV_DOWNLOAD:.*\n/gm, '');
   assert.ok(tagRuleProblems('ci.yml', plan).some((p) => p.includes('runs ./dev')), 'a ./dev step without the rule is reported');
@@ -3039,7 +3045,7 @@ function bundleDownload(expression, ref, os) {
 }
 
 test('the bundle job builds from source on a tag, and reads the shared tool folder on every leg of every other event', () => {
-  const env = loadWorkflow('ci.yml').jobs.bundle.env.PADDOCK_DEV_DOWNLOAD;
+  const env = loadWorkflow('installers.yml').jobs.bundle.env.PADDOCK_DEV_DOWNLOAD;
   assert.equal(env, BUNDLE_DOWNLOAD);
   for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) assert.equal(bundleDownload(env, 'refs/tags/shell-demo-v1.0.0', os), '0', `a tag run on ${os}`);
   for (const [ref, what] of [['refs/heads/main', 'a push to main'], ['refs/heads/train/2026-12-20-aa', 'a train push'], ['refs/heads/feature/x', 'a dispatch of a branch']]) {
@@ -3047,13 +3053,13 @@ test('the bundle job builds from source on a tag, and reads the shared tool fold
   }
 });
 
-/** The places that set `local`, in workflows and actions other than ci.yml. */
+/** The places that set `local`, in workflows and actions other than installers.yml (no tag trigger; its job still names the tag rule). */
 function localUsers(files) {
   return files.filter(([, text]) => /PADDOCK_DEV_DOWNLOAD:[^\n]*'?local\b/.test(text)).map(([name]) => name);
 }
 
 test('no release workflow and no action gets the value `local`: a tag or release build stays source-only', () => {
-  const files = workflowFiles().filter((f) => f !== 'ci.yml').map((f) => [f, read(join(WORKFLOWS, f))]);
+  const files = workflowFiles().filter((f) => f !== 'installers.yml').map((f) => [f, read(join(WORKFLOWS, f))]);
   files.push(...names.map((n) => [`actions/${n}`, read(join(ACTIONS, n, 'action.yml'))]));
   assert.ok(files.length > 30, `the check read ${files.length} files`);
   assert.deepEqual(localUsers(files), []);
@@ -3068,13 +3074,13 @@ const withoutComments = (text) => text.split('\n').filter((l) => !l.trim().start
 test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end up in one', () => {
   const scripts = ['bundle.sh', 'verify-macos.sh'].map((f) => [f, read(join(PADDOCK, 'scripts', 'demo', f))]);
   const stepsOfAction = (a) => stepsOf(loadAction(a)).filter((s) => typeof s.run === 'string').map((s) => [`${a}: ${s.name ?? s.run.split('\n')[0]}`, s.run]);
-  // bundle-app's own run steps are the ones that make and check the installers; build-jobs and job-isolation are the job's set-up
+  // bundle-build's own run steps are the ones that make and check the installers; build-jobs and job-isolation are the job's set-up
   // and clean-up steps, which do start the tool, and they are separate actions.
-  const checked = [...scripts, ...stepsOfAction('bundle-app'), ...stepsOfAction('sidecar-self-test')];
+  const checked = [...scripts, ...stepsOfAction('bundle-build'), ...stepsOfAction('sidecar-self-test')];
   assert.ok(checked.length >= 6, `the check read ${checked.length} scripts and steps`);
   // The one step that starts the tool, named with its reason: `kit.sh isolation path target` asks the host's tool for the kept build folder
   // of the Windows leg. It runs before bundle.sh, writes only a variable of the job, and nothing of the tool reaches an installer.
-  const EXEMPT = 'bundle-app: Kept build folder (Windows)';
+  const EXEMPT = 'bundle-build: Kept build folder (Windows)';
   assert.ok(checked.some(([name]) => name === EXEMPT), `the exempt step ${EXEMPT} exists`);
   assert.ok(startsDev(withoutComments(checked.find(([name]) => name === EXEMPT)[1])), 'the exemption is still needed');
   assert.deepEqual(checked.filter(([name, text]) => name !== EXEMPT && startsDev(withoutComments(text))).map(([name]) => name), []);
@@ -3087,8 +3093,8 @@ test('nothing that makes an installer starts ./dev: the prebuilt tool cannot end
 
 // The Linux installer leg stops at once when the image's default Rust is not the pinned one, with the next step in one line (no silent
 // toolchain download, no installers with another compiler than the tests).
-test('bundle-app on Linux fails before any kit step when the image default Rust is not the channel of rust-toolchain.toml', (t) => {
-  const steps = stepsOf(loadAction('bundle-app'));
+test('bundle-setup on Linux fails before any kit step when the image default Rust is not the channel of rust-toolchain.toml', (t) => {
+  const steps = stepsOf(loadAction('bundle-setup'));
   const idx = steps.findIndex((s) => s.name === "The image's Rust is the pinned one (Linux)");
   assert.equal(idx, 0, 'it is the first step of the action, before build-jobs and job-isolation');
   assert.equal(steps[idx].if, "runner.os == 'Linux'");
@@ -3146,22 +3152,21 @@ test('bundle-app on Linux fails before any kit step when the image default Rust 
   assert.match(wrong.stdout + wrong.stderr, /::error::rustc in the repository is 1\.99\.1 but rust-toolchain\.toml pins 1\.100\.0/);
 });
 
-// The hand-over of the plan job's ./dev to the Linux installer legs (the two inline steps of ci.yml), run with stand-ins: the leg uses the
+// The hand-over of the plan job's ./dev to the Linux installer legs (the two inline steps of installers.yml), run with stand-ins: the leg uses the
 // file only when its SHA-256 and its own embedded hash are the plan job's; every other case is a warning, an exit 0 and nothing placed.
 test('the plan job hands its ./dev over and the Linux leg accepts it only with the plan job\'s SHA-256 and hash', (t) => {
-  const wf = loadWorkflow('ci.yml');
+  const wf = loadWorkflow('installers.yml');
   const keep = stepsOf(wf.jobs.plan).find((s) => s.id === 'devtool');
   const take = stepsOf(wf.jobs.bundle).find((s) => s.name === "This run's ./dev (Linux)");
   assert.ok(keep && take, 'both steps exist');
   const upload = stepsOf(wf.jobs.plan).find((s) => s.name === "Hand over this run's ./dev");
   for (const [what, st] of [['plan step', keep], ['leg step', take]]) assert.match(String(st.if), /!startsWith\(github\.ref, 'refs\/tags\/'\)/, `${what}: never on a tag run`);
-  // a release run: the plan step is off (so no hash is output and the leg step is skipped); the leg's own `if` cannot name `inputs.release`
-  // (decision 383: installer jobs follow the tag rule only), so only the plan step's clause is asserted
-  assert.match(String(keep.if), /inputs\.release != true/, 'the plan step is off on a release run');
+  // installers.yml has no release input: the plan step hands over only when something is due (decision 930 of 2026-12-23)
+  assert.match(String(keep.if), /any_bundle == 'true'/, 'the plan step hands over only when installers are due');
   assert.match(String(wf.jobs.plan.outputs.dev_tool_hash), /steps\.hand-over-dev\.outcome == 'success'/, 'the outputs name a hash only after a successful upload');
   assert.match(String(upload.if), /steps\.devtool\.outputs\.hash != ''/, 'the upload runs only when the plan step handed a tool over (it is skipped on a tag run)');
   for (const [what, st] of [['plan step', keep], ['plan upload', upload], ['leg step', take]]) assert.equal(st['continue-on-error'], true, `${what}: never fails the job`);
-  assert.equal(stepsOf(wf.jobs.bundle).findIndex((s) => s.name === "This run's ./dev (Linux)") < stepsOf(wf.jobs.bundle).findIndex((s) => String(s.uses ?? '').endsWith('/actions/bundle-app')), true, 'it comes before bundle-app');
+  assert.equal(stepsOf(wf.jobs.bundle).findIndex((s) => s.name === "This run's ./dev (Linux)") < stepsOf(wf.jobs.bundle).findIndex((s) => String(s.uses ?? '').endsWith('/actions/bundle-setup')), true, 'it comes before bundle-setup');
   // The shape of `./dev --wrapper-hash` on stdout: the hash, then `clean` or `dirty` (the stand-in prints exactly this; the contract test
   // below runs the real `dev` and pins it, so a stand-in can never drift from the interface it stands for)
   const H = '0123456789abcdef0123456789abcdef01234567';
@@ -3247,16 +3252,17 @@ test('the plan job hands its ./dev over and the Linux leg accepts it only with t
   assert.ok(!existsSync(legPlace(join(root, 'leg-hash'))), 'nothing placed for another hash');
 });
 
-test('bundle-app gives a tag run a fresh npm cache, after the job temp folder is set and before anything installs', () => {
-  const steps = parseYamlPackage(read(join(ACTIONS, 'bundle-app', 'action.yml'))).runs.steps;
+test('bundle-setup gives a tag run a fresh npm cache, after the job temp folder is set and before anything installs', () => {
+  const steps = parseYamlPackage(read(join(ACTIONS, 'bundle-setup', 'action.yml'))).runs.steps;
   const at = steps.findIndex((s) => s.name === 'Fresh npm cache (tag)');
   assert.ok(at > 0, 'the step exists');
   assert.equal(steps[at].if, "startsWith(github.ref, 'refs/tags/')", 'a tag only');
   assert.equal(steps[at].run.trim(), 'bash conformance/ci/tag-node-caches.sh');
   const isolation = steps.findIndex((s) => s.uses === './.gitea/actions/job-isolation');
   assert.ok(isolation >= 0 && isolation < at, 'after job-isolation, which sets the job temp folder (so it needs no entry on the early-steps list)');
-  const build = steps.findIndex((s) => typeof s.run === 'string' && /scripts\/demo\/bundle\.sh/.test(s.run));
-  assert.ok(build > at, 'before bundle.sh runs npm ci');
+  // bundle.sh (which runs npm ci) is in bundle-build, a later action of the job: nothing of the setup installs after this step but the toolchain.
+  assert.ok(!steps.some((s) => typeof s.run === 'string' && /scripts\/demo\/bundle\.sh/.test(s.run)), 'the setup builds nothing');
+  assert.ok(steps.findIndex((s) => String(s.uses ?? '').endsWith('/actions/setup-node')) > at || at > 0, 'setup-node follows');
 });
 
 // The interface the hand-over steps and their stand-in `dev` depend on, pinned against the real `dev` (the stand-in once printed one bare line

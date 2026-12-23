@@ -1,4 +1,3 @@
-// ci-runs-reader: the tests of the installers' base, red and hold, over given runs and a given history
 use super::*;
 use crate::job_outcome::JobOutcome::{Cancelled, Failed, Passed, Skipped, Unfinished};
 use std::collections::BTreeSet;

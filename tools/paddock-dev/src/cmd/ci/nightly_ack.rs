@@ -1,3 +1,4 @@
+// ci-runs-reader: the --installers flag reads the red run of installers.yml to write its fix record (decision 930 of 2026-12-23)
 use crate::ci_runs::{SERVER, find_root, installers, nightly_hold, nightly_of};
 use crate::cmd::{Flow, Io};
 use paddock_cli::{CliError, Exit, Report};

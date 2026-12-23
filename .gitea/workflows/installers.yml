@@ -10,7 +10,7 @@
 # --ref main`). A run of another branch (a trial) settles and holds nothing: the readers count only main.
 #
 # One job per runner builds every due app of that runner one after the other with one setup (`bundle-setup`, then `bundle-build` for each
-# app, then the slot's release): a runner's slot is held once, so two Windows installers never run at once and no `max-parallel` is needed.
+# app, then the slot's release): a runner's slot is held once, so two Windows installers never run at once and no job limit is needed.
 # A red job names the app in its step ("Installers of <app>"). Nothing is published, uploaded or signed, no secret reaches a build job
 # (ER-54), and there is no tag trigger: a tag builds, checks and releases through `<app>-release.yml` as before.
 
@@ -106,7 +106,7 @@ jobs:
 
       - name: Keep this run's ./dev for the Linux installer legs
         id: devtool
-        if: ${{ steps.owed.outputs.any_bundle == 'true' }}
+        if: ${{ steps.owed.outputs.any_bundle == 'true' && !startsWith(github.ref, 'refs/tags/') }}
         continue-on-error: true
         run: |
           # `./dev --wrapper-hash` prints the hash, then `clean` or `dirty`, on stdout (and its explanation on stderr): take the first line only
@@ -168,7 +168,7 @@ jobs:
     env:
       # Never a tag run here: the tool is read from the shared `bin` by content hash and a miss builds into it, never asking a store or
       # sending a token (the job has no read credential: ER-54).
-      PADDOCK_DEV_DOWNLOAD: local
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}
       CARGO_TERM_COLOR: always
     defaults:
       run:
@@ -192,7 +192,7 @@ jobs:
       # hash for this tree is the same (a file for another hash is ignored); any failure is a warning and the leg builds its own tool. Never on a tag or a release run. It comes before bundle-app, whose
       # first step starts ./dev.
       - name: This run's ./dev (Linux)
-        if: ${{ runner.os == 'Linux' && needs.plan.outputs.dev_tool_hash != '' }}
+        if: ${{ runner.os == 'Linux' && needs.plan.outputs.dev_tool_hash != '' && !startsWith(github.ref, 'refs/tags/') }}
         continue-on-error: true
         env:
           WANT_HASH: ${{ needs.plan.outputs.dev_tool_hash }}

@@ -1,6 +1,6 @@
 //! Rule 54, user decision 784 (e): the counting CI run builds an app's installers when the change reaches what they are made from, and
 //! when the planner cannot decide. These tests plan single files of the real tree through the repository graph and read the plan's
-//! `installers` (and `all`), the two answers the `bundle` job's due-ness is made of (`plan_ci::bundle_record`). Each file an installer is
+//! `installers` (and `all`), the two answers the installers' due-ness is made of (`plan_ci::due_apps`). Each file an installer is
 //! made from makes it due, and so does a change that reaches the app itself (its code, a shared crate, a UI package: the installers hold
 //! that code, rule 54 (a0)); a change that reaches neither (the dev tool, docs) does not, which is the positive control that
 //! the plan can say "not due" at all.
@@ -20,7 +20,7 @@ fn plans_of(root: &std::path::Path, history: &GitHistory, graph: &RepoGraph, fil
     files.iter().cloned().zip(plans).collect()
 }
 
-/// What `plan_ci::bundle_record` reads: everything, or the app named among the installers (its code or what they are made from, never
+/// What `plan_ci::due_apps` reads: everything, or the app named among the installers (its code or what they are made from, never
 /// a check a release job runs).
 fn due(plan: &Value, app: &str) -> bool {
     plan["all"] == Value::Bool(true) || plan["installers"].as_array().unwrap().iter().any(|a| a == app)
@@ -130,8 +130,45 @@ fn graph_the_toolchain_and_the_build_image_make_every_installer_due() {
     }
 }
 
+/// Decision 930 of 2026-12-23, test 15: the graph reads installers.yml. A change to what the installer job runs (its setup and build
+/// actions, the bundling script, the workflow itself) makes both demos' installers due, so a broken installer step is built right after
+/// it lands, and this answers whether the graph reads the new file's conditions (`any_bundle` is "every app", `repo_model/ci.rs`).
+/// Positive control: a file no installer reads (the dev tool's own source) leaves them not due.
+#[test]
+fn graph_a_change_to_the_installer_job_makes_both_demos_installers_due() {
+    let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let graph = read_graph(&root, &history).unwrap();
+    let capable = paddock_dev::plan_ci::bundle_capable(&graph);
+    assert!(capable.len() >= 2, "positive control: the demos declare a bundle block: {capable:?}");
+    let files: Vec<String> = [
+        ".gitea/actions/bundle-setup/action.yml",
+        ".gitea/actions/bundle-build/action.yml",
+        ".gitea/actions/bundle-app/action.yml",
+        "scripts/demo/bundle.sh",
+        ".gitea/workflows/installers.yml",
+    ]
+    .iter()
+    .map(|f| f.to_string())
+    .collect();
+    let control = "tools/paddock-dev/src/ci_runs/installers.rs".to_string();
+    let mut asked = files.clone();
+    asked.push(control.clone());
+    let plans = plans_of(&root, &history, &graph, &asked);
+    for file in &files {
+        for app in &capable {
+            assert!(due(&plans[file], app), "{app}: a change to {file} does not make its installers due: {}", plans[file]);
+        }
+        // By the graph's reach through the job's `if:` and its actions, never by a plan that gave up (everything).
+        assert_ne!(plans[file]["all"], Value::Bool(true), "{file}: the plan is everything, so the graph did not read installers.yml");
+    }
+    for app in &capable {
+        assert!(!due(&plans[&control], app), "control: {app} is due for the dev tool's own source: {}", plans[&control]);
+    }
+}
+
 /// Review P1 of `fix/push-names-unresolved-imports`, again here: a planner that cannot read the model never answers "not due". A
-/// change to a workflow the CI adapter cannot read makes the plan everything, which `plan_ci::bundle_record` reads as every wanted app
+/// change to a workflow the CI adapter cannot read makes the plan everything, which `plan_ci::due_apps` reads as every wanted app
 /// due. Positive control: the same commit with a readable workflow is not everything (a docs-only change plans no app).
 #[test]
 fn graph_a_model_that_cannot_be_read_makes_every_installer_due() {
@@ -169,70 +206,60 @@ fn graph_a_model_that_cannot_be_read_makes_every_installer_due() {
     }
 }
 
-/// The condition of the whole change (decision 784 (e)): the plan of a run of everything on the real tree holds the bundle legs of the demos:
-/// every wanted app is due without a base and the `bundle` job runs. The nightly's call of ci.yml (a `schedule` run on main with `webkit` and
-/// `os_full`) holds them exactly while the live set's `nightly_demos` is on (decision 907 of 2026-12-22).
+/// Decision 930 of 2026-12-23: `./dev ci installers-owed` with no settled base (no token, so no run can be read) owes every wanted app, as
+/// one leg per runner that holds both demos one after the other. Run for real over the real tree, the outputs are the ones installers.yml reads.
 #[test]
-fn a_live_plan_of_everything_holds_the_demos_bundle_legs_and_the_nightlys_follows_the_set() {
+fn a_live_installers_owed_without_a_base_holds_one_leg_per_runner_with_both_demos() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let plan = |env: &[(&str, &str)]| {
-        let dir = tempfile::tempdir().unwrap();
-        let mut program = crate::dev_bin::command();
-        program.arg("plan").arg("--ci").current_dir(&root);
-        for (k, _) in paddock_dev::process_env::vars() {
-            if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" {
-                program.env_remove(k);
-            }
-        }
-        program
-            .env("GITHUB_OUTPUT", dir.path().join("out"))
-            .env("GITHUB_REF", "refs/heads/main")
-            .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
-            .envs(env.iter().copied());
-        let out = program.output().unwrap();
-        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert_eq!(out.status.code(), Some(0), "the plan job runs: {log}");
-        let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
-        let get = |key: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string);
-        let legs: Vec<Value> = serde_json::from_str(&get("bundle_legs").expect("bundle_legs is an output")).unwrap();
-        assert_eq!(get("any_bundle"), Some((!legs.is_empty()).to_string()), "{written}");
-        legs
-    };
-    let nightly = plan(&[("GITHUB_EVENT_NAME", "schedule"), ("PLAN_FULL_OS", "true"), ("PLAN_WEBKIT", "true")]);
-    let set = paddock_dev::active_apps::ActiveApps::load(&root).unwrap();
-    let planned = |l: &Value| set.nightly_demos || set.active.contains(l["app"].as_str().unwrap());
-    let legs = plan(&[("GITHUB_EVENT_NAME", "workflow_dispatch")]);
-    assert!(!legs.is_empty());
-    let wanted: Vec<Value> = legs.iter().filter(|l| planned(l)).cloned().collect();
-    assert_eq!(nightly, wanted, "the nightly builds the installers of the apps it plans");
-    // A Linux leg with no image would run in the runner's own environment (run 11149); the other systems take none.
+    let (legs, log) = owed(&root, &[]);
+    assert!(log.contains("every installer is due"), "a missing token says why everything is due: {log}");
+    assert!(log.contains("installers scope: "), "the line for people is printed: {log}");
+    let oses: Vec<&str> = legs.iter().map(|l| l["os"].as_str().unwrap()).collect();
+    assert_eq!(oses, ["macos-latest", "ubuntu-latest", "windows-latest"], "one leg per runner: {legs:?}");
     for l in &legs {
+        let apps = [l["app1"].as_str().unwrap(), l["app2"].as_str().unwrap()];
+        assert_eq!(apps, ["shell-demo", "workbench-demo"], "both demos, one after the other, on {}: {l}", l["os"]);
+        assert!(!l["bundles1"].as_str().unwrap().is_empty() && !l["bundles2"].as_str().unwrap().is_empty(), "{l}");
+        // A Linux leg with no image would run in the runner's own environment (run 11149); the other systems take none.
         let empty = l["image"].as_str().unwrap().is_empty();
         assert_eq!(l["os"] == "ubuntu-latest", !empty, "a leg's image is empty exactly off Linux: {l}");
         assert_eq!(l["registry"].as_str().unwrap().is_empty(), empty, "and so is its registry: {l}");
     }
-    for app in ["shell-demo", "workbench-demo"] {
-        let oses: Vec<&str> = legs.iter().filter(|l| l["app"] == app).map(|l| l["os"].as_str().unwrap()).collect();
-        assert_eq!(
-            oses,
-            ["ubuntu-latest", "windows-latest", "macos-latest"],
-            "{app}'s legs in a plan of everything: {legs:?}"
-        );
-        let linux = legs.iter().find(|l| l["app"] == app && l["os"] == "ubuntu-latest").unwrap();
-        assert!(
-            linux["image"].as_str().unwrap()
-                == format!(
-                    "paddock-ci:v{}",
-                    std::fs::read_to_string(root.join("ci-image/VERSION")).unwrap().trim()
-                ),
-            "{app}: the Linux leg runs in the CI image of ci-image/VERSION, by name and tag alone: {linux}"
-        );
-        assert_eq!(
-            linux["registry"].as_str().unwrap(),
-            paddock_dev::ci_server::REAL.trim_start_matches("https://"),
-            "{app}: the registry host is the tool's one constant"
-        );
+    let linux = legs.iter().find(|l| l["os"] == "ubuntu-latest").unwrap();
+    assert_eq!(
+        linux["image"].as_str().unwrap(),
+        format!("paddock-ci:v{}", std::fs::read_to_string(root.join("ci-image/VERSION")).unwrap().trim()),
+        "the Linux leg runs in the CI image of ci-image/VERSION, by name and tag alone"
+    );
+    assert_eq!(
+        linux["registry"].as_str().unwrap(),
+        paddock_dev::ci_server::REAL.trim_start_matches("https://"),
+        "the registry host is the tool's one constant"
+    );
+}
+
+/// Runs `./dev ci installers-owed` in `root` without any token, with `env` added, and returns the `bundle_legs` it wrote and its log.
+fn owed(root: &std::path::Path, env: &[(&str, &str)]) -> (Vec<Value>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = crate::dev_bin::command();
+    program.arg("ci").arg("installers-owed").current_dir(root);
+    for (k, _) in paddock_dev::process_env::vars() {
+        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" || k == "GITEA_TOKEN" {
+            program.env_remove(k);
+        }
     }
+    program
+        .env("GITHUB_OUTPUT", dir.path().join("out"))
+        .env("GITHUB_REF", "refs/heads/main")
+        .envs(env.iter().copied());
+    let out = program.output().unwrap();
+    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "installers-owed runs: {log}");
+    let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
+    let get = |key: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string);
+    let legs: Vec<Value> = serde_json::from_str(&get("bundle_legs").expect("bundle_legs is an output")).unwrap();
+    assert_eq!(get("any_bundle"), Some((!legs.is_empty()).to_string()), "{written}");
+    (legs, log)
 }
 
 /// Positive control of the test above: a text change that touches no npm file, no toolchain and no installer input leaves the demos'
@@ -321,41 +348,16 @@ fn graph_a_conformance_source_and_a_shared_crate_source_make_the_installers_due(
 /// The owner is read from the project's one repository constant, never written here. The rerun path takes its legs from the same
 /// function (`plan_cmd`'s `bundle_all`), so the second test reads that function for every app that declares installers.
 #[test]
-fn no_output_of_the_nightlys_plan_holds_the_repository_owners_name() {
+fn no_output_of_installers_owed_holds_the_repository_owners_name() {
     let owner = paddock_dev::ci_server::REPO.split('/').next().unwrap();
     assert!(!owner.is_empty());
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let dir = tempfile::tempdir().unwrap();
-    let mut program = crate::dev_bin::command();
-    program.arg("plan").arg("--ci").current_dir(&root);
-    for (k, _) in paddock_dev::process_env::vars() {
-        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") || k == "PADDOCK_PLAN_SELECTION" {
-            program.env_remove(k);
-        }
-    }
-    program
-        .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_REPOSITORY_OWNER", owner)
-        .env("GITHUB_EVENT_NAME", "schedule")
-        .env("GITHUB_REF", "refs/heads/main")
-        .env("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
-        .env("PLAN_FULL_OS", "true")
-        .env("PLAN_WEBKIT", "true");
-    let out = program.output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let written = std::fs::read_to_string(dir.path().join("out")).unwrap();
+    let (legs, _) = owed(&root, &[("GITHUB_REPOSITORY_OWNER", owner)]);
+    assert!(!legs.is_empty(), "positive control: the output under test is there");
+    let text = serde_json::to_string(&legs).unwrap();
     assert!(
-        written.contains("bundle_legs="),
-        "positive control: the output under test is there: {written}"
-    );
-    let holding: Vec<&str> = written
-        .lines()
-        .filter(|l| l.contains(owner))
-        .map(|l| l.split('=').next().unwrap_or(""))
-        .collect();
-    assert!(
-        holding.is_empty(),
-        "these plan outputs hold the repository owner's name, which the runner drops as a secret: {holding:?}"
+        !text.contains(owner),
+        "the legs hold the repository owner's name, which the runner drops as a secret: {text}"
     );
 }
 

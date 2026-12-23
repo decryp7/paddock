@@ -43,7 +43,6 @@ const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 const EXPECTED: [&str; 22] = [
     "app-release.yml bundle",
     "ci.yml app",
-    "ci.yml bundle",
     "ci.yml conformance",
     "ci.yml e2e",
     "ci.yml e2e-webkit",
@@ -54,6 +53,7 @@ const EXPECTED: [&str; 22] = [
     "debrief.yml licences",
     "debrief.yml tauri-smoke",
     "dyno-screenshots.yml screenshots",
+    "installers.yml bundle",
     "nightly.yml dialog-commands",
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
