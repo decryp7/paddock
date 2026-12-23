@@ -127,10 +127,9 @@ pub struct PrePushArgs {
     /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
     #[arg(long)]
     pub cancel_ci_run: Option<u64>,
-    /// Who the heavy steps are for: `train` takes the priority lane of `throttle` (before normal waiters; [`crate::priority`]). A push to
-    /// a train, `main` or a release tag takes it without this flag. Pass it for an integrator's `--member-gate` and `--set slow` runs.
-    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
-    pub priority: crate::priority::Priority,
+    /// Has no effect: nothing queues. An older `./dev land` still gives it to the tool of the tree it lands.
+    #[arg(long, hide = true)]
+    pub priority: Option<String>,
     /// Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch).
     #[arg(long)]
     pub no_reuse: bool,
@@ -565,8 +564,6 @@ fn command_in(
         },
         stop: Arc::clone(&stop),
         built_throttle: Default::default(),
-        live_slot: Default::default(),
-        priority: budget::takes_priority_lane(args.priority, &pushes.iter().map(|p| p.remote_ref.as_str()).collect::<Vec<_>>()),
         wrapper,
         watchdog: Arc::new(stall::StallWatchdog::new(
             watchdog_mode,
@@ -609,11 +606,6 @@ fn command_in(
             "the self-check rows (gates-register, goldens) run with the tree's own tool {t} (decision 766 a)"
         ));
     }
-    facts.priority = if real.priority {
-        crate::priority::Priority::Train
-    } else {
-        crate::priority::Priority::Normal
-    };
     facts.kept_targets = kept_targets;
     // The member gate's tests narrow each workspace to the packages the change reaches, exactly as CI's member run does (one copy).
     facts.test_filters = gates::workspaces(&plan)
@@ -751,7 +743,7 @@ fn command_in(
         notes.push("no heavy on PATH: the compiles (clippy, xwin) run through the heavy built from tools/throttle (cached under ~/.paddock-dev/bin); if that build fails they are not measured (ER-24)".into());
     }
     let head = format!(
-        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for the heavy slot is queue time, reported apart and never run time; it goes on while the queue moves and ends after {} min without progress; {}); logs in {}\n{}",
+        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for a build folder that another push uses is reported apart and never run time); logs in {}\n{}",
         base,
         base_why,
         commit_count(&root, &base, pushed.first().map_or("HEAD", String::as_str)),
@@ -760,12 +752,6 @@ fn command_in(
         load.map_or("unknown".to_string(), |l| format!("{l:.1}")),
         ROW_CAP.as_secs() / 60,
         real.watchdog.name(),
-        queue_stall.as_secs() / 60,
-        if real.priority {
-            "priority lane: this push lands on a train, main or a release tag, or `--priority train` was given"
-        } else {
-            "normal lane"
-        },
         real.logs.display(),
         notes.iter().map(|n| format!("pre-push: {n}")).collect::<Vec<_>>().join("\n")
     );
@@ -1156,8 +1142,7 @@ fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
     }
 }
 
-/// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the
-/// stall limit ([`QUEUE_STALL`](crate::throttle::QUEUE_STALL)) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
+/// One line per run in `queue-times.log` beside the gate logs: how long its steps waited for a build folder and ran.
 fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
     use std::io::Write;
     let queued: f64 = timings.values().map(|t| t.queued).sum();
@@ -1834,7 +1819,7 @@ pub fn render(head: &str, rows: &[(String, Row)]) -> Report {
     render_timed(head, rows, &std::collections::BTreeMap::new())
 }
 
-/// [`render`] with the queue and run time of the rows that went through `heavy`: a pass or a failure shows both, apart (ER-27).
+/// [`render`] with the waiting and run time of the rows that went through `throttle`: a pass or a failure shows both, apart (ER-27).
 pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collections::BTreeMap<String, budget::Timing>) -> Report {
     let both = |id: &str, secs: f64| match timings.get(id) {
         Some(t) => format!("{:.1} s run, {:.1} s queued", t.ran, t.queued),
@@ -2213,7 +2198,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         reached: Default::default(),
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
-        priority: Default::default(),
         rule54: Default::default(),
         repo_inputs: crate::repo_inputs::load(root),
     }

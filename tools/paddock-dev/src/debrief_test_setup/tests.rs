@@ -141,7 +141,7 @@ fn a_second_run_fetches_nothing_and_leaves_the_config_alone() {
     assert!(second.lib_present && !second.config_written);
     assert_eq!(second.env, first.env);
     assert_eq!(std::fs::metadata(places.config()).unwrap().modified().unwrap(), before);
-    // Nothing could have changed: the build is not queued for the heavy slot again.
+    // Nothing could have changed: the build is not started again.
     assert_eq!((fake.builds.get(), first.built, second.built), (1, true, false));
 }
 

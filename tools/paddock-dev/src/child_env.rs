@@ -35,12 +35,8 @@ pub const PASS: &[&str] = &[
     "RUSTC_WRAPPER",
     "DOCKER*",
     "PADDOCK_*",
-    "HEAVY_*",
-    // The marker of the `throttle` slot this process runs in: a row's own `throttle run` runs inside it instead of queueing behind
-    // its parent (ER-43, decision 418). It reached rows only through the legacy `HEAVY_HELD` before.
+    // The marker of the `throttle` step this process runs in: a row's own `throttle run` is a part of it and no step of its own.
     "THROTTLE_HELD",
-    // The queue switch (user decision 584): a row's own `throttle run` follows the caller's setting, on or off.
-    "THROTTLE_QUEUE",
     "XWIN_*",
     "SCCACHE_*",
     "NODE_*",
@@ -128,17 +124,13 @@ mod tests {
     use crate::ci_tool::ToolCall;
     use std::collections::HashMap;
 
-    /// The queue switch reaches a row's own `throttle run` (user decision 584); another `THROTTLE_` variable of the caller does not.
+    /// The marker of a step reaches a row's own `throttle run`; another `THROTTLE_` variable of the caller does not.
     #[test]
-    fn the_queue_switch_passes_to_a_child_and_an_unlisted_throttle_variable_does_not() {
-        let parent: HashMap<String, String> = [("THROTTLE_QUEUE", "1"), ("THROTTLE_SLOTS", "9")]
+    fn the_marker_of_a_step_passes_to_a_child_and_an_unlisted_throttle_variable_does_not() {
+        let parent: HashMap<String, String> = [("THROTTLE_HELD", "r:4242"), ("THROTTLE_OTHER", "9")]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into();
         let child = ToolCall::new("x").pass(PASS.iter().copied()).child_env(&parent);
-        assert!(child.contains(&("THROTTLE_QUEUE".to_string(), "1".to_string())), "{child:?}");
-        assert!(
-            !child.iter().any(|(k, _)| k == "THROTTLE_SLOTS"),
-            "control: an unlisted variable stays out: {child:?}"
-        );
+        assert_eq!(child, [("THROTTLE_HELD".to_string(), "r:4242".to_string())]);
     }
 }

@@ -1,8 +1,7 @@
-//! User decision 391 (ER-12, ER-43): a wait in a queue is not run time. Code that puts a command behind the machine-wide slot
-//! (`throttle`) and bounds the whole call with a timeout of its own counts the time spent queued as the command's run time, and a
-//! slow queue reads as a hung command (gen check and the push gate, lessons 2026-12-10; `ci run --heavy`, this audit's first finding).
-//! The builder is `throttle::run_time_only` (over `with_throttle_flags`): it gives `throttle` the run limit (`--run-max`, counted from the slot taken) and
-//! the wait its own bound (`--queue-stall`), and the process timeout is then only a backstop.
+//! One limit for one run (user decision 391, ER-12): code that puts a command behind `throttle` gives the limit to `throttle` (`--run-max`),
+//! which ends the command with everything it started and says so, and its own timeout is only the backstop. Two limits that race leave
+//! `throttle` killed and its command running.
+//! The builder is `throttle::bounded` (over `with_limits`).
 //!
 //! A function of `tools/paddock-dev/src` that (1) holds a throttle command (it resolves one with `throttle_prefix` or
 //! `throttle_command_for`, or takes it as a parameter named `heavy` or `throttle`) and (2) runs a command with a bounded runner
@@ -22,8 +21,8 @@ const SPLICES: &[&str] = &["chain", "extend", "extend_from_slice", "into_iter"];
 const CARRIERS: &[&str] = &["heavy", "throttle"];
 /// Calls that bound a whole command by a timeout.
 const BOUNDED: &[&str] = &["run_waited", "run_waited_cancellable", "run_bounded"];
-/// The builders of the run-time-only limits (`throttle.rs`).
-const BUILDERS: &[&str] = &["with_throttle_flags", "run_time_only"];
+/// The builders of the limits (`throttle.rs`).
+const BUILDERS: &[&str] = &["with_limits", "bounded"];
 
 /// What one function does, by the names it calls.
 #[derive(Default)]
@@ -120,11 +119,11 @@ fn resolves_itself(max: u64) {
 }
 "#;
 
-/// The same code given the run-time-only limits by the one builder, a function that holds no throttle command, one that does not bound
+/// The same code given its limits by the one builder, a function that holds no throttle command, one that does not bound
 /// the call, and a test.
 const CLEAN: &str = r#"
 fn run_line(text: &str, heavy: &[String], max_secs: u64) -> i32 {
-    let (heavy, limit) = run_time_only(heavy, Duration::from_secs(max_secs));
+    let (heavy, limit) = bounded(heavy, Duration::from_secs(max_secs));
     run_waited_cancellable(line_command(text, &heavy), limit, Sink::Inherit, stop)
 }
 fn asks_throttle_dir(max: u64) {
@@ -151,7 +150,7 @@ fn also_a_test(heavy: &[String]) {
 "#;
 
 #[test]
-fn the_audit_catches_a_planted_instance_and_passes_the_run_time_only_builder() {
+fn the_audit_catches_a_planted_instance_and_passes_the_builder() {
     let planted: Vec<String> = scan(PLANTED).into_iter().map(|(n, _)| n).collect();
     assert_eq!(planted, ["run_line", "resolves_itself"], "both planted instances are caught");
     assert_eq!(
@@ -177,7 +176,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn no_code_bounds_a_queued_command_by_a_timeout_that_counts_the_queue() {
+fn no_code_bounds_a_throttle_command_by_its_own_timeout() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     rust_files(&repo.join("tools/paddock-dev/src"), &mut files);
@@ -198,8 +197,7 @@ fn no_code_bounds_a_queued_command_by_a_timeout_that_counts_the_queue() {
     }
     assert!(
         findings.is_empty(),
-        "these functions bound a throttle command by their own timeout, so the time queued counts as run time (decision 391): {findings:?}. \
-         Next: give the command its limits with `throttle::run_time_only` (`--run-max` from the slot taken, `--queue-stall` for the wait) \
-         and keep the process timeout only as the backstop."
+        "these functions bound a throttle command by their own timeout (decision 391): {findings:?}. Next: give the command its limits with \
+         `throttle::bounded` and the timeout that it returns."
     );
 }

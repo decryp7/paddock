@@ -44,7 +44,7 @@ pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
                     &git,
                     &merge,
                     req.heavy_generators,
-                    &crate::generators::run::Real::new(&root).with_priority(crate::priority::Priority::Train),
+                    &crate::generators::run::Real::new(&root),
                     &|l| crate::log_text::eline(l),
                 )
             };

@@ -1,86 +1,15 @@
-//! The push gate's timing vocabulary. A row's run time is its own and is bounded by its own cap ([`crate::throttle::ROW_CAP`]); the time
-//! it waits for the machine-wide heavy slot is never run time and has its own bound, the queue's progress ([`crate::throttle::QUEUE_STALL`]).
-//! There is no total budget shared by the rows of a push (2026-11-21, ADR 0102 amendment). Pure: instants and text in, numbers out.
-//!
-//! - [`parse_throttle_timing`]: the `<agent> timing queued Q s, ran R s` line `throttle` prints for every run.
-//! - [`is_landing_ref`]: the refs whose pre-push gate takes the priority lane (`train/*`, `main`, a release tag).
-//! - [`with_throttle_flags`]: puts the lane and the two limits into the `throttle run ... --` prefix (in [`crate::throttle`], shared with
-//!   `./dev gen check`).
+//! The push gate's timing vocabulary: how long a row waited and ran, and when `throttle` ends one that hangs. A row is bounded by its own cap
+//! ([`crate::throttle::ROW_CAP`]); no total is shared by the rows of a push (2026-11-21, ADR 0102 amendment). Pure.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// Queue and run seconds of one step, as `throttle` measured them.
+/// How long one step waited and ran.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Timing {
-    /// Seconds from the start until the command began (slot queue and load gate).
+    /// Seconds it waited for a build folder that another run of this checkout used.
     pub queued: f64,
     /// Seconds the command ran.
     pub ran: f64,
-}
-
-/// How far the heavy step in flight has got, as the executor sees it live: the row cap counts only from [`Slot::Taken`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Slot {
-    /// Nothing is known (the executor does not look).
-    #[default]
-    Unknown,
-    /// Waiting for the machine-wide slot since `since` (when the step was handed to `throttle`): every second since is queue time,
-    /// never run time.
-    Queued {
-        /// When the wait began.
-        since: Instant,
-    },
-    /// The slot was taken at `at` after waiting since `since`; the command has been running since `at`.
-    Taken {
-        /// When the wait began.
-        since: Instant,
-        /// When the slot was taken.
-        at: Instant,
-    },
-}
-
-/// `throttle`'s `<agent> timing queued 12.3 s, ran 45.6 s` line, the last one in `log`.
-/// `None` when there is no such line; `Err` naming the line when the last one cannot be read (never an older line instead).
-pub fn parse_throttle_timing(log: &str) -> Option<Result<Timing, String>> {
-    let line = log.lines().rev().find(|l| l.contains(" timing queued "))?;
-    let read = || {
-        let rest = line.split(" timing queued ").nth(1)?;
-        let (q, rest) = rest.split_once(" s, ran ")?;
-        let (r, _) = rest.split_once(" s")?;
-        Some(Timing {
-            queued: q.trim().parse().ok()?,
-            ran: r.trim().parse().ok()?,
-        })
-    };
-    Some(read().ok_or_else(|| format!("throttle's timing line is not `queued Q s, ran R s`: {:?}", line.trim())))
-}
-
-/// Whether a push to `remote_ref` is a landing: a `train/*` branch, `main`, or a release tag (`<app>-vX.Y.Z` or `vX.Y.Z`).
-pub fn is_landing_ref(remote_ref: &str) -> bool {
-    if remote_ref == "refs/heads/main" {
-        return true;
-    }
-    if let Some(rest) = remote_ref.strip_prefix("refs/heads/train/") {
-        return !rest.is_empty();
-    }
-    let Some(tag) = remote_ref.strip_prefix("refs/tags/") else {
-        return false;
-    };
-    // `v1.2.3` or `<app>-v1.2.3` (a pre-release suffix is fine): digits.digits.digits right after the `v`.
-    let version = |s: &str| {
-        let mut p = s.splitn(3, '.');
-        let digits = |x: Option<&str>| x.is_some_and(|x| x.starts_with(|c: char| c.is_ascii_digit()));
-        digits(p.next()) && digits(p.next()) && digits(p.next())
-    };
-    match tag.strip_prefix('v') {
-        Some(rest) => version(rest),
-        None => tag.split_once("-v").is_some_and(|(app, rest)| !app.is_empty() && version(rest)),
-    }
-}
-
-/// Whether a run's heavy steps take the priority lane: `--priority train`, or a push to a landing ref.
-pub fn takes_priority_lane(priority: crate::priority::Priority, remote_refs: &[&str]) -> bool {
-    priority.is_train() || remote_refs.iter().any(|r| is_landing_ref(r))
 }
 
 /// The longest quiet gap of a passed step, in seconds, per long row kind: the `max_gap_secs` of `step-history.jsonl` over every passed
@@ -111,88 +40,9 @@ pub fn hang_limit(kind: &str) -> Option<Duration> {
     HANG_LIMITS.iter().find(|(k, _)| *k == kind).map(|(_, d)| *d)
 }
 
-pub use crate::throttle::with_throttle_flags;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const MIN15: Duration = Duration::from_secs(900);
-
-    #[test]
-    fn heavys_timing_line_is_read_and_the_last_one_wins() {
-        let log = "throttle: X timing queued 1.0 s, ran 2.0 s\nnoise\nthrottle: pre-push timing queued 12.3 s, ran 45.6 s\n";
-        assert_eq!(parse_throttle_timing(log), Some(Ok(Timing { queued: 12.3, ran: 45.6 })));
-        assert_eq!(parse_throttle_timing("throttle: nothing here\n"), None);
-    }
-
-    /// Decision 268 (ER-33): the last timing line is the one that counts; one that cannot be read is not measured and names the line,
-    /// never an older line used in its place.
-    #[test]
-    fn a_last_timing_line_that_cannot_be_read_is_not_measured_and_never_an_older_line() {
-        let log = "throttle: X timing queued 1.0 s, ran 2.0 s\nthrottle: pre-push timing queued x s, ran 3.0 s\n";
-        let Some(Err(why)) = parse_throttle_timing(log) else {
-            panic!("an older line was used")
-        };
-        assert!(why.contains("timing queued x s, ran 3.0 s"), "{why}");
-        assert!(matches!(parse_throttle_timing("a timing queued x s, ran 1.0 s"), Some(Err(_))));
-    }
-
-    #[test]
-    fn landings_are_trains_main_and_release_tags() {
-        for yes in [
-            "refs/heads/main",
-            "refs/heads/train/2026-11-13-9",
-            "refs/tags/v1.2.3",
-            "refs/tags/dyno-v1.1.0",
-            "refs/tags/pitwall-v1.0.4-rc.1",
-        ] {
-            assert!(is_landing_ref(yes), "{yes}");
-        }
-        for no in [
-            "refs/heads/feat/x",
-            "refs/heads/train/",
-            "refs/heads/trainx/a",
-            "refs/heads/main2",
-            "refs/heads/fix/main",
-            "refs/tags/v1",
-            "refs/tags/nightly",
-            "refs/tags/-v1.2.3",
-            "refs/remotes/origin/main",
-            "",
-        ] {
-            assert!(!is_landing_ref(no), "{no}");
-        }
-    }
-
-    #[test]
-    fn train_priority_or_a_landing_push_takes_the_priority_lane() {
-        use crate::priority::Priority::{Normal, Train};
-        assert!(takes_priority_lane(Train, &["refs/heads/feat/x"]), "asked for by name");
-        assert!(takes_priority_lane(Normal, &["refs/heads/feat/x", "refs/heads/main"]), "a landing");
-        assert!(
-            !takes_priority_lane(Normal, &["refs/heads/feat/x"]),
-            "an ordinary push waits its turn"
-        );
-        assert!(!takes_priority_lane(Normal, &[]));
-    }
-
-    #[test]
-    fn the_flags_go_into_our_heavy_only() {
-        let ours: Vec<String> = ["throttle", "run", "pre-push", "--"].map(String::from).to_vec();
-        let got = with_throttle_flags(&ours, true, Duration::from_secs(1800), Duration::from_secs(900), None);
-        assert_eq!(got.join(" "), "throttle run --high --queue-stall 1800 --run-max 900 pre-push --");
-        let got = with_throttle_flags(&ours, false, Duration::from_secs(1800), Duration::from_millis(100), None);
-        assert_eq!(got.join(" "), "throttle run --queue-stall 1800 --run-max 1 pre-push --");
-        let got = with_throttle_flags(&ours, false, Duration::from_secs(1800), Duration::from_secs(900), Some(MIN15));
-        assert_eq!(
-            got.join(" "),
-            "throttle run --queue-stall 1800 --run-max 900 --stall 900 pre-push --"
-        );
-        for other in [vec!["heavy.sh".to_string()], vec!["my-throttle".into(), "--x".into()], vec![]] {
-            assert_eq!(with_throttle_flags(&other, true, MIN15, MIN15, Some(MIN15)), other);
-        }
-    }
 
     /// Every long heavy row kind has a hang limit that is a wide multiple of the longest quiet gap measured for it; a short row has none.
     #[test]

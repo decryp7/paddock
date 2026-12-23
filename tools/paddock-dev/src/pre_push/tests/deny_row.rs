@@ -39,8 +39,6 @@ fn stand_in(d: &Path) -> RealExec {
         logs: d.join("logs"),
         stop: Arc::new(AtomicBool::new(false)),
         built_throttle: Default::default(),
-        live_slot: Default::default(),
-        priority: false,
         wrapper: crate::local_sccache::Lazy::off(),
         watchdog: Arc::new(crate::pre_push::watchdog::Never),
         row_cap: crate::throttle::ROW_CAP,
