@@ -28,7 +28,7 @@ pub(crate) struct Args {
     #[arg(long, conflicts_with_all = ["nightly", "run"])]
     weekly: bool,
     /// Only name the report-only markers past their end, one `::warning::` each, whatever the last night said (decision 932 of 2026-12-23): what
-    /// the nightly's `late-markers` job runs, in a checkout nobody keeps, so it writes nothing. Exit 0 always: a late marker is a fix item and never makes a night red.
+    /// the nightly's `audit` job runs as a step, in a checkout nobody keeps, so it writes nothing. Exit 0 always: a late marker is a fix item and never makes a night red.
     #[arg(long, conflicts_with_all = ["nightly", "weekly", "run", "note"])]
     markers: bool,
     /// With `--nightly`: this nightly (or weekly) run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer

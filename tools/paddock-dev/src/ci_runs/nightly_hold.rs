@@ -340,9 +340,11 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
     }
 }
 
-/// How old the newest night may be before it says nothing about main: two nights. Older, the nightly has stopped running or its runs
-/// are not found, and a hold that reads it would judge a stale picture (ER-33).
-pub const MAX_AGE_MS: u64 = 48 * 3600 * 1000;
+/// How old the newest night may be before it says nothing about main: two nights (48 h) and four hours of slack. The nightly is created at
+/// 05:30 local but a run starts up to 82 minutes late and once started 156 minutes late (measured from the runs of November and December),
+/// so 48 h would call a night that is merely late stale. Older, the nightly has stopped running or its runs are not found, and a hold that
+/// reads it would judge a stale picture (ER-33).
+pub const MAX_AGE_MS: u64 = 52 * 3600 * 1000;
 
 /// [`latest`] for the landing hold: only a red foundation job holds it (decision 932 of 2026-12-23, the user's words). A failed job of an
 /// app is that app's fix item (`./dev ci fix-items`) and holds nothing, whether the app is active or not: [`crate::active_apps::classify_nightly`]
@@ -354,20 +356,19 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
     };
     let at = |why: String| Unread { run: Some(r.id), why };
     let mut n = of_run(client, &r, &super::dispatch_guards::failed_jobs(&jobs), Vec::new()).map_err(at)?;
-    match n.created_ms {
-        None => return Err(at(format!("run {} has no creation time, so its age cannot be judged", r.id))),
-        Some(ms) if now_ms.saturating_sub(ms) > MAX_AGE_MS => {
-            return Err(at(format!(
-                "the newest scheduled nightly, run {}, is {} hours old (more than {} h): it says nothing about main now",
-                r.id,
-                now_ms.saturating_sub(ms) / 3_600_000,
-                MAX_AGE_MS / 3_600_000
-            )));
-        }
-        Some(_) => {}
-    }
+    // The age is judged AFTER the red list: an old night still names its open red jobs, and `--unmeasured` can never wave those through.
+    let too_old = match n.created_ms {
+        None => Some(format!("run {} has no creation time, so its age cannot be judged", r.id)),
+        Some(ms) if now_ms.saturating_sub(ms) > MAX_AGE_MS => Some(format!(
+            "the newest scheduled nightly, run {}, is {} hours old (more than {} h): it says nothing about main now",
+            r.id,
+            now_ms.saturating_sub(ms) / 3_600_000,
+            MAX_AGE_MS / 3_600_000
+        )),
+        Some(_) => None,
+    };
     if n.red.is_empty() {
-        return Ok(Some(n));
+        return too_old.map_or(Ok(Some(n)), |why| Err(at(why)));
     }
     let expected = super::verdict::run_expected(client, &jobs);
     let pairs: Vec<(String, String)> = n.red.iter().map(|j| (r.workflow().to_string(), j.job.clone())).collect();
@@ -381,7 +382,10 @@ pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64
         .partition(|j| blocking.contains(&format!("{}: {}", r.workflow(), j.job)));
     n.red = hold;
     n.app_red = apps_red.into_iter().map(|j| j.job).collect();
-    Ok(Some(n))
+    match too_old {
+        Some(why) if n.red.is_empty() => Err(at(why)),
+        _ => Ok(Some(n)),
+    }
 }
 
 /// The finished run `info` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first

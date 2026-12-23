@@ -924,7 +924,7 @@ fn every_night_the_reader_cannot_judge_names_its_run_and_a_record_for_that_run_l
     // 2. The plan log, which says what the night tested, cannot be read.
     let mut f = serve(&runs, &[(30, crate_job())]);
     let no_plan = latest_for_hold(&mut client(&mut f), &dyno_only(), now).unwrap_err();
-    // 3. A night that tested nothing it was meant to test and went red (cut short): its audit alone ran.
+    // (A cancelled night is no third shape: the reader answers it, see `every_conclusion_of_the_newest_night_has_an_answer_and_an_unknown_one_is_unread`.)
     for (shape, why) in [("no job list", &no_jobs), ("no plan log", &no_plan)] {
         assert_eq!(why.run, Some(30), "{shape}: the unread night names its run: {why:?}");
         let stops = hold_of(Err(why.clone()), None);
@@ -986,9 +986,15 @@ fn only_a_red_foundation_job_holds_and_an_old_night_is_not_measured() {
         matches!(&held, Hold::Held { jobs, .. } if jobs.len() == 1 && jobs[0].job == "crate (ubuntu-latest)"),
         "{held:?}"
     );
-    // The age: 47 hours is read, 49 is not measured with its run.
-    assert!(ask("success", "success", night_ms() + hours(47)).unwrap().is_some());
-    let old = ask("success", "success", night_ms() + hours(49)).unwrap_err();
+    // The age (52 h): 51 hours is read, 53 is not measured with its run. The age is judged after the red list, so an old night with an open
+    // red foundation job still holds and `--unmeasured` cannot wave it through; one with no open red job is unread.
+    assert!(ask("success", "success", night_ms() + hours(51)).unwrap().is_some());
+    let old_red = ask("failure", "success", night_ms() + hours(53)).unwrap().unwrap();
+    assert!(
+        matches!(hold_of(Ok(Some(old_red)), Some((30, "waved"))), Hold::Held { .. }),
+        "an old red night still holds"
+    );
+    let old = ask("success", "success", night_ms() + hours(53)).unwrap_err();
     assert_eq!(old.run, Some(30));
     assert!(old.why.contains("hours old"), "{old:?}");
     assert!(matches!(hold_of(Err(old), None), Hold::NotMeasured(w) if w.contains("--unmeasured")));
@@ -1050,4 +1056,99 @@ fn the_two_red_nights_of_the_13_landings_hold_on_their_foundation_audit_only() {
     );
     assert_eq!(only.red.len(), 1);
     assert!(only.app_red.is_empty());
+}
+
+/// Run 8331 of 20 November (cancelled, three red jobs) was dropped before the reader saw it and the green night behind it (8284) cleared the
+/// landing. Now the newest started night is the one that speaks, whatever its conclusion; a cancelled night with no red job is unread.
+#[test]
+fn a_cancelled_night_with_red_jobs_over_a_green_one_holds_and_is_not_passed_over() {
+    let mut cancelled = listed(8331, NIGHTLY, "schedule", "2026-11-20T21:30:00Z");
+    cancelled["conclusion"] = json!("cancelled");
+    let green = listed(8284, NIGHTLY, "schedule", "2026-11-19T21:30:00Z");
+    let jobs = [
+        (
+            8331,
+            vec![
+                job(41, "plan (affected projects)", "success"),
+                job(42, "crate (ubuntu-latest)", "failure"),
+                job(43, "crate (windows-latest)", "failure"),
+                job(44, "audit (advisories on main)", "failure"),
+            ],
+        ),
+        (
+            8284,
+            vec![
+                job(31, "plan (affected projects)", "success"),
+                job(32, "crate (ubuntu-latest)", "success"),
+            ],
+        ),
+    ];
+    let mut f = serve(&[cancelled, green], &jobs);
+    f.log(
+        41,
+        &scope("ci.yml", &[("crate (ubuntu-latest)", None), ("crate (windows-latest)", None)]),
+    );
+    f.log(31, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+    let now = crate::ci_runs::time::ts("2026-11-20T23:00:00Z").unwrap() as u64;
+    let n = latest_for_hold(&mut client(&mut f), &dyno_only(), now).unwrap().unwrap();
+    assert_eq!((n.run, n.red.len()), (8331, 3), "{n:?}");
+    assert!(matches!(hold_of(Ok(Some(n)), None), Hold::Held { run: 8331, .. }));
+}
+
+/// Every conclusion the server knows, and one it does not, for the newest night: each gets an answer (judged, red, passed over by name or
+/// unread with its run), so a new conclusion cannot slip through as "nothing". The night behind is green: a wrong answer would show as that
+/// green night clearing the landing.
+#[test]
+fn every_conclusion_of_the_newest_night_has_an_answer_and_an_unknown_one_is_unread() {
+    use crate::ci_runs::dispatch_guards::{KNOWN_CONCLUSIONS, newest_night};
+    let behind = || {
+        vec![
+            job(31, "plan (affected projects)", "success"),
+            job(32, "crate (ubuntu-latest)", "success"),
+        ]
+    };
+    for conclusion in KNOWN_CONCLUSIONS.into_iter().chain(["a conclusion nobody knows"]) {
+        for red_job in [false, true] {
+            let mut newest = listed(30, NIGHTLY, "schedule", NIGHT_AT);
+            newest["conclusion"] = json!(conclusion);
+            let green = listed(20, NIGHTLY, "schedule", "2026-12-25T21:30:00Z");
+            let crate_state = if red_job { "failure" } else { "success" };
+            let newest_jobs = vec![
+                job(21, "plan (affected projects)", "success"),
+                job(22, "crate (ubuntu-latest)", crate_state),
+            ];
+            let mut f = serve(&[newest, green], &[(30, newest_jobs), (20, behind())]);
+            f.log(21, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+            f.log(31, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+            let got = newest_night(&mut client(&mut f), true);
+            let what = format!("{conclusion:?} red={red_job}: {got:?}");
+            match (conclusion, red_job) {
+                ("skipped", false) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(20), "passed over by name: {what}"),
+                ("skipped", true) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(20), "{what}"),
+                ("a conclusion nobody knows", _) => assert_eq!(got.unwrap_err().run, Some(30), "{what}"),
+                (_, true) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(30), "{what}"),
+                ("cancelled", false) => assert_eq!(
+                    got.unwrap_err().run,
+                    Some(30),
+                    "cancelled with every listed job green is unread: {what}"
+                ),
+                (_, false) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(30), "{what}"),
+            }
+        }
+    }
+    // A night still running with a red job holds now; one with nothing red yet lets the night before speak.
+    for (red_job, want) in [(true, 30), (false, 20)] {
+        let mut running = listed(30, NIGHTLY, "schedule", NIGHT_AT);
+        running["status"] = json!("in_progress");
+        running["conclusion"] = Value::Null;
+        let green = listed(20, NIGHTLY, "schedule", "2026-12-25T21:30:00Z");
+        let state = if red_job { "failure" } else { "success" };
+        let mut f = serve(
+            &[running, green],
+            &[(30, vec![job(21, "crate (ubuntu-latest)", state)]), (20, behind())],
+        );
+        f.log(31, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+        let got = newest_night(&mut client(&mut f), true).unwrap().map(|(r, _)| r.id);
+        assert_eq!(got, Some(want), "running, red={red_job}");
+    }
 }

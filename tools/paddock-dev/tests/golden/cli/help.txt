@@ -956,7 +956,7 @@ Options:
       --sha <SHA>            The full 40-hex commit id that landed
       --nightly              File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job
       --weekly               File the red jobs of this week's scheduled runs of the inactive apps on main instead (decision 892 of 2026-12-22): it finds them itself
-      --markers              Only name the report-only markers past their end, one `::warning::` each, whatever the last night said (decision 932 of 2026-12-23): what the nightly's `late-markers` job runs, in a checkout nobody keeps, so it writes nothing. Exit 0 always: a late marker is a fix item and never makes a night red
+      --markers              Only name the report-only markers past their end, one `::warning::` each, whatever the last night said (decision 932 of 2026-12-23): what the nightly's `audit` job runs as a step, in a checkout nobody keeps, so it writes nothing. Exit 0 always: a late marker is a fix item and never makes a night red
       --run <RUN>            With `--nightly`: this nightly (or weekly) run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer run of the same commit, such as the push to main, never stands in its way; user decision 758)
       --note                 File the items as a note in the one file outside every worktree ([`fix_items::note_path`]) instead of docs/lessons.md, so the checkout stays clean: what a landing does. The next fix branch copies the bullets into the lessons file and removes the file
       --root <ROOT>          The checkout whose docs/lessons.md is written (default: the current folder)
