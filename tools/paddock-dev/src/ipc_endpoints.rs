@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use syn::visit::Visit;
 
 /// The ids of the listen primitives the scan looks for, in the order of the ADR.
-pub const PRIMITIVES: [&str; 21] = [
+pub const PRIMITIVES: [&str; 22] = [
     "std::net::TcpListener::bind",
     "std::os::unix::net::UnixListener::bind",
     "tokio::net::TcpListener::bind",
@@ -37,6 +37,7 @@ pub const PRIMITIVES: [&str; 21] = [
     "socket2::Socket::listen",
     "CreateNamedPipeW",
     "paddock_ipc::endpoint::Listener::bind*",
+    "paddock_ipc::endpoint::PipeName::claim",
     "paddock_ipc::Host::listen*",
     "paddock_ipc::link::LinkServer::start",
     "paddock_mcp::serve_loopback",
@@ -279,6 +280,7 @@ fn primitive_of_path(full: &[String]) -> Option<&'static str> {
         ("UnixSocket", "listen") if root == "tokio" => prim("tokio::net::UnixSocket::listen"),
         (_, "CreateNamedPipeW") => prim("CreateNamedPipeW"),
         ("Listener", "bind" | "bind_in" | "bind_fixed" | "bind_system") if own => prim("paddock_ipc::endpoint::Listener::bind*"),
+        ("PipeName", "claim") if own => prim("paddock_ipc::endpoint::PipeName::claim"),
         ("Host", "listen" | "listen_in" | "listen_at") if own => prim("paddock_ipc::Host::listen*"),
         ("LinkServer", "start") if own => prim("paddock_ipc::link::LinkServer::start"),
         // Qualified, or called by its bare name inside its own crate.

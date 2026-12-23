@@ -53,6 +53,14 @@ ending_test = "crates/paddock-ipc/tests/it/endings.rs::ipc_host_ends_every_conne
 consumers = "the named pipe under every paddock-ipc Listener (Windows)"
 
 [[endpoint]]
+id = "ipc-host"
+file = "crates/paddock-ipc/src/endpoint/windows.rs"
+calls = ["paddock_ipc::endpoint::PipeName::claim"]
+sites = 1
+ending_test = "crates/paddock-ipc/tests/it/endings.rs::ipc_host_ends_every_connection_right_or_is_in_the_ratchet"
+consumers = "the named pipe under every paddock-ipc Listener (Windows): it claims the name"
+
+[[endpoint]]
 id = "ipc-link-server"
 file = "crates/paddock-ipc/src/link/server.rs"
 calls = ["paddock_ipc::Host::listen*"]
@@ -95,7 +103,7 @@ consumers = "paddock-shell and Dyno's app (the MCP listener, ADR 0007); the stdi
 [[endpoint]]
 id = "pitcrew-service"
 file = "apps/pitcrew/crates/pitcrew-service/src/ipc.rs"
-calls = ["tokio::net::UnixListener::bind", "tokio::net::windows::named_pipe::ServerOptions::create_with_security_attributes_raw"]
+calls = ["paddock_ipc::endpoint::PipeName::claim", "tokio::net::UnixListener::bind"]
 sites = 2
 ending_test = "apps/pitcrew/crates/pitcrew-service/tests/endings.rs::pitcrew_service_ends_every_connection_right_or_is_in_the_ratchet"
 consumers = "Pitcrew's app-service transport (ADR 0004): a hand-rolled copy of ipc-endpoint and ipc-frames-peer (ADR 0072 §9)"
@@ -514,4 +522,4 @@ reason = "Its busy client writes nothing: the helper drops the 17th connection u
 endpoint = "pitcrew-service"
 scenario = "busy"
 precondition = "input-queued-when-refused"
-reason = "The service never refuses busy (ratchet I26: it waits on its semaphore on Linux and macOS, stops serving on Windows); not applicable until ADR 0072 WP-11."
+reason = "The service never refuses busy (ratchet I26: the 33rd client waits for a free place); not applicable until ADR 0072 WP-11."

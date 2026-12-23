@@ -68,6 +68,8 @@ nix = { version = "0.31", default-features = false, features = ["signal", "proce
 libc = "0.2"
 
 [dev-dependencies]
+# The paused clock of the accept loop's tests (src/ipc.rs).
+tokio = { version = "1.54", default-features = false, features = ["test-util"] }
 # The boot-volume temp folder for the runner the tests start disclaimed (tests/supervision.rs, launch.rs, disclaim.rs).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 # The identity of a pid read from a file, an output line or a process list (tests/supervision.rs, rule 53).
