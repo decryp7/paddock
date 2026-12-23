@@ -513,3 +513,27 @@ mod processes {
         paddock_testkit::wait::wait_until("the end of the step's command", || !command.confirmed_running());
     }
 }
+
+/// Not a check: prints what recording costs a step that starts many short programs, then fails so that the numbers are shown.
+#[test]
+fn measure_what_recording_costs() {
+    let job = Job::new();
+    let one = |n: u32| format!("for i in $(seq {n}); do \"$DEV\" --version >/dev/null; done");
+    let many = (0..8).map(|_| format!("( {} ) &", one(60))).collect::<Vec<_>>().join(" ") + " wait";
+    let mut said = String::new();
+    for (name, script) in [("serial", one(150)), ("parallel", many)] {
+        for recorded in [
+            false, true, true, false, false, true, true, false, false, true, true, false, false, true, true, false,
+        ] {
+            let begun = std::time::Instant::now();
+            let mut c = job.step(recorded, &["--name", "measure", "--", "bash", "-c", &script]);
+            assert!(c.env("DEV", crate::dev_bin::PATH).output().unwrap().status.success());
+            said += &format!(
+                "MEASURE {name} record={} {:.2}\n",
+                u8::from(recorded),
+                begun.elapsed().as_secs_f64()
+            );
+        }
+    }
+    panic!("{said}");
+}
