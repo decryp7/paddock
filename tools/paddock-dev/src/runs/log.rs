@@ -108,7 +108,7 @@ impl Landing<'_> {
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
             Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs of this machine", "folders");
+                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders");
                 out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
             }
             Ok(all) => {
@@ -276,7 +276,7 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         Ok(_) => Some(format!("{}: only its steps", j.name)),
         Err(_) => Some(j.name.clone()),
     });
-    let read = known.iter().filter(|(_, p)| whole(p)).count();
+    let read = known.iter().filter(|(_, p)| whole(p));
     let looked = Looked::at(read, "job record", "job records").without(without);
     text.extend(reused::again_lines(&again, &looked));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
@@ -303,7 +303,7 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
         Err(e) => unread.push(format!("{}: {e}", names[&id])),
     });
     logs.sort_by_key(|(name, _): &(&str, Vec<String>)| *name);
-    let read = logs.len();
+    let looked = Looked::at(&logs, "log", "logs").without(unread.iter().cloned());
     let (found, places) = warnings::collect(logs, helpers);
     let without: Vec<&TimedJob> = of
         .iter()
@@ -318,7 +318,6 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
             }
         }
     }
-    let looked = Looked::at(read, "log", "logs").without(unread.iter().cloned());
     let text = warnings::text(&found, &places, &compiled, &looked);
     Ok((
         json!({"run": run, "warnings": warnings::json(&found), "findingsInCode": places.count, "notMeasured": unread}),

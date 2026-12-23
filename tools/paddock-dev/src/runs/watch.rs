@@ -281,7 +281,7 @@ impl View {
         match &self.local {
             Err(why) => out.push(format!("this machine: not measured: {why}")),
             Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs", "folders");
+                let folder = Looked::at(&self.local, "folder of run logs", "folders");
                 out.push(format!("this machine: {}", folder.none("running command of ours")));
             }
             Ok(all) => {
@@ -322,7 +322,7 @@ impl View {
             None => {}
             Some((_, Err(why))) => out.push(format!("CI: not measured: {why}")),
             Some((_, Ok(runs))) if runs.is_empty() => {
-                let lists = Looked::at(NOT_OVER.len(), "list of the server", "lists of the server");
+                let lists = Looked::at(NOT_OVER, "list of the server", "lists of the server");
                 let states = NOT_OVER.join(", ");
                 out.push(format!("CI: {} ({states})", lists.none("run")));
             }
