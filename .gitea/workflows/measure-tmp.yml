@@ -1,0 +1,124 @@
+# MEASUREMENT ONLY (never lands): two Windows jobs at once, the first ends early; does Git bash's /tmp of the second break, with and
+# without an anchor started first (run 11848).
+name: measure-tmp
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      anchor:
+        description: "true: each job starts an anchor first."
+        required: true
+        default: "false"
+      dispatch_id:
+        description: "Set by ./dev ci dispatch."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  early:
+    name: early (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: ["windows-latest"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      ANCHOR: ${{ inputs.anchor }}
+      ROLE: early
+    steps:
+      - name: anchor
+        if: inputs.anchor == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Process | Where-Object { $_.Path -like '*\usr\bin\*' } | ForEach-Object { "msys already running: $($_.Id) $($_.ProcessName) $($_.Path)" }
+          $git = (Get-Command git).Source
+          $bash = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\bash.exe'
+          $work = Split-Path (Split-Path $env:RUNNER_TEMP)
+          $stable = Join-Path (Split-Path $work) 'tmp'
+          "git=$git bash=$bash stable=$stable"
+          New-Item -ItemType Directory -Force $stable | Out-Null
+          $t0 = Get-Date
+          $oldTmp = $env:TMP; $oldTemp = $env:TEMP
+          $env:TMP = $stable; $env:TEMP = $stable
+          $p = Start-Process -FilePath $bash -ArgumentList '-c','exec sleep 3600' -WindowStyle Hidden -PassThru
+          $env:TMP = $oldTmp; $env:TEMP = $oldTemp
+          Start-Sleep -Milliseconds 500
+          "$($p.Id) $($p.StartTime.ToFileTimeUtc())" | Set-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')
+          "anchor started in $([int]((Get-Date) - $t0).TotalMilliseconds) ms: pid $($p.Id)"
+      - name: anchor alive after its step?
+        if: inputs.anchor == 'true'
+        shell: powershell
+        run: |
+          $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
+          $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
+          "anchor alive: $($null -ne $p && $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1])"
+      - name: first bash
+        shell: bash
+        run: |
+          date +%T
+          git --version
+          echo "table /tmp: $(cygpath -w /tmp)"
+          echo "RUNNER_TEMP=$RUNNER_TEMP TMP=$TMP"
+          sleep 20
+          echo "early job ends $(date +%T)"
+      - name: end anchor
+        if: always() && inputs.anchor == 'true'
+        shell: powershell
+        run: |
+          $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
+          $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
+          if ($p -and $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1]) { Stop-Process -Id $p.Id -Force; "anchor ended" } else { "anchor already gone" }
+  late:
+    name: late (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: ["windows-latest"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      ANCHOR: ${{ inputs.anchor }}
+      ROLE: late
+    steps:
+      - name: anchor
+        if: inputs.anchor == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $git = (Get-Command git).Source
+          $bash = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\bash.exe'
+          $work = Split-Path (Split-Path $env:RUNNER_TEMP)
+          $stable = Join-Path (Split-Path $work) 'tmp'
+          New-Item -ItemType Directory -Force $stable | Out-Null
+          $oldTmp = $env:TMP; $oldTemp = $env:TEMP
+          $env:TMP = $stable; $env:TEMP = $stable
+          $p = Start-Process -FilePath $bash -ArgumentList '-c','exec sleep 3600' -WindowStyle Hidden -PassThru
+          $env:TMP = $oldTmp; $env:TEMP = $oldTemp
+          Start-Sleep -Milliseconds 500
+          "$($p.Id) $($p.StartTime.ToFileTimeUtc())" | Set-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')
+          "anchor pid $($p.Id)"
+      - name: wait so the early job's bash is the first
+        shell: powershell
+        run: Start-Sleep -Seconds 10
+      - name: watch bash for 80 s
+        shell: bash
+        run: |
+          echo "RUNNER_TEMP=$RUNNER_TEMP"
+          for i in $(seq 1 16); do
+            tmp="$(cygpath -w /tmp 2>&1)"
+            err="$(bash -c true 2>&1 >/dev/null)"
+            if [ -n "$err" ]; then w=WARNING; else w=quiet; fi
+            echo "$(date +%T) /tmp=$tmp $w"
+            sleep 5
+          done
+      - name: end anchor
+        if: always() && inputs.anchor == 'true'
+        shell: powershell
+        run: |
+          $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
+          $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
+          if ($p -and $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1]) { Stop-Process -Id $p.Id -Force; "anchor ended" } else { "anchor already gone" }
