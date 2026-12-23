@@ -15,3 +15,4 @@ mod props;
 mod share;
 mod slots;
 mod status;
+mod wrapper_try;
