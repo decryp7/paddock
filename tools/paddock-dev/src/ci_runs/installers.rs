@@ -191,9 +191,12 @@ fn short(sha: &str) -> &str {
 }
 
 /// May a landing go on, as far as the installers are concerned. The first line that applies answers, the rest are not asked:
-/// 1. `origin/main` has no `installers.yml`: clear. 2. The runs cannot be read: not held, no grace time. 3. A red counts: clear only when
-/// every red job has a fix recorded whose commit is in `head` and not in the red run's tree; else refused. 4. The newest finished daily run
-/// built a commit the base does not contain: not held. 5. Clear, with the state.
+///
+/// - `origin/main` has no `installers.yml`: clear.
+/// - The runs cannot be read: not held, no grace time.
+/// - A red counts: clear only when every red job has a fix recorded whose commit is in `head` and not in the red run's tree; else refused.
+/// - The newest finished daily run built a commit the base does not contain: not held.
+/// - Otherwise clear, with the state.
 pub fn hold(f: Facts<'_>, repo: &mut dyn Repo, fault: &mut dyn FnMut(&Run, &Job) -> Fault) -> Hold {
     if !f.workflow_on_main {
         return Hold::Clear(format!("origin/main has no {WORKFLOW} yet: nothing to hold"));

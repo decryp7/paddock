@@ -90,8 +90,8 @@ fn no_max_parallel_and_no_secret_outside_the_plan_job() {
     );
     assert_eq!(
         d["jobs"]["bundle"]["env"]["PADDOCK_DEV_DOWNLOAD"].as_str(),
-        Some("local"),
-        "no download, no read credential"
+        Some("${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}"),
+        "the tag rule, else the local cache: no download, no read credential"
     );
 }
 
@@ -108,9 +108,10 @@ fn the_yield_question_is_asked_in_the_plan_job_only_and_only_for_a_push() {
         .iter()
         .find(|s| s["id"].as_str() == Some("yield"))
         .expect("the yield step");
-    let run = step["run"].as_str().unwrap();
-    assert!(run.contains(r#"[ "$EVENT" != push ]"#), "only a push gives way: {run}");
-    assert_eq!(step["env"]["EVENT"].as_str(), Some("${{ github.event_name }}"));
+    // The one shared action, under this workflow's own name, for a push only (the daily run and a dispatch never give way).
+    assert_eq!(step["uses"].as_str(), Some("./.gitea/actions/schedule-skip"));
+    assert_eq!(step["with"]["workflow"].as_str(), Some("installers.yml"));
+    assert_eq!(step["with"]["only-event"].as_str(), Some("push"));
     // The next steps run only when this run did not yield.
     let owed = d["jobs"]["plan"]["steps"]
         .as_vec()

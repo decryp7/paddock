@@ -1306,8 +1306,11 @@ mod tests {
                 !with_demos || demos.is_subset(&planned),
                 "a full check plans the demos: {planned:?}"
             );
-            let bundles: Vec<Value> = serde_json::from_str(written.lines().find_map(|l| l.strip_prefix("bundle_legs=")).unwrap()).unwrap();
-            assert_eq!(bundles.is_empty(), full && !with_demos, "full check {full}: {bundles:?}");
+            // ci.yml plans no installer leg any more (decision 930 of 2026-12-23): installers.yml's plan does.
+            assert!(
+                !written.contains("bundle_legs="),
+                "full check {full}: ci.yml's plan writes no installer legs"
+            );
         }
     }
 

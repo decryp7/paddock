@@ -82,17 +82,12 @@ jobs:
 
       # The one place that asks whether to give way, and only for a push: a landing in CI (or queued) means main is about to move, so this
       # run ends here, builds nothing and `settled` does not run (so the commit stays owed). Fails open when the runs cannot be read.
-      - name: Yield to a landing (a push only)
-        id: yield
-        env:
-          PLAN_TOKEN: ${{ github.token }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != push ]; then echo "skip=false" >> "$GITHUB_OUTPUT"; echo "installers: this run never gives way ($EVENT)"; exit 0; fi
-          out=$(mktemp)
-          if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow installers.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::installers: ./dev ci schedule-skip did not run; this run proceeds (fail open)"; skip=false; fi
-          echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
+      - id: yield
+        uses: ./.gitea/actions/schedule-skip
+        with:
+          workflow: installers.yml
+          only-event: push
+          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # What is due: the settled base (the nearest commit of main, among the ancestors of this one, whose `settled` job passed), the planner's
       # reach of base..head, and one line `installers scope: {...}` for people (nothing decides on it). No base or an unreadable run list: everything is due.

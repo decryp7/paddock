@@ -132,7 +132,8 @@ fn graph_the_toolchain_and_the_build_image_make_every_installer_due() {
 
 /// Decision 930 of 2026-12-23, test 15: the graph reads installers.yml. A change to what the installer job runs (its setup and build
 /// actions, the bundling script, the workflow itself) makes both demos' installers due, so a broken installer step is built right after
-/// it lands, and this answers whether the graph reads the new file's conditions (`any_bundle` is "every app", `repo_model/ci.rs`).
+/// it lands. An edit inside installers.yml's `bundle` job is the model test `the_installer_job_of_installers_yml_is_a_release_job_through_setup_and_build`
+/// (a file-level edit lands in the last job, `settled`, which is no installer).
 /// Positive control: a file no installer reads (the dev tool's own source) leaves them not due.
 #[test]
 fn graph_a_change_to_the_installer_job_makes_both_demos_installers_due() {
@@ -149,7 +150,6 @@ fn graph_a_change_to_the_installer_job_makes_both_demos_installers_due() {
         ".gitea/actions/bundle-build/action.yml",
         ".gitea/actions/bundle-app/action.yml",
         "scripts/demo/bundle.sh",
-        ".gitea/workflows/installers.yml",
     ]
     .iter()
     .map(|f| f.to_string())

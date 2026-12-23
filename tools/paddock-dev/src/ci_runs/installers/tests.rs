@@ -222,7 +222,9 @@ fn red_is_a_real_failure_not_in_the_base_and_the_nearest_one_counts() {
             Fault::Real("x".into())
         }
     };
-    let (_, _, jobs) = red(&[mixed.clone()], None, "c5", &mut h, &mut infra_mac).unwrap().unwrap();
+    let (_, _, jobs) = red(std::slice::from_ref(&mixed), None, "c5", &mut h, &mut infra_mac)
+        .unwrap()
+        .unwrap();
     assert_eq!(jobs.iter().map(|j| j.job.as_str()).collect::<Vec<_>>(), ["bundle (windows-latest)"]);
     assert!(red(&[mixed], None, "c5", &mut h, &mut |_, _| Fault::Infra).unwrap().is_none());
     // a red run of a commit main does not have is nothing

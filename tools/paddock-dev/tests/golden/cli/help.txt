@@ -144,6 +144,7 @@ Commands:
   nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
   gate-yield           Whether a run that goes before a remote gate job is unfinished (user decision 481a): a train's or a rule 54 throwaway's run, a landing on `main` or a scheduled run. Exit 0: go. Exit 5: yield (the run is named; the job ends its rows `not measured`). Exit 6: the runs cannot be read (not measured: the caller goes on, since one gate job at a time already leaves slots free)
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
+  installers-owed      The installers a run of installers.yml owes (decision 930 of 2026-12-23): finds the base (the settled commit of main nearest to `HEAD`, [`installers::base`]), plans `base..HEAD` with the planner `plan --ci` uses, and writes `any_bundle`, `bundle_legs` and one line `installers scope: {...}` (for people; nothing decides on it) to `GITHUB_OUTPUT` and the log. No base, or runs that cannot be read: every wanted app is due. The runs are read with `PLAN_TOKEN` or `GITEA_TOKEN`
   gate-run             The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command the local `tests <ws>` row builds) one after another, asks every `--poll` seconds whether a train, landing or nightly run goes first and, when one does, stops the running row through its own handle and ends it and the rest `not measured`. Prints one verdict line per row ([`gate_job::verdict_line`]) for the driver to read from the job's log. Exit 0 only when every row passed
 
 Options:
@@ -1260,6 +1261,7 @@ Options:
       --json                     Write exactly one JSON object to standard output (errors included)
       --commit <COMMIT>          The fix's commit, for a fix that already landed and whose branch is gone (or to pin a branch's commit): the hold counts the job fixed once this commit is an ancestor of `origin/main`
       --run <RUN>                The nightly run (default: the newest finished scheduled nightly on main)
+      --installers               Record the fix of a red job of the demo installers (`installers.yml` on main) instead of a nightly's: the red run that counts now (decision 930 of 2026-12-23). The line stays red until the fix lands: only a landing that holds this commit passes
       --repo <REPO>              The repository [default: decryp7/paddock]
       --server <SERVER>          The Gitea server [default: https://dev.decryptology.net]
   -h, --help                     Print help
@@ -1285,6 +1287,17 @@ Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --ref <GIT_REF>  The run's ref (`$GITHUB_REF`: `refs/heads/main`, `refs/tags/pitwall-v1.1.0`)
   -h, --help           Print help
+
+=== ci installers-owed
+The installers a run of installers.yml owes (decision 930 of 2026-12-23): finds the base (the settled commit of main nearest to `HEAD`, [`installers::base`]), plans `base..HEAD` with the planner `plan --ci` uses, and writes `any_bundle`, `bundle_legs` and one line `installers scope: {...}` (for people; nothing decides on it) to `GITHUB_OUTPUT` and the log. No base, or runs that cannot be read: every wanted app is due. The runs are read with `PLAN_TOKEN` or `GITEA_TOKEN`
+
+Usage: dev ci installers-owed [OPTIONS]
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
 
 === ci gate-run
 The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command the local `tests <ws>` row builds) one after another, asks every `--poll` seconds whether a train, landing or nightly run goes first and, when one does, stops the running row through its own handle and ends it and the rest `not measured`. Prints one verdict line per row ([`gate_job::verdict_line`]) for the driver to read from the job's log. Exit 0 only when every row passed

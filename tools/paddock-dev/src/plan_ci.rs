@@ -487,6 +487,9 @@ pub fn bundle_decl(app: &Value, name: &str) -> Result<Option<BundleDecl>, String
 /// job; a test counts them). A runner that would build more is an error with its cause, never a silently skipped app.
 pub const SLOTS: usize = 2;
 
+/// One app on a runner: its name, its bundle list and its sidecars.
+type AppSlot = (String, String, String);
+
 /// The legs of installers.yml's `bundle` job: one object per runner (and image) that has a due app. A leg holds the runner (`os`), the
 /// container (`registry`, the host of its registry, and `image`, its name and tag; both empty off Linux) and its apps in slots, `app1`,
 /// `bundles1`, `sidecars1` (one per line), then the same with `2`; an unused slot is empty. No leg holds the repository owner's name: the
@@ -495,7 +498,7 @@ pub const SLOTS: usize = 2;
 /// (the caller asked for installers the app cannot make), and so is a runner with more apps than [`SLOTS`].
 pub fn bundle_legs(graph: &RepoGraph, due: &std::collections::BTreeSet<String>) -> Result<Vec<Value>, String> {
     // (os, image) -> the apps of that runner: app, its bundles and sidecars
-    let mut runners: std::collections::BTreeMap<(String, String), Vec<(String, String, String)>> = std::collections::BTreeMap::new();
+    let mut runners: std::collections::BTreeMap<(String, String), Vec<AppSlot>> = std::collections::BTreeMap::new();
     for app in due {
         let decl = bundle_decl(graph.config(app), app)?
             .ok_or_else(|| format!("apps/{app}/paddock.ci.json has no \"bundle\" block, so it has no installers to plan"))?;

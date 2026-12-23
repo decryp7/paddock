@@ -210,6 +210,50 @@ fn an_edit_to_the_bundle_jobs_own_text_reaches_every_apps_installers() {
     assert!(ui.is_empty() || ui.values().all(|k| !k.contains(&Reach::Release)), "{ui:?}");
 }
 
+/// Decision 930 of 2026-12-23: installers.yml's `bundle` job sets up through `bundle-setup` and builds through `bundle-build`; both are release
+/// actions, so the job is a release node and an edit inside it reaches each app's installers. Positive control: `settled`, beside it, is no
+/// release node and reaches none.
+#[test]
+fn the_installer_job_of_installers_yml_is_a_release_job_through_setup_and_build() {
+    let wf = format!(
+        "{CI}  bundle:\n    if: ${{{{ needs.plan.outputs.any_bundle == 'true' && needs.plan.outputs.bundle_legs != '[]' }}}}\n    steps:\n      - uses: ./.gitea/actions/bundle-setup\n      - uses: ./.gitea/actions/bundle-build\n  settled:\n    steps:\n      - run: echo settled\n"
+    );
+    let m = repo(true)
+        .with(".gitea/workflows/installers.yml", &wf)
+        .with(
+            ".gitea/actions/bundle-setup/action.yml",
+            "runs:\n  using: composite\n  steps:\n    - run: echo setup\n",
+        )
+        .with(
+            ".gitea/actions/bundle-build/action.yml",
+            "runs:\n  using: composite\n  steps:\n    - run: bash scripts/demo/bundle.sh\n",
+        )
+        .with("scripts/demo/bundle.sh", "#!/bin/sh\necho bundle\n");
+    let mut a = adapter();
+    for action in ["bundle-setup", "bundle-build"] {
+        a.decl.release_actions.insert(action.to_string());
+    }
+    let adapters: Vec<Box<dyn Extractor>> = vec![Box::new(a)];
+    let b = build(&m.paths(), &m, &adapters);
+    assert!(b.errors.is_empty(), "{:?}", b.errors);
+    assert!(
+        b.model.node("job:installers.yml#bundle").unwrap().release,
+        "bundle is a release node"
+    );
+    assert!(
+        !b.model.node("job:installers.yml#settled").unwrap().release,
+        "positive control: settled is not"
+    );
+    let r = projects(&b.model, "scripts/demo/bundle.sh");
+    for app in ["app:dyno", "app:spotter"] {
+        assert_eq!(
+            r[app],
+            set(&[Reach::Release]),
+            "the script reaches {app}'s installers through bundle-build: {r:?}"
+        );
+    }
+}
+
 #[test]
 fn every_ci_node_kind_is_emitted_and_owns_its_files() {
     let m = model(&repo(true));
