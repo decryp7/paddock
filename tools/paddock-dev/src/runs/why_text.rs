@@ -236,10 +236,13 @@ fn cell(r: &Measured<Range>, error: Micros) -> String {
     }
 }
 
+/// Reads one saving from a run.
+type Read = dyn Fn(&RunView) -> Measured<Range>;
+
 /// A column of savings: what it reads from a run, and whether that is only an upper limit there.
 struct Column {
     title: String,
-    read: Box<dyn Fn(&RunView) -> Measured<Range>>,
+    read: Box<Read>,
     at_most: fn(&RunView) -> bool,
 }
 
@@ -290,8 +293,11 @@ fn columns(l: &Last) -> Vec<Column> {
     out
 }
 
+/// Makes one time of the times of all landings.
+type Middle = fn(Vec<Micros>) -> Micros;
+
 /// The mean, the median and the most of one time, which is there at least once.
-const OVER: [(&str, fn(Vec<Micros>) -> Micros); 3] = [
+const OVER: [(&str, Middle); 3] = [
     ("mean", |t| t.iter().sum::<Micros>() / t.len() as i64),
     ("median", |mut t| {
         t.sort_unstable();
