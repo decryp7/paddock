@@ -631,8 +631,16 @@ fn the_launcher_of_a_ci_step_is_the_tool_the_job_pinned() {
     };
     for args in [["ci", "step"], ["ci", "run"]] {
         assert_eq!(run(&args, &[ci.clone(), pin(&pinned)]), format!("pinned ran {}", args.join(" ")));
-        assert_eq!(run(&args, &[pin(&pinned)]), format!("cached ran {}", args.join(" ")), "not a CI job");
-        assert_eq!(run(&args, std::slice::from_ref(&ci)), format!("cached ran {}", args.join(" ")), "nothing pinned");
+        assert_eq!(
+            run(&args, &[pin(&pinned)]),
+            format!("cached ran {}", args.join(" ")),
+            "not a CI job"
+        );
+        assert_eq!(
+            run(&args, std::slice::from_ref(&ci)),
+            format!("cached ran {}", args.join(" ")),
+            "nothing pinned"
+        );
         assert_eq!(
             run(&args, &[ci.clone(), pin(&scratch.path().join("gone"))]),
             format!("cached ran {}", args.join(" ")),
