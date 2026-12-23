@@ -560,5 +560,26 @@ fn measure_what_recording_costs() {
             .unwrap();
         said += &format!("MEASURE git-alone {}\n", begun.elapsed().as_millis());
     }
+    let one = |n: u32| format!("for i in $(seq {n}); do \"$DEV\" --version >/dev/null; done");
+    let many = (0..8).map(|_| format!("( {} ) &", one(60))).collect::<Vec<_>>().join(" ") + " wait";
+    for (name, script) in [("serial", one(150)), ("parallel", many), ("quiet", "sleep 20".into())] {
+        for _ in 0..3 {
+            let mut c = job.step(true, &["--name", "measure", "--", "bash", "-c", &script]);
+            let out = c.env("LAUNCH_MARKS", "1").env("DEV", crate::dev_bin::PATH).output().unwrap();
+            let err = text(&out.stderr);
+            let of = |what: &str| {
+                err.lines()
+                    .find_map(|l| l.strip_prefix(&format!("MARK {what} ")))
+                    .unwrap_or("?")
+                    .to_string()
+            };
+            said += &format!(
+                "MEASURE {name}: started={} finished={} own-cpu={}\n",
+                of("started"),
+                of("finished"),
+                of("own-cpu")
+            );
+        }
+    }
     panic!("{said}");
 }

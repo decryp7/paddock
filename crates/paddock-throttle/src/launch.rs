@@ -152,6 +152,11 @@ pub fn mark(what: &str) {
         let now = SystemClock.now_micros();
         let from = ProcessId::of(std::process::id()).map_or(0, |p| p.started().as_micros());
         eprintln!("MARK {what} {}", now.saturating_sub(from) / 1000);
+        if what == "finished" {
+            use paddock_proc::usage::ProcessSource;
+            let own = paddock_proc::usage::OsSource::default().cpu_sample(std::process::id());
+            eprintln!("MARK own-cpu {}", own.map_or(0, |s| s.micros / 1000));
+        }
     }
 }
 
