@@ -17,8 +17,8 @@
 //! a root that is not named as above is not known to be live; both only ever cost a missed site. The accessor read stays the way to read
 //! the live file.
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C177, review by 2026-12-11). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Blocks (decision 932 of 2026-12-23; the five tests that read `conformance/reserved` by its path read it through
+//! `check_ids::reserved_file_names`). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::jsre::rx;
@@ -157,7 +157,7 @@ impl Check for C177 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {

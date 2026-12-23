@@ -34,9 +34,9 @@ const INCLUDE: &str = "const CFG: &str = include_str!(\"../../../../docs/test-ca
 const READ: &str = "fn t() {\n    let p = repo_root().join(\"docs/test-cache.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n";
 const TEMP: &str = "fn t() {\n    let d = tempfile::tempdir().unwrap();\n    let _ = std::fs::read_to_string(d.path().join(\"docs/test-cache.toml\"));\n}\n";
 
-/// Positive control for the fixture: both live reads are warnings at their line, never errors (report-only, ER-41).
+/// Positive control for the fixture: both live reads are errors at their line (the check blocks: decision 932 of 2026-12-23).
 #[test]
-fn c177_reports_an_include_and_a_live_read_as_warnings() {
+fn c177_reports_an_include_and_a_live_read_as_errors() {
     let tree = tree_of(&[("tools/x/src/a/tests.rs", INCLUDE), ("tools/x/tests/it/b.rs", READ)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
@@ -51,7 +51,7 @@ fn c177_reports_an_include_and_a_live_read_as_warnings() {
         "the writer is named: {:?}",
         r.findings
     );
-    assert_eq!((r.errors(), r.warnings()), (0, 2));
+    assert_eq!((r.errors(), r.warnings()), (2, 0));
 }
 
 /// The same read of a copy under the test's own temporary folder stays green, and so does the accessor.
@@ -103,5 +103,5 @@ fn live_c177_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert_eq!(r.errors(), 0, "the tree has a finding: {:?}", r.findings);
 }

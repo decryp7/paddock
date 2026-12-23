@@ -135,3 +135,8 @@ missing_docs = "warn"
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122): the whole
+# repository (its `tree_*`, `graph_*` and `live_*` tests read every folder, which is why docs/test-cache.toml never caches it).
+test-reads = ["**"]
