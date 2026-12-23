@@ -152,18 +152,47 @@ fn a_stop_that_stays_asked_for_is_one_stop() {
     assert!(text.contains("cleaned"), "{text}");
 }
 
-/// `--low` reaches the command: it is lowered just after its start, so it looks until it is.
+/// `--low` reaches the command: whoever is told that it runs finds it lowered.
 #[test]
 fn a_low_step_runs_at_a_lower_priority() {
+    use std::sync::atomic::AtomicI32;
     let dir = tempfile::tempdir().unwrap();
-    let script = "n=0; until [ $(nice) -ge 10 ] || [ $n -ge 100 ]; do n=$((n+1)); sleep 0.05; done; echo \"at $(nice).\"";
-    let low = RunOpts {
-        low: true,
-        ..RunOpts::default()
+    let nice = |low: bool| {
+        let seen = Arc::new(AtomicI32::new(-1));
+        let found = Arc::clone(&seen);
+        let mut command = paddock_proc::command("sleep");
+        command.arg("600");
+        let given = Given {
+            command,
+            target: Arc::new(Own),
+            started: Some(Box::new(move |id| {
+                let pid = id.unwrap().pid() as libc::id_t;
+                // SAFETY: getpriority takes two integers; the child is not reaped yet, so the pid is its own.
+                let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
+                found.store(nice, Ordering::SeqCst);
+            })),
+        };
+        let around = Around {
+            state: Some(dir.path().join("state")),
+            ..Around::default()
+        };
+        let opts = RunOpts {
+            low,
+            ..RunOpts::default()
+        };
+        let step = Job {
+            name: "low",
+            given,
+            opts,
+            row: None,
+        };
+        let stop = || (seen.load(Ordering::SeqCst) >= 0).then_some(143);
+        job(step, &around, &|_| None, &stop);
+        seen.load(Ordering::SeqCst)
     };
-    let (_, text) = shell(dir.path(), "low", script, low, &|| None);
-    let at = text.split("at ").last().unwrap().split('.').next().unwrap();
-    assert!(at.parse::<i32>().unwrap() >= 10, "{text}");
+    // One that is lowered already (a niced test run) stays where it is.
+    let usual = nice(false);
+    assert_eq!(nice(true), usual.max(10));
 }
 
 /// Runs the shell's `script` below `dir` with no limit of the caller's own and `env` as the environment of the settings.

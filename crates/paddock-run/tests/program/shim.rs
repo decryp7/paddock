@@ -82,9 +82,24 @@ impl Rig {
         }
     }
 
+    /// [`Rig::run`] for programs that could start each other for ever: that is seen by how many there are, and not by a limit of time.
+    fn run_in_a_few(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+        let mut g = self.start(args, env);
+        let id = paddock_proc::ProcessId::of(g.pid());
+        wait_until("it ends or starts itself again and again", || {
+            let below = id.map_or(0, |id| paddock_proc::descendants_of(id).len());
+            assert!(below < 20, "the fronts start each other");
+            g.child.try_wait().unwrap().is_some()
+        });
+        Rig::ended(g)
+    }
+
     /// Runs the shim to its end: (exit code, stdout, stderr).
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
-        let mut g = self.start(args, env);
+        Rig::ended(self.start(args, env))
+    }
+
+    fn ended(mut g: Guard) -> (i32, String, String) {
         let st = g.finish();
         let (mut o, mut e) = (String::new(), String::new());
         if let Some(mut s) = g.child.stdout.take() {
@@ -186,11 +201,11 @@ fn two_builds_of_the_front_find_the_real_tool_past_each_other() {
         &[("STAND_EXIT", "7"), ("DEVKIT_FRONT", "off")],
     ] {
         let on = |path| [&[("PATH", path)], env].concat();
-        let (code, out, err) = r.run(&["build"], &on(&with_tool));
+        let (code, out, err) = r.run_in_a_few(&["build"], &on(&with_tool));
         assert_eq!(code, 7, "{env:?}: {out}{err}");
         assert_eq!(out.matches("real-cargo build").count(), 1, "{out}");
         // Nothing but fronts: it ends, and says where it looked.
-        let (code, _, err) = r.run(&["build"], &on(&fronts));
+        let (code, _, err) = r.run_in_a_few(&["build"], &on(&fronts));
         assert_eq!(code, 127, "{env:?}: {err}");
         for folder in fronts.split(':') {
             assert!(err.contains(folder), "{folder}: {err}");

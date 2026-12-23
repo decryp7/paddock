@@ -1140,9 +1140,8 @@ mod tests {
             given.load(Ordering::SeqCst),
         );
         assert!(given < ALL, "it is held in the middle");
-        paddock_testkit::wait::wait_until("the step hears of it", || {
-            passed.held() > Duration::ZERO
-        });
+        paddock_testkit::wait::wait_until("the log counts it", || log.held() > Duration::ZERO);
+        assert!(passed.held() > Duration::ZERO, "the step hears of it");
         assert_eq!(shown, given, "the piece that is held is on the screen");
         drop(go);
         thread.join().unwrap();
