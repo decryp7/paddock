@@ -177,7 +177,7 @@ mod tests {
         let built = OnceLock::new();
         let on_path = |p: &str| p == "throttle";
         let root = paddock_testkit::path::abs(["nonexistent"]);
-        let light: Vec<String> = ["npx", "playwright", "test", "--list"].map(String::from).to_vec();
+        let light: Vec<String> = ["npx", "tsc", "--noEmit"].map(String::from).to_vec();
         let line = plan(&light, &HashMap::new(), &on_path, &root, &built).unwrap();
         assert_eq!(line[..5], ["throttle", "run", "--light", "pre-push", "--"], "{line:?}");
         let heavy = plan(&cmd(), &HashMap::new(), &on_path, &root, &built).unwrap();
@@ -186,7 +186,7 @@ mod tests {
         let other = plan(&light, &env, &|_| false, &root, &built).unwrap();
         assert_eq!(
             other,
-            ["/x/heavy.sh", "npx", "playwright", "test", "--list"],
+            ["/x/heavy.sh", "npx", "tsc", "--noEmit"],
             "a tool that is not ours has no such flag"
         );
     }
