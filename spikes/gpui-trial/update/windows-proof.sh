@@ -30,6 +30,8 @@ build)
   node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));c.plugins.updater.pubkey=fs.readFileSync(process.argv[2],"utf8").trim();fs.writeFileSync(f,JSON.stringify(c,null,2))' \
     apps/shell-demo/src-tauri/tauri.conf.json "$work/key/k.pub"
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$work/key/k")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+  # The installer behind the updater (PluginInstaller) verifies with the key compiled in, as a release build has it from the CI secret.
+  export TAURI_UPDATER_PUBKEY="$(tr -d '\n' < "$work/key/k.pub")"
   node conformance/ci/tauri-tools.mjs install --bundles nsis --src-tauri apps/shell-demo/src-tauri > "$work/tools.log" 2>&1 || { tail -5 "$work/tools.log"; not_measured "the pinned NSIS tools were not installed"; }
   ( cd apps/shell-demo && npx tauri build --bundles nsis --config '{"bundle":{"useLocalToolsDir":true}}' ) > "$work/tauri.log" 2>&1 || { tail -20 "$work/tauri.log"; not_measured "the old program did not build"; }
   set -- "$target"/release/bundle/nsis/*-setup.exe; old=$1

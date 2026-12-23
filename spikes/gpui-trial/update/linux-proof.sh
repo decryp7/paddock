@@ -25,6 +25,8 @@ build)
     apps/shell-demo/src-tauri/tauri.conf.json "$out/key/k.pub"
   export APPIMAGE_EXTRACT_AND_RUN=1  # no FUSE in a container
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$out/key/k")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+  # The installer behind the updater (PluginInstaller) verifies with the key compiled in, as a release build has it from the CI secret.
+  export TAURI_UPDATER_PUBKEY="$(tr -d '\n' < "$out/key/k.pub")"
   # The bundler's tools, pinned and hash-checked, as CI does (no download of anything unpinned).
   node conformance/ci/tauri-tools.mjs install --bundles appimage --src-tauri apps/shell-demo/src-tauri > "$work/tools.log" 2>&1 || { tail -5 "$work/tools.log"; not_measured "the pinned bundler tools were not installed"; }
   target="$work/target"  # the one build folder of this job (ci.sh prepare wrote it into CARGO_HOME's config)
