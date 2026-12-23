@@ -206,7 +206,7 @@ fn commands(contract: &serde_json::Value) -> String {
 
 /// The words of each command in a shell text, without quotes around them. A command about a program starts none and is left out:
 /// `command -v npm`, `echo "npm ci ..."`.
-fn words_of(code: &str) -> Vec<Vec<String>> {
+pub fn words_of(code: &str) -> Vec<Vec<String>> {
     // A message may hold a `;` or a bracket of its own; one with a substitution in it is kept, since that runs.
     let message = Regex::new(r#"\b(echo|printf)(\s+)"((?:[^"\\`]|\\.)*)""#).unwrap();
     let without = |m: &regex::Captures| if m[3].contains("$(") { m[0].to_string() } else { m[1].to_string() };
@@ -853,7 +853,7 @@ fn the_commands_that_start_package_code_are_known() {
 #[test]
 fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let flows: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
-    let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci\n";
+    let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
     let ui_step = "      - name: Contrast and CVD checks\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
     let shared = Shared::of_the_tree();
@@ -861,13 +861,13 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         (
             "ci.yml",
             clean.to_string(),
-            "          X: ''\n        run: npm ci\n".to_string(),
+            "          X: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n".to_string(),
             "sees the runner's cache token",
         ),
         (
             "ci.yml",
-            "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance paddock\n".to_string(),
-            "          X: ''\n        run: ./dev ci run conformance paddock\n".to_string(),
+            "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance paddock --kind check\n".to_string(),
+            "          X: ''\n        run: ./dev ci run conformance paddock --kind check\n".to_string(),
             "conformance: step \"Paddock itself (applicable checks)\" runs package code or comes after it",
         ),
         (

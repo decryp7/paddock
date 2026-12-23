@@ -3,6 +3,7 @@
 //! it signs. Read from the parsed workflows, never by text matching.
 #![allow(clippy::unwrap_used)]
 
+use crate::job_credentials::words_of;
 use crate::workflow_steps::{actions, parse, workflows};
 use paddock_throttle::programs::RECORD_VAR;
 use std::collections::BTreeSet;
@@ -106,6 +107,8 @@ fn no_release_and_no_job_with_a_publishing_secret_records_its_steps() {
         }
     }
     assert!(found.is_empty(), "{found:#?}");
+    let (_, ci) = workflows().into_iter().find(|(file, _)| file == "ci.yml").unwrap();
+    assert_eq!(switch(&parse(&ci)).as_deref(), Some(ON), "ci.yml records its steps");
 }
 
 /// The check sees what it is for, in the real workflows: the switch put into each of them.
@@ -143,4 +146,60 @@ fn a_switch_beside_a_publishing_secret_is_found() {
     assert_eq!(problems("x.yml", &with(inherits, ON)).len(), 1);
     let quiet = "jobs:\n  a:\n    env:\n      DEVKIT_RECORD: ''\n    steps:\n      - run: x\n        env:\n          T: ${{ secrets.RELEASE_TOKEN }}\n";
     assert_eq!(problems("x.yml", &with(quiet, ON)), Vec::<String>::new());
+}
+
+/// Why a step does not use the launcher: it runs before `./dev` is there.
+const BEFORE: &str = "# before the launcher: ";
+
+/// The build tools, whose commands take the time of a job.
+const BUILD_TOOLS: [&str; 3] = ["cargo", "npm", "npx"];
+
+/// The build commands of a recorded job that no launcher sees, and the reasons with nothing in them.
+fn unseen(file: &str, y: &Yaml) -> Vec<String> {
+    let mut out = Vec::new();
+    let whole = switch(y);
+    for (name, job) in y["jobs"].as_hash().unwrap() {
+        if switch(job).or_else(|| whole.clone()).as_deref() != Some(ON) {
+            continue;
+        }
+        for (n, step) in job["steps"].as_vec().into_iter().flatten().enumerate() {
+            let run = step["run"].as_str().unwrap_or_default();
+            let place = format!("{file} {}, step {}", name.as_str().unwrap(), n + 1);
+            if let Some((_, why)) = run.split_once(BEFORE) {
+                if why.lines().next().unwrap_or_default().trim().is_empty() {
+                    out.push(format!("{place}: `{BEFORE}` without a reason"));
+                }
+                continue;
+            }
+            let code: String = run
+                .lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            for words in words_of(&code) {
+                let before = |w: &&String| matches!(w.as_str(), "if" | "!" | "then" | "else" | "do" | "{") || w.contains('=');
+                let command: Vec<&str> = words.iter().skip_while(before).map(String::as_str).collect();
+                let tool = command.first().is_some_and(|w| BUILD_TOOLS.contains(w));
+                if tool && !command.contains(&"--version") {
+                    out.push(format!("{place}: `{}` runs without `ci step`", command.join(" ")));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_build_command_of_a_recorded_job_goes_through_the_launcher() {
+    let all: Vec<_> = workflows().iter().flat_map(|(file, text)| unseen(file, &parse(text))).collect();
+    assert!(all.is_empty(), "{all:#?}");
+    let of = |run: &str| {
+        let text = format!("env:\n  DEVKIT_RECORD: \"{ON}\"\njobs:\n  a:\n    steps:\n      - run: |\n          {run}\n");
+        unseen("x.yml", &parse(&text)).len()
+    };
+    assert_eq!(of("npm ci"), 1);
+    assert_eq!(of("if ! A=1 cargo test 2>&1 | tee x; then"), 1);
+    assert_eq!(of("./dev ci step --name x -- cargo test"), 0);
+    assert_eq!(of("# before the launcher: it builds the tool\n          cargo build"), 0);
+    assert_eq!(of("# before the launcher: \n          cargo build"), 1);
 }
