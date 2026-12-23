@@ -17,6 +17,7 @@ mod guard {
     /// A name that exists nowhere else: `\\.\pipe\paddock-test-<pid>-<counter>-<clock>`.
     pub fn fresh_name(tag: &str) -> String {
         static N: AtomicU32 = AtomicU32::new(0);
+        // clock: data — a part of the name, never compared
         let clock = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -126,10 +127,10 @@ mod guard {
 mod windows {
     use super::guard::{checked, fresh_name};
     use paddock_ipc::endpoint::{Access, Listener, PipeName, Stream};
+    use paddock_testkit::HANG_GUARD;
     use std::io::{Read, Write};
     use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{null, null_mut};
-    use std::time::Duration;
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ,
         GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -388,6 +389,11 @@ mod windows {
             self.wait(0)
         }
 
+        /// Waits for the write to finish, [`HANG_GUARD`] at most.
+        fn finished(&self) -> bool {
+            self.wait(u32::try_from(HANG_GUARD.as_millis()).expect("a wait below 49 days"))
+        }
+
         /// Waits up to `ms` for the write to finish.
         fn wait(&self, ms: u32) -> bool {
             // SAFETY: a valid event handle.
@@ -432,7 +438,7 @@ mod windows {
         );
         PipeName::disconnect(holder.server.as_handle()).expect("disconnect");
         assert!(
-            holder.wait(10_000),
+            holder.finished(),
             "disconnect must finish the pending write"
         );
         drop(holder);
@@ -490,17 +496,18 @@ mod windows {
         let second = {
             let name = name.clone();
             std::thread::spawn(move || {
-                let mut s = Stream::connect(&name, Duration::from_secs(8))?;
+                let mut s = Stream::connect(&name, HANG_GUARD)?;
                 s.write_all(&[0x42])?;
                 // Ends at the test's signal or when the test drops the sender (a failed assertion); the bound is a hang guard.
-                let _ = wait_done.recv_timeout(paddock_testkit::HANG_GUARD);
+                let _ = wait_done.recv_timeout(HANG_GUARD);
                 Ok::<(), std::io::Error>(())
             })
         };
         let mut log = Vec::new();
         let mut served = false;
+        // A dead instance answers at once every time, so six answers show it; a live one waits for the client.
         for _ in 0..6 {
-            match listener.accept(Duration::from_millis(500)) {
+            match listener.accept(HANG_GUARD) {
                 Ok((mut stream, _)) => {
                     let mut b = [0u8; 1];
                     match stream.read(&mut b) {
@@ -516,6 +523,8 @@ mod windows {
             }
         }
         drop(done);
+        // The name goes with it, so a client that was never served ends too.
+        drop(listener);
         let client = second.join().expect("the second client's thread");
         assert!(
             served,
