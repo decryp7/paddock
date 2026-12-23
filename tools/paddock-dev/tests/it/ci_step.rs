@@ -347,6 +347,9 @@ fn the_lines_of_a_phase_are_recorded_one_by_one() {
 mod processes {
     use super::*;
     use paddock_proc::ProcessId;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::path::Path;
     use std::process::Stdio;
@@ -458,17 +461,28 @@ mod processes {
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
     }
 
+    /// The end nobody reads, and an output into which not one more byte goes: a socket, which can be filled without waiting.
+    fn full_output() -> (UnixStream, OwnedFd) {
+        let (unread, mut full) = UnixStream::pair().unwrap();
+        full.set_nonblocking(true).unwrap();
+        // Single bytes at the end: a larger piece is refused while there is still room for a smaller one.
+        for piece in [&[0u8; 4096][..], &[0]] {
+            while full.write(piece).is_ok() {}
+        }
+        full.set_nonblocking(false).unwrap();
+        (unread, full.into())
+    }
+
     /// The command has ended, nobody reads its last output, and the job is stopped: the launcher ends by the stop, as the command would.
     #[test]
     fn a_stop_ends_a_launcher_whose_reader_does_not_read() {
         let job = Job::new();
         let file = job.dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; exec head -c {} /dev/zero", file.display(), 70 * 1024);
-        let mut child = job
-            .step(true, &["--", "bash", "-c", &script])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let script = format!("echo $$ > '{}'; echo last", file.display());
+        // Kept to the end and never read. Full from the start: how much a pipe holds is no test's to know. Linux cuts new ones to a page or
+        // two when a user has many (`pipe-user-pages-soft`, pipe(7)), and a command that waits for room never ends (run 11815).
+        let (_unread, full) = full_output();
+        let mut child = job.step(true, &["--", "bash", "-c", &script]).stdout(full).spawn().unwrap();
         let command = told(&file);
         paddock_testkit::wait::wait_until("the end of the step's command", || command.has_ended());
         let launcher = ProcessId::of(child.id()).unwrap();
