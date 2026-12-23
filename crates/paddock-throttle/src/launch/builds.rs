@@ -26,6 +26,8 @@ impl Builds {
             built: Ok(built),
             // Only its verbose output has these, a line for each package.
             fresh: Err(Unread::NotOffered),
+            // Nor this: the cache's own counters are of everybody who uses it.
+            from_cache: Err(Unread::NotOffered),
             stale: match built {
                 0 => Ok(Stale::Nothing),
                 _ => Err(Unread::NotOffered),

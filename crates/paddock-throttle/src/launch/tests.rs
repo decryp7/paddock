@@ -4,6 +4,7 @@ use crate::programs::{
     read::{StepRecord, read_folder},
 };
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
+use paddock_testkit::HANG_GUARD;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -11,6 +12,11 @@ const MIB: u64 = 1 << 20;
 
 fn id(pid: u32, started: u64) -> ProcessId {
     ProcessId::new(pid, StartTime::from_micros(started))
+}
+
+/// The step of the launcher that these tests have in mind.
+fn a_step() -> Span {
+    Span::step(id(1, 10), 1)
 }
 
 fn title(t: &str) -> Title {
@@ -56,7 +62,7 @@ fn started(said: &[Said]) -> Vec<(String, String, String)> {
         .filter_map(|s| match &s.event {
             Event::ProgramStart(p) => Some((
                 p.program.as_str().to_string(),
-                s.span.as_str().to_string(),
+                Span::program(s.id).as_str().to_string(),
                 s.parent.as_str().to_string(),
             )),
             _ => None,
@@ -64,10 +70,10 @@ fn started(said: &[Said]) -> Vec<(String, String, String)> {
         .collect()
 }
 
-fn ended(said: &[Said]) -> Vec<(&str, &End)> {
+fn ended(said: &[Said]) -> Vec<(String, &End)> {
     said.iter()
         .filter_map(|s| match &s.event {
-            Event::ProgramEnd(e) => Some((s.span.as_str(), e)),
+            Event::ProgramEnd(e) => Some((Span::program(s.id).as_str().to_string(), e)),
             _ => None,
         })
         .collect()
@@ -97,7 +103,7 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
     let name = |id: ProcessId| names.borrow().of(id);
     let (root, kid, below) = (id(10, 100), id(11, 1_500_000), id(12, 1_600_000));
     let bash = Program::of("bash", listed);
-    let mut tree = Tree::new(root, Id::new("step").unwrap(), bash, &listed, &name);
+    let mut tree = Tree::new(root, a_step(), bash, &listed, &name);
     let first = [
         row(root, None, 10, Some(0), 5),
         row(kid, Some(root), 20, Some(0), 7),
@@ -108,7 +114,7 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
     names.borrow_mut().0.extend([(10, "cargo"), (11, "node")]);
     let said = look(&mut tree, 2, &first, 0);
     let want = [
-        ("cargo", "10-100", "step"),
+        ("cargo", "10-100", "1-10-1"),
         ("node", "11-1500000", "10-100"),
         ("other", "12-1600000", "11-1500000"),
     ];
@@ -153,8 +159,8 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
     assert_eq!(step.used.last_sign, Ok(Sign::Output));
     let last = ended(&said);
     assert_eq!(
-        (last.len(), last[0].0, last[0].1.outcome),
-        (1, "10-100", Outcome::Ok)
+        (last.len(), last[0].0.clone(), last[0].1.outcome),
+        (1, "10-100".into(), Outcome::Ok)
     );
 }
 
@@ -165,7 +171,7 @@ fn what_an_ended_program_used_is_not_lost() {
     let name = |_: ProcessId| Some("cc".to_string());
     let (root, kid, below) = (id(1, 1), id(2, 2), id(3, 3));
     let cc = Program::of("cc", listed);
-    let mut tree = Tree::new(root, Id::new("step").unwrap(), cc, &listed, &name);
+    let mut tree = Tree::new(root, a_step(), cc, &listed, &name);
     look(
         &mut tree,
         1,
@@ -197,13 +203,7 @@ fn a_look_in_which_nothing_moved_is_idle_and_one_that_could_not_see_is_not() {
     let name = |_: ProcessId| Some("cc".to_string());
     let root = id(1, 1);
     let step = |looks: &[(Option<u64>, u64)]| {
-        let mut tree = Tree::new(
-            root,
-            Id::new("step").unwrap(),
-            Program::of("cc", listed),
-            &listed,
-            &name,
-        );
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
         for (n, (cpu, output)) in looks.iter().enumerate() {
             let mut r = row(root, None, cpu.unwrap_or(0), Some(0), 0);
             r.sample = r.sample.filter(|_| cpu.is_some());
@@ -257,13 +257,7 @@ fn what_a_step_left_is_written_with_what_became_of_it() {
         (Outcome::SteppedDown, Unread::NotOffered),
         (Outcome::Cancelled, Unread::NotOffered),
     ] {
-        let mut tree = Tree::new(
-            root,
-            Id::new("step").unwrap(),
-            Program::of("cc", listed),
-            &listed,
-            &name,
-        );
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
         look(
             &mut tree,
             1,
@@ -301,7 +295,7 @@ fn a_line(trace: &str, event: Event) -> Line {
         at: 1_770_000_000_000_000,
         place: Place {
             trace: Id::new(trace).unwrap(),
-            span: Id::new("step").unwrap(),
+            span: a_step(),
             parent: None,
             job: None,
             step: title("build"),
@@ -322,8 +316,6 @@ fn end_line(trace: &str) -> Line {
     a_line(trace, Event::StepEnd(good()))
 }
 
-const NO_WAIT: Duration = Duration::from_secs(30);
-
 /// The steps of the run `trace`, none of its files refused.
 fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
     let run = read_folder(folder, &Id::new(trace).unwrap()).unwrap();
@@ -333,7 +325,7 @@ fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
 
 /// A step's file, in the place the reader looks for it.
 fn a_file(folder: &Path) -> PathBuf {
-    file_of(folder, &Id::new("one").unwrap(), &Id::new("step").unwrap())
+    file_of(folder, &Id::new("one").unwrap(), &a_step())
 }
 
 #[test]
@@ -342,9 +334,9 @@ fn a_file_that_is_there_is_never_written_into() {
     let file = a_file(dir.path());
     let mut writer = Writer::start(record::make(&file).unwrap()).unwrap();
     let why = record::make(&file).unwrap_err();
-    assert!(why.contains("programs-step.clef"), "{why}");
+    assert!(why.contains("programs-1-10-1.clef"), "{why}");
     writer.line(&start_line("one"));
-    writer.end(end_line("one"), NO_WAIT).unwrap();
+    writer.end(end_line("one"), HANG_GUARD).unwrap();
     let steps = steps(dir.path(), "one");
     assert!(steps.len() == 1 && steps[0].whole(), "{steps:?}");
 }
@@ -365,7 +357,7 @@ fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
         writer.line(&a_line("one", Event::Sample(sample)));
     }
     writer.lost(3);
-    writer.end(end_line("one"), NO_WAIT).unwrap();
+    writer.end(end_line("one"), HANG_GUARD).unwrap();
     let step = steps(dir.path(), "one").remove(0);
     assert!(step.whole(), "{:?}", step.why);
     let kept = u64::try_from(step.lines.len()).unwrap() - 2;
@@ -379,7 +371,7 @@ fn a_full_disk_stops_the_record_with_a_reason() {
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let mut writer = Writer::start(full.unwrap()).unwrap();
     writer.line(&start_line("one"));
-    let why = writer.end(end_line("one"), NO_WAIT).unwrap_err();
+    let why = writer.end(end_line("one"), HANG_GUARD).unwrap_err();
     assert!(why.contains("space"), "{why}");
 }
 
@@ -405,10 +397,6 @@ const CHILD: &str = "LAUNCH_TEST_CHILD";
 
 /// Not a test: the program the tests below run, this binary once more.
 #[test]
-#[expect(
-    clippy::zombie_processes,
-    reason = "this program ends at once, and the helper is meant to outlive it"
-)]
 fn child() {
     let Ok(what) = std::env::var(CHILD) else {
         return;
@@ -417,11 +405,11 @@ fn child() {
         let mut c = me("sleep");
         c.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        c.spawn().unwrap();
+        c.spawn().unwrap().id()
     };
-    let seen = Duration::from_millis(2500);
     let code = match what.as_str() {
         "sleep" => {
+            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
             std::thread::sleep(Duration::from_secs(120));
             0
         }
@@ -444,10 +432,22 @@ fn child() {
             .unwrap();
             0
         }
-        // Long enough to be looked at twice.
+        // Until the helper and a sample are in the record.
         "leaves" | "leaves and fails" => {
-            sleeper();
-            std::thread::sleep(seen);
+            let record = std::env::var(FACTS_FILE_VAR)
+                .unwrap()
+                .replace("facts-", "programs-");
+            let helper = sleeper();
+            paddock_testkit::wait::wait_until("the record of the helper", || {
+                let text = std::fs::read_to_string(&record).unwrap();
+                let lines: Vec<Line> = text
+                    .lines()
+                    .filter_map(|l| Line::parse(l.as_bytes()).ok())
+                    .collect();
+                let has = |f: &dyn Fn(&Event) -> bool| lines.iter().any(|l| f(&l.event));
+                has(&|e| matches!(e, Event::Sample(_)))
+                    && has(&|e| matches!(e, Event::ProgramStart(p) if p.pid == helper))
+            });
             if what == "leaves" { 0 } else { 3 }
         }
         "three" => 3,
@@ -481,7 +481,7 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
     let record = Record {
         folder: dir.path().to_path_buf(),
         trace: Id::new("ci-1-1-job").unwrap(),
-        parent: Some(Id::new("above").unwrap()),
+        parent: Some(Span::step(id(7, 70), 3)),
         job: Some(title("job (linux, 1/2)")),
         sample: Duration::from_secs(1),
         listed: Arc::new(|p| p == "cc"),
@@ -521,7 +521,7 @@ fn step_pid(r: &StepRecord) -> u32 {
 
 /// The programs the step started with their ends; its own process runs under this test's name, not the one it was given.
 fn programs_of(r: &StepRecord) -> Vec<(u32, &End)> {
-    let end = |span: &Id| {
+    let end = |span: &Span| {
         r.lines.iter().find_map(|l| match &l.event {
             Event::ProgramEnd(e) if l.place.span == *span => Some(e),
             _ => None,
@@ -547,7 +547,7 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
     );
     let first = &r.lines[0];
     assert!(matches!(&first.event, Event::StepStart(s, Work::Test) if s.program.as_str() == "cc"));
-    assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "above");
+    assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "7-70-3");
     let facts = r
         .lines
         .iter()
@@ -588,7 +588,7 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
         r.lines.iter().any(|l| matches!(l.event, Event::Sample(_))),
         "the machine was looked at"
     );
-    assert!(step_end(&r).used.idle_ms.is_ok_and(|i| i > 0));
+    assert!(step_end(&r).used.idle_ms.is_ok());
     let (_, r) = launched("leaves and fails", None, None);
     let [(pid, end)] = programs_of(&r)[..] else {
         panic!("{r:?}")

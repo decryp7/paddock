@@ -28,8 +28,8 @@ use crate::clock::{Clock, SystemClock};
 use crate::exit;
 use crate::programs::{
     End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES, Outcome,
-    PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Start, Title, Unread, Used, Work,
-    file_of, read,
+    PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Span, Start, Title, Unread, Used,
+    Work, file_of, read,
 };
 use builds::{Builds, Watched};
 use machine::Machine;
@@ -38,7 +38,7 @@ use record::Writer;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -83,7 +83,7 @@ pub struct Record {
     /// The run.
     pub trace: Id,
     /// The span that started this launcher.
-    pub parent: Option<Id>,
+    pub parent: Option<Span>,
     /// The CI job.
     pub job: Option<Title>,
     /// How often the machine is looked at.
@@ -130,9 +130,9 @@ pub fn is_on(get: impl Fn(&str) -> Option<String>) -> bool {
     get(RECORD_VAR).as_deref() == Some("1")
 }
 
-/// The span that started this program ([`PARENT_ID_VAR`]).
-pub fn parent(get: impl Fn(&str) -> Option<String>) -> Option<Id> {
-    Id::new(&get(PARENT_ID_VAR)?)
+/// The step this program runs in ([`PARENT_ID_VAR`]); `None` when there is none, or something that is no step.
+pub fn parent(get: impl Fn(&str) -> Option<String>) -> Option<Span> {
+    Span::read(&get(PARENT_ID_VAR)?).filter(|s| !s.is_program())
 }
 
 /// The code a shell gives for a command that could not be started, and why.
@@ -166,6 +166,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         mut writer,
         pipes,
         named,
+        path,
         facts,
     } = ready;
     let clock = SystemClock;
@@ -181,11 +182,14 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         Ok(child) => child,
         Err(e) => {
             let (code, why) = no_start(&program, &e);
+            // Nothing ran, so there is nothing to record.
+            drop(writer);
+            let _ = std::fs::remove_file(&path);
             return Err(NotRun::NoStart(code, why));
         }
     };
     readers.start(&output);
-    let place = |span: Id| Place {
+    let place = |span: Span| Place {
         trace: record.trace.clone(),
         span,
         parent: record.parent.clone(),
@@ -312,11 +316,13 @@ struct Ready {
     pipes: Pipes,
     /// The command's name as the record may write it.
     named: Program,
+    /// The step's record.
+    path: PathBuf,
     /// The file the step's tools write their facts to: beside the record.
     facts: PathBuf,
 }
 
-fn prepare(record: &Record, program: &str, span: Option<&Id>) -> Result<Ready, String> {
+fn prepare(record: &Record, program: &str, span: Option<&Span>) -> Result<Ready, String> {
     let span = span.ok_or("this process cannot read its own start")?;
     let path = file_of(&record.folder, &record.trace, span);
     let pipes = Pipes::make().map_err(|e| format!("no pipe for its output: {e}"))?;
@@ -329,16 +335,14 @@ fn prepare(record: &Record, program: &str, span: Option<&Id>) -> Result<Ready, S
         pipes,
         named,
         facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
+        path,
     })
 }
 
-/// The span of this launcher's next step. A launcher may run several steps, and another one may see it as a program: so it is neither a
-/// program's span nor the span of the step before.
-fn next_span(own: ProcessId) -> Id {
-    static STEPS: AtomicU64 = AtomicU64::new(0);
-    let n = STEPS.fetch_add(1, Ordering::SeqCst) + 1;
-    let text = format!("{}-{n}", tree::span_of(own).as_str());
-    Id::new(&text).unwrap_or_else(|| unreachable!("digits and dashes make an id"))
+/// The span of this launcher's next step.
+fn next_span(own: ProcessId) -> Span {
+    static STEPS: AtomicU32 = AtomicU32::new(0);
+    Span::step(own, STEPS.fetch_add(1, Ordering::SeqCst) + 1)
 }
 
 /// The pipes between the step and this process's output: one when both streams go to the same place, so that their order stays.
@@ -625,11 +629,7 @@ impl Watcher {
         for s in said {
             self.writer.line(&Line {
                 at: s.at,
-                place: Place {
-                    span: s.span,
-                    parent: Some(s.parent),
-                    ..self.place.clone()
-                },
+                place: self.place.program(s.id, &s.parent),
                 event: s.event,
             });
         }

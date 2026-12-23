@@ -129,8 +129,9 @@ mod tests {
     #[test]
     fn a_sample_is_within_the_machine() {
         let mut m = Machine::new();
-        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
-        let s = m.sample(0);
+        let s = paddock_testkit::wait::wait_for("the processors' first reading", || {
+            Some(m.sample(0)).filter(|s| s.cores_busy.is_ok())
+        });
         let most = Hundredths(cores().unwrap() * 100);
         assert!(s.cores_busy.is_ok_and(|b| b <= most), "{s:?}");
         assert_eq!(s.other_cores, s.cores_busy, "the step used nothing");

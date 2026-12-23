@@ -770,15 +770,7 @@ mod tests {
     fn a_child_that_ended_is_looked_at_before_it_is_reaped() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Exit3), None).unwrap();
         let looker = s.looker().unwrap();
-        // conformance: hang-guard — the child exits at once; the bound only keeps a broken run from hanging
-        let end = Instant::now() + Duration::from_secs(60);
-        let status = loop {
-            if let Some(status) = s.peek().unwrap() {
-                break status;
-            }
-            assert!(Instant::now() < end, "the child did not end");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        let status = paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(status.code(), Some(3));
         let used = looker.totals().expect("it can still be read");
         assert!(used.cpu_micros > 0, "{used:?}");

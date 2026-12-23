@@ -1,16 +1,16 @@
 //! What a step and each program below it used, from the looks at its processes. Pure: rows, times and names come in, lines go out.
 
 use crate::programs::{
-    End, Event, Id, Judge, Left, Looks, Outcome, Program, Reading, Sign, Start, Unread, Used,
+    End, Event, Judge, Left, Looks, Outcome, Program, Reading, Sign, Span, Start, Unread, Used,
 };
 use paddock_proc::{IoBytes, ProcessId, TreeRow, TreeTotals};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A program's line, for the caller to put into its place: its span, the span that started it, the time and what happened.
+/// A program's line, for the caller to put into its place: the program, the span that started it, the time and what happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Said {
-    pub span: Id,
-    pub parent: Id,
+    pub id: ProcessId,
+    pub parent: Span,
     pub at: u64,
     pub event: Event,
 }
@@ -155,8 +155,8 @@ struct Known {
     adds_up: bool,
     sums: Sums,
     name: Option<String>,
-    /// Its span and its parent's once its start was written.
-    span: Option<(Id, Id)>,
+    /// The span of what started it, once its start was written.
+    below: Option<Span>,
 }
 
 impl Known {
@@ -168,7 +168,7 @@ impl Known {
             adds_up: false,
             sums: Sums::default(),
             name,
-            span: None,
+            below: None,
         }
     }
 }
@@ -179,27 +179,21 @@ const DEEPEST: usize = 1000;
 /// The step's processes.
 pub(super) struct Tree<'a> {
     root: ProcessId,
-    span: Id,
+    span: Span,
     program: Program,
     step: Sums,
     known: BTreeMap<ProcessId, Known>,
     /// The step's own process under the name of the program it became (`bash -c "cargo test"` runs as cargo).
-    became: Option<Id>,
+    became: bool,
     listed: &'a dyn Fn(&str) -> bool,
     name: &'a dyn Fn(ProcessId) -> Option<String>,
-}
-
-/// The span of a process: its number may come again, with its start it does not.
-pub(super) fn span_of(id: ProcessId) -> Id {
-    let text = format!("{}-{}", id.pid(), id.started().as_micros());
-    Id::new(&text).unwrap_or_else(|| unreachable!("digits and a dash make an id"))
 }
 
 impl<'a> Tree<'a> {
     /// The tree of the step `span`, whose command runs as `root` and was started as `program`.
     pub fn new(
         root: ProcessId,
-        span: Id,
+        span: Span,
         program: Program,
         listed: &'a dyn Fn(&str) -> bool,
         name: &'a dyn Fn(ProcessId) -> Option<String>,
@@ -210,7 +204,7 @@ impl<'a> Tree<'a> {
             program,
             step: Sums::default(),
             known: BTreeMap::new(),
-            became: None,
+            became: false,
             listed,
             name,
         }
@@ -335,7 +329,7 @@ impl<'a> Tree<'a> {
             self.write_start(id, &mut said);
             self.write_end(id, at, how, &mut said);
         }
-        if let Some(span) = self.became.clone() {
+        if self.became {
             let used = Used {
                 output_bytes: Err(Unread::NotOffered),
                 ..step.used.clone()
@@ -345,7 +339,7 @@ impl<'a> Tree<'a> {
                 ..step.clone()
             });
             said.push(Said {
-                span,
+                id: self.root,
                 parent: self.span.clone(),
                 at,
                 event,
@@ -418,28 +412,28 @@ impl<'a> Tree<'a> {
         let Some(k) = self.known.get(&id) else {
             return;
         };
-        if k.span.is_some() {
+        if k.below.is_some() {
             return;
         }
         let program = Program::of(k.name.as_deref().unwrap_or(""), self.listed);
-        let (span, parent) = (span_of(id), k.parent);
+        let parent = k.parent;
         if id == self.root {
             // The program the step was started as has the step's own line.
             if program == self.program || k.name.is_none() {
                 return;
             }
-            self.became = Some(span.clone());
+            self.became = true;
         }
         let parent = parent
             .filter(|p| *p != self.root)
-            .and_then(|p| Some(self.known.get(&p)?.span.as_ref()?.0.clone()))
-            .or(self.became.clone().filter(|b| *b != span))
-            .unwrap_or_else(|| self.span.clone());
+            .filter(|p| self.known.get(p).is_some_and(|k| k.below.is_some()))
+            .or(Some(self.root).filter(|root| self.became && id != *root))
+            .map_or_else(|| self.span.clone(), Span::program);
         if let Some(k) = self.known.get_mut(&id) {
-            k.span = Some((span.clone(), parent.clone()));
+            k.below = Some(parent.clone());
         }
         said.push(Said {
-            span,
+            id,
             parent,
             at: id.started().as_micros(),
             event: Event::ProgramStart(Start {
@@ -459,11 +453,11 @@ impl<'a> Tree<'a> {
         let Some(k) = self.known.get(&id) else {
             return;
         };
-        let Some((span, parent)) = k.span.clone() else {
+        let Some(parent) = k.below.clone() else {
             return;
         };
         said.push(Said {
-            span,
+            id,
             parent,
             at,
             event: Event::ProgramEnd(End {

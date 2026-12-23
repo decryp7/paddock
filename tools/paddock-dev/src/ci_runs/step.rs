@@ -8,7 +8,7 @@ use crate::runs::settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
 use paddock_throttle::launch::{self, By, Ended, NotRun, Record, Step, Stop};
-use paddock_throttle::programs::{Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Title, Work};
+use paddock_throttle::programs::{Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Work};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,7 +34,7 @@ struct Recorder {
     root: PathBuf,
     folder: PathBuf,
     trace: Id,
-    parent: Option<Id>,
+    parent: Option<Span>,
     job: Option<Title>,
 }
 

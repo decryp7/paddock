@@ -52,16 +52,18 @@ impl Job {
 
     /// The steps of every record, each file whole.
     fn steps(&self) -> Vec<Vec<Line>> {
+        self.run().steps.into_iter().map(|s| s.lines).collect()
+    }
+
+    /// The record of the job, all of it whole.
+    fn run(&self) -> read::RunRecord {
         let trace = Id::new("ci-77-1-quick-checks").unwrap();
         let run = read::read_folder(&self.records(), &trace).unwrap();
         assert_eq!(run.refused, Vec::<String>::new());
-        run.steps
-            .into_iter()
-            .map(|s| {
-                assert!(s.whole(), "{:?}", s.why);
-                s.lines
-            })
-            .collect()
+        for step in &run.steps {
+            assert!(step.whole(), "{:?}", step.why);
+        }
+        run
     }
 }
 
@@ -306,12 +308,44 @@ mod processes {
         assert_eq!(end_of(&job.steps()[0]), (Left::Signal(9), Outcome::Failed));
     }
 
-    /// The process whose id a script wrote into `file`, once the line is whole.
+    /// The process that wrote its id into `file`.
     fn told(file: &Path) -> ProcessId {
-        paddock_testkit::wait::wait_for("the script's process id", || {
-            let line = std::fs::read_to_string(file).unwrap_or_default();
-            ProcessId::of(line.strip_suffix('\n')?.parse().ok()?)
-        })
+        paddock_testkit_start::recorded::read_pid_file(file, "the script").expect_running("the script's process")
+    }
+
+    /// A launcher inside another sees the same programs: each is counted once, where it ran.
+    #[test]
+    fn a_step_inside_a_step_counts_its_programs_once() {
+        let job = Job::new();
+        // Ends once both launchers have written the helper down.
+        let script = format!(
+            "sleep 600 & p=$!; until [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
+            job.records().display()
+        );
+        let dev = crate::dev_bin::PATH;
+        let inner = [
+            "--name", "outer", "--", dev, "ci", "step", "--name", "inner", "--", "bash", "-c", &script,
+        ];
+        let out = job.step(true, &inner).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let pid: u32 = text(&out.stdout).trim().parse().unwrap();
+        let run = job.run();
+        let place = |name: &str| {
+            run.steps
+                .iter()
+                .filter_map(|s| s.place())
+                .find(|p| p.step.as_str() == name)
+                .unwrap()
+        };
+        assert_eq!(place("inner").parent.as_ref(), Some(&place("outer").span));
+        assert_eq!(place("outer").parent, None);
+        let programs = run.programs();
+        let found: Vec<_> = programs
+            .iter()
+            .filter(|p| p.start.pid == pid)
+            .map(|p| p.step.step.as_str())
+            .collect();
+        assert_eq!(found, ["inner"]);
     }
 
     /// A compiler cache's server holds the step's output open; the step ends when its command does.
