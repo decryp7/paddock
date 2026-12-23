@@ -14,7 +14,7 @@
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
-//! | the launcher is told to stop | it passes the signal on, waits, and gives the step's result |
+//! | the launcher is told to stop | it passes the signal on, waits, ends each program below the step that did not hear it, by identity and wherever it went, and gives the step's result |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
@@ -284,9 +284,11 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         told: still == Still::Measured,
         by: By::Itself,
         kill_at: None,
+        below: Vec::new(),
     };
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn.wait()));
     let mut by = turn.by;
+    let below = std::mem::take(&mut turn.below);
     let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
     let peeked = looped.ok().flatten();
     let took = begun.elapsed();
@@ -301,7 +303,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         left = child.left_behind();
         let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
         let root = child.process();
-        for id in seen {
+        for id in seen.iter().chain(&below) {
             if Some(*id) != root && !left.contains(id) && id.confirmed_running() {
                 left.push(*id);
             }
@@ -481,6 +483,8 @@ struct Turn<'a, 'b> {
     by: By,
     /// When the step's programs are ended after a stop.
     kill_at: Option<Instant>,
+    /// The programs below the command when it was stopped.
+    below: Vec<ProcessId>,
 }
 
 impl Turn<'_, '_> {
@@ -494,7 +498,12 @@ impl Turn<'_, '_> {
                 // A second one, or one that cannot be passed on, ends it at once.
                 let first = self.by == By::Itself;
                 self.by = By::Stop(signal);
-                let passed = first && self.child.process().is_some_and(|id| pass_on(id, signal));
+                let told = self.child.process().filter(|_| first);
+                let passed = told.is_some_and(|id| {
+                    let told = pass_on(id, signal);
+                    self.below = told.below;
+                    told.root
+                });
                 self.kill_at = Some(Instant::now() + if passed { GRACE } else { Duration::ZERO });
                 self.target.let_go();
             }

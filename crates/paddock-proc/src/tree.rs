@@ -486,11 +486,22 @@ fn ask_checked(id: ProcessId) -> (Holder, bool) {
     (holder(id, crate::sys::start_time(id.pid())), false)
 }
 
+/// Whom a stop reached ([`pass_on`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOn {
+    /// Whether `root` got it.
+    pub root: bool,
+    /// Every process below `root` at that moment, by identity. Once its parents have ended, nothing else leads to one that has left
+    /// `root`'s group and does not hear the signal, so the caller ends those that still run.
+    pub below: Vec<ProcessId>,
+}
+
 /// Passes `signal` on to `root` and to everything below it, as a terminal does for a whole group, each checked by identity. Windows has
-/// no signals: `root` alone gets a close request. Returns whether `root` got it.
-pub fn pass_on(root: ProcessId, signal: i32) -> bool {
+/// no signals: `root` alone gets a close request.
+pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
+    let below = descendants_of(root);
     #[cfg(unix)]
-    {
+    let sent = {
         let send = |id: ProcessId| {
             #[cfg(target_os = "linux")]
             if let Some(end) = crate::sys::signal_by_pidfd(id, signal) {
@@ -499,18 +510,18 @@ pub fn pass_on(root: ProcessId, signal: i32) -> bool {
             holder(id, crate::sys::start_time(id.pid())) == Holder::Same
                 && crate::sys::signal_pid(id.pid(), signal)
         };
-        let below = descendants_of(root);
         let sent = send(root);
-        below.into_iter().filter(|id| *id != root).for_each(|id| {
-            send(id);
+        below.iter().filter(|id| **id != root).for_each(|id| {
+            send(*id);
         });
         sent
-    }
+    };
     #[cfg(not(unix))]
-    {
+    let sent = {
         let _: i32 = signal;
         ask(root)
-    }
+    };
+    PassedOn { root: sent, below }
 }
 
 /// Ends one process now (SIGKILL, `TerminateProcess`), without touching its group or children, if its pid still belongs

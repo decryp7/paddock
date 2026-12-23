@@ -709,6 +709,10 @@ fn a_service_has_a_plain_name_and_never_an_address_or_a_token() {
     }
     assert!(Slug::new("package-registry").is_some() && Slug::new("s3-store").is_some());
     assert_eq!(Key::new("Cargo.toml"), None);
+    let short = changed(WINDOWS, 3, |o| {
+        drop(o.insert("Sha256".into(), json!("0f0f")))
+    });
+    assert_eq!(refused(&short), Refusal::Value("Sha256"));
 }
 
 #[test]
@@ -1551,4 +1555,7 @@ fn a_run_says_what_it_is_for() {
         "{purpose:?}"
     );
     assert_eq!(About::of(|_| None, None, &secrets), About::default());
+    // Not a word of it can be kept: no purpose, and not the title of a step without a name.
+    let path = |k: &str| (k == "DEVKIT_PURPOSE").then(|| "/a/b".into());
+    assert_eq!(About::of(path, None, &secrets), About::default());
 }
