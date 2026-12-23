@@ -547,6 +547,17 @@ impl Real {
     }
 }
 
+/// How long a landing waits for the warnings of its run: 0.2 to 1.7 s were measured (five runs of 1 to 20 jobs, 2026-12-23).
+const WARNINGS_MOST: Duration = Duration::from_secs(20);
+
+/// What a landing says of the warnings of its run. It is a text whatever happened: a summary that cannot be made stops no landing.
+fn warnings_shown(run: u64, said: Result<String, String>) -> String {
+    match said {
+        Ok(text) => text.trim_end().into(),
+        Err(why) => format!("land: not measured: the warnings of run {run} cannot be shown: {why}"),
+    }
+}
+
 impl Ports for Real {
     fn fetch(&mut self) -> Result<String, String> {
         let root = self.root.clone();
@@ -1070,16 +1081,9 @@ impl Ports for Real {
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.text().contains(&format!("run {run} finished:")) {
-            // For the reader only: a summary that cannot be made stops no landing.
-            match self.own(
-                &format!("warnings-{run}"),
-                &wt,
-                &["runs", "log", &run.to_string(), "--warnings"],
-                Duration::from_secs(120),
-            ) {
-                Ok(said) => eprintln!("{}", said.text().trim_end()),
-                Err(why) => eprintln!("land: the warnings of run {run} cannot be shown: {why}"),
-            }
+            let args = ["runs", "log", &run.to_string(), "--warnings"];
+            let said = self.own(&format!("warnings-{run}"), &wt, &args, WARNINGS_MOST);
+            eprintln!("{}", warnings_shown(run, said.map(|s| s.text())));
             Ok(())
         } else {
             Err(ran.why("wait --ci-run"))
@@ -1513,6 +1517,16 @@ mod tests {
     /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
     /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
     #[cfg(unix)]
+    #[test]
+    fn warnings_that_cannot_be_read_are_said_and_stop_no_landing() {
+        let failed = warnings_shown(7, Err("the server did not answer in 20 s".into()));
+        assert_eq!(
+            failed,
+            "land: not measured: the warnings of run 7 cannot be shown: the server did not answer in 20 s"
+        );
+        assert_eq!(warnings_shown(7, Ok("1 warning\n".into())), "1 warning");
+    }
+
     #[test]
     fn clean_keeps_the_slot_and_reports_what_the_cut_removed() {
         let d = repo();
