@@ -28,7 +28,7 @@ pub mod read;
 
 use crate::timefmt::{parse_rfc3339_micros, rfc3339_micros};
 use keys::{Keys, Out};
-use paddock_proc::ProcessId;
+use paddock_proc::{ProcessId, StartTime};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -515,6 +515,14 @@ impl Span {
         matches!(self.parts(), Some((_, _, None)))
     }
 
+    /// The process of a program's span; `None` for a step's.
+    pub fn process(&self) -> Option<ProcessId> {
+        let (pid, start, None) = self.parts()? else {
+            return None;
+        };
+        Some(ProcessId::new(pid, StartTime::from_micros(start)))
+    }
+
     /// The pid, the start and the number of a step.
     fn parts(&self) -> Option<(u32, u64, Option<u32>)> {
         let mut parts = self.0.split('-');
@@ -555,8 +563,9 @@ impl Place {
 pub struct Start {
     /// The program.
     pub program: Program,
-    /// Its process id (of a step: its command's), for a reader of the machine's own logs; never something to act on (rule 53).
-    pub pid: u32,
+    /// Its process; of a step the one its command runs as. In the text its pid (`Pid`) stands beside its span, for a reader of the machine's own
+    /// logs; never something to act on (rule 53).
+    pub process: ProcessId,
 }
 
 /// What a program left behind. In a line: `ExitCode` and `Signal`, of which one is set.
@@ -718,7 +727,7 @@ pub enum Fact {
 pub struct Build {
     /// The program that built.
     pub program: Program,
-    /// Packages built.
+    /// Packages cargo began to build, the ones that failed included.
     pub built: Reading<u64>,
     /// Packages taken from the build folder as they were.
     pub fresh: Reading<u64>,
@@ -814,6 +823,7 @@ impl Line {
         match &self.event {
             Event::StepStart(s, work) => {
                 s.write(&mut o);
+                o.text("CommandSpan", Span::program(s.process).as_str());
                 o.text("Kind", work.word());
             }
             Event::ProgramStart(s) => s.write(&mut o),
@@ -845,8 +855,14 @@ impl Line {
             step: k.typed("Step", Title::new)?,
         };
         let event = match word.as_str() {
-            "step.start" => Event::StepStart(Start::read(&mut k)?, k.typed("Kind", Work::of)?),
-            "program.start" => Event::ProgramStart(Start::read(&mut k)?),
+            "step.start" => {
+                let command = k.typed("CommandSpan", |s| Span::read(s)?.process())?;
+                Event::StepStart(Start::read(&mut k, command)?, k.typed("Kind", Work::of)?)
+            }
+            "program.start" => {
+                let process = place.span.process().ok_or(Refusal::Value("SpanId"))?;
+                Event::ProgramStart(Start::read(&mut k, process)?)
+            }
             // The launcher waits for the step's own command, so that one is never left to run.
             "step.end" => match End::read(&mut k)? {
                 e if e.outcome == Outcome::Released => return Err(Refusal::Value("Outcome")),
@@ -866,13 +882,8 @@ impl Line {
             _ => Event::Fact(Fact::read(&word, &mut k)?),
         };
         k.close()?;
-        let pid = place.span.parts().map(|(pid, _, _)| pid);
-        let right = match &event {
-            Event::ProgramStart(s) => place.span.is_program() && pid == Some(s.pid),
-            Event::ProgramEnd(_) => place.span.is_program(),
-            _ => !place.span.is_program(),
-        };
-        if !right {
+        if matches!(event, Event::ProgramStart(_) | Event::ProgramEnd(_)) != place.span.is_program()
+        {
             return Err(Refusal::Value("SpanId"));
         }
         Ok(Line { at, place, event })
@@ -903,13 +914,16 @@ impl Event {
 impl Start {
     fn write(&self, o: &mut Out) {
         o.text("Program", self.program.as_str());
-        o.num("Pid", self.pid.into());
+        o.num("Pid", self.process.pid().into());
     }
 
-    fn read(k: &mut Keys) -> Result<Start, Refusal> {
+    fn read(k: &mut Keys, process: ProcessId) -> Result<Start, Refusal> {
+        if k.small("Pid")? != process.pid() {
+            return Err(Refusal::Value("Pid"));
+        }
         Ok(Start {
             program: k.typed("Program", Program::read)?,
-            pid: k.small("Pid")?,
+            process,
         })
     }
 }
