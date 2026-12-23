@@ -1315,6 +1315,7 @@ mod presence_tests {
             let table = table_look(pid, sysinfo::System::new);
             let exists = sys::pid_exists(pid);
             let object = sys::object(pid);
+            // conformance: pid-liveness — the pid is this test's own unreaped child, whose handle holds the pid
             let settled = presence(pid);
             if settled != Presence::Gone {
                 late += 1;
