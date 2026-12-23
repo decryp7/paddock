@@ -69,8 +69,9 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
   **A span is made only from a process** (`Span`): `<pid>-<start in µs>` for a program, with `-<n>` for the n-th step of the launcher that is this process. The reader refuses any other span, and a program whose
   `Pid` is not its span's. A `step.start` names the process of its command the same way (`CommandSpan`). A second launcher with the same span finds the file there, runs its command and records nothing.
 - **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
-  at most 256 files and 64 MiB a run and says how many it left. **Clean-up of old run folders:** `job-record` in CI, which removes its own after the upload and any older than 14 days beside it;
-  `./dev disk clean` on a developer's machine, by the folder's entry in `docs/kept-folders.toml`. Both come with the launcher (part B), which is the first to make the folder.
+  at most 256 files and 64 MiB a run and says how many it left. **Clean-up:** in CI the folder is `job-record` in the job's own `RUNNER_TEMP`, which
+  the runner removes with the job (ADR 0025), so nothing else deletes it. A record on a developer's machine does not exist yet; what makes the first one brings its entry in
+  `docs/kept-folders.toml`.
 - **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
   of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no
   trace, so a view compares the steps with the job's list.
