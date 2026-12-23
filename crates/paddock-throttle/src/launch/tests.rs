@@ -674,6 +674,8 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         Err(NotRun::NoStart(127, why)) => assert!(why.contains("`gone`"), "{why}"),
         _ => panic!("it did not start"),
     }
+    let left = read_folder(&dir.path().join("a"), &Id::new("one").unwrap()).unwrap();
+    assert_eq!(left, Default::default(), "nothing ran");
     std::fs::write(dir.path().join("file"), "").unwrap();
     match run(
         step(me("three")),

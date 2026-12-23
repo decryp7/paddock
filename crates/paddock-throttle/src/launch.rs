@@ -182,9 +182,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         Ok(child) => child,
         Err(e) => {
             let (code, why) = no_start(&program, &e);
-            // Nothing ran, so there is nothing to record.
-            drop(writer);
-            let _ = std::fs::remove_file(&path);
+            writer.discard(&path);
             return Err(NotRun::NoStart(code, why));
         }
     };

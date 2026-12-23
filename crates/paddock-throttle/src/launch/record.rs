@@ -57,6 +57,13 @@ impl Writer {
         self.room.lost(n);
     }
 
+    /// Takes the file away again: nothing ran, so there is nothing to record.
+    pub fn discard(self, path: &Path) {
+        drop(self);
+        // One that stays is empty, and a reader says so.
+        let _ = std::fs::remove_file(path);
+    }
+
     /// The step's last line and the record's. Waits up to `most` for the disk.
     pub fn end(mut self, line: Line, most: Duration) -> Result<(), String> {
         self.line(&line);
