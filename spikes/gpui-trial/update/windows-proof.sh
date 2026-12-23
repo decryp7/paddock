@@ -49,7 +49,7 @@ build)
   ( cd "$dir" && "$tools/NSIS/makensis.exe" -INPUTCHARSET UTF8 -V3 installer.new.nsi ) > "$work/makensis.log" 2>&1 || { tail -15 "$work/makensis.log"; not_measured "makensis did not build the new installer"; }
   set -- "$dir"/*.exe; new_setup=$1
   cp "$new_setup" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe"
-  ( cd apps/shell-demo && env -u TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$work/key/k" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe" > /dev/null ) || not_measured "signing failed"
+  ( cd apps/shell-demo && env -u TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --app-version 0.2.0 --private-key-path "$work/key/k" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe" > /dev/null ) || not_measured "signing failed"
   echo "Paddock trial 0.2.0 (throwaway proof)" > "$work/new/NOTES.md"
   bash "$u/make-latest.sh" "$work/new" 0.2.0 8099 || not_measured "latest.json was not written"
   mkdir -p "$work/srv/files"; cp "$work/new/"*.exe "$work/new/"*.sig "$work/srv/files/"; cp "$work/new/latest.json" "$work/srv/latest.json"
@@ -67,14 +67,17 @@ run)
   # elevation prompt. Its WebView2 section, when neither HKLM nor HKCU names the runtime, DOWNLOADS the bootstrapper from go.microsoft.com
   # unless /UPDATE is given (`$UpdateMode <> 1`); a run on this runner must not download it, so the old program is installed with
   # `/S /UPDATE`, the flag the Tauri updater itself passes. /UPDATE also skips the "reinstall" page. The state is printed.
-  wv=$(reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' /v pv 2> /dev/null | tr -s ' ' | tr '\n' ' ' | cut -c1-200)
+  wv=$(reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' //v pv 2> /dev/null | tr -s ' ' | tr '\n' ' ' | cut -c1-200)
   say "WebView2 runtime on this runner (HKLM): ${wv:-not found}"
   say "installing the old program silently with /S /UPDATE (no WebView2 download)"
   "$work/old-setup.exe" /S /UPDATE > "$work/install-old.log" 2>&1 < /dev/null & setup=$!
   for _ in $(seq 120); do [ -d "$(site)" ] && break; kill -0 $setup 2> /dev/null || break; sleep 1; done
   if kill -0 $setup 2> /dev/null; then
     say "the old installer is still running after waiting: folder $([ -d "$(site)" ] && echo present || echo absent)"
-    say "processes: $(powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -match 'setup|webview|msiexec|paddock|shell-demo|installer' } | ForEach-Object { \$_.ProcessId.ToString() + ' ' + \$_.Name + ' ' + \$_.CommandLine }" 2>&1 | tr '\r\n' '||' | cut -c1-900)"
+    say "setup processes (pid, parent, name): $(powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -match 'setup|nsis|nsu|msiexec|paddock|shell-demo|uninstall' } | ForEach-Object { \$_.ProcessId.ToString() + ' ' + \$_.ParentProcessId.ToString() + ' ' + \$_.Name }" 2>&1 | tr -d '\r' | tr '\n' '|' | cut -c1-600)"
+    say "processes with a window (name, title): $(powershell -NoProfile -Command "Get-Process | Where-Object { \$_.MainWindowTitle } | ForEach-Object { \$_.ProcessName + ' / ' + \$_.MainWindowTitle }" 2>&1 | tr -d '\r' | tr '\n' '|' | cut -c1-600)"
+    say "cpu seconds of the setup: $(powershell -NoProfile -Command "Get-Process | Where-Object { \$_.ProcessName -match 'old-setup' } | ForEach-Object { \$_.ProcessName + ' cpu ' + \$_.CPU + ' responding ' + \$_.Responding + ' threads ' + \$_.Threads.Count }" 2>&1 | tr -d '\r' | tr '\n' '|' | cut -c1-300)"
+    say "newest in the temp folder: $(ls -t "$TEMP" 2> /dev/null | tr '\n' ' ' | cut -c1-400)"
     say "local app data: $(ls "$LOCALAPPDATA" 2> /dev/null | tr '\n' ' ' | cut -c1-500)"
     wp=$(cat "/proc/$setup/winpid" 2> /dev/null); [ -z "$wp" ] || taskkill //F //T //PID "$wp" > /dev/null 2>&1
   fi

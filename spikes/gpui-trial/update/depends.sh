@@ -12,7 +12,8 @@ for f in new-depends.deb new-recommends.deb; do
 done
 command -v dpkg > /dev/null || { echo "::error::NOT MEASURED: no dpkg here"; exit 6; }
 root="$work/depends-root"
-rm -rf "${root:?}"; mkdir -p "$root/var/lib/dpkg/info" "$root/var/lib/dpkg/updates" "$root/var/lib/dpkg/triggers"; : > "$root/var/lib/dpkg/status"
+rm -rf "${root:?}"; mkdir -p "$root/var/lib/dpkg/info" "$root/var/lib/dpkg/updates" "$root/var/lib/dpkg/triggers"; # libc6 is there as in any system (a stand-in entry), so that only the libraries of the test decide.
+printf 'Package: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.39\nMaintainer: stand-in\nDescription: stand-in for the base system\n\n' > "$root/var/lib/dpkg/status"
 dp() { dpkg --root="$root" --force-script-chrootless --no-triggers "$@"; }
 pkg=$(dpkg-deb -f "$d/new-depends.deb" Package)
 say "dpkg: $(dpkg --version | sed -n 1p); Depends of the deb: $(dpkg-deb -f "$d/new-depends.deb" Depends); Recommends of the other: $(dpkg-deb -f "$d/new-recommends.deb" Recommends)"
