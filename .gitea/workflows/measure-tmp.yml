@@ -30,6 +30,9 @@ jobs:
       ANCHOR: ${{ inputs.anchor }}
       ROLE: early
     steps:
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
       - name: anchor
         if: inputs.anchor == 'true'
         shell: cmd
@@ -90,6 +93,9 @@ jobs:
       ANCHOR: ${{ inputs.anchor }}
       ROLE: late
     steps:
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
       - name: anchor
         if: inputs.anchor == 'true'
         shell: cmd
