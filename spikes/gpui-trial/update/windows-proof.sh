@@ -60,14 +60,17 @@ run)
   [ -f "$work/old-setup.exe" ] || not_measured "build made no old installer"
   fail=0
   check() { if eval "$2"; then say "ok: $1"; else say "FAIL: $1"; fail=1; fi; }
-  node "$u/server.mjs" "$work/srv" 8099 "$work/server.log" & server=$!
+  node "$u/server.mjs" "$work/srv" 8099 "$work/server.log" > "$work/server.out" 2>&1 < /dev/null & server=$!
+  stop_server() { wp=$(cat "/proc/$server/winpid" 2> /dev/null); [ -z "$wp" ] || taskkill //F //PID "$wp" > /dev/null 2>&1; kill $server 2> /dev/null; }
   data="${APPDATA:?}/$id"; rm -rf "${data:?}"
-  "$work/old-setup.exe" /S > "$work/install-old.log" 2>&1
+  say "installing the old program silently"
+  timeout 240 "$work/old-setup.exe" /S > "$work/install-old.log" 2>&1 < /dev/null; say "old installer ended with exit code $?"
   check "the old program is installed for this user" '[ -d "$(site)" ]'
   say "uninstall entries after the old install: $(entries)"
   mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"
   main=""; for f in "$(site)"/*.exe; do case "$f" in *ninstall*) ;; *) main=$f; break ;; esac; done
-  "$main" --update-now > "$work/old-run.log" 2>&1 &
+  say "starting the old program: $main --update-now"
+  "$main" --update-now > "$work/old-run.log" 2>&1 < /dev/null &
   for _ in $(seq 240); do [ -s "$data/trial.log" ] && break; sleep 1; done
   sleep 3
   check "the new program wrote its first line" '[ -s "$data/trial.log" ]'
@@ -76,7 +79,9 @@ run)
   say "files of the program folder: $(ls "$(site)" | tr '\n' ' ')"
   check "no file of the old version stays (no old agent or resources)" '[ -z "$(ls "$(site)" | grep -i "agent")" ]'
   say "the old program's log, last lines: $(tail -n 6 "$work/old-run.log" | tr '\n' '|' | cut -c1-600)"
-  kill $server 2> /dev/null
+  say "feed requests: $(tr '\n' '|' < "$work/server.log" 2> /dev/null | cut -c1-500)"
+  say "the old program's lines about the update: $(grep -m20 -iE 'update|signature|install|failed|panick' "$work/old-run.log" 2> /dev/null | tr '\n' '|' | cut -c1-900)"
+  stop_server
   exit $fail
   ;;
 clean)

@@ -54,5 +54,9 @@ else
   fi
 fi
 kill -TERM -- -$old 2> /dev/null || true
+echo "--- feed requests:"; sed -n '1,40p' "$work/server.log" 2> /dev/null | cut -c1-200
+echo "--- the old program's lines about the update:"; grep -m40 -iE 'update|signature|install|pkexec|dpkg|polkit|denied|failed|panick' "$work/old-run.log" 2> /dev/null | grep -v 'dbind-WARNING' | cut -c1-300
+echo "--- data folder: $(ls -la "$data" 2> /dev/null | tr '\n' ' ' | cut -c1-400)"
+for f in "$data"/*.log; do [ -f "$f" ] && { echo "--- $f"; sed -n '1,30p' "$f" | cut -c1-300; }; done
 say "the old program's log, last lines: $(tail -n 6 "$work/old-run.log" | tr '\n' '|' | cut -c1-600)"
 exit $fail
