@@ -11,13 +11,12 @@
 #   bash tools/mac-ci-signing.sh identity                     read-only: the identity's name, SHA-1 and keychain
 #   bash tools/mac-ci-signing.sh sign [--identifier ID] [--if-configured|--ci-hook] PATH...
 #   bash tools/mac-ci-signing.sh check [--identifier ID] [--leaf-sha1 HEX] PATH...
-#   bash tools/mac-ci-signing.sh sign-playwright [--if-configured|--ci-hook] BROWSERS_DIR
 #
 # sign: a program already signed by the identity is left alone (idempotent). A plain program is signed as a copy that is then
 # renamed over it, so a running copy (the runner) keeps its pages; ID is required for it (`net.decryptology.gitea-runner`). An .app
 # keeps its CFBundleIdentifier as identifier and is signed with --deep (a third-party test bundle whose ad-hoc signature is
 # replaced as a whole; its main executable's DR is what TCC checks). --if-configured: no keychain is a notice and exit 0.
-# --ci-hook, the one rule of the CI hooks (install-test-browser.mjs, conformance/ci/playwright-browsers.sh): outside a CI job
+# --ci-hook, the one rule of the CI hooks (install-test-browser.mjs): outside a CI job
 # (GITEA_ACTIONS or GITHUB_ACTIONS, which the runner sets to true in every job) it does nothing and says nothing, so a developer's Mac and the
 # tests never sign or unlock anything (ER-14); in a job it is --if-configured.
 # check: `codesign --verify --strict -R=<the DR above>`, the same test TCC applies to a stored requirement.
@@ -47,7 +46,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$cmd" in create | identity | sign | check | sign-playwright) ;; *) fail "the command must be create, identity, sign, check or sign-playwright, not '${cmd}'" "see the header of $0" 2 ;; esac
+case "$cmd" in create | identity | sign | check) ;; *) fail "the command must be create, identity, sign or check, not '${cmd}'" "see the header of $0" 2 ;; esac
 [ "${PADDOCK_TOOLS_OS:-$(uname -s)}" = Darwin ] || fail "code signing identities are a macOS matter; this runs on the Mac only" "" 2
 
 # Not a CI job: a hook ends here, before any keychain is looked at.
@@ -223,23 +222,5 @@ case "$cmd" in
     failed=0
     for p in "${paths[@]}"; do sign_one "$p" "$sha" || failed=$((failed + 1)); done
     [ $failed -eq 0 ] || fail "$failed program(s) not signed (lines marked fail above)" "read the codesign error above; bash $0 identity shows the identity"
-    ;;
-  sign-playwright)
-    [ ${#paths[@]} -eq 1 ] || fail "sign-playwright needs the browsers folder (PLAYWRIGHT_BROWSERS_PATH)" "" 2
-    [ -d "${paths[0]}" ] || fail "no folder ${paths[0]}" "install the browsers first: npx playwright install chromium" 2
-    need_identity
-    unlock
-    failed=0; found=0
-    # Chromium's and WebKit's app bundles keep their bundle ids; the headless shell is a plain program with a fixed identifier.
-    while IFS= read -r p; do
-      found=$((found + 1))
-      case "$p" in
-        *.app) identifier="" ;;
-        *) identifier="net.decryptology.paddock.ci.chrome-headless-shell" ;;
-      esac
-      sign_one "$p" "$sha" || failed=$((failed + 1))
-    done < <(find "${paths[0]}" -maxdepth 3 \( -path '*/chrome-mac*/*.app' -o -path '*/webkit-*/Playwright.app' -o -path '*/chrome-headless-shell-mac*/chrome-headless-shell' \) -prune -print 2>/dev/null | sort)
-    [ $found -gt 0 ] || fail "no Chromium or headless shell under ${paths[0]}" "install them first: npx playwright install chromium"
-    [ $failed -eq 0 ] || fail "$failed browser program(s) not signed (lines marked fail above)" ""
     ;;
 esac

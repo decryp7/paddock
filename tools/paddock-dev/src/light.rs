@@ -1,8 +1,8 @@
 //! The commands declared light (user decision 418, 2026-12-14; ER-43): ONE table, read by every caller that puts a command through the
 //! machine-wide `throttle` (`./dev throttle`, a CI line run by `./dev ci run`), so a light command is told the same way everywhere.
 //!
-//! A light command is one measured under about a CPU-minute (config loads, a Playwright `--list`, one project's `tsc --noEmit`, an eslint
-//! of explicit files, a `command -v` probe). `throttle run --light` gives it a place in the quick lane beside the full slots, so it does not
+//! A light command is one measured under about a CPU-minute (config loads, one project's `tsc --noEmit`,
+//! a `command -v` probe). `throttle run --light` gives it a place in the quick lane beside the full slots, so it does not
 //! queue behind a build that takes minutes. A light command that runs over the class limit is reported by throttle
 //! (`gate::LIGHT_LIMIT_SECS`), never silently allowed. The measured cost of each kind is in docs/benchmarks.md, "Throttle: nested `./dev`
 //! entries and the light lane". A kind is added here only with a measurement there, and a cost that grew is a reason to remove it.
@@ -21,10 +21,6 @@ pub struct LightKind {
 /// THE table of light kinds.
 pub const KINDS: &[LightKind] = &[
     LightKind {
-        name: "playwright-list",
-        matches: |p, a| p == "playwright" && a.contains(&"test") && a.contains(&"--list"),
-    },
-    LightKind {
         name: "tsc-no-emit",
         // One project, not a build of many: `-b` and `--build` take references along.
         matches: |p, a| {
@@ -34,20 +30,7 @@ pub const KINDS: &[LightKind] = &[
                 && a.iter().filter(|x| matches!(**x, "-p" | "--project")).count() <= 1
         },
     },
-    LightKind {
-        name: "eslint-files",
-        // Explicit files (the touched ones), never a folder or `.`: every argument that is not a flag names a source file.
-        matches: |p, a| {
-            let files: Vec<&&str> = a.iter().filter(|x| !x.starts_with('-')).collect();
-            p == "eslint" && !files.is_empty() && files.iter().all(|f| is_source_file(f))
-        },
-    },
 ];
-
-/// Source files an eslint of touched files names.
-fn is_source_file(path: &str) -> bool {
-    [".ts", ".tsx", ".js", ".mjs", ".cjs", ".html"].iter().any(|e| path.ends_with(e))
-}
 
 /// The program's own name and its arguments, `npx`, a folder and `--no-install` left off: `npx --no-install tsc --noEmit` and
 /// `./node_modules/.bin/tsc --noEmit` are both `tsc` with `["--noEmit"]`.
@@ -92,11 +75,8 @@ mod tests {
     #[test]
     fn the_declared_kinds_are_light_by_any_way_of_naming_the_program() {
         for (line, kind) in [
-            ("npx playwright test --list", "playwright-list"),
-            ("npx playwright test --list --project=gallery", "playwright-list"),
             ("npx tsc --noEmit -p tsconfig.spec.json", "tsc-no-emit"),
             ("./node_modules/.bin/tsc --noEmit", "tsc-no-emit"),
-            ("npx --no-install eslint ui/a.ts ui/b.html", "eslint-files"),
         ] {
             assert_eq!(kind_of(&v(line)), Some(kind), "{line}");
         }

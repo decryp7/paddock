@@ -122,23 +122,6 @@ test('sign: a plain program is signed as a copy renamed over it, with the identi
   assert.equal(calls(m.bin).filter((c) => c.startsWith('codesign --force')).length, 1);
 });
 
-test('sign-playwright signs Chromium as a bundle and the headless shell with a fixed identifier', { skip }, () => {
-  const m = mac();
-  const dir = join(m.home, 'browsers');
-  write(dir, {
-    'chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing': '#!/bin/bash\n',
-    'chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/Info.plist':
-      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.google.chrome.for.testing</string></dict></plist>\n',
-    'chromium_headless_shell-1248/chrome-headless-shell-mac-arm64/chrome-headless-shell': '#!/bin/bash\n',
-  });
-  const r = signing(['sign-playwright', dir], m);
-  assert.equal(r.status, 0, r.out);
-  const signs = calls(m.bin).filter((c) => c.startsWith('codesign --force'));
-  assert.equal(signs.length, 2, signs.join('\n'));
-  assert.ok(signs.some((c) => c.includes('--deep') && c.endsWith('Google Chrome for Testing.app')));
-  assert.ok(signs.some((c) => c.includes('--identifier net.decryptology.paddock.ci.chrome-headless-shell')));
-});
-
 test('create makes the keychain and identity once, never prints a password, and a second run does nothing', { skip }, () => {
   const m = mac({ identity: false });
   const r = signing(['create'], m);
@@ -167,7 +150,7 @@ test('create --dry-run writes nothing', { skip }, () => {
   assert.ok(!calls(m.bin).some((c) => /^security (create-keychain|import)/.test(c)));
 });
 
-// --ci-hook: the one rule for the CI hooks (install-test-browser.mjs, conformance/ci/playwright-browsers.sh). It signs only in a CI
+// --ci-hook: the one rule for the CI hooks (install-test-browser.mjs). It signs only in a CI
 // job (GITEA_ACTIONS or GITHUB_ACTIONS, which the runner sets in every job) and only with the identity's keychain at its default path (the variable only
 // overrides it); a developer's Mac never signs, even with the identity in place (ER-14).
 const hook = (m, args, env) =>
@@ -208,17 +191,4 @@ test('--ci-hook in a CI job without the identity is a notice and signs nothing',
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /::notice::mac-ci-signing: no identity .* in .*Library\/Keychains\/paddock-ci-signing\.keychain-db/);
   assert.ok(!calls(m.bin).some((c) => c.startsWith('codesign --force')));
-});
-
-test('sign-playwright also signs WebKit\'s Playwright.app as a bundle', { skip }, () => {
-  const m = mac();
-  const dir = join(m.home, 'browsers');
-  write(dir, {
-    'webkit-2370/Playwright.app/Contents/MacOS/Playwright': '#!/bin/bash\n',
-    'webkit-2370/Playwright.app/Contents/Info.plist':
-      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.webkit.Playwright</string></dict></plist>\n',
-  });
-  const r = signing(['sign-playwright', dir], m);
-  assert.equal(r.status, 0, r.out);
-  assert.ok(calls(m.bin).some((c) => c.startsWith('codesign --force --deep') && c.endsWith('Playwright.app')));
 });
