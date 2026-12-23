@@ -139,14 +139,6 @@
       "problemMatcher": []
     },
     {
-      "label": "UI: e2e (Chromium, mock backend)",
-      "type": "shell",
-      "command": "npx playwright test --project=chromium",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": [],
-      "group": "test"
-    },
-    {
       "label": "UI: extract i18n",
       "type": "shell",
       "command": "npm run i18n",

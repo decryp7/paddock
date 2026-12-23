@@ -8,11 +8,8 @@
     "check:index": "node ../../../conformance/ci/check-index.mjs dist/app/browser/index.html",
     "watch": "ng build --watch --configuration development",
     "test": "ng test",
-    "lint": "ng lint && eslint e2e --max-warnings 0",
+    "lint": "ng lint",
     "lint:report": "node ../../../eslint/bin/lint-report.cjs src",
-    "e2e": "playwright test",
-    "e2e:install": "playwright install chromium webkit",
-    "screenshots": "playwright test -c e2e/screenshots/playwright.config.ts",
     "tauri": "tauri"
   },
   "private": true,

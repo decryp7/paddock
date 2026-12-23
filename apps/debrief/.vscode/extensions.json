@@ -10,7 +10,6 @@
     "angular.ng-template",
     "dbaeumer.vscode-eslint",
     "esbenp.prettier-vscode",
-    "ms-playwright.playwright",
     "editorconfig.editorconfig",
     "hediet.vscode-drawio"
   ]

@@ -12,7 +12,6 @@
   ],
   "exclude": [
     "src/**/*.spec.ts",
-    "src/**/*.playwright.ts",
     "src/**/test-setup.ts",
     "src/**/test-support.ts",
     "src/**/visual-testing.ts",
