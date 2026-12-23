@@ -43,6 +43,7 @@ impl Mode {
     /// that names the variable and the choices: a typo (`enforced`) must never leave a person thinking the watchdog kills.
     pub fn from_env(value: Option<&str>) -> Result<Mode, String> {
         match value.map(str::trim) {
+            // report-only: since 2026-12-23 until 2027-01-06 -- decide by then: enforce with a limit from the measured longest quiet gap, or delete in favour of throttle's own `--stall` detector
             None | Some("") | Some("report") => Ok(Mode::ReportOnly),
             Some("enforce") => Ok(Mode::Enforce),
             Some(other) => Err(format!(
