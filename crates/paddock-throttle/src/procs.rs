@@ -4,7 +4,6 @@
 //! very start the OS reports for the writer, and that comparison removed a live waiter's marker, ticket or drain marker). Never a
 //! formatted start text, never the locale or the TZ.
 
-use crate::record::RecordedStart;
 use paddock_proc::StartTime;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -20,6 +19,15 @@ pub enum Presence {
         /// OS start time in microseconds since the epoch.
         start_micros: Option<u64>,
     },
+}
+
+/// The start of its writer that a record holds: compared system to system, never against a wall clock (rule 53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedStart {
+    /// The start the system gave for the writer, in microseconds since the epoch.
+    Os(u64),
+    /// Nothing was recorded: judged by the pid alone.
+    Unknown,
 }
 
 /// The process table.
@@ -44,18 +52,6 @@ pub fn is_gone(procs: &dyn Procs, pid: u32, recorded: RecordedStart) -> bool {
         ) => !StartTime::from_micros(now).is_near(StartTime::from_micros(then)),
         (Presence::Present { .. }, _) => false,
     }
-}
-
-/// The evidence behind a liveness decision, for the log.
-pub fn evidence(procs: &dyn Procs, pid: u32, recorded: RecordedStart) -> String {
-    let seen = match procs.probe(pid) {
-        Presence::Gone => "no such process".to_string(),
-        Presence::Present { start_micros: None } => "present, start time unreadable".to_string(),
-        Presence::Present {
-            start_micros: Some(s),
-        } => format!("os start {s} us"),
-    };
-    format!("pid {pid}: {seen}; recorded start {recorded:?}")
 }
 
 /// The real process table.

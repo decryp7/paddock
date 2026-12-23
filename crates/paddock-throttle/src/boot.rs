@@ -1,20 +1,19 @@
-//! Booting a participant from the real environment: the one place the program wiring lives, so the `throttle` binary and the shim
-//! (`paddock-shim`) start the same way (ER-22). Real clock, process table and load; the environment read through the old-name aliases.
+//! Starting a run from the real environment: the one place the program wiring lives, so the `throttle` binary and the shim
+//! (`paddock-shim`) start the same way (ER-22). Real clock, process table, load and the environment.
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
-use crate::gate::SysLoad;
-use crate::lock::Throttle;
 use crate::log::Logger;
+use crate::machine::SysLoad;
 use crate::places::{self, Host};
 use crate::procs::OsProcs;
+use crate::session::Session;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// One variable of the environment; `HEAVY_X` stands in for `THROTTLE_X` until the old names are retired (`config::aliased`).
+/// One variable of the environment; an empty one is not set.
 pub fn env_get(k: &str) -> Option<String> {
-    let raw = |k: &str| std::env::var(k).ok();
-    crate::config::aliased(&raw, k).filter(|v| !v.is_empty())
+    std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
 /// The dev-targets folder by the tools' rule (docs/dev-setup.md, "Where things live"; `crate::capture::dev_targets_of`):
@@ -76,10 +75,10 @@ pub fn run_id(clock: &dyn Clock, pid: u32) -> String {
         .unwrap_or_else(|| format!("{:x}-{:x}", clock.now_micros(), pid))
 }
 
-/// A participant over the real ports: its troubleshooting log under the lock folder, `warnings` said and logged, and its lines on stderr
+/// A run over the real ports: its troubleshooting log under the lock folder, `warnings` said and logged, and its lines on stderr
 /// prefixed `who`.
-pub fn throttle(cfg: Config, warnings: &[String], run_id: &str, who: &'static str) -> Throttle {
-    throttle_with(
+pub fn session(cfg: Config, warnings: &[String], run_id: &str, who: &'static str) -> Session {
+    session_with(
         cfg,
         warnings,
         run_id,
@@ -87,13 +86,13 @@ pub fn throttle(cfg: Config, warnings: &[String], run_id: &str, who: &'static st
     )
 }
 
-/// [`throttle`] with the human-readable lines handed to `say` (a participant that stays quiet unless something is worth saying).
-pub fn throttle_with(
+/// [`session`] with the human-readable lines handed to `say` (a run that stays quiet unless something is worth saying).
+pub fn session_with(
     cfg: Config,
     warnings: &[String],
     run_id: &str,
     say: Arc<dyn Fn(&str) + Send + Sync>,
-) -> Throttle {
+) -> Session {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pid = std::process::id();
     let log = Arc::new(Logger::new(
@@ -107,7 +106,7 @@ pub fn throttle_with(
         say(w);
         log.warn("throttle.config", cfg.secrets.own(w), &[]);
     }
-    Throttle::new(
+    Session::new(
         cfg,
         clock,
         Arc::new(OsProcs),

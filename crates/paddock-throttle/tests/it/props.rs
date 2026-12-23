@@ -1,10 +1,6 @@
 //! Parsing never panics, on any input; masking never leaks a following secret.
 
 use paddock_throttle::mask::Secrets;
-use paddock_throttle::record::{
-    OwnerRead, format_owner, marker_pid, parse_marker_epoch, parse_owner, parse_ticket,
-    sanitize_name,
-};
 use paddock_throttle::safe::Argv;
 use proptest::prelude::*;
 
@@ -12,27 +8,9 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
-    fn owner_parsing_never_panics_and_only_empty_means_empty(bytes in proptest::collection::vec(any::<u8>(), 0..2048), mtime in proptest::option::of(any::<u64>())) {
-        let r = parse_owner(&bytes, mtime);
-        prop_assert_eq!(bytes.is_empty(), r == OwnerRead::Empty);
-    }
-
-    #[test]
-    fn other_records_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048), s in ".{0,60}") {
-        let _ = parse_ticket(&bytes);
-        let _ = parse_marker_epoch(&bytes);
-        let _ = marker_pid(&s);
-        let _ = sanitize_name(&s);
+    fn a_text_is_masked_without_a_panic(s in ".{0,60}") {
         let _ = paddock_env::secret_names::says_secret(&s);
         let _ = Secrets::default().text(&s);
-    }
-
-    #[test]
-    fn a_written_record_reads_back(pid in 1u32.., epoch in 0u64..4_000_000_000, name in "[ -~]{0,40}", cmd in "[ -~]{0,100}") {
-        let o = paddock_throttle::record::Owner { pid, start_text: "t".into(), name: name.clone(), epoch: None, cwd: "/w".into(), cmd };
-        let OwnerRead::Ok(back) = parse_owner(format_owner(&o, epoch).as_bytes(), None) else { return Err(TestCaseError::fail("not ok")) };
-        prop_assert_eq!((back.pid, back.epoch), (pid, Some(epoch)));
-        prop_assert_eq!(back.name, name);
     }
 
     #[test]
@@ -79,10 +57,9 @@ proptest! {
     fn liveness_judgements_never_panic(pid in any::<u32>(), start in any::<u64>()) {
         let procs = paddock_throttle::procs::FakeProcs::new();
         procs.run(pid, start / 1_000_000);
-        use paddock_throttle::record::RecordedStart::{Older, Unknown};
+        use paddock_throttle::procs::RecordedStart::{Os, Unknown};
         prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid, Unknown), "a live pid without a recorded start is never gone");
-        prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid, Older));
-        let _ = paddock_throttle::procs::evidence(&procs, pid, Unknown);
+        let _ = paddock_throttle::procs::is_gone(&procs, pid, Os(start));
     }
 
     #[test]

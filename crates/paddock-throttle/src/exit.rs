@@ -1,15 +1,11 @@
 //! How a command ended, in words: its exit code, the signal that killed it (Unix), or the NTSTATUS (Windows).
 
 /// Exit codes of throttle's own failures, chosen so they do not look like a usual command failure (1, 2): the wrapper rule is that
-/// 64, 75 and 78 mean throttle itself refused or failed, 126/127 the command could not start, 128+n a signal; everything else is
+/// 64 and 78 mean throttle itself refused, 126/127 the command could not start, 128+n a signal; everything else is
 /// the command's own code, passed through. The log and the failure line say which.
 pub const USAGE: i32 = 64;
-/// The lock could not be taken (nothing could be written; see the message).
-pub const LOCK_NOT_TAKEN: i32 = 75;
 /// Refused before anything ran (the home guard).
 pub const REFUSED: i32 = 78;
-/// No slot was taken within `--queue-max`, or the queue made no progress for `--queue-stall`: the command never ran.
-pub const QUEUE_LIMIT: i32 = 79;
 /// The command ran longer than `--run-max` and was ended.
 pub const RUN_LIMIT: i32 = 80;
 /// The command was hung (`--stall`): no output, CPU or I/O in its process tree for that long, so throttle ended the tree.
@@ -159,7 +155,7 @@ mod tests {
 
     #[test]
     fn heavys_own_codes_are_distinct_from_the_usual_command_failures() {
-        for c in [USAGE, LOCK_NOT_TAKEN, REFUSED] {
+        for c in [USAGE, REFUSED] {
             assert!(c > 2 && c < 126);
         }
     }
