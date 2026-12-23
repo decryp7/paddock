@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The demos' installers are built right after the landing (decision 930 of 2026-12-23)
+
+- `.gitea/workflows/installers.yml` (a push to main, a daily run, a dispatch) builds the installers of the demo apps the landing reaches, one job per runner.
+  `ci.yml` has no `bundle` job and the nightly builds no demo bundle. `./dev ci installers-owed` plans what is due from the last commit whose `settled`
+  job passed. A red installer holds the next landing (`./dev land` step `installers`, `landing-held`) until a fix record by job
+  (`./dev ci nightly-ack --installers`) names a commit it holds. The scope line no longer has a `bundles` record. Actions: `bundle-setup` and
+  `bundle-build` (`bundle-app` calls them for a release workflow).
+
 ### `paddock-dev`: no quiet window for landings
 
 - A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.

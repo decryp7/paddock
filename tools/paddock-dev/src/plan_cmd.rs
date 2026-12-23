@@ -262,7 +262,7 @@ fn landing_reached_apps(
         .collect()
 }
 
-/// The apps whose installers the counting run owes (rule 54, user decision 784 (e)): the register's wish at `root` among the apps that
+/// The apps whose installers installers.yml owes (rule 54 (a6), decision 930 of 2026-12-23): the register's wish at `root` among the apps that
 /// declare a `bundle` block. A tree without the register wants every such app (the side that builds more); a register that does not
 /// parse stops the plan (ER-33).
 fn bundles_wanted(root: &Path, graph: &crate::plan::RepoGraph) -> Result<BTreeSet<String>, String> {

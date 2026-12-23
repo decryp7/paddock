@@ -124,7 +124,7 @@ fn set(k: &[Reach]) -> BTreeSet<Reach> {
     k.iter().copied().collect()
 }
 
-/// Rule 54, user decision 784 (e): ci.yml's `bundle` job is a release job (it uses the `bundle-app` action, a release action) that runs
+/// Rule 54 (a6), decision 930 of 2026-12-23 (it was ci.yml's job, decision 784 (e)): the `bundle` job of a workflow is a release job (it uses the `bundle-app` action, a release action) that runs
 /// for every app, so what its action and the script the action runs change reaches each app as its INSTALLERS (`Release`), never as
 /// plumbing, and a setup-only action the action uses stays plumbing there. Positive control: without the `uses:` line of the action
 /// the script reaches nothing.
@@ -168,7 +168,7 @@ fn the_bundle_action_and_its_script_reach_each_apps_installers_and_a_setup_only_
     assert!(!r.contains_key("app:dyno") && !r.contains_key("app:spotter"), "{r:?}");
 }
 
-/// Review P1-2 of 784e: an edit to the `bundle` job's own text in ci.yml seeds that job (not the whole workflow), and the job reaches every
+/// Review P1-2 of 784e: an edit to the `bundle` job's own text in a workflow seeds that job (not the whole workflow), and the job reaches every
 /// app as its INSTALLERS (`Release`): the job is a release job (it uses the release action `bundle-app`) that runs for every app
 /// (`any_bundle`). Positive control: the `ui` job beside it reaches no app's installers.
 #[test]

@@ -335,8 +335,8 @@ impl Register {
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
-    /// `release` less the apps the phase leaves to the nightly and the apps whose installers the counting `ci.yml` run builds
-    /// (`Target::bundled`, user decision 784 (e)): what a train's rule 54, a landing and a member's gate ask of.
+    /// `release` less the apps the phase leaves to the nightly and the apps whose installers `installers.yml` builds right after the landing
+    /// (`Target::bundled`, decision 930 of 2026-12-23, Proposed): what a train's rule 54, a landing and a member's gate ask of.
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
         let release: BTreeMap<String, Target> = release.into_iter().filter(|(_, t)| !t.bundled).collect();
         match &self.phase {
@@ -345,9 +345,9 @@ impl Register {
         }
     }
 
-    /// The apps whose installers the counting `ci.yml` run owes (user decision 784 (e)), among `capable` (the apps with a `bundle` block):
+    /// The apps whose installers `installers.yml` owes (decision 930 of 2026-12-23), among `capable` (the apps with a `bundle` block):
     /// with the phase set its apps and the apps in release preparation, with none every capable app. The one reader of the wish (ER-22):
-    /// the planner writes the record for these, `landing-held` asks the record about the same set.
+    /// `plan_ci::due_apps` reads it for what is due.
     pub fn bundles_wanted(&self, capable: &BTreeSet<String>) -> BTreeSet<String> {
         match &self.phase {
             None => capable.clone(),
@@ -1431,8 +1431,8 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
-    // An app whose installers the counting `ci.yml` run builds is never dispatched here (user decision 784 (e)): its release workflow
-    // runs for a tag only, and a landing reads the counting run's bundles record instead of this command's.
+    // An app whose installers `installers.yml` builds is never dispatched here (decision 930 of 2026-12-23): its release workflow
+    // runs for a tag only, and the next landing's hold reads installers.yml's `settled` job instead of this command's record.
     let (bundled, reached): (BTreeSet<String>, BTreeSet<String>) =
         reached.into_iter().partition(|app| release.get(app).is_some_and(|t| t.bundled));
     let (reached, phased_out) = if explicit {
@@ -1444,7 +1444,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     skipped.extend(phased_out);
     skipped.extend(bundled.into_iter().map(|app| {
         let why = String::from(
-            "its installers are built by the counting ci.yml run's `bundle` job beside the tests (rule 54, decision 784 (e)); nothing to dispatch here"
+            "its installers are built by installers.yml right after the landing (rule 54 (a6), decision 930 of 2026-12-23); nothing to dispatch here"
         );
         (app, why)
     }));

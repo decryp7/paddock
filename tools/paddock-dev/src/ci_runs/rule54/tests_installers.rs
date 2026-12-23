@@ -125,7 +125,7 @@ fn every_reader_of_release_preparation_goes_through_the_one_function() {
     }
 }
 
-// ---- the installers the counting ci.yml run owes (user decision 784 (e)) ----
+// ---- the installers installers.yml owes right after the landing (decision 930 of 2026-12-23) ----
 
 fn phased(apps: &str, preparation: &str) -> Register {
     Register::parse(&format!(
@@ -169,8 +169,8 @@ fn the_register_wants_the_phase_apps_and_the_apps_in_release_preparation_among_t
     );
 }
 
-/// A landing no longer asks for a machine-local rule 54 record of an app the counting run builds: `release_in_phase` leaves it out, so
-/// `landing-held` reads the run's bundles record for it and never both (no state where neither judges: the removal and the new reading are
+/// A landing never asks for a machine-local rule 54 record of an app installers.yml builds (decision 930, test 16: a landing that reaches a
+/// demo is not refused by rule 54): `release_in_phase` leaves it out, and `landing-held` reads the installers hold for it (the removal and the new reading are
 /// this one change).
 #[test]
 fn an_app_whose_installers_the_counting_run_builds_is_left_out_of_rule_54s_release_set() {

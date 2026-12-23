@@ -470,7 +470,7 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
         release["debrief"].takes_bundles && !release["debrief"].takes_gates,
         "debrief.yml takes bundles, not gates"
     );
-    // Decision 784 (e): the demos' installers are the counting run's `bundle` job, so their release workflows no longer take a `gates`
+    // Decision 930 of 2026-12-23 (was 784 (e)): the demos' installers are installers.yml's `bundle` job, built after the landing, so their release workflows no longer take a `gates`
     // input (a tag always runs the gates) and rule 54 asks nothing of them; read from the real workflows (ER-33).
     for demo in ["shell-demo", "workbench-demo"] {
         let t = &release[demo];
@@ -1081,7 +1081,7 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
 }
 
-/// At a real commit whose active-apps file names dyno: the demo is skipped (its installers are the counting run's bundle job, decision 784 e)
+/// At a real commit whose active-apps file names dyno: the demo is skipped (its installers are installers.yml's bundle job, decision 930)
 /// and the active product is planned with its gates on (no counting run exists for this commit).
 #[test]
 fn at_a_tip_with_an_active_product_the_command_skips_the_demos_and_keeps_the_products_gates_on() {

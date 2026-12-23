@@ -475,6 +475,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "fetch",
             "head fix/x",
             "nightly-hold",
+            "installers b",
             "prepare fix/x b",
             "tree-tool",
             "prerequisites",

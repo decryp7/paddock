@@ -2,7 +2,7 @@
   "$comment": "The CI contract of this app's matrix leg (./dev plan, .gitea/actions/app-gates, ADR 0014 §6). Commands run from the repo root, one per line of a step; the Rust gates (fmt, clippy, nextest, doc tests, deny) run in 'cargo'. Its UI is ui/projects/shell-demo, tested by the ui and e2e jobs.",
   "releaseProof": {"gates": {"jobs": ["gates (version, icons, ui, app)"]}, "bundles": {"legs": ["bundle ("]}},
   "bundle": {
-    "$comment": "The installers the counting CI run builds when this app is due them (rule 54, user decision 784 (e); ci.yml's `bundle` job through the bundle-app action): one leg per runner with its bundle list, and the sidecars the Linux and Windows legs start with --self-test.",
+    "$comment": "The installers installers.yml builds right after the landing when this app is due them (rule 54 (a6), decision 930 of 2026-12-23; the `bundle` job through the bundle-setup and bundle-build actions): one leg per runner with its bundle list, and the sidecars the Linux and Windows legs start with --self-test.",
     "legs": [
       {"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "paddock-ci:v3"},
       {"os": "windows-latest", "bundles": "nsis"},

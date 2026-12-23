@@ -268,7 +268,7 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     }
     let apps: Vec<&String> = graph.apps.iter().filter(|a| runs(&format!("app:{a}"))).collect();
     out.insert("apps".into(), json!(apps));
-    // The apps whose installers the change reaches (rule 54, user decision 784 (e)): the counting run's `bundle` job builds the wanted ones.
+    // The apps whose installers the change reaches (rule 54 (a6), decision 930 of 2026-12-23): installers.yml builds the wanted ones after the landing.
     out.insert("installers".into(), json!(installer_apps(reached, world)));
     let mut kinds = Map::new();
     let mut detail = Map::new();

@@ -386,8 +386,8 @@ reaches = ["app:{1}"]
 adds = true
 
 [[input]]
-# What an app's installers are made from besides its code (rule 54 narrowed, user decision 2026-11-23; the counting run builds them when
-# one of these changes, user decision 784 (e)): the Tauri configurations, the icons, the bundler crate's manifest, lockfile and build script,
+# What an app's installers are made from besides its code (rule 54 narrowed, user decision 2026-11-23; installers.yml builds them after the landing when
+# one of these changes, decision 930 of 2026-12-23): the Tauri configurations, the icons, the bundler crate's manifest, lockfile and build script,
 # the sidecar (`agent/`, its `binaries/` and the `externalBin` it feeds) and the installer hooks of macOS and Windows. The app is the
 # second path segment, as in `icon-sources`; `release` makes it its installers. The app's own code, a shared crate and a UI package reach the
 # app itself, and the planner builds the installers of an app so reached too (rule 54 (a0), (a6)): this list names what reaches the INSTALLERS
@@ -400,7 +400,7 @@ adds = true
 except = ["apps/*/src-tauri/agent/tests/**", "apps/*/src-tauri/agent/target/**"]
 
 [[input]]
-# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
+# The npm manifest and lockfile at the root (rule 54 (a6), decision 930 of 2026-12-23): they bring @tauri-apps/cli, the program that makes the bundles, and
 # the front end the bundles hold, so a change can break a bundle. Measured on main 2026-12-20: 0 changes to either file in the last 30 days
 # (585 first-parent commits), so every one is rare and worth the Windows and macOS builds. If Renovate brings more of them, narrow this to the
 # lock lines of @tauri-apps/* (the `npm-lock` extractor) then, not now.
@@ -411,7 +411,7 @@ reach = "release"
 adds = true
 
 [[input]]
-# The image the installers are built in (rule 54, decision 784 (e)): a change to it can change what every app's installer holds, so it
+# The image the installers are built in (rule 54 (a6), decision 930 of 2026-12-23): a change to it can change what every app's installer holds, so it
 # makes the installers of every app that declares them due. The pinned Rust version (/rust-toolchain.toml) already marks everything.
 name = "installer-build-image"
 files = ["ci-image/**"]

@@ -238,7 +238,7 @@ fn parse_matrix(n: &Node) -> Matrix {
                 {
                     m.axes.push(("shard".to_string(), vec!["1".to_string()]));
                 }
-                // The crate, paddock-dev and installer (`bundle`) legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows
+                // The crate and paddock-dev legs of ci.yml and the installer (`bundle`) legs of installers.yml: every OS unless a rerun of the earlier run's failures narrows
                 // them (the planner writes the whole set otherwise: plan_ci::OS_LEGS; an app declares the runners it bundles on, never more
                 // than these three), so the model runs them on all three.
                 Some(t)

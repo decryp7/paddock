@@ -6033,3 +6033,14 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   clock decides it and it runs on the real drop: with the old order 53 of 200 runs went red on this Mac, with the fix 0 of 200.
 - **Rule for next time:** a guard that holds two locks lets go of the one that others wait on last; a wait bounded by a wall clock inside the product
   is a place a loaded machine can fail, so the test that races it takes the smallest grace and judges the order, not the time.
+
+## A run was green and had built nothing (2026-12-23, installers.yml, decision 930, ER-21, ER-33)
+
+- **What happened:** the installers built in the counting run were judged by the run's colour and a record keyed by the run. A run whose plan output was
+  dropped by the runner, a leg that was skipped and a push run that gave way to a landing were all green, and a record keyed by a run id outlived the fault
+  it was written for (run 11180 dropped an output that held the repository owner's name).
+- **Fix:** only a named job that passed is proof. `installers.yml`'s `settled` job passes in exactly two cases (nothing due and no build, or something due
+  and every leg succeeded) and fails on an empty or odd output; the hold reads that job, never the run's colour or "the newest run". A fix record is keyed by
+  the job, not by the run, and is spent when its commit is in the red run's tree.
+- **Rule for next time:** a verdict reader names the job it trusts and a guard for "green although nothing ran" has a positive control that hides the signal
+  and goes red (`tests/it/installers_workflow.rs`).

@@ -395,8 +395,8 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
 
 // ---------------------------------------------------------------------------------------------------------- the installers
 
-/// The apps that declare installers for the counting run: a `bundle` block in their contract (`apps/<app>/paddock.ci.json`). An app
-/// with the block is judged by ci.yml's `bundle` job (rule 54, user decision 784 (e)), never by a release workflow run beside the tests.
+/// The apps that declare installers for installers.yml: a `bundle` block in their contract (`apps/<app>/paddock.ci.json`). An app
+/// with the block is built by installers.yml's `bundle` job right after the landing (rule 54 (a6), decision 930 of 2026-12-23), never by a release workflow run beside the tests.
 /// These apps are the demos (the reference apps of the windows, the browser jobs and the installers): the nightly plans them beside the
 /// active apps while `nightly_demos` is on (decisions 892 and 907 of 2026-12-22). [`declares_bundle`] is the one place that says which they are.
 pub fn bundle_capable(graph: &RepoGraph) -> std::collections::BTreeSet<String> {
@@ -728,10 +728,10 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
 /// The jobs of ci.yml that run a matrix the plan writes: the plan output that switches the job on, the output that holds its legs, and the
 /// job. A job that runs and has no legs starts with an empty matrix and fails unstarted under its unexpanded name (run 11185: the
 /// rerun-everything plan wrote the `crate` and `paddock-dev` switches and not their lists), so [`matrix_gaps`] ends the plan job itself. A job
-/// runs when its switch is on, or when `rerun_jobs` names it whatever its switch says (`any_app` and `any_bundle` are written as "the list is
-/// not empty", so only a rerun that names `app` or `bundle` with no legs can show the gap there). Run 11180's `bundle` is another case: the
-/// runner dropped the whole output after the plan, which no plan-side check can see; the two owner tests of `tests/it/bundle_due.rs` guard that,
-/// for the owner's name only. A test reads every `fromJSON(needs.plan.outputs.<list>)` matrix of ci.yml and fails for one this table lacks.
+/// runs when its switch is on, or when `rerun_jobs` names it whatever its switch says (`any_app` is written as "the list is
+/// not empty", so only a rerun that names `app` with no legs can show the gap there). Run 11180's `bundle` is another case: the
+/// runner dropped the whole output after the plan, which no plan-side check can see; the owner test of `tests/it/bundle_due.rs` guards the owner's
+/// name, and installers.yml's `settled` job fails on an empty output. A test reads every `fromJSON(needs.plan.outputs.<list>)` matrix of ci.yml and fails for one this table lacks; installers.yml's one matrix is the list `./dev ci installers-owed` writes (a test of its own).
 pub const MATRIX_OUTPUTS: [(&str, &str, &str); 3] = [
     ("crates", "crate_legs", "crate"),
     ("paddock_dev", "paddock_dev_legs", "paddock-dev"),
@@ -2052,6 +2052,6 @@ mod partition_tests {
         let used: Vec<&str> = re.captures_iter(wf).map(|c| c.get(1).unwrap().as_str()).collect();
         assert_eq!(used, ["bundle_legs"], "positive control: the matrix was found");
         let cmd = include_str!("cmd/ci/installers_owed.rs");
-        assert!(cmd.contains("any_bundle={any}\nbundle_legs={legs}"), "the command writes both outputs together");
+        assert!(cmd.contains("any_bundle={any}\\nbundle_legs={legs}"), "the command writes both outputs together");
     }
 }

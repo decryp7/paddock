@@ -112,7 +112,7 @@ jobs:
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [gates]
-    # After the gates passed; never after a failed or cancelled gates job. (A landing's installers are ci.yml's `bundle` job, user decision 784 (e).)
+    # After the gates passed; never after a failed or cancelled gates job. (A landing's installers are built right after it by installers.yml, decision 930 of 2026-12-23.)
     if: ${{ !cancelled() && needs.gates.result == 'success' }}
     strategy:
       fail-fast: false
