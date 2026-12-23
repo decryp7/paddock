@@ -105,7 +105,7 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all |
 | C30 | Rust tests do not assert on the wall clock | root | gate | all |
 | C35 | Untimed calls are declared job-starting or user-waiting commands | both | gate | all |
-| C36 | Parser crates have a fuzz target or a never-panics test | both | report-only | all |
+| C36 | Parser crates have a fuzz target or a never-panics test | both | gate | all |
 | C37 | One integration-test binary per crate; every workspace member tested in CI and on the workspace hack | root | gate | all |
 | C43 | sticky table headers stay above their rows | both | gate | all |
 | C45 | Dialog contracts use the dialog_callable markers, never the hidden constructors | both | gate | all |
