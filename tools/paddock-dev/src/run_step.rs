@@ -165,9 +165,10 @@ mod tests {
     /// Under a test there is no program to start, and it says so instead of starting the tests again.
     #[test]
     fn a_test_names_its_stand_in_or_none_and_the_test_program_itself_is_refused() {
+        let root = tempfile::tempdir().unwrap();
         let with = |v: &str| {
             prefix(
-                Path::new("/nonexistent"),
+                root.path(),
                 &HashMap::from([(PADDOCK_STAND_IN_RUN.name.to_string(), v.to_string())]),
             )
         };

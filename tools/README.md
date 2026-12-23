@@ -39,5 +39,5 @@ dependencies, regenerate the tool's lockfile in the same change (`cd tools/paddo
 ## run
 
 `./dev run [options] -- <command...>` runs a command with a run log, a hang detector and its own exit code. It is the shared crate
-[crates/paddock-run](../crates/paddock-run/README.md); there is no tool of its own to build or install. `./dev throttle` is its earlier name and
-still works.
+[crates/paddock-run](../crates/paddock-run/README.md); there is no tool of its own to build or install. Its earlier name, `throttle`, still
+works.
