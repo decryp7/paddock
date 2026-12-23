@@ -67,7 +67,7 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
         set.push((crate::places::DEV_TARGETS_ENV.to_string(), d.clone().into_os_string()));
     }
     // Settings that cannot be read are reported where they are used; a run only misses its session's id.
-    let session_var = top.and_then(|t| crate::runs::settings::Settings::read(&t).ok()?.session);
+    let session_var = top.and_then(|t| crate::run_settings::Settings::read(&t).ok()?.session);
     let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
     Around {
         called: "./dev run".into(),
@@ -114,49 +114,13 @@ pub(crate) fn around_in(dir: &Path) -> Around {
 mod tests {
     use super::*;
 
-    const INNER: &str = "RUN_STEP_TEST_INNER";
-
-    /// A push check of many rows names the variables that have no effect any more once, and where a person reads it.
-    #[cfg(unix)]
-    #[test]
-    fn old_variables_are_named_once_in_a_call() {
-        if let Ok(dir) = std::env::var(INNER) {
-            let dir = Path::new(&dir);
-            let env: HashMap<String, String> = std::env::vars().collect();
-            for name in ["one", "two"] {
-                let given = paddock_run::runner::Given::of(&paddock_run::safe::Argv::new(["true".to_string()]));
-                let opts = paddock_run::runner::RunOpts::default();
-                let job = Job {
-                    name,
-                    given,
-                    opts,
-                    row: None,
-                };
-                let over = run(dir, &env, &around_in(dir), job, &AtomicBool::new(false));
-                assert_eq!(over.end.exit, 0);
-            }
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let out = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
-            .args(["--exact", "--nocapture", "run_step::tests::old_variables_are_named_once_in_a_call"])
-            .env(INNER, dir.path())
-            .env("THROTTLE_STALL", "7200")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{said}");
-        let warned = said.lines().filter(|l| l.starts_with("::warning::run: THROTTLE_STALL: no effect"));
-        assert_eq!(warned.count(), 1, "{said}");
-    }
-
     /// The variable of the session comes from the repository's own settings.
     #[test]
     fn run_is_told_which_variable_names_the_session() {
         let named = |dir: &Path| around(dir, &HashMap::new()).session_var;
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let text = std::fs::read_to_string(here.join("../..").join(crate::runs::settings::RUNS)).unwrap();
-        let want = crate::runs::settings::Settings::parse(&text).unwrap().session;
+        let text = std::fs::read_to_string(here.join("../..").join(crate::run_settings::RUNS)).unwrap();
+        let want = crate::run_settings::Settings::parse(&text).unwrap().session;
         assert!(want.is_some() && named(here) == want);
         assert_eq!(named(tempfile::tempdir().unwrap().path()), None);
     }

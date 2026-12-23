@@ -187,3 +187,43 @@ fn an_argument_that_is_no_text_is_refused() {
     assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(64), &b""[..]), "{err}");
     assert!(err.contains("argument 4 is not valid text"), "{err}");
 }
+
+/// A push check of many rows names the variables that have no effect any more once, and where a person reads it.
+#[cfg(unix)]
+#[test]
+fn old_variables_are_named_once_in_a_call() {
+    const INNER: &str = "RUN_STEP_TEST_INNER";
+    if let Ok(dir) = std::env::var(INNER) {
+        let dir = Path::new(&dir);
+        let env = std::env::vars().collect();
+        let around = paddock_run::program::Around {
+            state: Some(dir.join("state")),
+            runs: Some(dir.join("logs")),
+            ..Default::default()
+        };
+        for name in ["one", "two"] {
+            let given = paddock_run::runner::Given::of(&paddock_run::safe::Argv::new(["true".to_string()]));
+            let opts = paddock_run::runner::RunOpts::default();
+            let job = paddock_run::program::Job {
+                name,
+                given,
+                opts,
+                row: None,
+            };
+            let over = paddock_dev::run_step::run(dir, &env, &around, job, &false.into());
+            assert_eq!(over.end.exit, 0);
+        }
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", "run::old_variables_are_named_once_in_a_call"])
+        .env(INNER, dir.path())
+        .env("THROTTLE_STALL", "7200")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let warned = said.lines().filter(|l| l.starts_with("::warning::run: THROTTLE_STALL: no effect"));
+    assert_eq!(warned.count(), 1, "{said}");
+}

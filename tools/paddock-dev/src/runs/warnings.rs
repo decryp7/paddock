@@ -19,7 +19,7 @@ pub struct Warning {
     pub times: usize,
     /// The jobs, each once.
     pub jobs: Vec<String>,
-    /// It is about a helper that should be live ([`super::settings::Settings::helpers`]).
+    /// It is about a helper that should be live ([`crate::run_settings::Settings::helpers`]).
     pub helper: bool,
 }
 

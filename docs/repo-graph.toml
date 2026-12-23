@@ -202,7 +202,7 @@ files = ["docs/gate-rows.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
-# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/runs/settings.rs,
+# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/run_settings.rs,
 # its one reader).
 name = "runs-settings"
 files = ["docs/runs.toml"]

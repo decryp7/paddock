@@ -25,7 +25,7 @@ fn the_generic_core_names_no_project_host_or_outside_module() {
     let core = [
         ("model.rs", include_str!("model.rs")),
         ("schedule.rs", include_str!("schedule.rs")),
-        ("settings.rs", include_str!("settings.rs")),
+        ("run_settings.rs", include_str!("../run_settings.rs")),
         ("trace.rs", include_str!("trace.rs")),
         ("worklog.rs", include_str!("worklog.rs")),
     ];

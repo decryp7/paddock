@@ -146,6 +146,7 @@ pub mod repo_root;
 pub mod rfc3339;
 pub mod roadmap;
 pub mod rules_number;
+pub mod run_settings;
 pub mod run_step;
 pub mod runs;
 pub mod scaffold;

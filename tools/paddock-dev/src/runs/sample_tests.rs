@@ -1,11 +1,11 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs why` and `runs log` on a run of a repository that is not this one (`tests/fixtures/sample-repo`): its workflow, its jobs and its words.
 
-use super::settings::Settings;
 use super::why::{LandingFiles, why};
 use super::why_text::why_text;
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
+use crate::run_settings::Settings;
 use serde_json::{Value, json};
 use std::path::Path;
 

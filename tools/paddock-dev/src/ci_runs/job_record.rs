@@ -15,6 +15,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
+use crate::ci_host::node_caches::CACHES_FILE;
 use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
@@ -532,7 +533,7 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     let get = |name: &str| std::env::var(name).ok();
     let settings = paddock_run::launch::is_on(get).then(|| {
         let root = crate::ci_run::find_root(&std::env::current_dir().ok()?)?;
-        crate::runs::settings::Settings::read(&root).ok()
+        crate::run_settings::Settings::read(&root).ok()
     });
     let tools = settings.flatten().and_then(|s| versions(&s.tools));
     write_for(a, tools, &get)
@@ -561,21 +562,6 @@ fn versions(tools: &[String]) -> Option<Value> {
         .collect();
     let all: serde_json::Map<String, Value> = asked.into_iter().filter_map(|t| t.join().ok().flatten()).collect();
     (!all.is_empty()).then_some(Value::Object(all))
-}
-
-/// The lines the job's cache steps wrote (`conformance/ci/cache-report.sh` and [`note_cache`]), beside the record.
-pub const CACHES_FILE: &str = "cache-reports.txt";
-
-/// Notes what a kept folder of this machine held when a step came to it, for the job's record. `temp`: the job's temp folder. A note that
-/// cannot be written costs nothing but itself.
-pub fn note_cache(temp: &Path, name: &str, held: bool) {
-    use std::io::Write as _;
-    let dir = temp.join(crate::ci_host::sccache_stats::METRICS_DIR);
-    let outcome = if held { "exact" } else { "miss" };
-    let line = format!("cache-report: name={name} outcome={outcome} saved=n/a key=kept-folder\n");
-    let file =
-        std::fs::create_dir_all(&dir).and_then(|()| std::fs::OpenOptions::new().append(true).create(true).open(dir.join(CACHES_FILE)));
-    let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
 /// What each cache step of the job found, by the cache's name.
@@ -1047,7 +1033,7 @@ mod tests {
         )
         .unwrap();
         for (name, held) in [("npm", true), ("Angular", false)] {
-            note_cache(d.path(), name, held);
+            crate::ci_host::node_caches::note_cache(d.path(), name, held);
         }
         // `note_cache` takes the job's temp folder, in which the record's own folder lies.
         let mut said = std::fs::read_to_string(d.path().join(crate::ci_host::sccache_stats::METRICS_DIR).join(CACHES_FILE)).unwrap();
