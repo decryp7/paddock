@@ -1,48 +1,15 @@
-//! Settings, from the environment and the command line. Names: `THROTTLE_*` first, then the legacy `PLOCK_*` (and heavy.sh's
-//! `HEAVY_LOCK_DIR`, `THROTTLE_SLOTS`). A value that does not parse is reported and the default used (fail soft, say why).
+//! Settings, from the environment and the command line. Names: `THROTTLE_*`. A value that does not parse is reported and the default used
+//! (fail soft, say why).
 
 use crate::places::{self, Host};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Whether heavy steps queue (user decision 584, 2026-12-17). `false`: every step is admitted at once, at normal priority;
-/// no ticket, slot, load gate or priority marker is made. `true`: the old
-/// queue. This is the one place to switch back (a five-day trial; `THROTTLE_QUEUE=1` does it for one process); the queue code
-/// stays until it is deleted.
-pub const QUEUE_DEFAULT: bool = false;
-
-/// Everything the lock needs to know.
+/// Everything a run needs to know.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Steps wait for a slot (the old behaviour, [`QUEUE_DEFAULT`]); off, every step starts at once.
-    pub queue: bool,
-    /// Folder holding the lock, tickets, markers and logs.
+    /// The state folder: the logs, the history and the entries of running steps.
     pub root: PathBuf,
-    /// Seconds between attempts.
-    pub poll: Duration,
-    /// Seconds between "waiting for X" lines.
-    pub wait_log: Duration,
-    /// An ownerless lock or ticket is broken/removed only after this many seconds.
-    pub unreadable_limit: u64,
-    /// The gate waits while the 1-minute load is at or above this.
-    pub gate_load: f64,
-    /// Seconds between gate checks.
-    pub gate_poll: Duration,
-    /// Priority is bounded: a priority marker older than this, or a waiter that has waited this long, no longer yields to it
-    /// (ADR 0102). Default 1800 s: twice the 15-minute run budget of the push gate that is the priority holder, so a healthy
-    /// priority run is always inside it and a hung one cannot hold everybody for good.
-    pub priority_max: Duration,
-    /// The same bound for the marker of a CI job on this host (`throttle mark ci-...`, ADR 0102): a job runs for up to its
-    /// `timeout-minutes` (the longest host job's is 120), so the bound is 7200 s, not the push gate's 1800 s.
-    pub ci_priority_max: Duration,
-    /// A container run that has waited this long for the machine to be free of other steps makes everyone else wait for it
-    /// (a drain marker), so a stream of other steps cannot keep it out for good. Default: a sixth of `priority_max`.
-    pub drain_after: Duration,
-    /// The most heavy steps that may run together (the "Auto" default is `gate::auto_max_slots`, at most `gate::MAX_AUTO_SLOTS`). How many do run
-    /// together at a given moment is `gate::allowed_slots`: this is only its upper bound; 1 means one at a time, always.
-    pub slots: u32,
-    /// The number of CPU cores the slot rule counts against the load (`THROTTLE_CPUS`, else what the OS says).
-    pub cpus: u32,
     /// The lock folder this one moved from ([`places::moved_from`]: `THROTTLE_MOVED_FROM`, else `<dev-targets>/throttle` or the legacy
     /// `/private/tmp/claude-501` when it holds a history). Its history file is read once ([`crate::history::History::of`]). None: nothing moved, nothing else is read.
     pub moved_from: Option<PathBuf>,
@@ -103,12 +70,33 @@ fn secs(
     default
 }
 
-/// The legacy prefix: `HEAVY_X` is accepted for `THROTTLE_X` until the runner and every agent's binary have moved (the tool was called
-/// `heavy` before 2026-11-26). `THROTTLE_X` wins when both are set.
-pub fn aliased(get: &dyn Fn(&str) -> Option<String>, k: &str) -> Option<String> {
-    get(k).or_else(|| {
-        k.strip_prefix("THROTTLE_")
-            .and_then(|rest| get(&format!("HEAVY_{rest}")))
+/// Settings of the queue, which is gone: one that is still set is named and has no effect.
+const WITHOUT_EFFECT: &[&str] = &[
+    "THROTTLE_QUEUE",
+    "THROTTLE_SLOTS",
+    "THROTTLE_CPUS",
+    "THROTTLE_POLL",
+    "THROTTLE_WAIT_LOG",
+    "THROTTLE_GATE_LOAD",
+    "THROTTLE_GATE_POLL",
+    "THROTTLE_PRIORITY",
+    "THROTTLE_PRIORITY_MAX",
+    "THROTTLE_CI_MAX",
+    "THROTTLE_UNREADABLE_LIMIT",
+];
+
+/// Why a run with these variables set does not start: names of tools that are gone (`plock`, `heavy`) would else be settings that nobody
+/// reads. `HEAVY_HELD` is not one: a throttle of an older tree gives it to what it starts.
+pub fn ended_names(names: impl IntoIterator<Item = String>) -> Option<String> {
+    let old =
+        |n: &String| (n.starts_with("HEAVY_") && n != "HEAVY_HELD") || n.starts_with("PLOCK_");
+    let mut set: Vec<String> = names.into_iter().filter(old).collect();
+    set.sort();
+    (!set.is_empty()).then(|| {
+        format!(
+            "{} no longer work: the tool is `throttle`, and its settings begin with THROTTLE_",
+            set.join(", ")
+        )
     })
 }
 
@@ -120,101 +108,21 @@ impl Config {
     /// Settings from an environment lookup (`std::env::var` in the program, a map in tests).
     pub fn from_env(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> (Config, Warnings) {
         let mut w = Warnings::new();
-        let alias = |k: &str| aliased(get, k);
-        let get: &dyn Fn(&str) -> Option<String> = &alias;
-        let (root, source) = places::resolve_root(get, host, &mut w);
-        if let Some(v) = first(get, &["HEAVY_LOCK_DIR"]) {
+        let useless: Vec<&str> = WITHOUT_EFFECT
+            .iter()
+            .copied()
+            .filter(|k| get(k).is_some_and(|v| !v.is_empty()))
+            .collect();
+        if !useless.is_empty() {
             w.push(format!(
-                "HEAVY_LOCK_DIR={v:?} is heavy.sh's slot folder and is ignored: throttle uses {} (set THROTTLE_DIR to choose; heavy.sh callers must move to throttle at the same time)",
-                root.display()
+                "{} has no effect: steps no longer queue",
+                useless.join(", ")
             ));
         }
-        let poll = secs(get, &["THROTTLE_POLL", "PLOCK_POLL"], 5.0, 0.01, &mut w);
-        let wait_log = secs(
-            get,
-            &["THROTTLE_WAIT_LOG", "PLOCK_WAIT_LOG"],
-            60.0,
-            0.0,
-            &mut w,
-        );
-        let unreadable = secs(
-            get,
-            &["THROTTLE_UNREADABLE_LIMIT", "PLOCK_UNREADABLE_LIMIT"],
-            120.0,
-            0.0,
-            &mut w,
-        );
-        let gate_load = secs(
-            get,
-            &["THROTTLE_GATE_LOAD", "PLOCK_GATE_LOAD"],
-            30.0,
-            0.0,
-            &mut w,
-        );
-        let gate_poll = secs(
-            get,
-            &["THROTTLE_GATE_POLL", "PLOCK_GATE_POLL"],
-            20.0,
-            0.01,
-            &mut w,
-        );
-        let priority_max = secs(get, &["THROTTLE_PRIORITY_MAX"], 1800.0, 1.0, &mut w);
-        let ci_priority_max = secs(get, &["THROTTLE_CI_MAX"], 7200.0, 1.0, &mut w);
-        let cpus = match first(get, &["THROTTLE_CPUS"]) {
-            None => std::thread::available_parallelism()
-                .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX)),
-            Some(v) => match v.trim().parse::<u32>() {
-                Ok(n) if n >= 1 => n,
-                _ => {
-                    w.push(format!(
-                        "THROTTLE_CPUS={v:?} is not a number >= 1; using the OS's count"
-                    ));
-                    std::thread::available_parallelism()
-                        .map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
-                }
-            },
-        };
-        // THROTTLE_SLOTS is the most steps that may run together: `auto` (the default) or 1..64. How many run at a moment follows the
-        // load (gate::allowed_slots); the shell plock that kept one lock is retired, so no other variable has to opt in.
-        let slots = match first(get, &["THROTTLE_SLOTS"]) {
-            None => crate::gate::auto_max_slots(cpus),
-            Some(v) if v.trim().eq_ignore_ascii_case("auto") => crate::gate::auto_max_slots(cpus),
-            Some(v) => match v.trim().parse::<u32>() {
-                Ok(n) if (1..=64).contains(&n) => n,
-                _ => {
-                    w.push(format!(
-                        "THROTTLE_SLOTS={v:?} is not `auto` or 1..64; using auto"
-                    ));
-                    crate::gate::auto_max_slots(cpus)
-                }
-            },
-        };
+        let (root, source) = places::resolve_root(get, host, &mut w);
         let flag = |n: &str| get(n).is_some_and(|v| v == "1");
-        let queue = match first(get, &["THROTTLE_QUEUE"]).as_deref().map(str::trim) {
-            None => QUEUE_DEFAULT,
-            Some("1") => true,
-            Some("0") => false,
-            Some(v) => {
-                w.push(format!(
-                    "THROTTLE_QUEUE={v:?} is not 1 or 0; using {}",
-                    u8::from(QUEUE_DEFAULT)
-                ));
-                QUEUE_DEFAULT
-            }
-        };
         let cfg = Config {
-            queue,
             root: root.clone(),
-            poll: Duration::from_secs_f64(poll),
-            wait_log: Duration::from_secs_f64(wait_log),
-            unreadable_limit: unreadable as u64,
-            gate_load,
-            gate_poll: Duration::from_secs_f64(gate_poll),
-            priority_max: Duration::from_secs_f64(priority_max),
-            ci_priority_max: Duration::from_secs_f64(ci_priority_max),
-            slots,
-            drain_after: Duration::from_secs_f64((priority_max / 6.0).max(1.0)),
-            cpus,
             // The old lock folder with a history, named by places::moved_from (ER-22: no caller repeats it).
             moved_from: places::moved_from(get, host, &root, &source),
             log_file: first(get, &["THROTTLE_LOG_FILE"]).map(PathBuf::from),
@@ -309,95 +217,35 @@ mod tests {
     }
 
     #[test]
-    fn legacy_and_new_names() {
-        let (a, b, cc) = (abs(["a"]), abs(["b"]), abs(["c"]));
+    fn a_setting_of_the_queue_is_named_and_changes_nothing() {
+        let l = abs(["l"]);
         let (c, w) = cfg(&[
-            ("PLOCK_DIR", txt(&a)),
-            ("PLOCK_POLL", "0.2"),
-            ("PLOCK_WAIT_LOG", "1"),
-            ("PLOCK_UNREADABLE_LIMIT", "3"),
+            ("THROTTLE_QUEUE", "1"),
+            ("THROTTLE_SLOTS", "3"),
+            ("THROTTLE_DIR", txt(&l)),
         ]);
-        assert!(w.is_empty());
+        assert_eq!(c.root, l);
         assert_eq!(
-            (c.root, c.poll, c.unreadable_limit),
-            (a.clone(), Duration::from_millis(200), 3)
+            w,
+            ["THROTTLE_QUEUE, THROTTLE_SLOTS has no effect: steps no longer queue"]
         );
-        let (c, _) = cfg(&[
-            ("PLOCK_DIR", txt(&a)),
-            ("PLOCK_ROOT", txt(&b)),
-            ("THROTTLE_DIR", txt(&cc)),
-        ]);
-        assert_eq!(c.root, cc);
-        let (c, _) = cfg(&[("PLOCK_ROOT", txt(&b))]);
-        assert_eq!(c.root, b);
+        assert!(cfg(&[("THROTTLE_DIR", txt(&l))]).1.is_empty(), "control");
     }
 
     #[test]
-    fn the_old_heavy_names_are_accepted_and_the_new_ones_win() {
-        let (old, new) = (abs(["old"]), abs(["new"]));
-        let (c, _) = cfg(&[
-            ("HEAVY_DIR", txt(&old)),
-            ("HEAVY_SLOTS", "3"),
-            ("HEAVY_STALL", "70"),
-        ]);
-        assert_eq!(
-            (c.root, c.slots, c.stall),
-            (
-                old.clone(),
-                3,
-                crate::quiet::Stall::After(Duration::from_secs(70))
-            )
+    fn a_name_of_a_tool_that_is_gone_stops_the_run_and_the_marker_of_an_old_tree_does_not() {
+        let of = |n: &[&str]| ended_names(n.iter().map(|n| (*n).to_string()));
+        let why = of(&["PATH", "PLOCK_DIR", "HEAVY_STALL"]).expect("two old names");
+        assert!(
+            why.starts_with("HEAVY_STALL, PLOCK_DIR no longer work"),
+            "{why}"
         );
-        let (c, _) = cfg(&[("HEAVY_DIR", txt(&old)), ("THROTTLE_DIR", txt(&new))]);
-        assert_eq!(c.root, new);
-        assert_eq!(
-            aliased(
-                &|k| (k == "HEAVY_HELD").then(|| "a:1".to_string()),
-                "THROTTLE_HELD"
-            ),
-            Some("a:1".to_string())
-        );
-    }
-
-    #[test]
-    fn heavy_sh_slot_folder_is_ignored_with_a_warning() {
-        let a = abs(["a"]);
-        let (c, w) = cfg(&[("PLOCK_DIR", txt(&a)), ("HEAVY_LOCK_DIR", "/slots")]);
-        assert_eq!(c.root, a);
-        assert!(w.iter().any(|m| m.contains("HEAVY_LOCK_DIR")), "{w:?}");
-    }
-
-    #[test]
-    fn bad_values_fall_back_with_a_warning() {
-        let (c, w) = cfg(&[
-            ("THROTTLE_POLL", "abc"),
-            ("THROTTLE_SLOTS", "0"),
-            ("THROTTLE_GATE_LOAD", "-1"),
-            ("THROTTLE_CPUS", "4"),
-        ]);
-        assert_eq!(
-            (c.poll, c.slots, c.gate_load),
-            (Duration::from_secs(5), 1, 30.0)
-        );
-        assert_eq!(w.len(), 3, "{w:?}");
-    }
-
-    #[test]
-    fn the_priority_bound_has_a_default_and_a_setting() {
-        let (c, w) = cfg(&[]);
-        assert_eq!(c.priority_max, Duration::from_secs(1800));
-        assert_eq!(c.ci_priority_max, Duration::from_secs(7200));
-        assert!(w.is_empty());
-        let (c, _) = cfg(&[("THROTTLE_PRIORITY_MAX", "90")]);
-        assert_eq!(c.priority_max, Duration::from_secs(90));
-        let (c, w) = cfg(&[("THROTTLE_PRIORITY_MAX", "x")]);
-        assert_eq!((c.priority_max, w.len()), (Duration::from_secs(1800), 1));
+        assert_eq!(of(&["PATH", "THROTTLE_DIR", "HEAVY_HELD"]), None);
     }
 
     #[test]
     fn defaults() {
         let get = |k: &str| match k {
-            "THROTTLE_CPUS" => Some("14".to_string()),
             "HOME" => Some("/Users/u".to_string()),
             _ => None,
         };
@@ -409,10 +257,6 @@ mod tests {
         // conformance: abs-path — the expected macOS default of a modelled macOS host (Os::MacOs, HOME=/Users/u), compared as path text
         let expected = PathBuf::from("/Users/u/Library/Application Support/throttle");
         assert_eq!(c.root, expected);
-        assert_eq!(
-            (c.gate_load, c.slots, c.wait_log),
-            (30.0, 2, Duration::from_secs(60))
-        );
         assert!(
             c.log_path("2026-10-31")
                 .ends_with("throttle-logs/throttle.2026-10-31.log")

@@ -1,6 +1,6 @@
 //! The machine at one moment, for a line `sample`.
 
-use crate::gate::{LoadSource, SysLoad};
+use crate::machine::{LoadSource, SysLoad};
 use crate::programs::{Hundredths, Reading, Sample, Unread};
 use std::time::Instant;
 

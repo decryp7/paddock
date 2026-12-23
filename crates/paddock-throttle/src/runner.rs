@@ -1,16 +1,15 @@
-//! A whole `run`: home guard, queue, take, load gate, the command, release; every phase timed and logged.
+//! A whole `run`: the command with its output, limits, log and record; every phase timed and logged.
 
 use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
 use crate::hang::{HangWatch, Verdict};
 use crate::launch::{By, Observer, Record, TURN};
-use crate::lock::{Acquirer, Poll, Request, Throttle};
 use crate::log::Field;
 use crate::programs::Id;
 use crate::safe::{Argv, Safe};
+use crate::session::{Request, Session};
 use crate::status::Event;
 use crate::timefmt::clock_text;
-use paddock_proc::queue_stall::StallClock;
 use paddock_proc::{
     ProcessId, RunState, command, kill_tree, lower_priority, run_state, tree_progress,
 };
@@ -24,18 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Options of one run.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct RunOpts {
-    /// Wait for the load gate after taking the lock.
-    pub gate: bool,
     /// Run the command at lower priority.
     pub low: bool,
-    /// Give up with [`exit::QUEUE_LIMIT`] when no slot was taken (queue and load gate included) within this long.
-    pub queue_max: Option<Duration>,
-    /// Give up with [`exit::QUEUE_LIMIT`] when the queue (or the load gate) made no progress for this long ([`paddock_proc::queue_stall`]): the
-    /// wait is bounded by progress, not by its length, so a queue that keeps moving is waited for.
-    pub queue_stall: Option<Duration>,
-    /// End the command with [`exit::RUN_LIMIT`] once it has run this long (queue time is not counted).
+    /// End the command with [`exit::RUN_LIMIT`] once it has run this long.
     pub run_max: Option<Duration>,
     /// End the command with [`exit::HUNG`] when it has written nothing and its process tree used no CPU and read or wrote no bytes for this long ([`crate::hang`]).
     pub stall: Option<Duration>,
@@ -63,30 +55,29 @@ fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
     secrets.own(&tail_of(&text[from..], 40, TAIL_BYTES))
 }
 
-/// The variable throttle hands the command it runs: `<run id>:<pid>` of the run that holds the slot. A throttle run that inherits it (a throttle
-/// step of a command that is itself a heavy step: `./dev throttle -- ./dev gen check`) runs inside that slot instead of queuing for a
-/// slot its own parent holds (ER-43: a waiter never holds the capacity the work it waits for needs).
+/// The variable throttle hands the command it runs: `<run id>:<pid>` of the run. A throttle run that inherits it from a live one is a part of
+/// that step (`./dev throttle -- ./dev gen check`).
 pub const HELD_VAR: &str = "THROTTLE_HELD";
 
-/// The holder a `THROTTLE_HELD` value names, when that process is still alive: `Some(text)` to run inside its slot, `None` to queue as
-/// usual (no marker, a malformed one, or a holder that is gone: a marker left in a shell that outlived its run).
-pub fn held_by(h: &Throttle, value: Option<&str>) -> Option<String> {
+/// The run a `THROTTLE_HELD` value names, when that process is still alive: `Some(text)` for a part of that step, `None` for a step of its
+/// own (no marker, a malformed one, or a run that is gone: a marker left in a shell that outlived its run).
+pub fn held_by(h: &Session, value: Option<&str>) -> Option<String> {
     held_by_procs(h.procs.as_ref(), value)
 }
 
-/// [`held_by`] over a process table alone: for a caller that decides before it has booted a [`Throttle`] (the shim's nested pass-through).
+/// [`held_by`] over a process table alone: for a caller that decides before it has a [`Session`] (the shim's nested pass-through).
 pub fn held_by_procs(procs: &dyn crate::procs::Procs, value: Option<&str>) -> Option<String> {
     let v = value?.trim();
     let (_, pid) = v.rsplit_once(':')?;
     let pid: u32 = pid.parse().ok()?;
-    (!crate::procs::is_gone(procs, pid, crate::record::RecordedStart::Unknown))
+    (!crate::procs::is_gone(procs, pid, crate::procs::RecordedStart::Unknown))
         .then(|| v.to_string())
 }
 
-/// A run inside the slot an ancestor holds ([`HELD_VAR`]): no ticket, no queue, no load gate; the command runs with the same run
-/// limit and stop handling as a normal run, and its exit code is passed on.
+/// A run that is a part of the step `outer` ([`HELD_VAR`]): the same limits and stop handling as a run of its own, and its exit code is
+/// passed on.
 pub fn run_nested(
-    h: &Throttle,
+    h: &Session,
     name: &str,
     args: &Argv,
     opts: RunOpts,
@@ -94,11 +85,11 @@ pub fn run_nested(
     outer: &str,
 ) -> i32 {
     (h.say)(&format!(
-        "{name} runs inside the slot {outer} already holds ({HELD_VAR}): no second slot, no queue (ER-43)"
+        "{name} runs as a part of the step {outer} ({HELD_VAR})"
     ));
     h.log.info(
         "throttle.run",
-        "nested run inside a held slot",
+        "nested run inside a step",
         &[
             ("Agent", Field::from(h.own(name))),
             ("HeldBy", Field::from(h.own(outer))),
@@ -110,7 +101,7 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    let Ended { code, desc, .. } = exec(h, args, opts, stop, None, true, run_log);
+    let Ended { code, desc, .. } = exec(h, args, opts, stop, true, run_log);
     (h.say)(&format!(
         "{name} done rc={code} inside {outer}, ran {:.1} s",
         t.elapsed().as_secs_f64()
@@ -124,31 +115,6 @@ pub fn run_nested(
         );
     }
     code
-}
-
-/// A declared light command that ran `secs` over its class limit ([`crate::gate::LIGHT_LIMIT_SECS`]) is said and logged: it is not
-/// stopped (it may be a one-off), but never silent (ER-33). Returns whether it was over. Only with the queue on: a light command takes
-/// a place in the quick lane, and without a queue there is no lane to take it from (user decision 584).
-pub fn report_light_over(h: &Throttle, req: &Request, secs: f64) -> bool {
-    if !h.cfg.queue || !crate::gate::light_over(req.light, secs) {
-        return false;
-    }
-    (h.say)(&format!(
-        "::warning::throttle: {} was declared light (class limit {} s) and ran {secs:.1} s: `{}`. Next: make it cheaper, or take it out of the light commands (tools/paddock-dev/src/light.rs) so it queues as a heavy step",
-        req.name,
-        crate::gate::LIGHT_LIMIT_SECS,
-        req.cmdline
-    ));
-    h.log.warn(
-        "throttle.light-over",
-        "a light command ran over its class limit",
-        &[
-            ("Command", Field::from(&req.cmdline)),
-            ("RanSeconds", Field::from(secs)),
-            ("LimitSeconds", Field::from(crate::gate::LIGHT_LIMIT_SECS)),
-        ],
-    );
-    true
 }
 
 /// Whether a CI system is running us (`CI` set and not 0/false).
@@ -183,7 +149,7 @@ pub fn announce(run_id: &str, log: Option<&std::path::Path>, code: i32, cause: &
     }
 }
 
-fn ci_error(h: &Throttle, code: i32, cause: &str, next: &str) {
+fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
     announce(
         h.log.run_id(),
         h.log.file().map(std::path::PathBuf::as_path),
@@ -197,95 +163,29 @@ fn ms(a: Instant) -> u64 {
     u64::try_from(a.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// What follows the step's name in the line a step prints when it starts without a queue (`<name> starts at once (no queue)`): the
-/// push gate reads it, as it reads "holds the lock" for a queued step, to know the step left the queue.
+/// What follows the step's name in the line a step prints when it starts: the push gate reads it to know that its step runs.
 pub const STARTED_AT_ONCE: &str = " starts at once (no queue)";
 
-/// A slot taken: the holder's handle and what the wait cost.
-pub struct Admitted<'a> {
-    /// The slot, held until released or dropped; `None` when steps do not queue ([`crate::config::Config::queue`] off).
-    pub acq: Option<Acquirer<'a>>,
-    /// Seconds from the first ticket to the slot (queue and load gate).
-    pub queued: f64,
-    /// Whole seconds waited, as the lines say it.
-    pub waited: u64,
-    /// Epoch second the slot was taken.
-    pub held_from: u64,
-    /// Without a queue: this step's entry in the folder of running steps, removed when the step ends ([`RunMark`]).
-    pub mark: Option<RunMark>,
-}
-
-/// Admission of one run: a ticket, the queue, the load gate and the slot, with every wait timed and logged and the queue limit, the queue
-/// stall, a stop request and a lock that cannot be taken ending it with the exit code to leave with. The run itself ([`run`]) and a
-/// participant that supervises its own command (the shim) both take their slot through it, so the rules are written once (ER-22).
-pub fn admit<'a>(
-    h: &'a Throttle,
-    req: &Request,
-    opts: &RunOpts,
-    stop: Stop<'_>,
-) -> Result<Admitted<'a>, i32> {
-    // The caller's status file, when it named one (`THROTTLE_STATUS_FILE`): queued now, then admitted, or done without a slot.
-    let id = status_id(h, &req.name);
-    status_event(
-        h,
-        Event::Queued {
-            id: id.clone(),
-            agent: req.name.clone(),
-            at_ms: now_ms(h),
-        },
-    );
-    let admitted = if h.cfg.queue {
-        admit_queue(h, req, opts, stop)
-    } else {
-        Ok(admit_at_once(h, req))
-    };
-    match admitted {
-        Ok(a) => {
-            status_event(
-                h,
-                Event::Admitted {
-                    id,
-                    queued_secs: a.queued,
-                    at_ms: now_ms(h),
-                },
-            );
-            Ok(a)
-        }
-        Err(code) => {
-            status_event(
-                h,
-                Event::Done {
-                    id,
-                    ran_secs: 0.0,
-                    code,
-                    at_ms: now_ms(h),
-                },
-            );
-            Err(code)
-        }
-    }
-}
-
 /// The run's id in a status file: its pid and agent name, so two runs never share one.
-fn status_id(h: &Throttle, name: &str) -> String {
+fn status_id(h: &Session, name: &str) -> String {
     format!("{}-{name}", h.pid)
 }
 
-fn now_ms(h: &Throttle) -> u64 {
+fn now_ms(h: &Session) -> u64 {
     h.clock.now_micros() / 1000
 }
 
 /// Appends `event` to the caller's status file ([`crate::status`]); nothing when it named none.
-fn status_event(h: &Throttle, event: Event) {
+fn status_event(h: &Session, event: Event) {
     if let Some(path) = &h.cfg.status_file {
         crate::status::append(path, &event);
     }
 }
 
-/// Available memory under which a step that starts at once says so (MiB; user decision 584: it warns and never refuses).
+/// Available memory under which a step that starts at once says so (MiB; decision 584 of 2026-12-17: it warns and never refuses).
 pub const LOW_MEMORY_MB: u64 = 8 * 1024;
 
-/// A step that runs without a queue, written down as a file `<root>/running/<pid>.<start>` so the next step can count how many run at
+/// A step that runs, written down as a file `<root>/running/<pid>.<start>` so the next step can count how many run at
 /// that moment. By identity (pid plus start time, rule 53): the file of a step that ended without removing it is not counted and is
 /// removed by whoever counts. Removed when the step ends.
 #[derive(Debug)]
@@ -332,29 +232,32 @@ impl Drop for RunMark {
     }
 }
 
-/// The admission of a step when steps do not queue (user decision 584): at once, with no ticket, slot, load gate, weight or priority
-/// marker made, and no wait to report. The line says so (never "waited 0 s").
-fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
-    let t = h.now();
+/// Starts a step: at once, whatever the machine does. The caller's status file ([`crate::status`]) gets its events, the log what the machine
+/// had at that moment. The answer is the step's entry in the folder of running steps, removed when it is dropped.
+pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
+    let id = status_id(h, &req.name);
+    status_event(
+        h,
+        Event::Queued {
+            id: id.clone(),
+            agent: req.name.clone(),
+            at_ms: now_ms(h),
+        },
+    );
     (h.say)(&format!("{}{STARTED_AT_ONCE}", req.name));
-    h.alog(&format!(
-        "{} started at once, no queue: {} (cwd {})",
-        req.name, req.cmdline, req.cwd
-    ));
-    // Nothing waits for the machine now, so the trial is judged by what the machine had when each step started: the available memory and
+    // A start is judged by what the machine had when each step started: the available memory and
     // the number of steps running (this one included), in the log record; under 8 GiB also one warning. Never a refusal.
     let mark = RunMark::make(&h.cfg.root);
     let running = RunMark::running(&h.cfg.root);
     let memory = h.load.available_memory_mb();
     h.log.info(
         "throttle.run",
-        "admitted at once: no queue",
+        "admitted at once",
         &[
             ("Agent", Field::from(h.own(&req.name))),
-            ("Queue", Field::from(false)),
             ("AvailableMemoryMb", Field::from(memory)),
             ("RunningSteps", Field::from(running)),
-            ("Load", Field::from(h.own(&h.load_now()))),
+            ("Load", Field::from(h.own(&load_now(h)))),
         ],
     );
     if let Some(mb) = memory.filter(|m| *m < LOW_MEMORY_MB) {
@@ -375,287 +278,26 @@ fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
             ],
         );
     }
-    Admitted {
-        acq: None,
-        queued: 0.0,
-        waited: 0,
-        held_from: t,
-        mark,
-    }
+    status_event(
+        h,
+        Event::Admitted {
+            id,
+            queued_secs: 0.0,
+            at_ms: now_ms(h),
+        },
+    );
+    mark
 }
 
-/// The wait of [`admit`]: ticket, queue, load gate, slot.
-fn admit_queue<'a>(
-    h: &'a Throttle,
-    req: &Request,
-    opts: &RunOpts,
-    stop: Stop<'_>,
-) -> Result<Admitted<'a>, i32> {
-    let name = req.name.clone();
-    let mut acq = match Acquirer::new(h, req.clone()) {
-        Ok(a) => a,
-        Err(e) => {
-            (h.say)(&e);
-            h.log
-                .event(crate::log::Level::Error, "throttle.run", h.own(&e), &[]);
-            ci_error(
-                h,
-                exit::LOCK_NOT_TAKEN,
-                &e,
-                &format!("make {} writable or set THROTTLE_DIR", h.cfg.root.display()),
-            );
-            return Err(exit::LOCK_NOT_TAKEN);
-        }
-    };
-    let q0 = h.clock.now_micros();
-    let queued_secs = || h.clock.now_micros().saturating_sub(q0) as f64 / 1_000_000.0;
-    let timing = |q: f64, r: f64| (h.say)(&format!("{name} timing queued {q:.1} s, ran {r:.1} s"));
-    let over_queue_limit = || {
-        opts.queue_max
-            .is_some_and(|m| queued_secs() >= m.as_secs_f64())
-    };
-    let queue_limit = |what: &str| {
-        let (q, max) = (
-            queued_secs(),
-            opts.queue_max.map_or(0.0, |m| m.as_secs_f64()),
-        );
-        let msg = format!(
-            "{name} queue limit: no slot {what} within {max:.0} s, so the command never ran"
-        );
-        (h.say)(&msg);
-        h.alog(&msg);
-        timing(q, 0.0);
-        h.log.event(
-            crate::log::Level::Error,
-            "throttle.run",
-            h.own(&msg),
-            &[
-                ("QueuedSeconds", Field::from(q)),
-                ("QueueMaxSeconds", Field::from(max)),
-            ],
-        );
-        ci_error(
-            h,
-            exit::QUEUE_LIMIT,
-            &format!(
-                "no throttle slot within the queue limit of {max:.0} s (queued {q:.1} s); the command never ran"
-            ),
-            "the machine is busy with other agents' heavy steps: re-run when `throttle status` shows it free; this is not a pass",
-        );
-        exit::QUEUE_LIMIT
-    };
-    // A stalled queue ends the wait ([`paddock_proc::queue_stall`]): the same exit as the queue limit, but the line names who holds the slot and
-    // for how long nothing moved, so a wrapper can tell a busy machine that keeps moving (waited for) from one that does not.
-    let mut stall = opts
-        .queue_stall
-        .map(|d| StallClock::new(d, h.clock.now_micros()));
-    let queue_stalled = |quiet: f64, holders: &str| {
-        let q = queued_secs();
-        let msg = format!(
-            "{name} queue stalled: the queue made no progress for {quiet:.0} s (queued {q:.1} s, held by {holders}), so the command never ran"
-        );
-        (h.say)(&msg);
-        h.alog(&msg);
-        timing(q, 0.0);
-        h.log.event(
-            crate::log::Level::Error,
-            "throttle.run",
-            h.own(&msg),
-            &[
-                ("QueuedSeconds", Field::from(q)),
-                ("QuietSeconds", Field::from(quiet)),
-                ("HeldBy", Field::from(h.own(holders))),
-            ],
-        );
-        ci_error(
-            h,
-            exit::QUEUE_LIMIT,
-            &format!(
-                "queue stalled: no progress for {quiet:.0} s, held by {holders} (queued {q:.1} s); the command never ran"
-            ),
-            "look at `throttle status` for the holder, and re-run when it moves; this is not a pass",
-        );
-        exit::QUEUE_LIMIT
-    };
-    // The load gate is waited for BEFORE a slot is taken (ER-43: a waiter never holds the capacity the work it waits for needs): a
-    // run keeps its ticket and place while the load is high, and takes a slot only when the load lets it start. The gate is read once
-    // more after the take, and a slot taken just as the load rose is given back.
-    let gate_on = opts.gate && h.load.load().is_some();
-    if opts.gate && !gate_on {
-        (h.say)("load gate skipped: this platform has no load average");
-        h.log.info(
-            "throttle.gate",
-            "load gate skipped: no load average on this platform",
-            &[],
-        );
-    }
-    let mut gate_logged = false;
-    let mut gate_said = h.now();
-    let mut gate_wait_start: Option<Instant> = None;
-    let mut gate_waited = Duration::ZERO;
-    loop {
-        if over_queue_limit() {
-            return Err(queue_limit("taken"));
-        }
-        if let Some(code) = stop() {
-            h.log.warn(
-                "throttle.run",
-                "stopped while waiting for the lock",
-                &[("ExitCode", Field::from(code))],
-            );
-            ci_error(
-                h,
-                code,
-                "stopped by a signal while waiting for the lock",
-                "run it again when you want the step",
-            );
-            return Err(code);
-        }
-        if gate_on && let Some(msg) = h.gate_closed() {
-            gate_wait_start.get_or_insert_with(Instant::now);
-            if let Some(sc) = stall.as_mut() {
-                let view = acq.queue_view(opts.run_max);
-                if let Some(quiet) = sc.observe(&view, h.clock.now_micros()) {
-                    acq.release();
-                    return Err(queue_stalled(quiet, &format!("the load gate ({msg})")));
-                }
-            }
-            if !gate_logged {
-                gate_logged = true;
-                h.log.info(
-                    "throttle.gate",
-                    h.own(&format!("waiting: {msg}")),
-                    &[
-                        ("Load", Field::from(h.own(&h.load_now()))),
-                        ("Threshold", Field::from(h.cfg.gate_load)),
-                    ],
-                );
-            }
-            if h.now().saturating_sub(gate_said) as f64 >= h.cfg.wait_log.as_secs_f64() {
-                let w = h.now().saturating_sub(acq.t0());
-                h.note_wait(&name, w, &msg);
-                h.log.info(
-                    "throttle.gate",
-                    h.own(&format!("still waiting: {msg}")),
-                    &[("Load", Field::from(h.own(&h.load_now())))],
-                );
-                gate_said = h.now();
-            }
-            if !h.nap(h.cfg.gate_poll, &|| stop().is_some()) {
-                let code = stop().unwrap_or(130);
-                h.log.warn(
-                    "throttle.run",
-                    "stopped at the load gate",
-                    &[("ExitCode", Field::from(code))],
-                );
-                acq.release();
-                ci_error(
-                    h,
-                    code,
-                    "stopped by a signal at the load gate",
-                    "run it again when the load is lower",
-                );
-                return Err(code);
-            }
-            continue;
-        }
-        if let Some(t) = gate_wait_start.take() {
-            gate_waited += t.elapsed();
-            h.log.info(
-                "throttle.phase",
-                "gate over",
-                &[
-                    ("Phase", Field::from("gate_wait")),
-                    ("DurationMs", Field::from(gate_waited.as_millis() as u64)),
-                ],
-            );
-        }
-        match acq.poll() {
-            Poll::Held => {
-                if gate_on && h.gate_closed().is_some() {
-                    // The load rose between the check and the take: the slot goes back, the run waits for the load again.
-                    acq.step_back();
-                    h.log.info(
-                        "throttle.gate",
-                        "took a slot as the load rose; gave it back",
-                        &[],
-                    );
-                    continue;
-                }
-                break;
-            }
-            Poll::GaveUp(e) => {
-                (h.say)(&e);
-                h.log
-                    .event(crate::log::Level::Error, "throttle.run", h.own(&e), &[]);
-                ci_error(
-                    h,
-                    exit::LOCK_NOT_TAKEN,
-                    &e,
-                    &format!(
-                        "check free disk and permissions of {}",
-                        h.cfg.root.display()
-                    ),
-                );
-                return Err(exit::LOCK_NOT_TAKEN);
-            }
-            Poll::Waiting => {
-                if let Some(sc) = stall.as_mut() {
-                    let view = acq.queue_view(opts.run_max);
-                    if let Some(quiet) = sc.observe(&view, h.clock.now_micros()) {
-                        return Err(queue_stalled(quiet, &view.holders_text()));
-                    }
-                }
-                if !h.nap(h.cfg.poll, &|| stop().is_some()) {
-                    let code = stop().unwrap_or(130);
-                    h.log.warn(
-                        "throttle.run",
-                        "stopped while waiting for the lock",
-                        &[("ExitCode", Field::from(code))],
-                    );
-                    ci_error(
-                        h,
-                        code,
-                        "stopped by a signal while waiting for the lock",
-                        "run it again when you want the step",
-                    );
-                    return Err(code);
-                }
-            }
-        }
-    }
-    let waited = acq.waited_micros() / 1_000_000;
-    let t1 = h.now();
-    (h.say)(&format!(
-        "{name} holds the lock (pid {}) at {}, waited {waited}s, load {}",
-        h.pid,
-        clock_text(t1),
-        h.load_now()
-    ));
-    h.alog(&format!(
-        "{name} took the lock after {waited}s: {} (cwd {})",
-        req.cmdline, req.cwd
-    ));
-    if gate_on {
-        (h.say)(&format!("gate ok, load {}", h.load_now()));
-    }
-    if over_queue_limit() {
-        // The slot came, but only after the limit (the load gate took the time): the limit is about waiting, not about running.
-        acq.release();
-        return Err(queue_limit("taken before the load gate opened"));
-    }
-    let queued = queued_secs();
-    Ok(Admitted {
-        mark: None,
-        acq: Some(acq),
-        queued,
-        waited,
-        held_from: t1,
-    })
+/// The load averages as text.
+fn load_now(h: &Session) -> String {
+    h.load
+        .load()
+        .map_or_else(|| "unknown".into(), crate::machine::load_text)
 }
 
-/// Runs `args` under the lock. Returns the exit code.
-pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>) -> i32 {
+/// Runs `args`. Returns the exit code.
+pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>) -> i32 {
     let name = req.name.clone();
     h.log.info(
         "throttle.run",
@@ -664,25 +306,10 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
             ("Agent", Field::from(h.own(&name))),
             ("Command", Field::from(&req.cmdline)),
             ("Cwd", Field::from(h.own(&req.cwd))),
-            ("High", Field::from(req.high)),
-            ("Gate", Field::from(opts.gate)),
-            ("GateLoad", Field::from(h.cfg.gate_load)),
-            ("Slots", Field::from(h.cfg.slots)),
             ("Root", Field::from(h.own(&h.cfg.root.to_string_lossy()))),
         ],
     );
-    let Admitted {
-        mut acq,
-        queued,
-        waited,
-        held_from: t1,
-        mark: _mark,
-    } = match admit(h, &req, &opts, stop) {
-        Ok(a) => a,
-        Err(code) => return code,
-    };
-    let timing = |q: f64, r: f64| (h.say)(&format!("{name} timing queued {q:.1} s, ran {r:.1} s"));
-
+    let _mark = begin(h, &req);
     let t2 = h.now();
     let run_log = open_run_log(h, &name, args);
     let t_run = Instant::now();
@@ -692,7 +319,7 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
         tail,
         hung,
         quiet_max,
-    } = exec(h, args, opts, stop, acq.as_mut(), false, run_log.clone());
+    } = exec(h, args, opts, stop, false, run_log.clone());
     let ran = h.now().saturating_sub(t2);
     status_event(
         h,
@@ -703,9 +330,6 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
             at_ms: now_ms(h),
         },
     );
-    if h.cfg.queue {
-        timing(queued, t_run.elapsed().as_secs_f64());
-    }
     let summary = format!(
         "{name} summary: exit {code}, {:.1} s, {}{}",
         t_run.elapsed().as_secs_f64(),
@@ -741,11 +365,10 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
             );
         }
     }
-    // The caller's own copy of it (`THROTTLE_END_FILE`): how a caller learns "hung" without a queue line to read.
+    // The caller's own copy of it (`THROTTLE_END_FILE`): how a caller learns "hung" without reading a line.
     if let Some(p) = &h.cfg.end_file {
         crate::capture::write_end_file(p, &end);
     }
-    report_light_over(h, &req, t_run.elapsed().as_secs_f64());
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
@@ -769,39 +392,10 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
             ("Exit", Field::from(h.own(&desc))),
         ],
     );
-    let t_rel = Instant::now();
-    if let Some(a) = acq.as_mut() {
-        a.release();
-    }
-    h.log.info(
-        "throttle.phase",
-        "released",
-        &[
-            ("Phase", Field::from("release")),
-            ("DurationMs", Field::from(ms(t_rel))),
-        ],
-    );
-    if h.cfg.queue {
-        (h.say)(&format!(
-            "{name} done rc={code} at {}, ran {ran}s (held {}s, waited {waited}s), releasing",
-            clock_text(t3),
-            t3.saturating_sub(t1)
-        ));
-        h.alog(&format!(
-            "{name} done rc={code}, ran {ran}s (held {}s, waited {waited}s): {}",
-            t3.saturating_sub(t1),
-            req.cmdline
-        ));
-    } else {
-        (h.say)(&format!(
-            "{name} done rc={code} at {}, ran {ran}s (no queue)",
-            clock_text(t3)
-        ));
-        h.alog(&format!(
-            "{name} done rc={code}, ran {ran}s (no queue): {}",
-            req.cmdline
-        ));
-    }
+    (h.say)(&format!(
+        "{name} done rc={code} at {}, ran {ran}s",
+        clock_text(t3)
+    ));
     if code == 0 {
         h.log.info(
             "throttle.run",
@@ -830,7 +424,7 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
             code,
             &format!("the command `{}` failed: {desc}", req.cmdline),
             &format!(
-                "read the stderr tail in the log (run {}) and fix the command, not the lock",
+                "read the stderr tail in the log (run {}) and fix the command",
                 h.log.run_id()
             ),
         );
@@ -838,7 +432,7 @@ pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_
     code
 }
 
-/// The longest command line in the activity log, a ticket and a line.
+/// The longest command line in the log.
 pub const MAX_CMD: usize = 500;
 /// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
 const LOCAL_CMD: usize = 1000;
@@ -846,7 +440,7 @@ const LOCAL_CMD: usize = 1000;
 const SAMPLE: Duration = Duration::from_secs(5);
 
 /// The record of a command on this machine, beside its run log. `None` when it is off or cannot be made: the command runs without.
-fn observer(h: &Throttle, args: &Argv, log: &RunLog) -> Option<Observer> {
+fn observer(h: &Session, args: &Argv, log: &RunLog) -> Option<Observer> {
     if !h.cfg.record {
         return None;
     }
@@ -879,7 +473,7 @@ fn observer(h: &Throttle, args: &Argv, log: &RunLog) -> Option<Observer> {
 
 /// Cleans the folder of the run logs when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
 /// to the next.
-fn clean_run_logs(h: &Throttle, runs: PathBuf, now: std::time::SystemTime) {
+fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
     let log = Arc::clone(&h.log);
     let secrets = h.cfg.secrets.clone();
     let clean = move || {
@@ -912,7 +506,7 @@ fn clean_run_logs(h: &Throttle, runs: PathBuf, now: std::time::SystemTime) {
 
 /// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
 /// failure of the run) when it cannot be written: the output still reaches the terminal.
-fn open_run_log(h: &Throttle, name: &str, args: &Argv) -> Option<Arc<RunLog>> {
+fn open_run_log(h: &Session, name: &str, args: &Argv) -> Option<Arc<RunLog>> {
     let runs = h.cfg.runs_dir();
     let agent = h.cfg.secrets.folder_name(name);
     let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
@@ -1006,11 +600,10 @@ fn pump(
 
 /// Starts the command and waits for it.
 fn exec(
-    h: &Throttle,
+    h: &Session,
     args: &Argv,
     opts: RunOpts,
     stop: Stop<'_>,
-    acq: Option<&mut Acquirer<'_>>,
     nested: bool,
     run_log: Option<Arc<RunLog>>,
 ) -> Ended {
@@ -1030,17 +623,15 @@ fn exec(
     cmd.env(crate::programs::RUN_ID_VAR, h.log.run_id());
     // The end file is this run's: a throttle run the command starts never writes it.
     cmd.env_remove(crate::capture::END_FILE_VAR);
-    // A heavy step of this command runs inside this slot (run_nested); a nested run passes on the marker it was given.
+    // A throttle run of this command is a part of this step (run_nested); a nested run passes on the marker it was given.
     if !nested {
         let held = format!("{}:{}", h.log.run_id(), h.pid);
         cmd.env(HELD_VAR, &held);
-        // A binary of the earlier name (`heavy`) inside this command still finds its parent's slot.
-        cmd.env("HEAVY_HELD", &held);
     }
     // No thread or job number is set for the step (user decisions 605 to 607, 613, 652): every tool uses its own default, the operating
     // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
     // The prompt policy (ER-47, named: paddock_env::command::no_prompts): no standard input and no toolchain auto-install, so a
-    // tool that asks "install X? [Y/n]" cannot hold the slot for hours (cargo llvm-cov did, 2026-11-20). THROTTLE_STDIN=inherit opts in.
+    // tool that asks "install X? [Y/n]" cannot hang for hours (cargo llvm-cov did, 2026-11-20). THROTTLE_STDIN=inherit opts in.
     paddock_env::command::no_prompts(&mut cmd);
     if h.cfg.stdin_inherit {
         cmd.stdin(Stdio::inherit());
@@ -1117,17 +708,11 @@ fn exec(
             Arc::clone(&open),
         ));
     }
-    // The slot is held by this throttle's own file handle, which the command does not inherit: a command that outlives this throttle
-    // never keeps the slot (the kernel frees it when throttle ends, however it ends).
     let id = ProcessId::of(child.id());
-    let slot = acq.and_then(|a| a.slot());
     h.log.info(
         "throttle.run",
         "command started",
-        &[
-            ("ChildPid", Field::from(child.id())),
-            ("Slot", Field::from(slot)),
-        ],
+        &[("ChildPid", Field::from(child.id()))],
     );
     let class = crate::quiet::classify(args.raw());
     let observing = match (observer, id) {

@@ -61,7 +61,7 @@ const LOOK: Duration = Duration::from_secs(1);
 /// A look takes at most this part of the time.
 const LOOK_PART: u32 = 100;
 /// How often the end of the command is looked for.
-pub(crate) const TURN: Duration = Duration::from_millis(5);
+pub const TURN: Duration = Duration::from_millis(5);
 /// The time a command has after a stop before its programs are ended.
 const GRACE: Duration = Duration::from_secs(10);
 /// What the end of a step may wait for its record.

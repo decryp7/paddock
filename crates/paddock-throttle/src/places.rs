@@ -1,7 +1,7 @@
 //! Where throttle keeps its lock folder, and where an outside caller can say otherwise (user decision 2026-11-26: throttle decides
 //! its own folder, so no caller has to pass one).
 //!
-//! Precedence: (1) the environment, `THROTTLE_DIR` then the aliases `PLOCK_DIR` and `PLOCK_ROOT` (and `HEAVY_DIR`, [`crate::config::aliased`]);
+//! Precedence: (1) the environment, `THROTTLE_DIR`;
 //! (2) the `dir` key of the user's `config.toml`; (3) the per-user STATE folder of the platform. A process with no `HOME` (a launchd daemon
 //! with `UserName`, a service) finds the home through the user database. The core here is pure: the machine is the [`Host`].
 
@@ -195,7 +195,7 @@ pub fn resolve_root(
     warnings: &mut Vec<String>,
 ) -> (PathBuf, Source) {
     let first = |names: &[&str]| names.iter().find_map(|n| get(n).filter(|v| !v.is_empty()));
-    if let Some(v) = first(&["THROTTLE_DIR", "PLOCK_DIR", "PLOCK_ROOT"]) {
+    if let Some(v) = first(&["THROTTLE_DIR"]) {
         return (PathBuf::from(v), Source::Env);
     }
     if let Some(file) = config_file(get, host)
@@ -327,25 +327,11 @@ mod tests {
                 Source::ConfigFile(PathBuf::from("/h/.config/throttle/config.toml"))
             )
         );
-        // The environment wins over the file, and its aliases keep working (PLOCK_DIR, PLOCK_ROOT; HEAVY_DIR through `aliased`).
-        for (k, expected) in [
-            ("THROTTLE_DIR", "/e1"),
-            ("PLOCK_DIR", "/e2"),
-            ("PLOCK_ROOT", "/e3"),
-        ] {
-            let m = env(&[("HOME", "/h"), (k, expected)]);
-            assert_eq!(
-                root_of(&m, &h),
-                (PathBuf::from(expected), Source::Env),
-                "{k}"
-            );
-        }
-        let m = env(&[
-            ("HOME", "/h"),
-            ("THROTTLE_DIR", "/e1"),
-            ("PLOCK_DIR", "/e2"),
-        ]);
-        assert_eq!(root_of(&m, &h).0, PathBuf::from("/e1"));
+        // The environment wins over the file; the names of the tool that is gone say nothing.
+        let m = env(&[("HOME", "/h"), ("THROTTLE_DIR", "/e1")]);
+        assert_eq!(root_of(&m, &h), (PathBuf::from("/e1"), Source::Env));
+        let m = env(&[("HOME", "/h"), ("PLOCK_DIR", "/e2")]);
+        assert_eq!(root_of(&m, &h).0, PathBuf::from("/from/config"));
         // Without the file the default is used.
         let nofile = &|_: &Path| None;
         assert_eq!(

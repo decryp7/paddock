@@ -1,4 +1,4 @@
-//! One shim run: decide, take a slot, run the real tool with the same arguments and streams, report events.
+//! One shim run: decide, run the real tool with the same arguments and streams, report events.
 
 use crate::event::{RunEvent, Sinks};
 use crate::project::{self, Project};
@@ -9,10 +9,11 @@ use paddock_throttle::boot::{self, env_get};
 use paddock_throttle::clock::{Clock, SystemClock};
 use paddock_throttle::exit::{self, describe_exit};
 use paddock_throttle::hang::{HangWatch, Verdict};
-use paddock_throttle::lock::{Request, Throttle, WaitNote};
+use paddock_throttle::launch::TURN;
 use paddock_throttle::log::Field;
 use paddock_throttle::procs::OsProcs;
-use paddock_throttle::runner::{HELD_VAR, RunOpts, Stop, admit, held_by_procs};
+use paddock_throttle::runner::{HELD_VAR, Stop, begin, held_by_procs};
+use paddock_throttle::session::{Request, Session};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -51,20 +52,12 @@ fn off(get: &dyn Fn(&str) -> Option<String>) -> bool {
     })
 }
 
-/// What the shim says on standard error when a run waits for a slot: its own sentence, built from the typed note.
-pub fn wait_line(tool: &str, w: &WaitNote) -> String {
-    format!(
-        "{tool} is waiting for a slot ({} s so far): {}",
-        w.secs, w.cause
-    )
-}
-
 /// What the run does about the shim itself.
 #[derive(Debug, PartialEq, Eq)]
 enum Plan {
     /// Run the real tool at once: nothing is taken or recorded.
     Straight,
-    /// Take a slot, run it supervised, report it.
+    /// Run it supervised and report it.
     Supervise,
 }
 
@@ -153,47 +146,17 @@ fn supervised(
         cfg.runs = dev_targets.map(|d| d.join("runs"));
     }
     let runs = cfg.runs_dir();
-    // The shim is silent while the run is admitted at once: the tool's own output is all the user sees. It speaks only about a wait,
-    // from the typed note, never from the wording of throttle's line (ER-42).
+    // The shim is silent: the tool's own output is all the user sees.
     let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
-    let mut h: Throttle = boot::throttle_with(cfg, &warnings, &run_id, say);
-    h.wait_hook = Some(Arc::new(|w: &WaitNote| {
-        eprintln!("paddock-shim: {}", wait_line(tool, w))
-    }));
-    let train = env_get("THROTTLE_PRIORITY").is_some_and(|v| v.eq_ignore_ascii_case("train"));
+    let h: Session = boot::session_with(cfg, &warnings, &run_id, say);
     // The record names the tool and the project, never the arguments (ER-27).
     let req = Request {
         name: tool.to_string(),
         cwd: paddock_throttle::timefmt::oneline(&cwd.to_string_lossy()),
         cmdline: tool.into(),
-        high: train,
-        expected_secs: None,
         row: None,
-        light: false,
     };
-    let opts = RunOpts {
-        gate: true,
-        low: false,
-        queue_max: None,
-        queue_stall: None,
-        run_max: None,
-        stall: None,
-    };
-    let admitted = match admit(&h, &req, &opts, stop) {
-        Ok(a) => Some(a),
-        Err(code) => {
-            if let Some(stopped) = stop() {
-                return stopped;
-            }
-            // Degrade, don't fail: the tool still runs, without a slot, and the cause is in the log.
-            h.log.warn(
-                "throttle.shim",
-                "no slot could be taken; running the tool without one",
-                &[("ExitCode", Field::from(code))],
-            );
-            None
-        }
-    };
+    let _mark = begin(&h, &req);
     let mut sinks = Sinks::new();
     sinks.add(Box::new(RunLogSink::new(
         &runs,
@@ -210,10 +173,7 @@ fn supervised(
     let mut cmd = command(real);
     cmd.args(args);
     cmd.env(paddock_throttle::programs::RUN_ID_VAR, &run_id);
-    if admitted.is_some() {
-        let held = format!("{run_id}:{}", h.pid);
-        cmd.env(HELD_VAR, &held).env("HEAVY_HELD", &held);
-    }
+    cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
     // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -316,7 +276,7 @@ fn supervised(
             let _ = child.kill();
             deadline = None;
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(TURN);
     };
     let code = if let Some(c) = stopped {
         c
@@ -338,7 +298,6 @@ fn supervised(
         duration: t0.elapsed(),
         code,
     });
-    drop(admitted);
     code
 }
 
@@ -375,19 +334,6 @@ mod tests {
         assert_eq!(
             stall_limit(&|_| Some("x".into())),
             Some(Duration::from_secs(600))
-        );
-    }
-
-    #[test]
-    fn the_wait_line_is_built_from_the_note_and_not_from_throttles_wording() {
-        let w = WaitNote {
-            who: "cargo".into(),
-            secs: 7,
-            cause: "held by someone".into(),
-        };
-        assert_eq!(
-            wait_line("cargo", &w),
-            "cargo is waiting for a slot (7 s so far): held by someone"
         );
     }
 
