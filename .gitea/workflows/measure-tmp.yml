@@ -32,31 +32,35 @@ jobs:
     steps:
       - name: anchor
         if: inputs.anchor == 'true'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-Process | Where-Object { $_.Path -like '*\usr\bin\*' } | ForEach-Object { "msys already running: $($_.Id) $($_.ProcessName) $($_.Path)" }
-          $git = (Get-Command git).Source
-          $bash = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\bash.exe'
-          $work = Split-Path (Split-Path $env:RUNNER_TEMP)
-          $stable = Join-Path (Split-Path $work) 'tmp'
-          "git=$git bash=$bash stable=$stable"
-          New-Item -ItemType Directory -Force $stable | Out-Null
-          $t0 = Get-Date
-          $oldTmp = $env:TMP; $oldTemp = $env:TEMP
-          $env:TMP = $stable; $env:TEMP = $stable
-          $p = Start-Process -FilePath $bash -ArgumentList '-c','exec sleep 3600' -WindowStyle Hidden -PassThru
-          $env:TMP = $oldTmp; $env:TEMP = $oldTemp
-          Start-Sleep -Milliseconds 500
-          "$($p.Id) $($p.StartTime.ToFileTimeUtc())" | Set-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')
-          "anchor started in $([int]((Get-Date) - $t0).TotalMilliseconds) ms: pid $($p.Id)"
+        shell: cmd
+        env:
+          PS1: |
+            $ErrorActionPreference = 'Stop'
+            Get-Process | Where-Object { $_.Path -like '*\usr\bin\*' } | ForEach-Object { "msys already running: $($_.Id) $($_.ProcessName) $($_.Path)" }
+            $git = (Get-Command git).Source
+            $bash = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\bash.exe'
+            $work = Split-Path (Split-Path $env:RUNNER_TEMP)
+            $stable = Join-Path (Split-Path $work) 'tmp'
+            "git=$git bash=$bash stable=$stable"
+            New-Item -ItemType Directory -Force $stable | Out-Null
+            $t0 = Get-Date
+            $oldTmp = $env:TMP; $oldTemp = $env:TEMP
+            $env:TMP = $stable; $env:TEMP = $stable
+            $p = Start-Process -FilePath $bash -ArgumentList '-c','exec sleep 3600' -WindowStyle Hidden -PassThru
+            $env:TMP = $oldTmp; $env:TEMP = $oldTemp
+            Start-Sleep -Milliseconds 500
+            "$($p.Id) $($p.StartTime.ToFileTimeUtc())" | Set-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')
+            "anchor started in $([int]((Get-Date) - $t0).TotalMilliseconds) ms: pid $($p.Id)"
+        run: powershell -NoProfile -Command "Invoke-Expression $env:PS1"
       - name: anchor alive after its step?
         if: inputs.anchor == 'true'
-        shell: powershell
-        run: |
-          $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
-          $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
-          "anchor alive: $($null -ne $p && $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1])"
+        shell: cmd
+        env:
+          PS1: |
+            $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
+            $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
+            "anchor alive: $($null -ne $p && $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1])"
+        run: powershell -NoProfile -Command "Invoke-Expression $env:PS1"
       - name: first bash
         shell: bash
         run: |
@@ -68,11 +72,13 @@ jobs:
           echo "early job ends $(date +%T)"
       - name: end anchor
         if: always() && inputs.anchor == 'true'
-        shell: powershell
-        run: |
-          $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
-          $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
-          if ($p -and $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1]) { Stop-Process -Id $p.Id -Force; "anchor ended" } else { "anchor already gone" }
+        shell: cmd
+        env:
+          PS1: |
+            $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
+            $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
+            if ($p -and $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1]) { Stop-Process -Id $p.Id -Force; "anchor ended" } else { "anchor already gone" }
+        run: powershell -NoProfile -Command "Invoke-Expression $env:PS1"
   late:
     name: late (${{ matrix.os }})
     strategy:
@@ -86,24 +92,26 @@ jobs:
     steps:
       - name: anchor
         if: inputs.anchor == 'true'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $git = (Get-Command git).Source
-          $bash = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\bash.exe'
-          $work = Split-Path (Split-Path $env:RUNNER_TEMP)
-          $stable = Join-Path (Split-Path $work) 'tmp'
-          New-Item -ItemType Directory -Force $stable | Out-Null
-          $oldTmp = $env:TMP; $oldTemp = $env:TEMP
-          $env:TMP = $stable; $env:TEMP = $stable
-          $p = Start-Process -FilePath $bash -ArgumentList '-c','exec sleep 3600' -WindowStyle Hidden -PassThru
-          $env:TMP = $oldTmp; $env:TEMP = $oldTemp
-          Start-Sleep -Milliseconds 500
-          "$($p.Id) $($p.StartTime.ToFileTimeUtc())" | Set-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')
-          "anchor pid $($p.Id)"
+        shell: cmd
+        env:
+          PS1: |
+            $ErrorActionPreference = 'Stop'
+            $git = (Get-Command git).Source
+            $bash = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\bash.exe'
+            $work = Split-Path (Split-Path $env:RUNNER_TEMP)
+            $stable = Join-Path (Split-Path $work) 'tmp'
+            New-Item -ItemType Directory -Force $stable | Out-Null
+            $oldTmp = $env:TMP; $oldTemp = $env:TEMP
+            $env:TMP = $stable; $env:TEMP = $stable
+            $p = Start-Process -FilePath $bash -ArgumentList '-c','exec sleep 3600' -WindowStyle Hidden -PassThru
+            $env:TMP = $oldTmp; $env:TEMP = $oldTemp
+            Start-Sleep -Milliseconds 500
+            "$($p.Id) $($p.StartTime.ToFileTimeUtc())" | Set-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')
+            "anchor pid $($p.Id)"
+        run: powershell -NoProfile -Command "Invoke-Expression $env:PS1"
       - name: wait so the early job's bash is the first
-        shell: powershell
-        run: Start-Sleep -Seconds 10
+        shell: cmd
+        run: ping -n 11 127.0.0.1 >nul
       - name: watch bash for 80 s
         shell: bash
         run: |
@@ -117,8 +125,10 @@ jobs:
           done
       - name: end anchor
         if: always() && inputs.anchor == 'true'
-        shell: powershell
-        run: |
-          $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
-          $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
-          if ($p -and $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1]) { Stop-Process -Id $p.Id -Force; "anchor ended" } else { "anchor already gone" }
+        shell: cmd
+        env:
+          PS1: |
+            $a = (Get-Content (Join-Path $env:RUNNER_TEMP 'anchor.txt')).Split(' ')
+            $p = Get-Process -Id $a[0] -ErrorAction SilentlyContinue
+            if ($p -and $p.StartTime.ToFileTimeUtc() -eq [int64]$a[1]) { Stop-Process -Id $p.Id -Force; "anchor ended" } else { "anchor already gone" }
+        run: powershell -NoProfile -Command "Invoke-Expression $env:PS1"
