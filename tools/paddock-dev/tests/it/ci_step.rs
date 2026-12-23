@@ -540,3 +540,27 @@ mod processes {
         paddock_testkit::wait::wait_until("the end of the step's command", || !command.confirmed_running());
     }
 }
+
+/// MEASUREMENT ONLY (never lands): can `mount` set Git bash's /tmp for this program tree or the whole session?
+#[cfg(windows)]
+#[test]
+fn zz_probe_mount() {
+    let keep = tempfile::tempdir().unwrap();
+    let stable = keep.path().to_path_buf();
+    let st = stable.display().to_string().replace('\\', "/");
+    let run = |script: &str| {
+        let o = TestCommand::new("bash").args(["-c", script]).output().unwrap();
+        format!(
+            "[{script}]\n status={:?}\n out={}\n err={}",
+            o.status.code(),
+            text(&o.stdout),
+            text(&o.stderr)
+        )
+    };
+    let mut r = String::new();
+    r += &run(
+        "echo ---fstab; cat /etc/fstab; echo ---fstab.d; ls -la /etc/fstab.d 2>&1; cat /etc/fstab.d/* 2>&1; echo ---user; id -un; echo ---gitroot; cygpath -w /",
+    );
+    let _ = &st;
+    panic!("PROBE3\n{r}");
+}
