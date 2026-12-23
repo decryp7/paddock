@@ -11,7 +11,7 @@ use offscreen::Offscreen;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const KINDS: [&str; 4] = ["view", "worker", "thread", "dialog"];
 /// A child that has not ended by itself in this time is stuck, and ours to end.
@@ -51,25 +51,27 @@ fn restart(data: &Path) {
 }
 
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let child = Command::new(std::env::current_exe().unwrap())
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("the child starts");
-    let began = Instant::now();
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        if began.elapsed() > LIMIT {
-            child.kill().unwrap();
-            let _ = child.wait();
+    // A watcher thread waits on the child; this thread waits on the watcher with the limit (no polling, no sleep).
+    let pid = child.id();
+    let (send, got) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    let out = match got.recv_timeout(LIMIT) {
+        Ok(out) => out.expect("the child's output is read"),
+        Err(_) => {
+            // Only the child started here is ended.
+            let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
             panic!("the child {args:?} did not end in {LIMIT:?}: stuck");
         }
-        std::thread::sleep(Duration::from_millis(50));
     };
-    let out = child.wait_with_output().unwrap();
+    let status = out.status;
     (status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
