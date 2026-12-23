@@ -960,6 +960,19 @@ fn graph_a_crate_only_a_demo_uses_still_runs_its_own_tests() {
     );
 }
 
+/// A command renamed where Rust reads it must run the specs that hold the page to the name (decision 938 of 2026-12-23): Debrief's
+/// dialog contracts are a data file inside `src-tauri`, so a change to it used to run the Rust half only. A rename in a Rust source
+/// reaches the page through its generated file (a Rust test fails until it is regenerated), and `ui` reads every Rust source.
+#[test]
+fn graph_a_renamed_command_runs_the_specs_that_hold_it() {
+    let r = run(&["apps/debrief/app/src-tauri/dialog-contracts.json"]);
+    assert_eq!(r["kinds"]["debrief"], json!(["rust", "ui"]), "the dialog contract file: {r}");
+    let r = run(&["apps/dyno/app/src-tauri/src/lib.rs", "apps/dyno/app/src/app/generated/app-commands.ts"]);
+    assert_eq!(r["kinds"]["dyno"], json!(["rust", "ui"]), "a table and its generated names: {r}");
+    let r = run(&["crates/paddock-shell/src/lib.rs"]);
+    assert_eq!(r["ui"], true, "a shared crate's command table: {r}");
+}
+
 #[test]
 fn graph_a_ui_change_marks_the_tauri_shells_that_embed_a_ui_build_both_halves() {
     let r = run(&["ui/projects/paddock-ui/shell/src/public-api.ts"]);
