@@ -2371,7 +2371,7 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
     assert!(seen.github_path.contains("| `guardian::` | uid "), "{seen:?}");
     assert!(
         seen.calls
-            .starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium --archive-file "),
+            .starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium -p paddock-run --archive-file "),
         "{seen:?}"
     );
     // A failing test: its guardian log, one error line with the command, the summary row.

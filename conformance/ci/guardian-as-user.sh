@@ -3,9 +3,9 @@
 # root, and the guardian is off for root, so the crates job alone never runs the guardian's Linux code (`exe_of` through
 # /proc, `owner_holds_pipe`) in acting mode: as root those tests assert the root behaviour instead.
 #
-#   conformance/ci/guardian-as-user.sh     run from crates/; archives the paddock-proc and paddock-chromium unit tests (cargo
-#                                          nextest archive, all features), then runs the guardian tests and paddock-chromium's
-#                                          owner-killed test from the archive with `cargo nextest run --profile ci` (one process
+#   conformance/ci/guardian-as-user.sh     run from crates/; archives the tests of paddock-proc, paddock-chromium and paddock-run (cargo
+#                                          nextest archive, all features), then runs the guardian tests, paddock-chromium's
+#                                          owner-killed test and paddock-run's killed test from the archive with `cargo nextest run --profile ci` (one process
 #                                          per test: the tests share no guardian, CI run 9011) as PADDOCK_TEST_UID (default
 #                                          65534, nobody) through setpriv, with a private TMPDIR and HOME. Run as root; run by a
 #                                          user, it runs them directly.
@@ -37,14 +37,14 @@ else
   as_user=()
 fi
 
-echo "Archiving the paddock-proc and paddock-chromium unit tests"
+echo "Archiving the tests of paddock-proc, paddock-chromium and paddock-run"
 build_log="$(mktemp)"
 trap 'rm -f "$build_log"' EXIT
 private="$(mktemp -d)"
 trap 'rm -rf "$private" "$build_log"' EXIT
 archive="$private/guardian.tar.zst"
 run_dir="$private/run"
-if ! cargo nextest archive --all-features -p paddock-proc -p paddock-chromium --archive-file "$archive" >"$build_log" 2>&1; then
+if ! cargo nextest archive --all-features -p paddock-proc -p paddock-chromium -p paddock-run --archive-file "$archive" >"$build_log" 2>&1; then
   tail -n 40 "$build_log"
   fail "cargo nextest archive failed (output above); fix the build first"
 fi
@@ -69,8 +69,8 @@ printf "[store]\ndir = '%s'\n" "$run_dir/store" >"$private/store.toml"
 [ "${#as_user[@]}" -eq 0 ] || chown "$uid:$uid" "$private" "$run_dir"
 chmod 700 "$private"
 
-# What runs: the guardian tests of paddock-proc and paddock-chromium's owner-killed browser test (the Rust step's FILTERSET).
-filterset="(package(paddock-proc) & test(guardian::)) | (package(paddock-chromium) & test(launch::tests::a_browser_whose_owner_is_killed))"
+# What runs: the guardian tests of paddock-proc, paddock-chromium's owner-killed browser test and paddock-run's killed test (the Rust step's FILTERSET).
+filterset="(package(paddock-proc) & test(guardian::)) | (package(paddock-chromium) & test(launch::tests::a_browser_whose_owner_is_killed)) | (package(paddock-run) & test(leak::a_killed_test))"
 label="guardian::"
 
 {
