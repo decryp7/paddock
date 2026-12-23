@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use paddock_testkit::TestCommand;
-use paddock_throttle::programs::{Answer, Event, Fact, Left, Line, Outcome, ReuseAnswer, Work, read};
+use paddock_throttle::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Output};
 
@@ -52,13 +52,11 @@ impl Job {
 
     /// The steps of every record, each file whole.
     fn steps(&self) -> Vec<Vec<Line>> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(self.records().join("ci-77-1-quick-checks"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        let steps = files.iter().flat_map(|f| read::read_all(&std::fs::read(f).unwrap()).unwrap());
-        steps
+        let trace = Id::new("ci-77-1-quick-checks").unwrap();
+        let run = read::read_folder(&self.records(), &trace).unwrap();
+        assert_eq!(run.refused, Vec::<String>::new());
+        run.steps
+            .into_iter()
             .map(|s| {
                 assert!(s.whole(), "{:?}", s.why);
                 s.lines
@@ -187,7 +185,7 @@ fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
                 assert!(r.kind.as_str() == "tree" && matches!(r.answer, ReuseAnswer::Miss(_)));
                 Some(r.key.as_str().to_string())
             }
-            Event::Fact(Fact::Service(s)) => panic!("{:?}", matches!(s.answer, Answer::Status(_))),
+            Event::Fact(other) => panic!("{other:?}"),
             _ => None,
         }));
     }

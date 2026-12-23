@@ -8,7 +8,7 @@
 //! | the record cannot be opened | the step runs as if nobody recorded it; one line says why |
 //! | the command cannot start | 126 or 127, as from a shell |
 //! | a look, a sample or the record's thread fails | the step goes on; the record is not whole, and its reader sees that |
-//! | the disk is slow or full | lines are dropped and counted, or the record stops |
+//! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on, waits, and gives the step's result |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
@@ -19,6 +19,7 @@
 //! **Its own cost.** One look at the step's processes a second, and never more than a hundredth of the time; a look is as long as the
 //! tree is large. The record is written on a thread of its own.
 
+mod builds;
 mod machine;
 mod record;
 mod tree;
@@ -28,8 +29,9 @@ use crate::exit;
 use crate::programs::{
     End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES, Outcome,
     PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Start, Title, Unread, Used, Work,
-    read,
+    file_of, read,
 };
+use builds::{Builds, Watched};
 use machine::Machine;
 use paddock_proc::{Looker, ProcessId, Supervised, TreeTotals, kill_tree, pass_on, program_name};
 use record::Writer;
@@ -161,7 +163,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         limit,
     } = step;
     let Ready {
-        writer,
+        mut writer,
         pipes,
         named,
         facts,
@@ -192,7 +194,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     };
     let eyes = child.looker().zip(span).map(|(looker, span)| {
         let root = looker.root();
-        writer.line(Line {
+        writer.line(&Line {
             at: clock.now_micros(),
             place: place(span.clone()),
             event: Event::StepStart(
@@ -315,18 +317,18 @@ struct Ready {
 }
 
 fn prepare(record: &Record, program: &str, span: Option<&Id>) -> Result<Ready, String> {
-    let span = span
-        .ok_or("this process cannot read its own start")?
-        .as_str();
-    let folder = record.folder.join(record.trace.as_str());
-    let open = record::open(&folder.join(format!("programs-{span}.clef")), &record.trace)?;
+    let span = span.ok_or("this process cannot read its own start")?;
+    let path = file_of(&record.folder, &record.trace, span);
     let pipes = Pipes::make().map_err(|e| format!("no pipe for its output: {e}"))?;
-    let writer = Writer::start(open).map_err(|e| format!("no thread for its record: {e}"))?;
+    let named = Program::of(file_name(program), |p| (record.listed)(p));
+    // Last, so that a step that is not recorded leaves no file behind.
+    let writer = Writer::start(record::make(&path)?)
+        .map_err(|e| format!("no thread for its record: {e}"))?;
     Ok(Ready {
         writer,
         pipes,
-        named: Program::of(file_name(program), |p| (record.listed)(p)),
-        facts: folder.join(format!("facts-{span}.clef")),
+        named,
+        facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
     })
 }
 
@@ -383,9 +385,23 @@ impl Readers {
         let bytes = || Arc::clone(&output.bytes);
         let open = || Arc::clone(&output.open);
         // Not waited for: a helper may hold the pipe for longer than the step lives ([`Output::drain`]).
-        drop(crate::runner::pump(out, false, None, bytes(), None, open()));
+        drop(crate::runner::pump(
+            Watched::new(out, &output.builds),
+            false,
+            None,
+            bytes(),
+            None,
+            open(),
+        ));
         if let Some(err) = err {
-            drop(crate::runner::pump(err, true, None, bytes(), None, open()));
+            drop(crate::runner::pump(
+                Watched::new(err, &output.builds),
+                true,
+                None,
+                bytes(),
+                None,
+                open(),
+            ));
         }
     }
 }
@@ -419,6 +435,7 @@ fn one_place() -> bool {
 struct Output {
     bytes: Arc<AtomicU64>,
     open: Arc<AtomicUsize>,
+    builds: Arc<Builds>,
 }
 
 impl Output {
@@ -596,17 +613,17 @@ impl Watcher {
         Watch(Mutex::new(ask))
     }
 
-    fn line(&self, at: u64, event: Event) {
-        self.writer.line(Line {
+    fn line(&mut self, at: u64, event: Event) {
+        self.writer.line(&Line {
             at,
             place: self.place.clone(),
             event,
         });
     }
 
-    fn write(&self, said: Vec<Said>) {
+    fn write(&mut self, said: Vec<Said>) {
         for s in said {
-            self.writer.line(Line {
+            self.writer.line(&Line {
                 at: s.at,
                 place: Place {
                     span: s.span,
@@ -666,6 +683,9 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
+        if let Some(build) = self.output.builds.fact(|p| (self.listed)(p)) {
+            self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
+        }
         let at = SystemClock.now_micros();
         let output = self.output.bytes.load(Ordering::SeqCst);
         let rest = Rest {
@@ -683,7 +703,7 @@ impl Watcher {
         let _ = say.send(self.writer.end(last, LAST_LINES));
     }
 
-    fn look(&self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {
+    fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {
         let rows = self.looker.look(&tree.known());
         // A machine that slept, or was too busy to look, was not quiet for that long.
         let passed = looked.elapsed().min(wait.max(LOOK) * 2);
@@ -698,7 +718,7 @@ impl Watcher {
     }
 
     /// The facts of the step's tools, and their file away.
-    fn take_facts(&self) {
+    fn take_facts(&mut self) {
         let mut bytes = Vec::new();
         let most = u64::try_from(MAX_BYTES)
             .unwrap_or(u64::MAX)
@@ -712,7 +732,7 @@ impl Watcher {
             ));
         }
         let facts = read::read_facts(&bytes);
-        self.writer.drops(facts.lost);
+        self.writer.lost(facts.lost);
         for f in facts.facts {
             self.line(f.at, Event::Fact(f.fact));
         }

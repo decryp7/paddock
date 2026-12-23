@@ -66,7 +66,7 @@ impl Recorder {
             folder: Path::new(&var(get, "RUNNER_TEMP")?).join(super::job_record::ARTIFACT_PREFIX),
             trace: trace(get)?,
             parent: launch::parent(get),
-            job: Title::new(&var(get, "GITHUB_JOB")?),
+            job: Some(Title::given(Some(&var(get, "GITHUB_JOB")?))),
         }))
     }
 

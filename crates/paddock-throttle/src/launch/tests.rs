@@ -1,5 +1,8 @@
 use super::*;
-use crate::programs::{Hundredths, MissReason, ReuseAnswer, Sign, Slug, read::StepRecord};
+use crate::programs::{
+    Hundredths, MissReason, ReuseAnswer, Sign, Slug,
+    read::{StepRecord, read_folder},
+};
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -321,51 +324,37 @@ fn end_line(trace: &str) -> Line {
 
 const NO_WAIT: Duration = Duration::from_secs(30);
 
-fn steps(file: &Path) -> Vec<StepRecord> {
-    read::read_all(&std::fs::read(file).unwrap()).unwrap()
+/// The steps of the run `trace`, none of its files refused.
+fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
+    let run = read_folder(folder, &Id::new(trace).unwrap()).unwrap();
+    assert_eq!(run.refused, Vec::<String>::new());
+    run.steps
+}
+
+/// A step's file, in the place the reader looks for it.
+fn a_file(folder: &Path) -> PathBuf {
+    file_of(folder, &Id::new("one").unwrap(), &Id::new("step").unwrap())
 }
 
 #[test]
-fn steps_of_one_run_share_a_file_and_another_run_begins_it_again() {
+fn a_file_that_is_there_is_never_written_into() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("job/programs.clef");
-    let step = |trace: &str| {
-        let writer = Writer::start(record::open(&file, &Id::new(trace).unwrap()).unwrap()).unwrap();
-        writer.line(start_line(trace));
-        writer.end(end_line(trace), NO_WAIT).unwrap();
-    };
-    step("one");
-    // A launcher that was ended in the middle of a line.
-    let mut half = std::fs::read(&file).unwrap();
-    half.extend(b"{\"@t\":");
-    std::fs::write(&file, half).unwrap();
-    step("one");
-    let two = steps(&file);
-    assert_eq!(two.len(), 3, "{two:?}");
-    assert!(two[0].whole() && !two[1].whole() && two[2].whole());
-    step("two");
-    assert_eq!(steps(&file).len(), 1);
+    let file = a_file(dir.path());
+    let mut writer = Writer::start(record::make(&file).unwrap()).unwrap();
+    let why = record::make(&file).unwrap_err();
+    assert!(why.contains("programs-step.clef"), "{why}");
+    writer.line(&start_line("one"));
+    writer.end(end_line("one"), NO_WAIT).unwrap();
+    let steps = steps(dir.path(), "one");
+    assert!(steps.len() == 1 && steps[0].whole(), "{steps:?}");
 }
 
-#[test]
-fn a_record_that_another_step_writes_is_not_opened() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("programs.clef");
-    let trace = Id::new("one").unwrap();
-    let held = record::open(&file, &trace).unwrap();
-    let why = record::open(&file, &trace).err().unwrap();
-    assert!(why.contains("another step"), "{why}");
-    drop(held);
-    assert!(record::open(&file, &trace).is_ok());
-}
-
-/// The dropped lines are counted in the last one, so a reader sees that the rest is not all.
+/// What has no room is counted in the last line, so a reader sees that the rest is not all.
 #[test]
 fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("programs.clef");
-    let writer = Writer::start(record::open(&file, &Id::new("one").unwrap()).unwrap()).unwrap();
-    writer.line(start_line("one"));
+    let mut writer = Writer::start(record::make(&a_file(dir.path())).unwrap()).unwrap();
+    writer.line(&start_line("one"));
     let sample = crate::programs::Sample {
         cores_busy: Ok(Hundredths(1)),
         free_bytes: Ok(1),
@@ -373,11 +362,11 @@ fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
         other_cores: Ok(Hundredths(1)),
     };
     for _ in 0..20_000 {
-        writer.line(a_line("one", Event::Sample(sample)));
+        writer.line(&a_line("one", Event::Sample(sample)));
     }
-    writer.drops(3);
+    writer.lost(3);
     writer.end(end_line("one"), NO_WAIT).unwrap();
-    let step = steps(&file).remove(0);
+    let step = steps(dir.path(), "one").remove(0);
     assert!(step.whole(), "{:?}", step.why);
     let kept = u64::try_from(step.lines.len()).unwrap() - 2;
     assert_eq!(kept + step.dropped, 20_003);
@@ -387,12 +376,9 @@ fn a_step_with_too_many_lines_keeps_its_end_and_counts_what_is_left_out() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_full_disk_stops_the_record_with_a_reason() {
-    let full = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/full");
-    let writer = Writer::start(record::Open::of(full.unwrap())).unwrap();
-    writer.line(start_line("one"));
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut writer = Writer::start(full.unwrap()).unwrap();
+    writer.line(&start_line("one"));
     let why = writer.end(end_line("one"), NO_WAIT).unwrap_err();
     assert!(why.contains("space"), "{why}");
 }
@@ -449,6 +435,8 @@ fn child() {
                 at: SystemClock.now_micros(),
                 fact: Fact::Reuse(fact),
             };
+            // As cargo says it, with no test line before it on the line.
+            println!("\n   Compiling one v1.2.3\n    Finished `dev` profile in 1s");
             std::fs::write(
                 std::env::var(FACTS_FILE_VAR).unwrap(),
                 format!("{}\nno fact\n", line.text()),
@@ -510,7 +498,7 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
         .map(|e| e.unwrap().path())
         .collect();
     assert_eq!(left.len(), 1, "the facts file is taken away: {left:?}");
-    let mut all = steps(&left[0]);
+    let mut all = steps(dir.path(), "ci-1-1-job");
     assert_eq!(all.len(), 1);
     let step = all.remove(0);
     assert!(step.whole(), "{:?}", step.why);
@@ -567,8 +555,8 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
         .count();
     assert_eq!(
         (facts, r.dropped),
-        (2, 1),
-        "the step's key, the tool's fact, and a line that is none"
+        (3, 1),
+        "the step's key, the tool's fact, its build, and a line that is none"
     );
     let end = step_end(&r);
     assert_eq!((end.left, end.outcome), (Left::Code(0), Outcome::Ok));
