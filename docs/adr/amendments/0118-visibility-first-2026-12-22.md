@@ -166,8 +166,8 @@ About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the i
 15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main, which comes with this change. A blocking check starts with zero findings (ER-41).
 
 **One branch, one landing** (decisions 928, 929; the full version, 921). All steps were planned on `feat/ci-shim`. As built: steps 1 to 3 landed
-with it, steps 4 to 9 come with `feat/ci-shim-2`, and steps 10 to 14, the register of known helpers and the sample repository of step 8 come with `feat/run` (the plan of the program
-`run`; its part 4 holds the sample repository, because the launcher's own name and its settings change in that branch). The order inside:
+with it, steps 4 to 9 come with `feat/ci-shim-2`, and steps 10 to 14, the register of known helpers and the sample repository of step 8 come with `feat/run` ([the plan of the program
+`run`](../../plans/run-one-program.md); its part 4 holds the sample repository, because the launcher's own name and its settings change in that branch). The order inside:
 
 | Order | Steps | What it proves before the next |
 |---|---|---|
