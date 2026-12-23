@@ -17,7 +17,6 @@
 
 use super::client::{Client, RunInfo, TimedJob, encode_path};
 use super::dispatch::{DispatchTag, ReadWorkflow, Request, RunKind, Target};
-use crate::active_apps;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::read_marker;
@@ -140,8 +139,7 @@ pub struct Applies {
 /// The guards a dispatch of `kind` on `git_ref` meets. failed-first covers every branch since trains are gone (user decisions 709 and
 /// 759: after a red full run, the next full run on that branch waits for a green failed-only round, `--full-anyway "<reason>"` the
 /// logged override).
-pub fn applies(git_ref: &str, kind: RunKind, takes_since: bool) -> Applies {
-    let _ = git_ref;
+pub fn applies(kind: RunKind, takes_since: bool) -> Applies {
     Applies {
         failed_first: kind == RunKind::Full && takes_since,
     }
@@ -160,7 +158,7 @@ pub fn check_train(
     log: &mut dyn std::io::Write,
 ) -> Result<Vec<serde_json::Value>, Stopped> {
     let kind = RunKind::of(&req.inputs);
-    let applies = applies(&req.git_ref, kind, takes_since_run(&req.workflow, read));
+    let applies = applies(kind, takes_since_run(&req.workflow, read));
     if !applies.failed_first {
         return Ok(Vec::new());
     }
@@ -343,6 +341,10 @@ pub fn without_round(finding: Finding, revert: Result<Option<String>, String>, r
 /// guard refused five landings on 22 December that the landing had decided to send at once). `Ok(Some(why))` when it holds, `Ok(None)`
 /// when the branch changed something of its own, `Err` when git cannot tell.
 pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
+    // The same commit is no merge of main: a second full run on an unchanged red head is the failed-only round's work, never a pass.
+    if from == to {
+        return Ok(None);
+    }
     let git = crate::git::Git::new(root);
     let chain = super::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
     Ok(chain
@@ -493,20 +495,26 @@ fn speaks(r: &RunInfo) -> bool {
 /// tested something ([`super::tested`]). A night its gate ended is passed over, so it never clears the red night before it; when it has a red
 /// job all the same (the audit does not wait for the gate) and the night behind it is green, it is the one that speaks. `Ok(None)`: none among
 /// the newest runs. A night whose record cannot be read is an error, never green and never passed over (ER-33).
-pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Option<(RunInfo, Vec<TimedJob>)>, String> {
+pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Option<(RunInfo, Vec<TimedJob>)>, super::nightly_hold::Unread> {
+    use super::nightly_hold::Unread;
     use super::tested::{Tested, of_run};
     let mut ended_red = None;
     let mut skipped = 0;
     for page in 1..=PAGES {
-        let p = client.runs_page_where(page, "branch=main")?;
+        let p = client.runs_page_where(page, "branch=main").map_err(Unread::of)?;
         let n = p.runs.len();
         for r in p.runs {
             if !speaks(&r) || !super::nightly_hold::is_a_night(r.workflow()) || (scheduled && r.event != "schedule") {
                 continue;
             }
-            let jobs = client.timed_jobs(r.id)?.ok_or_else(|| format!("run {} has no job list", r.id))?;
+            // Every failure below names the run it was reading: `nightly-ack --unmeasured --run <id>` is the way out of a night that cannot be judged.
+            let at = |why: String| Unread { run: Some(r.id), why };
+            let jobs = client
+                .timed_jobs(r.id)
+                .map_err(&at)?
+                .ok_or_else(|| at(format!("run {} has no job list", r.id)))?;
             let red = !failed_jobs(&jobs).is_empty();
-            if of_run(client, &r, &jobs).map_err(|e| format!("what run {} tested is not measured: {e}", r.id))? != Tested::Nothing {
+            if of_run(client, &r, &jobs).map_err(|e| at(format!("what run {} tested is not measured: {e}", r.id)))? != Tested::Nothing {
                 return Ok(if red { Some((r, jobs)) } else { ended_red.or(Some((r, jobs))) });
             }
             if red && ended_red.is_none() {
@@ -522,22 +530,6 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
         }
     }
     Ok(ended_red)
-}
-
-/// The apps main's runs of `sha` answer for, read from the server (`raw/docs/ci-active-apps.toml?ref=<sha>`, a 404 is "no file": every app).
-pub fn answered_at_remote(
-    http: &mut dyn Http,
-    server: &str,
-    repo: &str,
-    token: &str,
-    sha: &str,
-    apps: &BTreeSet<String>,
-    demos: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, String> {
-    let text = Client::new(http, server, repo, token)
-        .file_at(sha, active_apps::FILE)
-        .map_err(|e| format!("{} at {} cannot be read: {e}", active_apps::FILE, short(sha)));
-    active_apps::answered_at(apps, demos, &|_| text.clone())
 }
 
 /// The train's runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read

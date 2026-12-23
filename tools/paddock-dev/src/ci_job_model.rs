@@ -11,7 +11,7 @@
 //!   the line's leg, so such a key would rename the job);
 //! - while `plan_gitea::CI_JOBS` exists: a job whose derived projects differ from it (the bridge to ADR 0117 D12).
 //!
-//! **Blocking (decision 932 of 2026-12-23).** A finding is an `::error::` and the exit is 1: no mode waits for a first green run (the
+//! **Blocking (decision 932 of 2026-12-23).** A finding is an `::error::` and the exit is 5: no mode waits for a first green run (the
 //! tree had two findings, fixed in the same change). Two places run it: a step of ci.yml's
 //! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
 
@@ -40,7 +40,7 @@ pub struct JobModelArgs {
 #[derive(Subcommand, Debug)]
 pub enum JobModelCommand {
     /// Check ci.yml's job model: it builds, every job keeps the conventions, `render` is injective over the legs the planner emits.
-    /// Report-only (`::warning::` lines, exit 0) until the first green run on the real tree is recorded; then a finding exits 5.
+    /// Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and exits 5.
     Check(CheckArgs),
 }
 

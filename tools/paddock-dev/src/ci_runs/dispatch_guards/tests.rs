@@ -212,7 +212,9 @@ fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {
         f.log(60, "plan scope: none\n");
         f.log(61, "boom\n");
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-        newest_night(&mut c, false).map(|n| n.map(|(r, jobs)| (r.id, failed_jobs(&jobs))))
+        newest_night(&mut c, false)
+            .map_err(|u| u.why)
+            .map(|n| n.map(|(r, jobs)| (r.id, failed_jobs(&jobs))))
     };
     assert_eq!(
         weekly("weekly-apps.yml@refs/heads/main").unwrap(),
@@ -388,12 +390,12 @@ fn the_failed_first_guard_covers_every_branch() {
     let round = vec![("since_run".to_string(), "10800".to_string())];
     let member = vec![("base".to_string(), HEAD.to_string())];
     for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x", "train/2026-12-18-a"] {
-        assert!(applies(git_ref, RunKind::of(&full), true).failed_first, "{git_ref}");
+        assert!(applies(RunKind::of(&full), true).failed_first, "{git_ref}");
     }
     // Positive controls: a failed-only round, a member run and a workflow without `since_run` have no failed-first guard.
-    assert!(!applies("fix/x", RunKind::of(&round), true).failed_first);
-    assert!(!applies("fix/x", RunKind::of(&member), true).failed_first);
-    assert!(!applies("fix/x", RunKind::of(&full), false).failed_first);
+    assert!(!applies(RunKind::of(&round), true).failed_first);
+    assert!(!applies(RunKind::of(&member), true).failed_first);
+    assert!(!applies(RunKind::of(&full), false).failed_first);
 }
 
 /// User decision 759 (3): a builder's trial after a red trial is the failed-only round of that red run first (`since_run`); once a round
@@ -495,4 +497,59 @@ fn a_head_that_differs_from_the_red_run_only_by_merges_of_main_is_let_go_by_the_
     let own = git(&["rev-parse", "HEAD"]);
     assert_eq!(round_not_needed(root, &red, &own), Ok(None));
     assert_eq!(only_main_merges(root, &red, &own), Ok(None));
+    // Positive control: the very commit of the red run (a second full run on an unchanged head) is no merge of main: the round is still due.
+    assert_eq!(only_main_merges(root, &red, &red), Ok(None));
+    assert_eq!(round_not_needed(root, &red, &red), Ok(None));
+    let again = failed_first(&runs, &red, "ci.yml", "fix/x");
+    assert!(
+        matches!(
+            without_round(again.clone(), round_not_needed(root, &red, &red), Ok(None)),
+            Finding::Refuse { .. }
+        ),
+        "{again:?}"
+    );
+}
+
+/// Decision 932 replay (decision 96's way: recorded shapes, not by hand each time): the 13 newest landings that reached main on 22 and 23
+/// December, from `.git/paddock-pre-push/land/land-*/*-dispatch.log`. Each is `(landing, head, the last finished full run on its branch,
+/// the failed-only round green on that head)`; the logs recorded `pass` for all of them, and the guard must say the same now. Positive
+/// control: the same landing without its round is refused, so the pass is the round's.
+#[test]
+fn the_13_newest_landings_pass_the_failed_first_guard_as_they_did_then_and_the_missing_round_is_refused() {
+    /// `(full run, round)` of the red run before a landing, when it had one.
+    type RedRun = Option<(u64, u64)>;
+    const LANDINGS: [(&str, &str, RedRun); 13] = [
+        ("77354", "59235f0edb", Some((11747, 11751))),
+        ("78651", "fec45d056d", None),
+        ("29719", "73a980f61a", None),
+        ("81731", "0c32d06c92", None),
+        ("25441", "c0923f04b1", None),
+        ("44824", "3d5873d98c", None),
+        ("74311", "67a758a303", Some((11582, 11713))),
+        ("43571", "fbd24b41f5", None),
+        ("76428", "1c543e6e63", None),
+        ("94011", "3681c4fa92", None),
+        ("52231", "734b411f36", None),
+        ("10243", "ff71808e05", None),
+        ("87297", "3897f76906", Some((11672, 11692))),
+    ];
+    for (landing, head, red) in LANDINGS {
+        let old = "2".repeat(40);
+        let runs = match red {
+            None => Vec::new(),
+            Some((full, round)) => vec![
+                run(round, Some(RunKind::Since(full)), head, "success"),
+                run(full, Some(RunKind::Full), &old, "failure"),
+            ],
+        };
+        let finding = failed_first(&runs, head, "ci.yml", "fix/x");
+        assert!(matches!(finding, Finding::Pass(_)), "landing {landing}: {finding:?}");
+        if let Some((full, _)) = red {
+            let without = vec![run(full, Some(RunKind::Full), &old, "failure")];
+            assert!(
+                matches!(failed_first(&without, head, "ci.yml", "fix/x"), Finding::Refuse { .. }),
+                "landing {landing}: without its round the guard refuses"
+            );
+        }
+    }
 }

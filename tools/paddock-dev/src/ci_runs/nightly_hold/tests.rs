@@ -19,6 +19,7 @@ fn red(run: u64) -> Nightly {
         ],
         not_tested: Vec::new(),
         created_ms: None,
+        app_red: Vec::new(),
     }
 }
 
@@ -808,6 +809,7 @@ fn a_record_covers_its_run_and_the_next_night_only_and_keeps_every_jobs_own_run(
     let dir = tempfile::tempdir().unwrap();
     let at = |run: u64, ms: u64| Nightly {
         created_ms: Some(ms),
+        app_red: Vec::new(),
         ..red(run)
     };
     let ack = |c: &str| Ack {
@@ -880,4 +882,172 @@ fn a_night_that_cannot_be_judged_goes_on_a_recorded_reason_for_that_run_only() {
         &mut || read_unmeasured(dir.path()),
     );
     assert!(matches!(nothing, Hold::NotMeasured(why) if why.contains("no run is known")));
+}
+
+const NIGHT_AT: &str = "2026-12-26T21:30:00Z";
+
+fn night_ms() -> u64 {
+    crate::ci_runs::time::ts(NIGHT_AT).unwrap() as u64
+}
+
+fn hours(h: u64) -> u64 {
+    h * 3_600_000
+}
+
+fn dyno_only() -> BTreeSet<String> {
+    ["dyno".to_string()].into()
+}
+
+/// What `judge` says of what the hold's own reader found, with `accepted` the record of an unmeasured run.
+fn hold_of(latest: Result<Option<Nightly>, Unread>, accepted: Option<(u64, &str)>) -> Hold {
+    judge(latest, &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || {
+        Ok(accepted.map(|(r, w)| (r, w.to_string())))
+    })
+}
+
+/// The review's class (a test builds the good input by hand and skips the real reader): the night that cannot be judged comes out of the
+/// fake server's reader with its run id, whatever cut it short, so `nightly-ack --unmeasured --run <id>` is a way out for each; a record for
+/// another run is none. Positive control: with the plan record readable the same run is read.
+#[test]
+fn every_night_the_reader_cannot_judge_names_its_run_and_a_record_for_that_run_lets_the_landing_go() {
+    let runs = [listed(30, NIGHTLY, "schedule", NIGHT_AT)];
+    let now = night_ms() + hours(1);
+    let crate_job = || {
+        vec![
+            job(31, "plan (affected projects)", "success"),
+            job(32, "crate (ubuntu-latest)", "success"),
+        ]
+    };
+    // 1. The server has no job list for the run.
+    let mut f = serve(&runs, &[]);
+    let no_jobs = latest_for_hold(&mut client(&mut f), &dyno_only(), now).unwrap_err();
+    // 2. The plan log, which says what the night tested, cannot be read.
+    let mut f = serve(&runs, &[(30, crate_job())]);
+    let no_plan = latest_for_hold(&mut client(&mut f), &dyno_only(), now).unwrap_err();
+    // 3. A night that tested nothing it was meant to test and went red (cut short): its audit alone ran.
+    for (shape, why) in [("no job list", &no_jobs), ("no plan log", &no_plan)] {
+        assert_eq!(why.run, Some(30), "{shape}: the unread night names its run: {why:?}");
+        let stops = hold_of(Err(why.clone()), None);
+        assert!(
+            matches!(&stops, Hold::NotMeasured(w) if w.contains("--unmeasured") && w.contains("--run 30")),
+            "{shape}: {stops:?}"
+        );
+        let goes = hold_of(Err(why.clone()), Some((30, "audit cannot be read")));
+        assert!(
+            matches!(&goes, Hold::Clear(w) if w.contains("recorded reason for that run only")),
+            "{shape}: {goes:?}"
+        );
+        let other = hold_of(Err(why.clone()), Some((29, "an older night")));
+        assert!(matches!(other, Hold::NotMeasured(_)), "{shape}: a record for another run is none");
+    }
+    // Positive control: with the plan record readable, the same run is read.
+    let mut f = serve(&runs, &[(30, crate_job())]);
+    f.log(31, &scope("ci.yml", &[("crate (ubuntu-latest)", None)]));
+    let n = latest_for_hold(&mut client(&mut f), &dyno_only(), now).unwrap().unwrap();
+    assert_eq!((n.run, n.red.len()), (30, 0));
+}
+
+/// The user's words were "only a red foundation job": a night red only in an app's job holds nothing and says so, never "is green"; a red
+/// foundation job beside it holds and names only itself. The newest night older than 48 hours says nothing about main (not measured).
+#[test]
+fn only_a_red_foundation_job_holds_and_an_old_night_is_not_measured() {
+    let runs = [listed(30, NIGHTLY, "schedule", NIGHT_AT)];
+    let now = night_ms() + hours(1);
+    let ask = |crate_state: &str, dyno_state: &str, at: u64| {
+        let jobs = vec![
+            job(31, "plan (affected projects)", "success"),
+            job(32, "crate (ubuntu-latest)", crate_state),
+            job(33, "app dyno (ubuntu-latest)", dyno_state),
+        ];
+        let mut f = serve(&runs, &[(30, jobs)]);
+        f.log(
+            31,
+            &scope(
+                "ci.yml",
+                &[("crate (ubuntu-latest)", None), ("app dyno (ubuntu-latest)", Some("dyno"))],
+            ),
+        );
+        latest_for_hold(&mut client(&mut f), &dyno_only(), at)
+    };
+    let app_only = ask("success", "failure", now).unwrap().unwrap();
+    assert_eq!(
+        (app_only.red.len(), app_only.app_red.clone()),
+        (0, vec!["app dyno (ubuntu-latest)".to_string()])
+    );
+    let said = hold_of(Ok(Some(app_only)), None);
+    assert!(
+        matches!(&said, Hold::Clear(w) if w.contains("red only in app jobs") && w.contains("app dyno") && !w.contains("is green")),
+        "{said:?}"
+    );
+    // Positive control: a red foundation job holds, and the app's job is not among the held.
+    let both = ask("failure", "failure", now).unwrap().unwrap();
+    let held = hold_of(Ok(Some(both)), None);
+    assert!(
+        matches!(&held, Hold::Held { jobs, .. } if jobs.len() == 1 && jobs[0].job == "crate (ubuntu-latest)"),
+        "{held:?}"
+    );
+    // The age: 47 hours is read, 49 is not measured with its run.
+    assert!(ask("success", "success", night_ms() + hours(47)).unwrap().is_some());
+    let old = ask("success", "success", night_ms() + hours(49)).unwrap_err();
+    assert_eq!(old.run, Some(30));
+    assert!(old.why.contains("hours old"), "{old:?}");
+    assert!(matches!(hold_of(Err(old), None), Hold::NotMeasured(w) if w.contains("--unmeasured")));
+}
+
+/// Decision 932 replay of the two reds the 13 newest landings met, as the hold reads them now (the log lines: `landing hold red-nightly
+/// (report-only ...) would hold`). Run 11599 had `audit` (parse5, a foundation job) and four apps' jobs red: only the audit holds, and the
+/// apps are their fix items. Run 11736 had `audit` (maxminddb): it holds until `nightly-ack` records the fix commit, then it goes. The
+/// landings of 22 December were right to go while the old hold only warned; with the hold on, the first of them would have needed the
+/// parse5 fix recorded first, which is the stop-the-line rule (ER-63) and not a finding.
+#[test]
+fn the_two_red_nights_of_the_13_landings_hold_on_their_foundation_audit_only() {
+    let at = |night: &str, jobs: Vec<Value>, scope_jobs: &[(&str, Option<&str>)]| {
+        let runs = [listed(11599, NIGHTLY, "schedule", night)];
+        let mut f = serve(&runs, &[(11599, jobs)]);
+        f.log(31, &scope("ci.yml", scope_jobs));
+        let apps: BTreeSet<String> = ["dyno", "pitcrew", "pitwall", "spotter"].map(String::from).into();
+        latest_for_hold(
+            &mut client(&mut f),
+            &apps,
+            crate::ci_runs::time::ts(night).unwrap() as u64 + hours(1),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let audit = job(40, "audit (advisories on main)", "failure");
+    let legs = [
+        ("crate (ubuntu-latest)", None),
+        ("app dyno (ubuntu-latest)", Some("dyno")),
+        ("app pitcrew (ubuntu-latest)", Some("pitcrew")),
+        ("app pitwall (ubuntu-latest)", Some("pitwall")),
+        ("app spotter (ubuntu-latest)", Some("spotter")),
+    ];
+    let mut jobs = vec![
+        job(31, "plan (affected projects)", "success"),
+        job(32, "crate (ubuntu-latest)", "success"),
+        audit.clone(),
+    ];
+    for (i, (name, _)) in legs.iter().enumerate().skip(1) {
+        jobs.push(job(50 + i as u64, name, "failure"));
+    }
+    let n = at(NIGHT_AT, jobs, &legs);
+    assert_eq!(
+        n.red.iter().map(|j| j.job.as_str()).collect::<Vec<_>>(),
+        ["audit (advisories on main)"],
+        "{n:?}"
+    );
+    assert_eq!(n.app_red.len(), 4, "{n:?}");
+    assert!(matches!(hold_of(Ok(Some(n.clone())), None), Hold::Held { jobs, .. } if jobs.len() == 1));
+    // Run 11736's shape: the audit alone.
+    let only = at(
+        "2026-12-23T21:30:00Z",
+        vec![
+            job(31, "plan (affected projects)", "success"),
+            job(32, "crate (ubuntu-latest)", "success"),
+            audit,
+        ],
+        &legs[..1],
+    );
+    assert_eq!(only.red.len(), 1);
+    assert!(only.app_red.is_empty());
 }

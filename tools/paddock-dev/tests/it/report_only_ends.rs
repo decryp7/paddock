@@ -16,6 +16,41 @@ fn is_report_only_line(l: &str) -> bool {
         || t == "export const BLOCKING = false;"
         || l.contains("PRECONDITION_VERDICT: PreconditionVerdict = PreconditionVerdict::ReportOnly")
         || t == "mode: 'report-only',"
+        || t == "Mode::Shadow"
+}
+
+/// Report-only things that leave with `chore/remove-browser-tests` (the browser tests and ESLint go; user, 23 December 2026), named here so
+/// the scan above does not pretend they are covered: each is a file the scan does not read (`eslint/`, `.gitea/workflows/debrief.yml`).
+/// The list only shrinks: a path that is gone from the tree must be deleted from it (the test below fails on it), and nothing is added.
+const LEAVES_WITH_REMOVE_BROWSER_TESTS: &[(&str, &str)] = &[
+    (
+        "eslint/src/bulk.cjs",
+        "the `paddock/no-backend-call-in-loop` switch (PADDOCK_BULK_LINT)",
+    ),
+    (
+        "eslint/src/rules/no-navigator-platform.cjs",
+        "`paddock/no-navigator-platform`, report-only like it",
+    ),
+    (
+        "eslint/src/rules/e2e-transient-wait.cjs",
+        "`paddock/e2e-transient-wait` (PADDOCK_E2E_TRANSIENT_LINT)",
+    ),
+    ("eslint/bin/lint-report.cjs", "the report step of those rules"),
+    (
+        ".gitea/workflows/debrief.yml",
+        "Debrief's `npm run lint:report` step (DEBRIEF_LINT_REPORT=1)",
+    ),
+];
+
+#[test]
+fn the_report_only_things_that_leave_with_the_browser_tests_are_still_there_or_off_the_list() {
+    let root = repo_root();
+    let gone: Vec<String> = LEAVES_WITH_REMOVE_BROWSER_TESTS
+        .iter()
+        .filter(|(p, _)| !root.join(p).exists())
+        .map(|(p, what)| format!("{p} ({what}) is gone: delete its line from LEAVES_WITH_REMOVE_BROWSER_TESTS"))
+        .collect();
+    assert!(gone.is_empty(), "{}", gone.join("\n"));
 }
 
 /// Every marker is acceptable, every report-only line has one above it, and the scan sees markers at all.
@@ -61,34 +96,23 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
     );
 }
 
-/// No `since` or `until` is later than the same marker's at the merge base with origin/main (a clone without it has nothing to compare).
+/// No `since` or `until` is later than the marker at the same place (file and position) at the merge base with origin/main. A clone without
+/// origin/main has nothing to compare: the test says `not measured` (ER-33) and does not pass silently.
 #[test]
 fn no_report_only_date_is_moved_later_against_the_merge_base() {
     let root = repo_root();
-    let git = |args: &[&str]| {
-        let o = paddock_dev::git_env::git().args(args).current_dir(&root).output().ok()?;
-        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    let base = paddock_dev::git_env::git()
+        .args(["merge-base", "HEAD", "origin/main"])
+        .current_dir(&root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let Some(base) = base else {
+        paddock_testkit::not_measured!("no merge base with origin/main in this clone", "git fetch origin");
     };
-    let Some(base) = git(&["merge-base", "HEAD", "origin/main"]).map(|b| b.trim().to_string()) else {
-        return;
-    };
-    let listed = git(&[
-        "ls-tree",
-        "-r",
-        "--name-only",
-        &base,
-        "--",
-        "tools/paddock-dev/src",
-        "crates",
-        "conformance/src/checks",
-    ])
-    .unwrap_or_default();
-    let files: Vec<(String, String)> = listed
-        .lines()
-        .filter(|f| f.ends_with(".rs") || f.ends_with(".mjs"))
-        .filter_map(|f| git(&["show", &format!("{base}:{f}")]).map(|t| (f.to_string(), t)))
-        .collect();
+    let before = report_only::at_commit(&root, &base).unwrap();
     let (now, _) = report_only::scan(&root);
-    let moved = report_only::moved(&report_only::of_texts(&files), &now);
+    let moved = report_only::moved(&before, &now);
     assert!(moved.is_empty(), "{}", moved.join("\n"));
 }

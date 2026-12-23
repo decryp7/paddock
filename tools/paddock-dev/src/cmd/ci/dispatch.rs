@@ -237,8 +237,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if a.full_anyway.as_deref().is_some_and(|r| r.trim().is_empty()) {
         return Err(CliError::usage("--full-anyway needs a reason.").with_hint("Say why, for example --full-anyway \"test renamed\"."));
     }
-    // The guards, before anything waits or is sent: failed-first on any branch (user decision 759), green-main and the audits on a train;
-    // `dispatch_guards::applies` picks them.
+    // The guard, before anything waits or is sent: failed-first on any branch (user decision 759); `dispatch_guards::applies` picks it.
     let guards = if trial.is_none() {
         train_guards(a, &root, &read, &token, &req)?
     } else {

@@ -5,7 +5,7 @@
 # the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief is not a leg of ci.yml: debrief.yml's own
 # schedule is its weekly full run.
 #
-# This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the green-main and red-nightly guards, the nightly hold,
+# This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the red-nightly landing hold, the nightly hold,
 # `ci fix-items --nightly` without `--run`, the base search, the streak) reads runs of nightly.yml only, so a weekly run, red or green, is
 # never the newest nightly and never makes a night green or red. A failure here is a fix item of its app, listed with
 # `./dev ci fix-items --weekly` (nightly_hold::latest_weekly: it finds this week's run of this workflow and of debrief.yml, and says not

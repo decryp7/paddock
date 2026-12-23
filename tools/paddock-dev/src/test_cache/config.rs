@@ -120,6 +120,7 @@ impl Config {
         if runs.len() >= GREEN_RUNS_TO_SWITCH {
             Mode::On
         } else {
+            // report-only: since 2026-12-23 until 2027-01-06 -- the test cache stays in shadow until two green landing runs are recorded (decisions 901 and 932); measured then, switched on or deleted
             Mode::Shadow
         }
     }

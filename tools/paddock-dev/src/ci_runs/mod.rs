@@ -199,15 +199,11 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
     let apps = dispatch_guards::apps_in(root);
     let latest = match token() {
         Err(_) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
-        Ok(token) => match dispatch_guards::demos_in(root) {
-            Err(e) => Err(nightly_hold::Unread::of(format!("the demo apps cannot be read: {e}"))),
-            Ok(demos) => {
-                let mut http = CurlHttp;
-                let mut client = Client::new(&mut http, server, repo, &token);
-                let mut answered = |sha: &str| dispatch_guards::answered_at_remote(&mut CurlHttp, server, repo, &token, sha, &apps, &demos);
-                nightly_hold::latest_for_hold(&mut client, &apps, &mut answered)
-            }
-        },
+        Ok(token) => {
+            let mut http = CurlHttp;
+            let mut client = Client::new(&mut http, server, repo, &token);
+            nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
+        }
     };
     let state = crate::git::state_dir(root);
     nightly_hold::judge(

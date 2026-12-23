@@ -69,6 +69,9 @@ pub struct Nightly {
     pub not_tested: Vec<String>,
     /// When the run was created, milliseconds since the epoch (`None`: not given).
     pub created_ms: Option<u64>,
+    /// Red jobs of an app (decision 932 of 2026-12-23: only a red foundation job holds a landing): they are that app's fix items and hold
+    /// nothing, and the hold says so instead of calling the night green.
+    pub app_red: Vec<String>,
 }
 
 /// Why the newest night could not be read, and which run it was when that is known: a record made with `nightly-ack --unmeasured` for
@@ -287,6 +290,14 @@ pub fn judge(
         Ok(true) => {}
     }
     if n.red.is_empty() {
+        if !n.app_red.is_empty() {
+            return Hold::Clear(format!(
+                "the newest scheduled nightly, run {} ({}), is red only in app jobs ({}): they are those apps' fix items and hold no landing",
+                n.run,
+                short(&n.sha),
+                n.app_red.join("; ")
+            ));
+        }
         return Hold::Clear(format!("the newest scheduled nightly, run {} ({}), is green", n.run, short(&n.sha)));
     }
     match acks() {
@@ -323,36 +334,53 @@ impl Hold {
 /// The scheduled nightly that speaks for main ([`super::dispatch_guards::newest_night`], the one search the green-main guard uses too), with
 /// each red job's first error. `Ok(None)`: none among the newest runs.
 pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
-    match super::dispatch_guards::newest_night(client, true)? {
+    match super::dispatch_guards::newest_night(client, true).map_err(|u| u.why)? {
         Some((r, jobs)) => Ok(Some(of_run(client, &r, &super::dispatch_guards::failed_jobs(&jobs), Vec::new())?)),
         None => Ok(None),
     }
 }
 
-/// [`latest`] for the landing hold: only the jobs that block hold it (decision 932 of 2026-12-23). A failed job of an app the nightly does
-/// not answer for is that app's fix item (`./dev ci fix-items`) and holds nothing; [`crate::active_apps::classify_nightly`] sorts them, with
-/// `answered_at(sha)` the apps main's runs of that commit answer for and `apps` every app. Any failure carries the run it was reading.
-pub fn latest_for_hold(
-    client: &mut Client,
-    apps: &BTreeSet<String>,
-    answered_at: &mut dyn FnMut(&str) -> Result<BTreeSet<String>, String>,
-) -> Result<Option<Nightly>, Unread> {
-    let Some((r, jobs)) = super::dispatch_guards::newest_night(client, true).map_err(Unread::of)? else {
+/// How old the newest night may be before it says nothing about main: two nights. Older, the nightly has stopped running or its runs
+/// are not found, and a hold that reads it would judge a stale picture (ER-33).
+pub const MAX_AGE_MS: u64 = 48 * 3600 * 1000;
+
+/// [`latest`] for the landing hold: only a red foundation job holds it (decision 932 of 2026-12-23, the user's words). A failed job of an
+/// app is that app's fix item (`./dev ci fix-items`) and holds nothing, whether the app is active or not: [`crate::active_apps::classify_nightly`]
+/// sorts them with an empty set of answered apps, `apps` being every app, and the sorted-out jobs stay in [`Nightly::app_red`]. The newest night
+/// older than [`MAX_AGE_MS`] against `now_ms` is unread. Any failure carries the run it was reading.
+pub fn latest_for_hold(client: &mut Client, apps: &BTreeSet<String>, now_ms: u64) -> Result<Option<Nightly>, Unread> {
+    let Some((r, jobs)) = super::dispatch_guards::newest_night(client, true)? else {
         return Ok(None);
     };
     let at = |why: String| Unread { run: Some(r.id), why };
     let mut n = of_run(client, &r, &super::dispatch_guards::failed_jobs(&jobs), Vec::new()).map_err(at)?;
+    match n.created_ms {
+        None => return Err(at(format!("run {} has no creation time, so its age cannot be judged", r.id))),
+        Some(ms) if now_ms.saturating_sub(ms) > MAX_AGE_MS => {
+            return Err(at(format!(
+                "the newest scheduled nightly, run {}, is {} hours old (more than {} h): it says nothing about main now",
+                r.id,
+                now_ms.saturating_sub(ms) / 3_600_000,
+                MAX_AGE_MS / 3_600_000
+            )));
+        }
+        Some(_) => {}
+    }
     if n.red.is_empty() {
         return Ok(Some(n));
     }
-    let answered = answered_at(&r.head_sha).map_err(at)?;
     let expected = super::verdict::run_expected(client, &jobs);
     let pairs: Vec<(String, String)> = n.red.iter().map(|j| (r.workflow().to_string(), j.job.clone())).collect();
-    let blocking: BTreeSet<String> = crate::active_apps::classify_nightly(&pairs, &answered, apps, &expected)
+    let blocking: BTreeSet<String> = crate::active_apps::classify_nightly(&pairs, &BTreeSet::new(), apps, &expected)
         .blocking
         .into_iter()
         .collect();
-    n.red.retain(|j| blocking.contains(&format!("{}: {}", r.workflow(), j.job)));
+    let (hold, apps_red): (Vec<RedJob>, Vec<RedJob>) = n
+        .red
+        .into_iter()
+        .partition(|j| blocking.contains(&format!("{}: {}", r.workflow(), j.job)));
+    n.red = hold;
+    n.app_red = apps_red.into_iter().map(|j| j.job).collect();
     Ok(Some(n))
 }
 
@@ -366,6 +394,7 @@ fn of_run(client: &mut Client, info: &RunInfo, failed: &[String], not_tested: Ve
         red,
         not_tested,
         created_ms: super::time::ts(&info.created_at).map(|m| m as u64),
+        app_red: Vec::new(),
     };
     if failed.is_empty() {
         return Ok(of(Vec::new()));

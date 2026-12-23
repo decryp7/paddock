@@ -124,16 +124,19 @@ pub fn overdue(markers: &[Marker], today: Date) -> Vec<&Marker> {
         .collect()
 }
 
-/// The markers of `now` whose `since` or `until` differs from the same marker (same file and reason) at the merge base `base`, when the
-/// end is later: nobody buys time by editing a date. A marker with no counterpart at the base is new and judged by [`parse_line`] alone.
+/// The markers of `now` whose `since` or `until` is later than the marker at the same place at the merge base: nobody buys time by editing
+/// a date. A marker is the same one when it is the n-th marker of the same file (file and position, never its reason text, which an edit
+/// could change to hide a move); a marker with no counterpart at the base is new and judged by [`parse_line`] alone.
 pub fn moved(base: &[Marker], now: &[Marker]) -> Vec<String> {
+    let nth = |list: &[Marker], m: &Marker| list.iter().filter(|x| x.file == m.file).take_while(|x| x.line != m.line).count();
     let mut out = Vec::new();
     for m in now {
-        let Some(old) = base.iter().find(|b| b.file == m.file && b.reason == m.reason) else {
+        let n = nth(now, m);
+        let Some(old) = base.iter().filter(|b| b.file == m.file).nth(n) else {
             continue;
         };
         if let (End::Until { since: s0, until: u0 }, End::Until { since: s1, until: u1 }) = (&old.end, &m.end)
-            && (s0 != s1 || u1 > u0)
+            && (u1 > u0 || s1 > s0)
         {
             out.push(format!(
                 "{}:{}: moved from {s0}..{u0} to {s1}..{u1}; a date is never moved later",
@@ -142,6 +145,35 @@ pub fn moved(base: &[Marker], now: &[Marker]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The markers under [`SCAN`] as they stand in commit `rev`, read with one `git ls-tree` and one `git cat-file --batch` (never one git start
+/// per file). `Err` when git cannot read the commit: the caller reports it as not measured.
+pub fn at_commit(root: &Path, rev: &str) -> Result<Vec<Marker>, String> {
+    use crate::input_hash::{Exec, Real};
+    let mut args = vec!["ls-tree", "-r", rev, "--"];
+    args.extend(SCAN);
+    let listed = Real.run("git", &args, root, None).map_err(|e| format!("git ls-tree {rev}: {e}"))?;
+    let mut paths: Vec<(String, String)> = Vec::new();
+    for l in listed.lines() {
+        let Some((meta, path)) = l.split_once('\t') else { continue };
+        let mut w = meta.split_whitespace();
+        let (_, kind, sha) = (w.next(), w.next(), w.next());
+        if kind == Some("blob")
+            && (path.ends_with(".rs") || path.ends_with(".mjs"))
+            && let Some(sha) = sha
+        {
+            paths.push((path.to_string(), sha.to_string()));
+        }
+    }
+    let shas: Vec<String> = paths.iter().map(|(_, s)| s.clone()).collect();
+    let refs: Vec<&String> = shas.iter().collect();
+    let texts = crate::check_ids::read_blobs(&Real, root, &refs).map_err(|e| format!("git cat-file --batch: {e:?}"))?;
+    let files: Vec<(String, String)> = paths
+        .into_iter()
+        .filter_map(|(p, sha)| texts.get(&sha).map(|t| (p, t.clone())))
+        .collect();
+    Ok(of_texts(&files))
 }
 
 /// The markers in `files` (`(path, text)`) as they stood at the merge base, read through git by the caller.
@@ -243,5 +275,59 @@ mod tests {
         assert_eq!(moved(&base, &reset).len(), 1, "a new `since` is a moved one");
         assert!(moved(&base, &same).is_empty() && moved(&base, &shorter).is_empty());
         assert!(moved(&[], &later).is_empty());
+        // The same place with its reason reworded is still the same marker (a reworded reason hides nothing).
+        let reworded = of_texts(&[(
+            "a.rs".into(),
+            "// report-only: since 2026-12-23 until 2027-01-06 -- another reason\n".into(),
+        )]);
+        assert_eq!(moved(&base, &reworded).len(), 1);
+        // The second marker of a file is compared with the second marker at the base.
+        let two = |u2: &str| {
+            of_texts(&[(
+                "a.rs".into(),
+                format!("// report-only: since 2026-12-23 until 2026-12-30 -- r\nx\n// report-only: since 2026-12-23 until {u2} -- s\n"),
+            )])
+        };
+        assert_eq!(moved(&two("2026-12-31"), &two("2027-01-02")).len(), 1);
+        assert!(moved(&two("2027-01-02"), &two("2026-12-31")).is_empty());
+    }
+
+    /// The markers of a commit are read from git with the one batched reader, and a commit git cannot read is an error, never "no markers".
+    #[test]
+    fn the_markers_of_a_commit_are_read_in_one_batch_and_an_unreadable_commit_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let o = crate::git_env::git()
+                .arg("-C")
+                .arg(root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("crates/c")).unwrap();
+        std::fs::write(
+            root.join("crates/c/a.rs"),
+            "// report-only: since 2026-12-23 until 2027-01-02 -- r\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("crates/c/b.txt"), "// report-only: by design -- not a source file\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let found = at_commit(root, "HEAD").unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].file.as_str(), found[0].line), ("crates/c/a.rs", 1));
+        assert!(at_commit(root, "no-such-rev").is_err());
     }
 }

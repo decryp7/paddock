@@ -1471,7 +1471,9 @@ fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_nig
     assert!(why.contains("ran no test job"), "{why}");
     let n = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap();
     assert_eq!((n.run, n.red.len()), (10023, NIGHTLY_RED.len()));
-    let night = super::dispatch_guards::newest_night(&mut client(&mut f), false).unwrap();
+    let night = super::dispatch_guards::newest_night(&mut client(&mut f), false)
+        .map_err(|u| u.why)
+        .unwrap();
     assert_eq!(night.map(|(r, _)| r.id), Some(10023));
 }
 
