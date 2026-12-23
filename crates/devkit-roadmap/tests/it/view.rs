@@ -29,8 +29,8 @@ impl Sight for Eyes {
     fn lines_with(&self, _: &[String], _: &[String]) -> Seen<Vec<devkit_roadmap::Line>> {
         Ok(vec![])
     }
-    fn records(&self, _: &[String]) -> Seen<Vec<devkit_roadmap::Text>> {
-        Ok(vec![])
+    fn records(&self, _: &[String]) -> (Vec<devkit_roadmap::Text>, Vec<String>) {
+        (vec![], vec![])
     }
 }
 
@@ -45,6 +45,38 @@ fn well() -> Eyes {
 fn found(m: &Roadmap, eyes: &Eyes) -> Vec<(&'static str, String)> {
     let (found, _) = warnings(m, &Settings::default(), eyes, &now());
     found.into_iter().map(|w| (w.rule, w.text)).collect()
+}
+
+/// What cannot start yet waits for something else, not for the person.
+#[test]
+fn what_is_blocked_does_not_wait_for_you() {
+    let mut settings = Settings::default();
+    settings.me = Some("ann".into());
+    let mut mine = entry(1, State::Next);
+    mine.owner = Some("ann".into());
+    mine.needs = vec![3];
+    let mut question = entry(2, State::Next);
+    question.kind = devkit_roadmap::Kind::Question;
+    question.needs = vec![3];
+    let page =
+        |m: &Roadmap| overview(m, &settings, &well(), &now(), &Filter::default(), &[], None).text;
+    let blocked = page(&map(vec![
+        mine.clone(),
+        question.clone(),
+        entry(3, State::Next),
+    ]));
+    assert!(
+        blocked.contains("FOR YOU (0)") && blocked.contains("2 more wait for other entries first"),
+        "{blocked}"
+    );
+    let free = page(&Roadmap::new(
+        vec![mine, question],
+        vec![entry(3, State::Done)],
+    ));
+    assert!(
+        free.contains("FOR YOU (2)") && !free.contains("wait for other entries"),
+        "{free}"
+    );
 }
 
 fn cleared() -> Roadmap {

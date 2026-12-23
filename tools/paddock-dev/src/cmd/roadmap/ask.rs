@@ -5,9 +5,9 @@ use paddock_cli::{Exit, Report};
 #[allow(dead_code)]
 pub const ORDER: u32 = 130;
 
-/// Ask a person something, after a look at what is written down already. When something about it is there it is printed and nothing is
-/// written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR
-/// YOU until `answered` closes it.
+/// Ask a person something, after a look at what is written down already. What is there about it is printed. When an entry is among it, or
+/// something could not be read, nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the
+/// question. The question then stands under FOR YOU until `answered` closes it.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The question, on one line.
@@ -25,9 +25,14 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
         let seen = here.read()?;
         let (found, unread) = here.search(&seen, &args.question)?;
         let reason = args.new.as_deref().map(str::trim).filter(|r| !r.is_empty());
-        if !found.hits.is_empty() && reason.is_none() {
+        if (found.in_an_entry || !unread.is_empty()) && reason.is_none() {
+            let first = if found.in_an_entry {
+                "Read these first"
+            } else {
+                "What is not measured may hold the answer"
+            };
             let text = format!(
-                "{}\nNothing was written. Read these first. If they do not answer it: `./dev roadmap ask \"...\" --new \"<why not>\"`",
+                "{}\nNothing was written. {first}. If there is no answer: `./dev roadmap ask \"...\" --new \"<why not>\"`",
                 found.text()
             );
             return Ok(Report::new(super::hits(&found, &unread), super::with_unread(text, &unread)).with_exit(Exit::Findings));
@@ -41,6 +46,9 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
                 args.question.trim()
             )])
         })?;
+        if !found.hits.is_empty() {
+            eprintln!("Written down about it already:\n{}", found.text());
+        }
         for line in &unread {
             eprintln!("not measured: {line}");
         }

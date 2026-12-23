@@ -78,9 +78,13 @@ pub trait Sight {
         not_connected()
     }
 
-    /// The texts of the decision records below `folders`, on the main branch.
-    fn records(&self, _folders: &[String]) -> Seen<Vec<Text>> {
-        not_connected()
+    /// The texts `*.md` at or below each of `places`, on the main branch, and for each place that could not be read why: one that is
+    /// missing hides no other.
+    fn records(&self, _places: &[String]) -> (Vec<Text>, Vec<String>) {
+        (
+            Vec::new(),
+            not_connected::<()>().err().into_iter().collect(),
+        )
     }
 
     /// The texts below `folder` whose name is `key` or begins with it and a dash, and the branches that change them.

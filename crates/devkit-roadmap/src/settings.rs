@@ -117,6 +117,8 @@ pub struct Settings {
     pub adr: BTreeMap<String, String>,
     /// The folders whose texts are searched too, from the roadmap's own folder.
     pub notes: Vec<String>,
+    /// The files of the project, or folders of it, whose texts are searched too, from the top of the project.
+    pub texts: Vec<String>,
     /// The end dates in the project's files.
     pub dates: Dates,
     /// Another word shown for a state.
@@ -134,6 +136,7 @@ impl Default for Settings {
             days: Days::default(),
             adr: BTreeMap::from([("adr".into(), "docs/adr".into())]),
             notes: Vec::new(),
+            texts: Vec::new(),
             dates: Dates::default(),
             names: BTreeMap::new(),
         }

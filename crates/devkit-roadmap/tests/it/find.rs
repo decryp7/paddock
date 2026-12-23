@@ -81,6 +81,42 @@ fn a_hit_has_half_of_the_words_and_the_best_is_first() {
     assert!(find(&m, &[], "is it so?").is_err());
 }
 
+/// With as many words a decision says more than work about it, and work more than a note.
+#[test]
+fn a_decision_stands_before_work_and_work_before_a_note() {
+    let mut ruled = decision(1);
+    ruled.title = "Lantern on the pier".into();
+    let mut newer = entry(2, State::Next);
+    newer.title = "Paint the lantern of the pier".into();
+    newer.added = "2026-03-09".parse().unwrap();
+    let note = [Text {
+        file: "2026-03-10.md".into(),
+        text: "the lantern stands on the pier\n".into(),
+    }];
+    let found = find(&map(vec![newer, ruled]), &note, "pier lantern").unwrap();
+    let places: Vec<&str> = found.hits.iter().map(|h| h.place.as_str()).collect();
+    assert_eq!(places, ["1 (next)", "2 (next)", "2026-03-10.md:1"]);
+}
+
+#[test]
+fn a_word_is_found_in_its_other_forms() {
+    for (asked, there, same) in [
+        ("pausing", "pause", true),
+        ("pause", "Pausing", true),
+        ("paused", "pauses", true),
+        ("running", "run", true),
+        ("string", "strand", false),
+        ("spring", "sprint", false),
+        ("closing", "close", true),
+        ("landing", "lantern", false),
+    ] {
+        let mut e = entry(1, State::Next);
+        e.title = format!("about {there} here");
+        let found = find(&map(vec![e]), &[], asked).unwrap();
+        assert_eq!(found.hits.len(), usize::from(same), "{asked} and {there}");
+    }
+}
+
 #[test]
 fn ten_hits_are_shown_and_the_rest_is_a_number() {
     let long = "lantern ".repeat(60);
@@ -95,6 +131,23 @@ fn ten_hits_are_shown_and_the_rest_is_a_number() {
     assert_eq!((found.hits.len(), found.more), (10, 3));
     assert!(found.hits.iter().all(|h| h.wording.chars().count() == 160));
     assert!(found.text().ends_with("and 3 more"), "{}", found.text());
+    // An entry that says less than ten notes is still shown: it alone stops a question.
+    let notes: Vec<Text> = (1..=12)
+        .map(|n| Text {
+            file: format!("{n}.md"),
+            text: "the rusty lantern\n".into(),
+        })
+        .collect();
+    let mut e = entry(1, State::Next);
+    e.title = "lantern".into();
+    let found = find(&map(vec![e]), &notes, "rusty lantern").unwrap();
+    assert!(found.in_an_entry && found.more == 3);
+    assert_eq!(found.hits.last().unwrap().place, "1 (next)");
+    assert!(
+        !find(&map(vec![]), &notes, "rusty lantern")
+            .unwrap()
+            .in_an_entry
+    );
 }
 
 #[test]
@@ -146,6 +199,13 @@ fn a_question_waits_for_its_person_until_a_decision_answers_it() {
     assert!(m.answered(id, 99, &now()).is_err());
     assert!(m.answered(id, 1, &now()).is_err());
     assert!(m.answered(1, 2, &now()).is_err());
+    let mut gone = m.clone();
+    gone.put(2, State::Dropped, &now()).unwrap();
+    let no = gone.answered(id, 2, &now()).unwrap_err().to_string();
+    assert!(
+        no.contains("2 was dropped"),
+        "it answers nothing any more: {no}"
+    );
     m.answered(id, 2, &now()).unwrap();
     let q = m.get(id).unwrap();
     assert_eq!(

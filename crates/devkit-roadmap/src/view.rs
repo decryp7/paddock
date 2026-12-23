@@ -365,7 +365,13 @@ fn waits(
     let me = settings.me.as_ref();
     let own = |e: &Entry| me.is_some() && e.owner.as_ref() == me;
     let mut waiting: Vec<(bool, String)> = Vec::new();
+    let mut blocked = 0;
     for e in open {
+        if !map.waits_for(e).is_empty() {
+            let question = map.stand(e) == Stand::Question;
+            blocked += usize::from(question || (own(e) && e.state != State::Parked));
+            continue;
+        }
         match map.stand(e) {
             Stand::Question => {
                 let says = Stand::Question.way().page.unwrap_or_default();
@@ -387,6 +393,9 @@ fn waits(
     let lines: Vec<String> = waiting.into_iter().map(|(_, line)| line).collect();
     let count = lines.len();
     let mut shown = some_of(lines);
+    if blocked > 0 {
+        shown.push(format!("{blocked} more wait for other entries first"));
+    }
     if !proposed.is_empty() {
         shown.push(format!(
             "{} decision records say Proposed: {}",

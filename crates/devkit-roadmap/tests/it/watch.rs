@@ -55,18 +55,14 @@ impl Sight for Eyes {
             .map(|(f, line, t)| line_of(f, *line, t))
             .collect())
     }
-    fn records(&self, folders: &[String]) -> Seen<Vec<Text>> {
+    fn records(&self, folders: &[String]) -> (Vec<Text>, Vec<String>) {
         let below = |f: &str| folders.iter().any(|d| f.starts_with(d.as_str()));
         let of = |(file, text): &(&str, &str)| Text {
             file: (*file).into(),
             text: format!("# A title\n\nThe status of things.\n{text}\n\n- Status: accepted\n"),
         };
-        Ok(self
-            .records
-            .iter()
-            .filter(|(f, _)| below(f))
-            .map(of)
-            .collect())
+        let texts = self.records.iter().filter(|(f, _)| below(f));
+        (texts.map(of).collect(), vec![])
     }
 }
 
@@ -237,6 +233,22 @@ fn an_entry_past_its_date_is_overdue_and_a_parked_one_is_not() {
     );
     let want = "1 was due 2026-03-03: finish it, or `roadmap edit 1 --due <day>`";
     assert_eq!(said(&m, &settings, &Eyes::default(), 2), [of("date", want)]);
+}
+
+/// Many of them are one line, so that they do not push every other warning off the page.
+#[test]
+fn many_entries_past_their_date_are_one_line_with_the_oldest() {
+    let late = |id: u32, at: &str| {
+        let mut e = entry(id, State::Next);
+        e.due = day(at);
+        e
+    };
+    let mut all: Vec<_> = (1..=6).map(|id| late(id, "2026-02-20")).collect();
+    all.push(late(7, "2026-02-01"));
+    let found = said(&map(all), &Settings::default(), &Eyes::default(), 0);
+    let want = "7 entries are past their date: 7 (2026-02-01), 1 (2026-02-20), 2 (2026-02-20), 3 (2026-02-20), 4 (2026-02-20) and 2 \
+                more: finish each, or `roadmap edit <number> --due <day>`";
+    assert_eq!(found, [of("date", want)]);
 }
 
 fn dated() -> Eyes {

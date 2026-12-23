@@ -277,7 +277,7 @@ impl Sight for Eyes {
         self.machine.lines_with(words, not_in)
     }
 
-    fn records(&self, folders: &[String]) -> Seen<Vec<Text>> {
+    fn records(&self, folders: &[String]) -> (Vec<Text>, Vec<String>) {
         self.machine.records(folders)
     }
 
@@ -366,11 +366,13 @@ impl Here {
         let mut unread = Vec::new();
         let mut texts = Vec::new();
         let folders: Vec<String> = seen.settings.adr.values().cloned().collect();
-        if !folders.is_empty() {
-            match self.sight.records(&folders) {
-                Ok(records) => texts.extend(records),
-                Err(why) => unread.push(format!("decision records ({why})")),
+        for (what, places) in [("decision records", &folders), ("texts", &seen.settings.texts)] {
+            if places.is_empty() {
+                continue;
             }
+            let (found, not_read) = self.sight.records(places);
+            texts.extend(found);
+            unread.extend(not_read.iter().map(|why| format!("{what} ({why})")));
         }
         let set = self
             .sight

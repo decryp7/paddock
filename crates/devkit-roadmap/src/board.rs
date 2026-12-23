@@ -32,12 +32,12 @@ pub fn board(
     let seen = look(map, settings, sight, now);
     let open: Vec<&Entry> = map.open().iter().filter(|e| filter.takes(e)).collect();
     // What only the person can do or answer has a column of its own.
-    let own = |e: &Entry| settings.me.is_some() && e.owner == settings.me;
     let yours = |e: &Entry| {
-        let question = map.stand(e) == Stand::Question && e.owner.is_none();
+        let question =
+            map.stand(e) == Stand::Question && e.owner.is_none() && map.waits_for(e).is_empty();
         matches!(e.state, State::Inbox | State::Next)
             && map.stand(e) != Stand::Judge
-            && (own(e) || question)
+            && (map.is_yours(settings, e) || question)
     };
     // A decision, and work that others do, is a heading and no work of its own until someone works on it itself.
     let heading = |e: &Entry| {
@@ -88,7 +88,12 @@ pub fn board(
         .map(|e| card(e, &marks(map, settings, e), now))
         .collect();
     let count = cards.len().to_string();
-    column(&mut page, "waits for you", &count, false, &cards);
+    let yours_first = Column {
+        name: "waits for you",
+        count,
+        ..Column::default()
+    };
+    column(&mut page, &yours_first, &cards);
     for state in [
         State::Inbox,
         State::Next,
@@ -109,7 +114,13 @@ pub fn board(
             }
             None => (cards.len().to_string(), false),
         };
-        column(&mut page, settings.name(state), &count, over, &cards);
+        let of = Column {
+            name: settings.name(state),
+            count,
+            over,
+            cut: true,
+        };
+        column(&mut page, &of, &cards);
     }
     let today = |e: &&Entry| {
         let at = e.moved.as_ref().and_then(|m| seconds(m, now.offset));
@@ -124,7 +135,13 @@ pub fn board(
         .rev()
         .collect();
     let name = format!("{} today", settings.name(State::Done));
-    column(&mut page, &name, &done.len().to_string(), false, &done);
+    let of = Column {
+        name: &name,
+        count: done.len().to_string(),
+        over: false,
+        cut: true,
+    };
+    column(&mut page, &of, &done);
     let parked = open.iter().filter(|e| e.state == State::Parked).count();
     let mut foot = format!("{} {parked}, not shown.", settings.name(State::Parked));
     let headings: Vec<&&Entry> = open.iter().filter(|e| heading(e)).collect();
@@ -171,7 +188,7 @@ fn marks(map: &Roadmap, settings: &Settings, e: &Entry) -> Vec<Mark> {
         };
         marks.push(("plain", why.into()));
     }
-    if settings.me.is_some() && e.owner == settings.me && e.state.active() {
+    if map.is_yours(settings, e) && e.state.active() {
         marks.push(("you", "waits for you".into()));
     }
     marks.extend((stand == Stand::Question).then(|| ("plain", "question".into())));
@@ -195,7 +212,7 @@ fn card(e: &Entry, marks: &[Mark], now: &Now) -> String {
         .iter()
         .map(|(look, says)| format!("<span class=\"mark {look}\">{}</span>", safe(says)))
         .collect();
-    // The style shows the first lines of a long title; the whole of it is what the pointer shows.
+    // In most columns the style shows the first lines of a long title; the whole of it is what the pointer shows.
     let title = safe(&e.title);
     format!(
         "<li><p class=\"title\" title=\"{title}\">{title}</p>{marks}<p class=\"foot\">{}</p></li>\n",
@@ -203,16 +220,28 @@ fn card(e: &Entry, marks: &[Mark], now: &Now) -> String {
     )
 }
 
-fn column(page: &mut String, name: &str, count: &str, over: bool, cards: &[String]) {
-    let over = if over {
+/// The head of a column.
+#[derive(Default)]
+struct Column<'a> {
+    name: &'a str,
+    count: String,
+    /// Whether the count is over the limit.
+    over: bool,
+    /// Whether a long title is cut to its first lines. What waits for the person is read whole.
+    cut: bool,
+}
+
+fn column(page: &mut String, of: &Column<'_>, cards: &[String]) {
+    let over = if of.over {
         "<span class=\"mark bad\">over the limit</span>"
     } else {
         ""
     };
-    let name = safe(name);
+    let (name, count) = (safe(of.name), &of.count);
+    let cut = if of.cut { " class=\"cut\"" } else { "" };
     // The region takes the focus so that the keyboard can scroll it.
     page.push_str(&format!(
-        "<section tabindex=\"0\" aria-label=\"{name}\">\n<h2><span class=\"name\">{name}</span> <span class=\"count\">{count}</span>{over}</h2>\n"
+        "<section{cut} tabindex=\"0\" aria-label=\"{name}\">\n<h2><span class=\"name\">{name}</span> <span class=\"count\">{count}</span>{over}</h2>\n"
     ));
     let (first, rest) = cards.split_at(cards.len().min(MOST_OPEN));
     if first.is_empty() {

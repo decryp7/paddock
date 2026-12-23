@@ -134,6 +134,9 @@ fn lost_branches(
     }
 }
 
+/// The most entries past their date that are named.
+const MOST_LATE: usize = 5;
+
 /// The entries whose own end has passed.
 fn overdue(w: &mut Watch, map: &Roadmap, now: &Now) {
     let mut late: Vec<(i64, &Entry)> = map
@@ -144,15 +147,38 @@ fn overdue(w: &mut Watch, map: &Roadmap, now: &Now) {
         .filter(|(day, _)| *day < now.day_of(now.secs))
         .collect();
     late.sort_by_key(|(day, _)| *day);
-    for (_, e) in late {
-        let due = e.due.map_or(String::new(), |d| d.to_string());
-        w.say(
+    let due = |e: &Entry| e.due.map_or(String::new(), |d| d.to_string());
+    match late.as_slice() {
+        [] => {}
+        [(_, e)] => w.say(
             "date",
             format!(
-                "{} was due {due}: finish it, or `roadmap edit {} --due <day>`",
-                e.id, e.id
+                "{} was due {}: finish it, or `roadmap edit {} --due <day>`",
+                e.id,
+                due(e),
+                e.id
             ),
-        );
+        ),
+        // One line however many they are: the others must not be pushed off the page.
+        many => {
+            let first: Vec<String> = many
+                .iter()
+                .take(MOST_LATE)
+                .map(|(_, e)| format!("{} ({})", e.id, due(e)))
+                .collect();
+            let more = match many.len() - first.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            w.say(
+                "date",
+                format!(
+                    "{} entries are past their date: {}{more}: finish each, or `roadmap edit <number> --due <day>`",
+                    many.len(),
+                    first.join(", ")
+                ),
+            );
+        }
     }
 }
 
@@ -340,7 +366,9 @@ pub(crate) fn some(names: &[String]) -> String {
 /// The decision records against the entries.
 fn records(w: &mut Watch, map: &Roadmap, settings: &Settings, sight: &dyn Sight) {
     let folders: Vec<String> = settings.adr.values().cloned().collect();
-    let texts = w.seen("decision records", sight.records(&folders));
+    let (texts, unread) = sight.records(&folders);
+    let why = unread.iter().map(|why| format!("decision records ({why})"));
+    w.unread.extend(why);
     let named: Vec<(&str, &str)> = map
         .all()
         .flat_map(|e| &e.adr)

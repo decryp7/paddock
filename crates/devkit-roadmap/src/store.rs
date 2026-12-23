@@ -376,7 +376,7 @@ impl Store {
         read_file(&self.folder.join(NOTES_FOLDER).join(format!("{id}.md")))
     }
 
-    /// The texts to search beside the entries: the files `*.md` and `*.txt` in the folder of the long notes and in each of `more` (from
+    /// The texts to search beside the entries: the files `*.md` in the folder of the long notes and in each of `more` (from
     /// this folder, or a whole path), without the folders below them. Second, what was not read.
     pub fn notes(&self, more: &[PathBuf]) -> (Vec<Text>, Vec<String>) {
         let (mut texts, mut unread) = (Vec::new(), Vec::new());
@@ -405,7 +405,7 @@ impl Store {
             let mut files: Vec<PathBuf> = items
                 .flatten()
                 .map(|i| i.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "md" || x == "txt") && p.is_file())
+                .filter(|p| p.extension().is_some_and(|x| x == "md") && p.is_file())
                 .collect();
             files.sort();
             for path in files {

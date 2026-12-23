@@ -4,6 +4,7 @@
 use crate::entry::{Entry, State};
 use crate::find::is_open_question;
 use crate::roadmap::Roadmap;
+use crate::settings::Settings;
 
 /// Makes the enum and the list of all its values from one text.
 macro_rules! stands {
@@ -173,6 +174,11 @@ impl Roadmap {
             State::Review => Stand::Review,
             State::Landing => Stand::Landing,
         }
+    }
+
+    /// Whether the person of the settings can go on with `entry` now: it is theirs, and it waits for no other entry.
+    pub(crate) fn is_yours(&self, settings: &Settings, entry: &Entry) -> bool {
+        settings.me.is_some() && entry.owner == settings.me && self.waits_for(entry).is_empty()
     }
 
     /// The entries whose whole work is finished while they are not: they only have to be closed.

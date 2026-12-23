@@ -60,7 +60,8 @@ tags = ["docs", "speed"]               # the words `tags` may use
 limits = { building = 1, review = 1 }  # the defaults
 names = { building = "doing" }         # another word shown for a state
 from = 2026-03-02                      # the day the warnings begin: ages count from it, and pushed branches from before it are one line
-notes = ["../meetings"]                # folders with more texts to search, from this folder; only their own `*.md` and `*.txt` files
+notes = ["../meetings"]                # folders with more texts to search, from this folder; only their own `*.md` files
+texts = ["RULES.md"]                   # files or folders of the project to search too, `*.md`, on the main branch
 
 [adr]                                  # where the decision records are; default: adr = "docs/adr". None at all: adr = {}
 site = "docs/adr"                      # `site/0012` is docs/adr/0012-*.md, and what amends it in the folders below

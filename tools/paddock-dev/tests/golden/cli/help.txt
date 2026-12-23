@@ -2062,7 +2062,7 @@ Commands:
   show       Everything about one entry: its fields, the work that serves it and its long text. With `--adr` everything about one decision record
   check      Check the files and print every warning. Exit 5 when there is one, 6 when there is none but something could not be measured
   find       Search what is written down already: the entries, open and finished, the decision records and the notes. The best ten hits with their day, place and wording. A hit has at least half of the words; words under four letters do not count
-  ask        Ask a person something, after a look at what is written down already. When something about it is there it is printed and nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR YOU until `answered` closes it
+  ask        Ask a person something, after a look at what is written down already. What is there about it is printed. When an entry is among it, or something could not be read, nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR YOU until `answered` closes it
   answered   Close a question with the decision that answers it
 
 Options:
@@ -2249,7 +2249,7 @@ Options:
   -h, --help  Print help
 
 === roadmap ask
-Ask a person something, after a look at what is written down already. When something about it is there it is printed and nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR YOU until `answered` closes it
+Ask a person something, after a look at what is written down already. What is there about it is printed. When an entry is among it, or something could not be read, nothing is written (exit 5): read it first, and ask again with `--new` when it does not answer the question. The question then stands under FOR YOU until `answered` closes it
 
 Usage: dev roadmap ask [OPTIONS] <QUESTION>
 

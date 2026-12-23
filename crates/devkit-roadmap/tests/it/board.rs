@@ -55,6 +55,9 @@ fn busy() -> Roadmap {
     theirs.owner = Some("bob".into());
     let mut own_but_finished = decision(17);
     own_but_finished.owner = Some("ann".into());
+    let mut own_but_blocked = entry(19, State::Next);
+    own_but_blocked.owner = Some("ann".into());
+    own_but_blocked.needs = vec![1];
     let mut part = entry(11, State::Next);
     part.serves = vec![10];
     let mut finished = entry(12, State::Done);
@@ -78,6 +81,7 @@ fn busy() -> Roadmap {
             decision(13),
             theirs,
             own_but_finished,
+            own_but_blocked,
             entry(18, State::Building),
             entry(15, State::Parked),
         ],
@@ -100,7 +104,7 @@ fn every_entry_stands_in_its_column_with_its_marks() {
     };
     assert_eq!(ids("inbox"), ["9"]);
     assert_eq!(ids("waits for you"), ["1", "3"]);
-    assert_eq!(ids("next"), ["2", "11", "16"]);
+    assert_eq!(ids("next"), ["2", "11", "16", "19"]);
     assert_eq!(ids("building"), ["4", "5", "6", "18"]);
     assert_eq!(ids("review"), ["7"]);
     assert_eq!(ids("landing"), ["8"]);
@@ -134,6 +138,7 @@ fn every_entry_stands_in_its_column_with_its_marks() {
     has("next", 0, &["blocked by 1, 4"]);
     has("next", 1, &[]);
     has("next", 2, &["question"]);
+    has("next", 3, &["blocked by 1"]);
     has("building", 0, &[]);
     has("building", 1, &["urgent: main is red", "not counted"]);
     has("building", 2, &["ready for review"]);
@@ -287,7 +292,16 @@ fn a_long_title_is_cut_by_the_style_and_whole_in_the_page() {
     let whole = "long &quot;title&quot; ".repeat(60);
     let whole = whole.trim();
     assert!(html.contains(&format!("<p class=\"title\" title=\"{whole}\">{whole}</p>")));
-    assert!(html.contains("-webkit-line-clamp: 6;"));
+    assert!(html.contains(".cut li .title {") && html.contains("-webkit-line-clamp: 6;"));
+    // What waits for the person is read whole: an exception at its end must not be missed.
+    let of = |name: &str| {
+        let before = html
+            .split_once(&format!("aria-label=\"{name}\""))
+            .unwrap()
+            .0;
+        before.rsplit_once("<section").unwrap().1.to_string()
+    };
+    assert!(of("next").contains("class=\"cut\"") && !of("waits for you").contains("cut"));
 }
 
 /// The colours of one look, by name.

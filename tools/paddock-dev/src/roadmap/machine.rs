@@ -76,11 +76,12 @@ impl Machine {
             .map_err(Clone::clone)
     }
 
-    /// The files below `folder` on main.
+    /// The files below `folder` on main, or the one file of that name.
     fn files(&self, folder: &str) -> Seen<Vec<String>> {
         let main = self.main()?;
         let below = format!("{}/", folder.trim_end_matches('/'));
-        let mut files: Vec<String> = self.git.blob_ids(main)?.into_keys().filter(|f| f.starts_with(&below)).collect();
+        let there = |f: &String| f == folder || f.starts_with(&below);
+        let mut files: Vec<String> = self.git.blob_ids(main)?.into_keys().filter(there).collect();
         files.sort();
         if files.is_empty() {
             return Err(format!("there is nothing in {folder} on the main branch"));
@@ -153,17 +154,25 @@ impl Sight for Machine {
         Ok(found.lines().filter_map(|l| read_line(l, main)).collect())
     }
 
-    fn records(&self, folders: &[String]) -> Seen<Vec<Text>> {
-        let main = self.main()?;
-        let mut texts = Vec::new();
-        for folder in folders {
-            for file in self.files(folder)?.into_iter().filter(|f| f.ends_with(".md")) {
-                if let Some(text) = self.git.text_at(main, &file)? {
-                    texts.push(Text { file, text });
+    fn records(&self, places: &[String]) -> (Vec<Text>, Vec<String>) {
+        let main = match self.main() {
+            Ok(main) => main,
+            Err(why) => return (Vec::new(), vec![why]),
+        };
+        let (mut texts, mut unread) = (Vec::new(), Vec::new());
+        for place in places {
+            let files = self.files(place).unwrap_or_else(|why| {
+                unread.push(why);
+                Vec::new()
+            });
+            for file in files.into_iter().filter(|f| f.ends_with(".md")) {
+                match self.git.text_at(main, &file) {
+                    Ok(text) => texts.extend(text.map(|text| Text { file, text })),
+                    Err(why) => unread.push(format!("{file}: {why}")),
                 }
             }
         }
-        Ok(texts)
+        (texts, unread)
     }
 
     fn record(&self, folder: &str, key: &str) -> Seen<Record> {

@@ -525,7 +525,7 @@ impl Roadmap {
     ///
     /// # Errors
     ///
-    /// `id` is no open question, or `by` is no decision.
+    /// `id` is no open question, or `by` is no decision or a dropped one.
     pub fn answered(&mut self, id: u32, by: u32, now: &Now) -> Result<String, Refusal> {
         let question = self.wanted(id)?;
         if question.kind != Kind::Question || question.state.finished() {
@@ -542,6 +542,12 @@ impl Roadmap {
             return Err(Refusal::new(
                 format!("{by} is no decision"),
                 "Write the answer down first: `roadmap add \"<what was decided>\" --kind decision --source \"<whose words, when>\"`.",
+            ));
+        }
+        if self.wanted(by)?.state == State::Dropped {
+            return Err(Refusal::new(
+                format!("{by} was dropped, so it answers nothing"),
+                "Name the decision that holds now, or take this one back first.",
             ));
         }
         let entry = self.wanted_mut(id)?;

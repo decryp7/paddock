@@ -173,7 +173,7 @@ fn a_question_is_looked_up_before_it_is_asked() {
     .unwrap();
     let about = "Should the heights be printed in feet or in metres?";
     let found = dev(&at, &["roadmap", "ask", about]);
-    assert_eq!(found.code, 5, "{}", found.out);
+    assert_eq!(found.code, 5, "a folder was not read: {}", found.out);
     assert!(
         found.out.contains("notes.md:3") && found.out.contains("2026-02-28") && found.out.contains("--new"),
         "{}",
@@ -223,8 +223,33 @@ fn a_question_is_looked_up_before_it_is_asked() {
     assert!(ok(&at, &["roadmap", "show", "2"]).contains("answered by 3"));
     assert!(ok(&at, &["roadmap", "find", "poster", "metres"]).contains("3 (inbox)"));
     // The control: words that stand nowhere are a new question at once, and `find` never calls that undecided.
+    std::fs::write(at.join("roadmap/settings.toml"), "format = 1\nadr = {}\nnotes = [\"../docs\"]\n").unwrap();
     assert!(ok(&at, &["roadmap", "find", "lighthouse"]).contains("nothing found with these words: lighthouse"));
     assert!(ok(&at, &["roadmap", "ask", "Which lighthouse comes onto the cover?"]).contains("4 is a question for Ann Tide"));
+}
+
+/// Only an entry can have answered it: a note is shown, and the question is written. One folder that is not there hides no other.
+#[test]
+fn a_note_does_not_stop_a_question_and_a_missing_folder_does() {
+    let (_dir, at) = tide_tables();
+    ok(&at, &["roadmap", "init"]);
+    let settings = |text: &str| std::fs::write(at.join("roadmap/settings.toml"), format!("format = 1\n{text}")).unwrap();
+    let about = "Should the heights be printed in feet or in metres?";
+    settings("adr = { gone = \"decisions\", kept = \"docs\" }\n");
+    let found = dev(&at, &["roadmap", "ask", about]);
+    assert_eq!(found.code, 5, "{}", found.out);
+    assert!(
+        found.out.contains("docs/notes.md:3") && found.out.contains("not measured: decision records (there is nothing in decisions"),
+        "{}",
+        found.out
+    );
+    assert_eq!(dev(&at, &["roadmap", "show", "1"]).code, 2, "nothing was written");
+    settings("adr = {}\ntexts = [\"docs/notes.md\"]\n");
+    let asked = ok(&at, &["roadmap", "ask", about]);
+    assert!(asked.contains("docs/notes.md:3") && asked.contains("1 is a question"), "{asked}");
+    // The control: now an entry says it, so the same question is not written again.
+    let again = dev(&at, &["roadmap", "ask", about]);
+    assert!(again.code == 5 && again.out.contains("1 ("), "{}", again.out);
 }
 
 /// The project: its server's main branch with records and dates, and branches of each kind.
@@ -346,16 +371,21 @@ fn the_machine_reads_branches_dates_and_records_from_the_server_s_main_branch() 
         1,
         "the control: no part of a name"
     );
-    let records = m.records(&["docs/adr".into()]).unwrap();
+    let (records, unread) = m.records(&["docs/decisions".into(), "docs/adr".into(), "rules.md".into()]);
     assert_eq!(
         sorted(records.into_iter().map(|r| r.file).collect()),
         [
             "docs/adr/0012-lamps.md",
             "docs/adr/0121-other.md",
-            "docs/adr/amendments/0012-red-lamps.md"
+            "docs/adr/amendments/0012-red-lamps.md",
+            "rules.md"
         ]
     );
-    assert!(m.records(&["docs/decisions".into()]).unwrap_err().contains("docs/decisions"));
+    assert_eq!(
+        unread,
+        ["there is nothing in docs/decisions on the main branch"],
+        "and it hides no other"
+    );
 }
 
 #[test]
@@ -421,7 +451,7 @@ fn many_branches_cost_no_more_git_starts() {
         git(&m.repo.primary, &["update-ref", "--stdin"], &refs);
         assert_eq!(m.branches().unwrap().len(), 3 + more, "the branches are there");
         m.lines_with(&["trial".into()], &[]).unwrap();
-        m.records(&["docs/adr".into()]).unwrap();
+        assert!(m.records(&["docs/adr".into()]).1.is_empty());
         m.record("docs/adr", "0012").unwrap();
         let without = m.starts();
         m.unmerged(&["docs/lamps".into(), "feat/other".into()]).unwrap();

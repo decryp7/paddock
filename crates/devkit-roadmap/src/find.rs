@@ -1,6 +1,6 @@
 //! The search before a question: what is written down already in the entries, the decision records and the notes.
 
-use crate::entry::{Entry, State};
+use crate::entry::{Entry, Kind, State};
 use crate::roadmap::{Refusal, Roadmap};
 use crate::settings::Settings;
 use crate::sight::{Sight, Text};
@@ -42,6 +42,8 @@ pub struct Found {
     pub hits: Vec<Hit>,
     /// How many more there are.
     pub more: usize,
+    /// Whether an entry is among all of them; the best one is then among `hits`. A note alone decides nothing.
+    pub in_an_entry: bool,
 }
 
 /// Searches the entries, open and finished, and `texts` for the words of `question`. A hit has at least half of them; words under four
@@ -64,7 +66,8 @@ pub fn find(map: &Roadmap, texts: &[Text], question: &str) -> Result<Found, Refu
         ));
     }
     let enough = words.len().div_ceil(2);
-    let mut hits: Vec<(bool, Hit)> = Vec::new();
+    // Beside each hit how much its place says: a decision, other work, a text.
+    let mut hits: Vec<(u8, Hit)> = Vec::new();
     for e in map.all() {
         let has = count(&words, &all_of(e));
         if has >= enough {
@@ -74,7 +77,7 @@ pub fn find(map: &Roadmap, texts: &[Text], question: &str) -> Result<Found, Refu
                 has,
                 wording: cut(&wording(e, &words)),
             };
-            hits.push((true, hit));
+            hits.push((if e.kind == Kind::Decision { 2 } else { 1 }, hit));
         }
     }
     for t in texts {
@@ -98,20 +101,25 @@ pub fn find(map: &Roadmap, texts: &[Text], question: &str) -> Result<Found, Refu
                 has,
                 wording: cut(part[at].trim()),
             };
-            hits.push((false, hit));
+            hits.push((0, hit));
         }
     }
-    hits.sort_by(|(a_entry, a), (b_entry, b)| {
-        (b.has, b_entry, &b.day)
-            .cmp(&(a.has, a_entry, &a.day))
+    hits.sort_by(|(a_says, a), (b_says, b)| {
+        (b.has, b_says, &b.day)
+            .cmp(&(a.has, a_says, &a.day))
             .then_with(|| a.place.cmp(&b.place))
     });
     let more = hits.len().saturating_sub(MOST_HITS);
+    let entry = hits.iter().position(|(says, _)| *says > 0);
+    if let Some(at) = entry.filter(|at| *at >= MOST_HITS) {
+        hits.swap(at, MOST_HITS - 1);
+    }
     hits.truncate(MOST_HITS);
     Ok(Found {
         words,
         hits: hits.into_iter().map(|(_, h)| h).collect(),
         more,
+        in_an_entry: entry.is_some(),
     })
 }
 
@@ -143,11 +151,36 @@ fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
-/// How many of `words` stand in `text`, also as the beginning of a longer word or without their ending.
+/// A word without the ending of a verb or of a plural: `pausing`, `paused` and `pause` are `paus`. What would leave less than a word
+/// (`string`, `need`) stays whole.
+fn stem(word: &str) -> &str {
+    for ending in ["ing", "ed", "es", "s", "e"] {
+        let Some(rest) = word.strip_suffix(ending) else {
+            continue;
+        };
+        if rest.chars().count() < 3 || !rest.contains(['a', 'e', 'i', 'o', 'u', 'y']) {
+            continue;
+        }
+        // `running`: the letter doubled before the ending belongs to it.
+        let mut last = rest.chars().rev();
+        let twice =
+            matches!((last.next(), last.next()), (Some(a), Some(b)) if a == b && a.is_ascii());
+        let doubled = twice && matches!(ending, "ing" | "ed") && rest.len() > 3;
+        return if doubled {
+            &rest[..rest.len() - 1]
+        } else {
+            rest
+        };
+    }
+    word
+}
+
+/// How many of `words` stand in `text`, also as the beginning of a longer word or with another ending.
 fn count(words: &[String], text: &str) -> usize {
     let there: BTreeSet<String> = words_of(text).collect();
     let same = |w: &str, t: &str| {
         t.starts_with(w)
+            || stem(t) == stem(w)
             || (t.chars().count() >= SHORTEST && w.starts_with(t) && w.len() - t.len() <= 2)
     };
     words
@@ -282,5 +315,5 @@ pub fn about_record(
 
 /// A question that waits for an answer.
 pub(crate) fn is_open_question(e: &Entry) -> bool {
-    e.kind == crate::Kind::Question && matches!(e.state, State::Inbox | State::Next)
+    e.kind == Kind::Question && matches!(e.state, State::Inbox | State::Next)
 }
