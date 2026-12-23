@@ -1,0 +1,28 @@
+2026-12-22T09:09:25.0121252Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T09:09:53.1435698Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T09:09:53.1477403Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T09:09:53.5471697Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T09:09:57.5911989Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T09:10:01.7917985Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-22T09:10:19.6981476Z ::group::Run ./.gitea/actions/build-folder
+2026-12-22T09:10:23.7652950Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T09:10:34.0022989Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T09:10:46.3996982Z ::group::Run ./.gitea/actions/host-tools
+2026-12-22T09:12:45.7364359Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 49s
+2026-12-22T09:12:46.1021708Z ::group::Run ./.gitea/actions/fetch-tool-deps
+2026-12-22T09:13:08.6624872Z nextest-args: tools/paddock-dev: no build flags
+2026-12-22T09:13:21.6906326Z    Compiling paddock-jobs v0.2.0 (<path>
+2026-12-22T09:13:36.6843347Z    Compiling paddock-download v0.2.0 (<path>
+2026-12-22T09:13:36.6849339Z    Compiling paddock-testkit v0.1.0 (<path>
+2026-12-22T09:13:47.1879560Z    Compiling paddock-net v0.1.0 (<path>
+2026-12-22T09:13:48.7657951Z    Compiling paddock-testkit-start v0.1.0 (<path>
+2026-12-22T09:13:59.2264278Z    Compiling paddock-dev v0.1.0 (<path>
+2026-12-22T09:18:08.3567356Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 54s
+2026-12-22T09:18:08.6566619Z     Starting 1367 tests across 3 binaries (2965 tests skipped, including 115 tests via profile.ci.default-filter)
+2026-12-22T09:20:24.4194095Z         PASS [  45.064s] (1367/1367) paddock-dev::it wrapper::a_config_that_only_names_the_build_folder_does_not_change_the_hash
+2026-12-22T09:20:24.4194095Z      Summary [ 135.766s] 1367 tests run: 1367 passed, 2965 skipped
+2026-12-22T09:20:33.9531011Z test-cache shadow: matched 0, passed 0, findings 0
+2026-12-22T09:20:33.9764826Z ::group::Run ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-11693-1.jsonl"
+2026-12-22T09:20:52.0138525Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T09:20:55.1901803Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T09:21:00.2481419Z ::group::Run ./.gitea/actions/job-record

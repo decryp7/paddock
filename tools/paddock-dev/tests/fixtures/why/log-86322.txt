@@ -1,0 +1,49 @@
+2026-12-22T09:21:12.5815687Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T09:21:59.8518418Z ::group::Run ./.gitea/actions/bundle-app
+2026-12-22T09:21:59.8536475Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T09:21:59.8554438Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T09:22:00.2747720Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T09:22:03.5808075Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T09:22:07.8475346Z ::group::Run ./.gitea/actions/build-env
+2026-12-22T09:22:11.7706266Z ::group::npm ci (ui and apps/workbench-demo)
+2026-12-22T09:22:43.9989609Z      Running beforeBuildCommand `npm --prefix ../../ui run workbench-demo:build`
+2026-12-22T09:22:56.1395796Z    Compiling paddock-workspace-hack v0.1.0 (<path>
+2026-12-22T09:22:56.1812822Z    Compiling paddock-files v0.1.0 (<path>
+2026-12-22T09:22:56.1821896Z    Compiling paddock-shell v0.3.0 (<path>
+2026-12-22T09:22:56.1827604Z    Compiling paddock-workbench v0.1.0 (<path>
+2026-12-22T09:22:56.1847530Z    Compiling paddock-diag v0.1.0 (<path>
+2026-12-22T09:22:56.1852307Z    Compiling paddock-startup v0.2.0 (<path>
+2026-12-22T09:22:56.5829609Z    Compiling paddock-commands v0.2.0 (<path>
+2026-12-22T09:22:56.5838458Z    Compiling paddock-env v0.1.0 (<path>
+2026-12-22T09:22:56.5838458Z    Compiling paddock-limits v0.1.0 (<path>
+2026-12-22T09:22:56.5838458Z    Compiling paddock-cli v0.1.0 (<path>
+2026-12-22T09:22:57.0909255Z    Compiling paddock-dialogs v0.2.0 (<path>
+2026-12-22T09:22:57.0909255Z    Compiling paddock-menu v0.2.0 (<path>
+2026-12-22T09:22:57.2704229Z    Compiling paddock-build v0.1.0 (<path>
+2026-12-22T09:22:57.4652236Z    Compiling paddock-jobs v0.2.0 (<path>
+2026-12-22T09:22:57.4654817Z    Compiling paddock-proc v0.2.0 (<path>
+2026-12-22T09:22:57.4654817Z    Compiling paddock-secrets v0.1.0 (<path>
+2026-12-22T09:22:58.0997951Z    Compiling paddock-workbench-demo v0.1.0 (<path>
+2026-12-22T09:22:59.4193505Z    Compiling paddock-health v0.2.0 (<path>
+2026-12-22T09:22:59.4194252Z    Compiling paddock-window v0.2.0 (<path>
+2026-12-22T09:22:59.4194252Z    Compiling paddock-download v0.2.0 (<path>
+2026-12-22T09:22:59.4197159Z    Compiling paddock-log v0.1.0 (<path>
+2026-12-22T09:22:59.4197159Z    Compiling paddock-ipc v0.1.0 (<path>
+2026-12-22T09:22:59.4199195Z    Compiling paddock-watch v0.1.0 (<path>
+2026-12-22T09:23:00.1140548Z    Compiling paddock-storage v0.1.0 (<path>
+2026-12-22T09:23:00.5062106Z    Compiling paddock-net v0.1.0 (<path>
+2026-12-22T09:23:00.5069310Z    Compiling paddock-updater v0.2.0 (<path>
+2026-12-22T09:23:00.7209717Z    Compiling paddock-siblings v0.1.0 (<path>
+2026-12-22T09:23:00.7215438Z    Compiling paddock-panels v0.1.0 (<path>
+2026-12-22T09:23:01.0423225Z    Compiling paddock-pitwall v0.1.0 (<path>
+2026-12-22T09:23:01.0423225Z    Compiling paddock-settings v0.2.0 (<path>
+2026-12-22T09:23:01.7640346Z    Compiling paddock-mcp v0.1.0 (<path>
+2026-12-22T09:23:02.3237530Z    Compiling paddock-assistant v0.1.0 (<path>
+2026-12-22T09:23:03.4501701Z    Compiling paddock-service v0.1.0 (<path>
+2026-12-22T09:23:03.9723324Z    Compiling paddock-channels v0.1.0 (<path>
+2026-12-22T09:23:04.1501501Z    Compiling paddock-packs v0.1.0 (<path>
+2026-12-22T09:27:08.3400407Z     Finished `release` profile [optimized] target(s) in 4m 13s
+2026-12-22T09:27:08.5087195Z      Running makensis to produce <path>
+2026-12-22T09:27:16.5940101Z     Finished 1 bundle at:
+2026-12-22T09:27:17.3571299Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T09:27:18.9581916Z ::group::Run ./.gitea/actions/job-record

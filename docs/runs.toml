@@ -33,3 +33,24 @@ setup = ["npm", "rustup"]
 test = ["cargo-nextest", "playwright", "vitest"]
 installer = ["dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
 tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "throttle"]
+
+# What `./dev runs why` needs to know of the CI.
+[why]
+# The workflow whose runs decide a landing.
+workflow = ".gitea/workflows/ci.yml"
+# The step that records test results for the cache. A green job that skipped it has nothing the cache could reuse.
+record_step = "Record test results (test cache)"
+
+# The jobs (ids in that file) whose work one test cache could save.
+[groups]
+crates = ["crate"]
+"dev tool" = ["paddock-dev"]
+
+# What a job does from a line on, until the next line that matches: patterns for a line of its log without time and colours, and for
+# `::step::<name>`, which stands where a step begins. The longest match wins. A step that no pattern matches is "rest".
+[phases]
+setup = ['^::step::Run (actions/|\./\.gitea/actions/)', '^::step::(Test browser folder|Set up)', '^::group::Run \./\.gitea/actions/', '^::group::npm ci']
+compile = ['^::step::(Format|Clippy)', '^nextest-args:', '^\s+Compiling ', '^\s+Running beforeBuildCommand']
+test = ['^\s+Starting \d+ tests']
+installer = ['^\s+Running makensis']
+records = ['^::step::(Record test results|Test cache store check|Test cost report)', '^::step::Run \./\.gitea/actions/(sccache-stats|job-record)']

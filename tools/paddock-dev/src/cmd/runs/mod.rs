@@ -13,9 +13,19 @@ pub(crate) struct Args {
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod open;
+mod why;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_runs.rs"));
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     args.command.run(io)
+}
+
+/// The error text with the token cut out: the token never reaches an error text (decision 834).
+fn scrub(text: &str, token: &str) -> String {
+    if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "[token]")
+    }
 }

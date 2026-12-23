@@ -1417,22 +1417,26 @@ impl CurlHttp {
     }
 }
 
+/// One curl for each url, all at once (a handful: the pages of one list); each keeps the shared retry layer of a single read.
+fn together<T: Send>(urls: &[String], read: impl Fn(&str) -> Result<T, String> + Sync) -> Vec<Result<T, String>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = urls.iter().map(|u| s.spawn(|| read(u))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("a read of the server ended unexpectedly".into())))
+            .collect()
+    })
+}
+
 impl Http for CurlHttp {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
         CurlHttp::retrying().get_json(url, token)
     }
     fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
-        // One curl each, all at once (a handful: the pages of one list); each keeps the shared retry layer of a single read.
-        std::thread::scope(|s| {
-            let handles: Vec<_> = urls
-                .iter()
-                .map(|u| s.spawn(move || CurlHttp::retrying().get_json(u, token)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err("a read of the server ended unexpectedly".into())))
-                .collect()
-        })
+        together(urls, |u| CurlHttp::retrying().get_json(u, token))
+    }
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
+        together(urls, |u| CurlHttp::retrying().get_text(u, token))
     }
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         CurlHttp::retrying().get_text(url, token)
