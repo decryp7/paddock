@@ -21,7 +21,7 @@ pub enum JudgeMode {
     End,
 }
 
-/// What a program is for: the view sums time by it.
+/// What a program is for: it decides which steps go through the launcher. A view sums time by the step's own kind, not by this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     /// Builds code.

@@ -17,6 +17,11 @@
   - on main: the hang detector itself, `HangWatch` in `crates/paddock-proc/src/hang.rs`, and `Limits::hang_guarded`, which ends a program
     our code started after 5 quiet minutes (`paddock_proc::STALL`) or 15 minutes of spin;
   - on main with this text: `docs/runs.toml` holds the limits, and its one reader refuses a missing or unknown key;
+  - on main, older owners of the same numbers, which stay in force until the judge replaces them: `DEFAULT_SECS` in
+    `crates/paddock-throttle/src/quiet.rs` (30 minutes for each class of command, decision 411, with `classify`, its own table of what a
+    command is for) and `paddock_proc::SPIN` (15 minutes). Three callers in the developer tools still take the 5 minutes of
+    `Limits::hang_guarded`: `release_isolation/config.rs`, `repo_model/code.rs` and `worktree/procs.rs`. The branch of the judge moves all
+    of them to the settings; no check compares the numbers until then;
   - not built yet: a step silent for the limit of `docs/runs.toml` is stopped and a busy slow one is not (positive control: a sleeping
     child); a lock wait whose holder is alive but silent is not stopped by the watch and ends at its bound (package 3d; the judge of the
     amendment to ADR 0118, steps 11 and 13).
@@ -50,7 +55,9 @@ constants (742). A clock is a guess about the slowest machine; progress is a fac
    only measure time, so they use one wide value for all, far above the slowest run measured on the busiest machine. No test sets its own
    shorter value. One shared "settle the event queue" helper replaces waits on Tauri Rust listeners (742 (b)).
 5. **Kinds of clocks** (748, TOML review finding 14): step and outside-program clocks become the progress watch. Waits on a lock, a server,
-   the network or a process exit keep their bound, with its reason (ER-32). Input caps stay. The hang definitions fold into one constant.
+   the network or a process exit keep their bound, with its reason (ER-32). Input caps stay. The hang definitions of steps, tests and the
+   developer tools' programs fold into the settings of `docs/runs.toml` (decision 3), read by one judge; `paddock_proc::STALL` and `SPIN` stay
+   for the programs an app starts.
 6. **The job backstop stays** (707, 711): the CI job's own time limit remains the last net.
 7. **Starting never fails for busy** (700): a job waits only while the machine is too busy (cores fully used, or free memory below the
    job's measured need). After the maximum wait it starts anyway with one thread and a warning naming what kept the machine busy, and the
@@ -61,17 +68,20 @@ constants (742). A clock is a guess about the slowest machine; progress is a fac
 ## Why 30 and 15 minutes
 
 Measured 2026-12-23 from the end records `throttle` keeps of every heavy step on the development Mac (4,355 steps since 2026-12-15 with a
-value; numbers only, no names):
+value; numbers only, no names; [benchmarks](../benchmarks.md#longest-silence-of-a-heavy-step-2026-12-23-featci-shim)):
 
 | | |
 |---|---|
 | Silent for over 5 minutes and not ended | 17 steps; 15 of them ended well |
 | Longest silence | 864 s (the step failed), 750 s (it ended well); in the `cargo-test` steps 513 s |
+| Ended as hung at 901 s, all on 2026-12-18 | 3 steps. Two were cargo waiting for its build folder while others worked: most likely no hangs. The third printed nothing: not known |
 | Longest since 2026-12-19 | 230 s |
 | Cause, in the four that were read | cargo waited for its package cache or its build folder, which another cargo held |
 
-5 minutes would have ended 15 good steps in eight days, and the machine was not to blame in any of the four. 30 minutes is about twice the
-longest silence. In CI only silence in the output can be read so far: at most 411 s in three runs. For a single test nothing is measured;
+5 minutes would have ended 15 good steps in eight days, and the machine was not to blame in any of the four. **The longest silence is not
+known:** the limit was 15 minutes on that day, so 864 s is the longest that it let through, and two waits for a lock were cut at 901 s: what those needed is known only as more than 901 s. 30
+minutes is twice the old limit; it is a start, not twice a measured maximum. A proven wait for a lock is judged `waiting`, not `silence`. The limits end nothing before they are proven:
+part F adds a check that refuses `mode = "end"` in `docs/runs.toml` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. For a single test nothing is measured;
 15 minutes is what C114 gives it today, so nothing gets stricter unmeasured. The launcher records the longest silence of every step
 and test; a value comes down with that number beside it.
 
