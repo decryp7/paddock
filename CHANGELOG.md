@@ -4,6 +4,30 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
+
+- `./dev runs why <run>` explains one landing from the job times, logs and landing files that exist today: its phases, the chain of jobs that
+  set the run's length, with the kind of work in each, how long the last job waited for a slot, what is at stake, and what the test cache and a
+  stop at the first red job would have saved. What a log or a file does not hold is `not measured`, never 0.
+- `./dev runs why --last <n>` gives the same savings for the last landings, red runs counted, with mean, median and most; `--without <job>`
+  leaves jobs out, such as installers that no longer run in a landing. The jobs a stop cuts are put into the round after it and their
+  cost is taken off (where the next run was a full one, that round is rebuilt from the red run); a job that a later attempt only lists again counts once.
+- `paddock_cli::outcome::Measured`: a number, or the reason why there is none. It has no default and no conversion to a number; a sum with a gap
+  is the gap, and a mean leaves the gaps out and says how many it covers.
+
+### The record of the programs a CI step runs: its contract (ADR 0118, amendment of 2026-12-22; ADR 0131, both Proposed)
+
+- `paddock_throttle::programs`: the types of a step's record (`<folder>/<TraceId>/programs-<SpanId>.clef`, one file for each launcher) and of the
+  facts file, and a strict reader of a run. Another format version, an unknown key or a missing one is refused by name; a step with a missing
+  line, or a program without its start or end, is not whole.
+- `paddock_throttle::launch`: runs a command with its own output, exit code and signals, looks once a second at every program below it and writes
+  the step's record from a thread of its own. A helper of a good step goes on and is named; after a failure or a cancel everything is ended.
+  Whatever goes wrong with the record, the step runs. `./dev ci step --name <n> --kind <k> -- <command>` and each line of `./dev ci run` use it;
+  they record only with `DEVKIT_RECORD=1`. `job-record` uploads the record with the job's result.
+- `paddock_proc::Supervised`: `looker` (the whole tree with its processor time and memory), `peek`, `left_behind` and `let_go`.
+- `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
+  (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
+
 ### `paddock-dev`: no quiet window for landings
 
 - A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.

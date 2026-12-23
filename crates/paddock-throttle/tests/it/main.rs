@@ -9,6 +9,7 @@ mod no_queue;
 mod owned_records;
 mod ported;
 mod priority;
+mod programs;
 mod props;
 mod share;
 mod slots;

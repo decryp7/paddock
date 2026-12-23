@@ -1,0 +1,172 @@
+2026-12-22T09:09:25.3050056Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T09:09:52.3287972Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T09:09:52.3316396Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T09:09:52.7047821Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T09:09:56.9057989Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T09:10:02.3933344Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-22T09:10:20.4329803Z ::group::Run ./.gitea/actions/build-folder
+2026-12-22T09:10:24.5398620Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T09:10:41.9994632Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T09:10:55.1037649Z ::group::Run ./.gitea/actions/host-tools
+2026-12-22T09:11:45.7182007Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 48.81s
+2026-12-22T09:11:46.1126609Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-22T09:11:49.5561632Z nextest-args: crates: --all-features
+2026-12-22T09:11:56.3161548Z    Compiling paddock-jobs v0.2.0 (<path>
+2026-12-22T09:11:56.4426593Z    Compiling paddock-bench v0.1.0 (<path>
+2026-12-22T09:12:00.8022672Z    Compiling paddock-testkit v0.1.0 (<path>
+2026-12-22T09:12:00.8029115Z    Compiling paddock-health v0.2.0 (<path>
+2026-12-22T09:12:00.8029115Z    Compiling paddock-ipc v0.1.0 (<path>
+2026-12-22T09:12:00.8029115Z    Compiling paddock-download v0.2.0 (<path>
+2026-12-22T09:12:00.8029115Z    Compiling paddock-log v0.1.0 (<path>
+2026-12-22T09:12:00.8029115Z    Compiling paddock-window v0.2.0 (<path>
+2026-12-22T09:12:00.8029115Z    Compiling paddock-watch v0.1.0 (<path>
+2026-12-22T09:12:00.8030244Z    Compiling paddock-archive v0.1.0 (<path>
+2026-12-22T09:12:00.8030244Z    Compiling paddock-storage v0.1.0 (<path>
+2026-12-22T09:12:00.8030244Z    Compiling paddock-guard v0.1.0 (<path>
+2026-12-22T09:12:00.8030244Z    Compiling paddock-live v0.1.0 (<path>
+2026-12-22T09:12:00.8030244Z    Compiling paddock-metrics v0.1.0 (<path>
+2026-12-22T09:12:09.9123542Z    Compiling paddock-updater v0.2.0 (<path>
+2026-12-22T09:12:09.9128567Z    Compiling paddock-net v0.1.0 (<path>
+2026-12-22T09:12:20.8154739Z    Compiling paddock-settings v0.2.0 (<path>
+2026-12-22T09:12:21.3527800Z    Compiling paddock-view v0.1.0 (<path>
+2026-12-22T09:12:22.6217814Z    Compiling paddock-pitwall v0.1.0 (<path>
+2026-12-22T09:12:22.9731856Z    Compiling paddock-mcp v0.1.0 (<path>
+2026-12-22T09:12:23.0843249Z    Compiling paddock-packs v0.1.0 (<path>
+2026-12-22T09:12:28.9872240Z    Compiling paddock-service v0.1.0 (<path>
+2026-12-22T09:12:35.7161759Z    Compiling paddock-plugin-package v0.1.0 (<path>
+2026-12-22T09:12:36.6651968Z    Compiling paddock-diag v0.1.0 (<path>
+2026-12-22T09:12:41.8098406Z    Compiling paddock-channels v0.1.0 (<path>
+2026-12-22T09:12:43.0027308Z    Compiling paddock-assistant v0.1.0 (<path>
+2026-12-22T09:12:43.0027308Z    Compiling paddock-startup v0.2.0 (<path>
+2026-12-22T09:12:43.1706609Z    Compiling paddock-runtime v0.1.0 (<path>
+2026-12-22T09:12:43.2271104Z    Compiling paddock-siblings v0.1.0 (<path>
+2026-12-22T09:12:43.4314492Z    Compiling paddock-panels v0.1.0 (<path>
+2026-12-22T09:12:43.5582003Z    Compiling paddock-testkit-start v0.1.0 (<path>
+2026-12-22T09:12:43.8749767Z    Compiling paddock-power v0.1.0 (<path>
+2026-12-22T09:12:56.7532108Z    Compiling paddock-plugin-api v0.1.0 (<path>
+2026-12-22T09:12:59.8218157Z    Compiling paddock-setup v1.2.0 (<path>
+2026-12-22T09:13:01.4490995Z    Compiling paddock-shell v0.3.0 (<path>
+2026-12-22T09:13:09.0525045Z    Compiling paddock-chromium v0.1.0 (<path>
+2026-12-22T09:13:10.5020173Z    Compiling paddock-workbench v0.1.0 (<path>
+2026-12-22T09:13:18.9602140Z    Compiling paddock-plugin-test v0.1.0 (<path>
+2026-12-22T09:13:21.6739571Z    Compiling paddock-plugin-host v0.1.0 (<path>
+2026-12-22T09:13:37.7957636Z    Compiling cargo-paddock-plugin v0.1.0 (<path>
+2026-12-22T09:16:03.8515188Z    Compiling paddock-proc v0.2.0 (<path>
+2026-12-22T09:16:03.9931011Z    Compiling paddock-throttle v0.1.0 (<path>
+2026-12-22T09:16:04.1654898Z    Compiling paddock-files v0.1.0 (<path>
+2026-12-22T09:16:04.2688238Z    Compiling paddock-dialogs v0.2.0 (<path>
+2026-12-22T09:16:05.8094372Z    Compiling paddock-shim v0.1.0 (<path>
+2026-12-22T09:16:10.1827100Z    Compiling paddock-secrets v0.1.0 (<path>
+2026-12-22T09:16:26.1547885Z    Compiling paddock-repo-graph v0.1.0 (<path>
+2026-12-22T09:16:44.1666673Z    Compiling paddock-slots v0.1.0 (<path>
+2026-12-22T09:16:55.2529858Z    Compiling paddock-ci-config v0.1.0 (<path>
+2026-12-22T09:16:59.3928571Z    Compiling paddock-git v0.1.0 (<path>
+2026-12-22T09:17:26.7892535Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 5m 34s
+2026-12-22T09:17:29.9536519Z     Starting 4784 tests across 107 binaries (124 tests skipped)
+2026-12-22T09:17:32.6059859Z         PASS [   2.456s] ( 208/4784) cargo-paddock-plugin::it flow::build_pack_sign_and_verify_with_the_real_cargo
+2026-12-22T09:17:31.2502070Z         PASS [   0.853s] ( 107/4784) paddock-archive::it extract::cancel_at_any_point_leaves_no_trace_and_the_old_destination
+2026-12-22T09:17:39.9663142Z         PASS [   8.560s] ( 869/4784) paddock-assistant::it pitwall::pitwall_not_running_and_no_model_are_needs_ai_states
+2026-12-22T09:17:34.2425540Z         PASS [   1.533s] ( 401/4784) paddock-bench::it cli::usage_errors_exit_2_and_unreadable_files_exit_1
+2026-12-22T09:17:35.4503408Z         PASS [   2.122s] ( 402/4784) paddock-channels::it network::a_refused_connection_to_a_checked_address_is_a_connect_failure
+2026-12-22T09:17:50.1550232Z         PASS [   3.958s] (1485/4784) paddock-chromium::it real_browser::a_real_browser_reads_a_page_and_closes_cleanly
+2026-12-22T09:17:35.6394213Z         PASS [   1.466s] ( 412/4784) paddock-ci-config jobs::coverage::tests::only_gated_workspace_lines_count
+2026-12-22T09:17:36.5098497Z         PASS [   0.351s] ( 508/4784) paddock-commands tests::a_sync_command_fails_the_async_check
+2026-12-22T09:17:39.5846017Z         PASS [   2.973s] ( 855/4784) paddock-diag perf::document::tests::the_json_survives_the_redactor_for_any_time_and_size
+2026-12-22T09:17:38.7498354Z         PASS [   0.662s] ( 782/4784) paddock-dialogs size::tests::any_interleaving_keeps_the_size_rules
+2026-12-22T09:17:44.6343080Z         PASS [   4.179s] (1242/4784) paddock-download::it proxy::an_https_proxy_that_refuses_connections_is_a_network_error_naming_the_target_host
+2026-12-22T09:17:43.4193055Z         PASS [   2.188s] (1176/4784) paddock-env private::dir::common_tests::concurrent_create_all_of_the_same_new_folder_all_succeed
+2026-12-22T09:17:43.2783859Z         PASS [   0.603s] (1169/4784) paddock-files recent::tests::lists_are_deduplicated_capped_and_kept
+2026-12-22T09:17:50.2674880Z         PASS [   7.385s] (1490/4784) paddock-git::it reader::an_object_over_the_cap_is_an_error_in_process_and_through_git
+2026-12-22T09:17:44.6343080Z         PASS [   0.149s] (1243/4784) paddock-health notify::persist::tests::the_app_file_round_trips_and_a_corrupt_file_is_empty
+2026-12-22T09:18:03.6903296Z         PASS [  14.515s] (2695/4784) paddock-ipc::it endings_preconditions::a_busy_client_that_writes_after_the_gate_misses_its_precondition_and_one_that_writes_first_holds_it
+2026-12-22T09:17:57.0348912Z         PASS [   4.830s] (2213/4784) paddock-jobs::it walk::live_count_grows_during_the_walk
+2026-12-22T09:17:52.4583179Z         PASS [   0.154s] (1720/4784) paddock-live::it adapter::a_channel_registers_once_and_its_name_is_checked
+2026-12-22T09:17:54.1727716Z         PASS [   1.469s] (1875/4784) paddock-log::it never_panics::levels_and_the_crash_marker_survive_hostile_bytes
+2026-12-22T09:17:56.7526673Z         PASS [   2.154s] (2171/4784) paddock-mcp::it listener::turning_access_off_closes_the_listener_and_removes_only_its_own_file
+2026-12-22T09:17:55.0845142Z         PASS [   0.117s] (1971/4784) paddock-menu tauri::tests::a_start_builds_the_menu_bar_once_per_real_change
+2026-12-22T09:17:55.7609995Z         PASS [   0.563s] (2043/4784) paddock-metrics::it native::the_real_probe_reads_plausible_figures
+2026-12-22T09:17:56.1225287Z         PASS [   0.178s] (2089/4784) paddock-packs::it reload::the_watcher_thread_applies_a_change_a_break_and_a_delete_without_a_restart
+2026-12-22T09:17:56.5014145Z         PASS [   0.186s] (2134/4784) paddock-panels tauri::tests::a_blur_ends_the_session_only_with_the_button_up
+2026-12-22T09:18:03.1555769Z         PASS [   6.193s] (2619/4784) paddock-pitwall::contract a_killed_fake_refuses_connections_at_once
+2026-12-22T09:17:57.4591946Z         PASS [   0.115s] (2266/4784) paddock-plugin-api protocol::tests::a_description_roundtrips_as_json_and_the_protocol_is_two_point_zero
+2026-12-22T09:18:00.1497903Z         PASS [   1.776s] (2345/4784) paddock-plugin-host::it faults::build_a_program_changed_after_install_is_a_quarantine_grade_fault_and_is_not_started
+2026-12-22T09:18:00.9681909Z         PASS [   0.533s] (2374/4784) paddock-plugin-package archive::tests::bad_sums_files_are_refused
+2026-12-22T09:18:01.7073017Z         PASS [   0.384s] (2470/4784) paddock-plugin-test::it fake::host_files_are_read_through_the_connection_and_unknown_ids_are_denied
+2026-12-22T09:18:01.5819486Z         PASS [   0.165s] (2457/4784) paddock-power event_thread::tests::a_closer_that_never_returns_cannot_hold_the_drop_either
+2026-12-22T09:18:08.1510749Z         PASS [   5.932s] (2930/4784) paddock-proc run::tests::a_stall_check_ends_a_silent_idle_program_and_spares_a_writing_one
+2026-12-22T09:18:04.1206394Z         PASS [   0.180s] (2732/4784) paddock-repo-files::it hash_files_keeps_the_order_for_any_thread_count
+2026-12-22T09:18:07.5825737Z         PASS [   2.576s] (2927/4784) paddock-repo-graph::it adapters::git_history_lists_diffs_shows_and_logs
+2026-12-22T09:18:06.4439982Z         PASS [   1.340s] (2908/4784) paddock-runtime::it store::a_broken_release_in_use_is_quarantined_and_the_previous_one_takes_over
+2026-12-22T09:18:13.3810620Z         PASS [   7.292s] (3226/4784) paddock-secrets file::tests::read_owner_only_never_panics_on_hostile_content
+2026-12-22T09:18:46.0491969Z         PASS [  29.850s] (4475/4784) paddock-service::it model::the_crash_model_linux_never_reaches_a_fixed_point_and_the_invariants_hold_in_every_state
+2026-12-22T09:18:17.5202372Z         PASS [   0.456s] (3500/4784) paddock-settings::it never_panics::values_survive_hostile_json
+2026-12-22T09:18:17.5033965Z         PASS [   0.192s] (3498/4784) paddock-setup apply::tests::a_bad_install_folder_refuses_before_the_mutex
+2026-12-22T09:18:21.6205955Z         PASS [   1.612s] (3763/4784) paddock-shell tests::every_limit_registry_the_shell_links_is_registered
+2026-12-22T09:18:21.7315704Z         PASS [   0.129s] (3770/4784) paddock-shim project::tests::a_marker_in_or_above_the_folder_up_to_the_root_opts_out
+2026-12-22T09:18:21.9890720Z         PASS [   0.122s] (3793/4784) paddock-siblings tests::the_command_line_carries_paths_or_one_deep_link_and_the_receiver_reads_it_back
+2026-12-22T09:18:23.5554968Z         PASS [   1.159s] (3863/4784) paddock-slots::it races::many_racing_acquirers_never_hold_one_slot_twice
+2026-12-22T09:18:25.6089380Z         PASS [   1.175s] (3957/4784) paddock-startup tauri::tests::a_dialog_that_cannot_be_closed_stays_the_only_question_and_its_answer_is_ignored
+2026-12-22T09:18:26.7587524Z         PASS [   0.416s] (4031/4784) paddock-storage tauri::tests::a_bug_in_the_apps_categories_fails_the_job_not_the_app
+2026-12-22T09:18:32.8273730Z         PASS [   5.448s] (4194/4784) paddock-testkit git_fixture::tests::every_repository_of_a_template_has_autocrlf_off_and_eol_lf
+2026-12-22T09:18:48.5981517Z         PASS [   5.425s] (4628/4784) paddock-testkit-start tests::a_program_that_becomes_ready_after_more_looks_than_any_old_budget_is_waited_for
+2026-12-22T09:18:54.2639168Z         PASS [   7.679s] (4784/4784) paddock-throttle::it slots::the_queue_model_on_the_real_folder_reaches_every_operation_the_full_sweep_reaches
+2026-12-22T09:18:48.2577131Z         PASS [   1.196s] (4607/4784) paddock-updater tauri::tests::defaults_come_from_the_app_and_a_bad_legal_id_is_refused
+2026-12-22T09:18:49.0146795Z         PASS [   0.404s] (4681/4784) paddock-watch::it native::os_watch_a_change_in_a_real_folder_reaches_the_action
+2026-12-22T09:18:49.5645709Z         PASS [   0.192s] (4745/4784) paddock-window tauri::tests::quitting_closes_dialogs_without_asking_their_pages
+2026-12-22T09:18:53.0570400Z         PASS [   3.464s] (4783/4784) paddock-workbench layout::tests::refuses_bad_requests
+2026-12-22T09:18:54.2645184Z      Summary [  84.317s] 4784 tests run: 4784 passed, 124 skipped
+2026-12-22T09:19:33.0641819Z test-cache shadow: matched 47, passed 47, findings 0
+2026-12-22T09:19:46.5976410Z    Compiling paddock-jobs v0.2.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-health v0.2.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-download v0.2.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-log v0.1.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-window v0.2.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-ipc v0.1.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-watch v0.1.0 (<path>
+2026-12-22T09:19:50.4177743Z    Compiling paddock-storage v0.1.0 (<path>
+2026-12-22T09:19:50.4258393Z    Compiling paddock-testkit v0.1.0 (<path>
+2026-12-22T09:19:52.9677820Z    Compiling paddock-startup v0.2.0 (<path>
+2026-12-22T09:19:53.3230084Z    Compiling paddock-net v0.1.0 (<path>
+2026-12-22T09:19:53.3230084Z    Compiling paddock-updater v0.2.0 (<path>
+2026-12-22T09:19:53.9664352Z    Compiling paddock-mcp v0.1.0 (<path>
+2026-12-22T09:19:54.0712479Z    Compiling paddock-siblings v0.1.0 (<path>
+2026-12-22T09:19:54.1200669Z    Compiling paddock-settings v0.2.0 (<path>
+2026-12-22T09:19:54.1200669Z    Compiling paddock-packs v0.1.0 (<path>
+2026-12-22T09:19:54.1200669Z    Compiling paddock-pitwall v0.1.0 (<path>
+2026-12-22T09:20:00.9933813Z    Compiling paddock-channels v0.1.0 (<path>
+2026-12-22T09:20:02.9731913Z    Compiling paddock-service v0.1.0 (<path>
+2026-12-22T09:20:05.0419521Z    Compiling paddock-diag v0.1.0 (<path>
+2026-12-22T09:20:07.4982868Z    Compiling paddock-secrets v0.1.0 (<path>
+2026-12-22T09:20:12.4889494Z    Compiling paddock-shell v0.3.0 (<path>
+2026-12-22T09:20:20.4812499Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 36.08s
+2026-12-22T09:20:20.6603039Z     Starting 143 tests across 4 binaries
+2026-12-22T09:20:24.2747903Z         PASS [   3.588s] (143/143) paddock-secrets file::tests::read_owner_only_never_panics_on_hostile_content
+2026-12-22T09:20:22.4413710Z         PASS [   1.122s] (142/143) paddock-shell setup::tests::the_service_port_over_the_real_control_reads_and_acts_through_the_fake_os
+2026-12-22T09:20:21.9874368Z         PASS [   0.062s] (119/143) paddock-siblings tests::a_file_is_handed_to_an_installed_app_which_is_started_with_it
+2026-12-22T09:20:24.2748584Z      Summary [   3.613s] 143 tests run: 143 passed, 0 skipped
+2026-12-22T09:20:27.8450421Z    Compiling paddock-jobs v0.2.0 (<path>
+2026-12-22T09:20:29.0291314Z    Compiling paddock-testkit v0.1.0 (<path>
+2026-12-22T09:20:29.0300088Z    Compiling paddock-log v0.1.0 (<path>
+2026-12-22T09:20:29.0301955Z    Compiling paddock-download v0.2.0 (<path>
+2026-12-22T09:20:29.9820429Z    Compiling paddock-diag v0.1.0 (<path>
+2026-12-22T09:20:30.1305055Z    Compiling paddock-updater v0.2.0 (<path>
+2026-12-22T09:20:48.7659247Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 21.67s
+2026-12-22T09:20:48.9961067Z     Starting 197 tests across 7 binaries
+2026-12-22T09:20:51.7365153Z         PASS [   2.599s] (197/197) paddock-diag perf::document::tests::the_json_survives_the_redactor_for_any_time_and_size
+2026-12-22T09:20:51.2010972Z         PASS [   0.471s] (158/197) paddock-updater::it per_machine::a_failure_of_a_version_that_is_installed_by_now_is_not_shown
+2026-12-22T09:20:51.7365962Z      Summary [   2.741s] 197 tests run: 197 passed, 0 skipped
+2026-12-22T09:20:55.2827774Z    Compiling paddock-download v0.2.0 (<path>
+2026-12-22T09:20:59.6820907Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 5.15s
+2026-12-22T09:21:00.1501710Z     Starting 120 tests across 2 binaries
+2026-12-22T09:21:05.2339501Z         PASS [   4.177s] (120/120) paddock-download::it proxy::an_https_proxy_that_refuses_connections_is_a_network_error_naming_the_target_host
+2026-12-22T09:21:05.2356796Z      Summary [   5.085s] 120 tests run: 120 passed, 0 skipped
+2026-12-22T09:21:08.9816023Z    Compiling paddock-jobs v0.2.0 (<path>
+2026-12-22T09:21:11.0710841Z    Compiling paddock-testkit v0.1.0 (<path>
+2026-12-22T09:21:13.5431177Z    Compiling paddock-repo-graph v0.1.0 (<path>
+2026-12-22T09:21:15.8523916Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 7.85s
+2026-12-22T09:21:15.9490561Z     Starting 129 tests across 2 binaries
+2026-12-22T09:21:16.6863974Z         PASS [   0.136s] (119/129) paddock-repo-graph model::tests_union::p1_1_code_and_release_select_full_and_installers
+2026-12-22T09:21:16.7427507Z      Summary [   0.794s] 129 tests run: 129 passed, 0 skipped
+2026-12-22T09:21:16.7855838Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T09:21:19.8952870Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T09:21:24.8416884Z ::group::Run ./.gitea/actions/job-record

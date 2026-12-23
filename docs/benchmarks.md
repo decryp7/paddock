@@ -4607,6 +4607,28 @@ Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over bran
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
 
+## Longest silence of a heavy step (2026-12-23, feat/ci-shim)
+
+Question: how long can a healthy step be silent (no output, processor time, reading or writing)? It sets the first limits of `docs/runs.toml` (ADR 0131).
+Read from the end records of `throttle run` under `<dev-targets>/runs` on the 14-core Mac: every log since 2026-12-15 whose last line has a `quiet_max_secs`. One
+reading of the existing logs, no new runs.
+
+| | |
+|---|---|
+| Steps with a value, not ended by the detector | 4,355 |
+| Silent for over 5 minutes | 17; 15 ended well |
+| Longest that was not ended | 864 s (the step failed); 750 s (ended well); `cargo-test` 513 s |
+| Ended by the detector, limit 900 s then | 3, at 901 s |
+| Longest since 2026-12-19 | 230 s |
+
+**The three that were ended** belong to two push checks that ran at once on 2026-12-18, from 07:05 to about 07:46 UTC. Two were `cargo clippy` whose last line is
+"Blocking waiting for file lock on build directory", after three waits for the package cache. In the same minutes six other steps of the same two checks were silent
+for 628 to 864 s and then went on; four of them passed. So these two waited for a lock while the others worked, and were most likely no hangs; which step held the lock is
+not in the logs. The third, a `./dev ci` row, printed nothing: its cause is not known.
+
+What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
+three runs); or anything about a single test. To read it again: `throttle quiet-report`, and for the cut ones `"state":"hung"` in the last line of a log.
+
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 
 What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and
@@ -5202,3 +5224,21 @@ receiving the file instead of building the tool. Run 11480 was cancelled by its 
 held the single Windows runner and a landing run (11481) queued behind them; the cancelled run proves nothing beyond those two legs (ER-33), and the
 Windows and macOS legs of this change are covered by the landing run. Design: [ADR 0022](adr/0022-rust-developer-and-ci-tool.md), the Linux hand-over
 paragraph.
+
+## What the record of a CI step costs (2026-12-23, feat/ci-shim-b2)
+
+`./dev ci step -- <command>` with the record (`DEVKIT_RECORD=1`) and without it, in turn, the release build on an Apple M4 Pro (14 cores,
+macOS 27.3, about 1,150 processes). Medians; "processor" is the launcher and the step together.
+
+| Step | Runs | Idle | Wall without, with | Processor without, with |
+|---|---|---|---|---|
+| start alone (`true`) | 20 each | 54 % | 0.014 s, 0.088 s | 0.012 s, 0.081 s |
+| 1 s (`sleep 1`) | 10 each | 54 % | 1.023 s, 1.101 s | 0.014 s, 0.085 s |
+| 11 s (`sleep 11`) | 3 each | not measured | 11.028 s, 11.076 s | 0.013 s, 0.090 s |
+| 41 s (`sleep 41`) | 3 each | not measured | 41.025 s, 41.081 s | 0.013 s, 0.179 s |
+| 4,000 programs, one after the other, the shortest run | 16 each | 85 % at the start, 6 % at the end | 5.826 s, 5.918 s | 4.281 s, 4.333 s |
+
+- A step costs 0.05 to 0.08 s once, and about 3 ms of processor time for each second it runs (0.3 % of one core). Above 8 s that is less than 1 %.
+- 4,000 programs cost no more than that: 0.09 s, the start included. Their row gives the shortest run of each side, because other work on the machine
+  moved the medians of four rounds by -15 % to +27 % in both directions.
+- **Linux and Windows: not measured.** They need a CI trial.

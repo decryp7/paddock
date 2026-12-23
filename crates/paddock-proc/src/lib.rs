@@ -66,6 +66,7 @@ mod instance;
 #[cfg(windows)]
 mod job;
 mod login;
+mod look;
 pub mod own;
 mod owner;
 pub mod queue_stall;
@@ -131,6 +132,7 @@ pub use login::{
     MAX_PATH_LEN, SHELL_TIMEOUT, ask_shell, login_path, merge_path, parse_probe_output,
     probe_script, shell_candidates,
 };
+pub use look::{Looker, TreeRow, TreeTotals, program_name, tree_rows};
 /// The process-start counter of budget tests: `starts::assert_starts(1, || ...)` (counted in [`command`]; `paddock_env::starts`).
 pub use paddock_env::starts;
 pub use run::{
@@ -145,13 +147,14 @@ pub use start::{
     StartWatch, Watched, liveness_of, tail_of, tree_cpu,
 };
 pub use supervised::{MemoryCap, Registry, Sampler, Supervised, end_all, global_registry};
+pub use sys::machine_cpu;
 pub use tree::{
     Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of, end, end_unreaped_group,
-    kill_tree, presence, processes_inside, processes_mentioning, processes_with_command_lines,
-    terminate,
+    kill_tree, pass_on, presence, processes_inside, processes_mentioning,
+    processes_with_command_lines, terminate,
 };
 pub use usage::{
-    CpuSample, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Progress, Row, Table,
+    CpuSample, IoBytes, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Progress, Row, Table,
     descendants, identity, listing_started, parent_of, parse_pss, process_memory, read_children,
     read_pss, snapshot, table_from, table_of_listing, table_reads, tree_cpu_time,
     tree_cpu_time_from, tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of,

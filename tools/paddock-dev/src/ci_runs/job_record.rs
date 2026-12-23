@@ -30,6 +30,8 @@ pub const RECORD_FILE: &str = "record.json";
 pub const VERSION: u64 = 1;
 /// The largest record the reader takes: a record is a few KiB; this bounds a wrong or hostile artifact.
 pub const MAX_RECORD_BYTES: u64 = 1 << 20;
+/// The largest artifact it takes: beside the record lie the program records of the job's steps (`ci_run::step`), text that packs well.
+const MAX_ARTIFACT_BYTES: u64 = 16 << 20;
 /// How long the server keeps a record (`retention-days` of the action's upload step; a test ties them).
 pub const RETENTION_DAYS: u32 = 14;
 
@@ -221,7 +223,7 @@ pub fn fetch(client: &mut Client, run: u64, attempt: u64, job: &str) -> Found {
     let Some(a) = list.iter().find(|a| a.name == name && !a.expired) else {
         return Found::Missing(format!("run {run} has no artifact {name}"));
     };
-    let zip = match client.artifact_zip(a.id, MAX_RECORD_BYTES) {
+    let zip = match client.artifact_zip(a.id, MAX_ARTIFACT_BYTES) {
         Ok(Some(z)) => z,
         Ok(None) => return Found::Missing(format!("the download of artifact {name} is gone (expired)")),
         Err(e) => return Found::Unreadable(format!("artifact {name} cannot be downloaded: {e}")),
@@ -424,6 +426,11 @@ pub struct WriteArgs {
 
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
+    write_for(a, &|name| std::env::var(name).ok())
+}
+
+/// [`write`] in the job that `get` describes.
+fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let fail = |what: String| {
         CliError::failure(format!("job-record write: {what}"))
             .with_hint("The job's result is unaffected; the readers will say not measured for this job if its report is lost.")
@@ -459,11 +466,18 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     let name = artifact_name(&record.job, record.attempt);
     if let Some(out) = &a.output {
         use std::io::Write as _;
+        // The program records of this job's own steps go up with it; what an earlier job left in the folder does not. The upload keeps the
+        // paths below the folder they share, so the record stays at the top.
+        let programs = super::step::trace(get).ok().map(|t| a.dir.join(t.as_str())).filter(|d| d.is_dir());
+        let paths = match programs {
+            Some(folder) => format!("path<<END-OF-PATHS\n{}\n{}\nEND-OF-PATHS\n", file.display(), folder.display()),
+            None => format!("path={}\n", file.display()),
+        };
         std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(out)
-            .and_then(|mut f| f.write_all(format!("name={name}\npath={}\n", file.display()).as_bytes()))
+            .and_then(|mut f| f.write_all(format!("name={name}\n{paths}").as_bytes()))
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
     let text = format!(
@@ -804,6 +818,39 @@ mod tests {
         };
         assert!(write(&bad).is_err());
         assert!(!d.path().join("bad").exists());
+    }
+
+    #[test]
+    fn the_program_records_of_this_job_go_up_with_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let (rec, out) = (d.path().join("rec"), d.path().join("output"));
+        for run in ["ci-77-2-quick-checks", "ci-76-1-quick-checks"] {
+            std::fs::create_dir_all(rec.join(run)).unwrap();
+        }
+        let a = WriteArgs {
+            job_name: JOB.into(),
+            status: "success".into(),
+            steps: "{}".into(),
+            dir: rec.clone(),
+            run: 77,
+            attempt: 2,
+            output: Some(out.clone()),
+        };
+        let get = |name: &str| match name {
+            "GITHUB_JOB" => Some("Quick checks".to_string()),
+            "GITHUB_RUN_ID" => Some("77".to_string()),
+            "GITHUB_RUN_ATTEMPT" => Some("2".to_string()),
+            _ => None,
+        };
+        write_for(&a, &get).unwrap();
+        let own = rec.join("ci-77-2-quick-checks");
+        let want = format!(
+            "path<<END-OF-PATHS\n{}\n{}\nEND-OF-PATHS\n",
+            rec.join(RECORD_FILE).display(),
+            own.display()
+        );
+        let outputs = std::fs::read_to_string(&out).unwrap();
+        assert!(outputs.ends_with(&want), "{outputs}");
     }
 
     #[test]

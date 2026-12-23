@@ -48,6 +48,32 @@ pub fn rfc3339_micros(micros: u64) -> String {
     )
 }
 
+/// Days since 1970-01-01 of a civil date, the inverse of [`civil`] (Howard Hinnant's days_from_civil).
+fn days(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The epoch microseconds of a text [`rfc3339_micros`] wrote, and of nothing else: another length, zone or number of digits, or a day
+/// that does not exist, is `None`.
+pub fn parse_rfc3339_micros(text: &str) -> Option<u64> {
+    let num = |from: usize, len: usize| -> Option<i64> {
+        let part = text.get(from..from + len)?;
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (y, m, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let secs = days(y, m, d) * 86_400 + num(11, 2)? * 3600 + num(14, 2)? * 60 + num(17, 2)?;
+    let micros = u64::try_from(secs * 1_000_000 + num(20, 6)?).ok()?;
+    // Writing it again is the check of everything else: separators, length, zone, ranges.
+    (rfc3339_micros(micros) == text).then_some(micros)
+}
+
 /// `20261031T221900.123Z` for epoch microseconds: a file-name time that sorts as text in time order (a run log's name).
 pub fn stamp_text(micros: u64) -> String {
     let secs = micros / 1_000_000;

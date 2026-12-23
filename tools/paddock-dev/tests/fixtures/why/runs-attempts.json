@@ -1,0 +1,4 @@
+[
+{"id":11736,"path":"nightly.yml@refs/heads/main","event":"schedule","status":"completed","conclusion":"failure","head_sha":"73a980f61ab2c966da9bb76314b1d1e13fc6c656","head_branch":"main","created_at":"2026-12-23T05:30:45+08:00","started_at":"2026-12-23T06:12:58+08:00","completed_at":"2026-12-23T06:18:39+08:00","run_attempt":2},
+{"id":11737,"path":"ci.yml@refs/heads/ci/job-permissions","event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":"fec45d056d900523b1818da597fb2b308de15456","head_branch":"ci/job-permissions","created_at":"2026-12-23T05:49:15+08:00","started_at":"2026-12-23T05:49:17+08:00","completed_at":"2026-12-23T06:17:08+08:00","run_attempt":1}
+]

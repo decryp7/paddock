@@ -104,6 +104,7 @@ Commands:
   build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
+  step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
   node-caches          Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
   host-tools           The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action)
@@ -545,8 +546,23 @@ Options:
       --list                 Print the lines of the phase, one per line with the folder they run in, and run nothing. The run's selection (`PADDOCK_PLAN_SELECTION`) does not narrow the list: it is what the contract declares
       --max-secs <MAX_SECS>  The most seconds one line may run before its process tree is ended [default: 10800]
       --heavy                Put every line through the machine-wide heavy slot (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH
+      --kind <KIND>          What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other [default: other]
       --root <ROOT>          The repository root (default: the folder with a `.git` above the current one)
   -h, --help                 Print help
+
+=== ci step
+Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
+
+Usage: dev ci step [OPTIONS] -- <COMMAND>...
+
+Arguments:
+  <COMMAND>...  The command and its arguments, as they are: no shell reads them
+
+Options:
+      --json         Write exactly one JSON object to standard output (errors included)
+      --name <NAME>  The step's name in the record; without one the record says that it has none. The command never stands in its place
+      --kind <KIND>  What the step is for: setup, compile, test, check, installer or other [default: other]
+  -h, --help         Print help
 
 === ci stable-workspace
 Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
@@ -3166,6 +3182,7 @@ Usage: dev runs [OPTIONS] <COMMAND>
 
 Commands:
   open  Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+  why   Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -3180,6 +3197,22 @@ Options:
       --ci <RUN>         The CI run to draw (the id `./dev ci dispatch` printed, `run <id>`)
       --json             Write exactly one JSON object to standard output (errors included)
       --out <FILE>       The trace file to write
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
+
+=== runs why
+Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
+
+Usage: dev runs why [OPTIONS] <RUN|--last <N>>
+
+Arguments:
+  [RUN]  The CI run to explain
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --last <N>         Instead of one run: what each change would have saved in the newest N landings, and over all of them
+      --without <JOB>    Leave this job (its id in the workflow file) out of every saving and its baseline, as if it did not exist. Repeatable
       --repo <REPO>      The repository [default: decryp7/paddock]
       --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
   -h, --help             Print help
