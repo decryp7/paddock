@@ -141,7 +141,6 @@ Commands:
   dispatch             Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in flight on the workflow's macOS or Windows runner
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
   rerun-check          In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
-  guard-record         Records a dispatch guard's first green use (failed-first, green-main) in docs/ci-dispatch-guards.toml, which switches it from report-only to blocking (ER-41). Refuses a run that is not a green train run dispatched through `ci dispatch`
   nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
   gate-yield           Whether a run that goes before a remote gate job is unfinished (user decision 481a): a train's or a rule 54 throwaway's run, a landing on `main` or a scheduled run. Exit 0: go. Exit 5: yield (the run is named; the job ends its rows `not measured`). Exit 6: the runs cannot be read (not measured: the caller goes on, since one gate job at a time already leaves slots free)
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
@@ -1246,19 +1245,6 @@ Options:
       --filter <FILTER>  The rerun's nextest filterset (written by `./dev plan --since-run`)
       --json             Write exactly one JSON object to standard output (errors included)
       --listed <FILE>    The output of `cargo nextest list --message-format json -E <filter>` (same selection as the run), a file
-  -h, --help             Print help
-
-=== ci guard-record
-Records a dispatch guard's first green use (failed-first, green-main) in docs/ci-dispatch-guards.toml, which switches it from report-only to blocking (ER-41). Refuses a run that is not a green train run dispatched through `ci dispatch`
-
-Usage: dev ci guard-record [OPTIONS] --guard <GUARD> --run <RUN>
-
-Options:
-      --guard <GUARD>    The guard: `failed-first`, `green-main` or `red-nightly`
-      --json             Write exactly one JSON object to standard output (errors included)
-      --run <RUN>        The run of its first green use: a finished, green run of a train dispatched through `./dev ci dispatch` (its title carries the dispatch token) after the guard measured and let it go
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
   -h, --help             Print help
 
 === ci nightly-ack

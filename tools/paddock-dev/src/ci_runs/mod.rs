@@ -207,8 +207,8 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
     nightly_hold::judge(
         latest,
         &mut |sha| nightly_hold::has_rule(root, sha),
-        &mut |run| nightly_hold::read_acks(&state, run),
-        &mut |commit| nightly_hold::landed_on_main(root, commit),
+        &mut || nightly_hold::read_acks(&state, "nightly"),
+        &mut |commit, sha| nightly_hold::in_tree(root, commit, sha),
     )
 }
 
