@@ -138,17 +138,19 @@ pub fn snapshot() -> Table {
     snapshot_with(System::new)
 }
 
-static TABLE_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static TABLE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// Counts one read of the whole process table (a snapshot, the names for a log line, [`crate::own::look`]).
 pub(crate) fn note_table_read() {
-    TABLE_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TABLE_READS.with(|n| n.set(n.get() + 1));
 }
 
-/// How many times this process has read the whole process table, for budget tests (ER-20: N members of a scope cost a fixed
-/// number of reads, not N).
+/// How many times this thread has read the whole process table, for budget tests (ER-20: N members of a scope cost a fixed
+/// number of reads, not N). Of one thread, so that a test never counts what another test of the same process reads.
 pub fn table_reads() -> u64 {
-    TABLE_READS.load(std::sync::atomic::Ordering::Relaxed)
+    TABLE_READS.with(std::cell::Cell::get)
 }
 
 /// [`snapshot`] over a constructor; an empty table when it fails.
