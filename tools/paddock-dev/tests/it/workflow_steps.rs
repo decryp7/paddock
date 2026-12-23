@@ -451,7 +451,10 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
     }
     // The same job in another workflow: a job called `plan` there could fill `bundle_legs` itself.
     let planned_job = format!("{}{planned_image}", matrix(&planned_legs));
-    assert_eq!((job_in("installers.yml", &planned_job), job_in("dev-tool.yml", &planned_job)), (0, 1));
+    assert_eq!(
+        (job_in("installers.yml", &planned_job), job_in("dev-tool.yml", &planned_job)),
+        (0, 1)
+    );
     for good in [
         "    runs-on: ubuntu-latest\n    container:\n      image: a/b:1\n".to_string(),
         "    runs-on: macos-latest\n".into(),

@@ -140,7 +140,10 @@ fn graph_a_change_to_the_installer_job_makes_both_demos_installers_due() {
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
     let capable = paddock_dev::plan_ci::bundle_capable(&graph);
-    assert!(capable.len() >= 2, "positive control: the demos declare a bundle block: {capable:?}");
+    assert!(
+        capable.len() >= 2,
+        "positive control: the demos declare a bundle block: {capable:?}"
+    );
     let files: Vec<String> = [
         ".gitea/actions/bundle-setup/action.yml",
         ".gitea/actions/bundle-build/action.yml",
@@ -157,13 +160,25 @@ fn graph_a_change_to_the_installer_job_makes_both_demos_installers_due() {
     let plans = plans_of(&root, &history, &graph, &asked);
     for file in &files {
         for app in &capable {
-            assert!(due(&plans[file], app), "{app}: a change to {file} does not make its installers due: {}", plans[file]);
+            assert!(
+                due(&plans[file], app),
+                "{app}: a change to {file} does not make its installers due: {}",
+                plans[file]
+            );
         }
         // By the graph's reach through the job's `if:` and its actions, never by a plan that gave up (everything).
-        assert_ne!(plans[file]["all"], Value::Bool(true), "{file}: the plan is everything, so the graph did not read installers.yml");
+        assert_ne!(
+            plans[file]["all"],
+            Value::Bool(true),
+            "{file}: the plan is everything, so the graph did not read installers.yml"
+        );
     }
     for app in &capable {
-        assert!(!due(&plans[&control], app), "control: {app} is due for the dev tool's own source: {}", plans[&control]);
+        assert!(
+            !due(&plans[&control], app),
+            "control: {app} is due for the dev tool's own source: {}",
+            plans[&control]
+        );
     }
 }
 
@@ -212,14 +227,29 @@ fn graph_a_model_that_cannot_be_read_makes_every_installer_due() {
 fn a_live_installers_owed_without_a_base_holds_one_leg_per_runner_with_both_demos() {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let (legs, log) = owed(&root, &[]);
-    assert!(log.contains("every installer is due"), "a missing token says why everything is due: {log}");
+    assert!(
+        log.contains("every installer is due"),
+        "a missing token says why everything is due: {log}"
+    );
     assert!(log.contains("installers scope: "), "the line for people is printed: {log}");
     let oses: Vec<&str> = legs.iter().map(|l| l["os"].as_str().unwrap()).collect();
-    assert_eq!(oses, ["macos-latest", "ubuntu-latest", "windows-latest"], "one leg per runner: {legs:?}");
+    assert_eq!(
+        oses,
+        ["macos-latest", "ubuntu-latest", "windows-latest"],
+        "one leg per runner: {legs:?}"
+    );
     for l in &legs {
         let apps = [l["app1"].as_str().unwrap(), l["app2"].as_str().unwrap()];
-        assert_eq!(apps, ["shell-demo", "workbench-demo"], "both demos, one after the other, on {}: {l}", l["os"]);
-        assert!(!l["bundles1"].as_str().unwrap().is_empty() && !l["bundles2"].as_str().unwrap().is_empty(), "{l}");
+        assert_eq!(
+            apps,
+            ["shell-demo", "workbench-demo"],
+            "both demos, one after the other, on {}: {l}",
+            l["os"]
+        );
+        assert!(
+            !l["bundles1"].as_str().unwrap().is_empty() && !l["bundles2"].as_str().unwrap().is_empty(),
+            "{l}"
+        );
         // A Linux leg with no image would run in the runner's own environment (run 11149); the other systems take none.
         let empty = l["image"].as_str().unwrap().is_empty();
         assert_eq!(l["os"] == "ubuntu-latest", !empty, "a leg's image is empty exactly off Linux: {l}");
@@ -228,7 +258,10 @@ fn a_live_installers_owed_without_a_base_holds_one_leg_per_runner_with_both_demo
     let linux = legs.iter().find(|l| l["os"] == "ubuntu-latest").unwrap();
     assert_eq!(
         linux["image"].as_str().unwrap(),
-        format!("paddock-ci:v{}", std::fs::read_to_string(root.join("ci-image/VERSION")).unwrap().trim()),
+        format!(
+            "paddock-ci:v{}",
+            std::fs::read_to_string(root.join("ci-image/VERSION")).unwrap().trim()
+        ),
         "the Linux leg runs in the CI image of ci-image/VERSION, by name and tag alone"
     );
     assert_eq!(
