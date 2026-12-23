@@ -2,7 +2,7 @@
 //! `create_new(true)` (rule 105, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR NEW-owned-records, package
 //! P12). ER-21 class: **a free lock or a dead pid proves that the holder is gone, not that the state is disposable**. Eleven reproduced
 //! losses had one shape (docs/lessons.md, "State that only its owner's clean exit removes": Debrief's `sweep_scratch`, the browser profile
-//! sweep, the debrief-agent lock, the throttle status row, the sccache start lock, the toolchain lock, the sockets, the tool holds,
+//! sweep, the debrief-agent lock, the status row, the sccache start lock, the toolchain lock, the sockets, the tool holds,
 //! `prune_instances`, the ETW session sweep): a sweep or a takeover removed what another live process still used, because it judged
 //! the owner by a pid whose process table it could not read, or by a start time that moved, or because two takers raced on a file that
 //! only the file's existence guarded.

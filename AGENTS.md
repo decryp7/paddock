@@ -210,7 +210,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   reached filter. A stop (SIGINT, SIGTERM), a timeout or a dispatch found late cancels the run the driver itself dispatched, by its own run id. The push of a `gate/*` ref
   runs no gate only while a slow run is under way for that commit (`slow_record::started`); otherwise it is the full gate. `./dev ci gate-yield` and `./dev ci gate-run` are the job's own commands (a run that goes first stops
   the running row through its handle: `not measured`, never a pass). **No agent and no tool run by an agent deletes a remote ref (user decision 484):** a CI prune
-  workflow, built apart, removes stale `gate/*` refs; until it lands the push only lists them. The first-week log is `<state>/remote-rows.tsv` and `row-timings.tsv` has
+  workflow, built apart, removes stale `gate/*` refs; until it lands the push only lists them. The first-week log is `<state>/remote-rows.tsv` and the printed row table has
   `where` and `run` columns; a remote verdict that disagrees with a later local one for the same tree (`remote_log::disagreements`) is a P1 that sets `remote = false`.
   `text-audits <ws>` rows are remote (`Remote::Split`) like `tests` and `overlap-tests`. Not yet remote: `clippy` rows (phase 2, decision 486), `merge ready-check` and `merge sync-member` (they still run every row on the Mac).
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
@@ -385,7 +385,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   or written; memory is not progress) and spinning when it uses CPU with no new output and no I/O for 15 minutes. One reading and one
   detector do it: `paddock_proc::tree_progress` and `paddock_proc::hang::HangWatch`, used by `run --stall` and by
   `paddock_proc::run_bounded` with `Limits::hang_guarded()`. The job's own timeout stays as the backstop.
-- **Heavy steps start at once (user decision 584, 2026-12-17).** `./dev` has no queue: a step starts at once, at normal priority, and sets no job or thread number (user decisions 605 to 607, 613, 652: cargo, nextest, Vitest and Playwright use their own defaults, the operating system shares the machine, and a variable you set yourself reaches the command as it is; in CI the runner's own capacity is the only number of jobs). Do not wait for or hold back a step. Still run every heavy step through `./dev`: the log and the hang detector come from it. A worktree without this change still queues: merge main first. The train's CI reservation and the trial queue are unchanged.
+- **Heavy steps start at once (user decision 584, 2026-12-17).** `./dev` has no queue: a step starts at once, at normal priority, and sets no job or thread number (user decisions 605 to 607, 613, 652: cargo, nextest, Vitest and Playwright use their own defaults, the operating system shares the machine, and a variable you set yourself reaches the command as it is; in CI the runner's own capacity is the only number of jobs). Until `run` looks at the machine itself, at most two heavy builds run on this Mac at a time, each started after `ok-to-build.sh` said yes ([docs/dev-setup.md](docs/dev-setup.md#dev-run-part-of-dev-since-2026-12-23)); nothing else holds a step back. Still run every heavy step through `./dev`: the log and the hang detector come from it. A worktree without this change still queues: merge main first. The train's CI reservation and the trial queue are unchanged.
 - **No browser tests, no ESLint, few Angular specs (decision 938, 2026-12-23).** The apps move to GPUI. Every Playwright
   spec, the kit `@decryp7/paddock-e2e`, ESLint with its preset and most Angular unit specs are removed; do not add them
   again. A spec stays only when a change in Rust or in shared data can break a frozen Angular app and nothing else would
@@ -437,7 +437,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   while CI is unfinished, missing or unreadable). The Linux tests are CI's Linux jobs on d-gtr9. `--set slow --cancel-ci-run <id>` still runs the host tests by hand and cancels that
   run on a failure. A job the server marks success with neither a log nor a result record is not measured (P2-1). `ci reuse`, `landing-held`
   and the fix items ask "is this job green" through the one function `job_record::finished` (replay shape `job-record-cut-log`, runs 10523 and 10524). A push or member gate prints a
-  per-row table (queued s, run s, concurrent) and writes `row-timings.tsv` in its log folder.
+  per-row table (queued s, run s, concurrent); each row is a step of `run` with its own run log (`./dev runs log pre-push-<pid>-<n>`).
 - **The base of a landing and of a push to main (decision 884 of 2026-12-22).** `./dev ci dispatch` (the landing base) and the push's plan and reuse search
   main's commits, newest first, for the first one a complete green run **or a green landing run that ran everything its own change needed** (a smoke set for
   a project its diff reached only through shared files) accepts (`green::find_landing_base_in`; the run's role is landing or main, never a rerun, an `os`

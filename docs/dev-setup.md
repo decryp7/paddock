@@ -100,7 +100,7 @@ update the shell profile's `SCCACHE_DIR` and `PADDOCK_DEV_HOME`, and change the 
 ### The disk cleans itself (user decision 2026-11-29, ER-62)
 
 No CI job and no CI variable cleans a developer's disk: the machine does it. The first heavy `./dev` step of a process (every gate row,
-build and test run goes through `run_step::prefix`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
+build and test run goes through `run_step::run`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
 table `meta`). When no clean has finished or the last one is 7+ days old, or the dev disk is above 70% used (ER-24), it starts
 `./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the clean and never fails the step. One lock
 (`<dev-targets>/disk-clean-lock`) keeps one clean per machine; a clean that started in the last 6 hours is not started again whatever its
@@ -428,6 +428,10 @@ how long steps took, the marks of running steps, a troubleshooting log) and its 
 ([where it is on each system](../crates/paddock-run/README.md#where-things-are)). The history of `<dev-targets>/throttle` goes on by itself; that
 folder and a `throttle` settings folder are read by older worktrees only and can go once none is left.
 
+**How many at a time.** `run` starts every step at once and does not look at the machine yet. Until it does, at most two heavy builds run on
+this Mac at a time, and each starts behind `<dev-targets>/review/ok-to-build.sh --wait 900 && <command>`: exit code 1 means no, 2 means that it
+could not look. Two callers that ask in the same second both hear yes, so the limit of two is the caller's to keep.
+
 ## Tests
 
 - **Rust:** `cargo nextest run` (each app's `.config/nextest.toml`: one test per core but one, slow-test warnings after
@@ -478,8 +482,8 @@ folder and a `throttle` settings folder are read by older worktrees only and can
 
 - One git worktree per task (`git worktree add -b <branch> ~/.<app>-wt-<task> origin/<base>`); the main checkout stays on
   `main`. Never `git stash` (it is shared by all worktrees).
-- Own `CARGO_TARGET_DIR` per worktree (`~/.<app>-target-<task>`). Seed a new one as a copy-on-write clone of a recent one
-  to skip the first build: `cp -c -R ~/.<app>-target-<old> ~/.<app>-target-<new>` (APFS; no extra disk until it changes).
+- Own build folder per worktree (`./dev worktree build-dir <workspace>` names it). Seed a new one as a copy-on-write clone of a recent one
+  to skip the first build: `cp -c -R <old folder> <new folder>` (APFS; no extra disk until it changes).
 - Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
   browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example
