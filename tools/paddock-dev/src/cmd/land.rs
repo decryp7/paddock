@@ -49,6 +49,9 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 
 /// A branch name `./dev land` takes: not main, no option, no range or odd character (git's own rules are checked when it is read).
 fn check_branch(b: &str) -> Result<(), CliError> {
+    if let Some(why) = crate::trailers::measurement_refusal(b) {
+        return Err(CliError::usage(why));
+    }
     let bad = b.is_empty()
         || b == "main"
         || b.starts_with(['-', '+', '/'])
@@ -352,6 +355,18 @@ mod tests {
             assert!(check_branch(bad).is_err(), "{bad:?} accepted");
         }
         for good in ["fix/x", "ci/one-command-land", "feat/a_b-2"] {
+            assert!(check_branch(good).is_ok(), "{good}");
+        }
+    }
+
+    /// Decision 939: a measurement branch was pushed with the quick checks only, so `land` refuses it and says why.
+    #[test]
+    fn a_measurement_branch_is_refused_with_its_reason() {
+        for bad in ["measure/x", "origin/measure/x", "refs/heads/measure/x", "sync/measure/x/abc1234"] {
+            let e = check_branch(bad).unwrap_err();
+            assert!(e.message.contains("is a measurement branch") && e.message.contains("never lands"), "{bad}: {}", e.message);
+        }
+        for good in ["feat/measure", "fix/measure/x", "measured/x"] {
             assert!(check_branch(good).is_ok(), "{good}");
         }
     }

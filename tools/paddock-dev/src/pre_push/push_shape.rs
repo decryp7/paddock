@@ -9,7 +9,7 @@
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
 //! | `Main` (any line names `refs/heads/main`) | only the rows CI does not run for their reach | yes | the rest ([`rows::runs_at_main_push`]) |
-//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
+//! | `Scratch` (`sync/*`, `trial/sync/*`, `measure/*` only) | fast rows | no | [`rows::scratch_leaves`] |
 //! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows | no | [`rows::is_slow`] (CI runs them) |
 //! | `Branch` (anything else: a person's run, an unreadable line, a tag, a mix) | full | no | none |
 //!
@@ -36,8 +36,11 @@ use super::main_guard::MAIN_REF;
 use super::skip::{NotHere, SkipReason};
 use crate::gate_rows as rows;
 
-/// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
-pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
+/// The remote refs that get the fast rows only: the ones `./dev merge sync-member` creates for the integrator's trial (the sync tip and
+/// the trial of it), and measurement branches (`measure/*`, decision 939 of 2026-12-23), which never land
+/// ([`crate::trailers::measurement_refusal`]).
+pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/", crate::trailers::MEASURE_PREFIX];
+
 
 /// The refs of remote gate rows (user decision 481a): `gate/<branch>/<short sha>`, pushed by the tool from inside a gate run, carrying a
 /// commit whose rows that run already judges. A push of nothing else runs no gate (a nested gate would queue behind its own parent); a
@@ -558,5 +561,21 @@ mod tests {
         ] {
             assert!(!skipped_row(id), "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod measure_tests {
+    use super::*;
+
+    /// Decision 939: a push of a measurement branch runs the fast rows only and leaves no pass record; beside a normal branch it does not.
+    #[test]
+    fn a_push_of_measurement_branches_only_is_a_scratch_push() {
+        let line = |r: &str| format!("refs/heads/x {} {r} {}\n", "1".repeat(40), "0".repeat(40));
+        let shape = classify(&line("refs/heads/measure/load"), &|_| false);
+        assert_eq!(shape, Shape::Scratch);
+        assert!(shape.rule().gate && shape.rule().skip_slow && !shape.rule().leaves_record());
+        let mixed = classify(&format!("{}{}", line("refs/heads/measure/load"), line("refs/heads/fix/x")), &|_| false);
+        assert_ne!(mixed, Shape::Scratch);
     }
 }
