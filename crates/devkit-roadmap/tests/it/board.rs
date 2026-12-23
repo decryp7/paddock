@@ -1,7 +1,7 @@
 //! The board: what stands in which column, that no text of an entry becomes part of the page, and that it can be read.
 
 use crate::common::{MONDAY, at, decision, entry, map, now, with_branch};
-use devkit_roadmap::{BOARD_MARK, Blind, Entry, Filter, Kind, Roadmap, Settings, State, board};
+use devkit_roadmap::{BOARD_MARK, Blind, Filter, Kind, Roadmap, Settings, State, board};
 
 fn page(m: &Roadmap, settings: &Settings, tag: Option<&str>) -> String {
     let filter = Filter {
