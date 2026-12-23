@@ -138,7 +138,7 @@ fn measure_starts() {
                 for _ in 0..14 {
                     s.spawn(|| {
                         while left
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                             .is_ok()
                         {
                             one(p, a);
