@@ -545,8 +545,8 @@ mod processes {
 #[cfg(windows)]
 #[test]
 fn zz_probe_mount() {
-    let stable = std::env::temp_dir().join("stable-probe");
-    std::fs::create_dir_all(&stable).unwrap();
+    let keep = tempfile::tempdir().unwrap();
+    let stable = keep.path().to_path_buf();
     let st = stable.display().to_string().replace('\\', "/");
     let run = |script: &str| {
         let o = TestCommand::new("bash").args(["-c", script]).output().unwrap();
