@@ -109,7 +109,7 @@ mod tests {
         let (shims, real) = (t.path().join("shims"), t.path().join("real"));
         std::fs::create_dir_all(&shims).unwrap();
         std::fs::create_dir_all(&real).unwrap();
-        let me = exe_in(t.path(), "throttle");
+        let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let want = exe_in(&real, "cargo");
         let own = Own {
@@ -128,7 +128,7 @@ mod tests {
         let (shims, real) = (t.path().join("shims"), t.path().join("real"));
         std::fs::create_dir_all(&shims).unwrap();
         std::fs::create_dir_all(&real).unwrap();
-        let me = exe_in(t.path(), "throttle");
+        let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let want = exe_in(&real, "cargo");
         let own = Own {
@@ -146,7 +146,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let shims = t.path().join("shims");
         std::fs::create_dir_all(&shims).unwrap();
-        let me = exe_in(t.path(), "throttle");
+        let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let own = Own {
             exe: me,

@@ -243,8 +243,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     `./dev check --warm-linux [workspace...]` warms a workspace's build folder once, so the push only sees warm runs). A gate that cannot run (no Docker, no
     cargo-xwin) is "not measured", exit 6, never a pass; an agent never starts Docker (ER-14). It checks every commit the remote
     lacks (`git rev-list <tip> --not --remotes`), measured from the nearest commit of the remote the push contains (the header says
-    which and why; never a local branch), and its 15 minutes count run time only; time queued for the heavy slot behind other
-    agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
+    which and why; never a local branch); no total limits it, each row has its own cap (ADR 0102, amendment of 2026-11-21). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected tests on the dev OS, the same tests in the
     `train3-linux-dev:1` container (CI limits, `ulimit -n 1024`) and timing-sensitive tests under load. Set no job or thread numbers: tools use their own defaults (user decision 652). If a local check fails, cancel that run at once through the Gitea

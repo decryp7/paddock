@@ -93,7 +93,7 @@ fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
     set(PADDOCK_JOB_TEMP.name) || set("GITEA_ACTIONS") || set("CI")
 }
 
-/// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
+/// The folder a test run started by `./dev run` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
 /// its own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
 /// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
 /// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).

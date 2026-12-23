@@ -192,7 +192,9 @@ mod tests {
             };
             let at = "2026-12-09T01:00:02.0Z";
             Failure::of(
-                &format!("{at} {error}\n{at} error: could not compile `x` (bin) due to 1 previous error\n{at} ##[error]Process completed with exit code 101.\n"),
+                &format!(
+                    "{at} {error}\n{at} error: could not compile `x` (bin) due to 1 previous error\n{at} ##[error]Process completed with exit code 101.\n"
+                ),
                 Some(&step),
             )
         };

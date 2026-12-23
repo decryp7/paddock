@@ -1,6 +1,6 @@
 //! Ends a run's work on Ctrl+C or SIGTERM: the signal sets a flag that the run's loops read (`./dev check --pre-push`, `./dev ci run`),
 //! so the running steps end, their tables print and the process leaves in order; a second signal leaves at once. Unix: `signal-hook`;
-//! Windows: `ctrlc` (as `tools/throttle` does).
+//! Windows: `ctrlc` (as `paddock-run` does).
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

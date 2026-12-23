@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// The marker file that turns the shim off for a project (the folder it is in and everything below).
-pub const OPT_OUT_FILE: &str = ".paddock-shim-off";
+pub const OPT_OUT_FILE: &str = ".devkit-front-off";
 
 /// The project of a working folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,11 +62,11 @@ mod tests {
 
     #[test]
     fn the_project_is_the_folder_with_git_found_from_below() {
-        let p = detect(Path::new("w/paddock/apps/dyno"), &with(&["w/paddock/.git"]));
+        let p = detect(Path::new("w/shop/apps/till"), &with(&["w/shop/.git"]));
         assert_eq!(
             p,
             Project {
-                name: "paddock".into(),
+                name: "shop".into(),
                 opted_out: false
             }
         );
@@ -80,10 +80,10 @@ mod tests {
 
     #[test]
     fn a_marker_in_or_above_the_folder_up_to_the_root_opts_out() {
-        let e = with(&["w/p/.git", "w/p/.paddock-shim-off"]);
+        let e = with(&["w/p/.git", "w/p/.devkit-front-off"]);
         assert!(detect(Path::new("w/p/ui"), &e).opted_out);
         // A marker above the project root belongs to another project.
-        let e = with(&["w/p/.git", "w/.paddock-shim-off"]);
+        let e = with(&["w/p/.git", "w/.devkit-front-off"]);
         assert!(!detect(Path::new("w/p/ui"), &e).opted_out);
     }
 

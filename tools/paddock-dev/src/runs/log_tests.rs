@@ -666,7 +666,7 @@ fn a_test_run_has_no_file_to_tell_facts_to() {
     assert_eq!(std::env::var("DEVKIT_FACTS_FILE").as_deref(), Ok(""));
 }
 
-/// Two lists speak of the same programs: `[kinds]` of docs/runs.toml, whose starts are recorded, and throttle's list of those whose arguments
+/// Two lists speak of the same programs: `[kinds]` of docs/runs.toml, whose starts are recorded, and `run`'s list of those whose arguments
 /// may be kept. A program that is recorded by name shows its command too, but for a shell, whose arguments are a program of their own.
 #[test]
 fn the_arguments_of_every_recorded_tool_but_a_shell_may_be_kept() {

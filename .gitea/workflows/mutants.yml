@@ -199,12 +199,6 @@ jobs:
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
             cargo install cargo-mutants --version "$pin" --locked
           fi
-      # The inputs and generator tests read the cargo metadata of tools/throttle offline (the same action as the paddock-dev job; trial 9334
-      # failed the unmutated tree without it).
-      - uses: ./.gitea/actions/fetch-tool-deps
-        if: ${{ steps.yield.outputs.skip != 'true' }}
-        with:
-          root: ${{ github.workspace }}
       - name: Mutants in the changed functions (report-only)
         if: ${{ steps.yield.outputs.skip != 'true' }}
         env:

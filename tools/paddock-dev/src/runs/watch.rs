@@ -162,7 +162,7 @@ fn tail(log: &Path) -> (Option<(Micros, String)>, String) {
     };
     let run = paddock_run::capture::run_of(&head).unwrap_or("").to_string();
     // The log's own first two lines are nothing the command said.
-    let own = |l: &&str| l.starts_with("throttle: run");
+    let own = |l: &&str| ["throttle: run", "run: "].iter().any(|own| l.starts_with(own));
     let last = end.lines().rev().find(|l| !l.trim().is_empty() && !own(l));
     (last.map(|l| (at, plain(l).trim().to_string())), run)
 }
@@ -297,7 +297,7 @@ impl View {
                     }
                     out.push(match &l.said {
                         Some((at, line)) => format!("    said {} ago: {}", since(*at), cut(line)),
-                        // says-none: its log was read and is empty but for the two lines throttle writes
+                        // says-none: its log was read and is empty but for the two lines `run` writes
                         None => "    said nothing yet".into(),
                     });
                 }

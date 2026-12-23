@@ -104,7 +104,7 @@ cost = "heavy"
 check = "setup"
 requires = ["libduckdb"]
 setup = "./dev debrief test-setup"
-lock = "the machine-wide heavy slot (throttle) for the build, taken and released by the command; it skips a build that has nothing to do"
+lock = "cargo's own build lock; it skips a build that has nothing to do"
 owner = "tools/paddock-dev debrief_test_setup; writes only <build folder> (kept folder worktree-build) and dev-test.toml"
 
 [[prerequisite]]

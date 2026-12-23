@@ -1,8 +1,8 @@
 //! `ci step` with the real program: a recorded step has the exit code, the signal, the output and the end that it has without the launcher.
 #![allow(clippy::unwrap_used)]
 
-use paddock_testkit::TestCommand;
 use paddock_run::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
+use paddock_testkit::TestCommand;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Output};
 

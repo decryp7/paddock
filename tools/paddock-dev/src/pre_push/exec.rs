@@ -9,7 +9,7 @@ use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
 use crate::pathfind::on_path;
-use crate::throttle::{CAP_GRACE, QUEUE_STALL, ROW_CAP, with_agent_name, with_limits};
+use crate::run_step::{CAP_GRACE, QUEUE_STALL, ROW_CAP, with_agent_name, with_limits};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// The name the summary gives the row cap as the guard that ended a step.
 pub const ROW_CAP_GUARD: &str = "row cap";
 
-/// The name the summary gives `throttle --stall` as the guard that ended a step.
+/// The name the summary gives `run --stall` as the guard that ended a step.
 pub const HANG_GUARD: &str = "hang detector";
 
 /// What one step may wait for its build folder. Its run time has no limit
@@ -50,7 +50,7 @@ pub enum Ending {
     FolderInUse,
     /// It wrote more output than the cap allows.
     OutputCap,
-    /// `throttle --stall` ended it: no output and no CPU for the row's hang limit ([`super::budget::hang_limit`]).
+    /// `run --stall` ended it: no output and no CPU for the row's hang limit ([`super::budget::hang_limit`]).
     Hung,
 }
 
@@ -97,7 +97,7 @@ pub struct Done {
     pub tail: String,
     /// The file that holds the whole output, when there is one.
     pub log: Option<String>,
-    /// Queue and run seconds as `throttle` measured them; none for a gate that did not go through it.
+    /// Queue and run seconds as `run` measured them; none for a gate that did not go through it.
     pub timing: Option<Timing>,
     /// How it ended, typed ([`Ending`]); `how` is the same in words for a person.
     pub ending: Ending,
@@ -131,9 +131,9 @@ pub trait Exec: Sync {
     fn load(&self) -> Option<f64> {
         None
     }
-    /// Why a heavy gate has no `throttle` to go through (none on PATH and the build of tools/throttle failed), or `None`: it would leave no
+    /// Why a heavy gate cannot go through `./dev run`, or `None`: it would leave no
     /// log and run without a hang detector, so it is not measured instead.
-    fn throttle_unavailable(&self) -> Option<String> {
+    fn run_unavailable(&self) -> Option<String> {
         None
     }
     /// The file a row that runs nextest ([`Gate::reads_not_measured`]) hands its tests in [`paddock_env::not_measured::VAR`], and the
@@ -345,13 +345,13 @@ fn own_run_limit(_gate: &Gate) -> Duration {
     ROW_CAP + CAP_GRACE
 }
 
-/// How a row `throttle --stall` ended reads: `hung (no output, no CPU for S s)`, S the hang limit of the row's kind.
+/// How a row `run --stall` ended reads: `hung (no output, no CPU for S s)`, S the hang limit of the row's kind.
 fn hung_how(id: &str) -> String {
     let secs = hang_limit(first_word(id)).map_or(0, |d| d.as_secs());
     format!("hung (no output, no CPU for {secs} s)")
 }
 
-/// For a run `throttle` ended at its run limit (the backstop beyond the row cap), with the run time it had (empty for any other ending).
+/// For a command that `run` ended at its limit (the backstop beyond the row cap), with the run time it had (empty for any other ending).
 fn run_limit_note(done: &Done) -> String {
     match (done.ending == Ending::RowCap, done.timing) {
         (true, Some(t)) => format!("; the row cap of {} min spent after {:.0} s of run", ROW_CAP.as_secs() / 60, t.ran),
@@ -378,7 +378,7 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
         _ => {}
     }
     if gate.heavy
-        && let Some(why) = exec.throttle_unavailable()
+        && let Some(why) = exec.run_unavailable()
     {
         return Row::not_measured(
             format!("no `throttle`, so the step would leave no log and no hang detector would watch it: {why}"),
@@ -419,7 +419,7 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             ),
         )
         .ended_by_guard(done.ended_by()),
-        // `throttle --stall` ended it: nothing moved and nothing computed for the row's hang limit. Not measured, never a pass.
+        // `run --stall` ended it: nothing moved and nothing computed for the row's hang limit. Not measured, never a pass.
         Ok(done) if done.ending == Ending::Hung => Row::not_measured(
             format!(
                 "{}: {}{}",
@@ -808,14 +808,14 @@ impl Turns {
     }
 }
 
-/// [`run_all_with`], and the waiting and run time of every row that went through `throttle`. A row's run time is its own: the rows share
+/// [`run_all_with`], and the waiting and run time of every row that went through `run`. A row's run time is its own: the rows share
 /// no total, and what a step queued for the slot is reported apart and never counted as run time.
 pub fn run_all_timed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> (Vec<(String, Row)>, BTreeMap<String, Timing>) {
     let d = run_all_detailed(planned, exec, opts);
     (d.rows, d.timings)
 }
 
-/// Everything one run measured: the rows, the waiting and run time of the steps that went through `throttle`, how many heavy steps were in
+/// Everything one run measured: the rows, the waiting and run time of the steps that went through `run`, how many heavy steps were in
 /// flight when each row started (itself included), and the most heavy steps in flight at once (never above the limit).
 pub struct RunDetail {
     /// The verdict of every planned row, in the planned order.
@@ -944,8 +944,6 @@ pub struct RealExec {
     pub logs: PathBuf,
     /// Set by SIGINT or SIGTERM: the running gates' process trees are ended.
     pub stop: Arc<AtomicBool>,
-    /// The `throttle` built from tools/throttle when none is on PATH, built once per run (or the reason it could not be).
-    pub built_throttle: std::sync::OnceLock<Result<crate::tool_cache::Held, String>>,
     /// The local sccache wrapper for the gates that compile (`None`: off, or CI; [`crate::local_sccache`]).
     pub wrapper: crate::local_sccache::Lazy,
     /// What ends a step that has stopped making progress ([`super::watchdog`]); [`super::watchdog::Never`] leaves it to the row cap.
@@ -985,19 +983,7 @@ fn log_name(id: &str) -> String {
 }
 
 impl RealExec {
-    /// The command that puts a heavy gate through the slot: `PADDOCK_THROTTLE` or `throttle` on PATH, else the `throttle`
-    /// built from this tree ([`crate::heavy_tool`]). Empty for `PADDOCK_THROTTLE=off` (hermetic tests only); `Err` when the build failed.
-    fn heavy_command(&self) -> Result<Vec<String>, String> {
-        crate::heavy_tool::throttle_command_for(
-            &self.root,
-            &self.env,
-            &|p| self.has_tool(p),
-            &self.built_throttle,
-            crate::heavy_tool::BUILD_LIMIT,
-        )
-    }
-
-    /// The file a heavy row's `throttle` writes its end record to (`THROTTLE_END_FILE`): the row's own, beside its log.
+    /// The file a heavy row's `run` writes its end record to (`DEVKIT_RUN_END_FILE`): the row's own, beside its log.
     fn end_file(&self, gate: &Gate) -> PathBuf {
         self.logs.join(format!("{}.end", log_name(&gate.id)))
     }
@@ -1035,9 +1021,9 @@ impl RealExec {
 
     fn call(&self, gate: &Gate, limits: Limits, log: &Path, name: &str) -> ToolCall {
         let own = own_run_limit(gate);
-        // Through our `throttle` the step's own limit is throttle's, and the outer timeout is only its backstop.
+        // Through our `run` the step's own limit is `run`'s, and the outer timeout is only its backstop.
         let heavy = if gate.heavy {
-            let prefix = self.heavy_command().unwrap_or_default();
+            let prefix = crate::run_step::prefix(&self.root, &self.env).unwrap_or_default();
             with_agent_name(&with_limits(&prefix, own, hang_limit(first_word(&gate.id))), name)
         } else {
             Vec::new()
@@ -1085,7 +1071,7 @@ impl RealExec {
         // The row's own name (its id: the step and its workspace), so heavy keeps how long it takes and lets a row that takes seconds
         // go first (the run's agent name differs every run, so it cannot be the key). An older heavy ignores the variable.
         if gate.heavy {
-            call = call.env("THROTTLE_ROW", &gate.id);
+            call = call.env("DEVKIT_RUN_ROW", &gate.id);
             if let Some(t) = &self.test_tmp {
                 call = call.env("TMPDIR", t.to_string_lossy().to_string());
             }
@@ -1307,8 +1293,8 @@ impl Exec for RealExec {
         on_path(&self.env, program)
     }
 
-    fn throttle_unavailable(&self) -> Option<String> {
-        self.heavy_command().err()
+    fn run_unavailable(&self) -> Option<String> {
+        crate::run_step::prefix(&self.root, &self.env).err()
     }
 
     fn has_test_browser(&self) -> bool {
@@ -1431,7 +1417,7 @@ impl Exec for RealExec {
         }
         let mut timing = None;
         if gate.heavy {
-            // The typed end of the run (`THROTTLE_END_FILE`): there is none for a row that is not ours.
+            // The typed end of the run (`DEVKIT_RUN_END_FILE`): there is none for a row that is not ours.
             let end = paddock_run::capture::read_end_of(&self.end_file(gate));
             timing = end.as_ref().map(|e| Timing {
                 queued: 0.0,
@@ -1625,7 +1611,7 @@ impl RealExec {
     }
 
     /// Writes down where the step's tree is (process list, stacks) and only then ends it, by identity through `paddock_proc`
-    /// (rule 53); the capture is bounded ([`crate::throttle::STACK_CAPTURE_LIMIT`]) and its file named in the log (ER-27).
+    /// (rule 53); the capture is bounded ([`crate::run_step::STACK_CAPTURE_LIMIT`]) and its file named in the log (ER-27).
     fn capture_then_kill(&self, root: paddock_proc::ProcessId, why: &Stuck, log: &Path) {
         let name = log.file_stem().map_or("step".to_string(), |n| n.to_string_lossy().to_string());
         let pids: Vec<u32> = stacks::tree(root).iter().map(|p| p.pid()).collect();
@@ -1888,24 +1874,24 @@ mod tests {
         assert_eq!(parse_load("no numbers"), None);
     }
 
-    /// A stand-in for `throttle`: a directory is the lock (`mkdir`), a waiter prints who holds it as heavy does, the holder runs
+    /// A stand-in for `run`: a directory is the lock (`mkdir`), a waiter prints who holds it as heavy does, the holder runs
     /// its command with the lock held. Fake commands only (ER-14): no real build runs.
     #[cfg(unix)]
     mod slot {
         use super::*;
         use crate::pre_push::gates::Gate;
+        use paddock_ci_config::settings::PADDOCK_STAND_IN_RUN;
 
         /// `env` stands for another program that is put before the command.
         fn real(dir: &Path) -> RealExec {
             RealExec {
                 root: dir.to_path_buf(),
                 env: HashMap::from([
-                    ("PADDOCK_THROTTLE".to_string(), "env".to_string()),
+                    (PADDOCK_STAND_IN_RUN.name.to_string(), "env".to_string()),
                     ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
                 ]),
                 logs: dir.join("logs"),
                 stop: Arc::new(AtomicBool::new(false)),
-                built_throttle: Default::default(),
                 wrapper: crate::local_sccache::Lazy::off(),
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
@@ -2047,21 +2033,21 @@ mod tests {
             assert_eq!(decide(&other, &ex, &test_subject()).kind(), Kind::Passed);
         }
 
-        /// ER-43 (user decision 418): a push gate started inside a `throttle` slot (`./dev throttle -- ./dev check --pre-push`) hands every row the
-        /// holder marker, so a row's own `throttle run` runs inside the slot its parent holds instead of queueing behind it. The marker
+        /// ER-43 (user decision 418): a push gate started inside a `run` slot (`./dev run -- ./dev check --pre-push`) hands every row the
+        /// holder marker, so a row's own `run` runs inside the slot its parent holds instead of queueing behind it. The marker
         /// reached the rows only through the legacy `HEAVY_*` pattern; it is named by its own name now, in the PASS list and in CI's job
-        /// environment. The control: a variable the lists do not name (a stray `THROTTLE_OTHER`) does not reach a PASS row.
+        /// environment. The control: a variable the lists do not name (a stray `DEVKIT_RUN_OTHER`) does not reach a PASS row.
         #[test]
         fn a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in() {
             let d = tempfile::tempdir().unwrap();
             let mut ex = real(d.path());
-            ex.env.insert("THROTTLE_HELD".into(), "run1:4242".into());
-            ex.env.insert("THROTTLE_OTHER".into(), "x".into());
+            ex.env.insert("DEVKIT_RUN_HELD".into(), "run1:4242".into());
+            ex.env.insert("DEVKIT_RUN_OTHER".into(), "x".into());
             let pass = Gate {
                 heavy: false,
                 ..gate(
                     "clippy crates",
-                    r#"test "$THROTTLE_HELD" = run1:4242 && test -z "${THROTTLE_OTHER:-}""#,
+                    r#"test "$DEVKIT_RUN_HELD" = run1:4242 && test -z "${DEVKIT_RUN_OTHER:-}""#,
                 )
             };
             let row = decide(&pass, &ex, &test_subject());
@@ -2069,7 +2055,7 @@ mod tests {
             let ci = Gate {
                 heavy: false,
                 ci_env: true,
-                ..gate("tests crates", r#"test "$THROTTLE_HELD" = run1:4242"#)
+                ..gate("tests crates", r#"test "$DEVKIT_RUN_HELD" = run1:4242"#)
             };
             let row = decide(&ci, &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
@@ -2455,56 +2441,31 @@ mod tests {
             );
         }
 
-        fn git_in(d: &Path, args: &[&str]) {
-            let out = paddock_testkit::TestCommand::new("git").args(args).current_dir(d).output().unwrap();
-            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        }
-
-        /// A repository with the heavy tool's inputs committed, and a `cargo` that "builds" a fake heavy (a stand-in that records
-        /// its arguments and runs the gate's command), found first on the PATH of the run (ER-14: no real build).
-        fn repo_with_fake_cargo(d: &Path, cargo_ok: bool) -> RealExec {
-            let git = |args: &[&str]| git_in(d, args);
-            std::fs::create_dir_all(d.join("tools/throttle")).unwrap();
-            std::fs::write(d.join("tools/throttle/inputs.txt"), "tools/throttle\n").unwrap();
-            std::fs::write(d.join("tools/throttle/Cargo.toml"), "# fake\n").unwrap();
-            git(&["init", "-q"]);
-            git(&["add", "."]);
-            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]);
+        /// A machine whose `run` is a stand-in that records its arguments and runs the gate's command.
+        fn with_a_stand_in_for_run(d: &Path) -> RealExec {
+            use paddock_testkit::{Actions, Exec, StandIn};
             let bin = d.join("fakebin");
             std::fs::create_dir_all(&bin).unwrap();
-            let cargo = paddock_testkit::StandIn::new(&bin, "cargo");
-            let cargo = if cargo_ok {
-                use paddock_testkit::{Actions, Case, Exec, StandIn};
-                // What the build "makes": a heavy that answers `--version`, records its arguments and runs the gate's command.
-                let heavy = StandIn::new(&bin, "throttle")
-                    .answers(
-                        Actions::new()
-                            .appends_with(&d.join("heavy-calls").display().to_string(), "{{args}}\n")
-                            .execs(&Exec::call_arguments().after("--")),
-                    )
-                    .when(&Case::new().args_start_with(&["--version"]), Actions::new().stdout("heavy-fake"));
-                let target = "{flag_unquoted:build.target-dir=}";
-                cargo.answers(
+            let run = StandIn::new(&bin, "stand-in")
+                .answers(
                     Actions::new()
-                        .makes_dir(&format!("{target}/release"))
-                        .installs(&format!("{target}/release/throttle"), &heavy),
+                        .appends_with(&d.join("run-calls").display().to_string(), "{args}\n")
+                        .execs(&Exec::call_arguments().after("--")),
                 )
-            } else {
-                cargo.stderr("error[E0432]: unresolved import").exit(101)
-            };
-            cargo.install().unwrap();
-            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+                .install()
+                .unwrap();
             RealExec {
                 root: d.to_path_buf(),
                 env: HashMap::from([
-                    ("PATH".to_string(), path),
-                    ("PADDOCK_DEV_HOME".to_string(), d.join("home").display().to_string()),
+                    ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
                     ("HOME".to_string(), d.display().to_string()),
-                    ("PADDOCK_DEV_TARGET_DIR".to_string(), d.join("tgt").display().to_string()),
+                    (
+                        PADDOCK_STAND_IN_RUN.name.to_string(),
+                        format!("{} run pre-push --", run.program().display()),
+                    ),
                 ]),
                 logs: d.join("logs"),
                 stop: Arc::new(AtomicBool::new(false)),
-                built_throttle: Default::default(),
                 wrapper: crate::local_sccache::Lazy::off(),
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
@@ -2524,7 +2485,7 @@ mod tests {
                 "VITEST_MAX_WORKERS",
             ];
             let d = tempfile::tempdir().unwrap();
-            let mut ex = repo_with_fake_cargo(d.path(), true);
+            let mut ex = with_a_stand_in_for_run(d.path());
             let mut g = gate("clippy a", "");
             g.program = "cargo".into();
             g.heavy = true;
@@ -2550,7 +2511,7 @@ mod tests {
         #[test]
         fn a_cargo_gate_never_gets_the_build_folder_as_a_variable_and_compiles_through_the_wrapper_when_there_is_one() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = repo_with_fake_cargo(d.path(), true);
+            let mut ex = with_a_stand_in_for_run(d.path());
             let var = "CARGO_TARGET_DIR";
             ex.env.insert(var.into(), "/mine".into());
             let mut g = gate("clippy a", "");
@@ -2579,11 +2540,11 @@ mod tests {
             let sh = ex.call(&s, limits, &log, "pre-push-1-1").child_env(&ex.env);
             assert!(sh.iter().all(|(k, _)| k != "RUSTC_WRAPPER"), "{sh:?}");
             // A heavy gate names its row for heavy's history; a gate that does not go through heavy has no such variable.
-            assert!(sh.contains(&("THROTTLE_ROW".into(), "conformance".into())), "{sh:?}");
+            assert!(sh.contains(&("DEVKIT_RUN_ROW".into(), "conformance".into())), "{sh:?}");
             let mut light = gate("fmt crates", "true");
             light.heavy = false;
             let l = ex.call(&light, limits, &log, "pre-push-1-1").child_env(&ex.env);
-            assert!(l.iter().all(|(k, _)| k != "THROTTLE_ROW"), "{l:?}");
+            assert!(l.iter().all(|(k, _)| k != "DEVKIT_RUN_ROW"), "{l:?}");
         }
 
         /// A long push's log folder is never pruned under it: a folder whose owner (the pid that made it, with the time of the record)
@@ -2666,7 +2627,7 @@ mod tests {
         #[test]
         fn a_gate_that_hands_the_executor_a_build_folder_compiles_through_the_wrapper() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = repo_with_fake_cargo(d.path(), true);
+            let mut ex = with_a_stand_in_for_run(d.path());
             ex.wrapper = crate::local_sccache::Lazy::ready(crate::local_sccache::Ready {
                 bin: "/x/sccache".into(),
                 vars: vec![("RUSTC_WRAPPER".into(), "/x/sccache".into())],
@@ -2688,18 +2649,18 @@ mod tests {
             );
         }
 
-        /// A long row carries throttle's hang detector with its measured limit; a short row does not.
+        /// A long row carries `run`'s hang detector with its measured limit; a short row does not.
         #[test]
         fn a_long_row_carries_the_hang_detector_and_a_short_one_does_not() {
             let d = tempfile::tempdir().unwrap();
-            let ex = repo_with_fake_cargo(d.path(), true);
+            let ex = with_a_stand_in_for_run(d.path());
             for id in ["clippy a", "tests a", "conformance-tests", "member-audits", "clippy-windows a"] {
                 let g = gate(id, "echo ran");
                 assert!(decide(&g, &ex, &test_subject()).kind() == Kind::Passed);
             }
             let g = gate("fmt a", "echo ran");
             assert!(decide(&g, &ex, &test_subject()).kind() == Kind::Passed);
-            let calls = std::fs::read_to_string(d.path().join("heavy-calls")).unwrap();
+            let calls = std::fs::read_to_string(d.path().join("run-calls")).unwrap();
             let lines: Vec<&str> = calls.lines().collect();
             for l in &lines[..5] {
                 assert!(l.contains(" --stall "), "{l}");
@@ -2708,13 +2669,13 @@ mod tests {
         }
 
         /// The end is read from the typed end record the row's
-        /// `THROTTLE_END_FILE` names (`paddock_run::capture::RunEnd`, written by the real tool: `tools/throttle` tests/it/no_queue.rs).
+        /// `DEVKIT_RUN_END_FILE` names (`paddock_run::capture::RunEnd`, written by the real tool: crates/paddock-run, tests/program/no_queue.rs).
         /// The gate here writes it with the same writer. Controls: the same exit codes without a record are the row's own failure.
         #[test]
         fn a_hung_or_capped_row_is_read_from_the_end_record() {
             use paddock_run::capture::RunEnd;
             let d = tempfile::tempdir().unwrap();
-            let ex = repo_with_fake_cargo(d.path(), true);
+            let ex = with_a_stand_in_for_run(d.path());
             let end_path = |g: &Gate| ex.logs.join(format!("{}.end", log_name(&g.id)));
             let with_end = |id: &str, exit: i32, hung: bool| {
                 let end = RunEnd {
@@ -2726,7 +2687,7 @@ mod tests {
                     held_secs: None,
                 };
                 let line = end.record(&end_path(&gate(id, "")));
-                gate(id, &format!("printf '%s\\n' '{line}' > \"$THROTTLE_END_FILE\"; exit {exit}"))
+                gate(id, &format!("printf '%s\\n' '{line}' > \"$DEVKIT_RUN_END_FILE\"; exit {exit}"))
             };
             let hung = with_end("tests a", 81, true);
             let r = decide(&hung, &ex, &test_subject());
@@ -2739,7 +2700,7 @@ mod tests {
             // A row that ran busy to a normal end (or failed with another code) is judged by its own exit, never as hung.
             let busy = gate("tests a", "exit 0");
             assert_eq!(decide(&busy, &ex, &test_subject()).kind(), Kind::Passed);
-            // Controls: the row itself exits 81 or 80 and throttle wrote no record.
+            // Controls: the row itself exits 81 or 80 and `run` wrote no record.
             for code in [81, 80] {
                 let own = gate("tests a", &format!("exit {code}"));
                 assert_eq!(
@@ -2748,67 +2709,6 @@ mod tests {
                     "exit {code} without a record"
                 );
             }
-        }
-
-        #[test]
-        fn a_heavy_built_from_the_tree_carries_the_gate_and_is_cached_under_its_hash() {
-            let d = tempfile::tempdir().unwrap();
-            let ex = repo_with_fake_cargo(d.path(), true);
-            let g = gate("clippy a", "echo ran >> out.txt");
-            assert!(decide(&g, &ex, &test_subject()).kind() == Kind::Passed);
-            let calls = std::fs::read_to_string(d.path().join("heavy-calls")).unwrap();
-            assert!(
-                calls.contains("run --run-max ") && calls.contains(" pre-push-") && calls.contains(" -- "),
-                "{calls}"
-            );
-            assert!(d.path().join("out.txt").is_file(), "the gate's command ran under the built heavy");
-            let cached: Vec<_> = std::fs::read_dir(d.path().join("home/bin")).unwrap().flatten().collect();
-            assert!(
-                cached.len() == 1 && cached[0].file_name().to_string_lossy().starts_with("throttle-"),
-                "{cached:?}"
-            );
-            // The per-build folder is gone (not under the cache folder: the build folder is `PADDOCK_DEV_TARGET_DIR`).
-            let left: Vec<_> = std::fs::read_dir(d.path().join("tgt"))
-                .map(|r| r.flatten().collect())
-                .unwrap_or_default();
-            assert!(left.is_empty(), "the build folder was not removed: {left:?}");
-            assert!(!d.path().join("home").join("target-throttle-x").exists());
-            // A second run finds it in the cache: cargo is not needed.
-            std::fs::remove_file(d.path().join("fakebin/cargo")).unwrap();
-            let ex2 = RealExec {
-                built_throttle: Default::default(),
-                wrapper: crate::local_sccache::Lazy::off(),
-                env: ex.env.clone(),
-                root: ex.root.clone(),
-                logs: ex.logs.clone(),
-                stop: ex.stop.clone(),
-                watchdog: Arc::new(crate::pre_push::watchdog::Never),
-                row_cap: ROW_CAP,
-                state: ex.state.clone(),
-                test_tmp: ex.test_tmp.clone(),
-            };
-            assert!(decide(&g, &ex2, &test_subject()).kind() == Kind::Passed);
-        }
-
-        #[test]
-        fn a_heavy_that_will_not_build_is_not_measured_and_names_the_error() {
-            let d = tempfile::tempdir().unwrap();
-            let ex = repo_with_fake_cargo(d.path(), false);
-            let r = decide(&gate("clippy a", "true"), &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
-            let reason = r.reason();
-            assert!(reason.contains("unresolved import") && reason.contains("no `throttle`"), "{reason}");
-            assert!(r.next.contains("re-run"), "{}", r.next);
-        }
-
-        #[test]
-        fn heavy_off_without_the_test_variable_is_an_override_and_not_measured() {
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path());
-            ex.env.insert("PADDOCK_THROTTLE".into(), "off".into());
-            let r = decide(&gate("clippy a", "true"), &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
-            assert!(r.reason().contains("OVERRIDE SET"), "{}", r.reason());
         }
 
         /// A stand-in step (paddock-testkit's `StandIn`: no shell fixture) that prints one line and then sleeps `sleep` seconds.
@@ -3183,40 +3083,10 @@ mod tests {
             assert_eq!(run_limit_note(&other), "", "any other ending says nothing");
         }
 
-        /// Review (a): a build that timed out is not remembered as the answer for the whole run. The first call (a cargo that outlasts a
-        /// 1 s limit) is an error that names the timeout; the next call, with the cargo healthy again, builds and answers. A build that
-        /// failed for good (a compile error) IS remembered: the second call does not build again.
-        #[test]
-        fn a_heavy_build_that_timed_out_is_tried_again_and_one_that_failed_for_good_is_not() {
-            let d = tempfile::tempdir().unwrap();
-            let ex = repo_with_fake_cargo(d.path(), true);
-            // The fake cargo is a StandIn: its behaviour is the spec beside it. Swap in one that outlasts the limit, then put the
-            // healthy spec back.
-            let spec = d.path().join("fakebin/cargo.stand-in.json");
-            let good = std::fs::read_to_string(&spec).unwrap();
-            paddock_testkit::StandIn::new(&d.path().join("fakebin"), "cargo")
-                .sleeps(Duration::from_secs(20))
-                .install()
-                .unwrap();
-            let has = |p: &str| ex.has_tool(p);
-            let first = crate::heavy_tool::throttle_command_for(&ex.root, &ex.env, &has, &ex.built_throttle, Duration::from_secs(1));
-            assert!(first.as_ref().is_err_and(|e| e.contains("timed out")), "{first:?}");
-            assert!(ex.built_throttle.get().is_none(), "a timeout is not remembered");
-            std::fs::write(&spec, good).unwrap();
-            let second = crate::heavy_tool::throttle_command_for(&ex.root, &ex.env, &has, &ex.built_throttle, Duration::from_secs(600));
-            assert!(second.is_ok(), "the second call builds it: {second:?}");
-            // a deterministic failure is remembered for the run
-            let d2 = tempfile::tempdir().unwrap();
-            let bad = repo_with_fake_cargo(d2.path(), false);
-            let has2 = |p: &str| bad.has_tool(p);
-            let one = crate::heavy_tool::throttle_command_for(&bad.root, &bad.env, &has2, &bad.built_throttle, Duration::from_secs(600));
-            assert!(one.is_err() && bad.built_throttle.get().is_some(), "{one:?}");
-        }
-
         #[test]
         fn the_grace_beyond_the_row_cap_outlasts_the_stack_capture() {
             assert!(
-                CAP_GRACE >= crate::throttle::STACK_CAPTURE_LIMIT + Duration::from_secs(15),
+                CAP_GRACE >= crate::run_step::STACK_CAPTURE_LIMIT + Duration::from_secs(15),
                 "{CAP_GRACE:?}"
             );
             assert_eq!(own_run_limit(&gate("x", "true")), ROW_CAP + CAP_GRACE);
@@ -3226,8 +3096,7 @@ mod tests {
         fn heavy_off_still_runs_without_the_slot_for_hermetic_tests() {
             let d = tempfile::tempdir().unwrap();
             let mut ex = real(d.path());
-            ex.env.insert("PADDOCK_THROTTLE".into(), "off".into());
-            ex.env.insert(crate::throttle::TEST_THROTTLE_OFF.into(), "1".into());
+            ex.env.insert(PADDOCK_STAND_IN_RUN.name.into(), "off".into());
             ex.env.insert("PATH".into(), "/usr/bin:/bin".into());
             assert_eq!(decide(&gate("clippy a", "true"), &ex, &test_subject()).kind(), Kind::Passed);
         }

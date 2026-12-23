@@ -29,7 +29,6 @@ impl Repo {
             kind: paddock_run::programs::Work::Other,
             list: false,
             max_secs: 60,
-            heavy: false,
             root: Some(self.root().to_path_buf()),
         };
         extra(&mut args);
@@ -271,7 +270,6 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
         kind: paddock_run::programs::Work::Other,
         list: false,
         max_secs: 60,
-        heavy: false,
         root: Some(r.root().to_path_buf()),
     };
     args.max_secs = 5;
@@ -571,38 +569,6 @@ fn the_conformance_list_has_one_copy_the_contract() {
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
     assert!(!ci.contains("PADDOCK_CONFORMANCE_ARGS:"), "ci.yml sets no copy of the list");
-}
-
-#[cfg(unix)]
-#[test]
-fn heavy_puts_every_line_through_the_machine_wide_slot_and_refuses_without_one() {
-    let r = Repo::new("ui", &json(&["echo ran > out"]));
-    let slot_log = r.root().join("slot-log").display().to_string();
-    let wrap = paddock_testkit::StandIn::new(r.root(), "wrap")
-        .answers(
-            paddock_testkit::Actions::new()
-                .appends_with(&slot_log, "slot\n")
-                .execs(&paddock_testkit::Exec::call_arguments()),
-        )
-        .install()
-        .unwrap();
-    let wrap = wrap.program();
-    let (code, log) = r.run("ui", "checks", |a| a.heavy = true, &[("PADDOCK_THROTTLE", wrap.to_str().unwrap())]);
-    assert_eq!(code, 0, "{log}");
-    assert_eq!(
-        std::fs::read_to_string(r.root().join("slot-log")).unwrap().trim(),
-        "slot",
-        "the line went through the slot"
-    );
-    assert!(r.root().join("out").exists());
-    // No slot tool at all: refused with the next step, nothing runs (ER-33: not a silent pass without the slot).
-    let r = Repo::new("ui", &json(&["echo ran > out"]));
-    let (code, log) = r.run("ui", "checks", |a| a.heavy = true, &[("PATH", "/usr/bin:/bin")]);
-    assert_eq!(code, 1, "{log}");
-    assert!(
-        log.contains("::error::") && log.contains("Next step:") && !r.root().join("out").exists(),
-        "{log}"
-    );
 }
 
 #[test]

@@ -1,15 +1,15 @@
-//! Where throttle keeps its lock folder, and where an outside caller can say otherwise (user decision 2026-11-26: throttle decides
-//! its own folder, so no caller has to pass one).
+//! Where the state is kept, and where an outside caller can say otherwise.
 //!
-//! Precedence: (1) the environment, `THROTTLE_DIR`;
-//! (2) the `dir` key of the user's `config.toml`; (3) the per-user STATE folder of the platform. A process with no `HOME` (a launchd daemon
-//! with `UserName`, a service) finds the home through the user database. The core here is pure: the machine is the [`Host`].
+//! Precedence: (1) the environment, `DEVKIT_RUN_DIR`; (2) the `dir` key of the user's `config.toml`; (3) the folder of the program around it;
+//! (4) the per-user state folder of the platform. A process with no `HOME` (a launchd daemon with `UserName`, a service) finds the home
+//! through the user database. The core here is pure: the machine is the [`Host`].
 
+use crate::program::Around;
 use paddock_env::Os;
 use std::path::{Path, PathBuf};
 
-/// The folder the shell plock used on the agents' Mac: an old lock folder whose history is copied over once.
-pub const LEGACY_ROOT: &str = "/private/tmp/claude-501";
+/// The name of its folder among those of other programs.
+pub const FOLDER: &str = "devkit-run";
 
 /// The user's settings file, in [`config_file`]'s folder.
 pub const CONFIG_FILE: &str = "config.toml";
@@ -22,10 +22,12 @@ pub struct Host<'a> {
     pub user_home: &'a dyn Fn() -> Option<PathBuf>,
     /// A small text file's contents, if it can be read.
     pub read_file: &'a dyn Fn(&Path) -> Option<String>,
-    /// Whether the lock folder holds a run-time history file ([`crate::history::FILE`]).
-    pub has_history: &'a dyn Fn(&Path) -> bool,
-    /// The dev-targets folder (its `throttle` folder is an old lock folder), when the program derived one.
-    pub dev_targets: Option<PathBuf>,
+    /// The state folder of the program around it ([`crate::program::Around::state`]).
+    pub state: Option<PathBuf>,
+    /// Its folder of the run logs ([`crate::program::Around::runs`]).
+    pub runs: Option<PathBuf>,
+    /// Its earlier state folders ([`crate::program::Around::earlier`]).
+    pub earlier: Vec<PathBuf>,
 }
 
 impl Host<'static> {
@@ -35,13 +37,14 @@ impl Host<'static> {
             os: Os::Linux,
             user_home: &|| None,
             read_file: &|_| None,
-            has_history: &|_| false,
-            dev_targets: None,
+            state: None,
+            runs: None,
+            earlier: Vec::new(),
         }
     }
 
-    /// The real machine.
-    pub fn real(dev_targets: Option<PathBuf>) -> Host<'static> {
+    /// The real machine, with what `around` knows.
+    pub fn real(around: &Around) -> Host<'static> {
         Host {
             os: Os::current(),
             user_home: &crate::userdb::home_of_current_user,
@@ -50,8 +53,9 @@ impl Host<'static> {
                     .ok()
                     .filter(|t| t.len() <= 1 << 16)
             },
-            has_history: &|d| d.join(crate::history::FILE).is_file(),
-            dev_targets,
+            state: around.state.clone(),
+            runs: around.runs.clone(),
+            earlier: around.earlier.clone(),
         }
     }
 }
@@ -84,8 +88,8 @@ pub fn home(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Option<Pat
     absolute(get, host.os, key).or_else(|| (host.user_home)())
 }
 
-/// The per-user state folder: macOS `~/Library/Application Support/throttle`, Linux `$XDG_STATE_HOME/throttle` else `~/.local/state/throttle`,
-/// Windows `%LOCALAPPDATA%\throttle`. `None` when no home can be found.
+/// The per-user state folder: macOS `~/Library/Application Support/devkit-run`, Linux `$XDG_STATE_HOME/devkit-run` else `~/.local/state/devkit-run`,
+/// Windows `%LOCALAPPDATA%\devkit-run`. `None` when no home can be found.
 pub fn state_dir(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Option<PathBuf> {
     let base = match host.os {
         Os::MacOs => home(get, host)?.join("Library").join("Application Support"),
@@ -94,11 +98,11 @@ pub fn state_dir(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Optio
         Os::Windows => absolute(get, host.os, "LOCALAPPDATA")
             .or_else(|| home(get, host).map(|h| h.join("AppData").join("Local")))?,
     };
-    Some(base.join("throttle"))
+    Some(base.join(FOLDER))
 }
 
-/// The user's settings file: macOS `~/Library/Application Support/throttle/config.toml`, Linux `$XDG_CONFIG_HOME/throttle/config.toml` else
-/// `~/.config/throttle/config.toml`, Windows `%APPDATA%\throttle\config.toml`.
+/// The user's settings file: macOS `~/Library/Application Support/devkit-run/config.toml`, Linux `$XDG_CONFIG_HOME/devkit-run/config.toml` else
+/// `~/.config/devkit-run/config.toml`, Windows `%APPDATA%\devkit-run\config.toml`.
 pub fn config_file(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Option<PathBuf> {
     let base = match host.os {
         Os::MacOs => home(get, host)?.join("Library").join("Application Support"),
@@ -107,7 +111,7 @@ pub fn config_file(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Opt
         Os::Windows => absolute(get, host.os, "APPDATA")
             .or_else(|| home(get, host).map(|h| h.join("AppData").join("Roaming")))?,
     };
-    Some(base.join("throttle").join(CONFIG_FILE))
+    Some(base.join(FOLDER).join(CONFIG_FILE))
 }
 
 /// The `dir` key of a `config.toml`: a top-level string (`dir = "/x"` or `dir = '/x'`); comments, blank lines
@@ -182,20 +186,22 @@ pub enum Source {
     Env,
     /// The user's `config.toml`.
     ConfigFile(PathBuf),
+    /// The one of the program around it.
+    Around,
     /// The platform's per-user state folder.
     Default,
-    /// Nothing above worked (no home): `$TMPDIR/throttle-lock`.
+    /// Nothing above worked (no home): `$TMPDIR/devkit-run`.
     TempFallback,
 }
 
-/// The lock folder, how it was found, and what to tell the user about a settings file that could not be used.
+/// The state folder, how it was found, and what to tell the user about a settings file that could not be used.
 pub fn resolve_root(
     get: &dyn Fn(&str) -> Option<String>,
     host: &Host<'_>,
     warnings: &mut Vec<String>,
 ) -> (PathBuf, Source) {
     let first = |names: &[&str]| names.iter().find_map(|n| get(n).filter(|v| !v.is_empty()));
-    if let Some(v) = first(&["THROTTLE_DIR"]) {
+    if let Some(v) = first(&["DEVKIT_RUN_DIR"]) {
         return (PathBuf::from(v), Source::Env);
     }
     if let Some(file) = config_file(get, host)
@@ -207,43 +213,30 @@ pub fn resolve_root(
             Err(e) => warnings.push(format!("{}: {e}; using the default folder", file.display())),
         }
     }
+    if let Some(dir) = &host.state {
+        return (dir.clone(), Source::Around);
+    }
     if let Some(dir) = state_dir(get, host) {
         return (dir, Source::Default);
     }
     let base = first(&["TMPDIR", "TEMP"]).unwrap_or_else(|| "/tmp".into());
-    (
-        PathBuf::from(base).join("throttle-lock"),
-        Source::TempFallback,
-    )
+    (PathBuf::from(base).join("devkit-run"), Source::TempFallback)
 }
 
-/// The old lock folder whose history moves to `root`: `THROTTLE_MOVED_FROM`, else `<dev-targets>/throttle`, else [`LEGACY_ROOT`], the first
-/// that is another folder than `root` and holds a history. The reader copies it once ([`crate::history::History::moved`]). The machine's
-/// old folders are read only when the folder is the default or the config file's: a caller that names the folder in the environment (a
-/// test, a CI job) never reads the machine's old one (ER-14).
-pub fn moved_from(
-    get: &dyn Fn(&str) -> Option<String>,
-    host: &Host<'_>,
-    root: &Path,
-    source: &Source,
-) -> Option<PathBuf> {
-    if let Some(v) = get("THROTTLE_MOVED_FROM").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(v));
-    }
+/// The earlier state folders whose history goes on in `root`. None where the environment names the folder: a caller that names it (a test, a
+/// CI job) never reads the machine's older ones (ER-14).
+pub fn earlier(host: &Host<'_>, root: &Path, source: &Source) -> Vec<PathBuf> {
     if matches!(source, Source::Env | Source::TempFallback) {
-        return None;
+        return Vec::new();
     }
-    let candidates = host
-        .dev_targets
+    host.earlier
         .iter()
-        .map(|d| d.join("throttle"))
-        .chain(std::iter::once(PathBuf::from(LEGACY_ROOT)));
-    candidates
-        .filter(|c| c != root)
-        .find(|c| (host.has_history)(c))
+        .filter(|e| *e != root)
+        .cloned()
+        .collect()
 }
 
-// The cases are Unix path text (`/h`, `/Users/u`, XDG values): `Path::is_absolute` reads them as absolute only on Unix, where throttle's
+// The cases are Unix path text (`/h`, `/Users/u`, XDG values): `Path::is_absolute` reads them as absolute only on Unix, where `run`'s
 // tests run (C171: a Unix-only case sits behind `cfg(unix)`).
 #[cfg(test)]
 #[cfg(unix)]
@@ -267,8 +260,7 @@ mod tests {
             os,
             user_home,
             read_file: read,
-            has_history: &|_| false,
-            dev_targets: None,
+            ..Host::none()
         }
     }
 
@@ -285,29 +277,29 @@ mod tests {
         assert_eq!(
             (d, s),
             (
-                PathBuf::from("/Users/u/Library/Application Support/throttle"),
+                PathBuf::from("/Users/u/Library/Application Support/devkit-run"),
                 Source::Default
             )
         );
         assert_eq!(
             root_of(&m, &host(Os::Linux, none, nofile)).0,
-            PathBuf::from("/Users/u/.local/state/throttle")
+            PathBuf::from("/Users/u/.local/state/devkit-run")
         );
         let m2 = env(&[("HOME", "/h"), ("XDG_STATE_HOME", "/xs")]);
         assert_eq!(
             root_of(&m2, &host(Os::Linux, none, nofile)).0,
-            PathBuf::from("/xs/throttle")
+            PathBuf::from("/xs/devkit-run")
         );
         let relative = env(&[("HOME", "/h"), ("XDG_STATE_HOME", "rel")]);
         assert_eq!(
             root_of(&relative, &host(Os::Linux, none, nofile)).0,
-            PathBuf::from("/h/.local/state/throttle"),
+            PathBuf::from("/h/.local/state/devkit-run"),
             "a relative XDG value is ignored"
         );
         let win = env(&[("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local")]);
         assert_eq!(
             root_of(&win, &host(Os::Windows, none, nofile)).0,
-            PathBuf::from("C:\\Users\\u\\AppData\\Local").join("throttle")
+            PathBuf::from("C:\\Users\\u\\AppData\\Local").join("devkit-run")
         );
     }
 
@@ -315,7 +307,7 @@ mod tests {
     fn precedence_is_the_environment_then_the_config_file_then_the_default() {
         let none = &|| None;
         let file = &|p: &Path| {
-            p.ends_with("throttle/config.toml")
+            p.ends_with("devkit-run/config.toml")
                 .then(|| "dir = \"/from/config\"\n".to_string())
         };
         let h = host(Os::Linux, none, file);
@@ -324,11 +316,11 @@ mod tests {
             root_of(&m, &h),
             (
                 PathBuf::from("/from/config"),
-                Source::ConfigFile(PathBuf::from("/h/.config/throttle/config.toml"))
+                Source::ConfigFile(PathBuf::from("/h/.config/devkit-run/config.toml"))
             )
         );
         // The environment wins over the file; the names of the tool that is gone say nothing.
-        let m = env(&[("HOME", "/h"), ("THROTTLE_DIR", "/e1")]);
+        let m = env(&[("HOME", "/h"), ("DEVKIT_RUN_DIR", "/e1")]);
         assert_eq!(root_of(&m, &h), (PathBuf::from("/e1"), Source::Env));
         let m = env(&[("HOME", "/h"), ("PLOCK_DIR", "/e2")]);
         assert_eq!(root_of(&m, &h).0, PathBuf::from("/from/config"));
@@ -336,7 +328,7 @@ mod tests {
         let nofile = &|_: &Path| None;
         assert_eq!(
             root_of(&env(&[("HOME", "/h")]), &host(Os::Linux, none, nofile)).0,
-            PathBuf::from("/h/.local/state/throttle")
+            PathBuf::from("/h/.local/state/devkit-run")
         );
     }
 
@@ -348,13 +340,13 @@ mod tests {
         assert_eq!(
             (d, s),
             (
-                PathBuf::from("/Users/runner/Library/Application Support/throttle"),
+                PathBuf::from("/Users/runner/Library/Application Support/devkit-run"),
                 Source::Default
             )
         );
         // The config file is looked up under the same home.
         let file = &|p: &Path| {
-            (p == Path::new("/Users/runner/Library/Application Support/throttle/config.toml"))
+            (p == Path::new("/Users/runner/Library/Application Support/devkit-run/config.toml"))
                 .then(|| "dir = '/cfg'".to_string())
         };
         assert_eq!(
@@ -365,7 +357,7 @@ mod tests {
         for bad in ["", "rel"] {
             assert_eq!(
                 root_of(&env(&[("HOME", bad)]), &host(Os::MacOs, db, nofile)).0,
-                PathBuf::from("/Users/runner/Library/Application Support/throttle")
+                PathBuf::from("/Users/runner/Library/Application Support/devkit-run")
             );
         }
         // No home anywhere: the temp fallback, never a panic.
@@ -373,7 +365,7 @@ mod tests {
         let m = env(&[("TMPDIR", "/t")]);
         assert_eq!(
             root_of(&m, &host(Os::MacOs, none, nofile)),
-            (PathBuf::from("/t/throttle-lock"), Source::TempFallback)
+            (PathBuf::from("/t/devkit-run"), Source::TempFallback)
         );
     }
 
@@ -423,7 +415,7 @@ mod tests {
         let (d, s) = resolve_root(&|k| m.get(k).cloned(), &h, &mut w);
         assert_eq!(
             (d, s),
-            (PathBuf::from("/h/.local/state/throttle"), Source::Default)
+            (PathBuf::from("/h/.local/state/devkit-run"), Source::Default)
         );
         assert!(
             w.len() == 1 && w[0].contains("config.toml") && w[0].contains("absolute"),
@@ -432,48 +424,31 @@ mod tests {
     }
 
     #[test]
-    fn the_old_folder_is_named_only_when_it_has_a_history_and_is_another_folder() {
-        let has = &|d: &Path| d == Path::new("/dt/throttle") || d == Path::new(LEGACY_ROOT);
+    fn the_folder_of_the_program_around_it_stands_between_the_settings_and_the_default() {
         let mut h = Host::none();
-        h.has_history = has;
-        h.dev_targets = Some(PathBuf::from("/dt"));
-        let get = &|_: &str| None;
-        let d = &Source::Default;
+        h.state = Some(PathBuf::from("/around"));
+        let home = env(&[("HOME", "/h")]);
         assert_eq!(
-            moved_from(get, &h, Path::new("/new"), d),
-            Some(PathBuf::from("/dt/throttle"))
+            root_of(&home, &h),
+            (PathBuf::from("/around"), Source::Around)
         );
+        let named = env(&[("HOME", "/h"), ("DEVKIT_RUN_DIR", "/e")]);
+        assert_eq!(root_of(&named, &h).1, Source::Env);
+        h.read_file = &|_| Some("dir = '/cfg'".into());
+        assert_eq!(root_of(&home, &h).0, PathBuf::from("/cfg"));
+    }
+
+    #[test]
+    fn an_earlier_folder_is_read_unless_the_environment_names_the_folder() {
+        let mut h = Host::none();
+        h.earlier = vec![PathBuf::from("/old"), PathBuf::from("/older")];
+        let of = |root: &str, s: &Source| earlier(&h, Path::new(root), s);
+        assert_eq!(of("/new", &Source::Around), h.earlier);
         assert_eq!(
-            moved_from(get, &h, Path::new("/dt/throttle"), d),
-            Some(PathBuf::from(LEGACY_ROOT)),
+            of("/old", &Source::Default),
+            [PathBuf::from("/older")],
             "the folder itself did not move"
         );
-        h.dev_targets = None;
-        assert_eq!(
-            moved_from(get, &h, Path::new("/new"), d),
-            Some(PathBuf::from(LEGACY_ROOT))
-        );
-        assert_eq!(moved_from(get, &h, Path::new(LEGACY_ROOT), d), None);
-        let cf = &Source::ConfigFile(PathBuf::from("/c"));
-        assert_eq!(
-            moved_from(get, &h, Path::new("/new"), cf),
-            Some(PathBuf::from(LEGACY_ROOT))
-        );
-        assert_eq!(
-            moved_from(get, &h, Path::new("/new"), &Source::Env),
-            None,
-            "a folder named in the environment reads no old folder"
-        );
-        let h2 = Host::none();
-        assert_eq!(
-            moved_from(get, &h2, Path::new("/new"), d),
-            None,
-            "no history anywhere: nothing is read"
-        );
-        let named = &|k: &str| (k == "THROTTLE_MOVED_FROM").then(|| "/named".to_string());
-        assert_eq!(
-            moved_from(named, &h2, Path::new("/new"), &Source::Env),
-            Some(PathBuf::from("/named"))
-        );
+        assert!(of("/new", &Source::Env).is_empty());
     }
 }

@@ -13,40 +13,6 @@ const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
 const conf = (v) => JSON.stringify({ version: v });
 
-// throttle-vX.Y.Z publishes the tool (throttle-release.yml): its version source is tools/throttle/Cargo.toml, not an app folder.
-test('a throttle-v tag is checked against the version of tools/throttle/Cargo.toml', () => {
-  const cargo = 'tools/throttle/Cargo.toml';
-  const toml = (v) => `[package]\nname = "throttle"\nversion = "${v}"\n`;
-  assert.equal(checkVersion('throttle', 'throttle-v0.2.0', files({ [cargo]: toml('0.2.0') })), '0.2.0');
-  assert.throws(() => checkVersion('throttle', 'throttle-v0.2.0', files({ [cargo]: toml('0.1.0') })), /says 0\.2\.0, tools\/throttle\/Cargo\.toml says 0\.1\.0/);
-  assert.throws(() => checkVersion('throttle', 'throttle-v0.2.0', files({})), /tools\/throttle\/Cargo\.toml is missing/);
-  assert.equal(gateWorkflow('throttle', files({})), 'ci.yml');
-  // The release workflow, read through the workflow accessor (not by text): it runs on that tag only, builds the four targets, attaches
-  // SHA256SUMS through the release script, keeps its notes out of the assets (the core crate goes out with the other crates, publish.yml).
-  const wf = loadWorkflow('throttle-release.yml');
-  assert.deepEqual(wf.on?.push?.tags ?? wf.true?.push?.tags, ['throttle-v*']);
-  const targets = ['build-linux', 'build-host'].flatMap((id) => (wf.jobs[id].strategy.matrix.include ?? []).map((m) => m.target)).sort();
-  assert.deepEqual(targets, ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']);
-  const run = (id) => (wf.jobs[id].steps ?? []).map((s) => s.run ?? '').join('\n');
-  assert.match(run('release'), /sha256sum throttle-\* > SHA256SUMS/);
-  assert.match(run('release'), /conformance\/release\/publish\.mjs .*--dir release\b/);
-  assert.doesNotMatch(run('release'), /release\/NOTES\.md/, 'the notes are not an uploaded asset');
-  // `deny` is the strict dependency check of a throttle tag (user decision 569): a failed, skipped or cancelled one publishes nothing.
-  assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host', 'deny']);
-  assert.match(run('deny'), /cargo deny check$/m);
-  assert.equal(wf.jobs.release.if, undefined, 'release runs only when every need succeeded');
-  assert.equal(wf.jobs.crate, undefined, 'the crate paddock-run is published by a v* tag, not by this workflow');
-  // Every build job checks the compiler against the pin right before it builds: the step before `cargo build` is `./dev ci rust-pin`.
-  for (const id of ['build-linux', 'build-host']) {
-    const steps = wf.jobs[id].steps;
-    const at = steps.findIndex((s) => /cargo build --release --locked/.test(s.run ?? ''));
-    assert.ok(at > 0, `${id} builds`);
-    assert.match(steps[at - 1].run ?? '', /^\.\/dev ci rust-pin$/, `${id}: the compiler is checked right before the build`);
-    assert.ok(steps.findIndex((s) => /setup-rust/.test(s.uses ?? '')) < at - 1, `${id}: setup-rust settles the toolchain before the check`);
-  }
-  assert.ok(!(wf.jobs['build-host'].steps ?? []).some((s) => /Cross linker/.test(s.name ?? '')), 'no dead cross-linker step on the host jobs');
-});
-
 test('tag names: <app>-vX.Y.Z and vX.Y.Z, nothing else', () => {
   assert.deepEqual(parseTag('pitcrew-v1.2.3'), { app: 'pitcrew', version: '1.2.3' });
   assert.deepEqual(parseTag('shell-demo-v0.1.0-rc.1'), { app: 'shell-demo', version: '0.1.0-rc.1' });
@@ -194,18 +160,14 @@ test('a product tag also needs a full green run of its release workflow on that 
 });
 
 test('a release whose job unpacks other jobs\' artifacts beside its token is refused, read from the commit being tagged', async () => {
-  const c = 'tools/throttle/Cargo.toml';
-  const withActions = (o) => (p) => o[p] ?? (p.startsWith('.gitea/actions/') ? readFileSync(join(PADDOCK, p), 'utf8') : null);
-  const ask = (text, o = {}) =>
-    runChecks(world({ tag: 'throttle-v0.2.0', read: withActions({ [c]: '[package]\nname = "throttle"\nversion = "0.2.0"\n', '.gitea/workflows/throttle-release.yml': text }), ...o }));
-  const real = readFileSync(join(PADDOCK, '.gitea/workflows/throttle-release.yml'), 'utf8');
-  // Today's file unpacks; once it is repaired (fix/release-downloads) the added line stands for the old one.
-  const old = `${real}\n      - uses: ChristopherHX/gitea-download-artifact@${'a'.repeat(40)} # v4\n`;
-  const bad = (await ask(old)).filter((x) => !x.ok);
+  const ask = (text) => {
+    const w = world();
+    return runChecks({ ...w, read: (p) => (p === '.gitea/workflows/dyno.yml' ? text : w.read(p)) });
+  };
+  const bad = (await ask(`${CLEAN}      - uses: ChristopherHX/gitea-download-artifact@${'a'.repeat(40)} # v4\n`)).filter((x) => !x.ok);
   assert.deepEqual(bad.map((x) => x.name), ['the release unpacks no artifact']);
-  assert.match(bad[0].detail, /throttle-release\.yml, job release: ChristopherHX\/gitea-download-artifact@.*Missing at this commit: .*fix\/release-downloads.*tag a commit that has it/);
-  const repaired = old.split('\n').filter((l) => !/uses: .*download-artifact@/.test(l)).join('\n');
-  assert.ok((await ask(`${repaired}\n# gitea-download-artifact@ in a comment\n`)).every((x) => x.ok));
+  assert.match(bad[0].detail, /dyno\.yml, job \w+: ChristopherHX\/gitea-download-artifact@.*Missing at this commit: .*tag a commit that has it/);
+  assert.ok((await ask(`${CLEAN}# gitea-download-artifact@ in a comment\n`)).every((x) => x.ok));
 });
 
 test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {

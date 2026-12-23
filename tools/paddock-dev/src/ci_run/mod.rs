@@ -16,7 +16,7 @@
 //! (`--max-secs`, a line's whole process tree is ended at the limit through `paddock_proc`), a phase that does not exist is an error,
 //! and a Ctrl+C or SIGTERM ends the running line's tree. The conformance project's `conformance` field becomes
 //! `PADDOCK_CONFORMANCE_ARGS` (the JavaScript host's list) and `PADDOCK_CONFORMANCE_RUST_ARGS` (the Rust host's) for every line (the one copy of the check list). `E2E_INDEX` is derived from `E2E_SHARD` (`i/N`
-//! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before). `--heavy` puts each line through the machine-wide slot (ER-24), as the pre-push gate does.
+//! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before).
 
 pub mod contract;
 pub mod select;
@@ -54,9 +54,6 @@ pub struct RunArgs {
     /// The most seconds one line may run before its process tree is ended.
     #[arg(long, default_value_t = DEFAULT_MAX_SECS)]
     pub max_secs: u64,
-    /// Run every line through `throttle` (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH.
-    #[arg(long)]
-    pub heavy: bool,
     /// What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other.
     #[arg(long, value_parser = work, default_value = "other")]
     pub kind: Work,
@@ -267,14 +264,6 @@ pub fn run_with(
         print_lines(&lines, out);
         return 0;
     }
-    let heavy = if args.heavy { throttle_prefix(env) } else { Vec::new() };
-    if args.heavy && heavy.is_empty() {
-        return fail(
-            out,
-            "--heavy asked for the machine-wide slot, but neither PADDOCK_THROTTLE nor `throttle` is available".into(),
-            "install tools/throttle (`cargo install --path tools/throttle --locked`), or run without --heavy",
-        );
-    }
     let recorder = records(&|name| env.get(name).cloned(), &root);
     let job = Job {
         root: &root,
@@ -282,11 +271,7 @@ pub fn run_with(
         stop,
         recorder: recorder.as_deref(),
     };
-    execute(args, &job, &lines, &heavy, out)
-}
-
-fn throttle_prefix(env: &HashMap<String, String>) -> Vec<String> {
-    crate::throttle::throttle_prefix(env, &|p| crate::pathfind::on_path(env, p))
+    execute(args, &job, &lines, out)
 }
 
 /// The lines, one per line with the folder each runs in (`--list`).
@@ -301,7 +286,7 @@ pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
 
 /// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
 /// the run in its messages).
-pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], heavy: &[String], out: &mut dyn Write) -> i32 {
+pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut dyn Write) -> i32 {
     let Job { root, env, stop, recorder } = *job;
     let started = Instant::now();
     let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
@@ -347,7 +332,6 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], heavy: &[St
         let shell = Shell {
             dir: &dir,
             env,
-            heavy,
             max_secs: args.max_secs,
             stop,
         };
@@ -414,14 +398,12 @@ pub fn with_build_folder(line: &str, folder: &str) -> String {
     format!("{PREFIX} --config '{value}'{rest}")
 }
 
-/// The command that runs one line: `bash -euo pipefail -c <text>` behind the heavy prefix, in `dir`, with the job's environment.
+/// The command that runs one line: `bash -euo pipefail -c <text>`, in `dir`, with the job's environment.
 /// `env` is the whole environment; the one clearing function keeps its restricting variables as the job has them (ER-47) before
 /// the rest is set.
-fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[String]) -> std::process::Command {
-    let mut argv: Vec<String> = heavy.to_vec();
-    argv.extend(["bash", "-euo", "pipefail", "-c", text].map(String::from));
-    let mut cmd = paddock_proc::command(&argv[0]);
-    cmd.args(&argv[1..]).current_dir(dir);
+fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>) -> std::process::Command {
+    let mut cmd = paddock_proc::command("bash");
+    cmd.args(["-euo", "pipefail", "-c", text]).current_dir(dir);
     paddock_env::clear_env_from(&mut cmd, &[], |k| env.get(k).map(std::ffi::OsString::from));
     cmd.envs(env);
     // The prompt policy last (ER-47, named: paddock_env::command::no_prompts): no standard input, no toolchain auto-install.
@@ -433,7 +415,6 @@ fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[
 struct Shell<'a> {
     dir: &'a Path,
     env: &'a HashMap<String, String>,
-    heavy: &'a [String],
     max_secs: u64,
     stop: &'a Arc<AtomicBool>,
 }
@@ -444,8 +425,8 @@ impl Shell<'_> {
     fn run_line(&self, text: &str, recorded: Option<(&dyn Records, Title, Work)>, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
         let _ = out.flush();
-        let (heavy, limit) = crate::throttle::bounded(self.heavy, Duration::from_secs(self.max_secs));
-        let cmd = line_command(text, self.dir, self.env, &heavy);
+        let limit = Duration::from_secs(self.max_secs);
+        let cmd = line_command(text, self.dir, self.env);
         let start = Instant::now();
         let (code, how) = match recorded {
             Some((recorder, title, work)) => {
@@ -525,7 +506,7 @@ mod line_command_tests {
         env.insert("PATH".into(), "/bin".into());
         env.insert("PADDOCK_DEV_DOWNLOAD".into(), "0".into());
         env.insert("CARGO_NET_OFFLINE".into(), "true".into());
-        let cmd = line_command("echo hi", Path::new("."), &env, &[]);
+        let cmd = line_command("echo hi", Path::new("."), &env);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
@@ -542,7 +523,7 @@ mod line_command_tests {
         // The job's own environment says rustup may install: the policy still pins the ban (a caller opts in on the command).
         let mut env: HashMap<String, String> = HashMap::new();
         env.insert("RUSTUP_AUTO_INSTALL".into(), "1".into());
-        let cmd = line_command("cat; echo done", Path::new("."), &env, &[]);
+        let cmd = line_command("cat; echo done", Path::new("."), &env);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))

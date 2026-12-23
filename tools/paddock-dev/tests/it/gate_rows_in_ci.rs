@@ -1,6 +1,6 @@
 //! A gate row leaves the required local set (`--set fast`) only when it names a CI job and step that runs the same thing for the same
 //! reach (ER-33, ER-42; user decision 550, branch `perf/land-on-ci-verdict`): the slow rows are the host tests CI runs, and a row CI does
-//! not run (`text-audits`, `member-audits`, `goldens`, the tests of `tools/throttle` whose macOS branch runs nowhere else) stays local.
+//! not run (`text-audits`, `member-audits`, `goldens`) stays local.
 //! The homes are read from `.gitea/workflows/ci.yml` through the YAML parser, never a text match.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::gate_rows::{self, CI_HOMES, CiHome, LANDING_CI_HOMES};
@@ -70,9 +70,8 @@ fn a_row_is_slow_only_where_ci_runs_the_same_thing() {
     for id in ["tests", "tests crates", "tests tools/paddock-dev", "tests apps/dyno"] {
         assert!(gate_rows::is_slow(id), "{id}");
     }
-    // CI runs nothing for these (an inactive app's tests, the audits, the generators, throttle's macOS branch): they stay required locally.
+    // CI runs nothing for these (an inactive app's tests, the audits, the generators): they stay required locally.
     for id in [
-        "tests tools/throttle",
         "text-audits apps/pitwall",
         "member-audits",
         "goldens",

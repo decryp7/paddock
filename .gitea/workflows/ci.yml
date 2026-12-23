@@ -407,11 +407,6 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: ../../dev ci step --name "Clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
 
-      - uses: ./.gitea/actions/fetch-tool-deps
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        with:
-          root: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
-
       - name: Tests
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
@@ -490,6 +485,27 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: ../../dev ci step --name "Deny" --kind check -- cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+
+      # ./dev is built with a plain Rust toolchain: no GTK -sys crate may reach it through the shared crates (the workspace hack once pulled
+      # gtk-sys into paddock-proc on x86_64 Linux, so the build needed GTK headers). Read from the dependency graph for the Linux target, so
+      # it holds on an image that happens to have GTK installed.
+      - name: No GTK in the Linux build
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: |
+          tree=$(../../dev ci step --name "No GTK in the Linux build" --kind check -- cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build --prefix none) || {
+            echo "::error::cargo tree failed for tools/paddock-dev (see the lines above). Run it there with the same arguments."; exit 1; }
+          # ER-33: the probe must be able to see the thing: ./dev links paddock-proc, where the hack's GTK crates arrived. A here-string, not
+          # a pipe into `grep -q` (which stops at its first match and, under `pipefail`, can turn the writer's SIGPIPE into a failure); on a
+          # miss the first lines of the graph are printed, so a broken probe says what it saw (ER-27).
+          grep '^paddock-proc ' <<<"$tree" >/dev/null || {
+            sed -n '1,5p' <<<"$tree" >&2
+            echo "::error::check broken: the dependency graph of tools/paddock-dev has no paddock-proc, so a GTK crate there would not be seen."; exit 1; }
+          hits=$(echo "$tree" | grep -E '^(gtk|gdk|gio|glib|gobject|pango|cairo|atk|gdk-pixbuf|soup|webkit2gtk|javascriptcore-rs)[a-z0-9-]*-(sys|sys-rs) ' | sort -u || true)
+          if [ -n "$hits" ]; then
+            echo "::error::tools/paddock-dev depends on GTK -sys crates on x86_64 Linux: $(echo "$hits" | tr '\n' ' '). Add them to crates/.config/hakari.toml traversal-excludes, run cargo hakari generate and refresh the lockfiles."; exit 1
+          fi
+          echo "tools/paddock-dev: no GTK -sys crate in the x86_64 Linux graph"
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -1635,8 +1651,8 @@ jobs:
         with:
           mode: remove
 
-  # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
-  # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan
+  # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9,
+  # audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan
   # stays a job of its own that no plan output can switch off (scripts/gitleaks-config.test.mjs).
   # Each check is a step that runs when its own job ran before, and a failed check does not skip the next (`!cancelled()`). Last in
   # the file, so it starts after the long jobs (see paddock-dev's comment).
@@ -1649,10 +1665,8 @@ jobs:
   #    an advisory this change adds fails. `./dev audit compare` audits the merge base's lockfiles with the same tools (no list is kept,
   #    ER-46). The repository variable PADDOCK_AUDIT_ENFORCE is 1 (read on the server 2026-12-23), so it blocks like the plain audit steps of the
   #    other jobs. It runs on every event, as its job did.
-  #  - The heavy tool (tools/throttle): the machine-wide heavy-step lock. Its own Cargo workspace, when the plan marks `tools`; a Linux
-  #    container, so no build-folder action (the build folder is tools/throttle/target in the container, git-ignored).
   quick:
-    name: quick checks (C99, audit, heavy tool)
+    name: quick checks (C99, audit)
     needs: [plan]
     if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
     runs-on: ubuntu-latest
@@ -1717,64 +1731,6 @@ jobs:
           if [ "${PADDOCK_AUDIT_ENFORCE:-}" = "1" ]; then enforce=(--enforce); fi
           ./dev audit compare --base "$PADDOCK_BASE_REF" ${enforce[@]+"${enforce[@]}"}
 
-      - name: heavy tool, lockfile is current
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
-        working-directory: tools/throttle
-        run: |
-          ../../dev ci step --name "heavy tool, lockfile is current" --kind check -- cargo metadata --locked --format-version 1 > /dev/null || {
-            echo "::error::tools/throttle/Cargo.lock is stale, run cargo update -w in tools/throttle and commit it"; exit 1; }
-
-      - name: heavy tool, format
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
-        working-directory: tools/throttle
-        run: ../../dev ci step --name "heavy tool, format" --kind check -- cargo fmt --check
-
-      - name: heavy tool, clippy
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
-        working-directory: tools/throttle
-        run: ../../dev ci step --name "heavy tool, clippy" --kind check -- cargo clippy --all-targets --locked -- -D warnings
-
-      - name: heavy tool, tests
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
-        working-directory: tools/throttle
-        run: ../../dev ci step --name "heavy tool, tests" --kind test -- cargo nextest run --profile ci --locked --no-fail-fast
-
-      - name: heavy tool, deny
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
-        working-directory: tools/throttle
-        run: ../../dev ci step --name "heavy tool, deny" --kind check -- cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
-
-      # The tool builds with a plain Rust toolchain: no GTK -sys crate may reach it through the shared crates (the workspace
-      # hack once pulled gtk-sys into paddock-proc on x86_64 Linux, so `cargo install` of heavy needed GTK headers). The
-      # check reads the dependency graph for the Linux target, so it holds on an image that happens to have GTK installed.
-      - name: heavy tool, no GTK in its Linux build
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
-        working-directory: .
-        run: |
-          # bash -e -o pipefail: every command that may legitimately fail is handled by hand. grep exits 1 when it finds nothing,
-          # which is the success case here.
-          rc=0
-          for tool in throttle; do
-            tree=$(cd "tools/$tool" && ../../dev ci step --name "heavy tool, no GTK" --kind check -- cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build --prefix none) || {
-              echo "::error::cargo tree failed for tools/$tool (see the lines above). Run it in tools/$tool with the same arguments."
-              rc=1; continue; }
-            # ER-33: the probe must be able to see the thing. The tool links paddock-proc, where the hack's GTK crates arrived.
-            # A here-string, not a pipe into `grep -q` (which stops at its first match and, under `pipefail`, can turn the writer's SIGPIPE into a
-            # failure); on a miss the first lines of the graph are printed, so a broken probe says what it saw (ER-27).
-            grep '^paddock-proc ' <<<"$tree" >/dev/null || {
-              sed -n '1,5p' <<<"$tree" >&2
-              echo "::error::check broken: the dependency graph of tools/$tool has no paddock-proc, so a GTK crate there would not be seen."
-              rc=1; continue; }
-            hits=$(echo "$tree" | grep -E '^(gtk|gdk|gio|glib|gobject|pango|cairo|atk|gdk-pixbuf|soup|webkit2gtk|javascriptcore-rs)[a-z0-9-]*-(sys|sys-rs) ' | sort -u || true)
-            if [ -n "$hits" ]; then
-              echo "::error::tools/$tool depends on GTK -sys crates on x86_64 Linux: $(echo "$hits" | tr '\n' ' '). Add them to crates/.config/hakari.toml traversal-excludes, run cargo hakari generate and refresh the lockfiles."
-              rc=1
-            else
-              echo "tools/$tool: no GTK -sys crate in the x86_64 Linux graph"
-            fi
-          done
-          exit "$rc"
-
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
@@ -1782,6 +1738,6 @@ jobs:
       - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          job-name: quick checks (C99, audit, heavy tool)
+          job-name: quick checks (C99, audit)
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}

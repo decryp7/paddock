@@ -389,44 +389,6 @@ mod tests {
         assert!(parse_log(&verdict_line("", "r", &Verdict::Passed), "").is_empty());
     }
 
-    /// The first live run (10464, 2026-12-17) failed `tests tools/paddock-dev` on four tests, two of them only because the job did not run
-    /// the step CI's own paddock-dev job runs before its tests: `cargo fetch --locked` in `tools/throttle`, whose registry crate the offline
-    /// metadata tests need. A remote row must start from the same prerequisites as the job CI runs (ER-49: one verdict).
-    #[test]
-    fn the_gate_job_runs_the_prerequisite_steps_the_ci_job_of_the_same_tests_runs() {
-        use yaml_rust2::YamlLoader;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        // A step is a `run` line or the shared action that holds it (`fetch-tool-deps`, ER-22).
-        let steps_of = |file: &str, job: &str| -> Vec<String> {
-            let text = std::fs::read_to_string(root.join(".gitea/workflows").join(file)).unwrap();
-            let docs = YamlLoader::load_from_str(&text).unwrap();
-            docs[0]["jobs"][job]["steps"]
-                .as_vec()
-                .unwrap_or_else(|| panic!("{file} has no steps for {job}"))
-                .iter()
-                .filter_map(|s| s["run"].as_str().or(s["uses"].as_str()).map(str::to_string))
-                .collect()
-        };
-        let action = std::fs::read_to_string(root.join(".gitea/actions/fetch-tool-deps/action.yml")).unwrap();
-        assert!(
-            action.contains("cargo fetch --locked") && action.contains("throttle"),
-            "the shared action fetches the other tools' dependencies"
-        );
-        let fetches = |steps: &[String]| {
-            steps
-                .iter()
-                .any(|r| r == "./.gitea/actions/fetch-tool-deps" || (r.contains("cargo fetch --locked") && r.contains("throttle")))
-        };
-        assert!(
-            fetches(&steps_of("ci.yml", "paddock-dev")),
-            "the control: CI's job fetches the other tools' dependencies"
-        );
-        assert!(
-            fetches(&steps_of("gate-rows.yml", "rows")),
-            "the gate job must fetch them too, or tests that read tools/throttle fail on the runner"
-        );
-    }
-
     #[test]
     fn a_row_printed_twice_keeps_its_last_line() {
         let log = format!(

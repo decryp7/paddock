@@ -634,7 +634,7 @@ test('the sccache-stats action prints the statistics and tolerates a missing scc
     }
     return found;
   };
-  const rustJobs = ['paddock-dev', 'ui', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare and the heavy tool; conformance: ./dev gates check (C100, ADR 0060)
+  const rustJobs = ['paddock-dev', 'ui', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare; conformance: ./dev gates check (C100, ADR 0060)
   assert.deepEqual(jobsUsing('setup-rust'), rustJobs, 'setup-rust in every job that builds Rust');
   assert.deepEqual(jobsUsing('sccache-stats'), rustJobs, 'stats after each');
   assert.doesNotMatch(ci, /setup-rust\n\s+if: runner\.os/, 'no OS leg is left out');
@@ -2241,9 +2241,9 @@ test('build-jobs sets no job, thread or worker number for any runner class, spli
 });
 
 test('no nextest profile sets test-threads: nextest uses its own default (every core) in every environment', () => {
-  // Every nextest config of the repository, found through git (tools/throttle and the demos included), never from a hand list.
+  // Every nextest config of the repository, found through git (the demos included), never from a hand list.
   const configs = spawnSync('git', ['ls-files', '--', '*/.config/nextest*.toml', '.config/nextest*.toml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
-  assert.ok(configs.length >= 9 && configs.some((f) => f.startsWith('tools/throttle/')) && configs.some((f) => f.endsWith('nextest-demos.toml')), configs.join(', '));
+  assert.ok(configs.length >= 8 && configs.some((f) => f.startsWith('tools/paddock-dev/')) && configs.some((f) => f.endsWith('nextest-demos.toml')), configs.join(', '));
   for (const f of configs) {
     const code = read(join(PADDOCK, f)).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     assert.doesNotMatch(code, /^\s*test-threads\s*=/m, `${f}: test-threads is a machine number; a test group names the resource it protects instead`);
@@ -2725,7 +2725,7 @@ export function toolCacheProblem(job, wfEnv, load) {
   if (!order[cache].token && !local) return `the tool cache (${order[cache].step}) gets no download token, so it reports usable=false and nothing is restored or saved`;
   return '';
 }
-const RELEASE_PATH = new Set(['tag.yml', 'tag-rehearsal.yml', 'throttle-release.yml']);   // a tag's own gates and a release build the tool from source
+const RELEASE_PATH = new Set(['tag.yml', 'tag-rehearsal.yml']);   // a tag's own gates and a release build the tool from source
 test('every Linux job restores the dev tool, with a download token, before its first ./dev call', () => {
   const problems = [];
   let jobs = 0;

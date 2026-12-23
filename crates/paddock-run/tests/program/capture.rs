@@ -4,8 +4,8 @@
 
 use crate::procutil::*;
 use paddock_proc::ProcessId;
-use paddock_testkit::{Actions, Spawn, StandIn};
 use paddock_run::exit;
+use paddock_testkit::{Actions, Spawn, StandIn};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,12 +18,20 @@ fn dev_targets(w: &World) -> PathBuf {
 }
 
 fn env(w: &World) -> Vec<(String, String)> {
-    vec![("PADDOCK_DEV_TARGETS".into(), dev_targets(w).to_string_lossy().into_owned())]
+    vec![(
+        "DEVKIT_RUN_LOGS".into(),
+        dev_targets(w).join("runs").to_string_lossy().into_owned(),
+    )]
 }
 
 fn run_logs(w: &World, agent: &str) -> Vec<PathBuf> {
     std::fs::read_dir(dev_targets(w).join("runs").join(agent))
-        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect())
+        .map(|r| {
+            r.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -33,10 +41,10 @@ fn bin(w: &World) -> PathBuf {
     d
 }
 
-fn heavy_with(w: &World, args: &[&str]) -> Guard {
+fn run_with(w: &World, args: &[&str]) -> Guard {
     let e = env(w);
     let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    heavy_env(w, args, &e)
+    run_env(w, args, &e)
 }
 
 fn finish(mut g: Guard) -> (i32, String) {
@@ -66,18 +74,28 @@ fn the_commands_output_lands_in_the_run_log_and_the_path_and_a_summary_are_print
         .install()
         .expect("stand-in");
     let prog = talker.program().to_string_lossy().into_owned();
-    let (code, e) = finish(heavy_with(&w, &["run", "impl:RT/1", "--", &prog, "build"]));
+    let (code, e) = finish(run_with(&w, &["impl:RT/1", "--", &prog, "build"]));
     assert_eq!(code, 3, "{e}");
     let logs = run_logs(&w, "impl-RT-1");
-    assert_eq!(logs.len(), 1, "one log in the agent's folder: {logs:?}\n{e}");
+    assert_eq!(
+        logs.len(),
+        1,
+        "one log in the agent's folder: {logs:?}\n{e}"
+    );
     let name = logs[0].file_name().unwrap().to_string_lossy().into_owned();
     assert!(
         paddock_run::capture::is_run_log(&name) && name.ends_with("-talker.log"),
         "{name}"
     );
     let text = std::fs::read_to_string(&logs[0]).unwrap();
-    assert!(text.contains("out-line-1") && text.contains("err-line-2"), "{text}");
-    assert!(e.contains(&format!("run log {}", logs[0].display())), "the path is printed: {e}");
+    assert!(
+        text.contains("out-line-1") && text.contains("err-line-2"),
+        "{text}"
+    );
+    assert!(
+        e.contains(&format!("run log {}", logs[0].display())),
+        "the path is printed: {e}"
+    );
     let summary = e
         .lines()
         .find(|l| l.contains("summary:"))
@@ -86,7 +104,10 @@ fn the_commands_output_lands_in_the_run_log_and_the_path_and_a_summary_are_print
         summary.contains("exit 3") && summary.contains("ran") && !summary.contains("hung"),
         "{summary}"
     );
-    assert!(text.contains("summary:"), "the log ends with the summary: {text}");
+    assert!(
+        text.contains("summary:"),
+        "the log ends with the summary: {text}"
+    );
     // The live output still reaches the caller.
     assert!(e.contains("err-line-2"), "{e}");
 }
@@ -98,7 +119,11 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
     let kid_pid = w.path("kid.pid");
     let top_pid = w.path("top.pid");
     let kid = StandIn::new(&dir, "napkid")
-        .answers(Actions::new().writes_atomically(&kid_pid.to_string_lossy(), "{pid}\n").sleeps(NAP))
+        .answers(
+            Actions::new()
+                .writes_atomically(&kid_pid.to_string_lossy(), "{pid}\n")
+                .sleeps(NAP),
+        )
         .install()
         .expect("stand-in");
     let top = StandIn::new(&dir, "napper")
@@ -110,7 +135,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         )
         .install()
         .expect("stand-in");
-    // A process of the same name that throttle did not start (rule 53: never by name).
+    // A process of the same name that `run` did not start (rule 53: never by name).
     let other_pid = w.path("other.pid");
     let other_kid = StandIn::new(&w.path("elsewhere"), "napkid");
     std::fs::create_dir_all(w.path("elsewhere")).unwrap();
@@ -123,13 +148,15 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         .install()
         .expect("stand-in");
     let mut namesake = Guard {
-        child: paddock_testkit::TestCommand::new(other_kid.program()).spawn().expect("namesake"),
+        child: paddock_testkit::TestCommand::new(other_kid.program())
+            .spawn()
+            .expect("namesake"),
         label: "namesake".into(),
     };
     let namesake_id = running_from(&other_pid);
 
     let prog = top.program().to_string_lossy().into_owned();
-    let g = heavy_with(&w, &["run", "--stall", "1", "--run-max", "60", "H", "--", &prog]);
+    let g = run_with(&w, &["--stall", "1", "--run-max", "60", "H", "--", &prog]);
     let top_id = running_from(&top_pid);
     let kid_id = running_from(&kid_pid);
     let _ = &kid;
@@ -140,11 +167,16 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         .lines()
         .find(|l| l.contains("summary:"))
         .unwrap_or_else(|| panic!("a summary line: {e}"));
-    assert!(summary.contains("exit 81") && summary.contains("hung"), "{summary}");
-    wait_until("the hung command and its child to end", || top_id.has_ended() && kid_id.has_ended());
+    assert!(
+        summary.contains("exit 81") && summary.contains("hung"),
+        "{summary}"
+    );
+    wait_until("the hung command and its child to end", || {
+        top_id.has_ended() && kid_id.has_ended()
+    });
     assert!(
         namesake.child.try_wait().ok().flatten().is_none() && namesake_id.confirmed_running(),
-        "a process of the same name that throttle did not start is never touched"
+        "a process of the same name that `run` did not start is never touched"
     );
     let _ = namesake.child.kill();
 }
@@ -158,18 +190,28 @@ fn a_silent_but_busy_command_is_not_hung() {
         .expect("stand-in");
     let prog = spinner.program().to_string_lossy().into_owned();
     // The same --stall as the hung test (its positive control); the run limit ends the spinner, so the test is bounded.
-    let (code, e) = finish(heavy_with(&w, &["run", "--stall", "1", "--run-max", "5", "S", "--", &prog]));
-    assert_eq!(code, exit::RUN_LIMIT, "ended by the run limit, not as hung: {e}");
+    let (code, e) = finish(run_with(
+        &w,
+        &["--stall", "1", "--run-max", "5", "S", "--", &prog],
+    ));
+    assert_eq!(
+        code,
+        exit::RUN_LIMIT,
+        "ended by the run limit, not as hung: {e}"
+    );
     assert!(!e.contains("hung:"), "{e}");
 }
 
 /// A variable whose name says that its value is a secret, put together so that no file holds one.
 fn secret() -> (String, String) {
-    (["DEPLOY", "TOKEN"].join("_"), ["value", "of", "the", "test"].join("-"))
+    (
+        ["DEPLOY", "TOKEN"].join("_"),
+        ["value", "of", "the", "test"].join("-"),
+    )
 }
 
 /// A value that no variable holds, in every form a program may take it (`{}` stands for it), alone and as a run inside another one: it is in
-/// no file, in no file's name and in nothing that throttle says.
+/// no file, in no file's name and in nothing that `run` says.
 #[test]
 fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
     let value = ["Quiet", "Harbour", "72"].concat();
@@ -187,23 +229,30 @@ fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
         let words: Vec<String> = form.iter().map(|f| f.replace("{}", &value)).collect();
         for nested in [false, true] {
             let w = World::new();
-            let tool = StandIn::new(&bin(&w), "deploy").exit(3).install().expect("stand-in");
+            let tool = StandIn::new(&bin(&w), "deploy")
+                .exit(3)
+                .install()
+                .expect("stand-in");
             let tool = tool.program().to_string_lossy().into_owned();
-            let mut args = vec!["run", "a", "--"];
+            let mut args = vec!["a", "--"];
             if nested {
-                args.extend([BIN, "run", "b", "--"]);
+                args.extend([BIN, "b", "--"]);
             }
             args.push(&tool);
             args.extend(words.iter().map(String::as_str));
             let e = env(&w);
-            let mut e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let mut e: Vec<(&str, &str)> =
+                e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             e.extend([("CI", UNSET), ("DEVKIT_RECORD", "1")]);
-            let (code, _, err) = heavy_out(&w, &args, &e);
+            let (code, _, err) = run_out(&w, &args, &e);
             assert_eq!(code, 3, "{err}");
             let files = below(&w.path(""));
             let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
-            for what in ["local-", "programs-", ".log", "throttle"] {
-                assert!(files.iter().any(|(p, _)| name(p).contains(what)), "no {what}: {files:?}");
+            for what in ["local-", "programs-", ".log", "run."] {
+                assert!(
+                    files.iter().any(|(p, _)| name(p).contains(what)),
+                    "no {what}: {files:?}"
+                );
             }
             assert!(!err.contains(&value), "{form:?}: {err}");
             for (path, text) in files.iter().filter(|(p, _)| !p.starts_with(bin(&w))) {
@@ -217,11 +266,18 @@ fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
 /// Everything below `dir`, as path and text.
 fn below(dir: &Path) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok) {
+    for e in std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+    {
         if e.path().is_dir() {
             out.extend(below(&e.path()));
         } else {
-            out.push((e.path(), String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned()));
+            out.push((
+                e.path(),
+                String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned(),
+            ));
         }
     }
     out
@@ -235,16 +291,19 @@ fn say_secret(w: &World, more: &[&str], set: &[(&str, &str)]) -> (String, Vec<(P
         .install()
         .expect("stand-in");
     let prog = talker.program().to_string_lossy().into_owned();
-    let mut args = vec!["run", "--no-gate"];
+    let mut args = vec!["--no-gate"];
     args.extend(more);
     args.extend(["a", "--", &prog, "telling-word", &value]);
     let mut e = env(w);
     e.push((name, value.clone()));
     e.extend(set.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let (code, out, err) = heavy_out(w, &args, &e);
+    let (code, out, err) = run_out(w, &args, &e);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains(&value), "the caller sees what the command wrote: {out}");
+    assert!(
+        out.contains(&value),
+        "the caller sees what the command wrote: {out}"
+    );
     let mut files = below(&w.path(""));
     files.retain(|(p, _)| !p.starts_with(bin(w)));
     (err, files)
@@ -260,18 +319,33 @@ fn a_run_leaves_its_record_and_no_secret_on_the_disk() {
     }
     let of = |what: &str| -> Vec<&String> {
         let named = |p: &Path| p.file_name().unwrap().to_string_lossy().starts_with(what);
-        files.iter().filter(|(p, _)| named(p)).map(|(_, t)| t).collect()
+        files
+            .iter()
+            .filter(|(p, _)| named(p))
+            .map(|(_, t)| t)
+            .collect()
     };
     let (local, programs) = (of("local-"), of("programs-"));
     assert_eq!((local.len(), programs.len()), (1, 1), "{files:?}\n{err}");
-    assert!(local[0].contains("talker *** ***"), "nobody knows this program: {}", local[0]);
-    assert!(!files.iter().any(|(_, text)| text.contains("telling-word")), "{files:?}");
+    assert!(
+        local[0].contains("talker *** ***"),
+        "nobody knows this program: {}",
+        local[0]
+    );
+    assert!(
+        !files.iter().any(|(_, text)| text.contains("telling-word")),
+        "{files:?}"
+    );
     assert!(programs[0].contains("talker"), "{}", programs[0]);
 }
 
 #[test]
 fn in_ci_and_unless_the_machine_says_so_there_is_no_local_record() {
-    for set in [("CI", "true"), ("DEVKIT_RECORD", "0"), ("DEVKIT_RECORD", UNSET)] {
+    for set in [
+        ("CI", "true"),
+        ("DEVKIT_RECORD", "0"),
+        ("DEVKIT_RECORD", UNSET),
+    ] {
         let w = World::new();
         let (_, files) = say_secret(&w, &[], &[set]);
         let names: Vec<&PathBuf> = files
@@ -289,7 +363,9 @@ fn without_a_copy_the_log_says_so_and_holds_none() {
     let (_, files) = say_secret(&w, &["--no-copy"], &[]);
     let logs: Vec<&String> = files
         .iter()
-        .filter(|(p, _)| p.starts_with(dev_targets(&w)) && p.extension().is_some_and(|e| e == "log"))
+        .filter(|(p, _)| {
+            p.starts_with(dev_targets(&w)) && p.extension().is_some_and(|e| e == "log")
+        })
         .map(|f| &f.1)
         .collect();
     assert_eq!(logs.len(), 1);

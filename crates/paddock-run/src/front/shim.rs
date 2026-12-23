@@ -11,7 +11,8 @@ use crate::hang::{HangWatch, Verdict};
 use crate::launch::TURN;
 use crate::log::Field;
 use crate::procs::OsProcs;
-use crate::runner::{HELD_VAR, Stop, begin, held_by_procs};
+use crate::program::Around;
+use crate::runner::{HELD_VAR, Stop, begin, held_by_procs, held_value};
 use crate::session::{Request, Session};
 use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
 use std::ffi::{OsStr, OsString};
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The tools that have a shim. Adding one is adding its name here (open/closed).
-pub const SHIMMED: &[&str] = &["cargo", "npm", "npx", "node", "playwright", "ng"];
+pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "playwright", "ng"];
 
 /// The default stall limit: a quarter of an hour of a tool tree using no CPU is unusual for a build; a long link or a network wait is
 /// reported, never ended (observe-by-default).
@@ -30,7 +31,7 @@ const DEFAULT_STALL_SECS: u64 = 600;
 /// The tool a program was called as (`/x/shims/cargo`, `cargo.exe`, `cargo`), when it is one that has a shim.
 pub fn called_as(argv0: Option<&OsStr>) -> Option<&'static str> {
     let stem = Path::new(argv0?).file_stem()?.to_str()?;
-    SHIMMED
+    FRONTED
         .iter()
         .copied()
         .find(|n| n.eq_ignore_ascii_case(stem))
@@ -44,7 +45,7 @@ fn explicit_dir(argv0: &OsStr) -> Option<PathBuf> {
 }
 
 fn off(get: &dyn Fn(&str) -> Option<String>) -> bool {
-    get("PADDOCK_SHIM").is_some_and(|v| {
+    get("DEVKIT_FRONT").is_some_and(|v| {
         matches!(
             v.to_ascii_lowercase().as_str(),
             "off" | "0" | "false" | "no"
@@ -79,13 +80,13 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>)
     let path = std::env::var_os("PATH").unwrap_or_default();
     let Some(real) = find_real(tool, &path, &own) else {
         eprintln!(
-            "paddock-shim: no real `{tool}` found on PATH past the shim folder. Next: install {tool}, or put its folder on PATH after the shims folder"
+            "front: no real `{tool}` found on PATH past the shim folder. Next: install {tool}, or put its folder on PATH after the shims folder"
         );
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project::detect(&cwd, &|p| p.exists());
-    let nested = held_by_procs(&OsProcs, env_get(HELD_VAR).as_deref());
+    let nested = held_by_procs(&OsProcs, held_value().as_deref());
     match plan(project.opted_out, off(&env_get), nested.as_deref()) {
         Plan::Straight => straight(&real, args),
         Plan::Supervise => supervised(tool, &real, args, &cwd, &project, stop),
@@ -101,7 +102,7 @@ fn straight(real: &Path, args: &[OsString]) -> i32 {
         use std::os::unix::process::CommandExt;
         let e = cmd.exec();
         eprintln!(
-            "paddock-shim: cannot run {}: {e}. Next: check that the file is executable",
+            "front: cannot run {}: {e}. Next: check that the file is executable",
             real.display()
         );
         exit::NOT_RUNNABLE
@@ -115,7 +116,7 @@ fn straight(real: &Path, args: &[OsString]) -> i32 {
             Ok(s) => describe_exit(s.code(), None).0,
             Err(e) => {
                 eprintln!(
-                    "paddock-shim: cannot run {}: {e}. Next: check that the file is executable",
+                    "front: cannot run {}: {e}. Next: check that the file is executable",
                     real.display()
                 );
                 exit::NOT_RUNNABLE
@@ -125,7 +126,7 @@ fn straight(real: &Path, args: &[OsString]) -> i32 {
 }
 
 fn stall_limit(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
-    let secs = get("PADDOCK_SHIM_STALL")
+    let secs = get("DEVKIT_FRONT_STALL")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(DEFAULT_STALL_SECS);
     (secs > 0).then(|| Duration::from_secs(secs))
@@ -141,10 +142,7 @@ fn supervised(
 ) -> i32 {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let run_id = boot::run_id(clock.as_ref(), std::process::id());
-    let (mut cfg, warnings, dev_targets) = boot::config(true);
-    if cfg.runs.is_none() {
-        cfg.runs = dev_targets.map(|d| d.join("runs"));
-    }
+    let (cfg, warnings) = boot::config(&Around::default());
     let runs = cfg.runs_dir();
     // The shim is silent: the tool's own output is all the user sees.
     let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
@@ -165,7 +163,7 @@ fn supervised(
         h.cfg.secrets.clone(),
     )));
     sinks.add(Box::new(StallReport::new(
-        Box::new(|m| eprintln!("paddock-shim: {m}")),
+        Box::new(|m| eprintln!("front: {m}")),
         Arc::clone(&h.log),
         h.cfg.secrets.clone(),
     )));
@@ -197,7 +195,7 @@ fn supervised(
         Ok(c) => c,
         Err(e) => {
             eprintln!(
-                "paddock-shim: cannot run {}: {e}. Next: check that the file is executable",
+                "front: cannot run {}: {e}. Next: check that the file is executable",
                 real.display()
             );
             return if e.kind() == std::io::ErrorKind::NotFound {
@@ -213,13 +211,13 @@ fn supervised(
         start_us,
     });
     h.log.info(
-        "throttle.shim",
+        "run.shim",
         "tool started",
         &[("ChildPid", Field::from(child.id()))],
     );
     let id = ProcessId::of(child.id());
     let end_on_stall =
-        env_get("PADDOCK_SHIM_STALL_ACTION").is_some_and(|v| v.eq_ignore_ascii_case("end"));
+        env_get("DEVKIT_FRONT_STALL_ACTION").is_some_and(|v| v.eq_ignore_ascii_case("end"));
     let limit = stall_limit(&env_get);
     let since = || u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
     let mut watch = limit.zip(id).map(|(l, _)| HangWatch::new(l, since()));
@@ -310,7 +308,7 @@ mod tests {
         assert_eq!(called_as(Some(OsStr::new("/x/shims/cargo"))), Some("cargo"));
         assert_eq!(called_as(Some(OsStr::new("npm.exe"))), Some("npm"));
         assert_eq!(called_as(Some(OsStr::new("NPX.EXE"))), Some("npx"));
-        assert_eq!(called_as(Some(OsStr::new("throttle"))), None);
+        assert_eq!(called_as(Some(OsStr::new("run"))), None);
         assert_eq!(called_as(Some(OsStr::new("cargo-nextest"))), None);
         assert_eq!(called_as(None), None);
     }

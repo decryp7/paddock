@@ -1,0 +1,38 @@
+use crate::cmd::{Flow, Io};
+/// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
+#[allow(dead_code)]
+pub const ORDER: u32 = 40;
+
+/// Run a command with a run log, a hang detector and its exit code: `./dev run [options] -- <command...>`. `./dev run --help` lists the options.
+#[derive(clap::Args)]
+#[command(disable_help_flag = true)]
+pub(crate) struct Args {
+    /// The options of `run`, `--`, and the command with its arguments.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    line: Vec<String>,
+}
+
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
+    let typed = io
+        .args
+        .iter()
+        .position(|a| a == "run")
+        .map_or(args.line.as_slice(), |at| &io.args[at + 1..]);
+    line(typed)
+}
+
+/// `run` of the command line `typed`, on this machine.
+pub(super) fn line(typed: &[String]) -> Flow {
+    let env = crate::process_env::vars().collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    // A step that this tool started itself has asked already (`run_step::prefix`).
+    let asked = ["DEVKIT_RUN_ROW", paddock_run::runner::HELD_VAR]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    if let Some(root) = (!asked).then(|| crate::run_step::top(&cwd)).flatten() {
+        let _ = crate::disk::self_clean::on_heavy_step(&root, &env);
+        let _ = crate::env_health::on_heavy_step(&root, &env);
+    }
+    let code = paddock_run::program::command_line(typed, &crate::run_step::around(&cwd, &env));
+    Flow::Exit(paddock_run::exit::process_exit(code, cfg!(windows)))
+}

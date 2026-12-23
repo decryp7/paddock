@@ -2,6 +2,7 @@
 //! the other "running" step is a real process (the count goes by identity).
 use crate::helpers::*;
 use paddock_proc::ProcessId;
+#[cfg(unix)]
 use paddock_run::exit;
 use paddock_run::runner::{LOW_MEMORY_MB, RunOpts, begin, run};
 use paddock_run::safe::Argv;
@@ -50,7 +51,7 @@ fn start(memory_mb: u64) -> (String, String, Vec<String>) {
 fn under_8_gib_one_warning_with_the_figure_and_the_running_steps_and_both_in_the_log() {
     let (said, log, left) = start(4096);
     assert!(
-        said.contains("::warning::throttle: A starts with 4.0 GiB"),
+        said.contains("::warning::run: A starts with 4.0 GiB"),
         "{said}"
     );
     assert!(

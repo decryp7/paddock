@@ -35,7 +35,6 @@
  ],
  "quick": [
   "conformance",
-  "c99",
-  "tools"
+  "c99"
  ]
 }

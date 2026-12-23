@@ -9,7 +9,7 @@
 //!    (pinned SHA-256 per platform, checked before unpacking) into `<build folder>/libduckdb`, unless that folder already holds a verified
 //!    copy whose header says the pinned version (the check `libduckdb-env.sh`'s `header_version` makes). A copy of another version, or
 //!    none, is fetched again; nothing is trusted that cannot confirm itself (ER-33).
-//! 2. `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `throttle` (ER-24), into the
+//! 2. `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `run` (ER-24), into the
 //!    worktree's recorded build folder (`./dev worktree build-dir debrief`, ER-51) handed to cargo as configuration, never as
 //!    `CARGO_TARGET_DIR` (sccache). A queue for the slot costs minutes on a busy machine (measured: 1293 s for a build that had nothing to
 //!    do), so a build that cannot have anything to do is not queued: after a good build a stamp in the build folder records the library
@@ -377,7 +377,7 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
     })
 }
 
-/// The real steps: the pin script through `sh`, and cargo through `throttle`.
+/// The real steps: the pin script through `sh`, and cargo through `run`.
 struct Real {
     root: PathBuf,
     env: HashMap<String, String>,
@@ -422,14 +422,12 @@ impl Steps for Real {
             command.extend(["-p".to_owned(), (*p).to_owned()]);
         }
         command.extend(["--config".into(), crate::cargo_target::config_value(&target.to_string_lossy())]);
-        let built = std::sync::OnceLock::new();
-        let line = crate::heavy_cmd::plan(&command, &self.env, &|p| crate::pathfind::on_path(&self.env, p), &self.root, &built)?;
+        let line = [crate::run_step::prefix(&self.root, &self.env)?, command].concat();
         let (program, args) = line.split_first().ok_or("no command")?;
         let mut cmd = paddock_proc::command(program);
         cmd.args(args).current_dir(app);
         cmd.env("DUCKDB_LIB_DIR", lib).env("DUCKDB_INCLUDE_DIR", lib);
         let status = cmd.status().map_err(|e| format!("cannot start {program}: {e}"))?;
-        drop(built);
         if status.success() {
             Ok(())
         } else {

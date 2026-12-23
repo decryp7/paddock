@@ -60,7 +60,7 @@ pub mod train_split;
 
 use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
-use crate::throttle::ROW_CAP;
+use crate::run_step::ROW_CAP;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
@@ -563,7 +563,6 @@ fn command_in(
             mine
         },
         stop: Arc::clone(&stop),
-        built_throttle: Default::default(),
         wrapper,
         watchdog: Arc::new(stall::StallWatchdog::new(
             watchdog_mode,
@@ -578,7 +577,7 @@ fn command_in(
             None
         }),
     };
-    let queue_stall = crate::throttle::queue_stall(&env);
+    let queue_stall = crate::run_step::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
     let req = plan_request(&root, &base, &args.files, &pushed, &change);
@@ -688,7 +687,7 @@ fn command_in(
                 ));
             }
             notes.push(
-                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev, tests tools/throttle), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
+                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
             );
         } else if matches!(shape, push_shape::Shape::Developer) {
             (planned, _) = push_shape::skip_for_developer(planned);
@@ -735,15 +734,8 @@ fn command_in(
     let load = ex.load();
     // Every row starts at once (user decisions 606, 652): the operating system shares the machine, the load is logged.
     let n = crate::fan_out::one_per_item(planned.len());
-    let mut overridden = String::new();
-    if crate::throttle::throttle_override(&env).map(|v| v.trim()) == Some("off") && !env.contains_key(crate::throttle::TEST_THROTTLE_OFF) {
-        overridden =
-            "OVERRIDE SET: PADDOCK_THROTTLE=off is not allowed outside the tests; every compile (clippy, xwin) is not measured\n".into();
-    } else if crate::throttle::throttle_prefix(&env, &|p| ex.has_tool(p)).is_empty() {
-        notes.push("no heavy on PATH: the compiles (clippy, xwin) run through the heavy built from tools/throttle (cached under ~/.paddock-dev/bin); if that build fails they are not measured (ER-24)".into());
-    }
     let head = format!(
-        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for a build folder that another push uses is reported apart and never run time); logs in {}\n{}",
+        "pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for a build folder that another push uses is reported apart and never run time); logs in {}\n{}",
         base,
         base_why,
         commit_count(&root, &base, pushed.first().map_or("HEAD", String::as_str)),
@@ -1819,7 +1811,7 @@ pub fn render(head: &str, rows: &[(String, Row)]) -> Report {
     render_timed(head, rows, &std::collections::BTreeMap::new())
 }
 
-/// [`render`] with the waiting and run time of the rows that went through `throttle`: a pass or a failure shows both, apart (ER-27).
+/// [`render`] with the waiting and run time of the rows that went through `run`: a pass or a failure shows both, apart (ER-27).
 pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collections::BTreeMap<String, budget::Timing>) -> Report {
     let both = |id: &str, secs: f64| match timings.get(id) {
         Some(t) => format!("{:.1} s run, {:.1} s queued", t.ran, t.queued),

@@ -29,9 +29,9 @@ pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("test-cache-shadow", &["crates"]),
     ("app", &["apps"]),
     ("gitleaks", &["conformance"]),
-    // The short checks in one job (C99, audit, heavy tool). The job itself runs on every change (the audit step); its C99 step runs for `c99` and its heavy tool steps for `tools`, so an edit of it marks those two (and
-    // conformance, as every plan does).
-    ("quick", &["conformance", "c99", "tools"]),
+    // The short checks in one job (C99, audit). The job itself runs on every change (the audit step); its C99 step runs for `c99`, so an edit
+    // of it marks that and conformance, as every plan does.
+    ("quick", &["conformance", "c99"]),
 ];
 
 /// The header (everything up to `jobs:`) and the text of each job, in file order.

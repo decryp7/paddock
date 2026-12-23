@@ -1,5 +1,5 @@
-//! The push gate's timing vocabulary: how long a row waited and ran, and when `throttle` ends one that hangs. A row is bounded by its own cap
-//! ([`crate::throttle::ROW_CAP`]); no total is shared by the rows of a push (2026-11-21, ADR 0102 amendment). Pure.
+//! The push gate's timing vocabulary: how long a row waited and ran, and when `run` ends one that hangs. A row is bounded by its own cap
+//! ([`crate::run_step::ROW_CAP`]); no total is shared by the rows of a push (2026-11-21, ADR 0102 amendment). Pure.
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ pub struct Timing {
 /// The longest quiet gap of a passed step, in seconds, per long row kind: the `max_gap_secs` of `step-history.jsonl` over every passed
 /// step on record (this Mac, 2026-11-14 to 2026-11-27: clippy 844 steps, clippy-windows 352, conformance-tests 592, member-audits 201,
 /// tests 123). It is the longest time between two progress events, so an upper bound of the time with no output and no CPU that
-/// `throttle --stall` counts. The limit of each kind is [`HANG_LIMITS`].
+/// `run --stall` counts. The limit of each kind is [`HANG_LIMITS`].
 pub const HANG_MEASURED_GAP_SECS: [(&str, f64); 5] = [
     ("clippy", 230.1),
     ("clippy-windows", 291.0),
@@ -24,7 +24,7 @@ pub const HANG_MEASURED_GAP_SECS: [(&str, f64); 5] = [
     ("tests", 291.5),
 ];
 
-/// The time a long row may show no output and use no CPU before `throttle --stall` ends it (exit 81). A hang detector, never a speed
+/// The time a long row may show no output and use no CPU before `run --stall` ends it (exit 81). A hang detector, never a speed
 /// limit (ER-12): at least three times the longest gap measured for the kind ([`HANG_MEASURED_GAP_SECS`]), in whole 5-minute steps, so
 /// a healthy row never gets near it, and a hung one (the local sccache server, 2026-11-27) costs 10 to 15 minutes, not the 60-minute row cap.
 pub const HANG_LIMITS: [(&str, Duration); 5] = [

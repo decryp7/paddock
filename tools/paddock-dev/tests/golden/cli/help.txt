@@ -4,45 +4,44 @@
 Usage: dev [OPTIONS] <COMMAND>
 
 Commands:
-  self              The tool itself
-  ci                CI helpers
-  port              Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it
-  new               Scaffolding: every registration a new thing needs, written at once through each register's writer (user decision 400)
-  wait              Wait, with a limit, for a run of `throttle`, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
-  throttle          Run a command through the machine-wide throttle slot (ER-24), found the way `check --pre-push` finds it; git hooks use it. `./dev heavy` is the old name: it still works and prints a one-line deprecation
-  throttle-install  Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
-  load              One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
-  health            The machine's health: disk, load and CPU, memory and swap, the open-file limit, the sccache server, the CI server and the size of each kept build folder (read-only). `health check` applies the levels: the disk warns at 70% full naming the biggest kept folders and, at 85%, prunes the oldest build output and says what went; the rest only warns. It never turns a code check red. Thresholds are the machine's (`git config paddock.health.<key>`, `~/.config/paddock/health.toml`), defaults in code (decision 805)
-  places            The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable
-  start-check       Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
-  probe             The diagnostics that read this machine for real (ER-14, rule 117): `list` them, `run` one by name, never in CI. A test never does this
-  coverage-gate     The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
-  svg-drift         The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
-  gates             C100 and the gate register (ADR 0060): is every check run somewhere?
-  packages          The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
-  audit             Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds
-  mutants           Mutation-testing of the diff (cargo-mutants `--in-diff`), mutants.yml (after a landing): a function whose every mutation passes the tests is a finding. Report-only for now (warnings, exit 0)
-  locks             Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand)
-  conformance       The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance` (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far; `node conformance/bin/paddock-conformance.mjs` keeps the rest
-  check             Repository checks of the family
-  roadmap           The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
-  worktree          Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
-  sccache           The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
-  deps              The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
-  rules             The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields
-  debrief           Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)
-  disk              Disk watch and clean-up: free-space check, usage report, scan, owner records, clean
-  pr                The branch ledger on Gitea pull requests: open (a draft), label, list, sync (the labels of .gitea/labels.toml) and plan-status (plan rows checked against the ledger). Reads GITEA_TOKEN; opening a pull request starts no CI run
-  queue             The merge queue (docs/plans/merge-queue.md): `queue tick` takes one step. Reads GITEA_TOKEN (queue-bot's)
-  plan              The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
-  merge             Merge checks
-  branches          Pushed branches (user decision 423)
-  land              Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool, a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 4 some skipped and nothing red, 5 red or refused, 6 not measured. A landing never waits for the nightly (decision 926 of 2026-12-23). Needs GITEA_TOKEN (write scope) in the environment
-  gen               Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
-  hook              Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
-  setup             Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
-  hooks             Put the hook binary and its shim in place
-  runs              Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
+  self           The tool itself
+  ci             CI helpers
+  port           Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it
+  new            Scaffolding: every registration a new thing needs, written at once through each register's writer (user decision 400)
+  wait           Wait, with a limit, for a command of `./dev run`, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
+  run            Run a command with a run log, a hang detector and its exit code: `./dev run [options] -- <command...>`. `./dev run --help` lists the options
+  load           One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
+  health         The machine's health: disk, load and CPU, memory and swap, the open-file limit, the sccache server, the CI server and the size of each kept build folder (read-only). `health check` applies the levels: the disk warns at 70% full naming the biggest kept folders and, at 85%, prunes the oldest build output and says what went; the rest only warns. It never turns a code check red. Thresholds are the machine's (`git config paddock.health.<key>`, `~/.config/paddock/health.toml`), defaults in code (decision 805)
+  places         The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable
+  start-check    Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
+  probe          The diagnostics that read this machine for real (ER-14, rule 117): `list` them, `run` one by name, never in CI. A test never does this
+  coverage-gate  The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
+  svg-drift      The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
+  gates          C100 and the gate register (ADR 0060): is every check run somewhere?
+  packages       The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
+  audit          Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds
+  mutants        Mutation-testing of the diff (cargo-mutants `--in-diff`), mutants.yml (after a landing): a function whose every mutation passes the tests is a finding. Report-only for now (warnings, exit 0)
+  locks          Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand)
+  conformance    The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance` (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far; `node conformance/bin/paddock-conformance.mjs` keeps the rest
+  check          Repository checks of the family
+  roadmap        The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
+  worktree       Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
+  sccache        The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
+  deps           The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+  rules          The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields
+  debrief        Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)
+  disk           Disk watch and clean-up: free-space check, usage report, scan, owner records, clean
+  pr             The branch ledger on Gitea pull requests: open (a draft), label, list, sync (the labels of .gitea/labels.toml) and plan-status (plan rows checked against the ledger). Reads GITEA_TOKEN; opening a pull request starts no CI run
+  queue          The merge queue (docs/plans/merge-queue.md): `queue tick` takes one step. Reads GITEA_TOKEN (queue-bot's)
+  plan           The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
+  merge          Merge checks
+  branches       Pushed branches (user decision 423)
+  land           Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool, a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 4 some skipped and nothing red, 5 red or refused, 6 not measured. A landing never waits for the nightly (decision 926 of 2026-12-23). Needs GITEA_TOKEN (write scope) in the environment
+  gen            Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
+  hook           Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
+  setup          Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
+  hooks          Put the hook binary and its shim in place
+  runs           Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
 
 Options:
       --json     Write exactly one JSON object to standard output (errors included)
@@ -556,7 +555,6 @@ Options:
       --keep-going           Run every line even after one failed (the exit code is then 1); the default stops at the first failure
       --list                 Print the lines of the phase, one per line with the folder they run in, and run nothing. The run's selection (`PADDOCK_PLAN_SELECTION`) does not narrow the list: it is what the contract declares
       --max-secs <MAX_SECS>  The most seconds one line may run before its process tree is ended [default: 10800]
-      --heavy                Run every line through `throttle` (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH
       --kind <KIND>          What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other [default: other]
       --root <ROOT>          The repository root (default: the folder with a `.git` above the current one)
   -h, --help                 Print help
@@ -1384,7 +1382,7 @@ Options:
   -h, --help               Print help
 
 === wait
-Wait, with a limit, for a run of `throttle`, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
+Wait, with a limit, for a command of `./dev run`, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
 
 Usage: dev wait [OPTIONS] --max <DURATION> <--plock <NAME>|--pid <PID>|--file <PATH>|--run <LOG>|--ci-run <ID>|--until <TIME>>
 
@@ -1393,7 +1391,7 @@ Options:
       --pid <PID>            Until this process exits (checked by pid and start time)
       --file <PATH>          Watch this file (with --line)
       --line <REGEX>         The regular expression a line of --file must match
-      --run <LOG>            Until the throttled command with this run log has ended (throttle's final record of the log: exit code, seconds, ran or hung)
+      --run <LOG>            Until the throttled command with this run log has ended (`run`'s final record of the log: exit code, seconds, ran or hung)
       --ci-run <ID>          Until this Gitea Actions run completes (the token is read from GITEA_TOKEN)
       --until <TIME>         Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): a time given in advance
       --max <DURATION>       The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends
@@ -1403,29 +1401,16 @@ Options:
       --repo <REPO>          The repository for --ci-run [default: decryp7/paddock]
   -h, --help                 Print help
 
-=== throttle
-Run a command through the machine-wide throttle slot (ER-24), found the way `check --pre-push` finds it; git hooks use it. `./dev heavy` is the old name: it still works and prints a one-line deprecation
+=== run
+Run a command with a run log, a hang detector and its exit code: `./dev run [options] -- <command...>`. `./dev run --help` lists the options
 
-Usage: dev throttle [OPTIONS] <COMMAND>...
+Usage: dev run [OPTIONS] [LINE]...
 
 Arguments:
-  <COMMAND>...  The command and its arguments (after `--`)
+  [LINE]...  The options of `run`, `--`, and the command with its arguments
 
 Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --stall <SECONDS>  End the command when it has written nothing and its processes used no CPU for this many seconds (heavy's hang detector, `heavy run --stall`; passed as `THROTTLE_STALL`). Off unless given: pick it from the step's measured quiet gaps, with a wide margin
-      --no-copy          Keep none of the command's output in its run log (passed as `THROTTLE_NO_COPY`): for one that prints a secret in a form the log's masking cannot know, such as Base64. The log still says when it ran and how it ended
-  -h, --help             Print help
-
-=== throttle-install
-Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
-
-Usage: dev throttle-install [OPTIONS]
-
-Options:
-      --json               Write exactly one JSON object to standard output (errors included)
-      --version <VERSION>  The version to install (default: the version of this checkout's tools/throttle/Cargo.toml)
-  -h, --help               Print help
+      --json  Write exactly one JSON object to standard output (errors included)
 
 === load
 One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)

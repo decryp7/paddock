@@ -11,7 +11,7 @@
 //! a kill waiting longer than [`STACK_CAPTURE_LIMIT`]; a failed look is written into the file as the cause, never a silent gap.
 
 use crate::ci_tool::{Output, ToolCall};
-use crate::throttle::STACK_CAPTURE_LIMIT;
+use crate::run_step::STACK_CAPTURE_LIMIT;
 use paddock_proc::ProcessId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

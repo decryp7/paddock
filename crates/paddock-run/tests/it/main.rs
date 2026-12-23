@@ -1,4 +1,4 @@
-//! Integration tests of throttle's library.
+//! Integration tests of `run`'s library.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 mod clean;
 mod helpers;

@@ -10,10 +10,9 @@ use std::fs;
 fn the_exit_code_is_passed_on_and_a_failure_is_explained_in_the_log() {
     let w = World::new();
     let log = w.path("run.clef");
-    let (code, _o, e) = heavy_env_out(
+    let (code, _o, e) = run_env_out(
         &w,
         &[
-            "run",
             "--log-file",
             log.to_str().unwrap(),
             "F",
@@ -25,35 +24,57 @@ fn the_exit_code_is_passed_on_and_a_failure_is_explained_in_the_log() {
         &[("CI", "1")],
     );
     assert_eq!(code, 3);
-    assert!(e.contains("boom-line"), "stderr still reaches the caller: {e}");
+    assert!(
+        e.contains("boom-line"),
+        "stderr still reaches the caller: {e}"
+    );
     assert!(
         e.lines().filter(|l| l.starts_with("::error::")).count() == 1,
         "exactly one ::error:: line: {e}"
     );
     assert!(
-        e.contains("::error::throttle ") && e.contains("exit 0x00000003") && e.contains("exit code 3") && e.contains("Next:"),
+        e.contains("::error::run ")
+            && e.contains("exit 0x00000003")
+            && e.contains("exit code 3")
+            && e.contains("Next:"),
         "{e}"
     );
     let text = w.read(&log);
-    let failed = text.lines().find(|l| l.contains("the command failed")).expect("failure line");
+    let failed = text
+        .lines()
+        .find(|l| l.contains("the command failed"))
+        .expect("failure line");
     assert!(
-        failed.contains("\"ExitCode\":3") && failed.contains("boom-line") && failed.contains("\"@l\":\"Error\""),
+        failed.contains("\"ExitCode\":3")
+            && failed.contains("boom-line")
+            && failed.contains("\"@l\":\"Error\""),
         "{failed}"
     );
-    assert!(failed.contains("sh -c"), "the exact (masked) command is logged: {failed}");
+    assert!(
+        failed.contains("sh -c"),
+        "the exact (masked) command is logged: {failed}"
+    );
 }
 
-fn heavy_env_out(w: &World, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
-    heavy_out(w, args, env)
+fn run_env_out(w: &World, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    run_out(w, args, env)
 }
 
 #[test]
 fn a_command_killed_by_a_signal_is_named() {
     let w = World::new();
     let log = w.path("run.clef");
-    let (code, _o, _e) = heavy_out(
+    let (code, _o, _e) = run_out(
         &w,
-        &["run", "--log-file", log.to_str().unwrap(), "K", "--", "sh", "-c", "kill -9 $$"],
+        &[
+            "--log-file",
+            log.to_str().unwrap(),
+            "K",
+            "--",
+            "sh",
+            "-c",
+            "kill -9 $$",
+        ],
         &[],
     );
     assert_eq!(code, 137);
@@ -63,7 +84,7 @@ fn a_command_killed_by_a_signal_is_named() {
 #[test]
 fn a_missing_command_exits_127_and_says_so() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "M", "--", "/no/such/program-xyz"], &[]);
+    let (code, _o, e) = run_out(&w, &["M", "--", "/no/such/program-xyz"], &[]);
     assert_eq!(code, 127);
     assert!(e.contains("cannot run"), "{e}");
 }
@@ -71,9 +92,9 @@ fn a_missing_command_exits_127_and_says_so() {
 #[test]
 fn usage_errors_exit_64() {
     let w = World::new();
-    assert_eq!(heavy_out(&w, &["run", "X"], &[]).0, 64);
-    assert_eq!(heavy_out(&w, &["bogus"], &[]).0, 64);
-    assert_eq!(heavy_out(&w, &["run", "--wat", "X", "--", "true"], &[]).0, 64);
+    assert_eq!(run_out(&w, &["X"], &[]).0, 64);
+    assert_eq!(run_out(&w, &["bogus"], &[]).0, 64);
+    assert_eq!(run_out(&w, &["--wat", "X", "--", "true"], &[]).0, 64);
 }
 
 #[test]
@@ -82,23 +103,59 @@ fn the_home_guard_refuses_a_build_folder_inside_home() {
     let home = w.path("home");
     fs::create_dir_all(&home).unwrap();
     let inside = home.join("target");
-    let (code, _, e) = heavy_out(
+    let (code, _, e) = run_out(
         &w,
-        &["run", "G", "--", "sh", "-c", "echo ran >> \"$0\"", w.path("out").to_str().unwrap()],
+        &[
+            "G",
+            "--",
+            "sh",
+            "-c",
+            "echo ran >> \"$0\"",
+            w.path("out").to_str().unwrap(),
+        ],
         &[("CARGO_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("ER-14") && w.out().is_empty());
-    let (code, _, _) = heavy_out(
+    let (code, _, _) = run_out(
         &w,
-        &["run", "G", "--", "sh", "-c", "echo ran >> \"$0\"", w.path("out").to_str().unwrap()],
-        &[("CARGO_TARGET_DIR", inside.to_str().unwrap()), ("THROTTLE_ALLOW_HOME_TARGET", "1")],
+        &[
+            "G",
+            "--",
+            "sh",
+            "-c",
+            "echo ran >> \"$0\"",
+            w.path("out").to_str().unwrap(),
+        ],
+        &[
+            ("CARGO_TARGET_DIR", inside.to_str().unwrap()),
+            ("DEVKIT_RUN_ALLOW_HOME_TARGET", "1"),
+        ],
     );
     assert_eq!(code, 0);
     let elsewhere = w.path("elsewhere");
-    let (code, _, _) = heavy_out(&w, &["run", "G", "--", "true", "--target-dir", elsewhere.to_str().unwrap()], &[]);
+    let (code, _, _) = run_out(
+        &w,
+        &[
+            "G",
+            "--",
+            "true",
+            "--target-dir",
+            elsewhere.to_str().unwrap(),
+        ],
+        &[],
+    );
     assert_eq!(code, 0);
-    let (code, _, _) = heavy_out(&w, &["run", "G", "--", "true", &format!("--target-dir={}", inside.display())], &[]);
+    let (code, _, _) = run_out(
+        &w,
+        &[
+            "G",
+            "--",
+            "true",
+            &format!("--target-dir={}", inside.display()),
+        ],
+        &[],
+    );
     assert_eq!(code, 78);
 }
 
@@ -107,12 +164,14 @@ fn sigterm_ends_the_command_and_everything_it_started() {
     let w = World::new();
     let pidfile = w.path("child.pid");
     let script = format!("sleep 60 & echo $! > {}; wait", pidfile.display());
-    let mut g = throttle(&w, &["run", "T", "--", "sh", "-c", &script]);
-    wait_until("grandchild started", || w.read(&pidfile).trim().parse::<u32>().is_ok());
+    let mut g = run(&w, &["T", "--", "sh", "-c", &script]);
+    wait_until("grandchild started", || {
+        w.read(&pidfile).trim().parse::<u32>().is_ok()
+    });
     let grandchild: u32 = w.read(&pidfile).trim().parse().unwrap();
-    // conformance: recorded-pid — the shell waits on the sleep and throttle holds the shell until the SIGTERM below
+    // conformance: recorded-pid — the shell waits on the sleep and `run` holds the shell until the SIGTERM below
     let gc = ProcessId::of(grandchild).expect("grandchild runs");
-    assert!(ask(ProcessId::of(g.pid()).expect("throttle runs")));
+    assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     assert_eq!(g.finish().code(), Some(143));
     wait_until("the grandchild to end", || gc.has_ended());
 }
@@ -136,13 +195,19 @@ fn pid_from(f: &std::path::Path) -> Recorded {
 fn a_background_process_holding_stderr_does_not_hold_the_run() {
     let w = World::new();
     let pidfile = w.path("bg.pid");
-    let script = format!("sleep 12 >/dev/null & echo $! > {}; echo hi >&2", pidfile.display());
+    let script = format!(
+        "sleep 12 >/dev/null & echo $! > {}; echo hi >&2",
+        pidfile.display()
+    );
     let t0 = std::time::Instant::now();
-    let (code, _, e) = heavy_out(&w, &["run", "B", "--", "sh", "-c", &script], &[]);
+    let (code, _, e) = run_out(&w, &["B", "--", "sh", "-c", &script], &[]);
     let took = t0.elapsed();
     let bg = pid_from(&pidfile);
     assert_eq!(code, 0, "{e}");
-    assert!(took.as_secs() < 8, "throttle waited {took:?} for a background process's stderr");
+    assert!(
+        took.as_secs() < 8,
+        "throttle waited {took:?} for a background process's stderr"
+    );
     assert!(e.contains("hi"));
     end_by_identity(bg);
 }
@@ -153,15 +218,29 @@ fn sigterm_during_the_drain_still_stops_the_run_at_once() {
     let pidfile = w.path("bg.pid");
     let log = w.path("drain.clef");
     let script = format!("sleep 30 & echo $! > {}", pidfile.display());
-    let args = ["run", "--log-file", log.to_str().unwrap(), "D", "--", "sh", "-c", &script];
+    let args = [
+        "--log-file",
+        log.to_str().unwrap(),
+        "D",
+        "--",
+        "sh",
+        "-c",
+        &script,
+    ];
     // a long drain bound: only the stop request can end the wait
-    let mut g = heavy_env(&w, &args, &[("THROTTLE_DRAIN_MS", "25000")]);
+    let mut g = run_env(&w, &args, &[("DEVKIT_RUN_DRAIN_MS", "25000")]);
     let bg = pid_from(&pidfile);
-    wait_until("the drain to start", || w.read(&log).contains("draining its output"));
+    wait_until("the drain to start", || {
+        w.read(&log).contains("draining its output")
+    });
     let t0 = std::time::Instant::now();
-    assert!(ask(ProcessId::of(g.pid()).expect("throttle runs")));
+    assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     let st = g.finish();
-    assert_eq!(st.code(), Some(143), "SIGTERM during the drain must give 143, not 0");
+    assert_eq!(
+        st.code(),
+        Some(143),
+        "SIGTERM during the drain must give 143, not 0"
+    );
     assert!(t0.elapsed().as_secs() < 8);
     end_by_identity(bg);
 }
@@ -170,10 +249,9 @@ fn sigterm_during_the_drain_still_stops_the_run_at_once() {
 fn the_stderr_tail_in_the_log_is_masked() {
     let w = World::new();
     let log = w.path("tail.clef");
-    let (code, _, _) = heavy_out(
+    let (code, _, _) = run_out(
         &w,
         &[
-            "run",
             "--log-file",
             log.to_str().unwrap(),
             "M",
@@ -186,8 +264,14 @@ fn the_stderr_tail_in_the_log_is_masked() {
     );
     assert_eq!(code, 4);
     let text = w.read(&log);
-    assert!(text.contains("the command failed") && text.contains("token=***"), "{text}");
-    assert!(!text.contains("SUPERSECRET42") && !text.contains("abc123tok"), "{text}");
+    assert!(
+        text.contains("the command failed") && text.contains("token=***"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("SUPERSECRET42") && !text.contains("abc123tok"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -196,24 +280,36 @@ fn the_run_id_is_reused_and_passed_on() {
     let log = w.path("id.clef");
     let seen = w.path("seen");
     let script = format!("echo \"$DEVKIT_RUN_ID\" > {}", seen.display());
-    let (code, _, _) = heavy_out(
+    let (code, _, _) = run_out(
         &w,
-        &["run", "--log-file", log.to_str().unwrap(), "I", "--", "sh", "-c", &script],
+        &[
+            "--log-file",
+            log.to_str().unwrap(),
+            "I",
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ],
         &[("DEVKIT_RUN_ID", "run-from-the-caller")],
     );
     assert_eq!(code, 0);
     assert_eq!(w.read(&seen).trim(), "run-from-the-caller");
-    assert!(w.read(&log).lines().all(|l| l.contains("\"SessionId\":\"run-from-the-caller\"")));
-    // without one, throttle makes its own and passes that on
-    let (code, _, _) = heavy_out(&w, &["run", "I", "--", "sh", "-c", &script], &[]);
+    assert!(
+        w.read(&log)
+            .lines()
+            .all(|l| l.contains("\"SessionId\":\"run-from-the-caller\""))
+    );
+    // without one, `run` makes its own and passes that on
+    let (code, _, _) = run_out(&w, &["I", "--", "sh", "-c", &script], &[]);
     assert_eq!(code, 0);
     assert!(w.read(&seen).trim().contains('-'));
 }
 
 #[test]
-fn failures_of_throttle_itself_get_one_annotation_in_ci_with_version_os_and_hex_code() {
+fn failures_of_its_own_get_one_annotation_in_ci_with_version_os_and_hex_code() {
     let w = World::new();
-    let (code, _, e) = heavy_out(&w, &["run", "X"], &[("CI", "1")]);
+    let (code, _, e) = run_out(&w, &["X"], &[("CI", "1")]);
     assert_eq!(code, 64);
     let lines: Vec<&str> = e.lines().filter(|l| l.starts_with("::error::")).collect();
     assert_eq!(lines.len(), 1, "{e}");
@@ -226,19 +322,23 @@ fn failures_of_throttle_itself_get_one_annotation_in_ci_with_version_os_and_hex_
         lines[0]
     );
     let inside = w.path("home").join("t");
-    let (code, _, e) = heavy_out(
+    let (code, _, e) = run_out(
         &w,
-        &["run", "G", "--", "true"],
+        &["G", "--", "true"],
         &[("CI", "1"), ("CARGO_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78);
     assert!(
-        e.lines().filter(|l| l.starts_with("::error::")).count() == 1 && e.contains("exit 0x0000004E"),
+        e.lines().filter(|l| l.starts_with("::error::")).count() == 1
+            && e.contains("exit 0x0000004E"),
         "{e}"
     );
     // outside CI: a plain line, no annotation
-    let (_, _, e) = heavy_out(&w, &["run", "X"], &[]);
-    assert!(!e.contains("::error::") && e.contains("exit 0x00000040"), "{e}");
+    let (_, _, e) = run_out(&w, &["X"], &[]);
+    assert!(
+        !e.contains("::error::") && e.contains("exit 0x00000040"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -247,17 +347,21 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
     let home = w.path("home");
     fs::create_dir_all(&home).unwrap();
     let inside = home.join("viaenv");
-    let (code, _, e) = heavy_out(
+    let (code, _, e) = run_out(
         &w,
-        &["run", "G", "--", "true"],
+        &["G", "--", "true"],
         &[("CARGO_BUILD_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78, "{e}");
     // a project with .cargo/config.toml naming a target dir inside home (relative to the project)
     let proj = home.join("proj");
     fs::create_dir_all(proj.join(".cargo")).unwrap();
-    fs::write(proj.join(".cargo/config.toml"), "[build]\ntarget-dir = \"build-out\"\n").unwrap();
-    let (code, _, e) = heavy_out_in(&w, Some(proj.as_path()), &["run", "G", "--", "true"], &[]);
+    fs::write(
+        proj.join(".cargo/config.toml"),
+        "[build]\ntarget-dir = \"build-out\"\n",
+    )
+    .unwrap();
+    let (code, _, e) = run_out_in(&w, Some(proj.as_path()), &["G", "--", "true"], &[]);
     assert_eq!(code, 78, "{e}");
     // the same config pointing outside home is fine
     let outside = w.path("outside");
@@ -266,18 +370,22 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
         format!("[build]\ntarget-dir = \"{}\"\n", outside.display()),
     )
     .unwrap();
-    let (code, _, e) = heavy_out_in(&w, Some(proj.as_path()), &["run", "G", "--", "true"], &[]);
+    let (code, _, e) = run_out_in(&w, Some(proj.as_path()), &["G", "--", "true"], &[]);
     assert_eq!(code, 0, "{e}");
 }
 
-/// `throttle run` of `cat; echo eof-seen` with the caller's standard input an open pipe nobody writes to or closes.
-fn run_with_open_stdin(w: &World, env: &[(&str, &str)], limit: std::time::Duration) -> Option<(String, String)> {
+/// `run` of `cat; echo eof-seen` with the caller's standard input an open pipe nobody writes to or closes.
+fn run_with_open_stdin(
+    w: &World,
+    env: &[(&str, &str)],
+    limit: std::time::Duration,
+) -> Option<(String, String)> {
     use paddock_testkit::TestCommand;
     use std::io::Read;
     use std::process::Stdio;
     let mut c = TestCommand::new(BIN);
     base_env(&mut c, w);
-    c.args(["run", "S", "--", "sh", "-c", "cat; echo eof-seen"])
+    c.args(["S", "--", "sh", "-c", "cat; echo eof-seen"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -285,11 +393,11 @@ fn run_with_open_stdin(w: &World, env: &[(&str, &str)], limit: std::time::Durati
         c.env(k, v);
     }
     let mut g = Guard {
-        child: c.spawn().expect("spawn throttle"),
-        label: "throttle run with an open stdin".into(),
+        child: c.spawn().expect("spawn run"),
+        label: "`run` with an open stdin".into(),
     };
     let ended = g.wait(limit)?;
-    assert!(ended.success(), "throttle failed: {ended:?}");
+    assert!(ended.success(), "it failed: {ended:?}");
     let (mut o, mut e) = (String::new(), String::new());
     g.child.stdout.take().map(|mut s| s.read_to_string(&mut o));
     g.child.stderr.take().map(|mut s| s.read_to_string(&mut e));
@@ -300,8 +408,9 @@ fn run_with_open_stdin(w: &World, env: &[(&str, &str)], limit: std::time::Durati
 fn a_command_never_waits_on_the_standard_input_of_the_caller() {
     // The prompt policy (ER-47): the command reads end-of-file at once, though the caller holds the pipe open.
     let w = World::new();
-    let (o, e) = run_with_open_stdin(&w, &[], std::time::Duration::from_secs(10))
-        .expect("the command waited on the caller's standard input (a prompt would have hung the run)");
+    let (o, e) = run_with_open_stdin(&w, &[], std::time::Duration::from_secs(10)).expect(
+        "the command waited on the caller's standard input (a prompt would have hung the run)",
+    );
     assert!(o.contains("eof-seen"), "{o} {e}");
 }
 
@@ -309,10 +418,14 @@ fn a_command_never_waits_on_the_standard_input_of_the_caller() {
 fn stdin_inherit_is_the_explicit_opt_in_and_the_probe_sees_an_open_pipe() {
     // Positive control: the same run with the opt-in does wait for the open pipe, so the test above could have failed.
     let w = World::new();
-    let r = run_with_open_stdin(&w, &[("THROTTLE_STDIN", "inherit")], std::time::Duration::from_secs(4));
+    let r = run_with_open_stdin(
+        &w,
+        &[("DEVKIT_RUN_STDIN", "inherit")],
+        std::time::Duration::from_secs(4),
+    );
     assert!(
         r.is_none(),
-        "with THROTTLE_STDIN=inherit the command should wait on the open pipe: {r:?}"
+        "with DEVKIT_RUN_STDIN=inherit the command should wait on the open pipe: {r:?}"
     );
 }
 
@@ -320,10 +433,10 @@ fn stdin_inherit_is_the_explicit_opt_in_and_the_probe_sees_an_open_pipe() {
 fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
     let w = World::new();
     let hist = w.root().join(paddock_run::history::FILE);
-    let (code, _o, e) = heavy_out(
+    let (code, _o, e) = run_out(
         &w,
-        &["run", "R", "--", "sh", "-c", "exit 0"],
-        &[("THROTTLE_ROW", "clippy apps/dyno")],
+        &["R", "--", "sh", "-c", "exit 0"],
+        &[("DEVKIT_RUN_ROW", "clippy apps/dyno")],
     );
     assert_eq!(code, 0, "{e}");
     let text = w.read(&hist);
@@ -332,12 +445,16 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
         "{text}"
     );
     // A failure is not the row's usual time.
-    let (code, _o, _e) = heavy_out(&w, &["run", "R", "--", "sh", "-c", "exit 3"], &[("THROTTLE_ROW", "other row")]);
+    let (code, _o, _e) = run_out(
+        &w,
+        &["R", "--", "sh", "-c", "exit 3"],
+        &[("DEVKIT_RUN_ROW", "other row")],
+    );
     assert_eq!(code, 3);
     assert!(!w.read(&hist).contains("other row"));
-    // Control: without THROTTLE_ROW nothing is kept.
+    // Control: without DEVKIT_RUN_ROW nothing is kept.
     let w2 = World::new();
-    let (code, _o, _e) = heavy_out(&w2, &["run", "R", "--", "sh", "-c", "exit 0"], &[]);
+    let (code, _o, _e) = run_out(&w2, &["R", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0);
     assert!(!w2.root().join(paddock_run::history::FILE).exists());
 }
@@ -345,7 +462,11 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
 #[test]
 fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_and_basis() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
+    let (code, _o, e) = run_out(
+        &w,
+        &["--stall", "2", "H", "--", "sh", "-c", "sleep 60"],
+        &[],
+    );
     assert_eq!(code, 81, "{e}");
     assert!(
         e.contains("hung: no output, CPU or I/O for 2 s (class other, default 1800 s, provisional"),
@@ -356,7 +477,7 @@ fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_an
 #[test]
 fn stall_zero_turns_the_detector_off_and_the_command_runs_to_its_end() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--stall", "0", "H", "--", "sh", "-c", "exit 0"], &[]);
+    let (code, _o, e) = run_out(&w, &["--stall", "0", "H", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0, "{e}");
     assert!(!e.contains("hung:"), "{e}");
 }
@@ -366,15 +487,26 @@ fn stall_zero_turns_the_detector_off_and_the_command_runs_to_its_end() {
 fn a_stop_in_ci_is_annotated() {
     let w = World::new();
     let (flag, out) = (w.flag(), w.path("out"));
-    let mut g = heavy_env(&w, &hold_args("S", flag.to_str().unwrap(), out.to_str().unwrap()), &[("CI", "1")]);
+    let mut g = run_env(
+        &w,
+        &hold_args("S", flag.to_str().unwrap(), out.to_str().unwrap()),
+        &[("CI", "1")],
+    );
     wait_until("the run goes on", || w.running() == 1);
-    assert!(ask(ProcessId::of(g.pid()).expect("throttle runs")));
+    assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     assert_eq!(g.finish().code(), Some(143));
     let mut e = String::new();
     use std::io::Read;
-    g.child.stderr.take().expect("stderr").read_to_string(&mut e).expect("read");
+    g.child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut e)
+        .expect("read");
     assert!(
-        e.contains("::error::") && e.contains("exit 0x0000008F") && e.contains("stopped by a signal"),
+        e.contains("::error::")
+            && e.contains("exit 0x0000008F")
+            && e.contains("stopped by a signal"),
         "{e}"
     );
     assert_eq!(w.running(), 0, "its entry is gone with it");
@@ -384,13 +516,13 @@ fn a_stop_in_ci_is_annotated() {
 #[test]
 fn a_run_inside_a_run_is_a_part_of_its_step() {
     let w = World::new();
-    let inner = r#""$0" run INNER -- sh -c 'exit 7'; exit $?"#;
-    let (code, _o, e) = heavy_out(&w, &["run", "OUTER", "--", "sh", "-c", inner, BIN], &[]);
+    let inner = r#""$0" INNER -- sh -c 'exit 7'; exit $?"#;
+    let (code, _o, e) = run_out(&w, &["OUTER", "--", "sh", "-c", inner, BIN], &[]);
     assert_eq!(code, 7, "{e}");
     assert!(e.contains("INNER runs as a part of the step"), "{e}");
     assert_eq!(e.matches("starts at once").count(), 1, "one step: {e}");
-    let without = format!("unset THROTTLE_HELD; {inner}");
-    let (code, _o, e) = heavy_out(&w, &["run", "OUTER", "--", "sh", "-c", &without, BIN], &[]);
+    let without = format!("unset DEVKIT_RUN_HELD; {inner}");
+    let (code, _o, e) = run_out(&w, &["OUTER", "--", "sh", "-c", &without, BIN], &[]);
     assert_eq!(code, 7, "{e}");
     assert_eq!(
         e.matches("starts at once").count(),
@@ -403,19 +535,31 @@ fn a_run_inside_a_run_is_a_part_of_its_step() {
 #[test]
 fn an_option_of_the_queue_is_named_and_the_command_runs() {
     let w = World::new();
-    let (code, o, e) = heavy_out(
+    let (code, o, e) = run_out(
         &w,
-        &["run", "--high", "--no-gate", "--queue-max", "9", "Q", "--", "echo", "ran"],
+        &[
+            "--high",
+            "--no-gate",
+            "--queue-max",
+            "9",
+            "Q",
+            "--",
+            "echo",
+            "ran",
+        ],
         &[],
     );
     assert_eq!((code, o.trim()), (0, "ran"), "{e}");
-    assert!(e.contains("--high, --no-gate, --queue-max 9: no effect any more"), "{e}");
+    assert!(
+        e.contains("--high, --no-gate, --queue-max 9: no effect any more"),
+        "{e}"
+    );
 }
 
 #[test]
 fn a_setting_of_a_tool_that_is_gone_ends_the_run_with_its_name() {
     let w = World::new();
-    let (code, o, e) = heavy_out(&w, &["run", "Q", "--", "echo", "ran"], &[("PLOCK_DIR", "/x")]);
+    let (code, o, e) = run_out(&w, &["Q", "--", "echo", "ran"], &[("PLOCK_DIR", "/x")]);
     assert_eq!((code, o.as_str()), (64, ""), "{e}");
     assert!(e.contains("PLOCK_DIR no longer work"), "{e}");
 }
@@ -425,13 +569,16 @@ fn a_setting_of_a_tool_that_is_gone_ends_the_run_with_its_name() {
 fn a_known_value_is_in_no_file_of_a_run() {
     let w = World::new();
     let value = ["quiet", "Harbour", "72"].concat();
-    let (status, end) = (w.path("dev-targets/status.jsonl"), w.path("dev-targets/end.json"));
+    let (status, end) = (
+        w.path("dev-targets/status.jsonl"),
+        w.path("dev-targets/end.json"),
+    );
     let row = format!("row {value}");
     let env = [
         ("NAS_PASSWORD", value.as_str()),
-        ("THROTTLE_STATUS_FILE", status.to_str().unwrap()),
-        ("THROTTLE_END_FILE", end.to_str().unwrap()),
-        ("THROTTLE_ROW", &row),
+        ("DEVKIT_RUN_STATUS_FILE", status.to_str().unwrap()),
+        ("DEVKIT_RUN_END_FILE", end.to_str().unwrap()),
+        ("DEVKIT_RUN_ROW", &row),
         ("DEVKIT_RECORD", "1"),
     ];
     let name = format!("ag-{value}");
@@ -440,8 +587,8 @@ fn a_known_value_is_in_no_file_of_a_run() {
         (vec![value.as_str()], 127),
         (vec!["true"], 0),
     ] {
-        let args: Vec<&str> = ["run", &name, "--"].into_iter().chain(words).collect();
-        let (code, _, e) = heavy_out(&w, &args, &env);
+        let args: Vec<&str> = [&name, "--"].into_iter().chain(words).collect();
+        let (code, _, e) = run_out(&w, &args, &env);
         assert_eq!(code, want, "{e}");
         assert!(!e.contains(&value), "{e}");
     }
@@ -450,7 +597,11 @@ fn a_known_value_is_in_no_file_of_a_run() {
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder).unwrap().map(Result::unwrap) {
             let path = entry.path();
-            assert!(!path.to_string_lossy().contains(&value), "{}", path.display());
+            assert!(
+                !path.to_string_lossy().contains(&value),
+                "{}",
+                path.display()
+            );
             if path.is_dir() {
                 folders.push(path);
             } else {

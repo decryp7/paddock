@@ -1,8 +1,8 @@
-//! Built-in troubleshooting log (rule 56 / ER-27). One CLEF JSON line per event (the format of `paddock-log`, ADR 0036: `@t`,
+//! Built-in troubleshooting log (rule 56 / ER-27). One CLEF JSON line per event (`@t`,
 //! `@l` omitted for Information, `@m`, `SourceContext`, `Application`, `Process`, `Version`, `ProcessId`, `Os`, `SessionId`),
-//! written to `<lock folder>/throttle-logs/throttle.<day>.log` or `--log-file`. `SessionId` is the correlation id of one run.
+//! written to `<state folder>/logs/run.<day>.log` or `--log-file`. `SessionId` is the correlation id of one run.
 //! A field takes numbers, words that stand in the code and [`Safe`] text only, and the message too, so no raw text gets in.
-//! `paddock-log` itself (tracing, chrono, serde, the app environment) is too large for a lock CLI, so only the line format is shared.
+//! A logging framework is too large for a program that starts in milliseconds, so only the line format is shared with the apps.
 
 use crate::clock::Clock;
 use crate::safe::Safe;
@@ -128,7 +128,7 @@ impl Logger {
         };
         m.insert("@m".into(), json!(msg.as_str()));
         m.insert("SourceContext".into(), json!(context));
-        m.insert("Application".into(), json!("throttle"));
+        m.insert("Application".into(), json!("run"));
         m.insert("Process".into(), json!("cli"));
         m.insert("Version".into(), json!(env!("CARGO_PKG_VERSION")));
         m.insert("ProcessId".into(), json!(self.pid));
@@ -153,7 +153,7 @@ impl Logger {
         }
         if self.verbose {
             let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();
-            eprintln!("throttle[{}] {msg} {}", self.run_id, extra.join(" "));
+            eprintln!("run[{}] {msg} {}", self.run_id, extra.join(" "));
         }
         if let Ok(mut mem) = self.mem.lock() {
             if mem.len() >= MEM_LINES {

@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const ENFORCED: bool = true;
 
 /// An outer bound on the gate run (ER-32). `check --pre-push` has no total of its own: each row has its own cap on its own run time
-/// ([`ROW_CAP`](crate::throttle::ROW_CAP) and the grace beyond it for the stack capture). So this one only
+/// ([`ROW_CAP`](crate::run_step::ROW_CAP) and the grace beyond it for the stack capture). So this one only
 /// ends a hang of the gate itself and must never end a healthy run: at least one worst row (the row cap and its grace) and one heavy build; the figure is the measured one below.
 ///
 /// Measured cause (ER-12, docs/benchmarks.md, "Pre-push heavy queue progress gaps"): the longest push gate run seen is 95 minutes (5,705 s,
@@ -469,14 +469,13 @@ mod tests {
     }
 
     /// The member gate's outer bound is never shorter than one worst row (the whole row cap with its
-    /// grace) plus one heavy build: a shorter one would end a healthy long run as "could not run" before the gate's own guards could say
+    /// grace): a shorter one would end a healthy long run as "could not run" before the gate's own guards could say
     /// anything.
     #[test]
     fn the_outer_bound_outlasts_everything_the_gate_allows_itself() {
-        use crate::heavy_tool::BUILD_LIMIT;
-        use crate::throttle::{CAP_GRACE, ROW_CAP};
+        use crate::run_step::{CAP_GRACE, ROW_CAP};
         let worst_row = ROW_CAP + CAP_GRACE;
-        assert!(TIMEOUT > worst_row + BUILD_LIMIT + Duration::from_secs(5 * 60), "{TIMEOUT:?}");
+        assert!(TIMEOUT > worst_row + Duration::from_secs(5 * 60), "{TIMEOUT:?}");
         assert_eq!(
             TIMEOUT,
             Duration::from_secs(24 * 60 * 60),

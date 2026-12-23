@@ -2,6 +2,11 @@
 fn main() {
     // This program run again as the guard of a step's programs: it does that and nothing else.
     paddock_proc::guardian::run_if_requested();
+    // Called by the name of a tool it stands in front of, or as `run`: it is that and nothing of ./dev's, so no folder, setting, log or
+    // repository is looked at.
+    if let Some(code) = paddock_run::program::named(&std::env::args_os().collect::<Vec<_>>()) {
+        paddock_run::program::leave(code);
+    }
     // First of all, before any file, pipe or process of this one: `ci slot hold` later closes exactly the descriptors it inherited.
     paddock_proc::note_inherited();
     let args: Vec<String> = std::env::args().skip(1).collect();

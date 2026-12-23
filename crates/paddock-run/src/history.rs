@@ -1,17 +1,19 @@
-//! The history of how long each row ran, so a row that takes seconds is not queued behind one that takes minutes.
+//! The history of how long each row ran, by which a caller knows what a step usually takes.
 //!
-//! Owner: `throttle` (the only writer). One file, `heavy-history.tsv` (its name from before the rename, kept so the history carries over), in the lock folder: a line per finished run,
+//! One writer, this crate. One file, `history.tsv`, in the state folder: a line per finished run,
 //! `<epoch seconds>\t<milliseconds>\t<row key>`. Bounded (ER-51): at most [`KEEP_PER_ROW`] lines per row and [`MAX_LINES`] in all; a write
-//! drops the oldest lines first. A row's key is the caller's name for it plus its workspace (`THROTTLE_ROW`, for example
-//! `clippy apps/dyno`), never the run's own name, which differs every run. The file is a hint: a writer that loses a race loses a
+//! drops the oldest lines first. A row's key is the caller's name for it plus its workspace (`DEVKIT_RUN_ROW`, for example
+//! `clippy apps/shop`), never the run's own name, which differs every run. The file is a hint: a writer that loses a race loses a
 //! line, and a missing or unreadable file means "no history", which never makes a row quick (ER-33).
 
 use crate::safe::Safe;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The history's file name in the lock folder.
-pub const FILE: &str = "heavy-history.tsv";
+/// The history's file name in the state folder.
+pub const FILE: &str = "history.tsv";
+/// Its name in an earlier state folder.
+pub const EARLIER_FILE: &str = "heavy-history.tsv";
 /// Most lines kept in all; the oldest go first.
 pub const MAX_LINES: usize = 512;
 /// Most lines kept for one row, so a busy row cannot push the others out.
@@ -23,12 +25,12 @@ pub const KEY_MAX: usize = 160;
 /// Largest file read, in bytes: a bigger one is not ours (or was damaged) and is read as no history.
 const READ_MAX: u64 = 256 * 1024;
 
-/// The history of one lock folder.
+/// The history of one state folder.
 #[derive(Debug, Clone)]
 pub struct History {
     path: PathBuf,
-    /// The file it moved from (the lock folder's), read while `path` does not exist yet and copied over by the first record.
-    old: Option<PathBuf>,
+    /// The files of earlier folders. An older tree may still write there, so a line that is only there is added with every record.
+    earlier: Vec<PathBuf>,
 }
 
 /// One line of the file: epoch seconds, milliseconds, the row key.
@@ -72,29 +74,19 @@ pub fn clean_key(key: &str) -> String {
 }
 
 impl History {
-    /// The history in the lock folder `root`.
+    /// The history in the state folder `root`.
     pub fn new(root: &Path) -> History {
         History {
             path: root.join(FILE),
-            old: None,
+            earlier: Vec::new(),
         }
     }
 
-    /// The history in the lock folder `dir` that moved from the folder `old` (a folder a reboot keeps, ./dev's `<dev-targets>/throttle`,
-    /// after /private/tmp, where every reboot lost it): the old file is read while the new one does not exist, and the first record
-    /// copies its lines over.
-    pub fn moved(dir: &Path, old: &Path) -> History {
-        History {
-            path: dir.join(FILE),
-            old: Some(old.join(FILE)).filter(|o| *o != dir.join(FILE)),
-        }
-    }
-
-    /// The history of a configuration's lock folder, reading the folder it moved from once (`moved_from`, [`History::moved`]).
+    /// The history of a run's state folder, which goes on from the ones in its earlier folders.
     pub fn of(cfg: &crate::config::Config) -> History {
-        match &cfg.moved_from {
-            Some(old) => History::moved(&cfg.root, old),
-            None => History::new(&cfg.root),
+        History {
+            path: cfg.root.join(FILE),
+            earlier: cfg.earlier.iter().map(|e| e.join(EARLIER_FILE)).collect(),
         }
     }
 
@@ -103,11 +95,24 @@ impl History {
         &self.path
     }
 
+    /// Every line, oldest first: the file's own, and those of the earlier files that it does not have.
     fn read(&self) -> Vec<Line> {
-        let path = match &self.old {
-            Some(old) if !self.path.exists() => old,
-            _ => &self.path,
-        };
+        let mut lines = Self::read_file(&self.path);
+        for file in &self.earlier {
+            let mut there: std::collections::HashSet<Line> = lines.iter().cloned().collect();
+            lines.extend(
+                Self::read_file(file)
+                    .into_iter()
+                    .filter(|l| there.insert(l.clone())),
+            );
+        }
+        if !self.earlier.is_empty() {
+            lines.sort_by_key(|l| l.0);
+        }
+        lines
+    }
+
+    fn read_file(path: &Path) -> Vec<Line> {
         let Ok(meta) = fs::metadata(path) else {
             return Vec::new();
         };

@@ -1,4 +1,4 @@
-//! The event stream of one shim run. The run emits events; sinks (the run log, the stall report, later output capture and Pitcrew)
+//! The event stream of one shim run. The run emits events; sinks (the run log, the stall report, later output capture)
 //! each take the ones they care about. A sink never changes the run: it cannot fail it, and a panic-free `event` is its whole contract.
 
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 /// What happened in one run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunEvent<'a> {
-    /// The real tool has started (after the slot was taken).
+    /// The real tool has started.
     Started {
         /// The tool, as called (`cargo`).
         tool: &'a str,
@@ -25,7 +25,7 @@ pub enum RunEvent<'a> {
         quiet: Duration,
         /// The tool's pid.
         pid: u32,
-        /// Whether the shim ends the tool now (`PADDOCK_SHIM_STALL_ACTION=end`).
+        /// Whether the shim ends the tool now (`DEVKIT_FRONT_STALL_ACTION=end`).
         ends: bool,
     },
     /// The tool ended.
@@ -36,7 +36,7 @@ pub enum RunEvent<'a> {
         project: &'a str,
         /// Epoch microseconds of the start.
         start_us: u64,
-        /// How long it ran (the queue is not counted).
+        /// How long it ran.
         duration: Duration,
         /// The exit code the shim leaves with.
         code: i32,

@@ -1,4 +1,4 @@
-//! Writes down a command that throttle starts and waits for itself, on this machine. The record is the launcher's own; what throttle does with
+//! Writes down a command that `run` starts and waits for itself, on this machine. The record is the launcher's own; what `run` does with
 //! the command stays as it is.
 
 use super::*;

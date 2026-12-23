@@ -15,7 +15,10 @@ fn a_test_that_panics_before_releasing_its_holder_leaves_no_holder() {
         let w = World::new();
         dir = w.dir.path().to_path_buf();
         let (flag, out) = (w.flag(), w.path("out"));
-        let a = throttle(&w, &hold_args("A", flag.to_str().unwrap(), out.to_str().unwrap()));
+        let a = run(
+            &w,
+            &hold_args("A", flag.to_str().unwrap(), out.to_str().unwrap()),
+        );
         wait_until("A runs", || w.running() == 1);
         let _keep = a;
         panic!("the test fails before it releases A");
@@ -43,7 +46,9 @@ fn the_leak_check_sees_a_process_that_ignores_the_flag() {
     wait_until("the check sees it", || !leaked_in(w.dir.path()).is_empty());
     g.child.kill().expect("kill");
     g.wait(HANG_GUARD).expect("ended");
-    wait_until("the check sees it gone", || leaked_in(w.dir.path()).is_empty());
+    wait_until("the check sees it gone", || {
+        leaked_in(w.dir.path()).is_empty()
+    });
 }
 
 // The loop itself is bounded: its folder deleted, a holder ends without the flag and writes nothing.
@@ -55,7 +60,9 @@ fn a_holder_ends_by_itself_when_its_folder_is_gone() {
     let (flag, out) = (sub.join("flag"), w.path("out"));
     let mut holder = hold(&flag, &out, &[]);
     std::fs::remove_dir_all(&sub).unwrap();
-    let st = holder.wait(HANG_GUARD).expect("ended after its folder went");
+    let st = holder
+        .wait(HANG_GUARD)
+        .expect("ended after its folder went");
     assert!(!st.success(), "gave up, not released");
     assert!(!out.exists(), "a holder that gave up writes nothing");
 }
@@ -84,7 +91,13 @@ fn a_released_holder_writes_its_name() {
 
 fn hold(flag: &std::path::Path, out: &std::path::Path, env: &[(&str, &str)]) -> Guard {
     let mut c = TestCommand::new("sh");
-    c.args(["-c", HOLD, flag.to_str().unwrap(), out.to_str().unwrap(), "H"]);
+    c.args([
+        "-c",
+        HOLD,
+        flag.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "H",
+    ]);
     for (k, v) in env {
         c.env(k, v);
     }

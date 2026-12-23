@@ -1,4 +1,4 @@
-//! The one hang detector (a pure core: time and readings are passed in), used by `throttle run --stall S` and by
+//! The one hang detector (a pure core: time and readings are passed in), used by `run --stall S` and by
 //! [`crate::run_bounded`] with [`crate::Limits::stall`] (user decisions 693 and 699). A command is hung when it has written nothing
 //! and its process tree has used no CPU and read or written no bytes for `S` seconds ([`crate::tree_progress`]). It is a hang
 //! detector, never a speed limit (ER-12): a slow command that computes, reads, writes or prints is never ended for being slow;

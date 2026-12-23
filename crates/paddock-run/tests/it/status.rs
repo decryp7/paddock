@@ -1,4 +1,4 @@
-//! The queue status channel (`THROTTLE_STATUS_FILE`, `paddock_run::status`): a run appends queued, admitted and done to the file the
+//! The queue status channel (`DEVKIT_RUN_STATUS_FILE`, `paddock_run::status`): a run appends queued, admitted and done to the file the
 //! caller named, and a caller that names none gets none. Fixture folders and fake clocks only (ER-14).
 use crate::helpers::*;
 use paddock_run::runner::{RunOpts, run};

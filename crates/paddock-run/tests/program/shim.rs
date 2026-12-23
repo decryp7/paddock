@@ -1,4 +1,4 @@
-//! The shim through the real binary: `throttle` called as `cargo` finds a stand-in tool further along PATH, runs it with
+//! The shim through the real binary: `run` called as `cargo` finds a stand-in tool further along PATH, runs it with
 //! the same arguments, streams and exit code, and records the run (user decision 77). Unix only: the links are symlinks and the
 //! stand-in tools are shell scripts.
 #![cfg(unix)]
@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-/// A shims folder (written by `throttle shims install`), a folder with the stand-in `cargo`, and a project folder with a `.git`.
+/// A shims folder (written by `run front install`), a folder with the stand-in `cargo`, and a project folder with a `.git`.
 struct Rig {
     w: World,
     shims: PathBuf,
@@ -19,7 +19,7 @@ struct Rig {
 
 /// The stand-in `cargo`: prints what it was given and what the shim told it, then waits for the flag file when `WAIT_FLAG` is set.
 const STAND_IN: &str = concat!(
-    "#!/bin/sh\necho \"real-cargo $*\"\necho \"held=${THROTTLE_HELD:-none}\"\nif [ -n \"$WAIT_FLAG\" ]; then ",
+    "#!/bin/sh\necho \"real-cargo $*\"\necho \"held=${DEVKIT_RUN_HELD:-none}\"\nif [ -n \"$WAIT_FLAG\" ]; then ",
     crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
     "; fi\n",
     r#"if [ -n "$STAND_SLEEP" ]; then exec sleep "$STAND_SLEEP"; fi
@@ -41,16 +41,24 @@ fn rig() -> Rig {
     let mut c = TestCommand::new(BIN);
     base_env(&mut c, &w);
     let out = c
-        .args(["shims", "install", shims.to_str().unwrap()])
+        .args(["front", "install", shims.to_str().unwrap()])
         .output()
         .expect("run shims install");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Rig { w, shims, proj }
 }
 
 impl Rig {
     fn path_var(&self) -> String {
-        format!("{}:{}:/usr/bin:/bin", self.shims.display(), self.w.path("real").display())
+        format!(
+            "{}:{}:/usr/bin:/bin",
+            self.shims.display(),
+            self.w.path("real").display()
+        )
     }
 
     fn command(&self, args: &[&str], env: &[(&str, &str)]) -> TestCommand {
@@ -89,7 +97,7 @@ impl Rig {
     }
 
     fn run_log(&self) -> String {
-        let dir = self.w.path("dev-targets/runs/shim");
+        let dir = self.w.path("dev-targets/runs/front");
         let mut all = String::new();
         for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             all.push_str(&std::fs::read_to_string(f.path()).unwrap_or_default());
@@ -129,10 +137,20 @@ fn standard_input_reaches_the_tool_untouched() {
         child: c.spawn().expect("spawn"),
         label: "cargo with stdin".into(),
     };
-    g.child.stdin.take().unwrap().write_all(b"typed input\n").unwrap();
+    g.child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"typed input\n")
+        .unwrap();
     assert!(g.finish().success());
     let mut o = String::new();
-    g.child.stdout.take().unwrap().read_to_string(&mut o).unwrap();
+    g.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut o)
+        .unwrap();
     assert_eq!(o, "typed input\n");
 }
 
@@ -141,7 +159,10 @@ fn no_real_tool_on_the_path_is_said_with_the_next_step_and_exit_127() {
     let r = rig();
     let (code, _, err) = r.run(&["x"], &[("PATH", &r.shims.display().to_string())]);
     assert_eq!(code, 127, "{err}");
-    assert!(err.contains("no real `cargo`") && err.contains("Next:"), "{err}");
+    assert!(
+        err.contains("no real `cargo`") && err.contains("Next:"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -153,9 +174,20 @@ fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
     r.w.release();
     assert!(g.finish().success());
     let mut o = String::new();
-    g.child.stdout.take().unwrap().read_to_string(&mut o).unwrap();
-    let held = o.lines().find_map(|l| l.strip_prefix("held=")).unwrap_or("");
-    assert!(held.ends_with(&format!(":{}", g.pid())), "THROTTLE_HELD names the shim's pid: {o}");
+    g.child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut o)
+        .unwrap();
+    let held = o
+        .lines()
+        .find_map(|l| l.strip_prefix("held="))
+        .unwrap_or("");
+    assert!(
+        held.ends_with(&format!(":{}", g.pid())),
+        "DEVKIT_RUN_HELD names the shim's pid: {o}"
+    );
     assert_eq!(r.w.running(), 0);
 }
 
@@ -163,13 +195,20 @@ fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
 fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
     let r = rig();
     let (flag, out) = (r.w.flag(), r.w.path("out"));
-    let hold = heavy_env(&r.w, &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()), &[]);
+    let hold = run_env(
+        &r.w,
+        &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()),
+        &[],
+    );
     wait_until("H runs", || r.w.running() == 1);
     let marker = format!("run-1:{}", hold.pid());
-    let (code, o, err) = r.run(&["check"], &[("THROTTLE_HELD", &marker)]);
+    let (code, o, err) = r.run(&["check"], &[("DEVKIT_RUN_HELD", &marker)]);
     assert_eq!(code, 0, "{err}");
     assert!(o.contains("real-cargo check"), "{o}");
-    assert!(o.contains(&format!("held={marker}")), "the marker passes through unchanged: {o}");
+    assert!(
+        o.contains(&format!("held={marker}")),
+        "the marker passes through unchanged: {o}"
+    );
     assert_eq!(r.run_log(), "", "a nested run is part of its holder's run");
     r.w.release();
 }
@@ -177,12 +216,21 @@ fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
 #[test]
 fn each_run_is_one_line_in_the_run_log_without_its_arguments() {
     let r = rig();
-    let (code, _, err) = r.run(&["publish", "--token", "SECRET-VALUE"], &[("STAND_EXIT", "3")]);
+    let (code, _, err) = r.run(
+        &["publish", "--token", "SECRET-VALUE"],
+        &[("STAND_EXIT", "3")],
+    );
     assert_eq!(code, 3, "{err}");
     let log = r.run_log();
     assert_eq!(log.lines().count(), 1, "{log}");
-    assert!(log.contains(" shim tool=cargo project=proj start="), "{log}");
-    assert!(log.contains("exit=3") && log.contains("duration_ms="), "{log}");
+    assert!(
+        log.contains(" front tool=cargo project=proj start="),
+        "{log}"
+    );
+    assert!(
+        log.contains("exit=3") && log.contains("duration_ms="),
+        "{log}"
+    );
     assert!(
         !log.contains("SECRET") && !log.contains("publish"),
         "the command line is not recorded (ER-27): {log}"
@@ -192,12 +240,18 @@ fn each_run_is_one_line_in_the_run_log_without_its_arguments() {
 #[test]
 fn a_stalled_tool_is_reported_and_logged_and_not_ended_by_default() {
     let r = rig();
-    let (code, _, err) = r.run(&["slow"], &[("PADDOCK_SHIM_STALL", "1"), ("STAND_SLEEP", "4")]);
+    let (code, _, err) = r.run(
+        &["slow"],
+        &[("DEVKIT_FRONT_STALL", "1"), ("STAND_SLEEP", "4")],
+    );
     assert_eq!(code, 0, "observe-by-default never ends the tool: {err}");
-    assert!(err.contains("may be stuck") && err.contains("not ending it"), "{err}");
+    assert!(
+        err.contains("may be stuck") && err.contains("not ending it"),
+        "{err}"
+    );
     let log = r.run_log();
     assert!(
-        log.contains("shim-stall tool=cargo project=proj") && log.contains("ends=false"),
+        log.contains("front-stall tool=cargo project=proj") && log.contains("ends=false"),
         "{log}"
     );
     assert!(log.contains("exit=0"), "{log}");
@@ -209,8 +263,8 @@ fn a_stalled_tool_is_ended_only_when_the_action_says_so() {
     let (code, _, err) = r.run(
         &["slow"],
         &[
-            ("PADDOCK_SHIM_STALL", "1"),
-            ("PADDOCK_SHIM_STALL_ACTION", "end"),
+            ("DEVKIT_FRONT_STALL", "1"),
+            ("DEVKIT_FRONT_STALL_ACTION", "end"),
             ("STAND_SLEEP", "60"),
         ],
     );
@@ -221,10 +275,10 @@ fn a_stalled_tool_is_ended_only_when_the_action_says_so() {
 #[test]
 fn a_project_marker_or_the_switch_runs_the_tool_with_no_record() {
     let r = rig();
-    let (code, o, err) = r.run(&["a"], &[("PADDOCK_SHIM", "off")]);
+    let (code, o, err) = r.run(&["a"], &[("DEVKIT_FRONT", "off")]);
     assert_eq!((code, o.contains("held=none")), (0, true), "{err}\n{o}");
     // The marker in the project folder.
-    std::fs::write(r.proj.join(".paddock-shim-off"), "").unwrap();
+    std::fs::write(r.proj.join(".devkit-front-off"), "").unwrap();
     let (code, _, err) = r.run(&["b"], &[]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(r.run_log(), "");
@@ -238,18 +292,32 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
     std::fs::write(dir.join("npm"), "mine").unwrap();
     let mut c = TestCommand::new(BIN);
     base_env(&mut c, &w);
-    let out = c.args(["shims", "install", dir.to_str().unwrap()]).output().expect("run");
-    assert_eq!(out.status.code(), Some(78), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = c
+        .args(["front", "install", dir.to_str().unwrap()])
+        .output()
+        .expect("run");
+    assert_eq!(
+        out.status.code(),
+        Some(78),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(std::fs::read_to_string(dir.join("npm")).unwrap(), "mine");
     for tool in ["cargo", "npx", "node", "playwright", "ng"] {
         assert!(
-            std::fs::symlink_metadata(dir.join(tool)).unwrap().file_type().is_symlink(),
+            std::fs::symlink_metadata(dir.join(tool))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
             "{tool}"
         );
     }
     let mut c = TestCommand::new(BIN);
     base_env(&mut c, &w);
-    let again = c.args(["shims", "install", dir.to_str().unwrap()]).output().expect("run");
+    let again = c
+        .args(["front", "install", dir.to_str().unwrap()])
+        .output()
+        .expect("run");
     assert!(
         String::from_utf8_lossy(&again.stdout).contains("cargo: already"),
         "{}",
@@ -261,10 +329,13 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
 #[test]
 fn control_with_the_detector_off_the_same_quiet_tool_is_not_reported() {
     let r = rig();
-    let (code, _, err) = r.run(&["slow"], &[("PADDOCK_SHIM_STALL", "0"), ("STAND_SLEEP", "4")]);
+    let (code, _, err) = r.run(
+        &["slow"],
+        &[("DEVKIT_FRONT_STALL", "0"), ("STAND_SLEEP", "4")],
+    );
     assert_eq!(code, 0, "{err}");
     assert!(!err.contains("may be stuck"), "{err}");
-    assert!(!r.run_log().contains("shim-stall"), "{}", r.run_log());
+    assert!(!r.run_log().contains("front-stall"), "{}", r.run_log());
 }
 
 /// The shim sets no thread number and gives the held marker.
@@ -273,7 +344,7 @@ fn the_shim_sets_no_thread_number() {
     let r = rig();
     exe(
         &r.w.path("real").join("cargo"),
-        "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${THROTTLE_HELD:+set}\"\n",
+        "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${DEVKIT_RUN_HELD:+set}\"\n",
     );
     let mut c = r.command(&[], &[]);
     c.env_remove("CARGO_BUILD_JOBS")
@@ -281,5 +352,8 @@ fn the_shim_sets_no_thread_number() {
         .env_remove("RUST_TEST_THREADS");
     let out = c.output().expect("run the shim");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("jobs=unset nextest=unset rust=unset held=set"), "{text}");
+    assert!(
+        text.contains("jobs=unset nextest=unset rust=unset held=set"),
+        "{text}"
+    );
 }
