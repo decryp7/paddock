@@ -8,3 +8,6 @@ mod places;
 mod procutil;
 mod real;
 mod shim;
+
+#[path = "starts.rs"]
+mod starts;
