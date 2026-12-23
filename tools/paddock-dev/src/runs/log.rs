@@ -8,6 +8,8 @@
 use super::landing_events::{self, LandingSpan};
 use super::model::{Micros, human};
 use super::programs::{self, JobPrograms};
+use super::reused;
+use super::warnings;
 use crate::ci_runs::client::{Client, JobTimes, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, slug, steps_in_log};
 use crate::ci_runs::{logfind, step_log::first_error};
@@ -239,8 +241,62 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         }
         rows.push(json!({"job": j.name, "programs": p.as_ref().ok().map(JobPrograms::json), "notMeasured": p.as_ref().err()}));
     }
+    let skipped: Vec<&str> = all
+        .iter()
+        .filter(|j| j.outcome == JobOutcome::Skipped)
+        .map(|j| j.name.as_str())
+        .collect();
+    if !skipped.is_empty() {
+        text.push(format!("Not run, left out by the plan or by a condition: {}", skipped.join(", ")));
+    }
+    let known: Vec<(&str, &JobPrograms)> = of
+        .iter()
+        .zip(&found)
+        .filter_map(|(j, p)| Some((j.name.as_str(), p.as_ref().ok()?)))
+        .collect();
+    let again = reused::again(&known);
+    text.extend(reused::again_lines(&again));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
-    Ok((json!({"run": run, "jobs": rows}), text.join("\n")))
+    Ok((
+        json!({"run": run, "jobs": rows, "skipped": skipped, "again": reused::json(&again)}),
+        text.join("\n"),
+    ))
+}
+
+/// What the jobs of a run warned of, each warning once, the helpers that were not live first with what the compiling cost without them.
+pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[String]) -> Result<(Value, String), String> {
+    let all = jobs(c, run)?;
+    let of: Vec<&TimedJob> = chosen(&all, |j| &j.name, wanted)?
+        .into_iter()
+        .filter(|j| j.outcome != JobOutcome::Skipped && !j.is_caller())
+        .collect();
+    let names: BTreeMap<u64, &str> = of.iter().map(|j| (j.id, j.name.as_str())).collect();
+    let ids: Vec<u64> = names.keys().copied().collect();
+    let (mut logs, mut unread) = (Vec::new(), Vec::new());
+    c.each_log(&ids, |id, log| match log {
+        Ok(Some(log)) => logs.push((names[&id], log.lines().map(plain).collect())),
+        Ok(None) => unread.push(format!("{}: the server has no log of it", names[&id])),
+        Err(e) => unread.push(format!("{}: {e}", names[&id])),
+    });
+    logs.sort_by_key(|(name, _): &(&str, Vec<String>)| *name);
+    let (found, places) = warnings::collect(logs, helpers);
+    let without: Vec<&TimedJob> = of
+        .iter()
+        .copied()
+        .filter(|j| found.iter().any(|w| w.helper && w.jobs.contains(&j.name)))
+        .collect();
+    let mut compiled = BTreeMap::new();
+    if !without.is_empty() {
+        for (j, p) in without.iter().zip(records(c, run, &without)?) {
+            let ms = p.map_or(0, |p| p.compile_ms());
+            compiled.insert(j.name.clone(), ms);
+        }
+    }
+    let text = warnings::text(&found, &places, &compiled, &unread);
+    Ok((
+        json!({"run": run, "warnings": warnings::json(&found), "findingsInCode": places.count, "notMeasured": unread}),
+        text.join("\n"),
+    ))
 }
 
 /// Why the run is red: of each failed job the step, its error, the failed tests and the programs that failed.

@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests serve an invented run through the one Gitea reader; no pass/fail verdict on a commit
 //! `runs log` on one invented run: a red job with a program record, a green one, a cancelled one and a skipped one.
 
-use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of};
+use super::log::{Follow, Landing, Stopped, errors, follow, landing, lines, programs_of, warnings_of};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
@@ -72,7 +72,14 @@ fn red_run() -> Fake {
     serve(&mut f, "failure", &jobs);
     f.log(1, RED_LOG);
     f.log(2, "2026-12-23T10:01:10.0000000Z fine\n");
-    let zip = zip_of_all(&[("record.json", b"{}"), (&file_name(), record(None).as_bytes())], true);
+    let own = json!({
+        "version": 1, "job": "crate (linux)", "run": RUN, "attempt": 1, "status": "failure", "steps": [], "ended": "2026-12-23T10:02:01Z",
+        "metrics": {"cache_hits": 3, "cache_misses": 1},
+    });
+    let zip = zip_of_all(
+        &[("record.json", own.to_string().as_bytes()), (&file_name(), record(None).as_bytes())],
+        true,
+    );
     f.json(
         &format!("{API}/runs/{RUN}/artifacts"),
         json!({"artifacts": [{"id": 90, "name": "job-record-crate-linux-a1", "expired": false}]}),
@@ -141,6 +148,8 @@ fn record(cut: Option<usize>) -> String {
         events.push((below(pid), Event::ProgramStart(start("rustc", pid))));
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
     }
+    let told = crate::facts::reuse("node-modules", "aa", Ok(None)).unwrap();
+    events.push((place.clone(), Event::Fact(told)));
     events.push((
         place.clone(),
         Event::StepEnd(end(Left::Code(101), Outcome::Failed, 71_000, Ok(65_000))),
@@ -247,11 +256,14 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
     let mut f = red_run();
     let (value, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate"])).unwrap();
     let want = "crate (linux)\n\
+        \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
+        \x20   node-modules: 1 of 1 reused\n\
         \x20   rustc x2, 1 failed: longest 1m00s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";
     assert!(text.starts_with(want), "{text}");
+    assert!(text.contains("Not run, left out by the plan or by a condition: apps\n"), "{text}");
     assert_eq!(value["jobs"][0]["programs"]["steps"][0]["programs"][0]["count"], 2);
 }
 
@@ -442,4 +454,30 @@ fn following_ends_with_the_run_the_time_or_the_reader_and_not_with_a_server_that
         Stopped::Over
     );
     assert_eq!(follow(&mut c, Follow::new(RUN, &[]), &mut || true, &mut |_| false), Stopped::Reader);
+}
+
+#[test]
+fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost() {
+    let mut f = red_run();
+    let at = "2026-12-23T10:00:05.0000000Z";
+    f.log(
+        1,
+        &format!("{at} echo \"::warning::a script's own text\"\n{at} ::warning::slot 3 is busy\n{at} ::warning::the build runs without the compile cache.\n"),
+    );
+    f.log(
+        2,
+        &format!("{at} ::warning file=a.rs,line=1::slot 14 is busy\n{at} ::warning::src/a.rs:12: a check found this\n{at} ::warning::slot 9 is busy\n"),
+    );
+    f.forget_log(3);
+    let helpers = ["without the compile cache".to_string()];
+    let (value, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
+    assert_eq!(
+        text,
+        "2 different warnings:\n\
+         \x20 HELPER NOT LIVE: the build runs without the compile cache., in crate (linux); the compile steps of these jobs took 1m11s\n\
+         \x20 slot 3 is busy (3 times), in crate (linux), docs\n\
+         \x20 and 1 findings of checks about places in the code, in docs\n\
+         \x20 not measured: crate (windows): the server has no log of it"
+    );
+    assert_eq!(value["warnings"][0]["helper"], true);
 }

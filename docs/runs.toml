@@ -41,6 +41,10 @@ workflow = ".gitea/workflows/ci.yml"
 # The step that records test results for the cache. A green job that skipped it has nothing the cache could reuse.
 record_step = "Record test results (test cache)"
 
+# What a run's warnings are searched for, in lower case: a helper that should be live and is not. They come first in the summary.
+[warnings]
+helpers = ["without the compile cache", "without the shared compile cache", "s3 writes refused"]
+
 # The jobs (ids in that file) whose work one test cache could save.
 [groups]
 crates = ["crate"]

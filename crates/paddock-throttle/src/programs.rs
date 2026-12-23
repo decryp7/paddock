@@ -55,6 +55,28 @@ pub const PARENT_ID_VAR: &str = "DEVKIT_PARENT_ID";
 /// The file a tool appends its [`FactLine`]s to. The launcher makes one for each step. Unset: the tool writes nothing.
 pub const FACTS_FILE_VAR: &str = "DEVKIT_FACTS_FILE";
 
+/// Appends what a tool did to the facts file of its step ([`FACTS_FILE_VAR`]). Without a launcher around it nothing is written, and a file that
+/// cannot be written costs only the facts, never the tool's work.
+pub fn tell(facts: impl IntoIterator<Item = Fact>) {
+    if let Some(file) = std::env::var_os(FACTS_FILE_VAR).filter(|f| !f.is_empty()) {
+        let _ = tell_to(Path::new(&file), facts);
+    }
+}
+
+fn tell_to(file: &Path, facts: impl IntoIterator<Item = Fact>) -> std::io::Result<()> {
+    let at = crate::clock::Clock::now_micros(&crate::clock::SystemClock);
+    let lines: String = facts
+        .into_iter()
+        .map(|fact| FactLine { at, fact }.text() + "\n")
+        .collect();
+    // One write: another tool of the step may append at the same time.
+    let mut to = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(file)?;
+    std::io::Write::write_all(&mut to, lines.as_bytes())
+}
+
 /// The file of the step `span` of the run `trace`. Both are plain names, so it stays in `folder`. The launcher makes it new; when it is
 /// there already, or cannot be made, the step runs and is not recorded.
 pub fn file_of(folder: &Path, trace: &Id, span: &Span) -> PathBuf {
@@ -1160,5 +1182,31 @@ impl FactLine {
             place,
             event: Event::Fact(self.fact),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_tools_tell_one_step_and_the_reader_gets_every_fact() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("facts.clef");
+        let fact = |key: &str| {
+            Fact::Reuse(Reuse {
+                key: Key::new(key).unwrap(),
+                kind: Slug::new("tests").unwrap(),
+                answer: ReuseAnswer::Miss(MissReason::NoRecord),
+            })
+        };
+        tell_to(&file, [fact("aa"), fact("ab")]).unwrap();
+        tell_to(&file, [fact("ac")]).unwrap();
+        let read = read::read_facts(&std::fs::read(&file).unwrap());
+        assert_eq!(read.lost, 0);
+        let got: Vec<Fact> = read.facts.into_iter().map(|f| f.fact).collect();
+        assert_eq!(got, [fact("aa"), fact("ab"), fact("ac")]);
+        // A folder that is not there costs the facts and nothing else.
+        assert!(tell_to(&dir.path().join("none/facts.clef"), [fact("aa")]).is_err());
     }
 }

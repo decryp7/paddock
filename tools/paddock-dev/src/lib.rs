@@ -88,6 +88,7 @@ pub mod disk;
 pub mod download;
 pub mod env_health;
 pub mod escape_ci;
+pub mod facts;
 pub mod fan_out;
 pub mod full_tree;
 pub mod gate_rows;

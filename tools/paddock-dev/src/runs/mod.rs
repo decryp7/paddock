@@ -20,9 +20,11 @@ pub mod log;
 mod log_tests;
 pub mod model;
 pub mod programs;
+pub mod reused;
 pub mod schedule;
 pub mod settings;
 pub mod trace;
+pub mod warnings;
 pub mod watch;
 #[cfg(test)]
 mod watch_tests;
