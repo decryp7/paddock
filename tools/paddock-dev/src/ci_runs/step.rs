@@ -91,6 +91,10 @@ impl Recorder {
 impl Records for Recorder {
     fn run(&self, step: Step, argv: &[String], dir: &Path, stop: Stop<'_>) -> Result<Ended, NotRun> {
         let record = self.record(&step.title, argv.to_vec(), dir);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a step of a CI job: its record is sent, and the job log is its log"
+        )]
         launch::run(step, Some(record), stop)
     }
 }

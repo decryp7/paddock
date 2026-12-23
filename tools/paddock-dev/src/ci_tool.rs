@@ -297,7 +297,7 @@ impl ToolCall {
         };
         let _ = writeln!(log, "run: {}{set}", self.display());
         let started = Instant::now();
-        let cmd = self.build(parent);
+        let cmd = self.command(parent);
         let ran = match &self.output {
             Output::Capture => self.run_captured(cmd),
             Output::Stream => self.run_to(cmd, Sink::Inherit, None),
@@ -312,7 +312,8 @@ impl ToolCall {
         })
     }
 
-    fn build(&self, parent: &HashMap<String, String>) -> std::process::Command {
+    /// The program with its arguments, folder and environment ([`ToolCall::child_env`]), for a caller that starts it another way.
+    pub fn command(&self, parent: &HashMap<String, String>) -> std::process::Command {
         let mut cmd = command(&self.program);
         cmd.args(&self.args);
         // The one clearing function, over the caller's map: it passes the restricting variables (ER-47); the listed ones follow.

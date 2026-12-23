@@ -28,9 +28,14 @@
 
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_run::launch::Own;
+use paddock_run::program::Job;
+use paddock_run::runner::{Given, RunOpts};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 /// The workspace name of Debrief's build folder (`./dev worktree build-dir debrief`).
@@ -381,6 +386,10 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
 struct Real {
     root: PathBuf,
     env: HashMap<String, String>,
+    /// The program that builds.
+    cargo: String,
+    /// Set by a Ctrl+C or SIGTERM: the build is ended with everything it started.
+    stop: Arc<AtomicBool>,
 }
 
 impl Steps for Real {
@@ -417,21 +426,31 @@ impl Steps for Real {
     }
 
     fn build(&self, app: &Path, target: &Path, lib: &Path, packages: &[&str]) -> Result<(), String> {
-        let mut command: Vec<String> = vec!["cargo".into(), "build".into(), "-q".into()];
+        let mut command: Vec<String> = vec![self.cargo.clone(), "build".into(), "-q".into()];
         for p in packages {
             command.extend(["-p".to_owned(), (*p).to_owned()]);
         }
         command.extend(["--config".into(), crate::cargo_target::config_value(&target.to_string_lossy())]);
-        let line = [crate::run_step::prefix(&self.root, &self.env)?, command].concat();
-        let (program, args) = line.split_first().ok_or("no command")?;
+        let (program, args) = command.split_first().ok_or("no command")?;
         let mut cmd = paddock_proc::command(program);
         cmd.args(args).current_dir(app);
         cmd.env("DUCKDB_LIB_DIR", lib).env("DUCKDB_INCLUDE_DIR", lib);
-        let status = cmd.status().map_err(|e| format!("cannot start {program}: {e}"))?;
-        if status.success() {
+        let job = Job {
+            name: "debrief-test-setup",
+            given: Given {
+                command: cmd,
+                target: Arc::new(Own),
+                started: None,
+            },
+            opts: RunOpts::default(),
+            row: None,
+        };
+        let around = crate::run_step::around(&self.root, &self.env);
+        let over = crate::run_step::run(&self.root, &self.env, &around, job, &self.stop);
+        if over.end.exit == 0 {
             Ok(())
         } else {
-            Err(format!("`cargo build` ended with {status}"))
+            Err(format!("`cargo build`: {}", over.why))
         }
     }
 }
@@ -448,7 +467,14 @@ pub fn command(a: &TestSetupArgs) -> Result<Report, CliError> {
         target,
     };
     let started = std::time::Instant::now();
-    let steps = Real { root: worktree, env };
+    let stop = Arc::default();
+    crate::stop_signals::stop_on_signals(&stop);
+    let steps = Real {
+        root: worktree,
+        env,
+        cargo: "cargo".into(),
+        stop,
+    };
     if a.lib_only {
         let (version, lib_dir, present, written) = lib_only(&places, &steps)?;
         let secs = started.elapsed().as_secs_f64();

@@ -7,10 +7,10 @@
 use crate::boot::{self, env_get};
 use crate::cli::{self, Cli};
 use crate::clock::{Clock, SystemClock};
-use crate::config::{ended_names, former_names};
+use crate::config::former_names;
 use crate::exit::{self, process_exit};
 use crate::mask::Secrets;
-use crate::runner::{RunOpts, announce, run};
+use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
 use crate::session::{Request, Session};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -78,13 +78,30 @@ pub fn named(argv: &[OsString]) -> Option<i32> {
         return Some(crate::front::run(tool, called, &argv[1..], &stop));
     }
     let stem = Path::new(called).file_stem().and_then(OsStr::to_str)?;
-    stem.eq_ignore_ascii_case(NAME).then(|| {
-        let args: Vec<String> = argv[1..]
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        command_line(&args, &Around::default())
-    })
+    stem.eq_ignore_ascii_case(NAME)
+        .then(|| match words(&argv[1..]) {
+            Ok(args) => command_line(&args, &Around::default()),
+            Err(code) => code,
+        })
+}
+
+/// The arguments as text.
+///
+/// # Errors
+///
+/// The exit code to leave with, once it is said which one is no valid text: changed into some, it would name another file.
+pub fn words(args: &[OsString]) -> Result<Vec<String>, i32> {
+    let text = |(n, a): (usize, &OsString)| {
+        a.to_str().map(String::from).ok_or_else(|| {
+            let a = Secrets::of(paddock_env::vars()).own(&a.to_string_lossy());
+            eprintln!(
+                "run: argument {} is not valid text (`{a}`), so it cannot be passed on unchanged. Next: give the file another name",
+                n + 1
+            );
+            exit::USAGE
+        })
+    };
+    args.iter().enumerate().map(text).collect()
 }
 
 /// Ends the process with `code`: the full 32 bits on Windows (NTSTATUS), the low byte (never a false success) elsewhere.
@@ -129,7 +146,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pid = std::process::id();
     // One correlation id per run; an id handed in by a caller (a dev tool, CI) is reused and passed on to the command.
-    let run_id = boot::run_id(clock.as_ref(), pid);
+    let run_id = boot::run_id(&env_get, clock.as_ref(), pid);
     let usage = cli::usage(&around.called);
     let help = format!("({} --help)", around.called);
     let parsed = match cli::parse(args) {
@@ -167,17 +184,6 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         if let Some(f) = &r.log_file {
             cfg.log_file = Some(f.into());
         }
-        if let Some(why) = ended_names(paddock_env::vars().map(|(name, _)| name)) {
-            announce(
-                &cfg.secrets,
-                &run_id,
-                None,
-                exit::USAGE,
-                &why,
-                &format!("unset them, or give them their new name {help}"),
-            );
-            return exit::USAGE;
-        }
     }
     if matches!(parsed, Cli::Dir) {
         // Only the folder on stdout (a caller reads it); what is wrong with a settings file goes to stderr.
@@ -202,6 +208,53 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         Cli::Run(r) => start(&h, &r, &run_id),
         _ => exit::USAGE,
     }
+}
+
+/// A step that another program runs in its own process: what `run <name> -- <command>` does, without a program between the two.
+pub struct Job<'a> {
+    /// The step's name: the folder of its run log.
+    pub name: &'a str,
+    /// The command, with its environment, its folder, where its output goes and who is told that it runs. The lines `run` says about it go
+    /// to the same place, as errors.
+    pub given: Given,
+    /// Its limits. No [`RunOpts::stall`] is the one of its kind of command ([`crate::quiet`]).
+    pub opts: RunOpts,
+    /// The name under which the history keeps how long it takes.
+    pub row: Option<&'a str>,
+}
+
+/// Runs `job`. `env` is the environment its settings are read from, `stop` answers with an exit code once the caller was asked to stop.
+pub fn job(
+    job: Job<'_>,
+    around: &Around,
+    env: &dyn Fn(&str) -> Option<String>,
+    stop: Stop<'_>,
+) -> Over {
+    let Job {
+        name,
+        given,
+        mut opts,
+        row,
+    } = job;
+    let (mut cfg, warnings) = boot::config_of(around, env);
+    // A program that runs several at once has one standard input for all of them.
+    cfg.stdin_inherit = false;
+    let text = |s: &OsStr| s.to_string_lossy().into_owned();
+    let words = std::iter::once(given.command.get_program()).chain(given.command.get_args());
+    let args = crate::safe::Argv::new(words.map(text));
+    if opts.stall.is_none() {
+        opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
+    }
+    let run_id = boot::run_id(env, &SystemClock, std::process::id());
+    let target = Arc::clone(&given.target);
+    let say = move |m: &str| {
+        let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
+    };
+    let h = boot::session_with(cfg, &warnings, &run_id, Arc::new(say));
+    let cwd = given.command.get_current_dir().map(Path::to_path_buf);
+    let cwd = cwd.or_else(|| std::env::current_dir().ok());
+    let req = Request::new(&h.cfg, name, &cwd.unwrap_or_default(), &args, row);
+    step(&h, &req, &args, given, opts, stop)
 }
 
 /// Runs the command of `r`, or refuses it.

@@ -5,11 +5,12 @@ use crate::clock::{Clock, SystemClock};
 use crate::exit::{self, describe_exit};
 use crate::front::event::{RunEvent, Sinks};
 use crate::front::project::{self, Project};
-use crate::front::resolve::{Own, find_real};
+use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::sinks::{RunLogSink, StallReport};
 use crate::hang::{HangWatch, Verdict};
 use crate::launch::TURN;
 use crate::log::Field;
+use crate::mask::Secrets;
 use crate::procs::OsProcs;
 use crate::program::Around;
 use crate::runner::{HELD_VAR, Stop, begin, held_by_procs, held_value};
@@ -17,7 +18,7 @@ use crate::session::{Request, Session};
 use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,37 +74,48 @@ fn plan(opted_out: bool, switched_off: bool, nested: Option<&str>) -> Plan {
 
 /// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with. `stop` is the caller's signal flags.
 pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>) -> i32 {
-    let own = Own {
-        exe: std::env::current_exe().unwrap_or_default(),
-        invoked_dir: explicit_dir(argv0),
-    };
+    let own = Own::new(
+        &std::env::current_exe().unwrap_or_default(),
+        explicit_dir(argv0),
+        std::env::var_os(PASSED_VAR).as_deref(),
+    );
     let path = std::env::var_os("PATH").unwrap_or_default();
     let Some(real) = find_real(tool, &path, &own) else {
-        eprintln!(
-            "front: no real `{tool}` found on PATH past the shim folder. Next: install {tool}, or put its folder on PATH after the shims folder"
+        let looked: Vec<String> = std::env::split_paths(&path)
+            .map(|d| d.display().to_string())
+            .collect();
+        let why = format!(
+            "front: no real `{tool}` found on PATH, only fronts of it or nothing in: {}. Next: install {tool}, or put its folder on PATH after the shims folder",
+            looked.join(", ")
         );
+        eprintln!("{}", Secrets::of(paddock_env::vars()).own(&why));
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project::detect(&cwd, &|p| p.exists());
     let nested = held_by_procs(&OsProcs, held_value().as_deref());
     match plan(project.opted_out, off(&env_get), nested.as_deref()) {
-        Plan::Straight => straight(&real, args),
-        Plan::Supervise => supervised(tool, &real, args, &cwd, &project, stop),
+        Plan::Straight => straight(real_command(&real, args, &own)),
+        Plan::Supervise => supervised(tool, real_command(&real, args, &own), &cwd, &project, stop),
     }
 }
 
-/// The real tool with nothing in between. On Unix the shim becomes the tool (`exec`): the same process, signals and exit status.
-fn straight(real: &Path, args: &[OsString]) -> i32 {
+/// The call of the real tool: the caller's words, and which fronts it came through.
+fn real_command(real: &Path, args: &[OsString], own: &Own) -> Command {
     let mut cmd = command(real);
-    cmd.args(args);
+    cmd.args(args).env(PASSED_VAR, own.passed());
+    cmd
+}
+
+/// The real tool with nothing in between. On Unix the shim becomes the tool (`exec`): the same process, signals and exit status.
+fn straight(mut cmd: Command) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         let e = cmd.exec();
         eprintln!(
             "front: cannot run {}: {e}. Next: check that the file is executable",
-            real.display()
+            cmd.get_program().display()
         );
         exit::NOT_RUNNABLE
     }
@@ -117,7 +129,7 @@ fn straight(real: &Path, args: &[OsString]) -> i32 {
             Err(e) => {
                 eprintln!(
                     "front: cannot run {}: {e}. Next: check that the file is executable",
-                    real.display()
+                    cmd.get_program().display()
                 );
                 exit::NOT_RUNNABLE
             }
@@ -134,14 +146,13 @@ fn stall_limit(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
 
 fn supervised(
     tool: &'static str,
-    real: &Path,
-    args: &[OsString],
+    mut cmd: Command,
     cwd: &Path,
     project: &Project,
     stop: Stop<'_>,
 ) -> i32 {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let run_id = boot::run_id(clock.as_ref(), std::process::id());
+    let run_id = boot::run_id(&boot::env_get, clock.as_ref(), std::process::id());
     let (cfg, warnings) = boot::config(&Around::default());
     let runs = cfg.runs_dir();
     // The shim is silent: the tool's own output is all the user sees.
@@ -168,8 +179,6 @@ fn supervised(
         h.cfg.secrets.clone(),
     )));
 
-    let mut cmd = command(real);
-    cmd.args(args);
     cmd.env(crate::programs::RUN_ID_VAR, &run_id);
     cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
     // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
@@ -196,7 +205,7 @@ fn supervised(
         Err(e) => {
             eprintln!(
                 "front: cannot run {}: {e}. Next: check that the file is executable",
-                real.display()
+                cmd.get_program().display()
             );
             return if e.kind() == std::io::ErrorKind::NotFound {
                 exit::NOT_FOUND

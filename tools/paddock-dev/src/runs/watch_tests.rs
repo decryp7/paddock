@@ -55,7 +55,10 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     let mut waits = crate::git_env::git();
     waits.args(["hash-object", "--stdin"]).stdin(input);
     let step = Step::new(waits, "cargo", Title::given(Some("pre-push-5")), Work::Test);
-    let step = std::thread::spawn(move || launch::run(step, Some(record), &mut || None).map_err(|_| "it did not run"));
+    let step = std::thread::spawn(move || {
+        #[expect(clippy::disallowed_methods, reason = "the record of a run is made here without the run")]
+        launch::run(step, Some(record), &mut || None).map_err(|_| "it did not run")
+    });
     log.write(Stream::Out, b"building\nhalf a li");
     let mut watcher = Watcher::default();
     let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {

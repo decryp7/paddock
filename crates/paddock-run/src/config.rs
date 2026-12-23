@@ -37,11 +37,6 @@ pub struct Config {
     pub stall: crate::quiet::Stall,
     /// Variables the command gets on top of the caller's own ([`crate::program::Around::set`]).
     pub set: Vec<(String, std::ffi::OsString)>,
-    /// The status file of the caller's row (`DEVKIT_RUN_STATUS_FILE`, [`crate::status`]): every run appends its queued, admitted
-    /// and done events to it. `None`: nothing is written.
-    pub status_file: Option<PathBuf>,
-    /// The file the caller wants the run's end record in (`DEVKIT_RUN_END_FILE`, [`crate::capture::END_FILE_VAR`]); `None`: none.
-    pub end_file: Option<PathBuf>,
 }
 
 /// Problems found while reading settings (shown once, then the default is used).
@@ -49,6 +44,7 @@ pub type Warnings = Vec<String>;
 
 /// Variables by which a run of an older tree speaks to what it starts: they are no settings of a person.
 const OF_AN_OLDER_RUN: &[&str] = &[
+    "HEAVY_HELD",
     "THROTTLE_HELD",
     "THROTTLE_ROW",
     "THROTTLE_STATUS_FILE",
@@ -56,29 +52,20 @@ const OF_AN_OLDER_RUN: &[&str] = &[
     "THROTTLE_NO_COPY",
 ];
 
-/// What to say about settings under the tool's former name: nobody reads them. `None` when none is set.
+/// What to say about settings of the tools before this one: nobody reads them, so they change nothing and stop nothing. `None` when none is
+/// set.
 pub fn former_names(names: impl IntoIterator<Item = String>) -> Option<String> {
-    let old = |n: &String| n.starts_with("THROTTLE_") && !OF_AN_OLDER_RUN.contains(&n.as_str());
+    let old = |n: &String| {
+        ["THROTTLE_", "HEAVY_", "PLOCK_"]
+            .iter()
+            .any(|p| n.starts_with(p))
+            && !OF_AN_OLDER_RUN.contains(&n.as_str())
+    };
     let mut set: Vec<String> = names.into_iter().filter(old).collect();
     set.sort();
     (!set.is_empty()).then(|| {
         format!(
-            "{} has no effect: the settings begin with DEVKIT_RUN_",
-            set.join(", ")
-        )
-    })
-}
-
-/// Why a run with these variables set does not start: names of tools that are gone (`plock`, `heavy`) would else be settings that nobody
-/// reads. `HEAVY_HELD` is not one: a run of an older tree gives it to what it starts.
-pub fn ended_names(names: impl IntoIterator<Item = String>) -> Option<String> {
-    let old =
-        |n: &String| (n.starts_with("HEAVY_") && n != "HEAVY_HELD") || n.starts_with("PLOCK_");
-    let mut set: Vec<String> = names.into_iter().filter(old).collect();
-    set.sort();
-    (!set.is_empty()).then(|| {
-        format!(
-            "{} no longer work: the tool is `run`, and its settings begin with DEVKIT_RUN_",
+            "{}: no effect, unset them; the settings begin with DEVKIT_RUN_",
             set.join(", ")
         )
     })
@@ -110,8 +97,6 @@ impl Config {
             record: false,
             secrets: crate::mask::Secrets::default(),
             set: Vec::new(),
-            status_file: first(get, &[crate::status::STATUS_FILE_VAR]).map(PathBuf::from),
-            end_file: first(get, &[crate::capture::END_FILE_VAR]).map(PathBuf::from),
             stall: match first(get, &["DEVKIT_RUN_STALL"]) {
                 None => crate::quiet::Stall::Default,
                 Some(v) => match v.trim().parse::<f64>() {
@@ -195,14 +180,25 @@ mod tests {
     #[test]
     fn a_setting_under_the_former_name_is_named_and_what_an_older_run_hands_on_is_not() {
         let of = |n: &[&str]| former_names(n.iter().map(|n| (*n).to_string()));
-        let said = of(&["PATH", "THROTTLE_STALL", "THROTTLE_HELD", "THROTTLE_QUEUE"])
-            .expect("two settings");
+        let said = of(&[
+            "PATH",
+            "THROTTLE_STALL",
+            "THROTTLE_HELD",
+            "PLOCK_DIR",
+            "HEAVY_SLOTS",
+        ])
+        .expect("three settings");
         assert!(
-            said.starts_with("THROTTLE_QUEUE, THROTTLE_STALL has no effect"),
+            said.starts_with("HEAVY_SLOTS, PLOCK_DIR, THROTTLE_STALL: no effect"),
             "{said}"
         );
         assert_eq!(
-            of(&["THROTTLE_HELD", "THROTTLE_NO_COPY", "DEVKIT_RUN_STALL"]),
+            of(&[
+                "THROTTLE_HELD",
+                "HEAVY_HELD",
+                "THROTTLE_NO_COPY",
+                "DEVKIT_RUN_STALL"
+            ]),
             None
         );
         // The one that keeps a secret out of the log counts under both names.
@@ -222,17 +218,6 @@ mod tests {
         };
         assert_eq!(of(None), abs(["around"]));
         assert_eq!(of(Some(txt(&abs(["e"])).to_string())), abs(["e"]));
-    }
-
-    #[test]
-    fn a_name_of_a_tool_that_is_gone_stops_the_run_and_the_marker_of_an_old_tree_does_not() {
-        let of = |n: &[&str]| ended_names(n.iter().map(|n| (*n).to_string()));
-        let why = of(&["PATH", "PLOCK_DIR", "HEAVY_STALL"]).expect("two old names");
-        assert!(
-            why.starts_with("HEAVY_STALL, PLOCK_DIR no longer work"),
-            "{why}"
-        );
-        assert_eq!(of(&["PATH", "THROTTLE_DIR", "HEAVY_HELD"]), None);
     }
 
     #[test]

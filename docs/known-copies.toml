@@ -1739,13 +1739,6 @@ status = "built"
   note = "syn `is_test_attr`-style copy."
 
   [[mechanism.copy]]
-  paths = ["tools/paddock-dev/tests/it/queued_wait_lint.rs"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "syn `is_test_attr`-style copy."
-
-  [[mechanism.copy]]
   paths = ["tools/paddock-dev/tests/it/folder_time_lint.rs"]
   kind = "copy"
   owner = "paddock"

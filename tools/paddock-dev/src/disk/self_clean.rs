@@ -1,7 +1,7 @@
 //! The self-scheduled weekly `disk clean` (user decision, 2026-11-29: the clean must not depend on a machine path in CI, ER-62).
 //!
 //! The first heavy `./dev` step of a process ([`on_heavy_step`], called from the one resolver every heavy step goes through,
-//! [`crate::run_step::prefix`]) reads two numbers from the disk tool's own index (`last_clean_done` and
+//! [`crate::run_step::run`]) reads two numbers from the disk tool's own index (`last_clean_done` and
 //! `last_clean_started`, table `meta`) and, when a clean is due, starts `./dev disk clean --apply --scheduled` DETACHED, at nice 10
 //! (bulk work, rule 52), and goes on: it never waits for the clean and never fails the command. Due means: no clean ever finished or
 //! the last one is 7+ days old, or the dev disk is above 70% used (ER-24). A clean that started within the last 6 hours is not started

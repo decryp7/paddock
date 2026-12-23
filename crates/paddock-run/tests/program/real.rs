@@ -3,6 +3,7 @@
 
 use crate::procutil::*;
 use paddock_proc::{ProcessId, ask};
+use paddock_testkit::TestCommand;
 use paddock_testkit_start::Recorded;
 use std::fs;
 
@@ -226,7 +227,7 @@ fn sigterm_while_a_helper_still_prints_stops_the_run_at_once() {
     let mut g = run(&w, &["D", "--", "sh", "-c", &script]);
     let bg = pid_from(&pidfile);
     let shell = pid_from(&shell);
-    wait_until("the command's own end", || shell.running().is_none());
+    wait_until("the command's own end", || shell.has_ended());
     let t0 = std::time::Instant::now();
     assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     let st = g.finish();
@@ -374,7 +375,6 @@ fn run_with_open_stdin(
     env: &[(&str, &str)],
     limit: std::time::Duration,
 ) -> Option<(String, String)> {
-    use paddock_testkit::TestCommand;
     use std::io::Read;
     use std::process::Stdio;
     let mut c = TestCommand::new(BIN);
@@ -515,6 +515,15 @@ fn a_run_inside_a_run_is_a_part_of_its_step() {
     assert_eq!(code, 7, "{e}");
     assert!(e.contains("INNER runs as a part of the step"), "{e}");
     assert_eq!(e.matches("starts at once").count(), 1, "one step: {e}");
+    // Its log ends like every other's: a reader that waits for the end finds it.
+    let of_inner = std::fs::read_dir(w.path("dev-targets/runs/INNER")).unwrap();
+    let logs: Vec<_> = of_inner
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| p.is_file())
+        .collect();
+    let end = paddock_run::capture::read_end(&w.read(&logs[0]), &logs[0]);
+    assert_eq!(end.map(|e| e.exit), Some(7), "{logs:?}");
     let without = format!("unset DEVKIT_RUN_HELD; {inner}");
     let (code, _o, e) = run_out(&w, &["OUTER", "--", "sh", "-c", &without, BIN], &[]);
     assert_eq!(code, 7, "{e}");
@@ -550,12 +559,58 @@ fn an_option_of_the_queue_is_named_and_the_command_runs() {
     );
 }
 
+/// It would have no effect, so it ends nothing: one that is forgotten on a machine does not turn every step red.
 #[test]
-fn a_setting_of_a_tool_that_is_gone_ends_the_run_with_its_name() {
+fn a_setting_of_a_tool_that_is_gone_is_named_and_the_command_runs() {
     let w = World::new();
-    let (code, o, e) = run_out(&w, &["Q", "--", "echo", "ran"], &[("PLOCK_DIR", "/x")]);
-    assert_eq!((code, o.as_str()), (64, ""), "{e}");
-    assert!(e.contains("PLOCK_DIR no longer work"), "{e}");
+    let old = [
+        ("PLOCK_DIR", "/x"),
+        ("HEAVY_SLOTS", "2"),
+        ("HEAVY_HELD", "r:1"),
+    ];
+    let (code, o, e) = run_out(&w, &["Q", "--", "echo", "ran"], &old);
+    assert_eq!((code, o.trim()), (0, "ran"), "{e}");
+    assert!(e.contains("HEAVY_SLOTS, PLOCK_DIR: no effect"), "{e}");
+}
+
+/// The marker of a run of an older tree counts as this one's: the step is not counted twice.
+#[test]
+fn a_run_inside_a_run_of_an_older_tree_is_a_part_of_its_step() {
+    let w = World::new();
+    let (flag, out) = (w.flag(), w.path("out"));
+    let hold = run_env(
+        &w,
+        &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()),
+        &[],
+    );
+    wait_until("H runs", || w.running() == 1);
+    let marker = format!("run-1:{}", hold.pid());
+    let args = ["INNER", "--", "sh", "-c", "exit 7"];
+    let (code, _, e) = run_out(&w, &args, &[("THROTTLE_HELD", &marker)]);
+    w.release();
+    assert_eq!(code, 7, "{e}");
+    assert!(e.contains("INNER runs as a part of the step run-1:"), "{e}");
+}
+
+/// Changed into valid text it would name another file.
+#[test]
+fn an_argument_that_is_no_text_is_refused_and_not_changed() {
+    use std::os::unix::ffi::OsStrExt;
+    let w = World::new();
+    let mut c = TestCommand::new(BIN);
+    base_env(&mut c, &w);
+    let out = c
+        .args(["N", "--", "echo"])
+        .arg(std::ffi::OsStr::from_bytes(b"x\xff\xfe"))
+        .output()
+        .unwrap();
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        (out.status.code(), out.stdout.as_slice()),
+        (Some(64), &b""[..]),
+        "{e}"
+    );
+    assert!(e.contains("argument 4 is not valid text"), "{e}");
 }
 
 /// A value the machine knows is in none of the files of a run, whatever it was given as: the name, an argument, an error of its own.
@@ -563,15 +618,9 @@ fn a_setting_of_a_tool_that_is_gone_ends_the_run_with_its_name() {
 fn a_known_value_is_in_no_file_of_a_run() {
     let w = World::new();
     let value = ["quiet", "Harbour", "72"].concat();
-    let (status, end) = (
-        w.path("dev-targets/status.jsonl"),
-        w.path("dev-targets/end.json"),
-    );
     let row = format!("row {value}");
     let env = [
         ("NAS_PASSWORD", value.as_str()),
-        ("DEVKIT_RUN_STATUS_FILE", status.to_str().unwrap()),
-        ("DEVKIT_RUN_END_FILE", end.to_str().unwrap()),
         ("DEVKIT_RUN_ROW", &row),
         ("DEVKIT_RECORD", "1"),
     ];
@@ -605,7 +654,7 @@ fn a_known_value_is_in_no_file_of_a_run() {
         }
     }
     assert!(
-        files >= 8,
-        "three run logs, the record, the troubleshooting log, the status, the end and the history: {files}"
+        files >= 6,
+        "three run logs, the record, the troubleshooting log and the history: {files}"
     );
 }

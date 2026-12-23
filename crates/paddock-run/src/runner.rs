@@ -2,17 +2,17 @@
 
 use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
-use crate::launch::{self, By, NotRun, Own, Record, Step, Still, Target};
+use crate::launch::{self, By, NotRun, Own, Record, Started, Step, Still, Target};
 use crate::log::Field;
 use crate::programs::{Id, Title};
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
-use crate::status::Event;
 use crate::timefmt::clock_text;
 use paddock_proc::{command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -102,7 +102,9 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    let Ended { code, desc, .. } = exec(h, args, opts, stop, true, run_log);
+    let ended = exec(h, args, Given::of(args), opts, stop, true, run_log.clone());
+    close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
+    let Ended { code, desc, .. } = ended;
     (h.say)(&format!(
         "{name} done rc={code} inside {outer}, ran {:.1} s",
         t.elapsed().as_secs_f64()
@@ -140,7 +142,16 @@ pub fn failure_line(
     )
 }
 
-/// Says a failure once: the one `::error::` annotation in CI, a plain line otherwise.
+/// A failure once: the one `::error::` annotation in CI, a plain line otherwise.
+fn failure_words(line: &str) -> String {
+    if ci() {
+        format!("::error::{line}")
+    } else {
+        line.into()
+    }
+}
+
+/// Says a failure ([`failure_words`]) before there is a session.
 pub fn announce(
     secrets: &crate::mask::Secrets,
     run_id: &str,
@@ -150,51 +161,26 @@ pub fn announce(
     next: &str,
 ) {
     let line = secrets.own(&failure_line(run_id, log, code, cause, next));
-    if ci() {
-        eprintln!("::error::{line}");
-    } else {
-        eprintln!("run: {line}");
-    }
+    eprintln!(
+        "{}",
+        crate::boot::lines_of("run", &failure_words(line.as_str()))
+    );
 }
 
 fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
-    announce(
-        &h.cfg.secrets,
-        h.log.run_id(),
-        h.log.file().map(std::path::PathBuf::as_path),
-        code,
-        cause,
-        next,
-    );
+    let log = h.log.file().map(PathBuf::as_path);
+    let line = failure_line(h.log.run_id(), log, code, cause, next);
+    (h.say)(&failure_words(&line));
 }
 
 fn ms(a: Instant) -> u64 {
     u64::try_from(a.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// What follows the step's name in the line a step prints when it starts: the push gate reads it to know that its step runs.
-pub const STARTED_AT_ONCE: &str = " starts at once (no queue)";
-
-/// The run's id in a status file: its pid and agent name, so two runs never share one.
-fn status_id(h: &Session, name: &Safe) -> String {
-    format!("{}-{name}", h.pid)
-}
-
-fn now_ms(h: &Session) -> u64 {
-    h.clock.now_micros() / 1000
-}
-
-/// Appends `event` to the caller's status file ([`crate::status`]); nothing when it named none.
-fn status_event(h: &Session, event: Event) {
-    if let Some(path) = &h.cfg.status_file {
-        crate::status::append(path, &event);
-    }
-}
-
 /// Available memory under which a step that starts at once says so (MiB; decision 584 of 2026-12-17: it warns and never refuses).
 pub const LOW_MEMORY_MB: u64 = 8 * 1024;
 
-/// A step that runs, written down as a file `<root>/running/<pid>.<start>` so the next step can count how many run at
+/// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` so the next step can count how many run at
 /// that moment. By identity (pid plus start time, rule 53): the file of a step that ended without removing it is not counted and is
 /// removed by whoever counts. Removed when the step ends.
 #[derive(Debug)]
@@ -205,7 +191,9 @@ impl RunMark {
         let id = paddock_proc::ProcessId::of(std::process::id())?;
         let dir = root.join("running");
         std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("{}.{}", id.pid(), id.started().as_micros()));
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let path = dir.join(format!("{}.{}.{n}", id.pid(), id.started().as_micros()));
         std::fs::write(&path, b"").ok()?;
         Some(RunMark(path))
     }
@@ -218,8 +206,10 @@ impl RunMark {
         let mut n = 0;
         for e in dir.filter_map(Result::ok) {
             let name = e.file_name().to_string_lossy().into_owned();
-            let Some((pid, at)) = name
-                .split_once('.')
+            let mut parts = name.split('.');
+            let Some((pid, at)) = parts
+                .next()
+                .zip(parts.next())
                 .and_then(|(p, a)| Some((p.parse::<u32>().ok()?, a.parse::<u64>().ok()?)))
             else {
                 continue;
@@ -241,19 +231,9 @@ impl Drop for RunMark {
     }
 }
 
-/// Starts a step: at once, whatever the machine does. The caller's status file ([`crate::status`]) gets its events, the log what the machine
-/// had at that moment. The answer is the step's entry in the folder of running steps, removed when it is dropped.
+/// Starts a step: at once, whatever the machine does. The log gets what the machine had at that moment. The answer is the step's entry in the folder of running steps, removed when it is dropped.
 pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
-    let id = status_id(h, &req.name);
-    status_event(
-        h,
-        Event::Queued {
-            id: id.clone(),
-            agent: req.name.to_string(),
-            at_ms: now_ms(h),
-        },
-    );
-    (h.say)(&format!("{}{STARTED_AT_ONCE}", req.name));
+    (h.say)(&format!("{} starts at once (no queue)", req.name));
     // A start is judged by what the machine had when each step started: the available memory and
     // the number of steps running (this one included), in the log record; under 8 GiB also one warning. Never a refusal.
     let mark = RunMark::make(&h.cfg.root);
@@ -287,14 +267,6 @@ pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
             ],
         );
     }
-    status_event(
-        h,
-        Event::Admitted {
-            id,
-            queued_secs: 0.0,
-            at_ms: now_ms(h),
-        },
-    );
     mark
 }
 
@@ -305,9 +277,61 @@ fn load_now(h: &Session) -> String {
         .map_or_else(|| "unknown".into(), crate::machine::load_text)
 }
 
+/// A command to start, where its output goes, and who is told that it runs.
+pub struct Given {
+    /// The command, with its environment and folder.
+    pub command: std::process::Command,
+    /// Where its output goes, beside the run log.
+    pub target: Arc<dyn Target>,
+    /// Told who it is as soon as it has started.
+    pub started: Option<Started>,
+}
+
+impl Given {
+    /// The command line `args` in this process's own folder, its output on this process's own.
+    pub fn of(args: &Argv) -> Given {
+        let words = args.raw();
+        let mut command = command(&words[0]);
+        command.args(&words[1..]);
+        Given {
+            command,
+            target: Arc::new(Own),
+            started: None,
+        }
+    }
+}
+
+/// What became of a step.
+#[derive(Debug)]
+pub struct Over {
+    /// Its exit code, times and whether it hung.
+    pub end: capture::RunEnd,
+    /// Why it did not end by itself; `None`: it never started.
+    pub by: Option<By>,
+    /// The same in words.
+    pub why: String,
+    /// How its program ended; `None`: it never started, or it could not be told.
+    pub status: Option<std::process::ExitStatus>,
+    /// Its run log.
+    pub log: Option<PathBuf>,
+}
+
 /// Runs `args`. Returns the exit code.
 pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>) -> i32 {
+    step(h, &req, args, Given::of(args), opts, stop).end.exit
+}
+
+/// Runs `given`, whose command line is `args`.
+pub fn step(
+    h: &Session,
+    req: &Request,
+    args: &Argv,
+    given: Given,
+    opts: RunOpts,
+    stop: Stop<'_>,
+) -> Over {
     let name = req.name.clone();
+    let secs = |limit: Option<Duration>| limit.map(|l| l.as_secs());
     h.log.info(
         "run.run",
         "run starts",
@@ -316,11 +340,13 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
             ("Command", Field::from(&req.cmdline)),
             ("Cwd", Field::from(&req.cwd)),
             ("Root", Field::from(h.own(&h.cfg.root.to_string_lossy()))),
+            ("LimitSeconds", Field::from(secs(opts.run_max))),
+            ("StillSeconds", Field::from(secs(opts.stall))),
         ],
     );
-    let _mark = begin(h, &req);
+    let _mark = begin(h, req);
     let run_log = open_run_log(h, &name, args);
-    run_into(h, &req, args, opts, stop, run_log)
+    run_into(h, req, args, given, opts, stop, run_log)
 }
 
 /// The words for a disk that held the command up for more than a moment, so that nobody takes the disk for the command.
@@ -334,56 +360,35 @@ fn held_words(held: Duration) -> String {
     )
 }
 
-/// [`run`] with its log open.
-fn run_into(
+/// Says how the command ended and writes the one final record of its log, which `./dev wait --run` reads (user decision 422): last, and once.
+fn close(
     h: &Session,
-    req: &Request,
+    name: &Safe,
     args: &Argv,
-    opts: RunOpts,
-    stop: Stop<'_>,
-    run_log: Option<Arc<RunLog>>,
-) -> i32 {
-    let name = &req.name;
-    let t2 = h.now();
-    let t_run = Instant::now();
-    let Ended {
-        code,
-        desc,
-        tail,
-        hung,
-        quiet_max,
-    } = exec(h, args, opts, stop, false, run_log.clone());
-    let ran = h.now().saturating_sub(t2);
-    let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
-    status_event(
-        h,
-        Event::Done {
-            id: status_id(h, name),
-            ran_secs: t_run.elapsed().as_secs_f64(),
-            code,
-            at_ms: now_ms(h),
-        },
-    );
+    ended: &Ended,
+    took: Duration,
+    run_log: Option<&Arc<RunLog>>,
+) -> capture::RunEnd {
+    let hung = ended.by == Some(By::Still);
+    let held = run_log.map_or(Duration::ZERO, |l| l.held());
     let summary = h.own(&format!(
-        "run: {name} summary: exit {code}, {:.1} s, {}{}{}",
-        t_run.elapsed().as_secs_f64(),
+        "run: {name} summary: exit {}, {:.1} s, {}{}{}",
+        ended.code,
+        took.as_secs_f64(),
         if hung { "hung" } else { "ran" },
         held_words(held),
-        run_log
-            .as_ref()
-            .map_or(String::new(), |l| format!("; log {}", l.path().display()))
+        run_log.map_or(String::new(), |l| format!("; log {}", l.path().display()))
     ));
     (h.say)(summary.as_str().trim_start_matches("run: "));
-    let end = crate::capture::RunEnd {
-        exit: code,
-        seconds: t_run.elapsed().as_secs_f64(),
+    let end = capture::RunEnd {
+        exit: ended.code,
+        seconds: took.as_secs_f64(),
         hung,
         class: Some(crate::quiet::classify(args.raw()).name().to_string()),
-        quiet_max_secs: quiet_max,
+        quiet_max_secs: ended.quiet_max,
         held_secs: Some(held.as_secs_f64()),
     };
-    if let Some(l) = &run_log {
-        // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
+    if let Some(l) = run_log {
         let lost = l.finish(&summary, &end);
         if lost != capture::Lost::default() {
             let why = lost
@@ -401,16 +406,40 @@ fn run_into(
             );
         }
     }
-    // The caller's own copy of it (`DEVKIT_RUN_END_FILE`): how a caller learns "hung" without reading a line.
-    if let Some(p) = &h.cfg.end_file {
-        crate::capture::write_end_file(p, &end);
-    }
+    end
+}
+
+/// [`step`] with its log open.
+fn run_into(
+    h: &Session,
+    req: &Request,
+    args: &Argv,
+    given: Given,
+    opts: RunOpts,
+    stop: Stop<'_>,
+    run_log: Option<Arc<RunLog>>,
+) -> Over {
+    let name = &req.name;
+    let t2 = h.now();
+    let t_run = Instant::now();
+    let ended = exec(h, args, given, opts, stop, false, run_log.clone());
+    let ran = h.now().saturating_sub(t2);
+    let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
+    let end = close(h, name, args, &ended, t_run.elapsed(), run_log.as_ref());
+    let Ended {
+        code,
+        desc,
+        tail,
+        by,
+        status,
+        ..
+    } = ended;
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
         && let Err(e) = crate::history::History::of(&h.cfg).record(
             row,
-            t_run.elapsed().saturating_sub(held).as_secs_f64(),
+            end.seconds - held.as_secs_f64(),
             h.now(),
         )
     {
@@ -472,7 +501,13 @@ fn run_into(
             ),
         );
     }
-    code
+    Over {
+        end,
+        by,
+        why: desc,
+        status,
+        log: run_log.map(|l| l.path().to_path_buf()),
+    }
 }
 
 /// The longest command line in the log.
@@ -593,8 +628,9 @@ struct Ended {
     code: i32,
     desc: String,
     tail: Option<Safe>,
-    /// Ended by the hang detector.
-    hung: bool,
+    /// Why it did not end by itself; `None`: it never started.
+    by: Option<By>,
+    status: Option<std::process::ExitStatus>,
     /// The longest stretch with no output and no CPU change, in seconds; `None` when the CPU could not be read (not measured).
     quiet_max: Option<f64>,
 }
@@ -647,18 +683,13 @@ impl Target for Passed {
     }
 }
 
-/// The command of a step, with everything it is given.
-fn command_of(h: &Session, args: &Argv, low: bool, nested: bool) -> std::process::Command {
-    let words = args.raw();
-    let mut cmd = command(&words[0]);
-    cmd.args(&words[1..]);
+/// Gives the command of a step what every step gets.
+fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) {
     for (name, value) in &h.cfg.set {
         cmd.env(name, value);
     }
     // The correlation id travels to the command, so its own logs can be matched to this run.
     cmd.env(crate::programs::RUN_ID_VAR, h.log.run_id());
-    // The end file is this run's: a `run` the command starts never writes it.
-    cmd.env_remove(crate::capture::END_FILE_VAR);
     // A `run` of this command is a part of this step (run_nested); a nested run passes on the marker it was given.
     if !nested {
         cmd.env(HELD_VAR, format!("{}:{}", h.log.run_id(), h.pid));
@@ -667,21 +698,21 @@ fn command_of(h: &Session, args: &Argv, low: bool, nested: bool) -> std::process
     // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
     // The prompt policy (ER-47, named: paddock_env::command::no_prompts): no standard input and no toolchain auto-install, so a
     // tool that asks "install X? [Y/n]" cannot hang for hours (cargo llvm-cov did, 2026-11-20). DEVKIT_RUN_STDIN=inherit opts in.
-    paddock_env::command::no_prompts(&mut cmd);
+    paddock_env::command::no_prompts(cmd);
     if h.cfg.stdin_inherit {
         cmd.stdin(Stdio::inherit());
     }
     // `--low`: nice 10 (below normal on Windows), children inherit it. Nothing else lowers a step (user decision 584: normal priority).
     if low {
-        lower_priority(&mut cmd);
+        lower_priority(cmd);
     }
-    cmd
 }
 
 /// Starts the command through the launcher and waits for it; its words for how it ended.
 fn exec(
     h: &Session,
     args: &Argv,
+    given: Given,
     opts: RunOpts,
     stop: Stop<'_>,
     nested: bool,
@@ -689,12 +720,13 @@ fn exec(
 ) -> Ended {
     let class = crate::quiet::classify(args.raw());
     let target = Arc::new(Passed {
-        on: Arc::new(Own),
+        on: given.target,
         log: run_log.clone(),
         tail: h.cfg.stderr_tail.then(Mutex::default),
     });
     let agent = run_log.as_ref().map(|l| l.agent());
-    let command = command_of(h, args, opts.low, nested);
+    let (mut command, told) = (given.command, given.started);
+    dress(h, &mut command, opts.low, nested);
     let program = h.own(&args.raw()[0]).to_string();
     let log = Arc::clone(&h.log);
     let step = Step {
@@ -705,6 +737,9 @@ fn exec(
         low: opts.low,
         at_terminal: h.cfg.stdin_inherit && std::io::stdin().is_terminal(),
         started: Some(Box::new(move |id| {
+            if let Some(told) = told {
+                told(id);
+            }
             let pid = id.map(|id| Field::from(id.pid()));
             log.info(
                 "run.run",
@@ -741,7 +776,8 @@ fn exec(
         code,
         desc,
         tail: None,
-        hung: false,
+        by: None,
+        status: None,
         quiet_max: None,
     };
     let ran = match ran {
@@ -815,7 +851,8 @@ fn exec(
         code,
         desc,
         tail: tail.filter(|t| code != 0 && !t.as_str().is_empty()),
-        hung: ran.by == By::Still,
+        by: Some(ran.by),
+        status: ran.status,
         quiet_max: ran.quiet.map(|q| q.as_secs_f64()),
     }
 }
@@ -919,7 +956,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
         cfg.root = dir.path().to_path_buf();
-        cfg.end_file = Some(dir.path().join("end.json"));
         let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
         let said = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&said);
@@ -970,7 +1006,7 @@ mod tests {
     #[test]
     fn a_command_that_the_logs_disk_holds_up_is_not_hung_and_the_time_is_told() {
         let Held {
-            dir,
+            dir: _dir,
             h,
             said,
             log,
@@ -988,24 +1024,35 @@ mod tests {
             });
             drop(go);
         });
-        let code = run_into(
+        let args = talks_much("held");
+        let mut req = request();
+        req.row = Some("row".into());
+        let over = run_into(
             &h,
-            &request(),
-            &talks_much("held"),
+            &req,
+            &args,
+            Given::of(&args),
             opts,
             &|| None,
             Some(Arc::clone(&log)),
         );
         disk.join().unwrap();
         let said = said.lock().unwrap().join("\n");
-        assert_eq!(code, 0, "{said}");
+        assert_eq!(over.end.exit, 0, "{said}");
         assert!(
             said.contains("; the log's disk held this command for 1 s"),
             "{said}"
         );
         assert!(!said.contains("not in the run log"), "{said}");
-        let end = capture::read_end_of(&dir.path().join("end.json")).unwrap();
+        let end = over.end;
         assert!(end.held_secs.is_some_and(|s| s > 1.0), "{end:?}");
+        let usual = crate::history::History::of(&h.cfg)
+            .expected_secs("row")
+            .expect("it passed");
+        assert!(
+            (usual - (end.seconds - end.held_secs.unwrap())).abs() < 0.01,
+            "the disk's time is none of the row's: {usual} of {end:?}"
+        );
         assert!(
             end.quiet_max_secs.is_none_or(|q| q < 1.0),
             "the time held is no quiet time of the command: {end:?}"
@@ -1026,17 +1073,18 @@ mod tests {
         let stop = move || look.holds().then_some(143);
         let begun = Instant::now();
         let args = talks_much(&mark);
-        let code = run_into(
+        let over = run_into(
             &h,
             &request(),
             &args,
+            Given::of(&args),
             RunOpts::default(),
             &stop,
             Some(Arc::clone(&log)),
         );
         let took = begun.elapsed();
         drop(go);
-        assert_eq!(code, 143);
+        assert_eq!((over.end.exit, over.by), (143, Some(By::Stop(15))));
         assert!(
             took < Duration::from_secs(9),
             "{took:?}: it waited for the disk"
@@ -1066,17 +1114,18 @@ mod tests {
         const ALL: u64 = 80_000_000;
         let Held { log, go, .. } = held_run();
         let screen = Arc::new(Screen::default());
-        let passed = Passed {
+        let passed = Arc::new(Passed {
             on: Arc::clone(&screen) as Arc<dyn Target>,
             log: Some(Arc::clone(&log)),
             tail: None,
-        };
+        });
+        let writes = Arc::clone(&passed);
         let given = Arc::new(AtomicU64::new(0));
         let counted = Arc::clone(&given);
         let thread = std::thread::spawn(move || {
             let piece = [b'y'; 8192];
             while counted.fetch_add(8192, Ordering::SeqCst) < ALL {
-                passed.out(&piece).unwrap();
+                writes.out(&piece).unwrap();
             }
         });
         paddock_testkit::wait::wait_until("the log holds the output", || log.holds());
@@ -1085,6 +1134,9 @@ mod tests {
             given.load(Ordering::SeqCst),
         );
         assert!(given < ALL, "it is held in the middle");
+        paddock_testkit::wait::wait_until("the step hears of it", || {
+            passed.held() > Duration::ZERO
+        });
         assert_eq!(shown, given, "the piece that is held is on the screen");
         drop(go);
         thread.join().unwrap();
@@ -1156,15 +1208,16 @@ mod tests {
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&program, mode).unwrap();
         let args = Argv::new([program.display().to_string(), "x".into()]);
-        let code = run_into(
+        let over = run_into(
             &h,
             &request(),
             &args,
+            Given::of(&args),
             RunOpts::default(),
             &|| None,
             Some(Arc::clone(&log)),
         );
-        assert_eq!(code, 0);
+        assert_eq!(over.end.exit, 0);
         let (mut folders, mut text) = (vec![capture::record_of(log.path())], String::new());
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {

@@ -10,6 +10,7 @@ use crate::procs::OsProcs;
 use crate::program::Around;
 use crate::session::Session;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One variable of the environment; an empty one is not set.
 pub fn env_get(k: &str) -> Option<String> {
@@ -19,9 +20,14 @@ pub fn env_get(k: &str) -> Option<String> {
 /// The settings of this run from the environment and the machine's settings file, with what the program around it knows, and what is wrong
 /// with them.
 pub fn config(around: &Around) -> (Config, Vec<String>) {
+    config_of(around, &env_get)
+}
+
+/// [`config`] of the environment `get`.
+pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Config, Vec<String>) {
     let host = Host::real(around);
-    let (mut cfg, warnings) = Config::from_env(&env_get, &host);
-    cfg.record = records_here(&env_get, &host);
+    let (mut cfg, warnings) = Config::from_env(get, &host);
+    cfg.record = records_here(get, &host);
     cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
     cfg.set.clone_from(&around.set);
     (cfg, warnings)
@@ -43,10 +49,25 @@ fn records_here(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> bool {
     }
 }
 
-/// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one.
-pub fn run_id(clock: &dyn Clock, pid: u32) -> String {
-    env_get(crate::programs::RUN_ID_VAR)
-        .unwrap_or_else(|| format!("{:x}-{:x}", clock.now_micros(), pid))
+/// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one, which no other run of this process
+/// has.
+pub fn run_id(get: &dyn Fn(&str) -> Option<String>, clock: &dyn Clock, pid: u32) -> String {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    get(crate::programs::RUN_ID_VAR).unwrap_or_else(|| {
+        let now = clock.now_micros();
+        let next = |last: u64| now.max(last + 1);
+        let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |l| Some(next(l)));
+        format!("{:x}-{pid:x}", next(last.unwrap_or_default()))
+    })
+}
+
+/// A line of `who`; an annotation of a CI system stands at the beginning of its line.
+pub fn lines_of(who: &str, line: &str) -> String {
+    if line.starts_with("::") {
+        line.into()
+    } else {
+        format!("{who}: {line}")
+    }
 }
 
 /// A run over the real ports: its troubleshooting log under the state folder, `warnings` said and logged, and its lines on stderr
@@ -56,7 +77,7 @@ pub fn session(cfg: Config, warnings: &[String], run_id: &str, who: &'static str
         cfg,
         warnings,
         run_id,
-        Arc::new(move |m: &str| eprintln!("{who}: {m}")),
+        Arc::new(move |m: &str| eprintln!("{}", lines_of(who, m))),
     )
 }
 

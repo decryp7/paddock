@@ -54,26 +54,15 @@ fn a_stalled_step_is_ended() {
 }
 
 #[test]
-fn the_lines_say_no_queue_and_the_status_file_keeps_its_events() {
+fn the_lines_say_no_queue() {
     let w = World::new();
-    let status = w.path("status.jsonl");
-    let (code, _o, e) = run_out(
-        &w,
-        &["S", "--", "sh", "-c", "exit 0"],
-        &[("DEVKIT_RUN_STATUS_FILE", status.to_str().unwrap())],
-    );
+    let (code, _o, e) = run_out(&w, &["S", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0, "{e}");
     assert!(e.contains("S starts at once (no queue)"), "{e}");
     assert!(
         !e.contains("waited") && !e.contains("holds the lock"),
         "{e}"
     );
-    let text = w.read(&status);
-    let events: Vec<&str> = ["queued", "admitted", "done"]
-        .into_iter()
-        .filter(|k| text.contains(&format!("\"event\":\"{k}\"")))
-        .collect();
-    assert_eq!(events, ["queued", "admitted", "done"], "{text}");
 }
 
 #[test]
@@ -111,25 +100,4 @@ fn a_step_is_given_no_thread_or_job_number_and_the_caller_keeps_its_own() {
     );
     assert_eq!(code, 0, "{e}");
     assert!(o.contains("jobs=7 nextest=unset rust=unset"), "{o}");
-}
-
-#[test]
-fn the_end_file_tells_a_caller_how_the_run_ended_without_any_queue_line() {
-    use paddock_run::capture::read_end_of;
-    let w = World::new();
-    let end = w.path("end.json");
-    let envs = [("DEVKIT_RUN_END_FILE", end.to_str().unwrap())];
-    let (code, _o, e) = run_out(
-        &w,
-        &["--stall", "2", "H", "--", "sh", "-c", "sleep 60"],
-        &envs,
-    );
-    assert_eq!(code, 81, "{e}");
-    assert!(!e.contains("timing queued"), "no queue line to read: {e}");
-    let r = read_end_of(&end).expect("the end record");
-    assert!(r.hung && r.exit == 81, "{r:?}");
-    let (code, _o, e) = run_out(&w, &["R", "--", "sh", "-c", "exit 3"], &envs);
-    assert_eq!(code, 3, "{e}");
-    let r = read_end_of(&end).expect("the end record of the second run");
-    assert!(!r.hung && r.exit == 3, "{r:?}");
 }

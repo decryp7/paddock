@@ -24,8 +24,7 @@ pub mod select;
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
-use paddock_proc::{Outcome, Sink, run_waited_cancellable};
-use paddock_run::launch::{By, Ended, NotRun, Step, Stop};
+use paddock_run::launch::{self, By, Ended, NotRun, Step, Stop};
 use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
 use std::io::Write;
@@ -335,8 +334,7 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
             max_secs: args.max_secs,
             stop,
         };
-        let recorded = recorder.map(|r| (r, Title::given(Some(&title)), args.kind));
-        let (code, how) = shell.run_line(&run_text, recorded, out);
+        let (code, how) = shell.run_line(&run_text, recorder, Title::given(Some(&title)), args.kind, out);
         ran += 1;
         if code != 0 {
             failed += 1;
@@ -420,46 +418,44 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
-    /// Runs one line; the exit code (124 for the time limit, 130 cancelled, 126 or 127 not started) and how it ended. `recorded`: where its
-    /// record goes, under which title and as what.
-    fn run_line(&self, text: &str, recorded: Option<(&dyn Records, Title, Work)>, out: &mut dyn Write) -> (i32, String) {
+    /// Runs one line; the exit code (124 for the time limit, 130 cancelled, 126 or 127 not started) and how it ended. `recorder`: who
+    /// records it.
+    fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
         let _ = out.flush();
-        let limit = Duration::from_secs(self.max_secs);
         let cmd = line_command(text, self.dir, self.env);
         let start = Instant::now();
-        let (code, how) = match recorded {
-            Some((recorder, title, work)) => {
-                let program = cmd.get_program().to_string_lossy().into_owned();
-                let step = Step {
-                    limit: Some(limit),
-                    ..Step::new(cmd, program, title, work)
-                };
-                self.record_line(recorder, step, text)
-            }
-            None => self.plain_line(cmd, limit),
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        let step = Step {
+            limit: Some(Duration::from_secs(self.max_secs)),
+            ..Step::new(cmd, program, title, work)
         };
+        let (code, how) = self.step(recorder, step, text);
         let secs = start.elapsed().as_secs_f64();
         let _ = writeln!(out, "ran: {text} ({how}, {secs:.1} s)");
         let _ = writeln!(out, "::endgroup::");
         (code, how)
     }
 
-    fn plain_line(&self, cmd: std::process::Command, limit: Duration) -> (i32, String) {
-        match run_waited_cancellable(cmd, limit, Sink::Inherit, self.stop) {
-            Ok((Outcome::Exited(s), _)) => ended(s),
-            Ok((_, true)) => cancelled(),
-            Ok((_, false)) => self.over_limit(),
-            Err(e) => (127, format!("not started: {e}")),
-        }
-    }
-
-    fn record_line(&self, recorder: &dyn Records, step: Step, text: &str) -> (i32, String) {
-        let limit = step.limit.unwrap_or(Duration::MAX);
+    fn step(&self, recorder: Option<&dyn Records>, step: Step, text: &str) -> (i32, String) {
         let mut told = false;
         // The flag says that a stop came, not which: the one a CI runner sends. It is handed on once.
         let mut stop = || (self.stop.load(Ordering::SeqCst) && !std::mem::replace(&mut told, true)).then_some(TERM);
-        match recorder.run(step, &[text.to_string()], self.dir, &mut stop) {
+        let plain = |step: Step, stop: Stop<'_>| {
+            #[expect(clippy::disallowed_methods, reason = "a step of a CI job, whose log is its log")]
+            launch::run(step, None, stop)
+        };
+        let ran = match recorder {
+            None => plain(step, &mut stop),
+            Some(recorder) => match recorder.run(step, &[text.to_string()], self.dir, &mut stop) {
+                Err(NotRun::Unrecorded(step, why)) => {
+                    launch::say(&format!("this step is not recorded: {why}"));
+                    plain(*step, &mut stop)
+                }
+                ran => ran,
+            },
+        };
+        match ran {
             Ok(e) => match (e.by, e.status) {
                 (By::Stop(_), _) => cancelled(),
                 (By::Limit | By::Still, _) => self.over_limit(),
@@ -467,10 +463,7 @@ impl Shell<'_> {
                 (By::Itself, None) => (1, "its exit status could not be read".into()),
             },
             Err(NotRun::NoStart(code, why)) => (code, format!("not started: {why}")),
-            Err(NotRun::Unrecorded(step, why)) => {
-                paddock_run::launch::say(&format!("this step is not recorded: {why}"));
-                self.plain_line(step.command, limit)
-            }
+            Err(NotRun::Unrecorded(_, why)) => (126, format!("not started: {why}")),
         }
     }
 

@@ -349,3 +349,23 @@ fn the_export_line_names_the_library_folder() {
     assert_eq!(exported_lib_dir("nothing"), None);
     assert_eq!(exported_lib_dir("export DUCKDB_LIB_DIR=''"), None);
 }
+
+/// The real build: what `cargo` ends with is what the setup hears.
+#[test]
+fn a_build_that_fails_is_a_failure_of_the_setup() {
+    let d = tempfile::tempdir().unwrap();
+    for code in [0, 3] {
+        let cargo = paddock_testkit::StandIn::new(d.path(), &format!("cargo-{code}"))
+            .answers(paddock_testkit::Actions::new().exit(code))
+            .install()
+            .unwrap();
+        let real = Real {
+            root: d.path().to_path_buf(),
+            env: HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().join("dt").display().to_string())]),
+            cargo: cargo.program().display().to_string(),
+            stop: Arc::default(),
+        };
+        let built = real.build(d.path(), &d.path().join("target"), d.path(), &["x"]);
+        assert_eq!(built.is_ok(), code == 0, "{built:?}");
+    }
+}

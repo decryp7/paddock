@@ -52,14 +52,14 @@ accepted, named as without effect, and will go.
 the failure line on standard error and the end record tell them apart. A
 stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
 ended. What a command leaves running in its group after a failure is ended too. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
-elsewhere it is the low byte, and a non-zero code whose low byte is 0 becomes 1.
+elsewhere it is the low byte, and a non-zero code whose low byte is 0 becomes 1. An argument that is not valid text is refused with 64, because it could not be passed on unchanged.
 
 ## The run log
 
 `<runs>/<name>/<start>-<command>.log` holds the command's standard output and standard error as they came, with secrets masked. Its path is
 printed first and a summary (exit code, seconds, ran or hung) last. The last line is the end record, one JSON object that `capture::read_end`
 reads; a log without one was cut short. The command waits for the log's disk, so nothing of its output is lost. `--no-copy` keeps no
-output and still writes the end record, which is what a caller of `DEVKIT_RUN_END_FILE` gets as well. The logs have no size limit; once a
+output and still writes the end record. The logs have no size limit; once a
 day a run removes those that nobody has written to for 14 days, the troubleshooting log's days among them.
 
 **Secrets.** Everything written to disk is of the type `Safe`, which only the masker makes: values of variables whose names say secret,
@@ -106,10 +106,11 @@ folder. A process without `HOME` finds its home through the user database.
 | `DEVKIT_RUN_NO_COPY=1`, `DEVKIT_RUN_VERBOSE=1`, `DEVKIT_RUN_STDERR_TAIL=0` | as `--no-copy`; log events on standard error; no tail of standard error in the failure report |
 | `DEVKIT_RUN_STDIN=inherit` | the command reads the caller's standard input instead of nothing |
 | `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
-| `DEVKIT_RUN_STATUS_FILE`, `DEVKIT_RUN_END_FILE`, `DEVKIT_RUN_ROW` | what a caller asks of the runs below it: events, the end record, the name of its row |
+| `DEVKIT_RUN_ROW` | the name under which the history keeps how long this command takes |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
-A variable of the former tool (`THROTTLE_*`) is named as without effect. `HEAVY_*` and `PLOCK_*` stop the run with the new name.
+`DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,
+`PLOCK_*`) is named as without effect.
 
 ## Tests
 

@@ -169,3 +169,21 @@ fn tree_the_crate_of_run_names_no_app_no_project_and_no_server() {
         "say it through `program::Around`, or in general words: {found:#?}"
     );
 }
+
+/// Changed into text it would name another file, so no command of this tool takes it.
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_no_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = tempfile::tempdir().unwrap();
+    let out = crate::dev_bin::command()
+        .args(["run", "--", "echo"])
+        .arg(std::ffi::OsStr::from_bytes(b"x\xff"))
+        .current_dir(d.path())
+        .env("PADDOCK_DEV_TARGETS", d.path())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(64), &b""[..]), "{err}");
+    assert!(err.contains("argument 4 is not valid text"), "{err}");
+}

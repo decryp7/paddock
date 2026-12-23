@@ -5,11 +5,14 @@
 use super::registry::{Cost, Generator};
 use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
-use paddock_proc::{Limits, command, run_bounded};
+use paddock_proc::command;
+use paddock_run::launch::{By, Target};
+use paddock_run::program::{Around, Job};
+use paddock_run::runner::{Given, Over, RunOpts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The longest a check may run, by its cost class. These are hang guards, not measurements: a fast check is a script over files
@@ -63,20 +66,18 @@ impl Ran {
     }
 }
 
-/// How one check is to be started beyond its command: through `run` or not, and for which workspace (its
-/// folder), whose kept build folder it gets.
+/// How one check is to be started beyond its command.
 #[derive(Debug, Clone, Copy)]
 pub struct Spec<'a> {
-    /// A heavy entry queues for the slot the push gate uses (ER-24), so it never builds beside another heavy step.
-    pub heavy: bool,
+    /// The generator's id: the name of the step.
+    pub id: &'a str,
     /// The entry's `cwd`: one kept build folder per workspace.
     pub workspace: &'a str,
 }
 
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
-    /// Runs `argv` in `dir`, ending it after `limit` of run time: a heavy one's wait for the slot does not count (it is bounded by the
-    /// queue's own stall limit), except through a slot wrapper that is not our `run`, which cannot tell its wait from its run.
+    /// Runs `argv` in `dir`, ending it after `limit`.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry).
     fn exists(&self, path: &Path) -> bool;
@@ -139,7 +140,7 @@ mod command_tests {
 }
 
 /// The real runner: bounded and started through `paddock-proc`. Every check runs with no job number of ours (the caller's own `CARGO_BUILD_JOBS` passes through)
-/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `run`.
+/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root, as a step of `run` ([`crate::run_step::run`]).
 pub struct Real {
     root: PathBuf,
     env: HashMap<String, String>,
@@ -147,6 +148,8 @@ pub struct Real {
     default_roots: Vec<PathBuf>,
     /// The local sccache wrapper (`None`: off, or a test; [`crate::local_sccache`]).
     wrapper: crate::local_sccache::Lazy,
+    /// What `run` is told of this repository; looked up by the first check that runs.
+    around: std::sync::OnceLock<Around>,
 }
 
 impl Real {
@@ -158,17 +161,18 @@ impl Real {
         let wrapper = crate::local_sccache::Lazy::on_demand(env.clone());
         Real {
             wrapper,
-            ..Real::with(root, env, roots)
+            ..Real::with(root, env, roots, None)
         }
     }
 
     /// The same with an explicit environment and default roots (tests).
-    pub fn with(root: &Path, env: HashMap<String, String>, default_roots: Vec<PathBuf>) -> Real {
+    pub fn with(root: &Path, env: HashMap<String, String>, default_roots: Vec<PathBuf>, around: Option<Around>) -> Real {
         Real {
             root: root.to_path_buf(),
             env,
             default_roots,
             wrapper: crate::local_sccache::Lazy::off(),
+            around: around.map(Into::into).unwrap_or_default(),
         }
     }
 
@@ -221,31 +225,59 @@ impl Real {
     }
 }
 
-/// What a finished run means for the check: `run`'s own refusals (its own status with its message) are not the check's verdict. Kept apart
-/// from the start of the program so that every outcome is tested on its output alone: a test that started a stand-in to time it out
-/// raced the stand-in's start against the limit (run 8546, job 44050: the line came after the 1 s limit on a loaded runner).
-pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
-    let text = format!("{}\n{}", o.stderr_text(), o.stdout_text());
-    match o.outcome {
-        paddock_proc::Outcome::Exited(status) => {
-            if heavy && status.code() == Some(paddock_run::exit::RUN_LIMIT) && text.contains("run limit: ") {
-                return Ran::TimedOut;
-            }
-            if heavy && matches!(status.code(), Some(paddock_run::exit::REFUSED)) && text.contains("run: ") {
-                return Ran::Unavailable(format!(
-                    "`run` did not start it (status {}): {}",
-                    status.code().unwrap_or(0),
-                    tail(&text)
-                ));
-            }
-            Ran::Exited {
-                code: status.code(),
-                tail: tail(&text),
-                text,
+/// The most a check may print, of its output and of its errors: one that prints more is ended, and nothing is read out of a part.
+const MOST: usize = 1 << 22;
+
+/// What a check prints, kept in memory.
+#[derive(Default)]
+struct Kept {
+    out: Mutex<Vec<u8>>,
+    err: Mutex<Vec<u8>>,
+    full: AtomicBool,
+}
+
+impl Kept {
+    fn keep(&self, at: &Mutex<Vec<u8>>, piece: &[u8]) -> std::io::Result<()> {
+        if let Ok(mut kept) = at.lock() {
+            if kept.len() + piece.len() > MOST {
+                self.full.store(true, Ordering::SeqCst);
+            } else {
+                kept.extend_from_slice(piece);
             }
         }
-        paddock_proc::Outcome::TimedOut => Ran::TimedOut,
-        paddock_proc::Outcome::OutputCap => Ran::OutputCap,
+        Ok(())
+    }
+
+    /// The errors, then the output.
+    fn text(&self) -> String {
+        let of = |at: &Mutex<Vec<u8>>| at.lock().map_or(String::new(), |b| String::from_utf8_lossy(&b).into_owned());
+        format!("{}\n{}", of(&self.err), of(&self.out))
+    }
+}
+
+impl Target for Kept {
+    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.keep(&self.out, piece)
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.keep(&self.err, piece)
+    }
+    fn one_place(&self) -> bool {
+        false
+    }
+}
+
+/// What a step that is over means for the check. Kept apart from the start of the program so that every outcome is tested on its own.
+pub(super) fn ran_from(over: &Over, text: String, full: bool) -> Ran {
+    match over.by {
+        None => Ran::Unavailable(over.why.clone()),
+        Some(_) if full => Ran::OutputCap,
+        Some(By::Limit | By::Still) => Ran::TimedOut,
+        Some(By::Itself | By::Stop(_)) => Ran::Exited {
+            code: over.status.and_then(|s| s.code()),
+            tail: tail(&text),
+            text,
+        },
     }
 }
 
@@ -256,17 +288,7 @@ impl Runner for Real {
             Err(why) => return Ran::Unavailable(why),
         };
         let mut full: Vec<String> = Vec::new();
-        // The outer bound of the process.
-        let mut outer = limit;
-        if spec.heavy {
-            match crate::run_step::prefix(&self.root, &self.env) {
-                // The guard is a hang detector for the run (ER-12): `run`'s own limit, and the process bound is only its backstop.
-                Ok(prefix) => (full, outer) = crate::run_step::bounded(&prefix, limit),
-                Err(why) => return Ran::Unavailable(why),
-            }
-        }
-        // The target's own program is the first of `argv` (`run` before it is not). A cargo call whose
-        // subcommand takes `--config` gets the folder there; anything else (a script, `npm`, an external subcommand such as
+        // A cargo call whose subcommand takes `--config` gets the folder there; anything else (a script, `npm`, an external subcommand such as
         // `cargo nextest`) keeps the variable, as there is no argument to put it in, and is not compiled through the wrapper.
         let cargo = argv
             .split_first()
@@ -294,10 +316,28 @@ impl Runner for Real {
         } else {
             cmd.env("CARGO_TARGET_DIR", &target);
         }
-        match run_bounded(cmd, Limits::new(outer).max_output(1 << 22).stop_on_cap()) {
-            Ok(o) => ran_from(&o, spec.heavy),
-            Err(e) => Ran::Unavailable(e.to_string()),
-        }
+        let kept = Arc::new(Kept::default());
+        let job = Job {
+            name: &format!("gen-{}", spec.id),
+            given: Given {
+                command: cmd,
+                target: Arc::clone(&kept) as Arc<dyn Target>,
+                started: None,
+            },
+            opts: RunOpts {
+                run_max: Some(limit),
+                ..RunOpts::default()
+            },
+            row: None,
+        };
+        let over = crate::run_step::run(
+            &self.root,
+            &self.env,
+            self.around.get_or_init(|| crate::run_step::around(&self.root, &self.env)),
+            job,
+            &kept.full,
+        );
+        ran_from(&over, kept.text(), kept.full.load(Ordering::SeqCst))
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -464,7 +504,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, None);
     }
     let spec = Spec {
-        heavy: g.cost == Cost::Heavy,
+        id: &g.id,
         workspace: &g.cwd,
     };
     // Phase 1, the build: its own bound and its own logged duration (ER-27), so a cold build never eats the run's guard (ER-12).
