@@ -82,13 +82,17 @@ impl Rig {
         }
     }
 
-    /// [`Rig::run`] for programs that could start each other for ever: that is seen by how many there are, and not by a limit of time.
+    /// [`Rig::run`] for programs that could start each other for ever: that is seen by the processor time they use, and not by a limit of time.
     fn run_in_a_few(&self, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
         let mut g = self.start(args, env);
         let id = paddock_proc::ProcessId::of(g.pid());
         wait_until("it ends or starts itself again and again", || {
-            let below = id.map_or(0, |id| paddock_proc::descendants_of(id).len());
-            assert!(below < 20, "the fronts start each other");
+            // A front takes the place of the one before it in the same process; one call takes a few hundredths of a second.
+            let cpu = id.and_then(paddock_proc::tree_progress);
+            if cpu.is_some_and(|p| p.cpu_micros > 10_000_000) {
+                id.map(paddock_proc::kill_tree);
+                panic!("the fronts start each other");
+            }
             g.child.try_wait().unwrap().is_some()
         });
         Rig::ended(g)
