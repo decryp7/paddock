@@ -1,5 +1,7 @@
 #!/bin/sh
 # A stand-in for pkexec in a container that has none: it runs its arguments as the current user (the job is root). The real
-# prompt of polkit is NOT MEASURED by the update proof.
-echo "pkexec stand-in: $*" >> "${PKEXEC_LOG:-/dev/null}"
-exec "$@"
+# prompt of polkit is NOT MEASURED by the update proof. Each call and its exit code are logged.
+echo "pkexec stand-in called: $*" >> "${PKEXEC_LOG:-/dev/null}"
+"$@"; rc=$?
+echo "pkexec stand-in: exit $rc" >> "${PKEXEC_LOG:-/dev/null}"
+exit $rc

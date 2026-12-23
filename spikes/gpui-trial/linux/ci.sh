@@ -21,6 +21,16 @@ second_only() { # second_only <step>: ends the step as skipped, never as a pass,
 not_measured() { echo "::error::NOT MEASURED: $1"; exit 6; }
 say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
 
+# A dispatch with only_update=true runs the steps update proof 2 needs and ends every other step at once, as skipped (never as a pass).
+case "${1:-}" in
+  prepare|packages|deny|crates|build|update-build|update-run|update-depends) ;;
+  *) if [ "${ONLY_UPDATE:-}" = true ]; then
+       echo "::notice::$1 is skipped: this run is only update proof 2"
+       [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1: skipped (run limited to update proof 2)" >> "$GITHUB_STEP_SUMMARY"
+       exit 0
+     fi ;;
+esac
+
 case "${1:-}" in
   prepare)
     command -v rustup > /dev/null || not_measured "rustup is not in this container; this job installs no toolchain"
@@ -203,8 +213,6 @@ case "${1:-}" in
     second_only update-build
     [ -x "$exe" ] || not_measured "the program was not built"
     ( cd ../.. && work="$work" bash spikes/gpui-trial/update/linux-proof.sh build )
-    mkdir -p linux/out-update
-    cp "$work"/update/new-depends.deb "$work"/update/new-recommends.deb linux/out-update/ 2> /dev/null || true
     ;;
 
   update-run)
@@ -213,5 +221,9 @@ case "${1:-}" in
     ( cd ../.. && work="$work" bash spikes/gpui-trial/update/linux-proof.sh run )
     ;;
 
-  *) echo "usage: ci.sh prepare|packages|deny|crates|build|tests|seeds|pictures|x11|wayland|tray|planted|update-build|update-run"; exit 2 ;;
+  update-depends)
+    second_only update-depends
+    ( cd ../.. && work="$work" bash spikes/gpui-trial/update/depends.sh ) ;;
+
+  *) echo "usage: ci.sh prepare|packages|deny|crates|build|tests|seeds|pictures|x11|wayland|tray|planted|update-build|update-run|update-depends"; exit 2 ;;
 esac

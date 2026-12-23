@@ -11,6 +11,16 @@ exe="$built/release/paddock-trial.exe"
 not_measured() { echo "::error::NOT MEASURED: $1"; exit 6; }
 say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
 
+# A dispatch with only_update=true runs the steps update proof 2 needs and ends the others at once, as skipped (never as a pass).
+case "${1:-}" in
+  tests|start|program)
+    if [ "${ONLY_UPDATE:-}" = true ]; then
+      echo "::notice::$1 is skipped: this run is only update proof 2"
+      [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1: skipped (run limited to update proof 2)" >> "$GITHUB_STEP_SUMMARY"
+      exit 0
+    fi ;;
+esac
+
 case "${1:-}" in
   prepare)
     command -v rustup > /dev/null || not_measured "rustup is not on this runner; this job installs nothing"

@@ -4,6 +4,8 @@
 set -euo pipefail
 program=$1 out=$2 tools=${TOOLS:?the .tauri tools folder}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+set -- "$tools"/linuxdeploy-*x86_64.AppImage; linuxdeploy=$1  # the pinned file is named with its commit
+[ -x "$linuxdeploy" ] || { echo "no linuxdeploy in $tools"; exit 1; }
 dir="$out/AppDir"
 rm -rf "$dir"; mkdir -p "$dir/usr/bin"
 install -m 0755 "$program" "$dir/usr/bin/paddock-shell-demo"
@@ -17,5 +19,5 @@ Categories=Development;
 D
 cp "$here/../../../apps/shell-demo/src-tauri/icons/128x128.png" "$out/paddock-shell-demo.png"
 ( cd "$out" && APPIMAGE_EXTRACT_AND_RUN=1 LINUXDEPLOY_OUTPUT_VERSION=0.2.0 \
-  PATH="$tools:$PATH" "$tools/linuxdeploy-x86_64.AppImage" --appdir AppDir --executable AppDir/usr/bin/paddock-shell-demo \
+  PATH="$tools:$PATH" "$linuxdeploy" --appdir AppDir --executable AppDir/usr/bin/paddock-shell-demo \
   --desktop-file paddock-shell-demo.desktop --icon-file paddock-shell-demo.png --output appimage )

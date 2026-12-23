@@ -74,7 +74,7 @@ index 1549f9d842..e29fedda86 100644
 +    use paddock_updater::UpdatePhase;
 +    use paddock_updater::tauri::Updates;
 +    std::thread::spawn(move || {
-+        let say = |text: &str| log::info!("update-now: {text}");
++        let say = |text: &str| { eprintln!("update-now: {text}"); log::info!("update-now: {text}") };
 +        let until = |what: &str, ready: &dyn Fn() -> Option<Result<(), String>>| -> Result<(), String> {
 +            let began = std::time::Instant::now();
 +            loop {
@@ -114,7 +114,7 @@ index 1549f9d842..e29fedda86 100644
 +            Ok(())
 +        };
 +        if let Err(why) = run() {
-+            log::error!("update-now: FAILED {why}");
++            { eprintln!("update-now: FAILED {why}"); log::error!("update-now: FAILED {why}"); }
 +        }
 +    });
 +}

@@ -63,8 +63,22 @@ run)
   node "$u/server.mjs" "$work/srv" 8099 "$work/server.log" > "$work/server.out" 2>&1 < /dev/null & server=$!
   stop_server() { wp=$(cat "/proc/$server/winpid" 2> /dev/null); [ -z "$wp" ] || taskkill //F //PID "$wp" > /dev/null 2>&1; kill $server 2> /dev/null; }
   data="${APPDATA:?}/$id"; rm -rf "${data:?}"
-  say "installing the old program silently"
-  timeout 240 "$work/old-setup.exe" /S > "$work/install-old.log" 2>&1 < /dev/null; say "old installer ended with exit code $?"
+  # What the generated script does with /S (read in installer.nsi of the old build): installMode currentUser, RequestExecutionLevel user, so no
+  # elevation prompt. Its WebView2 section, when neither HKLM nor HKCU names the runtime, DOWNLOADS the bootstrapper from go.microsoft.com
+  # unless /UPDATE is given (`$UpdateMode <> 1`); a run on this runner must not download it, so the old program is installed with
+  # `/S /UPDATE`, the flag the Tauri updater itself passes. /UPDATE also skips the "reinstall" page. The state is printed.
+  wv=$(reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' /v pv 2> /dev/null | tr -s ' ' | tr '\n' ' ' | cut -c1-200)
+  say "WebView2 runtime on this runner (HKLM): ${wv:-not found}"
+  say "installing the old program silently with /S /UPDATE (no WebView2 download)"
+  "$work/old-setup.exe" /S /UPDATE > "$work/install-old.log" 2>&1 < /dev/null & setup=$!
+  for _ in $(seq 120); do [ -d "$(site)" ] && break; kill -0 $setup 2> /dev/null || break; sleep 1; done
+  if kill -0 $setup 2> /dev/null; then
+    say "the old installer is still running after waiting: folder $([ -d "$(site)" ] && echo present || echo absent)"
+    say "processes: $(powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -match 'setup|webview|msiexec|paddock|shell-demo|installer' } | ForEach-Object { \$_.ProcessId.ToString() + ' ' + \$_.Name + ' ' + \$_.CommandLine }" 2>&1 | tr '\r\n' '||' | cut -c1-900)"
+    say "local app data: $(ls "$LOCALAPPDATA" 2> /dev/null | tr '\n' ' ' | cut -c1-500)"
+    wp=$(cat "/proc/$setup/winpid" 2> /dev/null); [ -z "$wp" ] || taskkill //F //T //PID "$wp" > /dev/null 2>&1
+  fi
+  say "old installer done"
   check "the old program is installed for this user" '[ -d "$(site)" ]'
   say "uninstall entries after the old install: $(entries)"
   mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"

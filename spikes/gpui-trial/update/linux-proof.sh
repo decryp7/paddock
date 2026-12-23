@@ -46,18 +46,27 @@ build)
   DEPENDS="libc6, libxkbcommon-x11-0, libvulkan1" bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new-depends.deb"
   DEPENDS="libc6" RECOMMENDS="libxkbcommon-x11-0, libvulkan1" bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new-recommends.deb"
   mkdir -p "$out/appimage-work"
-  tools=""; for d in "$target/.tauri" "$root/apps/shell-demo/src-tauri/target/.tauri" "$HOME/.cache/tauri"; do [ -f "$d/linuxdeploy-x86_64.AppImage" ] && tools=$d && break; done; [ -n "$tools" ] || { f=$(find "$work" "$root/apps/shell-demo" "$HOME" -name 'linuxdeploy*' -type f -print -quit 2> /dev/null); [ -z "$f" ] || tools=$(dirname "$f"); }; say "bundler tools folder: ${tools:-NOT FOUND}; $(ls "$target/.tauri" 2> /dev/null | tr '\n' ' ')"; TOOLS="$tools" bash "$u/new-appimage.sh" "$program" "$out/appimage-work" > "$work/new-appimage.log" 2>&1 || { tail -8 "$work/new-appimage.log"; say "NOT MEASURED: the new AppImage was not built"; }
+  tools="$target/.tauri"; set -- "$tools"/linuxdeploy-*x86_64.AppImage; say "bundler tools folder: $tools (linuxdeploy: $(basename "$1"))"
+  TOOLS="$tools" bash "$u/new-appimage.sh" "$program" "$out/appimage-work" > "$work/new-appimage.log" 2>&1 || { tail -8 "$work/new-appimage.log"; say "NOT MEASURED: the new AppImage was not built"; }
   for f in "$out/appimage-work"/*.AppImage; do [ -f "$f" ] && cp "$f" "$out/new/Paddock Shell Demo_0.2.0_amd64.AppImage"; done
   for f in "$out/new"/*; do bash "$u/sign.sh" "$f" "$out/key/k" > /dev/null || not_measured "signing $f failed"; done
   echo "Paddock trial 0.2.0 (throwaway proof)" > "$out/new/NOTES.md"
   bash "$u/make-latest.sh" "$out/new" 0.2.0 8099 || not_measured "latest.json was not written"
   mkdir -p "$out/srv/files"; cp "$out/new"/*.deb "$out/new"/*.sig "$out/srv/files/"; cp "$out/new"/*.AppImage "$out/srv/files/" 2> /dev/null || true
   cp "$out/new/latest.json" "$out/srv/latest.json"
+  # Every artifact a mode needs must be in the feed; when one is missing the build says so and ends red at once, and a mode that needs it is
+  # NOT MEASURED in the run, never run without it (the first runs asked for an AppImage that was never built and read "no update" as a refusal).
+  missing=""
+  for key in linux-x86_64-deb linux-x86_64-appimage; do grep -q "\"$key\"" "$out/srv/latest.json" || missing="$missing $key"; done
+  for f in "$out/srv/files/"*; do case "$f" in *.sig) ;; *) [ -s "$f.sig" ] || missing="$missing sig-of-$(basename "$f")" ;; esac; done
+  say "feed platforms: $(grep -o '"linux-x86_64[a-z-]*"' "$out/srv/latest.json" | tr -d '"' | tr '\n' ' ')"
+  [ -z "$missing" ] || { say "NOT MEASURED: the feed lacks:$missing"; build_missing=1; }
   # The same feed with a wrong signature on the deb (the AppImage's valid signature, which does not belong to the deb): must be refused.
   mkdir -p "$out/srv-bad"; cp -r "$out/srv/files" "$out/srv-bad/files"
   node -e 'const fs=require("fs"),f=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const p=f.platforms;const other=Object.values(p).find(e=>!e.url.endsWith(".deb"));if(!other){process.exit(3)}for(const e of Object.values(p))if(e.url.endsWith(".deb"))e.signature=other.signature;fs.writeFileSync(process.argv[2],JSON.stringify(f))' \
     "$out/new/latest.json" "$out/srv-bad/latest.json" || say "NOT MEASURED: no second signature to plant a wrong one with"
   say "new side: $(ls "$out/new" | tr '\n' ' ')"
+  [ -z "${build_missing:-}" ] || exit 6
   ;;
 run)
   for mode in "deb refuse" "deb pass" "deb badsig" "appimage pass"; do
@@ -66,6 +75,10 @@ run)
     case "$mode" in "deb refuse") from=old-refuse ;; "deb pass"|"deb badsig") from=old-pass ;; *) from=old-refuse ;; esac
     feed=srv; [ "$2" = badsig ] && feed=srv-bad
     [ -f "$out/$feed/latest.json" ] || { say "NOT MEASURED: $mode (no feed)"; continue; }
+    need=linux-x86_64-deb; [ "$1" = appimage ] && need=linux-x86_64-appimage
+    [ "$2" = refuse ] && need="$need linux-x86_64-appimage"  # without installer_kind the plugin reaches for the AppImage entry
+    ok=1; for k in $need; do grep -q "\"$k\"" "$out/$feed/latest.json" || { ok=0; say "NOT MEASURED: $mode (the feed has no $k: that package was not built)"; }; done
+    [ "$ok" = 1 ] || continue
     rm -rf "$work/old"; mkdir -p "$work/old"; cp "$out/$from"/*."$([ "$1" = deb ] && echo deb || echo AppImage)" "$work/old/"
     rm -rf "$work/srv"; cp -r "$out/$feed" "$work/srv"
     say "== $mode"

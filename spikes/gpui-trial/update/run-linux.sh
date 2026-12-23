@@ -53,10 +53,25 @@ else
     check "uninstall leaves no file of the package" '[ -z "$(while read -r f; do [ -f "$f" ] && echo "$f"; done < "$work/new-files.txt")" ]'
   fi
 fi
+# What the run shows is printed on a failure, before the old program's group is ended (the process list is of the moment).
+if [ "$fail" -ne 0 ]; then
+  echo "::group::$kind $mode failed: what the run left"
+  echo "--- processes (pid ppid args):"; ps -eo pid,ppid,args 2> /dev/null | grep -vE 'ps -eo|grep' | cut -c1-200 | sed -n '1,60p'
+  echo "--- the old program's whole output:"; sed -n '1,200p' "$work/old-run.log" 2> /dev/null | cut -c1-300
+  echo "--- feed requests:"; sed -n '1,60p' "$work/server.log" 2> /dev/null | cut -c1-200
+  echo "--- pkexec stand-in log (each call and its exit code):"; sed -n '1,20p' "$PKEXEC_LOG" 2> /dev/null | cut -c1-300
+  echo "--- log files under the home:"; find "$HOME" -name '*.log' -type f 2> /dev/null | sed -n '1,10p'
+  for f in $(find "$HOME" -name '*.log' -type f 2> /dev/null | sed -n '1,3p'); do echo "--- $f"; sed -n '1,40p' "$f" | cut -c1-300; done
+  echo "--- data folder:"; ls -la "$data" 2> /dev/null | cut -c1-160
+  echo "--- install folder: $(dpkg -L paddock-shell-demo 2> /dev/null | sed -n '1,40p' | tr '\n' ' ')"
+  echo "--- dpkg status: $(dpkg -s paddock-shell-demo 2> /dev/null | sed -n 's/^Version: //p;s/^Status: //p' | tr '\n' ' ')"
+  echo "--- dpkg log:"; grep 'paddock-shell-demo' /var/log/dpkg.log 2> /dev/null | sed -n '1,10p' | cut -c1-200
+  if [ "$kind" = deb ] && [ "$mode" = pass ]; then
+    echo "--- the new package by hand (what the updater's call would have done):"
+    for f in "$work/srv/files/"*.deb; do dpkg -i "$f" 2>&1 | sed -n '1,15p' | cut -c1-240; done
+  fi
+  echo "::endgroup::"
+fi
 kill -TERM -- -$old 2> /dev/null || true
-echo "--- feed requests:"; sed -n '1,40p' "$work/server.log" 2> /dev/null | cut -c1-200
-echo "--- the old program's lines about the update:"; grep -m40 -iE 'update|signature|install|pkexec|dpkg|polkit|denied|failed|panick' "$work/old-run.log" 2> /dev/null | grep -v 'dbind-WARNING' | cut -c1-300
-echo "--- data folder: $(ls -la "$data" 2> /dev/null | tr '\n' ' ' | cut -c1-400)"
-for f in "$data"/*.log; do [ -f "$f" ] && { echo "--- $f"; sed -n '1,30p' "$f" | cut -c1-300; }; done
 say "the old program's log, last lines: $(tail -n 6 "$work/old-run.log" | tr '\n' '|' | cut -c1-600)"
 exit $fail

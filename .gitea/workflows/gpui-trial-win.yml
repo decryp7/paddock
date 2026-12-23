@@ -4,9 +4,20 @@
 # Everything the job makes or downloads is below the runner's folder for this job, which the runner deletes at its end. It installs
 # nothing and uses no secret: when the runner lacks Rust or the Windows SDK, the job says NOT MEASURED and ends red.
 name: gpui-trial-win
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 on:
   push:
     branches: [throwaway/gpui-trial-win]
+  workflow_dispatch:
+    inputs:
+      only_update:
+        description: "true: only update proof 2 (the other proofs are not run again)"
+        required: false
+        default: "false"
+      dispatch_id:
+        description: "Token the dispatcher puts in the run title"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -26,6 +37,7 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: always
+      ONLY_UPDATE: ${{ github.event.inputs.only_update }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
