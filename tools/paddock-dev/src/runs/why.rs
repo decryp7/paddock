@@ -298,14 +298,21 @@ static ENDED: LazyLock<Option<Regex>> =
 static SUMMARY: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\s+Summary \[\s*([0-9.]+)s\]").ok());
 static TRUSTED: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^test-cache shadow: matched (\d+), ").ok());
 
+/// A package's tests with their seconds (every try counts), and whether one of them failed.
+#[derive(Default)]
+struct Tested {
+    tests: BTreeMap<String, f64>,
+    failed: bool,
+}
+
 /// The least and the most test time that the results the cache already trusts would have saved in a job. The log counts the trusted
 /// packages and does not name them: the least takes them to be the quickest, the most the slowest. A package with a failed test is not
 /// one of them, whatever it cost, and a run is never shorter than the longest test that stays: one that hung twice for 900 s sets the
 /// length, whoever else is left out. The build is not saved.
 pub(super) fn trusted_time(lines: &[(Micros, String)]) -> Result<(Micros, Micros), String> {
     let number = |r: &LazyLock<Option<Regex>>, l: &str| -> Option<f64> { r.as_ref()?.captures(l)?.get(1)?.as_str().parse().ok() };
-    // Each package's tests with their seconds (every try counts), and whether all of them passed.
-    let (mut packages, mut wall, mut open): (BTreeMap<String, (BTreeMap<String, f64>, bool)>, f64, bool) = (BTreeMap::new(), 0.0, false);
+    let mut packages: BTreeMap<String, Tested> = BTreeMap::new();
+    let (mut wall, mut open) = (0.0, false);
     for (_, l) in lines {
         if l.trim_start().starts_with("Starting ") {
             (packages, wall, open) = (BTreeMap::new(), 0.0, true);
@@ -313,17 +320,13 @@ pub(super) fn trusted_time(lines: &[(Micros, String)]) -> Result<(Micros, Micros
             // After the summary nextest repeats some lines.
             (wall, open) = (secs, false);
         } else if let Some(n) = number(&TRUSTED, l) {
-            let all: f64 = packages.values().flat_map(|(tests, _)| tests.values()).sum();
+            let all: f64 = packages.values().flat_map(|p| p.tests.values()).sum();
             let stays = packages
                 .values()
-                .filter(|(_, good)| !good)
-                .flat_map(|(tests, _)| tests.values())
+                .filter(|p| p.failed)
+                .flat_map(|p| p.tests.values())
                 .fold(0.0, |a: f64, b| a.max(*b));
-            let mut costs: Vec<f64> = packages
-                .values()
-                .filter(|(_, good)| *good)
-                .map(|(tests, _)| tests.values().sum())
-                .collect();
+            let mut costs: Vec<f64> = packages.values().filter(|p| !p.failed).map(|p| p.tests.values().sum()).collect();
             if costs.is_empty() && n > 0.0 {
                 return Err("its log names no passed test before the count of trusted packages".into());
             }
@@ -335,9 +338,9 @@ pub(super) fn trusted_time(lines: &[(Micros, String)]) -> Result<(Micros, Micros
             };
             return Ok((time(&costs[..n]), time(&costs[costs.len() - n..])));
         } else if open && let Some(c) = ENDED.as_ref().and_then(|r| r.captures(l)) {
-            let package = packages.entry(c[3].to_string()).or_insert_with(|| (BTreeMap::new(), true));
-            *package.0.entry(c[4].to_string()).or_default() += c[2].parse::<f64>().unwrap_or(0.0);
-            package.1 &= &c[1] == "PASS";
+            let package = packages.entry(c[3].to_string()).or_default();
+            *package.tests.entry(c[4].to_string()).or_default() += c[2].parse::<f64>().unwrap_or(0.0);
+            package.failed |= &c[1] != "PASS";
         }
     }
     Err("its log has no count of the trusted packages".into())
