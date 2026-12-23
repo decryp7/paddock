@@ -963,18 +963,19 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         micros: crate::usage::cpu_micros_from_stat(&stat, hz)?,
         started: crate::identity::parse_stat_start(&stat).and_then(start_from_ticks),
         stopped: crate::runstate::parse_stat_state(&stat).map(crate::runstate::is_stop_letter),
-        io_bytes: std::fs::read_to_string(format!("/proc/{pid}/io"))
+        waited_micros: crate::usage::waited_micros_from_stat(&stat, hz),
+        io: std::fs::read_to_string(format!("/proc/{pid}/io"))
             .ok()
             .as_deref()
-            .and_then(io_bytes_from_proc),
+            .and_then(io_from_proc),
     })
 }
 
-/// `rchar + wchar` of a `/proc/<pid>/io` text: every byte the process read or wrote through a system call (files, pipes, sockets).
+/// `rchar` and `wchar` of a `/proc/<pid>/io` text: every byte the process read or wrote through a system call (files, pipes, sockets).
 /// `read_bytes`/`write_bytes` count only what reached a block device, which a tmpfs or a warm page cache never does, so a process
 /// that writes to a container's tmpfs would look idle.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn io_bytes_from_proc(text: &str) -> Option<u64> {
+pub(crate) fn io_from_proc(text: &str) -> Option<crate::usage::IoBytes> {
     let field = |name: &str| {
         text.lines().find_map(|l| {
             l.strip_prefix(name)?
@@ -984,28 +985,22 @@ pub(crate) fn io_bytes_from_proc(text: &str) -> Option<u64> {
                 .ok()
         })
     };
-    Some(field("rchar")?.saturating_add(field("wchar")?))
+    Some(crate::usage::IoBytes {
+        read: field("rchar")?,
+        written: field("wchar")?,
+        other: 0,
+    })
 }
 
 /// See the Linux version: `proc_pidinfo(PROC_PIDTASKALLINFO)` gives the BSD info (start time) and the task totals (in Mach
 /// absolute time units, not nanoseconds on Apple silicon, converted with `mach_timebase_info`) in one call. A process
 /// that call refuses (a setuid child) is read with `PROC_PIDTASKINFO` and has no start time in the sample.
 #[cfg(target_os = "macos")]
-#[allow(
-    deprecated,
-    reason = "libc marks the Mach timebase for mach2; one call, no new dependency"
-)]
 pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
-    use std::sync::OnceLock;
-    static TIMEBASE: OnceLock<Option<(u32, u32)>> = OnceLock::new();
-    let (numer, denom) = (*TIMEBASE.get_or_init(|| {
-        let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
-        // SAFETY: mach_timebase_info fills the struct it is given.
-        let rc = unsafe { libc::mach_timebase_info(&raw mut tb) };
-        (rc == 0 && tb.denom != 0).then_some((tb.numer, tb.denom))
-    }))?;
+    let (numer, denom) = timebase()?;
     let raw = pid;
     let pid = libc::c_int::try_from(pid).ok()?;
+    let usage = rusage_of(pid);
     let mut all = std::mem::MaybeUninit::<libc::proc_taskallinfo>::zeroed();
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskallinfo>()).ok()?;
     // SAFETY: proc_pidinfo fills at most `size` bytes of the zero-initialised struct; it is read only when the call
@@ -1054,21 +1049,38 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             micros,
             started: Some(before),
             stopped: None,
-            io_bytes: disk_io_bytes(pid),
+            waited_micros: usage.map(|u| waited_micros(&u, numer, denom)),
+            io: usage.map(|u| disk_io(&u)),
         });
     };
     Some(crate::usage::CpuSample {
         micros: task_micros(task, numer, denom),
         started: Some(crate::StartTime::from_micros(started)).filter(|t| t.as_micros() > 0),
         stopped,
-        io_bytes: disk_io_bytes(pid),
+        waited_micros: usage.map(|u| waited_micros(&u, numer, denom)),
+        io: usage.map(|u| disk_io(&u)),
     })
 }
 
-/// The disk bytes `pid` has read and written (`proc_pid_rusage`, `ri_diskio_bytesread + ri_diskio_byteswritten`); `None` when the
-/// call refuses. macOS has no per-process count of pipe bytes; output to a pipe is seen by the caller that reads it.
+/// The nanoseconds of a Mach time unit, as a fraction.
 #[cfg(target_os = "macos")]
-fn disk_io_bytes(pid: libc::c_int) -> Option<u64> {
+#[allow(
+    deprecated,
+    reason = "libc marks the Mach timebase for mach2; one call, no new dependency"
+)]
+fn timebase() -> Option<(u32, u32)> {
+    static TIMEBASE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: mach_timebase_info fills the struct it is given.
+        let rc = unsafe { libc::mach_timebase_info(&raw mut tb) };
+        (rc == 0 && tb.denom != 0).then_some((tb.numer, tb.denom))
+    })
+}
+
+/// The resources `pid` has used (`proc_pid_rusage`); `None` when the call refuses.
+#[cfg(target_os = "macos")]
+fn rusage_of(pid: libc::c_int) -> Option<libc::rusage_info_v2> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
     // SAFETY: proc_pid_rusage fills the struct of the flavour it is given (RUSAGE_INFO_V2 is rusage_info_v2); it is read only on success.
     let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
@@ -1076,10 +1088,27 @@ fn disk_io_bytes(pid: libc::c_int) -> Option<u64> {
         return None;
     }
     // SAFETY: filled by the call, which succeeded.
-    let info = unsafe { info.assume_init() };
-    Some(
-        info.ri_diskio_bytesread
-            .saturating_add(info.ri_diskio_byteswritten),
+    Some(unsafe { info.assume_init() })
+}
+
+/// The disk bytes read and written. macOS has no per-process count of pipe bytes; output to a pipe is seen by the caller that reads it.
+#[cfg(target_os = "macos")]
+fn disk_io(info: &libc::rusage_info_v2) -> crate::usage::IoBytes {
+    crate::usage::IoBytes {
+        read: info.ri_diskio_bytesread,
+        written: info.ri_diskio_byteswritten,
+        other: 0,
+    }
+}
+
+/// The CPU time of the children waited for (Mach time units, as the process's own).
+#[cfg(target_os = "macos")]
+fn waited_micros(info: &libc::rusage_info_v2, numer: u32, denom: u32) -> u64 {
+    crate::usage::mach_to_micros(
+        info.ri_child_user_time
+            .saturating_add(info.ri_child_system_time),
+        numer,
+        denom,
     )
 }
 
@@ -1130,13 +1159,139 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             started: crate::identity::micros_from_filetime(ft(&t[0]))
                 .map(crate::StartTime::from_micros),
             stopped: None,
-            io_bytes: (io_ok != 0).then(|| {
-                io.ReadTransferCount
-                    .saturating_add(io.WriteTransferCount)
-                    .saturating_add(io.OtherTransferCount)
+            waited_micros: None,
+            io: (io_ok != 0).then_some(crate::usage::IoBytes {
+                read: io.ReadTransferCount,
+                written: io.WriteTransferCount,
+                other: io.OtherTransferCount,
             }),
         })
     }
+}
+
+/// The file name of the program `pid` runs now (`cargo`, `node.exe`): a script is its interpreter. `None` when the process is gone or
+/// the OS does not say.
+#[cfg(unix)]
+pub fn program_name_of(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let path = exe_of(pid)?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    // Linux says so of a file that was replaced while it runs (a rebuilt tool).
+    Some(
+        name.strip_suffix(" (deleted)")
+            .map(str::to_owned)
+            .unwrap_or(name),
+    )
+}
+
+/// See the Unix version.
+#[cfg(windows)]
+pub fn program_name_of(pid: u32) -> Option<String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: OpenProcess takes plain values; the buffer is writable for the length passed; the handle is closed.
+    let ok = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &raw mut len);
+        CloseHandle(h);
+        ok
+    };
+    let path = std::ffi::OsString::from_wide(buf.get(..usize::try_from(len).ok()?)?);
+    (ok != 0)
+        .then(|| {
+            std::path::Path::new(&path)
+                .file_name()?
+                .to_str()
+                .map(str::to_owned)
+        })
+        .flatten()
+}
+
+/// The busy and all processor time of the machine since it started, microseconds (`GetSystemTimes`).
+#[cfg(windows)]
+pub fn machine_cpu() -> Option<(u64, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+    // SAFETY: three writable FILETIMEs.
+    if unsafe { GetSystemTimes(&raw mut idle, &raw mut kernel, &raw mut user) } == 0 {
+        return None;
+    }
+    let ft = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    // The kernel's time holds the idle time.
+    let all = ft(kernel).saturating_add(ft(user)) / 10;
+    Some((all.saturating_sub(ft(idle) / 10), all))
+}
+
+/// See the Windows version: elsewhere the load source of the caller counts it.
+#[cfg(not(windows))]
+pub fn machine_cpu() -> Option<(u64, u64)> {
+    None
+}
+
+/// What `pid`, ended or not, and the children it waited for have used, from the system's own count: CPU microseconds and bytes. On Unix
+/// it can be read until the process is reaped, so also after its end.
+#[cfg(target_os = "linux")]
+pub fn final_count(pid: u32) -> Option<(u64, crate::usage::IoBytes)> {
+    let s = cpu_sample(pid)?;
+    Some((s.micros.saturating_add(s.waited_micros?), s.io?))
+}
+
+/// See the Linux version. The bytes are those of the process alone.
+#[cfg(target_os = "macos")]
+pub fn final_count(pid: u32) -> Option<(u64, crate::usage::IoBytes)> {
+    let (numer, denom) = timebase()?;
+    let used = rusage_of(libc::c_int::try_from(pid).ok()?)?;
+    let own = used.ri_user_time.saturating_add(used.ri_system_time);
+    let own = crate::usage::mach_to_micros(own, numer, denom);
+    Some((
+        own.saturating_add(waited_micros(&used, numer, denom)),
+        disk_io(&used),
+    ))
+}
+
+/// The status of the child `pid`, which has ended, without reaping it; `None` while it runs.
+#[cfg(unix)]
+pub fn peek_child(pid: u32) -> std::io::Result<Option<std::process::ExitStatus>> {
+    use std::os::unix::process::ExitStatusExt;
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    // SAFETY: waitid fills the siginfo it is given; WNOWAIT leaves the child to be waited for. Zeroed, it names no process.
+    let (rc, info) = unsafe {
+        let rc = libc::waitid(
+            libc::P_PID,
+            pid,
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        );
+        (rc, info.assume_init())
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both fields are set for a child that has ended; zero says that none has.
+    let (ended, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
+    Ok(ended.then(|| {
+        // The form `wait` gives: the code in the second byte, a signal in the low one.
+        std::process::ExitStatus::from_raw(match info.si_code {
+            libc::CLD_EXITED => (status & 0xff) << 8,
+            _ => status,
+        })
+    }))
 }
 
 /// Elsewhere: not read.
@@ -1165,10 +1320,10 @@ mod io_tests {
     #[test]
     fn the_io_count_is_rchar_plus_wchar_and_a_text_without_them_has_none() {
         let text = "rchar: 1200\nwchar: 34\nsyscr: 5\nsyscw: 2\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n";
-        assert_eq!(super::io_bytes_from_proc(text), Some(1234));
         assert_eq!(
-            super::io_bytes_from_proc("read_bytes: 9\nwrite_bytes: 9\n"),
-            None
+            super::io_from_proc(text).map(|i| (i.read, i.written, i.total())),
+            Some((1200, 34, 1234))
         );
+        assert_eq!(super::io_from_proc("read_bytes: 9\nwrite_bytes: 9\n"), None);
     }
 }

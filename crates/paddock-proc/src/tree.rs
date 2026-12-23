@@ -486,6 +486,33 @@ fn ask_checked(id: ProcessId) -> (Holder, bool) {
     (holder(id, crate::sys::start_time(id.pid())), false)
 }
 
+/// Passes `signal` on to `root` and to everything below it, as a terminal does for a whole group, each checked by identity. Windows has
+/// no signals: `root` alone gets a close request. Returns whether `root` got it.
+pub fn pass_on(root: ProcessId, signal: i32) -> bool {
+    #[cfg(unix)]
+    {
+        let send = |id: ProcessId| {
+            #[cfg(target_os = "linux")]
+            if let Some(end) = crate::sys::signal_by_pidfd(id, signal) {
+                return end == Ending::Ended;
+            }
+            holder(id, crate::sys::start_time(id.pid())) == Holder::Same
+                && crate::sys::signal_pid(id.pid(), signal)
+        };
+        let below = descendants_of(root);
+        let sent = send(root);
+        below.into_iter().filter(|id| *id != root).for_each(|id| {
+            send(id);
+        });
+        sent
+    }
+    #[cfg(not(unix))]
+    {
+        let _: i32 = signal;
+        ask(root)
+    }
+}
+
 /// Ends one process now (SIGKILL, `TerminateProcess`), without touching its group or children, if its pid still belongs
 /// to it; a pid handed on is skipped with a warning.
 pub fn end(id: ProcessId) -> Ending {
