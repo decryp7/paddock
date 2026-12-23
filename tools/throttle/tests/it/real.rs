@@ -4,29 +4,7 @@
 use crate::procutil::*;
 use paddock_proc::{ProcessId, ask};
 use paddock_testkit_start::Recorded;
-use paddock_throttle::lock::TICKET_PREFIX;
-use paddock_throttle::record::format_ticket;
 use std::fs;
-
-#[test]
-fn a_run_takes_the_lock_runs_the_command_and_releases() {
-    let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "E", "--", "sh", "-c", "sleep 2"], &[]);
-    assert_eq!(code, 0, "{e}");
-    assert!(e.contains("E holds the lock") && e.contains("E done rc=0 at"), "{e}");
-    let act = w.read(w.root().join("pitcrew-lock-activity.log"));
-    assert!(
-        act.contains("E took the lock after") && regex_like(&act, "E done rc=0, ran [2-9]s"),
-        "{act}"
-    );
-    assert!(!w.lock_dir().exists());
-    assert_eq!(w.count("pitcrew-heavy.ticket."), 0);
-}
-
-/// `needle` with `[2-9]` standing for one digit 2..9 (no regex dependency).
-fn regex_like(hay: &str, needle: &str) -> bool {
-    (2..=9).any(|d| hay.contains(&needle.replace("[2-9]", &d.to_string())))
-}
 
 #[test]
 fn the_exit_code_is_passed_on_and_a_failure_is_explained_in_the_log() {
@@ -36,7 +14,6 @@ fn the_exit_code_is_passed_on_and_a_failure_is_explained_in_the_log() {
         &w,
         &[
             "run",
-            "--no-gate",
             "--log-file",
             log.to_str().unwrap(),
             "F",
@@ -76,17 +53,7 @@ fn a_command_killed_by_a_signal_is_named() {
     let log = w.path("run.clef");
     let (code, _o, _e) = heavy_out(
         &w,
-        &[
-            "run",
-            "--no-gate",
-            "--log-file",
-            log.to_str().unwrap(),
-            "K",
-            "--",
-            "sh",
-            "-c",
-            "kill -9 $$",
-        ],
+        &["run", "--log-file", log.to_str().unwrap(), "K", "--", "sh", "-c", "kill -9 $$"],
         &[],
     );
     assert_eq!(code, 137);
@@ -96,144 +63,17 @@ fn a_command_killed_by_a_signal_is_named() {
 #[test]
 fn a_missing_command_exits_127_and_says_so() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "M", "--", "/no/such/program-xyz"], &[]);
+    let (code, _o, e) = heavy_out(&w, &["run", "M", "--", "/no/such/program-xyz"], &[]);
     assert_eq!(code, 127);
     assert!(e.contains("cannot run"), "{e}");
-    assert!(!w.lock_dir().exists());
 }
 
 #[test]
-fn usage_errors_exit_2() {
+fn usage_errors_exit_64() {
     let w = World::new();
     assert_eq!(heavy_out(&w, &["run", "X"], &[]).0, 64);
     assert_eq!(heavy_out(&w, &["bogus"], &[]).0, 64);
     assert_eq!(heavy_out(&w, &["run", "--wat", "X", "--", "true"], &[]).0, 64);
-}
-
-/// The moment after a take, held still: A's lock record is written and A's own ticket is not removed yet. The waits of these tests must
-/// not read it as "A has left the queue" or as "B has queued" (CI run 11053: A, C, B).
-#[test]
-fn the_holders_own_ticket_is_not_read_as_the_next_runs() {
-    let w = World::new();
-    let ticket = |us: u32, pid: u32| w.root().join(format!("{TICKET_PREFIX}{us:016}-{pid}"));
-    let body = |pid: u32, name: &str| format_ticket(pid, "", name, 1, false);
-    fs::write(w.lock_dir(), "101\nstart\nA\n1\n/w\nsh\n").unwrap();
-    fs::write(ticket(1, 101), body(101, "A")).unwrap();
-    assert!(!w.queued("B"), "only A's ticket is there");
-    assert!(!w.locked(), "A still has its ticket");
-    fs::write(format!("{}.tmp", ticket(2, 102).display()), body(102, "B")).unwrap();
-    assert!(!w.queued("B"), "a ticket being written is no place in the queue");
-    fs::write(ticket(2, 102), body(102, "B")).unwrap();
-    assert!(w.queued("B"));
-    fs::remove_file(ticket(1, 101)).unwrap();
-    assert!(w.locked(), "A left the queue; B's ticket does not hide that");
-}
-
-/// A ticket that is there and cannot be read (here: a folder with a ticket's name) ends the test; it is never "nobody has queued".
-#[test]
-#[should_panic(expected = "cannot read")]
-fn a_ticket_that_cannot_be_read_ends_the_test() {
-    let w = World::new();
-    fs::create_dir(w.root().join(format!("{TICKET_PREFIX}{:016}-101", 1))).unwrap();
-    w.queued("A");
-}
-
-#[test]
-fn contenders_are_served_in_queue_order_whatever_their_poll_rate() {
-    let w = World::new();
-    let (flag, out) = (w.flag(), w.path("out"));
-    let (flag, out) = (flag.to_str().unwrap(), out.to_str().unwrap());
-    let mut a = throttle(&w, &hold_args("A", flag, out));
-    wait_until("A holds", || w.locked());
-    let mut b = heavy_env(&w, &echo_args("B", out), &[("PLOCK_POLL", "1.5")]);
-    wait_until("B queued", || w.queued("B"));
-    let mut c = heavy_env(&w, &echo_args("C", out), &[("PLOCK_POLL", "0.1")]);
-    wait_until("C queued", || w.queued("C"));
-    w.release();
-    for g in [&mut a, &mut b, &mut c] {
-        assert!(g.finish().success());
-    }
-    assert_eq!(w.out_words(), ["A", "B", "C"]);
-}
-
-#[test]
-fn high_goes_before_an_earlier_normal_waiter() {
-    for i in 1..=3 {
-        let w = World::new();
-        let (flag, out) = (w.flag(), w.path("out"));
-        let (flag, out) = (flag.to_str().unwrap(), out.to_str().unwrap());
-        let mut a = throttle(&w, &hold_args("A", flag, out));
-        wait_until("A holds", || w.locked());
-        let mut b = heavy_env(&w, &echo_args("B", out), &[("PLOCK_POLL", "0.1")]);
-        wait_until("B queued", || w.queued("B"));
-        let mut args = echo_args("H", out);
-        args.insert(1, "--high");
-        let mut h = heavy_env(&w, &args, &[("PLOCK_POLL", "1.5")]);
-        wait_until("H marker", || w.count("pitcrew-heavy.high.") >= 1);
-        w.release();
-        for g in [&mut a, &mut b, &mut h] {
-            assert!(g.finish().success());
-        }
-        assert_eq!(w.out_words(), ["A", "H", "B"], "run {i}");
-    }
-}
-
-#[test]
-fn the_owner_record_has_six_lines_and_the_command_is_masked() {
-    let w = World::new();
-    let copy = w.path("rec.txt");
-    let lock_owner = w.lock_dir();
-    let script = format!("cp {} {}", lock_owner.display(), copy.display());
-    let (code, _, e) = heavy_out(
-        &w,
-        &[
-            "run",
-            "--no-gate",
-            "Rec",
-            "--",
-            "sh",
-            "-c",
-            &script,
-            "api_key=abc",
-            "--token",
-            "hunter2",
-        ],
-        &[],
-    );
-    assert_eq!(code, 0, "{e}");
-    let rec = w.read(&copy);
-    // six lines, or seven once throttle has added the `child` line (the command may copy the record before that)
-    assert!((6..=7).contains(&rec.lines().count()), "{rec}");
-    let l: Vec<&str> = rec.lines().collect();
-    assert!(l[0].chars().all(|c| c.is_ascii_digit()) && l[2] == "Rec" && l[3].len() == 10);
-    assert!(
-        l[5] == "sh -c *** *** --token ***" && !rec.contains("hunter2") && !rec.contains("=abc"),
-        "{rec}"
-    );
-    let log = w.read(w.root().join("pitcrew-lock-activity.log"));
-    assert!(!log.contains("hunter2"));
-    let clef = fs::read_dir(w.root().join("throttle-logs"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| w.read(e.path()))
-        .collect::<String>();
-    assert!(!clef.contains("hunter2") && clef.contains("--token ***"), "{clef}");
-}
-
-#[test]
-fn status_shows_the_holder_and_the_queue() {
-    let w = World::new();
-    let (flag, out) = (w.flag(), w.path("out"));
-    let (flag, out) = (flag.to_str().unwrap(), out.to_str().unwrap());
-    let mut a = throttle(&w, &hold_args("S", flag, out));
-    wait_until("S holds", || w.locked());
-    let (code, o, _) = heavy_out(&w, &["status"], &[]);
-    assert_eq!(code, 0);
-    assert!(o.contains("held by S pid") && o.contains("command: sh -c"), "{o}");
-    w.release();
-    assert!(a.finish().success());
-    let (_, o, _) = heavy_out(&w, &["status"], &[]);
-    assert_eq!(o.lines().next(), Some("free"));
 }
 
 #[test]
@@ -244,84 +84,30 @@ fn the_home_guard_refuses_a_build_folder_inside_home() {
     let inside = home.join("target");
     let (code, _, e) = heavy_out(
         &w,
-        &[
-            "run",
-            "--no-gate",
-            "G",
-            "--",
-            "sh",
-            "-c",
-            "echo ran >> \"$0\"",
-            w.path("out").to_str().unwrap(),
-        ],
+        &["run", "G", "--", "sh", "-c", "echo ran >> \"$0\"", w.path("out").to_str().unwrap()],
         &[("CARGO_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78, "{e}");
-    assert!(e.contains("ER-14") && w.out().is_empty() && !w.lock_dir().exists());
+    assert!(e.contains("ER-14") && w.out().is_empty());
     let (code, _, _) = heavy_out(
         &w,
-        &[
-            "run",
-            "--no-gate",
-            "G",
-            "--",
-            "sh",
-            "-c",
-            "echo ran >> \"$0\"",
-            w.path("out").to_str().unwrap(),
-        ],
+        &["run", "G", "--", "sh", "-c", "echo ran >> \"$0\"", w.path("out").to_str().unwrap()],
         &[("CARGO_TARGET_DIR", inside.to_str().unwrap()), ("THROTTLE_ALLOW_HOME_TARGET", "1")],
     );
     assert_eq!(code, 0);
     let elsewhere = w.path("elsewhere");
-    let (code, _, _) = heavy_out(
-        &w,
-        &["run", "--no-gate", "G", "--", "true", "--target-dir", elsewhere.to_str().unwrap()],
-        &[],
-    );
+    let (code, _, _) = heavy_out(&w, &["run", "G", "--", "true", "--target-dir", elsewhere.to_str().unwrap()], &[]);
     assert_eq!(code, 0);
-    let (code, _, _) = heavy_out(
-        &w,
-        &["run", "--no-gate", "G", "--", "true", &format!("--target-dir={}", inside.display())],
-        &[],
-    );
+    let (code, _, _) = heavy_out(&w, &["run", "G", "--", "true", &format!("--target-dir={}", inside.display())], &[]);
     assert_eq!(code, 78);
 }
 
 #[test]
-fn the_load_gate_waits_and_stopping_during_it_releases_the_lock() {
-    let w = World::new();
-    // threshold 0: any load is at or above it, so the gate never opens
-    let mut g = heavy_env(
-        &w,
-        &["run", "--gate-load", "0", "Gate", "--", "true"],
-        &[("THROTTLE_GATE_POLL", "0.1")],
-    );
-    wait_until("the gate to close", || {
-        w.read(w.root().join("pitcrew-lock-activity.log")).contains("load gate")
-    });
-    assert!(
-        !w.lock_dir().exists(),
-        "the gate is waited for before a slot is taken (ER-43): no slot is held while waiting for load"
-    );
-    assert_eq!(w.count("pitcrew-heavy.ticket."), 1, "the run keeps its ticket and place");
-    let id = ProcessId::of(g.pid()).expect("throttle runs");
-    assert!(ask(id));
-    let st = g.finish();
-    assert_eq!(st.code(), Some(143));
-    assert!(!w.lock_dir().exists(), "the lock is released on SIGTERM");
-    // a high threshold opens at once
-    let (code, _, e) = heavy_out(&w, &["run", "--gate-load", "100000", "Gate", "--", "true"], &[]);
-    assert_eq!(code, 0);
-    assert!(e.contains("gate ok"), "{e}");
-}
-
-#[test]
-fn sigterm_ends_the_command_and_everything_it_started_and_releases() {
+fn sigterm_ends_the_command_and_everything_it_started() {
     let w = World::new();
     let pidfile = w.path("child.pid");
     let script = format!("sleep 60 & echo $! > {}; wait", pidfile.display());
-    let mut g = throttle(&w, &["run", "--no-gate", "T", "--", "sh", "-c", &script]);
+    let mut g = throttle(&w, &["run", "T", "--", "sh", "-c", &script]);
     wait_until("grandchild started", || w.read(&pidfile).trim().parse::<u32>().is_ok());
     let grandchild: u32 = w.read(&pidfile).trim().parse().unwrap();
     // conformance: recorded-pid — the shell waits on the sleep and throttle holds the shell until the SIGTERM below
@@ -329,53 +115,6 @@ fn sigterm_ends_the_command_and_everything_it_started_and_releases() {
     assert!(ask(ProcessId::of(g.pid()).expect("throttle runs")));
     assert_eq!(g.finish().code(), Some(143));
     wait_until("the grandchild to end", || gc.has_ended());
-    assert!(!w.lock_dir().exists());
-    assert_eq!(w.count("pitcrew-heavy.ticket."), 0);
-}
-
-#[test]
-fn a_queued_run_stopped_by_sigterm_leaves_no_ticket() {
-    let w = World::new();
-    let (flag, out) = (w.flag(), w.path("out"));
-    let (flag, out) = (flag.to_str().unwrap(), out.to_str().unwrap());
-    let mut a = throttle(&w, &hold_args("A", flag, out));
-    wait_until("A holds", || w.locked());
-    let mut b = throttle(&w, &echo_args("B", out));
-    wait_until("B queued", || w.queued("B"));
-    assert!(ask(ProcessId::of(b.pid()).expect("B runs")));
-    assert_eq!(b.finish().code(), Some(143));
-    assert_eq!(w.count("pitcrew-heavy.ticket."), 0);
-    w.release();
-    assert!(a.finish().success());
-}
-
-#[test]
-fn waits_are_logged_with_the_holder_and_the_evidence() {
-    let w = World::new();
-    let (flag, out) = (w.flag(), w.path("out"));
-    let (flag, out) = (flag.to_str().unwrap(), out.to_str().unwrap());
-    let log = w.path("wait.clef");
-    let mut a = throttle(&w, &hold_args("Holder", flag, out));
-    wait_until("holder", || w.locked());
-    let mut args = echo_args("Waiter", out);
-    args.splice(1..1, ["--log-file", log.to_str().unwrap(), "--verbose"]);
-    let mut b = throttle(&w, &args);
-    wait_until("a wait line", || w.read(&log).contains("\"Reason\":\"held\""));
-    let line = w
-        .read(&log)
-        .lines()
-        .find(|l| l.contains("\"Reason\":\"held\""))
-        .unwrap()
-        .to_string();
-    assert!(
-        line.contains("\"HolderName\":\"Holder\"")
-            && line.contains("\"HolderPid\":")
-            && line.contains("\"RecordEpoch\":")
-            && line.contains("os start"),
-        "{line}"
-    );
-    w.release();
-    assert!(a.finish().success() && b.finish().success());
 }
 
 // ---- review fixes -------------------------------------------------------------------------------------------------------
@@ -394,38 +133,27 @@ fn pid_from(f: &std::path::Path) -> Recorded {
 }
 
 #[test]
-fn a_background_process_holding_stderr_does_not_hold_heavy_or_the_lock() {
+fn a_background_process_holding_stderr_does_not_hold_the_run() {
     let w = World::new();
     let pidfile = w.path("bg.pid");
     let script = format!("sleep 12 >/dev/null & echo $! > {}; echo hi >&2", pidfile.display());
     let t0 = std::time::Instant::now();
-    let (code, _, e) = heavy_out(&w, &["run", "--no-gate", "B", "--", "sh", "-c", &script], &[]);
+    let (code, _, e) = heavy_out(&w, &["run", "B", "--", "sh", "-c", &script], &[]);
     let took = t0.elapsed();
     let bg = pid_from(&pidfile);
     assert_eq!(code, 0, "{e}");
     assert!(took.as_secs() < 8, "throttle waited {took:?} for a background process's stderr");
-    assert!(!w.lock_dir().exists(), "the lock is released when the command ends");
     assert!(e.contains("hi"));
     end_by_identity(bg);
 }
 
 #[test]
-fn sigterm_during_the_stderr_drain_still_stops_heavy_at_once() {
+fn sigterm_during_the_drain_still_stops_the_run_at_once() {
     let w = World::new();
     let pidfile = w.path("bg.pid");
     let log = w.path("drain.clef");
     let script = format!("sleep 30 & echo $! > {}", pidfile.display());
-    let args = [
-        "run",
-        "--no-gate",
-        "--log-file",
-        log.to_str().unwrap(),
-        "D",
-        "--",
-        "sh",
-        "-c",
-        &script,
-    ];
+    let args = ["run", "--log-file", log.to_str().unwrap(), "D", "--", "sh", "-c", &script];
     // a long drain bound: only the stop request can end the wait
     let mut g = heavy_env(&w, &args, &[("THROTTLE_DRAIN_MS", "25000")]);
     let bg = pid_from(&pidfile);
@@ -435,7 +163,6 @@ fn sigterm_during_the_stderr_drain_still_stops_heavy_at_once() {
     let st = g.finish();
     assert_eq!(st.code(), Some(143), "SIGTERM during the drain must give 143, not 0");
     assert!(t0.elapsed().as_secs() < 8);
-    assert!(!w.lock_dir().exists());
     end_by_identity(bg);
 }
 
@@ -447,7 +174,6 @@ fn the_stderr_tail_in_the_log_is_masked() {
         &w,
         &[
             "run",
-            "--no-gate",
             "--log-file",
             log.to_str().unwrap(),
             "M",
@@ -472,30 +198,20 @@ fn the_run_id_is_reused_and_passed_on() {
     let script = format!("echo \"$DEVKIT_RUN_ID\" > {}", seen.display());
     let (code, _, _) = heavy_out(
         &w,
-        &[
-            "run",
-            "--no-gate",
-            "--log-file",
-            log.to_str().unwrap(),
-            "I",
-            "--",
-            "sh",
-            "-c",
-            &script,
-        ],
+        &["run", "--log-file", log.to_str().unwrap(), "I", "--", "sh", "-c", &script],
         &[("DEVKIT_RUN_ID", "run-from-the-caller")],
     );
     assert_eq!(code, 0);
     assert_eq!(w.read(&seen).trim(), "run-from-the-caller");
     assert!(w.read(&log).lines().all(|l| l.contains("\"SessionId\":\"run-from-the-caller\"")));
     // without one, throttle makes its own and passes that on
-    let (code, _, _) = heavy_out(&w, &["run", "--no-gate", "I", "--", "sh", "-c", &script], &[]);
+    let (code, _, _) = heavy_out(&w, &["run", "I", "--", "sh", "-c", &script], &[]);
     assert_eq!(code, 0);
     assert!(w.read(&seen).trim().contains('-'));
 }
 
 #[test]
-fn failures_of_heavy_itself_get_one_annotation_in_ci_with_version_os_and_hex_code() {
+fn failures_of_throttle_itself_get_one_annotation_in_ci_with_version_os_and_hex_code() {
     let w = World::new();
     let (code, _, e) = heavy_out(&w, &["run", "X"], &[("CI", "1")]);
     assert_eq!(code, 64);
@@ -512,7 +228,7 @@ fn failures_of_heavy_itself_get_one_annotation_in_ci_with_version_os_and_hex_cod
     let inside = w.path("home").join("t");
     let (code, _, e) = heavy_out(
         &w,
-        &["run", "--no-gate", "G", "--", "true"],
+        &["run", "G", "--", "true"],
         &[("CI", "1"), ("CARGO_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78);
@@ -526,28 +242,6 @@ fn failures_of_heavy_itself_get_one_annotation_in_ci_with_version_os_and_hex_cod
 }
 
 #[test]
-fn a_stop_in_ci_is_annotated() {
-    let w = World::new();
-    let mut g = heavy_env(
-        &w,
-        &["run", "--gate-load", "0", "Gate", "--", "true"],
-        &[("THROTTLE_GATE_POLL", "0.1"), ("CI", "1")],
-    );
-    wait_until("the gate wait to be noted", || {
-        w.read(w.root().join("pitcrew-lock-activity.log")).contains("load gate")
-    });
-    assert!(ask(ProcessId::of(g.pid()).expect("throttle runs")));
-    assert_eq!(g.finish().code(), Some(143));
-    let mut e = String::new();
-    use std::io::Read;
-    g.child.stderr.take().expect("stderr").read_to_string(&mut e).expect("read");
-    assert!(
-        e.contains("::error::") && e.contains("exit 0x0000008F") && e.contains("stopped by a signal"),
-        "{e}"
-    );
-}
-
-#[test]
 fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
     let w = World::new();
     let home = w.path("home");
@@ -555,7 +249,7 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
     let inside = home.join("viaenv");
     let (code, _, e) = heavy_out(
         &w,
-        &["run", "--no-gate", "G", "--", "true"],
+        &["run", "G", "--", "true"],
         &[("CARGO_BUILD_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78, "{e}");
@@ -563,7 +257,7 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
     let proj = home.join("proj");
     fs::create_dir_all(proj.join(".cargo")).unwrap();
     fs::write(proj.join(".cargo/config.toml"), "[build]\ntarget-dir = \"build-out\"\n").unwrap();
-    let (code, _, e) = heavy_out_in(&w, Some(proj.as_path()), &["run", "--no-gate", "G", "--", "true"], &[]);
+    let (code, _, e) = heavy_out_in(&w, Some(proj.as_path()), &["run", "G", "--", "true"], &[]);
     assert_eq!(code, 78, "{e}");
     // the same config pointing outside home is fine
     let outside = w.path("outside");
@@ -572,7 +266,7 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
         format!("[build]\ntarget-dir = \"{}\"\n", outside.display()),
     )
     .unwrap();
-    let (code, _, e) = heavy_out_in(&w, Some(proj.as_path()), &["run", "--no-gate", "G", "--", "true"], &[]);
+    let (code, _, e) = heavy_out_in(&w, Some(proj.as_path()), &["run", "G", "--", "true"], &[]);
     assert_eq!(code, 0, "{e}");
 }
 
@@ -583,7 +277,7 @@ fn run_with_open_stdin(w: &World, env: &[(&str, &str)], limit: std::time::Durati
     use std::process::Stdio;
     let mut c = TestCommand::new(BIN);
     base_env(&mut c, w);
-    c.args(["run", "--no-gate", "S", "--", "sh", "-c", "cat; echo eof-seen"])
+    c.args(["run", "S", "--", "sh", "-c", "cat; echo eof-seen"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -612,7 +306,7 @@ fn a_command_never_waits_on_the_standard_input_of_the_caller() {
 }
 
 #[test]
-fn heavy_stdin_inherit_is_the_explicit_opt_in_and_the_probe_sees_an_open_pipe() {
+fn stdin_inherit_is_the_explicit_opt_in_and_the_probe_sees_an_open_pipe() {
     // Positive control: the same run with the opt-in does wait for the open pipe, so the test above could have failed.
     let w = World::new();
     let r = run_with_open_stdin(&w, &[("THROTTLE_STDIN", "inherit")], std::time::Duration::from_secs(4));
@@ -628,7 +322,7 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
     let hist = w.root().join(paddock_throttle::history::FILE);
     let (code, _o, e) = heavy_out(
         &w,
-        &["run", "--no-gate", "R", "--", "sh", "-c", "exit 0"],
+        &["run", "R", "--", "sh", "-c", "exit 0"],
         &[("THROTTLE_ROW", "clippy apps/dyno")],
     );
     assert_eq!(code, 0, "{e}");
@@ -638,141 +332,20 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
         "{text}"
     );
     // A failure is not the row's usual time.
-    let (code, _o, _e) = heavy_out(
-        &w,
-        &["run", "--no-gate", "R", "--", "sh", "-c", "exit 3"],
-        &[("THROTTLE_ROW", "other row")],
-    );
+    let (code, _o, _e) = heavy_out(&w, &["run", "R", "--", "sh", "-c", "exit 3"], &[("THROTTLE_ROW", "other row")]);
     assert_eq!(code, 3);
     assert!(!w.read(&hist).contains("other row"));
     // Control: without THROTTLE_ROW nothing is kept.
     let w2 = World::new();
-    let (code, _o, _e) = heavy_out(&w2, &["run", "--no-gate", "R", "--", "sh", "-c", "exit 0"], &[]);
+    let (code, _o, _e) = heavy_out(&w2, &["run", "R", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0);
     assert!(!w2.root().join(paddock_throttle::history::FILE).exists());
 }
 
 #[test]
-fn the_binary_reads_the_rows_expected_time_from_the_history_and_logs_the_admission() {
-    // A history that says the row takes a second: the binary reads it by THROTTLE_ROW (which lane it takes depends on this machine's load;
-    // the lane rules are tested in admission.rs on a fake load).
-    let w = World::new();
-    std::fs::write(w.root().join(paddock_throttle::history::FILE), "1\t1000\tquick row\n").unwrap();
-    let env = [("THROTTLE_ROW", "quick row"), ("THROTTLE_SLOTS", "4"), ("THROTTLE_CPUS", "16")];
-    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "Q", "--", "sh", "-c", "exit 0"], &env);
-    assert_eq!(code, 0, "{e}");
-    // Whatever lane it took, the decision is in the log with the rule's numbers.
-    let logs = std::fs::read_dir(w.root().join("throttle-logs"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|d| w.read(d.path()))
-        .collect::<String>();
-    let admit = logs
-        .lines()
-        .find(|l| l.contains("throttle.admit"))
-        .expect("an admission line in the log");
-    assert!(
-        admit.contains("\"ExpectedSeconds\":1.0") && admit.contains("MemoryAvailableMiB"),
-        "{admit}"
-    );
-}
-
-/// With the queue on and one slot, a step is still given no thread or job number: tools use their own defaults and the caller's own
-/// variable passes through.
-#[test]
-fn a_queued_step_is_given_no_thread_or_job_number_and_the_callers_own_pass_through() {
-    let w = World::new();
-    let probe = [
-        "run",
-        "--no-gate",
-        "J",
-        "--",
-        "sh",
-        "-c",
-        "echo jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset}",
-    ];
-    let unset = [
-        ("CARGO_BUILD_JOBS", UNSET),
-        ("NEXTEST_TEST_THREADS", UNSET),
-        ("RUST_TEST_THREADS", UNSET),
-        ("THROTTLE_CPUS", "14"),
-        ("THROTTLE_SLOTS", "1"),
-    ];
-    let (code, o, e) = heavy_out(&w, &probe, &unset);
-    assert_eq!(code, 0, "{e}");
-    assert!(o.contains("jobs=unset nextest=unset rust=unset"), "{o}");
-    let (_c, o, _e) = heavy_out(
-        &w,
-        &probe,
-        &[
-            ("CARGO_BUILD_JOBS", "7"),
-            ("NEXTEST_TEST_THREADS", "3"),
-            ("RUST_TEST_THREADS", UNSET),
-            ("THROTTLE_CPUS", "14"),
-            ("THROTTLE_SLOTS", "1"),
-        ],
-    );
-    assert!(o.contains("jobs=7 nextest=3 rust=unset"), "{o}");
-}
-
-/// A throttle run inside a throttle run does not queue for the slot its own parent holds (ER-43; `./dev throttle -- ./dev gen check` held the
-/// only slot for 36 min while gen check's inner heavy steps queued behind it): throttle hands the command `THROTTLE_HELD`, and an inner run
-/// that inherits it runs inside the outer slot. Control: the same inner run without the marker waits for the slot and hits its queue
-/// limit, so the test can see the wait it removes.
-#[test]
-fn a_nested_run_runs_inside_the_held_slot_and_without_the_marker_it_would_wait() {
-    let w = World::new();
-    let out = w.path("out");
-    let inner = |unset: &str| {
-        format!(
-            "{unset}\"$0\" run --no-gate --queue-max 3 INNER -- sh -c 'echo inner-ran >> \"$1\"' x \"$1\"; echo \"inner-rc=$?\" >> \"$1\""
-        )
-    };
-    let bin = BIN.to_string();
-    let out_s = out.to_str().unwrap().to_string();
-    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "OUTER", "--", "sh", "-c", &inner(""), &bin, &out_s], &[]);
-    assert_eq!(code, 0, "{e}");
-    let text = w.read(&out);
-    assert!(
-        text.contains("inner-ran") && text.contains("inner-rc=0"),
-        "the nested run ran inside the outer slot: {text}\n{e}"
-    );
-    assert!(e.contains("INNER runs inside the slot"), "it says so: {e}");
-    assert_eq!(w.count("pitcrew-heavy.ticket."), 0, "no ticket left behind");
-
-    // Control: without the marker the inner run queues behind its own parent and gives up at its queue limit.
-    std::fs::remove_file(&out).unwrap();
-    let (code, _o, e) = heavy_out(
-        &w,
-        &[
-            "run",
-            "--no-gate",
-            "OUTER",
-            "--",
-            "sh",
-            "-c",
-            &inner("unset THROTTLE_HELD HEAVY_HELD; "),
-            &bin,
-            &out_s,
-        ],
-        &[],
-    );
-    assert_eq!(code, 0, "{e}");
-    let text = w.read(&out);
-    assert!(
-        !text.contains("inner-ran"),
-        "without the marker the inner run never got the slot: {text}"
-    );
-    assert!(
-        text.contains(&format!("inner-rc={}", paddock_throttle::exit::QUEUE_LIMIT)),
-        "{text}\n{e}"
-    );
-}
-
-#[test]
 fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_and_basis() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
+    let (code, _o, e) = heavy_out(&w, &["run", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
     assert_eq!(code, 81, "{e}");
     assert!(
         e.contains("hung: no output, CPU or I/O for 2 s (class other, default 1800 s, provisional"),
@@ -783,7 +356,111 @@ fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_an
 #[test]
 fn stall_zero_turns_the_detector_off_and_the_command_runs_to_its_end() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "0", "H", "--", "sh", "-c", "exit 0"], &[]);
+    let (code, _o, e) = heavy_out(&w, &["run", "--stall", "0", "H", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0, "{e}");
     assert!(!e.contains("hung:"), "{e}");
+}
+
+/// The command that runs is stopped; in CI that is one annotation.
+#[test]
+fn a_stop_in_ci_is_annotated() {
+    let w = World::new();
+    let (flag, out) = (w.flag(), w.path("out"));
+    let mut g = heavy_env(&w, &hold_args("S", flag.to_str().unwrap(), out.to_str().unwrap()), &[("CI", "1")]);
+    wait_until("the run goes on", || w.running() == 1);
+    assert!(ask(ProcessId::of(g.pid()).expect("throttle runs")));
+    assert_eq!(g.finish().code(), Some(143));
+    let mut e = String::new();
+    use std::io::Read;
+    g.child.stderr.take().expect("stderr").read_to_string(&mut e).expect("read");
+    assert!(
+        e.contains("::error::") && e.contains("exit 0x0000008F") && e.contains("stopped by a signal"),
+        "{e}"
+    );
+    assert_eq!(w.running(), 0, "its entry is gone with it");
+}
+
+/// An inner run is told apart from a step of its own, and its exit code reaches the outer command.
+#[test]
+fn a_run_inside_a_run_is_a_part_of_its_step() {
+    let w = World::new();
+    let inner = r#""$0" run INNER -- sh -c 'exit 7'; exit $?"#;
+    let (code, _o, e) = heavy_out(&w, &["run", "OUTER", "--", "sh", "-c", inner, BIN], &[]);
+    assert_eq!(code, 7, "{e}");
+    assert!(e.contains("INNER runs as a part of the step"), "{e}");
+    assert_eq!(e.matches("starts at once").count(), 1, "one step: {e}");
+    let without = format!("unset THROTTLE_HELD; {inner}");
+    let (code, _o, e) = heavy_out(&w, &["run", "OUTER", "--", "sh", "-c", &without, BIN], &[]);
+    assert_eq!(code, 7, "{e}");
+    assert_eq!(
+        e.matches("starts at once").count(),
+        2,
+        "control: without the marker it is a step of its own: {e}"
+    );
+}
+
+/// What older branches and texts say keeps working.
+#[test]
+fn an_option_of_the_queue_is_named_and_the_command_runs() {
+    let w = World::new();
+    let (code, o, e) = heavy_out(
+        &w,
+        &["run", "--high", "--no-gate", "--queue-max", "9", "Q", "--", "echo", "ran"],
+        &[],
+    );
+    assert_eq!((code, o.trim()), (0, "ran"), "{e}");
+    assert!(e.contains("--high, --no-gate, --queue-max 9: no effect any more"), "{e}");
+}
+
+#[test]
+fn a_setting_of_a_tool_that_is_gone_ends_the_run_with_its_name() {
+    let w = World::new();
+    let (code, o, e) = heavy_out(&w, &["run", "Q", "--", "echo", "ran"], &[("PLOCK_DIR", "/x")]);
+    assert_eq!((code, o.as_str()), (64, ""), "{e}");
+    assert!(e.contains("PLOCK_DIR no longer work"), "{e}");
+}
+
+/// A value the machine knows is in none of the files of a run, whatever it was given as: the name, an argument, an error of its own.
+#[test]
+fn a_known_value_is_in_no_file_of_a_run() {
+    let w = World::new();
+    let value = ["quiet", "Harbour", "72"].concat();
+    let (status, end) = (w.path("dev-targets/status.jsonl"), w.path("dev-targets/end.json"));
+    let row = format!("row {value}");
+    let env = [
+        ("NAS_PASSWORD", value.as_str()),
+        ("THROTTLE_STATUS_FILE", status.to_str().unwrap()),
+        ("THROTTLE_END_FILE", end.to_str().unwrap()),
+        ("THROTTLE_ROW", &row),
+        ("DEVKIT_RECORD", "1"),
+    ];
+    let name = format!("ag-{value}");
+    for (words, want) in [
+        (vec!["git", "no-such-command", &value], 1),
+        (vec![value.as_str()], 127),
+        (vec!["true"], 0),
+    ] {
+        let args: Vec<&str> = ["run", &name, "--"].into_iter().chain(words).collect();
+        let (code, _, e) = heavy_out(&w, &args, &env);
+        assert_eq!(code, want, "{e}");
+        assert!(!e.contains(&value), "{e}");
+    }
+    let mut files = 0;
+    let mut folders = vec![w.path("dev-targets"), w.root()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            assert!(!path.to_string_lossy().contains(&value), "{}", path.display());
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files += 1;
+                assert!(!w.read(&path).contains(&value), "{}", path.display());
+            }
+        }
+    }
+    assert!(
+        files >= 8,
+        "three run logs, the record, the troubleshooting log, the status, the end and the history: {files}"
+    );
 }

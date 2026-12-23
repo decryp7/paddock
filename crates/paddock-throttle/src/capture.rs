@@ -10,7 +10,7 @@
 //! the folders left empty. A log whose run still lives is never touched ([`RunLog`] holds it).
 
 use crate::mask::{Secrets, StreamMask};
-use crate::safe::LogName;
+use crate::safe::{LogName, Safe};
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
@@ -680,14 +680,14 @@ impl RunLog {
     }
 
     /// Appends a line of throttle's own.
-    pub fn note(&self, line: &str) {
-        self.shared.add(Piece::Line(line.into()));
+    pub fn note(&self, line: &Safe) {
+        self.shared.add(Piece::Line(line.to_string()));
     }
 
     /// Ends the log: what is still held, `summary` when there is one, and the run's one final record ([`RunEnd`], user decision 422) as the last
     /// line. Waits for the disk while it goes on taking something, and says what the log could not take.
-    pub fn finish(&self, summary: &str, end: &RunEnd) -> Lost {
-        let summary = if summary.is_empty() {
+    pub fn finish(&self, summary: &Safe, end: &RunEnd) -> Lost {
+        let summary = if summary.as_str().is_empty() {
             String::new()
         } else {
             format!("{summary}\n")
@@ -803,7 +803,7 @@ mod tests {
         .unwrap();
         log.write(Stream::Out, b"output\n");
         log.finish(
-            "",
+            &Safe::default(),
             &RunEnd {
                 exit: 0,
                 seconds: 4.0,
@@ -911,7 +911,7 @@ mod tests {
         )
         .unwrap();
         log.write(Stream::Out, b"output\n");
-        log.note("throttle: agent summary: exit 0, 1.0 s, ran");
+        log.note(&"throttle: agent summary: exit 0, 1.0 s, ran".into());
         let end = RunEnd {
             exit: 0,
             seconds: 1.0,
@@ -924,7 +924,7 @@ mod tests {
             None,
             "not ended yet"
         );
-        log.finish("", &end);
+        log.finish(&Safe::default(), &end);
         assert_eq!(
             read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),
             Some(end)
@@ -1006,7 +1006,7 @@ mod tests {
             class: None,
             quiet_max_secs: None,
         };
-        early.finish("", &end);
+        early.finish(&Safe::default(), &end);
         // An older log, whose command printed the line itself.
         let old = d.path().join("A/20261125T072821.000Z-sh.log");
         std::fs::write(&old, format!("make\n{RUN_LINE}land-1\n")).unwrap();
@@ -1066,10 +1066,13 @@ mod tests {
             // The other stream in between: each is masked on its own.
             log.write(Stream::Err, b"err\n");
             log.write(Stream::Out, format!("{b} two\nno line break").as_bytes());
-            assert_eq!(log.finish("throttle: the summary", &end()), Lost::default());
+            assert_eq!(
+                log.finish(&"throttle: the summary".into(), &end()),
+                Lost::default()
+            );
             // A helper that is left behind holds the pipe and goes on talking: the record stays the last line.
             log.write(Stream::Out, b"late\n");
-            log.note("late");
+            log.note(&"late".into());
         }
         let text = |log: &RunLog| std::fs::read_to_string(log.path()).unwrap();
         let record = |log: &RunLog| end().record(log.path());
@@ -1288,7 +1291,7 @@ mod tests {
         // Once a day is enough, and the next day it is due again; the log is old now and its run is over.
         assert_eq!(clean_when_due(runs, now + CLEAN_EVERY / 2), None);
         let quiet = running.path().to_path_buf();
-        running.finish("", &end());
+        running.finish(&Safe::default(), &end());
         drop(running);
         // The clean-up below removes it; before, it is a log like any other.
         assert_eq!(lives(&mut HashSet::new()).len(), 0);

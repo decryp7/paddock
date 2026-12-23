@@ -6,6 +6,7 @@
 //! `clippy apps/dyno`), never the run's own name, which differs every run. The file is a hint: a writer that loses a race loses a
 //! line, and a missing or unreadable file means "no history", which never makes a row quick (ER-33).
 
+use crate::safe::Safe;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -145,8 +146,8 @@ impl History {
     }
 
     /// Adds a finished run and trims the file (oldest first). Err: the file could not be written; the run is not affected.
-    pub fn record(&self, key: &str, secs: f64, epoch: u64) -> std::io::Result<()> {
-        let key = clean_key(key);
+    pub fn record(&self, key: &Safe, secs: f64, epoch: u64) -> std::io::Result<()> {
+        let key = clean_key(key.as_str());
         if key.is_empty() || !secs.is_finite() || secs < 0.0 {
             return Ok(());
         }

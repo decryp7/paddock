@@ -16,7 +16,7 @@ fn a_test_that_panics_before_releasing_its_holder_leaves_no_holder() {
         dir = w.dir.path().to_path_buf();
         let (flag, out) = (w.flag(), w.path("out"));
         let a = throttle(&w, &hold_args("A", flag.to_str().unwrap(), out.to_str().unwrap()));
-        wait_until("A holds", || w.locked());
+        wait_until("A runs", || w.running() == 1);
         let _keep = a;
         panic!("the test fails before it releases A");
     }));

@@ -428,8 +428,7 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
         Keep::Off,
     )
     .unwrap();
-    log.finish(
-        "",
+    log.finish(&Default::default(),
         &RunEnd {
             exit: 3,
             seconds: 80.0,

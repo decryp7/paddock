@@ -78,7 +78,7 @@ pub fn held_by_procs(procs: &dyn crate::procs::Procs, value: Option<&str>) -> Op
 /// passed on.
 pub fn run_nested(
     h: &Session,
-    name: &str,
+    name: &Safe,
     args: &Argv,
     opts: RunOpts,
     stop: Stop<'_>,
@@ -91,7 +91,7 @@ pub fn run_nested(
         "throttle.run",
         "nested run inside a step",
         &[
-            ("Agent", Field::from(h.own(name))),
+            ("Agent", Field::from(name)),
             ("HeldBy", Field::from(h.own(outer))),
             (
                 "Command",
@@ -140,8 +140,15 @@ pub fn failure_line(
 }
 
 /// Says a failure once: the one `::error::` annotation in CI, a plain line otherwise.
-pub fn announce(run_id: &str, log: Option<&std::path::Path>, code: i32, cause: &str, next: &str) {
-    let line = failure_line(run_id, log, code, cause, next);
+pub fn announce(
+    secrets: &crate::mask::Secrets,
+    run_id: &str,
+    log: Option<&std::path::Path>,
+    code: i32,
+    cause: &str,
+    next: &str,
+) {
+    let line = secrets.own(&failure_line(run_id, log, code, cause, next));
     if ci() {
         eprintln!("::error::{line}");
     } else {
@@ -151,6 +158,7 @@ pub fn announce(run_id: &str, log: Option<&std::path::Path>, code: i32, cause: &
 
 fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
     announce(
+        &h.cfg.secrets,
         h.log.run_id(),
         h.log.file().map(std::path::PathBuf::as_path),
         code,
@@ -167,7 +175,7 @@ fn ms(a: Instant) -> u64 {
 pub const STARTED_AT_ONCE: &str = " starts at once (no queue)";
 
 /// The run's id in a status file: its pid and agent name, so two runs never share one.
-fn status_id(h: &Session, name: &str) -> String {
+fn status_id(h: &Session, name: &Safe) -> String {
     format!("{}-{name}", h.pid)
 }
 
@@ -240,7 +248,7 @@ pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
         h,
         Event::Queued {
             id: id.clone(),
-            agent: req.name.clone(),
+            agent: req.name.to_string(),
             at_ms: now_ms(h),
         },
     );
@@ -254,7 +262,7 @@ pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
         "throttle.run",
         "admitted at once",
         &[
-            ("Agent", Field::from(h.own(&req.name))),
+            ("Agent", Field::from(&req.name)),
             ("AvailableMemoryMb", Field::from(memory)),
             ("RunningSteps", Field::from(running)),
             ("Load", Field::from(h.own(&load_now(h)))),
@@ -303,9 +311,9 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
         "throttle.run",
         "run starts",
         &[
-            ("Agent", Field::from(h.own(&name))),
+            ("Agent", Field::from(&name)),
             ("Command", Field::from(&req.cmdline)),
-            ("Cwd", Field::from(h.own(&req.cwd))),
+            ("Cwd", Field::from(&req.cwd)),
             ("Root", Field::from(h.own(&h.cfg.root.to_string_lossy()))),
         ],
     );
@@ -330,15 +338,15 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
             at_ms: now_ms(h),
         },
     );
-    let summary = format!(
-        "{name} summary: exit {code}, {:.1} s, {}{}",
+    let summary = h.own(&format!(
+        "throttle: {name} summary: exit {code}, {:.1} s, {}{}",
         t_run.elapsed().as_secs_f64(),
         if hung { "hung" } else { "ran" },
         run_log
             .as_ref()
             .map_or(String::new(), |l| format!("; log {}", l.path().display()))
-    );
-    (h.say)(&summary);
+    ));
+    (h.say)(summary.as_str().trim_start_matches("throttle: "));
     let end = crate::capture::RunEnd {
         exit: code,
         seconds: t_run.elapsed().as_secs_f64(),
@@ -348,7 +356,7 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
     };
     if let Some(l) = &run_log {
         // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
-        let lost = l.finish(&format!("throttle: {summary}"), &end);
+        let lost = l.finish(&summary, &end);
         if lost != capture::Lost::default() {
             let why = lost
                 .why
@@ -506,9 +514,9 @@ fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
 
 /// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
 /// failure of the run) when it cannot be written: the output still reaches the terminal.
-fn open_run_log(h: &Session, name: &str, args: &Argv) -> Option<Arc<RunLog>> {
+fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<RunLog>> {
     let runs = h.cfg.runs_dir();
-    let agent = h.cfg.secrets.folder_name(name);
+    let agent = h.cfg.secrets.folder_name(name.as_str());
     let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
     let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
     match RunLog::create(
@@ -671,7 +679,7 @@ fn exec(
             let msg = format!("cannot run '{}': {e}", h.own(&words[0]));
             (h.say)(&format!("throttle: {msg}"));
             if let Some(l) = &run_log {
-                l.note(&format!("throttle: {msg}"));
+                l.note(&h.own(&format!("throttle: {msg}")));
             }
             return ended(code, msg, None);
         }
@@ -835,7 +843,7 @@ fn exec(
                             ],
                         );
                         if let Some(l) = &run_log {
-                            l.note(&format!("throttle: {msg}"));
+                            l.note(&h.own(&format!("throttle: {msg}")));
                         }
                         // By the identity throttle holds (pid plus start time, rule 53): its group, then each process of its tree.
                         let _ = kill_tree(id);

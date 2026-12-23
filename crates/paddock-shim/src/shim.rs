@@ -151,8 +151,8 @@ fn supervised(
     let h: Session = boot::session_with(cfg, &warnings, &run_id, say);
     // The record names the tool and the project, never the arguments (ER-27).
     let req = Request {
-        name: tool.to_string(),
-        cwd: paddock_throttle::timefmt::oneline(&cwd.to_string_lossy()),
+        name: tool.into(),
+        cwd: h.own(&paddock_throttle::timefmt::oneline(&cwd.to_string_lossy())),
         cmdline: tool.into(),
         row: None,
     };

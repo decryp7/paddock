@@ -1,4 +1,4 @@
-//! The real binary decides its own lock folder (user decision 2026-11-26): the environment, then `config.toml`, then the per-user state
+//! The real binary decides its own state folder (user decision 2026-11-26): the environment, then `config.toml`, then the per-user state
 //! folder; found through the user database when the process has no `HOME`; the old folder's history copied once.
 #![cfg(unix)]
 
@@ -37,19 +37,19 @@ fn the_precedence_is_the_environment_then_the_config_file_then_the_default() {
     let w = World::new();
     let home = w.path("home");
     // The default, with no folder in the environment.
-    assert_eq!(dir_out(&w, &[("PLOCK_DIR", UNSET)]), state_under(&home).display().to_string());
+    assert_eq!(dir_out(&w, &[("THROTTLE_DIR", UNSET)]), state_under(&home).display().to_string());
     // The config file beats the default.
     let cfg = config_under(&home);
     fs::create_dir_all(cfg.parent().unwrap()).unwrap();
     let chosen = w.path("chosen");
     fs::write(&cfg, format!("dir = '{}'\n", chosen.display())).unwrap();
-    assert_eq!(dir_out(&w, &[("PLOCK_DIR", UNSET)]), chosen.display().to_string());
-    // The environment beats the file, under every name.
-    for k in ["THROTTLE_DIR", "PLOCK_DIR", "PLOCK_ROOT", "HEAVY_DIR"] {
-        let env_dir = w.path("env-dir");
-        let got = dir_out(&w, &[("PLOCK_DIR", UNSET), (k, env_dir.to_str().unwrap())]);
-        assert_eq!(got, env_dir.display().to_string(), "{k}");
-    }
+    assert_eq!(dir_out(&w, &[("THROTTLE_DIR", UNSET)]), chosen.display().to_string());
+    // The environment beats the file.
+    let env_dir = w.path("env-dir");
+    assert_eq!(
+        dir_out(&w, &[("THROTTLE_DIR", env_dir.to_str().unwrap())]),
+        env_dir.display().to_string()
+    );
 }
 
 /// What a launchd daemon with `UserName` set sees: no `HOME`, no XDG folder, no folder variable. The home then comes from the user
@@ -92,7 +92,7 @@ fn a_bad_config_file_is_said_and_the_default_used() {
     let cfg = config_under(&home);
     fs::create_dir_all(cfg.parent().unwrap()).unwrap();
     fs::write(&cfg, "dir = \"relative\"\n").unwrap();
-    let (code, out, err) = heavy_out(&w, &["dir"], &[("PLOCK_DIR", UNSET)]);
+    let (code, out, err) = heavy_out(&w, &["dir"], &[("THROTTLE_DIR", UNSET)]);
     assert_eq!((code, out.trim()), (0, state_under(&home).display().to_string().as_str()), "{err}");
     assert!(err.contains("config.toml") && err.contains("absolute"), "{err}");
 }
@@ -105,8 +105,8 @@ fn the_old_folders_history_is_copied_once_to_the_new_default() {
     fs::create_dir_all(&old).unwrap();
     let old_file = old.join("heavy-history.tsv");
     fs::write(&old_file, "1000\t90000\told row\n").unwrap();
-    let env = [("PLOCK_DIR", UNSET), ("THROTTLE_ROW", "new row")];
-    let (code, _, e) = heavy_out(&w, &["run", "--no-gate", "M", "--", "true"], &env);
+    let env = [("THROTTLE_DIR", UNSET), ("THROTTLE_ROW", "new row")];
+    let (code, _, e) = heavy_out(&w, &["run", "M", "--", "true"], &env);
     assert_eq!(code, 0, "{e}");
     let new_file = state_under(&home).join("heavy-history.tsv");
     let text = fs::read_to_string(&new_file).unwrap();
@@ -116,7 +116,7 @@ fn the_old_folders_history_is_copied_once_to_the_new_default() {
     );
     // Once: a line added to the old file later is not copied, and the old file is left as it was.
     fs::write(&old_file, "2000\t1000\tlate row\n").unwrap();
-    let (code, _, e) = heavy_out(&w, &["run", "--no-gate", "M", "--", "true"], &env);
+    let (code, _, e) = heavy_out(&w, &["run", "M", "--", "true"], &env);
     assert_eq!(code, 0, "{e}");
     let text = fs::read_to_string(&new_file).unwrap();
     assert!(!text.contains("late row"), "{text}");

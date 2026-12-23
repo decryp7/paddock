@@ -66,7 +66,7 @@ fn the_commands_output_lands_in_the_run_log_and_the_path_and_a_summary_are_print
         .install()
         .expect("stand-in");
     let prog = talker.program().to_string_lossy().into_owned();
-    let (code, e) = finish(heavy_with(&w, &["run", "--no-gate", "impl:RT/1", "--", &prog, "build"]));
+    let (code, e) = finish(heavy_with(&w, &["run", "impl:RT/1", "--", &prog, "build"]));
     assert_eq!(code, 3, "{e}");
     let logs = run_logs(&w, "impl-RT-1");
     assert_eq!(logs.len(), 1, "one log in the agent's folder: {logs:?}\n{e}");
@@ -129,7 +129,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
     let namesake_id = running_from(&other_pid);
 
     let prog = top.program().to_string_lossy().into_owned();
-    let g = heavy_with(&w, &["run", "--no-gate", "--stall", "1", "--run-max", "60", "H", "--", &prog]);
+    let g = heavy_with(&w, &["run", "--stall", "1", "--run-max", "60", "H", "--", &prog]);
     let top_id = running_from(&top_pid);
     let kid_id = running_from(&kid_pid);
     let _ = &kid;
@@ -158,10 +158,7 @@ fn a_silent_but_busy_command_is_not_hung() {
         .expect("stand-in");
     let prog = spinner.program().to_string_lossy().into_owned();
     // The same --stall as the hung test (its positive control); the run limit ends the spinner, so the test is bounded.
-    let (code, e) = finish(heavy_with(
-        &w,
-        &["run", "--no-gate", "--stall", "1", "--run-max", "5", "S", "--", &prog],
-    ));
+    let (code, e) = finish(heavy_with(&w, &["run", "--stall", "1", "--run-max", "5", "S", "--", &prog]));
     assert_eq!(code, exit::RUN_LIMIT, "ended by the run limit, not as hung: {e}");
     assert!(!e.contains("hung:"), "{e}");
 }
@@ -192,9 +189,9 @@ fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
             let w = World::new();
             let tool = StandIn::new(&bin(&w), "deploy").exit(3).install().expect("stand-in");
             let tool = tool.program().to_string_lossy().into_owned();
-            let mut args = vec!["run", "--no-gate", "a", "--"];
+            let mut args = vec!["run", "a", "--"];
             if nested {
-                args.extend([BIN, "run", "--no-gate", "b", "--"]);
+                args.extend([BIN, "run", "b", "--"]);
             }
             args.push(&tool);
             args.extend(words.iter().map(String::as_str));
