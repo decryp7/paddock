@@ -32,7 +32,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 /// The shape of the throttle `filelock` test: one read of the slot after the handle was dropped.
-const DIRECT: &str = "#[test]\nfn freed() {\n    drop(held);\n    assert!(!paddock_throttle::slotfile::is_held(&lock).unwrap());\n}\n";
+const DIRECT: &str = "#[test]\nfn freed() {\n    drop(held);\n    assert!(!paddock_run::slotfile::is_held(&lock).unwrap());\n}\n";
 
 /// A direct read in an assertion is an error at the read (blocking since run 9910, ER-41), and names the helper.
 #[test]
@@ -73,7 +73,7 @@ fn c181_reports_a_read_right_after_a_lock_guard_is_dropped() {
 /// The same expectation through the helper is clean.
 #[test]
 fn c181_passes_the_read_through_the_helper() {
-    let text = "#[test]\nfn freed() {\n    drop(held);\n    paddock_testkit::lock::await_free(\"the slot is free\", || paddock_throttle::slotfile::is_held(&lock).unwrap());\n}\n";
+    let text = "#[test]\nfn freed() {\n    drop(held);\n    paddock_testkit::lock::await_free(\"the slot is free\", || paddock_run::slotfile::is_held(&lock).unwrap());\n}\n";
     let tree = tree_of(&[("crates/x/tests/it/lock.rs", text)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     assert!(r.findings.is_empty(), "{:?}", r.findings);

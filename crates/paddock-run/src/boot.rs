@@ -1,5 +1,5 @@
 //! Starting a run from the real environment: the one place the program wiring lives, so the `throttle` binary and the shim
-//! (`paddock-shim`) start the same way (ER-22). Real clock, process table, load and the environment.
+//! ([`crate::front`]) start the same way (ER-22). Real clock, process table, load and the environment.
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::Config;

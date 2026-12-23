@@ -82,7 +82,7 @@ impl Inner {
     fn write(&mut self, id: &str, file: Option<&PathBuf>, level: Option<&str>, msg: &str, props: &[(&str, Value)]) {
         let now = (self.clock)();
         let mut m = Map::new();
-        m.insert("@t".into(), json!(paddock_throttle::timefmt::rfc3339_micros(now)));
+        m.insert("@t".into(), json!(paddock_run::timefmt::rfc3339_micros(now)));
         if let Some(l) = level {
             m.insert("@l".into(), json!(l));
         }
@@ -190,7 +190,7 @@ impl Events {
         g.seq += 1;
         let id = format!("{}.{}", self.id, g.seq);
         let start_us = (g.clock)();
-        let t = paddock_throttle::timefmt::rfc3339_micros(start_us);
+        let t = paddock_run::timefmt::rfc3339_micros(start_us);
         (g.console)(&format!("land[{id}] {branch} {step} start {t}: {what}"));
         g.write(
             &self.id,
@@ -231,7 +231,7 @@ impl Events {
         };
         (g.console)(&format!(
             "land[{id}] {branch} {step} end {}: {} after {:.1} s{}{with}",
-            paddock_throttle::timefmt::rfc3339_micros(now),
+            paddock_run::timefmt::rfc3339_micros(now),
             outcome.word(),
             ms as f64 / 1000.0,
             if detail.is_empty() {

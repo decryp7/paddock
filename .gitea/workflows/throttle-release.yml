@@ -1,6 +1,6 @@
 # Releases the `throttle` tool (tools/throttle) from a throttle-v* tag, and only from one (rule 9): binaries for macOS arm64, Linux x86_64 and
 # arm64 and Windows x86_64 plus a SHA256SUMS file go to the Gitea release of the tag (conformance/release/publish.mjs, as the apps'
-# releases do). The core is the shared crate `paddock-throttle` (crates/paddock-throttle), published with the other crates by a v* tag (publish.yml); this tool is only the binary. A machine then
+# releases do). The core is the shared crate `paddock-run` (crates/paddock-run), published with the other crates by a v* tag (publish.yml); this tool is only the binary. A machine then
 # installs it with `./dev throttle-install` (downloads the asset for its OS, verifies the checksum, installs atomically into
 # <dev-targets>/throttle/bin/throttle, records the version; tools/throttle/README.md). The tag is requested through the tag workflow
 # (throttle-vX.Y.Z: conformance/ci/request-tag.mjs reads the version from tools/throttle/Cargo.toml and asks ci.yml's verdict).

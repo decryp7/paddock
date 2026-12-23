@@ -6,8 +6,8 @@ use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
 use paddock_proc::{ProcessId, StartTime};
-use paddock_throttle::capture::{Keep, RunEnd, RunLog};
-use paddock_throttle::programs::{
+use paddock_run::capture::{Keep, RunEnd, RunLog};
+use paddock_run::programs::{
     End, Event, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Span, Start, Title, Unread, Used, Work,
 };
 use serde_json::{Value, json};
@@ -672,7 +672,7 @@ fn a_test_run_has_no_file_to_tell_facts_to() {
 fn the_arguments_of_every_recorded_tool_but_a_shell_may_be_kept() {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runs.toml");
     let file: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
-    let known: Vec<&str> = paddock_throttle::safe::known_tools().collect();
+    let known: Vec<&str> = paddock_run::safe::known_tools().collect();
     let kinds = file["kinds"].as_table().unwrap().values().flat_map(|l| l.as_array().unwrap());
     let missing: Vec<&str> = kinds.map(|p| p.as_str().unwrap()).filter(|p| !known.contains(p)).collect();
     assert_eq!(missing, ["bash", "pwsh"]);

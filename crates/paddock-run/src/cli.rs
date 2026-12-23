@@ -10,8 +10,7 @@ pub enum Cli {
     Dir,
     /// `run ...`.
     Run(RunArgs),
-    /// `shims install <dir>`: write the shim links (`cargo`, `npm`, ... as this program) into `<dir>` (paddock-shim). The parser only reads
-    /// it; the program that has the shim crate does the work.
+    /// `shims install <dir>`: write the shim links (`cargo`, `npm`, ... as this program) into `<dir>` ([`crate::front::install`]).
     ShimsInstall {
         /// The folder to write the links into.
         dir: String,

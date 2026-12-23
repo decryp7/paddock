@@ -107,7 +107,7 @@ fn a_step_is_given_no_thread_or_job_number_and_the_caller_keeps_its_own() {
 
 #[test]
 fn the_end_file_tells_a_caller_how_the_run_ended_without_any_queue_line() {
-    use paddock_throttle::capture::read_end_of;
+    use paddock_run::capture::read_end_of;
     let w = World::new();
     let end = w.path("end.json");
     let envs = [("THROTTLE_END_FILE", end.to_str().unwrap())];

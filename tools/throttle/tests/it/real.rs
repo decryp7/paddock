@@ -319,7 +319,7 @@ fn stdin_inherit_is_the_explicit_opt_in_and_the_probe_sees_an_open_pipe() {
 #[test]
 fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
     let w = World::new();
-    let hist = w.root().join(paddock_throttle::history::FILE);
+    let hist = w.root().join(paddock_run::history::FILE);
     let (code, _o, e) = heavy_out(
         &w,
         &["run", "R", "--", "sh", "-c", "exit 0"],
@@ -339,7 +339,7 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
     let w2 = World::new();
     let (code, _o, _e) = heavy_out(&w2, &["run", "R", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0);
-    assert!(!w2.root().join(paddock_throttle::history::FILE).exists());
+    assert!(!w2.root().join(paddock_run::history::FILE).exists());
 }
 
 #[test]

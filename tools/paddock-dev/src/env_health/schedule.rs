@@ -66,7 +66,7 @@ pub fn prune_command(exe: &Path, root: &Path) -> std::process::Command {
 pub fn start_line(now: u64, pid: u32) -> String {
     format!(
         "health prune: started at {} (pid {pid})",
-        paddock_throttle::timefmt::rfc3339_micros(now.saturating_mul(1_000_000))
+        paddock_run::timefmt::rfc3339_micros(now.saturating_mul(1_000_000))
     )
 }
 

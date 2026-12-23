@@ -3,7 +3,7 @@
 One heavy step (cargo, npm, ng, playwright, llvm-cov, xwin) at a time per machine. Replaces the shell `plock`
 (Paddock agents) and engineering-playbook `scripts/heavy.sh` (ER-24). Package `throttle`, binary `throttle`; its own Cargo
 workspace and lockfile (`tools/throttle/`, ADR 0014's third kind). The binary is thin: command line, signal handlers and the wiring of the
-real ports (user decision 77, 2026-11-26). Everything else is the shared crate `crates/paddock-throttle` (the `src/` files named below
+real ports (user decision 77, 2026-11-26). Everything else is the shared crate `crates/paddock-run` (the `src/` files named below
 are there, as are the fake-world tests `tests/it/{ported,slots,priority,share,admission,logging,filelock}.rs`).
 
 ```sh
@@ -16,7 +16,7 @@ weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` 
 priority (only `--low` lowers a step: nice 10, below normal on Windows, children inherit it) and sets no job or thread number (user decisions 605 to 607, 613, 652: every tool uses its
 own default, the operating system shares the machine, and a variable the caller set reaches the command as it is, in both modes). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
 events. A container run no longer runs alone (nothing counts the steps; rule 101 keeps containers off this Mac). The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
-`QUEUE_DEFAULT` to `true` in `crates/paddock-throttle/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
+`QUEUE_DEFAULT` to `true` in `crates/paddock-run/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
 file describes that queue, which stays until it is deleted.
 
 When the queue is on, `run` queues (a FIFO ticket; `--high` goes first), takes the lock, waits for the load gate (1-minute load below the
@@ -52,7 +52,7 @@ names this very log, so queue lines that look like an ending and a nested run's 
 --run <log>` waits for it.
 
 **A command is shown by what is known to be harmless.** In a log's name, in the records, in what throttle says and in its own log a command stands in its
-safe form (`paddock_throttle::safe`, the one way there, held by types: raw text does not compile). Of the programs listed there (cargo, npm, node, git and
+safe form (`paddock_run::safe`, the one way there, held by types: raw text does not compile). Of the programs listed there (cargo, npm, node, git and
 so on) the arguments stay, but for each value that a name calls secret; of every other program, a shell, `env` and the text of `-c` included, only the
 program and the names of its flags. A log's name holds the program and a subcommand from that list only.
 
@@ -98,7 +98,7 @@ hang detector default". `--stall S` (or `THROTTLE_STALL`; the flag wins) gives o
 `goldens` row starts `./dev gen check`, whose builds go through throttle) names a file in this variable. Every `throttle run` below it
 appends one JSON line per event: `{"event":"queued","id","agent","at_ms"}` when it asks for a slot, `{"event":"admitted","id","queued_secs","at_ms"}`
 when it holds one, `{"event":"done","id","ran_secs","code","at_ms"}` when it ends (a run that never got a slot ends with `ran_secs` 0 and its
-exit code). The caller reads the file through `paddock_throttle::status::read` (the one definition of the lines, no log text is parsed,
+exit code). The caller reads the file through `paddock_run::status::read` (the one definition of the lines, no log text is parsed,
 ER-42): a child that is `queued` is waiting for a slot, never stuck, and the queue seconds are told from the run seconds. A file that cannot be
 written is skipped and the run goes on; a reader that cannot read it says "not measured", never "waiting" (ER-33). A run inside a held slot
 (`THROTTLE_HELD`) queues for nothing and writes nothing.
@@ -170,7 +170,7 @@ the 5-minute load"):
 - one while a container run is going (it runs alone), and one when the idle share, the load or the memory is unknown (Windows has no load
   average). Unknown is never read as plenty (ER-33), and never takes a slot from a step that runs.
 
-`cargo run -p paddock-throttle --example replay -- <log>` replays a recorded log against this rule (the `replay` module): the predicted
+`cargo run -p paddock-run --example replay -- <log>` replays a recorded log against this rule (the `replay` module): the predicted
 waits are in docs/benchmarks.md, "Free-core admission: replay of 2026-12-14".
 
 Common practice: Bazel's `--local_resources` / `--jobs` and the cargo and make jobservers admit work by a resource budget (cores, RAM), not by one
@@ -347,7 +347,7 @@ the observed OS start time (`Evidence`), every break, put-back and stale removal
 - A slot is held by an open file with a kernel lock: whether a holder lives is the kernel's answer, never a guess from a pid, a start
   time or a record's age. Nothing breaks a lock, so a break cannot break a live one.
 - The pure rules (who may take a slot, who keeps one when too many were taken, the share of the cores) are `core.rs`: time, load and the
-  holders are passed in. The OS adapters are `slotfile.rs` (locks) and `fsinfo.rs` (file system kind). The shared crate `paddock-throttle` holds them; Pitcrew and the shim (`paddock-shim`) use it as a library.
+  holders are passed in. The OS adapters are `slotfile.rs` (locks) and `fsinfo.rs` (file system kind). The shared crate `paddock-run` holds them; Pitcrew and the shim (`paddock-shim`) use it as a library.
 - Ticket and marker liveness compares the OS start time (`paddock_proc::ProcessId`: sysctl / `/proc` / `GetProcessTimes`) with the
   record's epoch plus 2 s; the start *text* in a record is informational and never read, so TZ and locale cannot matter.
 - Every read tolerates the file vanishing (no parse of a missing value); records parse totally (proptest).
@@ -382,7 +382,7 @@ killed run are swept at the next start. On Windows a binary that runs is moved a
 **Release (CI):** the tag `throttle-vX.Y.Z` (requested through the tag workflow, after this reaches main) starts `.gitea/workflows/throttle-release.yml`: it
 builds macOS arm64, Linux x86_64 and arm64 and Windows x86_64, attaches `throttle-<version>-<target>[.exe]` and `SHA256SUMS` to the Gitea release
 (`conformance/release/publish.mjs`) and, when `paddock-proc` and `paddock-env` are in the `decryp7` registry at the versions this crate asks for,
-publishes the crate `paddock-throttle` there as well (the registry has `paddock-proc` 0.1.0 only today: a `v*` tag publishes 0.2 first; the crate step
+publishes the crate `paddock-run` there as well (the registry has `paddock-proc` 0.1.0 only today: a `v*` tag publishes 0.2 first; the crate step
 is optional, the release is what machines install from).
 
 CI leg needed (not added here: `.gitea/` and `./dev plan` belong to the integrating agent): a `tools/throttle` job in
@@ -401,7 +401,7 @@ killed on drop). `tests/it/ported.rs` ports the shell plock.test.sh checks onto 
 ## Shims (user decision 77)
 
 `throttle shims install <dir>` writes links named `cargo`, `npm`, `npx`, `node`, `playwright` and `ng` that point at this program;
-called by one of those names it is that tool's shim (`crates/paddock-shim`, its README section): the real tool further along PATH, run
+called by one of those names it is that tool's shim (`crates/paddock-run`, its README section): the real tool further along PATH, run
 in a throttle slot with the same arguments, streams and exit code, each run recorded in `<dev-targets>/runs/shim/<day>.log`. It does not
 change PATH: put `<dir>` first on it to use the shims. `PADDOCK_SHIM=off` or a `.paddock-shim-off` file in a project opts out.
 

@@ -11,6 +11,7 @@ pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod exit;
+pub mod front;
 pub mod guard;
 pub use paddock_proc::hang;
 pub mod history;

@@ -1,11 +1,11 @@
-//! The record of the programs a step ran (`paddock_throttle::programs`): the sample files read back as they were written, and every
+//! The record of the programs a step ran (`paddock_run::programs`): the sample files read back as they were written, and every
 //! broken form of them is refused or "not whole", with its reason. The samples are written by [`samples`] with the functions a launcher uses;
 //! text is edited by hand only to damage it.
 
 use paddock_proc::{ProcessId, StartTime};
-use paddock_throttle::programs::read::*;
-use paddock_throttle::programs::*;
-use paddock_throttle::timefmt::{parse_rfc3339_micros, rfc3339_micros};
+use paddock_run::programs::read::*;
+use paddock_run::programs::*;
+use paddock_run::timefmt::{parse_rfc3339_micros, rfc3339_micros};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::path::Path;

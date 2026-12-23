@@ -1,6 +1,6 @@
 # `throttle`: the machine-wide heavy-step lock (replaces the shell scripts plock and engineering-playbook scripts/heavy.sh, ER-24).
 # Its own Cargo workspace and lockfile (ADR 0014's third kind, `tools/<tool>/`). Package `throttle`, binary `throttle`: the thin
-# program over the shared core `crates/paddock-throttle` (user decision 77, 2026-11-26), which holds admission, the queue, the load
+# program over the shared core `crates/paddock-run` (user decision 77, 2026-11-26), which holds admission, the queue, the load
 # rules, the priority lane, the run log and the stall detector. The binary owns the command line wiring and the signal handlers.
 [workspace]
 resolver = "3"
@@ -14,7 +14,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://dev.decryptology.net/decryp7/paddock"
 readme = "README.md"
-publish = false # released as binaries by throttle-release.yml; the core is the crate paddock-throttle
+publish = false # released as binaries by throttle-release.yml; the core is the crate paddock-run
 
 [[bin]]
 name = "throttle"
@@ -23,9 +23,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
 # The core: admission, the queue, the load rules, the priority lane, the run log and the stall detector (ER-22).
-paddock-throttle = { version = "0.1", path = "../../crates/paddock-throttle", registry = "decryp7" }
-# The shim: this program, called as cargo, npm, ..., is the shim of that tool (user decision 77).
-paddock-shim = { version = "0.1", path = "../../crates/paddock-shim", registry = "decryp7" }
+paddock-run = { version = "0.1", path = "../../crates/paddock-run", registry = "decryp7" }
 # Program start for the build-folder lookup (`git config`), bounded.
 paddock-proc = { version = "0.2", path = "../../crates/paddock-proc", registry = "decryp7" }
 paddock-env = { version = "0.1", path = "../../crates/paddock-env", registry = "decryp7" }

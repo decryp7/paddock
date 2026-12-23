@@ -112,7 +112,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
     };
-    let stamp = paddock_throttle::timefmt::rfc3339_micros(now_us());
+    let stamp = paddock_run::timefmt::rfc3339_micros(now_us());
     let id = format!(
         "land-{}-{}",
         stamp.chars().filter(char::is_ascii_digit).take(14).collect::<String>(),

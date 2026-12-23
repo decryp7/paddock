@@ -1,4 +1,4 @@
-//! A CI step through the launcher ([`paddock_throttle::launch`]): `dev ci step -- <command>`, and every line of `dev ci run`.
+//! A CI step through the launcher ([`paddock_run::launch`]): `dev ci step -- <command>`, and every line of `dev ci run`.
 //!
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
@@ -7,8 +7,8 @@ use crate::ci_run::Records;
 use crate::runs::settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
-use paddock_throttle::launch::{self, By, Ended, NotRun, Record, Step, Stop};
-use paddock_throttle::programs::{Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Work};
+use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
+use paddock_run::programs::{Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Work};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -182,7 +182,7 @@ fn code_of(ended: &Ended) -> i32 {
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     #[cfg(not(unix))]
     let signal = None;
-    paddock_throttle::exit::describe_exit(status.code(), signal).0
+    paddock_run::exit::describe_exit(status.code(), signal).0
 }
 
 /// The command of `argv`. On Windows a bare name is looked up as the shell does it: `npm` is `npm.cmd`, which the system alone does not find.

@@ -2297,11 +2297,11 @@ dependencies = [
  "paddock-net",
  "paddock-proc",
  "paddock-repo-graph",
+ "paddock-run",
  "paddock-secrets",
  "paddock-slots",
  "paddock-testkit",
  "paddock-testkit-start",
- "paddock-throttle",
  "proc-macro2",
  "quote",
  "ra-ap-rustc_lexer",
@@ -2416,6 +2416,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "paddock-run"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "libc",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-workspace-hack",
+ "serde_json",
+ "sysinfo",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "paddock-secrets"
 version = "0.1.0"
 dependencies = [
@@ -2457,20 +2471,6 @@ dependencies = [
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",
-]
-
-[[package]]
-name = "paddock-throttle"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "libc",
- "paddock-env",
- "paddock-proc",
- "paddock-workspace-hack",
- "serde_json",
- "sysinfo",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

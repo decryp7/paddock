@@ -24,7 +24,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
 ## Decision
 
 1. **One launcher.** `./dev ci run` and `./dev ci step -- <command>` start the command, hold it, look at its process tree once a second and write the record. The core is
-   `paddock-throttle`'s runner as a library, with its queue off. Later it is also the job's shell for plain `run:` steps; composite actions, which a job's shell does
+   `paddock-run`'s runner as a library, with its queue off. Later it is also the job's shell for plain `run:` steps; composite actions, which a job's shell does
    not reach, get `ci step` by hand. No shim on `PATH` in CI: it misses `npm` on Windows (a `.cmd` file) and full paths, and it can turn a green step red.
 2. **It never changes the command's result.** If the recorder can't start, crashes or can't write, the command goes on and the view says "not measured". Records are
    written on a second thread.
@@ -51,7 +51,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
 
 ## The contract of the record
 
-Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
+Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
 `tools/paddock-dev/src/runs/settings.rs`. `launch.rs` writes it.
 
 | `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |

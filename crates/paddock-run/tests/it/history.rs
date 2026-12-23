@@ -1,6 +1,6 @@
 //! How long rows ran: the file's limits, damage in it, and its move from an older folder.
 use crate::helpers::*;
-use paddock_throttle::history::{History, KEEP_PER_ROW, Line, MAX_LINES, trimmed};
+use paddock_run::history::{History, KEEP_PER_ROW, Line, MAX_LINES, trimmed};
 
 #[test]
 fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
@@ -113,10 +113,7 @@ fn the_history_moves_with_the_lock_folder_and_reads_the_old_file_once() {
     old.record(&"lockfile crates".into(), 0.4, 1000).unwrap();
     let new_dir = rig.root().join("kept");
     let h = History::moved(&new_dir, rig.root());
-    assert_eq!(
-        h.path(),
-        new_dir.join(paddock_throttle::history::FILE).as_path()
-    );
+    assert_eq!(h.path(), new_dir.join(paddock_run::history::FILE).as_path());
     assert_eq!(
         h.expected_secs("lockfile crates"),
         Some(0.4),
@@ -139,37 +136,37 @@ fn the_history_moves_with_the_lock_folder_and_reads_the_old_file_once() {
     );
     // The lock folder is THROTTLE_DIR; THROTTLE_MOVED_FROM names the old one, and without it only a folder with a history is read (a test's
     // or a CI job's throttle never reads the machine's old folder: Host::none() has none).
-    let host = paddock_throttle::places::Host::none();
+    let host = paddock_run::places::Host::none();
     let vars = |k: &str| match k {
         "THROTTLE_DIR" => Some(new_dir.display().to_string()),
         "THROTTLE_MOVED_FROM" => Some(rig.root().display().to_string()),
         _ => None,
     };
-    let (c, _) = paddock_throttle::config::Config::from_env(&vars, &host);
+    let (c, _) = paddock_run::config::Config::from_env(&vars, &host);
     assert_eq!(
         (c.root.as_path(), c.moved_from.as_deref()),
         (new_dir.as_path(), Some(rig.root()))
     );
-    let (c, _) = paddock_throttle::config::Config::from_env(&|_| None, &host);
+    let (c, _) = paddock_run::config::Config::from_env(&|_| None, &host);
     assert_eq!(c.moved_from, None);
     // The old folders throttle names itself (ER-22: no caller repeats them): `<dev-targets>/throttle`, then the legacy folder, when they hold a history.
-    let legacy = std::path::Path::new(paddock_throttle::places::LEGACY_ROOT);
+    let legacy = std::path::Path::new(paddock_run::places::LEGACY_ROOT);
     let has = |d: &std::path::Path| d == legacy;
-    let with_old = paddock_throttle::places::Host {
+    let with_old = paddock_run::places::Host {
         has_history: &has,
-        ..paddock_throttle::places::Host::none()
+        ..paddock_run::places::Host::none()
     };
     let default_dir = |k: &str| (k == "HOME").then(|| new_dir.display().to_string());
-    let (c, _) = paddock_throttle::config::Config::from_env(&default_dir, &with_old);
+    let (c, _) = paddock_run::config::Config::from_env(&default_dir, &with_old);
     assert_eq!(c.moved_from.as_deref(), Some(legacy));
-    let (c, _) = paddock_throttle::config::Config::from_env(&default_dir, &host);
+    let (c, _) = paddock_run::config::Config::from_env(&default_dir, &host);
     assert_eq!(
         c.moved_from, None,
         "no old folder with a history on this machine: nothing to read"
     );
     let only_dir = |k: &str| (k == "THROTTLE_DIR").then(|| new_dir.display().to_string());
     assert_eq!(
-        paddock_throttle::config::Config::from_env(&only_dir, &with_old)
+        paddock_run::config::Config::from_env(&only_dir, &with_old)
             .0
             .moved_from,
         None,

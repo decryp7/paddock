@@ -25,8 +25,8 @@ use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
-use paddock_throttle::launch::{By, Ended, NotRun, Step, Stop};
-use paddock_throttle::programs::{Title, Work};
+use paddock_run::launch::{By, Ended, NotRun, Step, Stop};
+use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -489,7 +489,7 @@ impl Shell<'_> {
             },
             Err(NotRun::NoStart(code, why)) => (code, format!("not started: {why}")),
             Err(NotRun::Unrecorded(step, why)) => {
-                paddock_throttle::launch::say(&format!("this step is not recorded: {why}"));
+                paddock_run::launch::say(&format!("this step is not recorded: {why}"));
                 self.plain_line(step.command, limit)
             }
         }

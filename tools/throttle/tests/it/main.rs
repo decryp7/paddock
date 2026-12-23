@@ -1,5 +1,5 @@
 //! Integration tests of the `throttle` binary: real processes under a deadline, through the program's own command line.
-//! The core (a made-up machine) is tested in `crates/paddock-throttle/tests/it`.
+//! The core (a made-up machine) is tested in `crates/paddock-run/tests/it`.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 mod capture;
 mod leak;

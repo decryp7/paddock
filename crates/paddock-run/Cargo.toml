@@ -1,5 +1,5 @@
 [package]
-name = "paddock-throttle"
+name = "paddock-run"
 version = "0.1.0"
 description = "The throttle core: one heavy step (cargo, npm, playwright, ...) at a time per machine. Slots as kernel file locks, a FIFO queue, load rules, a priority lane, a built-in troubleshooting log and run log, and a stall detector. The `throttle` program is a thin binary over it."
 edition.workspace = true

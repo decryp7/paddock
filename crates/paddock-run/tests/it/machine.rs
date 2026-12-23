@@ -1,5 +1,5 @@
 //! What the machine says of itself.
-use paddock_throttle::machine::{LoadSource, SysLoad};
+use paddock_run::machine::{LoadSource, SysLoad};
 
 #[test]
 fn the_first_cpu_reading_is_primed_and_later_ones_are_percentages() {

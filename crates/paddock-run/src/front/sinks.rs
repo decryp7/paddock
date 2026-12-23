@@ -1,11 +1,11 @@
 //! The sinks built now: the run log and the stall report. (Output capture and Pitcrew are later sinks of the same stream.)
 
-use crate::event::{RunEvent, Sink};
-use paddock_throttle::clock::Clock;
-use paddock_throttle::log::{Field, Logger};
-use paddock_throttle::mask::Secrets;
-use paddock_throttle::safe::Safe;
-use paddock_throttle::timefmt::{day_text, rfc3339_micros};
+use crate::clock::Clock;
+use crate::front::event::{RunEvent, Sink};
+use crate::log::{Field, Logger};
+use crate::mask::Secrets;
+use crate::safe::Safe;
+use crate::timefmt::{day_text, rfc3339_micros};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
