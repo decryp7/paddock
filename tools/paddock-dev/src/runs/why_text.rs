@@ -74,11 +74,10 @@ fn savings(r: &RunView) -> Vec<String> {
     }
     for g in &r.groups {
         out.push(format!(
-            "  cache {}: whole job {}, trusted today {} to {}",
+            "  cache {}: whole job {}, trusted today {}",
             g.group,
             pair(g.whole),
-            pair(g.trusted_least),
-            pair(g.trusted_most)
+            range(g.trusted_least, g.trusted_most, !g.not_measured.is_empty())
         ));
         // The joined group repeats the others' jobs.
         if !g.group.contains(" + ") {
@@ -212,16 +211,29 @@ struct Column {
     title: String,
     least: Box<dyn Fn(&RunView) -> Save>,
     most: Box<dyn Fn(&RunView) -> Save>,
+    /// Whether a job of the run it needs could not be measured.
+    gap: Box<dyn Fn(&RunView) -> bool>,
 }
 
 impl Column {
     /// The saving in one landing: `as seen / freed`, or `least to most` of the two.
     fn cell(&self, v: &LandingView) -> String {
-        range(sum(v, &self.least), sum(v, &self.most))
+        range(sum(v, &self.least), sum(v, &self.most), self.has_gap(v))
+    }
+
+    fn has_gap(&self, v: &LandingView) -> bool {
+        v.runs.iter().any(|r| (self.gap)(r))
     }
 }
 
-fn range(least: Save, most: Save) -> String {
+/// A saving, or its least and its most. With a `gap`, a job that could not be measured, only the least is known, and a least of nothing is no
+/// measurement.
+fn range(least: Save, most: Save, gap: bool) -> String {
+    match gap {
+        true if least == Save::default() => return "not measured".into(),
+        true => return format!("at least {}", pair(least)),
+        false => {}
+    }
     let one = |a: Micros, b: Micros| {
         if a == b {
             signed(a)
@@ -246,21 +258,25 @@ fn columns(l: &Last) -> Vec<Column> {
         title: format!("{name}: whole job"),
         least: of(n, |g| g.whole),
         most: of(n, |g| g.whole),
+        gap: Box::new(|_| false),
     });
     let trusted = names.iter().enumerate().map(|(n, name)| Column {
         title: format!("{name}: trusted today"),
         least: of(n, |g| g.trusted_least),
         most: of(n, |g| g.trusted_most),
+        gap: Box::new(move |r| r.groups.get(n).is_some_and(|g| !g.not_measured.is_empty())),
     });
     let stop = Column {
         title: "stop at the first red".into(),
         least: Box::new(|r| r.stop_at_red),
         most: Box::new(|r| r.stop_at_red),
+        gap: Box::new(|_| false),
     };
     let left_out = (!l.without.is_empty()).then(|| Column {
         title: format!("without {}, alone", l.without.join(", ")),
         least: Box::new(|r| r.left_out),
         most: Box::new(|r| r.left_out),
+        gap: Box::new(|_| false),
     });
     left_out.into_iter().chain(whole).chain(trusted).chain([stop]).collect()
 }
@@ -323,7 +339,7 @@ pub fn last_text(l: &Last) -> String {
                 as_seen: at(of, |s| s.as_seen),
                 freed: at(of, |s| s.freed),
             };
-            range(save(&c.least), save(&c.most))
+            range(save(&c.least), save(&c.most), l.landings.iter().any(|v| c.has_gap(v)))
         }));
         out.push(format!("| {} |", cells.join(" | ")));
     }
@@ -357,7 +373,7 @@ pub fn last_text(l: &Last) -> String {
         *missing.entry(job).or_default() += 1;
     }
     out.push(format!(
-        "trusted time not measured, counted as nothing saved: {}",
+        "trusted time not measured: {}",
         if missing.is_empty() {
             "nowhere".into()
         } else {

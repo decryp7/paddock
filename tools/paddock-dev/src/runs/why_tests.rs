@@ -225,6 +225,23 @@ fn the_savings_of_a_landing_count_its_red_run_and_its_logs() {
     );
     assert!(green.replay_off.abs() < 30 * S, "{}", green.replay_off);
     let text = last_text(&l);
+    // A log without its count is no zero: neither in a landing's cell, nor in the lines over all, nor in the text of one run.
+    let cell = |line: &str, title: &str| {
+        let cells = |l: &str| l.split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>();
+        let head = cells(text.lines().find(|l| l.starts_with("| landing |")).unwrap());
+        let at = head.iter().position(|t| t == title).unwrap();
+        cells(text.lines().find(|l| l.starts_with(line)).unwrap())[at].clone()
+    };
+    for line in ["| fix/ipc-slow-start-timeout", "| **mean**", "| **most**"] {
+        assert_eq!(cell(line, "dev tool: trusted today"), "not measured", "{line}");
+        assert_eq!(cell(line, "dev tool: whole job").matches("measured").count(), 0, "{line}");
+    }
+    assert!(
+        cell("| fix/ipc-slow-start-timeout", "crates: trusted today").starts_with("at least "),
+        "{text}"
+    );
+    let one = why_text(&ask(&mut server(&[]), &texts(&[]), 11693, &[]).unwrap());
+    assert!(one.contains("trusted today not measured"), "{one}");
     assert!(text.contains("counted above: 1 of 4: 11672 (crate (windows-latest)"), "{text}");
     assert_eq!(last_json(&l)["landings"][1]["runs"][0]["run"], 11672);
 }
