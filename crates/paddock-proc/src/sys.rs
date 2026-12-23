@@ -523,33 +523,19 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
 /// answer cannot be had (never a guess).
 #[cfg(windows)]
 pub fn has_ended_by_handle(id: crate::ProcessId) -> bool {
-    use crate::identity::{Holder, holder};
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
-    };
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
-    // SAFETY: OpenProcess takes plain values; the handle is used only while open and closed below. A zero timeout makes the wait a
-    // look at the signal.
-    unsafe {
-        let h = OpenProcess(
-            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-            0,
-            id.pid(),
-        );
-        if h.is_null() {
-            // The OS says "no such pid" with ERROR_INVALID_PARAMETER; any other refusal (rights) is not an answer.
-            return GetLastError() == ERROR_INVALID_PARAMETER;
-        }
-        let ended = match creation_time(h) {
-            None => false,
-            Some(t) => {
-                holder(id, Some(t)) != Holder::Same || WaitForSingleObject(h, 0) == WAIT_OBJECT_0
-            }
-        };
-        CloseHandle(h);
-        ended
+    ended_by_object(id, object(id.pid()))
+}
+
+/// [`has_ended_by_handle`] over what `object` read: no such pid, another holder (its start time differs) or a signalled object is an end; a refused look and an unreadable start time are no answer, never an end. Pure, so every OS tests it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn ended_by_object(id: crate::ProcessId, object: Object) -> bool {
+    match object {
+        Object::Absent => true,
+        Object::Refused | Object::Open { started: None, .. } => false,
+        Object::Open {
+            started: Some(t),
+            signalled,
+        } => signalled || t != id.started(),
     }
 }
 
@@ -598,7 +584,7 @@ impl Object {
 #[cfg(windows)]
 pub fn object(pid: u32) -> Object {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
+        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
@@ -619,7 +605,7 @@ pub fn object(pid: u32) -> Object {
             h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         }
         if h.is_null() {
-            return if GetLastError() == ERROR_INVALID_PARAMETER {
+            return if crate::identity::ended_when_open_fails(GetLastError()) {
                 Object::Absent
             } else {
                 Object::Refused
