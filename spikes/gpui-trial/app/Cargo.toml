@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 # runtime_shaders: this Mac has no Metal Toolchain (xcrun metal), so the shaders are compiled at start.
-gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 tray-icon = { version = "=0.28.0", default-features = false }
 muda = { version = "=0.22.2", default-features = false }
@@ -37,6 +37,12 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusItem", "NSStatusBarButton", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The tray on Linux is a StatusNotifierItem on the session bus; no GTK and no appindicator library.
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
+# The stand-in for the desktop's tray host in the self-test of the tray: zbus 5 is the one tray-icon's ksni already builds.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
@@ -50,6 +56,18 @@ path = "src/main.rs"
 [[test]]
 name = "ui"
 path = "tests/ui/main.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "picture"
+path = "tests/picture/main.rs"
+harness = false
+required-features = ["test-support"]
+
+[[test]]
+name = "measure"
+path = "tests/measure/main.rs"
+harness = false
 required-features = ["test-support"]
 
 [features]

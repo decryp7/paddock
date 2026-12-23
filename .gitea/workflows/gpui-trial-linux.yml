@@ -1,0 +1,117 @@
+# Throwaway trial (never lands): the GPUI trial of spikes/gpui-trial on the Linux runner, in the paddock-ci container: the crates, the
+# build, the unit, window and leak tests, 200 runs with other seeds, the pictures without a window, and the real program under an X11
+# server and under a Wayland compositor, each without a screen (the processor draws), and its tray against a stand-in host on a private
+# session bus. A push to the one branch below starts it, and nothing else does.
+#
+# Everything the job makes or downloads is below the job's own temp folder, which the job-tmpdir action removes at its end. The Ubuntu
+# packages are installed inside the container and go with it. No secret is used. A step that cannot look says NOT MEASURED and ends red.
+name: gpui-trial-linux
+on:
+  push:
+    branches: [throwaway/gpui-trial-win]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: gpui-trial-linux (ubuntu-latest)
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    # Hang limits, not speed limits, here and at each step.
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea/actions/job-tmpdir
+            conformance/ci
+            crates
+            apps/dyno/crates/dyno-core/src
+            spikes/gpui-trial
+          filter: blob:none
+
+      - uses: ./.gitea/actions/job-tmpdir
+
+      - name: What this container has, and the job's own folders
+        timeout-minutes: 5
+        run: bash spikes/gpui-trial/linux/ci.sh prepare
+
+      - name: Ubuntu packages (in the container only)
+        timeout-minutes: 15
+        run: bash spikes/gpui-trial/linux/ci.sh packages
+
+      - name: cargo deny on the lockfile
+        timeout-minutes: 10
+        run: bash spikes/gpui-trial/linux/ci.sh deny
+
+      - name: Download the crates
+        timeout-minutes: 15
+        run: bash spikes/gpui-trial/linux/ci.sh crates
+
+      - name: Build the program
+        id: build
+        timeout-minutes: 60
+        run: bash spikes/gpui-trial/linux/ci.sh build
+
+      - name: Tests (unit, window, leak)
+        id: tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: bash spikes/gpui-trial/linux/ci.sh tests
+
+      - name: Window tests with 200 seeds
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash spikes/gpui-trial/linux/ci.sh seeds
+
+      - name: Pictures without a window
+        id: pictures
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        timeout-minutes: 30
+        run: bash spikes/gpui-trial/linux/ci.sh pictures
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: ${{ !cancelled() && steps.pictures.outcome != 'skipped' }}
+        with:
+          name: pictures
+          path: spikes/gpui-trial/linux/out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Program under X11 (Xvfb)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash spikes/gpui-trial/linux/ci.sh x11
+
+      - name: Program under Wayland (weston)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash spikes/gpui-trial/linux/ci.sh wayland
+
+      - name: Tray against a stand-in host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash spikes/gpui-trial/linux/ci.sh tray
+
+      - name: Planted faults (each new test goes red once)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash spikes/gpui-trial/linux/ci.sh planted
+
+      - uses: ./.gitea/actions/job-tmpdir
+        if: always()
+        with:
+          mode: remove

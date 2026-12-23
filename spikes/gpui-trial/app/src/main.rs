@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "macos")]
 mod selftest;
+#[cfg(target_os = "linux")]
+mod selftest_linux;
 
 use gpui::QuitMode;
 use gpui_trial::shell::{Config, start};
@@ -130,6 +132,13 @@ fn main() {
         .with_assets(gpui_trial::assets::Assets)
         .with_quit_mode(QuitMode::Explicit);
     app.on_reopen(gpui_trial::shell::show_main);
+    // The tray test needs its host on the session bus before the program starts, as a desktop has it.
+    #[cfg(target_os = "linux")]
+    let tray_host = match args.selftest.as_deref().map(selftest_linux::prepare) {
+        Some(Ok(host)) => host,
+        Some(Err(e)) => fail(&e),
+        None => None,
+    };
     app.run(move |cx| {
         let (send, events) = futures::channel::mpsc::unbounded();
         let tray = Rc::new(NativeTray::new(send.clone()));
@@ -149,8 +158,12 @@ fn main() {
         if let Some(name) = args.selftest {
             selftest::run(name, tray, send, cx);
         }
-        // The self-tests look at AppKit's own windows and menus.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        if let Some(name) = args.selftest {
+            selftest_linux::run(name, tray_host, tray, send, cx);
+        }
+        // The other self-tests look at AppKit's own windows and menus.
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         if args.selftest.is_some() {
             log::error!("the self-tests are written for macOS only");
             cx.quit();

@@ -42,8 +42,16 @@ pub fn memory() -> Option<u64> {
     (unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, size) } != 0).then_some(c.WorkingSetSize as u64)
 }
 
+/// The memory this process holds, in bytes: `VmRSS` of `/proc/self/status`, where the container may have no `ps`.
+#[cfg(target_os = "linux")]
+pub fn memory() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+    Some(kb * 1024)
+}
+
 /// The memory this process holds, in bytes.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory() -> Option<u64> {
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
