@@ -127,15 +127,6 @@ pub fn active_at(apps: &BTreeSet<String>, file_at: &dyn Fn(&str) -> Result<Optio
     })
 }
 
-/// The apps main's runs of a revision answer for (the green-main guard): the active ones. Without the file every app; a file that
-/// cannot be read counts every app (fail closed: a red job then blocks).
-pub fn answered_at(apps: &BTreeSet<String>, file_at: &dyn Fn(&str) -> Result<Option<String>, String>) -> Result<BTreeSet<String>, String> {
-    Ok(match file_at(FILE)? {
-        None => apps.clone(),
-        Some(text) => ActiveApps::parse(&text).map_or_else(|_| apps.clone(), |set| set.active),
-    })
-}
-
 /// Whether this run is a full check, the nightly's kind: a `schedule` event, or the `os_full` input of the nightly's call of ci.yml
 /// (which also marks its manual dispatch and a manual ask for the full check).
 pub fn full_check(env: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -276,7 +267,7 @@ pub fn line(inactive: &BTreeSet<String>, contracts: &BTreeMap<String, Value>) ->
     })
 }
 
-/// What a red nightly means (the green-main rule of 2026-11-24): failures in the foundation or an app the nightly plans stop the
+/// What a red nightly means (the red-nightly hold, decision 932 of 2026-12-23): failures in the foundation or an app the nightly plans stop the
 /// next train; failures in another inactive app are that app's fix items (they block its tag, never a train).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NightlyRed {
@@ -305,8 +296,7 @@ pub fn app_of_job(workflow: &str, job: &str, apps: &BTreeSet<String>, expected: 
         .cloned()
 }
 
-/// Sorts a nightly's failed jobs (`(workflow file, job name)`) by [`NightlyRed`]. `nightly_apps` are the apps the nightly answers for
-/// ([`answered_at`] its commit).
+/// Sorts a nightly's failed jobs (`(workflow file, job name)`) by [`NightlyRed`]. `nightly_apps` are the apps the nightly answers for.
 pub fn classify_nightly(
     failed: &[(String, String)],
     nightly_apps: &BTreeSet<String>,
@@ -481,16 +471,5 @@ mod tests {
         let bare = classify_nightly(&failed, &active, &apps(), &crate::run_scope::ExpectedMap::new());
         assert_eq!(bare.fix_items["pitwall"].len(), 1, "{bare:?}");
         assert!(all.fix_items.is_empty() && all.blocking.len() == failed.len());
-    }
-
-    /// The green-main guard's answer for a commit of main: its active apps; no file, or one that cannot be read, every app (fail
-    /// closed). A commit that still has the retired `nightly_demos` key reads like any other.
-    #[test]
-    fn a_commit_of_main_answers_for_its_active_apps_and_for_every_app_when_the_file_does_not_read() {
-        let answered = |file: Option<String>| answered_at(&apps(), &|_| Ok(file.clone())).unwrap();
-        let old = TEXT.replace("active = []", "active = [\"dyno\"]\nnightly_demos = true");
-        assert_eq!(answered(Some(old)), ["dyno".to_string()].into());
-        assert_eq!(answered(None), apps());
-        assert_eq!(answered(Some("not toml [".into())), apps());
     }
 }

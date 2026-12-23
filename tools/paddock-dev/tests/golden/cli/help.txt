@@ -2844,7 +2844,7 @@ Options:
       --old-base-anyway <REASON>  Emergency override of the old-base block: merge a member that lacks the train's base anyway, for this reason (required, printed with the result). The default is an error that says to merge origin/main into the member and rerun its gate
       --no-trial <REASON>         With `--gates`: do not read the member's own CI trial run (`merge sync-member` dispatches it); the reason is required and printed (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass
       --no-rule54 <REASON>        Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed
-      --gates-base <REF>          With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole train's rows and leaves a pass for each: the push hook and the train-audits guard then reuse them on the same tree
+      --gates-base <REF>          With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole train's rows and leaves a pass for each: the push hook then reuses them on the same tree
   -h, --help                      Print help
 
 === merge sync-member

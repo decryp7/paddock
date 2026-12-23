@@ -939,7 +939,7 @@ fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
     }
 }
 
-/// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps (and the demos while `nightly_demos` is on), and
+/// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps, and
 /// `weekly-apps.yml` tests every app that is a leg of ci.yml, once a week, by name, whatever the set says, so no switch of the set leaves an
 /// app tested by nobody (ER-33). It runs on one day a week, is a workflow of its own (so no reader of
 /// "the newest nightly" reads it) and writes no green mark.

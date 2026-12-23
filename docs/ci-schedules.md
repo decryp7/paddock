@@ -117,7 +117,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   **The apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 20:30 UTC+8, `30 12 * * 0`; one call of ci.yml per product app that is a leg of
   ci.yml, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
   weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`; its 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks). A test failure that a shared change causes in an inactive app therefore shows up in the weekly run, at worst after two weeks. **The weekly workflow is a file of its
-  own on purpose:** every reader of "the newest nightly" (the red-nightly guard and hold, the green-main guard, the base search, `ci fix-items --nightly`
+  own on purpose:** every reader of "the newest nightly" (the red-nightly hold, the base search, `ci fix-items --nightly`
   without `--run`) reads `nightly.yml` only (`nightly_hold::is_a_night`), so a weekly run, red or green, is never the newest nightly and never makes a night
   green or red. The failures of both are listed as fix items of their app with `./dev ci fix-items --weekly`, which finds this week's two runs itself; they never stop a train.
   **What a night or a weekly run tested is read from the run's own record** (`ci_runs/tested.rs`): the scope each plan job logged and the jobs it expects, never a list of job names to leave out. A night no plan job of which ran tested nothing:
@@ -157,10 +157,9 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **Tags:** a tag of an app needs a full green run that planned the app (ER-15). tag.yml asks `./dev ci verdict --tag --app <app>`,
   which refuses a green run whose scope lists the app as inactive ("make it active, or tag after a nightly that ran it").
 
-**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a failure in the foundation or in an app the nightly plans (an active one; a demo while `nightly_demos` is on) stops the next landing; a failure in any other
-app is that app's fix item (it blocks that app's tag through the rule above, never a train).
+**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a red foundation job stops the next landing; a failure in any app, active or not, is that app's fix item (it blocks that app's tag through the rule above, never a train).
 `active_apps::classify_nightly` sorts a nightly's failed jobs that way (an app's own workflow, a ci.yml `app <name> (...)` leg, a
-nightly `installers (<App>, ...)` job); the landing hold (`nightly_hold::latest_for_hold`) holds only on the jobs it names as blocking; the green-main dispatch guard is deleted.
+nightly `installers (<App>, ...)` job); the landing hold (`nightly_hold::latest_for_hold`) holds only on the jobs it names as blocking.
 
 **Making an app active** is one line: add it to `active`. The planner reads the set at the run's base too: an app active here and
 not at the base is planned in full, every leg and both halves, whatever else the change reached, so the activating commit's own run

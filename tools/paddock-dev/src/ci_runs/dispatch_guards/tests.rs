@@ -172,7 +172,7 @@ fn foundation_scope(name: &str) -> String {
 }
 
 /// Decision 892 of 2026-12-22: the weekly run of the inactive apps is a scheduled run on main and the newest finished one, red, yet it is
-/// never "the newest nightly": the green-main guard reads the night before it and does not even list the weekly run's jobs (an unlisted job
+/// never "the newest nightly": a reader of the newest night reads the night before it and does not even list the weekly run's jobs (an unlisted job
 /// request fails the fake). Positive control: the same list with the red run named nightly.yml makes it the nightly.
 #[test]
 fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {

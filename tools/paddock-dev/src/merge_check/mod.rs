@@ -386,7 +386,7 @@ pub struct Request {
     pub no_rule54: Option<String>,
     /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
-    /// hook and the train-audits guard will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
+    /// hook will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
     pub gates_base: Option<String>,
 }
 

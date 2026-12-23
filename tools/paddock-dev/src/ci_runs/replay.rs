@@ -1452,7 +1452,7 @@ fn a_log_alone_with_one_result_fewer_than_asked_is_not_measured_and_names_the_lo
 const NIGHTLY_GAVE_WAY_SHAPE: &str = "nightly-gave-way";
 
 /// Run 10165 (2026-12-12) tested nothing: asked by its id it is not measured, and as the newest night it is passed over, so the red night
-/// before it (run 10023 of the shape below) still speaks for main, in the hold's reader and in the green-main guard's.
+/// before it (run 10023 of the shape below) still speaks for main, in the hold's reader.
 #[test]
 fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_night_before_it() {
     use super::nightly_hold;

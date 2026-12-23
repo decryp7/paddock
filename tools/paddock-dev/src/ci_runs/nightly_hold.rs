@@ -22,8 +22,7 @@ pub const NIGHTLY: &str = "nightly.yml";
 /// The weekly run of the inactive apps (decision 892 of 2026-12-22): its own workflow, so no reader of a night sees it.
 pub const WEEKLY_APPS: &str = "weekly-apps.yml";
 
-/// Whether a run of `workflow` is a night: the one question every reader of "the newest nightly" asks (the red-nightly hold, the green-main
-/// guard, `ci fix-items --nightly`, `nightly-ack`). The weekly run of the inactive apps is not one, red or green, so it never holds a
+/// Whether a run of `workflow` is a night: the one question every reader of "the newest nightly" asks (the red-nightly hold, `ci fix-items --nightly`, `nightly-ack`). The weekly run of the inactive apps is not one, red or green, so it never holds a
 /// landing and never makes a night green.
 pub fn is_a_night(workflow: &str) -> bool {
     workflow == NIGHTLY
@@ -331,7 +330,7 @@ impl Hold {
     }
 }
 
-/// The scheduled nightly that speaks for main ([`super::dispatch_guards::newest_night`], the one search the green-main guard uses too), with
+/// The scheduled nightly that speaks for main ([`super::dispatch_guards::newest_night`], the one search the hold uses), with
 /// each red job's first error. `Ok(None)`: none among the newest runs.
 pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
     match super::dispatch_guards::newest_night(client, true).map_err(|u| u.why)? {
