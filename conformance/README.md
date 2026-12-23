@@ -73,10 +73,10 @@ The Rust checks (generated from each check's `impl Check`):
 | C173 | No new shell, PowerShell, Python or JavaScript tooling file outside the allow list and its shrink-only baseline | root | gate | all | born in Rust |
 | C174 | a test fixture that builds a git repository with many git starts uses paddock-testkit's git_fixture | root | report-only | all | born in Rust |
 | C175 | a PADDOCK_ variable is read through paddock-ci-config's settings, not by a string literal in the tools | root | gate | all | born in Rust |
-| C176 | a test builds its paths in a temp folder it owns, never by joining onto the shared temp parent | root | report-only | all | born in Rust |
-| C177 | a test does not read a register a tool writes as the live file: a fixture copy, or its shape through the accessor | root | report-only | all | born in Rust |
+| C176 | a test builds its paths in a temp folder it owns, never by joining onto the shared temp parent | root | gate | all | born in Rust |
+| C177 | a test does not read a register a tool writes as the live file: a fixture copy, or its shape through the accessor | root | gate | all | born in Rust |
 | C178 | paddock-dev's modules refer only to their own layer or a layer it uses (tools/paddock-dev/layers.toml) | root | gate | all | born in Rust |
-| C179 | a crate whose tests read files the graph cannot resolve declares them in [package.metadata.paddock] test-reads | root | report-only | all | born in Rust |
+| C179 | a crate whose tests read files the graph cannot resolve declares them in [package.metadata.paddock] test-reads | root | gate | all | born in Rust |
 | C180 | under pipefail, no `\| grep -q`, `\| grep -m` or `\| head`: match a here-string or the captured output | root | gate | all | born in Rust |
 | C181 | a test reads a lock's state through paddock_testkit::lock::await_free or await_held, never once in an assertion | root | gate | all | born in Rust |
 | C182 | a remote `uses:` in a workflow or action is pinned to a full commit SHA (local paths are exempt) | root | gate | all | born in Rust |
@@ -88,7 +88,6 @@ The Rust checks (generated from each check's `impl Check`):
 | C189 | an app test that reads a file outside its app declares it in textAudits (decision 270) | root | gate | all | born in Rust |
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | gate | all | born in Rust |
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | gate | all | born in Rust |
-| C192 | a unit test reads its own fixture, never a live config or register file of the repository | root | report-only | all | born in Rust |
 | C194 | a ./dev call in CI keeps its stderr: a hidden build or failure of the tool leaves a line in the log (decision 394) | root | gate | all | born in Rust |
 | C195 | the npm audit exceptions (scripts/npm-audit-allow.json) only shrink | root | gate | all | born in Rust |
 | C199 | a scanner reads production Rust through the shared test-item helper, never by cutting the text at a #[cfg(test)] landmark | root | gate | all | born in Rust |
@@ -106,7 +105,7 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all |
 | C30 | Rust tests do not assert on the wall clock | root | gate | all |
 | C35 | Untimed calls are declared job-starting or user-waiting commands | both | gate | all |
-| C36 | Parser crates have a fuzz target or a never-panics test | both | report-only | all |
+| C36 | Parser crates have a fuzz target or a never-panics test | both | gate | all |
 | C37 | One integration-test binary per crate; every workspace member tested in CI and on the workspace hack | root | gate | all |
 | C43 | sticky table headers stay above their rows | both | gate | all |
 | C45 | Dialog contracts use the dialog_callable markers, never the hidden constructors | both | gate | all |

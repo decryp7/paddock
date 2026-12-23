@@ -763,3 +763,9 @@ cause once and for all: all nine work packages, in the order of §11.
 
 Recurring: "a planner fact that is a rule over paths instead of a node or an edge of the graph". Earlier instances: the table above
 (train 20 commit `298cc726b`'s plan; `plan.rs` `CONFORMANCE_CODE`; `hostTests` on `c61339b9f`; `docs/generators.toml:40`).
+
+## Amendment, decision 932 of 2026-12-23
+
+Every "report-only until its first green run" of this ADR is over: a check named here blocks on main, or it carries a `// report-only:`
+marker with an end of at most 14 days in code (`tools/paddock-dev/tests/it/report_only_ends.rs`), which the nightly files as a fix item
+when it passes. `docs/ci-scope-first-runs.toml` (named above as an input) was deleted with the first-run register of ADR 0113.

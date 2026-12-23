@@ -12,8 +12,8 @@
 //!   `./dev locks guard --write` (ER-40), so a wanted change is one reviewed diff of that file in the same commit;
 //! - (c) a workspace's `Cargo.lock` would change (`cargo metadata --locked` refuses), so the lockfile the change needs is not in it.
 //!
-//! It starts report-only (ER-41): [`MODE`] makes every finding a `::warning::` and the exit 0. The first green run on the real tree is
-//! recorded at [`MODE`], and flipping it to [`Mode::Gate`] is the same change that records it.
+//! It blocks (decision 932 of 2026-12-23): [`MODE`] is [`Mode::Gate`], every finding is an `::error::` and the exit 5. The real tree has
+//! 20 workspaces and 0 findings; `tests/it` and the unit tests hold the positive controls.
 //!
 //! Metadata comes through [`Metadata`], so the parsing and the comparison are tested on fixtures and the real cargo only on path-only
 //! workspaces in a scratch folder (no registry).
@@ -74,12 +74,8 @@ impl Mode {
     }
 }
 
-/// The mode of the guard, report-only (ER-41) until its first green CI run on the real tree is recorded here, by run id, in the same
-/// change that sets this to [`Mode::Gate`].
-///
-/// First run on the real tree: `./dev locks guard` on d04af7b46 (main), 21 workspaces resolved, 0 findings, hakari current, on the
-/// developer's machine (2026-11-23). The CI run id of the `Shared-crate dependency guard` step is not recorded yet.
-pub const MODE: Mode = Mode::ReportOnly;
+/// The mode of the guard: it blocks (decision 932 of 2026-12-23; 20 workspaces resolved, 0 findings on the real tree).
+pub const MODE: Mode = Mode::Gate;
 
 /// The file that holds the watch list and the pinned features (data, read through [`parse_pins`]).
 pub const PINS_FILE: &str = "docs/shared-crate-features.toml";

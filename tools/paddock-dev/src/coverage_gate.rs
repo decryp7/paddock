@@ -23,7 +23,9 @@ use std::sync::LazyLock;
 
 /// The floor of the workspace when no minimum is given.
 pub const DEFAULT_MINIMUM: &str = "90";
-/// The target of the security code (report-only).
+/// The target of the security code (report-only: a hint by design, it names the files below the target; the privileged and trust tests
+/// are not written, and a gate before them would fail on code nobody can test yet).
+// report-only: by design -- a target the security code is measured against, not a floor that stops a landing
 pub const SECURITY_MINIMUM: f64 = 99.0;
 
 /// One security pattern: how it prints (the JS literal the script printed) and what it matches. The middle one needs a look-ahead,

@@ -742,8 +742,8 @@ jobs:
   # Dependency audits on main (docs/ci-schedules.md "Dependency audits"): every workspace's `cargo deny` advisories and `npm audit`. It
   # does not wait for the gate: an advisory appears while main is unchanged (RUSTSEC-2026-0543, GHSA-fc5q-39xc-vjpf), so the night
   # looks even when the gate skips the rest. A finding is one `::error::` with the advisory, the dependency path and the decision
-  # step, and fails this job, which is the nightly's failure path. Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1
-  # (ER-41); it is in `mark`'s needs.
+  # step, and fails this job, which is the nightly's failure path. It blocks: the repository variable PADDOCK_AUDIT_ENFORCE is 1 (read on the server
+  # 2026-12-23; nightly run 11736 was red in this job); it is in `mark`'s needs.
   audit:
     name: audit (advisories on main)
     runs-on: ubuntu-latest
@@ -768,6 +768,11 @@ jobs:
           enforce=()
           if [ "${PADDOCK_AUDIT_ENFORCE:-}" = "1" ]; then enforce=(--enforce); fi
           ./dev audit nightly ${enforce[@]+"${enforce[@]}"}
+      # A report-only marker past its end (tools/paddock-dev/tests/it/report_only_ends.rs) is named on every night, green or red (decision 932 of
+      # 2026-12-23): one `::warning::` per marker, exit 0, so a late marker is a fix item and never a red night or a held landing.
+      - name: Report-only markers past their end
+        if: ${{ always() }}
+        run: ./dev ci fix-items --markers
 
   # ER-51: the host's OS temp folder keeps only what docs say we may leave there (tools/paddock-dev/src/disk/temp-prefixes.toml): our
   # prefixes past their count or size limit go oldest first, never a young or used entry or anything not ours, and the folder's entry
@@ -797,11 +802,11 @@ jobs:
         with:
           mode: release
 
-  # `audit` is in this list so a night that is red only from the audit is not marked green; `generators` joins after its first green nightly run (docs/ci-schedules.md).
+  # `audit` and `generators` are in this list so a night that is red only from one of them is not marked green (decision 932 of 2026-12-23).
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, audit, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
+    needs: [gate, ci, audit, generators, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

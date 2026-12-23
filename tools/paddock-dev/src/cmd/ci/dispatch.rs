@@ -1,5 +1,5 @@
 // ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_train, trial_round), never for a verdict
-use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, reservation, time, token_from, trial};
+use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, reservation, token_from, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -69,14 +69,6 @@ pub(crate) struct Args {
     /// full run is red and no failed-only round is green on the head. The reason is logged.
     #[arg(long, value_name = "REASON")]
     full_anyway: Option<String>,
-    /// Coordinator override of the green-main guard: dispatch a train although main's nightly or push run is red in the foundation
-    /// or an active app (a train that carries the fix). The reason is logged.
-    #[arg(long, value_name = "REASON")]
-    red_main_anyway: Option<String>,
-    /// Coordinator override of the train-audits guard: dispatch a train although the repository-wide audits failed (or could not run)
-    /// on its head. The reason is logged.
-    #[arg(long, value_name = "REASON")]
-    audits_anyway: Option<String>,
 }
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
@@ -242,19 +234,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     )
     .map_err(|e| CliError::usage(e).with_hint(hint))?;
     req.landing = a.landing;
-    for (flag, reason) in [
-        ("--full-anyway", &a.full_anyway),
-        ("--red-main-anyway", &a.red_main_anyway),
-        ("--audits-anyway", &a.audits_anyway),
-    ] {
-        if reason.as_deref().is_some_and(|r| r.trim().is_empty()) {
-            return Err(
-                CliError::usage(format!("{flag} needs a reason.")).with_hint("Say why, for example --full-anyway \"test renamed\".")
-            );
-        }
+    if a.full_anyway.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        return Err(CliError::usage("--full-anyway needs a reason.").with_hint("Say why, for example --full-anyway \"test renamed\"."));
     }
-    // The guards, before anything waits or is sent: failed-first on any branch (user decision 759), green-main and the audits on a train;
-    // `dispatch_guards::applies` picks them.
+    // The guard, before anything waits or is sent: failed-first on any branch (user decision 759); `dispatch_guards::applies` picks it.
     let guards = if trial.is_none() {
         train_guards(a, &root, &read, &token, &req)?
     } else {
@@ -438,20 +421,8 @@ fn train_guards(
     };
     let overrides = dispatch_guards::Overrides {
         full_anyway: a.full_anyway.as_deref(),
-        red_main_anyway: a.red_main_anyway.as_deref(),
-        audits_anyway: a.audits_anyway.as_deref(),
     };
-    dispatch_guards::check_train(
-        &mut CurlHttp,
-        &target,
-        root,
-        read,
-        req,
-        overrides,
-        time::now_secs() as f64 * 1000.0,
-        &mut std::io::stderr(),
-    )
-    .map_err(|s| {
+    dispatch_guards::check_train(&mut CurlHttp, &target, root, read, req, overrides, &mut std::io::stderr()).map_err(|s| {
         CliError::new(if s.not_measured { Exit::NotMeasured } else { Exit::Refused }, s.message)
             .with_hint("The ::error:: line above names the next step.")
     })

@@ -40,11 +40,7 @@ landed train's push to main reuse the train's run (ER-49). `./dev ci verdict`'s 
 of the last fully tested commit asks the same reader about each of main's newest commits, so a push that reused a train run
 (partial itself) still names the commit the train tested. The reader also checks that the run **ran what it declared** ("ran means ran", as GitHub's required checks:
 a skipped one blocks): each declared job and app leg has a job of its name that succeeded; a skipped or cancelled one makes the run
-partial, a missing one not measured, a failed one is the run's own red. **Report-only first (ER-41):** until
-`docs/ci-scope-first-runs.toml` names a producer (`ci.yml`, `debrief.yml`, `plan-action`), `./dev ci verdict` still decides on the old
-`plan verdict: complete=` line that producer keeps printing and prints the scope view as a `::notice::`; `./dev ci scope-record
---workflow <file> --run <id>` records the first green scope run and switches that producer in one step, and its old block is deleted in
-the same change. Runs from before the scope line have none: they stay valid on the old basis, and partial after the switch.
+partial, a missing one not measured, a failed one is the run's own red. The declared scope decides for every producer (decision 932 of 2026-12-23: no report-only phase, no register of first green scope runs); a run from before the scope line declared none, so it is not a complete run.
 
 **OS-scoped tests (2026-11-22).** Every run but the full ones tests, on the Windows and macOS legs, only the packages and paddock-dev
 modules that a contract's `hostTests` names (code with OS-specific behaviour; conformance C155 keeps the lists honest); Linux tests
@@ -82,7 +78,7 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
-| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
+| nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; in `mark`'s needs since 2026-12-23 (decision 932) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
 | mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to trains) | the runner's capacity |
 | debrief | `3 0 * * 0` | Sunday 08:03 (weekly again under user decision 892, 2026-12-22; nightly 2026-12-16 to 12-22, user decision 431) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
 | weekly-apps | `30 12 * * 0` | Sunday 20:30 | Linux, Windows, macOS | not measured (one call of ci.yml per inactive app, the nightly's scope; the apps were 244 of the 704 runner minutes of nightly 11599: 59 on the Windows runner, 11 on the Mac, 174 on Linux, the longest leg 53, so the Windows legs end about 21:30, clear of the backup at 00:00; Debrief's 22:03 to 23:13 schedules end at once while Debrief is inactive) | the runner's capacity; yields to a landing (192 h bound) |
@@ -162,10 +158,10 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **Tags:** a tag of an app needs a full green run that planned the app (ER-15). tag.yml asks `./dev ci verdict --tag --app <app>`,
   which refuses a green run whose scope lists the app as inactive ("make it active, or tag after a nightly that ran it").
 
-**A red nightly** (the green-main rule): a failure in the foundation or in an app the nightly plans (an active one; a demo while `nightly_demos` is on) stops the next train; a failure in any other
+**A red nightly** (the red-nightly hold, decision 932 of 2026-12-23): a failure in the foundation or in an app the nightly plans (an active one; a demo while `nightly_demos` is on) stops the next landing; a failure in any other
 app is that app's fix item (it blocks that app's tag through the rule above, never a train).
 `active_apps::classify_nightly` sorts a nightly's failed jobs that way (an app's own workflow, a ci.yml `app <name> (...)` leg, a
-nightly `installers (<App>, ...)` job); the train dispatch guard that acts on it is part of the queued green-main work.
+nightly `installers (<App>, ...)` job); the landing hold (`nightly_hold::latest_for_hold`) holds only on the jobs it names as blocking; the green-main dispatch guard is deleted.
 
 **Making an app active** is one line: add it to `active`. The planner reads the set at the run's base too: an app active here and
 not at the base is planned in full, every leg and both halves, whatever else the change reached, so the activating commit's own run
@@ -200,12 +196,11 @@ apart, both answered by `./dev audit` (`tools/paddock-dev/src/audit`; `cargo den
 - **Not measured.** A tool that cannot run, an offline advisory database or registry, a missing merge base or an unreadable answer is
   reported as NOT MEASURED (exit 6 when enforced), never as a pass (ER-33).
 
-**The switch (ER-41).** Both jobs are report-only until their first green run on the real tree: `--enforce` is passed only when the
-repository variable `PADDOCK_AUDIT_ENFORCE` is `1` (Gitea: repository settings, Actions, variables). Until then the findings print as
-`::warning::report-only, would fail: ...` and the exit is 0. Record the first green run id of each job here when the variable is set
-(nightly `audit`: not yet; ci `audit`: not yet), then add nightly's `audit` to `mark`. The plain audit steps (`cargo deny check` in the
-crates, tauri and paddock-dev jobs, `npm audit` in debrief.yml) stay blocking until then, so nothing gets weaker; after it they move to
-`./dev audit compare` (one job per question, no copied logic).
+**The switch.** `--enforce` is passed when the repository variable `PADDOCK_AUDIT_ENFORCE` is `1` (Gitea: repository settings, Actions,
+variables). It is `1` (read on the server 2026-12-23; nightly run 11736 was red in `audit`), so both jobs block, `audit` and `generators`
+are in `mark`'s needs (decision 932 of 2026-12-23), and there is no first-green record to wait for. The plain audit steps (`cargo deny
+check` in the crates, tauri and paddock-dev jobs, `npm audit` in debrief.yml) stay as they are; they move to `./dev audit compare` (one job
+per question, no copied logic) in the change that removes the variable.
 
 **The push hook (`./dev check --pre-push`).** Its `pitwall-deny` row runs `cargo deny` for licences, bans and sources on every push, and the
 `advisories` check only when the push changes a `Cargo.lock`, a `Cargo.toml` or the `deny.toml` the workspace depends on (its own, or a

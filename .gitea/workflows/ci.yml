@@ -323,9 +323,8 @@ jobs:
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
-      # row). Report-only (warnings, exit 0) until its first green run on the real tree is recorded in
-      # tools/paddock-dev/src/ci_job_model.rs (`BLOCKING`). Review by 2027-02-27. No `continue-on-error` (rule 113):
-      # the tool itself exits 0 on findings while report-only, and 6 when it cannot build the model, which must not read as green.
+      # row). It blocks (decision 932 of 2026-12-23): a finding exits 1, and 6 when it cannot build the model. No
+      # `continue-on-error` (rule 113): neither must read as green.
       - name: Job model check
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -1146,8 +1145,8 @@ jobs:
         run: ./dev ci run crates hakari
 
       # A dependency added to a shared crate must not change the workspace hack, the features of a watched crate (serde_json:
-      # docs/shared-crate-features.toml) or a lockfile without that change in the same commit. Report-only until its first green run
-      # on the real tree (ER-41): warnings, exit 0; the record is at `MODE` in tools/paddock-dev/src/locks_guard.rs.
+      # docs/shared-crate-features.toml) or a lockfile without that change in the same commit. It blocks (decision 932 of 2026-12-23:
+      # 20 workspaces, 0 findings): `MODE` in tools/paddock-dev/src/locks_guard.rs.
       - name: Shared-crate dependency guard
         run: ./dev locks guard
 
@@ -1763,6 +1762,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The tool's cache restore comes before the first ./dev of the job (job-model check, decision 932 of 2026-12-23: the check blocks).
+      - uses: ./.gitea/actions/dev-tool-cache
+        if: runner.os == 'Linux'
+
       # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
       - name: Git bash on PATH (Windows)
         if: runner.os == 'Windows'
@@ -1981,8 +1984,8 @@ jobs:
   #  - Dependency audits judged against main (docs/ci-schedules.md "Dependency audits"): an advisory that appeared outside the change
   #    (RUSTSEC-2026-0543 run 8214, GHSA-fc5q-39xc-vjpf run 8225) is a warning here, decided on main by the nightly `audit` job; only
   #    an advisory this change adds fails. `./dev audit compare` audits the merge base's lockfiles with the same tools (no list is kept,
-  #    ER-46). Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1 (ER-41: set after its first green run, recorded in
-  #    docs/ci-schedules.md); the plain audit steps of the other jobs stay blocking until then. It runs on every event, as its job did.
+  #    ER-46). The repository variable PADDOCK_AUDIT_ENFORCE is 1 (read on the server 2026-12-23), so it blocks like the plain audit steps of the
+  #    other jobs. It runs on every event, as its job did.
   #  - The heavy tool (tools/throttle): the machine-wide heavy-step lock. Its own Cargo workspace, when the plan marks `tools`; a Linux
   #    container, so no build-folder action (the build folder is tools/throttle/target in the container, git-ignored).
   quick:

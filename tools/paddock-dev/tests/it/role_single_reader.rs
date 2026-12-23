@@ -26,11 +26,6 @@ const READER: &str = "tools/paddock-dev/src/ci_runs/role.rs";
 /// The train code that remains, each with what removes it. Shrink-only.
 const TRAIN_CODE: &[(&str, usize, &str)] = &[
     (
-        "tools/paddock-dev/src/ci_runs/dispatch_guards.rs",
-        1,
-        "the green-main and train-audits guards (audit 3d)",
-    ),
-    (
         "tools/paddock-dev/src/ci_runs/rule54.rs",
         1,
         "the throwaway ref's train name (audit 2b)",

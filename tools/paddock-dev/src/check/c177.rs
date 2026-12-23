@@ -17,8 +17,8 @@
 //! a root that is not named as above is not known to be live; both only ever cost a missed site. The accessor read stays the way to read
 //! the live file.
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C177, review by 2026-12-11). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Blocks (decision 932 of 2026-12-23; the five tests that read `conformance/reserved` by its path read it through
+//! `check_ids::reserved_file_names`). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::jsre::rx;
@@ -44,18 +44,10 @@ pub struct Register {
 }
 
 /// The registers tools write, declared once. A path is the writer's own constant where there is one.
-pub const TOOL_WRITTEN: [Register; 6] = [
+pub const TOOL_WRITTEN: [Register; 4] = [
     Register {
         path: crate::registers::TEST_CACHE,
         writer: "`./dev ci test-cache shadow-run --write` (adds to [switch] green_runs)",
-    },
-    Register {
-        path: crate::registers::DISPATCH_GUARDS,
-        writer: "`./dev ci guard-record` (a guard's first green run)",
-    },
-    Register {
-        path: crate::run_scope::REGISTER,
-        writer: "`./dev ci scope-record` (a producer's first green scope run)",
     },
     Register {
         path: crate::registers::LESSONS,
@@ -165,7 +157,7 @@ impl Check for C177 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -182,7 +174,7 @@ impl Check for C177 {
                 ),
                 (
                     "tools/a/tests/it/y.rs",
-                    "fn t() {\n    let p = repo_root().join(\"docs/ci-dispatch-guards.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n",
+                    "fn t() {\n    let p = repo_root().join(\"docs/test-cache.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n",
                 ),
                 (
                     "crates/b/src/lib.rs",
@@ -222,7 +214,7 @@ impl Check for C177 {
             probes += 1;
             for s in scan(&text, test_file(f)) {
                 let writer = TOOL_WRITTEN.iter().find(|r| r.path == s.path).map_or("", |r| r.writer);
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C177",
                     RULE,
                     f,
@@ -258,7 +250,7 @@ mod tests {
 
     #[test]
     fn an_include_of_a_register_in_test_code_is_a_site_and_in_production_code_it_is_not() {
-        let t = "const A: &str = include_str!(\"../../docs/ci-dispatch-guards.toml\");\n";
+        let t = "const A: &str = include_str!(\"../../docs/test-cache.toml\");\n";
         assert_eq!(lines(t, true), vec![1]);
         assert!(lines(t, false).is_empty());
         let cfg = format!("pub fn f() {{}}\n#[cfg(test)]\nmod t {{\n    {t}}}\n");

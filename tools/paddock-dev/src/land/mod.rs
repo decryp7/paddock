@@ -121,6 +121,8 @@ pub enum Step {
     Rule54Gates,
     /// Rule 54.
     Rule54,
+    /// The red-nightly hold, read before CI is dispatched (decision 932).
+    NightlyHold,
     /// `ci landing-held`.
     LandingHeld,
     /// The push of main to the head.
@@ -159,6 +161,7 @@ impl Step {
             Step::Rerun => "rerun",
             Step::Rule54Gates => "rule54-gates",
             Step::Rule54 => "rule54",
+            Step::NightlyHold => "nightly-hold",
             Step::LandingHeld => "landing-held",
             Step::PushMain => "push-main",
             Step::Confirm => "confirm",
@@ -384,6 +387,9 @@ pub trait Ports {
     fn rule54(&mut self, branch: &str, head: &str, gates: Gates) -> Rule54;
     /// `ci landing-held --sha <head>`.
     fn landing_held(&mut self, head: &str) -> Held;
+    /// The red-nightly hold ([`crate::ci_runs::nightly_hold`]): asked before CI is dispatched, so a branch that cannot land is refused
+    /// before it spends a run (decision 932 of 2026-12-23). `Refused`: a red job has no fix recorded; `NotHeld`: it could not be read.
+    fn nightly_hold(&mut self) -> Held;
     /// Pushes `head` to main (a fast-forward from `old_main`, never forced).
     fn push_main(&mut self, head: &str, old_main: &str) -> Result<(), String>;
     /// main on origin, read with `git ls-remote`.
@@ -853,6 +859,28 @@ fn land_inner(
                 sha: head,
             });
         }
+        traced(
+            ports,
+            ev,
+            Step::NightlyHold,
+            branch,
+            "the red-nightly hold, before CI is dispatched",
+            |p| match p.nightly_hold() {
+                Held::Landable => Ok(((), "clear".into())),
+                Held::Refused(why) => Err(stop(
+                    Step::NightlyHold,
+                    StopKind::Refused,
+                    why,
+                    "a red nightly job has no fix recorded: land its fix, or record it with the command above; nothing of this round was started",
+                )),
+                Held::NotHeld(why) => Err(stop(
+                    Step::NightlyHold,
+                    StopKind::NotMeasured,
+                    why,
+                    "the nightly hold could not be read: read why, then run `./dev land` again; nothing of this round was started",
+                )),
+            },
+        )?;
         let ready = match prepared.take() {
             Some(p) if holds => {
                 ev.note(&format!(

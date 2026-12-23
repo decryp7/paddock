@@ -81,18 +81,11 @@ fn c186_control_sees_its_planted_machine_names() {
     assert!(record.probes >= 1, "a file was read");
 }
 
-/// "Delete the check": it is in the registry, reserved, and runs from the conformance contract; removing it fails here.
+/// "Delete the check": it is in the registry and runs from the conformance contract; removing it fails here.
 #[test]
-fn c186_is_registered_reserved_and_listed() {
+fn c186_is_registered_and_listed() {
     assert!(registry().iter().any(|c| c.id() == "C186"), "C186 is not in the registry");
     let root = repo_root();
-    assert!(
-        std::fs::read_dir(root.join("conformance/reserved")).unwrap().any(|e| e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("C186-"))
-    );
     let ci = std::fs::read_to_string(root.join("conformance/paddock.ci.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&ci).unwrap();
     assert!(

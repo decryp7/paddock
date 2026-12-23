@@ -314,3 +314,27 @@ fn a_hand_edit_of_the_tooling_list_is_flagged() {
     assert!(!std::fs::read_to_string(&tooling).unwrap().contains("C998-gone"));
     assert!(lists::command(root, true).is_ok());
 }
+
+/// "Delete the check" (the five per-check tests that read the reservation folder by its path said it for five checks): every check of the
+/// registry has a reservation file, read once through the accessor of the folder `check new-id --reserve` writes. Positive control: an id
+/// nobody reserved is not found.
+#[test]
+fn every_registered_check_has_a_reservation_file() {
+    let names = paddock_dev::check_ids::reserved_file_names(&repo_root()).unwrap();
+    let missing: Vec<&str> = check::registry()
+        .iter()
+        .map(|c| c.id())
+        // Reservation files exist from C121 on (the older ids were taken before `check new-id --reserve`).
+        .filter(|id| id.trim_start_matches('C').parse::<u32>().is_ok_and(|n| n >= 121))
+        .filter(|id| {
+            !names
+                .iter()
+                .any(|n| n.starts_with(&format!("{id}-")) || n.starts_with(&format!("{id}.")))
+        })
+        .collect();
+    assert!(missing.is_empty(), "no reservation file in conformance/reserved for: {missing:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("C9999-")),
+        "the control: an id nobody reserved has no file"
+    );
+}

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-/// How many green train runs with no soundness finding switch reuse on (ADR 0116 §8, ER-41).
+/// How many green landing runs (decision 932 of 2026-12-23: a landing run, not a train's) with no soundness finding switch reuse on (ADR 0116 §8, ER-41).
 pub const GREEN_RUNS_TO_SWITCH: usize = 2;
 
 /// The switch.
@@ -120,6 +120,7 @@ impl Config {
         if runs.len() >= GREEN_RUNS_TO_SWITCH {
             Mode::On
         } else {
+            // report-only: since 2026-12-23 until 2027-01-06 -- the test cache stays in shadow until two green landing runs are recorded (decisions 901 and 932); measured then, switched on or deleted
             Mode::Shadow
         }
     }

@@ -15,8 +15,11 @@ use clap::Args;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 
-/// The mode of the step: report-only until D-0 fixes the catalogue's memory (the test fails by a known amount), then the step becomes a
-/// [`Mode::Gate`] in the same change that records the first green run (ER-41). Report-only never means green when the run broke.
+/// The mode of the step: report-only because the test it runs is a KNOWN failure until Debrief 1.2 WP D-0 fixes the catalogue's memory
+/// (it is not waiting for a first green run: it cannot be green before that fix); D-0's change sets [`Mode::Gate`]. Report-only never
+/// means green when the run broke. The test is a known failure of an inactive app (Debrief), so by the end date below D-0 has fixed it
+/// and the step is a [`Mode::Gate`], or the step is deleted.
+// report-only: since 2026-12-23 until 2027-01-06 -- Debrief's Memory budget test fails by a known amount until D-0
 pub const MODE: Mode = Mode::ReportOnly;
 
 /// nextest: the run finished and a test failed.

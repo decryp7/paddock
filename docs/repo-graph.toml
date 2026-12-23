@@ -180,23 +180,11 @@ files = ["docs/ipc-endpoints.toml", "docs/ipc-endpoint-ratchet.toml"]
 reaches = ["project:conformance"]
 
 [[input]]
-name = "ci-scope-register"
-files = ["docs/ci-scope-first-runs.toml"]
-reaches = ["project:paddock-dev"]
-
-[[input]]
 # The active apps of train and branch CI (tools/paddock-dev/src/active_apps.rs, its one accessor): the planner, `ci scope` and
 # `ci verdict` read it, and so do the tag scripts of conformance/ci (release-verdict.mjs, request-tag.mjs).
 name = "ci-active-apps"
 files = ["docs/ci-active-apps.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
-
-[[input]]
-# The dispatch guards' first green uses (tools/paddock-dev/src/ci_runs/dispatch_guards.rs, its one reader and `ci guard-record` its
-# one writer): which guards of `./dev ci dispatch` block and which are report-only (ER-41).
-name = "ci-dispatch-guards"
-files = ["docs/ci-dispatch-guards.toml"]
-reaches = ["project:paddock-dev"]
 
 [[input]]
 # Rule 54's accepted reds and dispatch order (tools/paddock-dev/src/ci_runs/rule54.rs, its one reader; `./dev ci rule54`): shrink-only (ER-46).

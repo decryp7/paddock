@@ -1150,8 +1150,7 @@ pub fn dispatch_held(
     let mut req = dispatch::parse_request(workflow, d.git_ref, &kv, &format!("{}s", d.max_wait.as_secs().max(1)), None, local)?;
     let root = d.root.to_path_buf();
     let read = move |name: &str| std::fs::read_to_string(root.join(".gitea/workflows").join(name)).ok();
-    let now_ms = time::now_secs() as f64 * 1000.0;
-    if let Err(stop) = dispatch_guards::check_train(http, &d.target, d.root, &read, &req, Default::default(), now_ms, log) {
+    if let Err(stop) = dispatch_guards::check_train(http, &d.target, d.root, &read, &req, Default::default(), log) {
         return Ok(Sent::Refused {
             why: stop.message,
             measured: !stop.not_measured,

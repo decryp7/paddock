@@ -83,6 +83,7 @@ pub fn declared(test: &str) -> Option<Class> {
 /// The nextest profiles under which a misplaced charge fails the call. Empty: report-only everywhere (ER-41, ADR 0121 D3 as the user
 /// decided it, 2026-11-24). The step that records the first green CI run of this check on the real tree, by run id here, adds
 /// `default`, `ci` and `member-audits` in the same edit.
+// report-only: since 2026-12-23 until 2027-01-06 -- the 2026-12-23 full run charged 96 misplaced build-class calls in 1304 lines; place them, then fill this list
 pub const ENFORCED_PROFILES: &[&str] = &[];
 
 /// The workspace whose nextest configuration holds the class table; the check does nothing under another workspace's nextest.

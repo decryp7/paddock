@@ -15,8 +15,8 @@
 //! The count is a heuristic by design (a spawn in a loop is one site; a helper under another name is not seen; a `;` inside a `fn`
 //! signature, as in `[u8; 4]`, ends the read of that `fn`, which only ever costs a missed site).
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C174, review by 2026-12-10). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust (user decision:
+//! **Report-only until 2027-01-06 at the latest** (decision 932 of 2026-12-23: 62 findings in 30 files, each a different fixture, so the
+//! fix is a conversion of each, not one change; the marker at `mode` is read by tests/it/report_only_ends.rs). Lists only shrink (ER-46): no baseline file. Rust host only: born in Rust (user decision:
 //! new checks are written in Rust).
 
 use super::finding::Finding;
@@ -175,6 +175,7 @@ impl Check for C174 {
     }
 
     fn mode(&self) -> Mode {
+        // report-only: since 2026-12-23 until 2027-01-06 -- 62 fixtures build their own repository; each moves to git_fixture::template (about 20 agent-hours), or the check is deleted by then
         Mode::ReportOnly
     }
 

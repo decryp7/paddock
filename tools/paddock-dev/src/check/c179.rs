@@ -10,8 +10,8 @@
 //! crate: the crate with sites and no declaration, or a declared glob that matches no tracked file (a stale declaration is not
 //! trusted, and the cache keeps the crate `Never`).
 //!
-//! Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree, recorded here and in docs/gates.toml
-//! (`[[report_only]]` C179). No baseline file (ER-46): the report is the list. Rust host only: born in Rust.
+//! Blocks (decision 932 of 2026-12-23; the four crates it named now declare `test-reads`). No baseline file (ER-46): the report is the
+//! list. Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::record::Precondition;
@@ -192,7 +192,7 @@ impl Check for C179 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -269,7 +269,7 @@ impl Check for C179 {
                     "Read each site and list the repository files it reads as globs relative to the root in the crate's `[package.metadata.paddock] test-reads` (an empty list when it touches none), or rewrite the site as a literal chain from CARGO_MANIFEST_DIR. Never write a glob only to silence this: a glob the tests do not read, or miss, makes the key wrong. `./dev ci test-cache blind` lists every site.",
                 )
             };
-            findings.push(Finding::warn("C179", RULE, &manifest, 1, message, next));
+            findings.push(Finding::error("C179", RULE, &manifest, 1, message, next));
         }
         CheckOutput {
             findings,

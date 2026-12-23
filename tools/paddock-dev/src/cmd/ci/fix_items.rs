@@ -16,10 +16,10 @@ pub const ORDER: u32 = 400;
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The workflow file whose runs are read (`ci.yml`).
-    #[arg(long, required_unless_present_any = ["nightly", "weekly"], conflicts_with_all = ["nightly", "weekly"])]
+    #[arg(long, required_unless_present_any = ["nightly", "weekly", "markers"], conflicts_with_all = ["nightly", "weekly", "markers"])]
     workflow: Option<String>,
     /// The full 40-hex commit id that landed.
-    #[arg(long, required_unless_present_any = ["nightly", "weekly"], conflicts_with_all = ["nightly", "weekly"])]
+    #[arg(long, required_unless_present_any = ["nightly", "weekly", "markers"], conflicts_with_all = ["nightly", "weekly", "markers"])]
     sha: Option<String>,
     /// File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job.
     #[arg(long)]
@@ -27,6 +27,10 @@ pub(crate) struct Args {
     /// File the red jobs of this week's scheduled runs of the inactive apps on main instead (decision 892 of 2026-12-22): it finds them itself.
     #[arg(long, conflicts_with_all = ["nightly", "run"])]
     weekly: bool,
+    /// Only name the report-only markers past their end, one `::warning::` each, whatever the last night said (decision 932 of 2026-12-23): what
+    /// the nightly's `late-markers` job runs, in a checkout nobody keeps, so it writes nothing. Exit 0 always: a late marker is a fix item and never makes a night red.
+    #[arg(long, conflicts_with_all = ["nightly", "weekly", "run", "note"])]
+    markers: bool,
     /// With `--nightly`: this nightly (or weekly) run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer
     /// run of the same commit, such as the push to main, never stands in its way; user decision 758).
     #[arg(long)]
@@ -61,8 +65,13 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if a.weekly {
         return weekly_fix_items(a);
     }
+    if a.markers {
+        return Ok(late_markers(&root_of(a)));
+    }
     let (Some(workflow), Some(sha)) = (a.workflow.as_deref(), a.sha.as_deref()) else {
-        return Err(CliError::usage("--workflow and --sha are needed (or --nightly, or --weekly)."));
+        return Err(CliError::usage(
+            "--workflow and --sha are needed (or --nightly, --weekly or --markers).",
+        ));
     };
     if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(CliError::usage(format!("--sha {sha:?} is not a full 40-hex commit id."))
@@ -150,10 +159,73 @@ fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict:
 
 /// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
 fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
-    match nightly_of(a.run, &a.server, &a.repo) {
-        Ok(n) => file_red_jobs(&root_of(a), &n),
+    // Whatever the night says, a report-only marker past its end is filed (decision 932 of 2026-12-23), so nothing waits unseen.
+    let root = root_of(a);
+    let late = file_overdue_markers(&root);
+    let report = match nightly_of(a.run, &a.server, &a.repo) {
+        Ok(n) => file_red_jobs(&root, &n),
         Err(r) => Ok(r),
+    }?;
+    Ok(match late {
+        Some(text) => Report {
+            text: format!("{}\n{text}", report.text),
+            ..report
+        },
+        None => report,
+    })
+}
+
+/// The report-only markers past their end ([`crate::ci_runs::report_only::overdue`]) as fix items in the lessons file of `root`, once each:
+/// the line to print, `None` when none is late. It says "filed" only when the write was made, "already filed" only when the file holds
+/// them, and "NOT filed" with the cause when the lessons file cannot be read or written (ER-33: a failed write is no filing).
+fn file_overdue_markers(root: &std::path::Path) -> Option<String> {
+    use crate::ci_runs::report_only;
+    let today = crate::check::today_utc().parse().ok()?;
+    let (markers, _) = report_only::scan(root);
+    let late = report_only::overdue(&markers, today);
+    if late.is_empty() {
+        return None;
     }
+    let file = root.join(crate::registers::LESSONS);
+    let state = match std::fs::read_to_string(&file) {
+        Err(e) => format!("NOT filed: {} cannot be read ({e})", file.display()),
+        Ok(text) => match report_only::add_to_lessons(&text, &late, today) {
+            None => "already filed".to_string(),
+            Some(updated) => match std::fs::write(&file, updated) {
+                Ok(()) => "filed as fix items".to_string(),
+                Err(e) => format!("NOT filed: {} cannot be written ({e})", file.display()),
+            },
+        },
+    };
+    Some(format!(
+        "{} report-only marker(s) past their end ({state}): {}",
+        late.len(),
+        late.iter().map(|m| format!("{}:{}", m.file, m.line)).collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// `ci fix-items --markers`: one `::warning::` per marker past its end, exit 0 (a late marker is a fix item, never a red night, so it holds no landing). It reads the tree and writes nothing.
+fn late_markers(root: &std::path::Path) -> Report {
+    use crate::ci_runs::report_only;
+    let Some(today) = crate::check::today_utc().parse().ok() else {
+        return Report::new(
+            serde_json::json!({"verdict": "not_measured"}),
+            "not measured: today's date cannot be read".to_string(),
+        )
+        .with_exit(Exit::NotMeasured);
+    };
+    let (markers, _) = report_only::scan(root);
+    let late = report_only::overdue(&markers, today);
+    let lines: Vec<String> = late
+        .iter()
+        .map(|m| format!("::warning::{}:{}: report-only marker past its end: {}", m.file, m.line, m.reason))
+        .collect();
+    let text = if lines.is_empty() {
+        format!("{} report-only marker(s), none past its end", markers.len())
+    } else {
+        lines.join("\n")
+    };
+    Report::new(serde_json::json!({"markers": markers.len(), "late": late.len()}), text)
 }
 
 /// `ci fix-items --weekly`: the same for this week's runs of the inactive apps.
@@ -316,6 +388,8 @@ mod tests {
             sha: "b3c254a2d0000000000000000000000000000000".into(),
             red,
             not_tested: Vec::new(),
+            created_ms: None,
+            app_red: Vec::new(),
         };
         let red = nightly_hold::RedJob {
             job: "Dyno / app dyno (macos-latest)".into(),
@@ -430,5 +504,53 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         record_landing(other.path(), "ci.yml", sha, verdict::Verdict::Green { run: 1 }, true).unwrap();
         assert!(!fix_items::note_path(other.path()).exists());
+    }
+
+    /// A tree whose one marker ended in 2020 (always past, no clock needed) and whose lessons file is `lessons`.
+    fn tree_with_late_marker() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tools/paddock-dev/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("x.rs"),
+            "// report-only: since 2020-01-01 until 2020-01-05 -- a test marker\nconst MODE: u8 = 0;\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_late_marker_is_not_called_filed_when_the_lessons_file_cannot_take_it_and_is_when_it_does() {
+        let dir = tree_with_late_marker();
+        // The lessons path is a folder: it can be neither read nor written.
+        std::fs::create_dir_all(dir.path().join(crate::registers::LESSONS)).unwrap();
+        let said = file_overdue_markers(dir.path()).expect("one is late");
+        assert!(
+            said.contains("NOT filed") && !said.contains("filed as fix items") && !said.contains("already filed"),
+            "{said}"
+        );
+        // Positive control: a readable lessons file takes it once, and says "already filed" the second time.
+        let ok = tree_with_late_marker();
+        std::fs::create_dir_all(ok.path().join("docs")).unwrap();
+        std::fs::write(ok.path().join(crate::registers::LESSONS), "# Lessons\n\n").unwrap();
+        assert!(file_overdue_markers(ok.path()).unwrap().contains("filed as fix items"));
+        assert!(file_overdue_markers(ok.path()).unwrap().contains("already filed"));
+    }
+
+    #[test]
+    fn markers_mode_names_each_late_marker_as_a_warning_and_writes_nothing() {
+        let dir = tree_with_late_marker();
+        let r = late_markers(dir.path());
+        assert!(
+            r.text
+                .starts_with("::warning::tools/paddock-dev/src/x.rs:1: report-only marker past its end"),
+            "{}",
+            r.text
+        );
+        assert_eq!(r.data["late"], 1);
+        assert!(!dir.path().join("docs").exists(), "it writes nothing");
+        // Positive control: a tree with no late marker is exit 0.
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(late_markers(none.path()).data["late"], 0);
     }
 }
