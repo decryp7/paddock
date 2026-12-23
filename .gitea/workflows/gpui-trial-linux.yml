@@ -34,9 +34,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .cargo
-            .gitea/actions/job-tmpdir
             conformance/ci
             crates
             apps/dyno/crates/dyno-core/src
@@ -65,6 +62,24 @@ jobs:
         id: build
         timeout-minutes: 60
         run: bash spikes/gpui-trial/linux/ci.sh build
+
+      - name: Update proof 2, the old and the new programs
+        id: update-build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 45
+        run: bash spikes/gpui-trial/linux/ci.sh update-build
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
+        with:
+          name: update-debs
+          path: spikes/gpui-trial/linux/out-update/
+          if-no-files-found: warn
+
+      - name: Update proof 2, the update runs (deb refused, deb, AppImage)
+        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: bash spikes/gpui-trial/linux/ci.sh update-run
 
       - name: Tests (unit, window, leak)
         id: tests
@@ -110,24 +125,6 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: bash spikes/gpui-trial/linux/ci.sh planted
-
-      - name: Update proof 2, the old and the new programs
-        id: update-build
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 45
-        run: bash spikes/gpui-trial/linux/ci.sh update-build
-
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
-        with:
-          name: update-debs
-          path: spikes/gpui-trial/linux/out-update/
-          if-no-files-found: warn
-
-      - name: Update proof 2, the update runs (deb refused, deb, AppImage)
-        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
-        timeout-minutes: 30
-        run: bash spikes/gpui-trial/linux/ci.sh update-run
 
       - uses: ./.gitea/actions/job-tmpdir
         if: always()

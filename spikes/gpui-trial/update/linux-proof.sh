@@ -23,6 +23,7 @@ build)
   [ -s "$out/key/k" ] && [ -s "$out/key/k.pub" ] || not_measured "the key pair files are missing"
   node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));c.plugins.updater.pubkey=fs.readFileSync(process.argv[2],"utf8").trim();fs.writeFileSync(f,JSON.stringify(c,null,2))' \
     apps/shell-demo/src-tauri/tauri.conf.json "$out/key/k.pub"
+  export APPIMAGE_EXTRACT_AND_RUN=1  # no FUSE in a container
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$out/key/k")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
   # The bundler's tools, pinned and hash-checked, as CI does (no download of anything unpinned).
   node conformance/ci/tauri-tools.mjs install --bundles appimage --src-tauri apps/shell-demo/src-tauri > "$work/tools.log" 2>&1 || { tail -5 "$work/tools.log"; not_measured "the pinned bundler tools were not installed"; }

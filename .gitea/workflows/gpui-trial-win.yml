@@ -30,9 +30,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .cargo
-            .gitea/actions/job-tmpdir
             conformance/ci
             crates
             apps/dyno/crates/dyno-core/src
@@ -80,16 +77,6 @@ jobs:
           retention-days: 14
 
       # After the uploads, and also when the build failed: a red test does not hold back the program, and the reverse.
-      - name: Tests
-        if: ${{ !cancelled() && steps.shaders.outcome == 'success' }}
-        timeout-minutes: 45
-        run: bash spikes/gpui-trial/windows/ci.sh tests
-
-      - name: First start of the program
-        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
-        timeout-minutes: 5
-        run: bash spikes/gpui-trial/windows/ci.sh start
-
       - name: Update proof 2, the old demo and the new installer
         id: update-build
         if: ${{ !cancelled() && steps.program.outcome == 'success' }}
@@ -112,6 +99,16 @@ jobs:
         if: always()
         timeout-minutes: 10
         run: bash spikes/gpui-trial/windows/ci.sh update-clean
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.shaders.outcome == 'success' }}
+        timeout-minutes: 45
+        run: bash spikes/gpui-trial/windows/ci.sh tests
+
+      - name: First start of the program
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
+        timeout-minutes: 5
+        run: bash spikes/gpui-trial/windows/ci.sh start
 
       - uses: ./.gitea/actions/job-tmpdir
         if: always()

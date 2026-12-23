@@ -90,6 +90,10 @@ case "${1:-}" in
 
   seeds)
     second_only seeds
+    if [ -f linux/seeds-done.txt ]; then
+      say "seeds: not repeated in this run; $(tr -d '\n' < linux/seeds-done.txt)"
+      exit 0
+    fi
     # The window tests 200 times, each with another seed (the way T/runs.sh does it on the Mac).
     bin=$(cargo test --locked --offline --manifest-path app/Cargo.toml --features test-support --test ui --no-run --message-format=json 2> /dev/null \
       | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){try{const m=JSON.parse(l);if(m.executable&&m.target?.name==="ui")console.log(m.executable)}catch{}}})' | tail -1)
