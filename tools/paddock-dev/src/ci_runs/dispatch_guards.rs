@@ -486,15 +486,43 @@ pub(super) fn on_branch(r: &RunInfo, branch: &str) -> bool {
     r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref()) == branch
 }
 
-/// Whether a finished run on main says anything (a cancelled one measured nothing whole).
-fn speaks(r: &RunInfo) -> bool {
-    on_branch(r, "main") && r.finished() && !matches!(r.conclusion.as_str(), "cancelled" | "skipped")
+/// What the night reader does with a nightly run by how the server says it ended: every state the server knows has an arm, and a state it
+/// does not know is unread, never passed over (decision 932 of 2026-12-23, review of 3e13991343: a cancelled night with three red jobs, run 8331,
+/// was dropped before the reader saw it and the green night behind it, 8284, cleared the landing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    /// Read its jobs: red ones hold, a green one is the answer. `success`, `failure` and `cancelled` (a cancelled night's jobs are named
+    /// "not measured", so it is red, and a cancelled night that left no red job tested nothing and is unread).
+    Judge,
+    /// Not finished: red so far when a job has failed (it holds now); nothing red yet says nothing, and the night before speaks.
+    Running,
+    /// By design it did nothing: its own gate ended it (`skipped`). It never clears the night before it.
+    PassedOver,
+    /// A state this code does not know: unread, with its run.
+    Unknown,
 }
 
-/// The night that speaks for main, with its jobs: the newest finished run of nightly.yml on main (a scheduled one when `scheduled`) that
-/// tested something ([`super::tested`]). A night its gate ended is passed over, so it never clears the red night before it; when it has a red
-/// job all the same (the audit does not wait for the gate) and the night behind it is green, it is the one that speaks. `Ok(None)`: none among
-/// the newest runs. A night whose record cannot be read is an error, never green and never passed over (ER-33).
+/// Every conclusion the server is known to give a finished run, for the test that walks through them all.
+#[cfg(test)]
+pub(super) const KNOWN_CONCLUSIONS: [&str; 4] = ["success", "failure", "cancelled", "skipped"];
+
+/// The fate of a run on main by its status and conclusion; the one place that names them.
+pub(super) fn fate(r: &RunInfo) -> Fate {
+    if !r.finished() {
+        return Fate::Running;
+    }
+    match r.conclusion.as_str() {
+        "success" | "failure" | "cancelled" => Fate::Judge,
+        "skipped" => Fate::PassedOver,
+        _ => Fate::Unknown,
+    }
+}
+
+/// The night that speaks for main, with its jobs: the NEWEST nightly run on main (a scheduled one when `scheduled`), and every night is
+/// answered ([`Fate`]): judged, red so far, or unread with its run. A night that tested nothing because its own gate ended it is passed over
+/// by name, so it never clears the red night before it; when it has a red job all the same (the audit does not wait for the gate) and the
+/// night behind it is green, it is the one that speaks. `Ok(None)`: none among the newest runs. A night whose record cannot be read is an
+/// error with its run, never green and never passed over (ER-33).
 pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Option<(RunInfo, Vec<TimedJob>)>, super::nightly_hold::Unread> {
     use super::nightly_hold::Unread;
     use super::tested::{Tested, of_run};
@@ -504,18 +532,45 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
         let p = client.runs_page_where(page, "branch=main").map_err(Unread::of)?;
         let n = p.runs.len();
         for r in p.runs {
-            if !speaks(&r) || !super::nightly_hold::is_a_night(r.workflow()) || (scheduled && r.event != "schedule") {
+            if !on_branch(&r, "main") || !super::nightly_hold::is_a_night(r.workflow()) || (scheduled && r.event != "schedule") {
                 continue;
             }
             // Every failure below names the run it was reading: `nightly-ack --unmeasured --run <id>` is the way out of a night that cannot be judged.
             let at = |why: String| Unread { run: Some(r.id), why };
+            let fate = fate(&r);
+            match fate {
+                Fate::PassedOver => {
+                    skipped += 1;
+                    if skipped >= SKIPPED_NIGHTS {
+                        return Ok(ended_red);
+                    }
+                    continue;
+                }
+                Fate::Unknown => {
+                    return Err(at(format!(
+                        "run {} ended in a state this reader does not know (status {:?}, conclusion {:?})",
+                        r.id, r.status, r.conclusion
+                    )));
+                }
+                Fate::Running | Fate::Judge => {}
+            }
             let jobs = client
                 .timed_jobs(r.id)
                 .map_err(&at)?
                 .ok_or_else(|| at(format!("run {} has no job list", r.id)))?;
             let red = !failed_jobs(&jobs).is_empty();
-            if of_run(client, &r, &jobs).map_err(|e| at(format!("what run {} tested is not measured: {e}", r.id)))? != Tested::Nothing {
+            if fate == Fate::Running {
+                if red {
+                    return Ok(Some((r, jobs)));
+                }
+                continue; // still running with nothing red yet: the night before speaks
+            }
+            let tested = of_run(client, &r, &jobs).map_err(|e| at(format!("what run {} tested is not measured: {e}", r.id)))?;
+            if tested != Tested::Nothing {
                 return Ok(if red { Some((r, jobs)) } else { ended_red.or(Some((r, jobs))) });
+            }
+            if r.conclusion == "cancelled" && !red {
+                return Err(at(format!("run {} was cancelled and tested nothing", r.id)));
             }
             if red && ended_red.is_none() {
                 ended_red = Some((r, jobs));

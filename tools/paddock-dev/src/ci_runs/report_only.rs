@@ -128,13 +128,24 @@ pub fn overdue(markers: &[Marker], today: Date) -> Vec<&Marker> {
 /// a date. A marker is the same one when it is the n-th marker of the same file (file and position, never its reason text, which an edit
 /// could change to hide a move); a marker with no counterpart at the base is new and judged by [`parse_line`] alone.
 pub fn moved(base: &[Marker], now: &[Marker]) -> Vec<String> {
-    let nth = |list: &[Marker], m: &Marker| list.iter().filter(|x| x.file == m.file).take_while(|x| x.line != m.line).count();
-    let mut out = Vec::new();
+    // Identical markers are the same marker whatever their place (a new marker above an old one moves every line below it), so they are
+    // paired first; what is left pairs by position within its file, the base's leftovers in order with this tree's.
+    let mut left: Vec<&Marker> = base.iter().collect();
+    let mut rest: Vec<&Marker> = Vec::new();
     for m in now {
-        let n = nth(now, m);
-        let Some(old) = base.iter().filter(|b| b.file == m.file).nth(n) else {
+        match left.iter().position(|b| b.file == m.file && b.end == m.end && b.reason == m.reason) {
+            Some(i) => {
+                left.remove(i);
+            }
+            None => rest.push(m),
+        }
+    }
+    let mut out = Vec::new();
+    for m in rest {
+        let Some(at) = left.iter().position(|b| b.file == m.file) else {
             continue;
         };
+        let old = left.remove(at);
         if let (End::Until { since: s0, until: u0 }, End::Until { since: s1, until: u1 }) = (&old.end, &m.end)
             && (u1 > u0 || s1 > s0)
         {
@@ -290,6 +301,24 @@ mod tests {
         };
         assert_eq!(moved(&two("2026-12-31"), &two("2027-01-02")).len(), 1);
         assert!(moved(&two("2027-01-02"), &two("2026-12-31")).is_empty());
+        // A new marker above an old one is not a move of the old one (identical markers pair first), and a real move below it is still found.
+        let added_above = |u2: &str| {
+            of_texts(&[(
+                "a.rs".into(),
+                format!(
+                    "// report-only: since 2027-01-01 until 2027-01-05 -- brand new\n// report-only: since 2026-12-23 until 2026-12-30 -- r\nx\n// report-only: since 2026-12-23 until {u2} -- s\n"
+                ),
+            )])
+        };
+        assert!(
+            moved(&two("2026-12-31"), &added_above("2026-12-31")).is_empty(),
+            "a marker added above is no move"
+        );
+        assert_eq!(
+            moved(&two("2026-12-31"), &added_above("2027-01-02")).len(),
+            1,
+            "a real move below it is found"
+        );
     }
 
     /// The markers of a commit are read from git with the one batched reader, and a commit git cannot read is an error, never "no markers".
