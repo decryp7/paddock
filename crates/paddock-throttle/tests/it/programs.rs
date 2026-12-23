@@ -215,7 +215,7 @@ fn a_program_is_named_only_when_the_settings_list_it() {
 fn a_service_has_a_plain_name_and_never_an_address_or_a_token() {
     let token = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
     for bad in [
-        "172.16.1.220",
+        "192.0.2.7",
         "host.example",
         "https://host",
         token,
@@ -248,12 +248,12 @@ fn a_title_is_a_name_and_a_command_a_path_or_an_address_becomes_unnamed() {
     }
     let token = "x a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
     for bad in [
-        "curl -H Bearer 172.16.1.220",
+        "curl -H Bearer 192.0.2.7",
         "./run crates fmt",
         "npm run build",
         "cat /etc/hosts",
         "to host.example",
-        "ask 172.16.1.220",
+        "ask 192.0.2.7",
         "TOKEN=abc",
         "C:\\tools",
         "echo $HOME",
