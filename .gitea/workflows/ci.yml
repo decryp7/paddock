@@ -1762,8 +1762,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # The tool's cache restore comes before any ./dev (job-model check, decision 932 of 2026-12-23: the check blocks).
+      # The tool's cache restore comes before the first ./dev of the job (job-model check, decision 932 of 2026-12-23: the check blocks).
       - uses: ./.gitea/actions/dev-tool-cache
+        if: runner.os == 'Linux'
 
       # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
       - name: Git bash on PATH (Windows)
