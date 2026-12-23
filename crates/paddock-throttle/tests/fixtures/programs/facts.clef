@@ -1,0 +1,4 @@
+{"@t":"2026-12-23T10:00:06.000250Z","V":1,"Event":"reuse","Key":"00000000000000aa","KeyKind":"test-result","Hit":true,"ReusedFrom":"ci-11990-1-crates","Reason":null}
+{"@t":"2026-12-23T10:00:07.000250Z","V":1,"Event":"reuse","Key":"00000000000000bb","KeyKind":"tree","Hit":false,"ReusedFrom":null,"Reason":"no record"}
+{"@t":"2026-12-23T10:00:08.000250Z","V":1,"Event":"service","Service":"package-registry","Tries":2,"DurationMs":1840,"Answer":200}
+{"@t":"2026-12-23T10:00:09.000250Z","V":1,"Event":"build","Program":"cargo","Built":34,"Fresh":null,"FreshWhy":"not offered","FromCache":null,"FromCacheWhy":"not offered","Stale":"source"}

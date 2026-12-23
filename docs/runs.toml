@@ -1,0 +1,35 @@
+# What `./dev` records of the programs a step runs, when one of them counts as hung, and what each is for (ADR 0118, amendment of
+# 2026-12-22; ADR 0131). Read only through tools/paddock-dev/src/runs/settings.rs, which refuses a missing or unknown key.
+# Nothing starts a program through the launcher yet: the values are the contract its parts are built against.
+
+[record]
+# false: the launcher only starts the command, everywhere, and judges nothing. While it is true, a job still records only with
+# DEVKIT_RECORD=1.
+enabled = true
+# How often the machine's state (cores, memory) is written.
+sample_ms = 5000
+
+[judge]
+# "report" writes what the judge found and lets the program go on; "end" also ends it with everything it started.
+mode = "report"
+# No output, processor time, reading or writing for this long: hung. A value comes down only with a measured longest silence here.
+# Measured 2026-12-23 on 4,355 local steps since 2026-12-15 (docs/benchmarks.md, "Longest silence of a heavy step"): 17 were silent for
+# over 5 minutes and 15 of them ended well, the longest after 750 s. The limit was 15 minutes then, and two steps that only waited for
+# cargo's lock were ended at 901 s: the longest silence is not known.
+# Until the judge runs, throttle's own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-throttle/src/quiet.rs.
+step_silence_min = 30
+# Tests: not measured yet. 15 is the limit the test runner has today (C114).
+test_silence_min = 15
+# Processor time (not time) without output, reading or writing: spinning. On macOS it is only reported. The same as paddock_proc::SPIN,
+# which stays for the programs an app starts.
+spin_cpu_min = 15
+
+# What a program is for, by its file name in lower case without `.exe`. The name of a program that is not listed here is not written
+# into a record. A step that starts one of the first four kinds goes through the launcher; `tool` is recorded by name only. These kinds
+# decide only that. A view sums time by the step's own `Kind`: npm installs, builds and tests, and ng, tsc, playwright and vitest run as node.
+[kinds]
+compile = ["cargo", "cargo-clippy", "cargo-xwin", "clippy-driver", "ng", "rustc", "sccache", "tsc"]
+setup = ["npm", "rustup"]
+test = ["cargo-nextest", "playwright", "vitest"]
+installer = ["dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
+tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "throttle"]

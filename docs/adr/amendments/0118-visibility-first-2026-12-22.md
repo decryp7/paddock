@@ -1,6 +1,7 @@
 # Amendment to ADR 0118 (2026-12-22): one launcher records every program, and visibility comes first
 
-- Status: Proposed (decision 908 of 2026-12-22).
+- Status: Proposed (decision 908 of 2026-12-22). Changed 2026-12-23, still Proposed: the contract of the record, the limits of ADR 0131, and one
+  branch with one landing (decisions 921, 928 and 929).
 - Amends: ADR [0118](../0118-one-record-per-ci-job-written-by-one-wrapper-and-read-by-one-accessor.md) sections 1, 2, 4 and 5 (storage, the wrapper's
   reach, local runs, `ci show`, `ci watch`, budgets); the log bundle and tee of ADR [0112](../0112-job-owns-its-processes.md) (WP-14, WP-15); section 7 and WP-13 of ADR
   [0119](../0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md), for a step that succeeds; and the salvage list of decision 440 in the
@@ -9,7 +10,7 @@
   this ADR). From the `run` design of 2026-12-17: 586 (CLEF), 617 to 621 (what is kept, where, how long), 643 (one plan; its new ADR is replaced by 908).
 - Evidence heads (ADR 0091), read 2026-12-22: `origin/main` = `3897f769068481bf912d2174891c08f9cc612182`, `origin/feat/ci-host-sampler` = `36afb26894`,
   `origin/docs/adr-family-logging` = `a03173156d`, `origin/docs/adr-foundation-2` = `f6d627c6de`, and `feat/test-results-artifact` = `143585d7b7`
-  (local only). No claim here is about released code.
+  (local only); read 2026-12-23: `origin/main` = `fec45d056d900523b1818da597fb2b308de15456`. No claim here is about released code.
 - Evidence: landings of runs 11687 (with 11686) and 11693 (with 11692). The full working text with every measurement is
   `design-ci-shim-2026-12-22.md` in the review folder, not in git; this file is what binds.
 
@@ -27,18 +28,76 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    not reach, get `ci step` by hand. No shim on `PATH` in CI: it misses `npm` on Windows (a `.cmd` file) and full paths, and it can turn a green step red.
 2. **It never changes the command's result.** If the recorder can't start, crashes or can't write, the command goes on and the view says "not measured". Records are
    written on a second thread.
-3. **Two forms.** `record.json`, the job's result, stays JSON (built, read by the green verdict). What happens over time is CLEF lines in `programs.clef`: `Event`,
+3. **Two forms.** `record.json`, the job's result, stays JSON (built, read by the green verdict). What happens over time is CLEF lines, a file for each step (`programs-<SpanId>.clef`): `Event`,
    `TraceId`, `SpanId`, `ParentSpanId`, job, step, program, exit, outcome, duration, CPU, idle time, peak memory, bytes read, written and printed, longest quiet stretch, and
    `Key`, `KeyKind`, `ReusedFrom`, `Reason`. All fields are there from the first version. A value that can't be read is `null` with a reason, never 0 (ER-33).
-   The last line counts the lines.
+   The last line counts the lines. The contract below is exact.
 4. **What is never written:** arguments, paths, variables, names of programs that are not ours. In CI the launcher keeps no copy of the output: the server's log is the
    masked copy. On a developer's machine the copy is masked before it is written. A job that can publish or sign gets no launcher and reads "not recorded".
 5. **Storage: the job's artifact, 14 days.** Decisions 620, 621 and 643 are newer than the bucket of 90 days, so `ci-records`, its key and the widening of C141 are dropped
    (WP-8). Sums per landing go to `land-records.jsonl`. Local runs stay in throttle's run folder, 14 days, at most 4 GiB in total, deleted by throttle (ER-51).
 6. **Keys for reuse.** The launcher makes a coarse key itself: commit content, step, settings, system. A tool that knows its inputs (test cache, push check, compile cache,
    installs, planner) appends its key, hit or miss and reason to the file named in `DEVKIT_FACTS_FILE`. The view names repeated work and never skips any.
-7. **Generic.** Names of tools, services, projects and the CI server are settings, not code (ER-62).
-8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the 5 minutes of silence, are ADR 0131's.
+7. **Generic.** Names of tools and projects are settings, not code (ER-62): `docs/runs.toml` says what each program is for. The CI server keeps its one owner,
+   `tools/paddock-dev/src/ci_server.rs`, where another repository names its own by the flag or the variable; a second copy in the settings would be a second
+   source (ER-22). A service has the plain name its tool gives it, never an address.
+8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the limits (30 minutes of silence for a step,
+   15 for a test, 15 minutes of CPU for a spin), are ADR 0131's.
+9. **Recording is off by default.** The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
+   on a tag, in a release's call and in a job that holds a publishing or signing secret. A test holds this before the first `ci step` goes into a shared action.
+
+## The contract of the record
+
+Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
+`tools/paddock-dev/src/runs/settings.rs`. Nothing writes a record yet.
+
+| `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |
+|---|---|
+| `step.start`, `program.start` | `Program`, `Pid`; `step.start` also `CommandSpan`, `Kind` |
+| `step.end`, `program.end` | `ExitCode`, `Signal`, `Outcome`, `EndedBy`, `DurationMs`, `CpuMs`, `IdleMs`, `PeakBytes`, `ReadBytes`, `WrittenBytes`, `OutputBytes`, `LongestQuietMs`, `LastSign`, `Looks`, `LooksNotMeasured`, `Judged`, `JudgeDue`, `JudgeLooks`, `JudgeNotMeasured` |
+| `sample`, every 5 s | `CoresBusy`, `FreeBytes`, `Pressure`, `OtherCores` |
+| `reuse` | `Key`, `KeyKind`, `Hit`, `ReusedFrom`, `Reason` |
+| `service` | `Service`, `Tries`, `DurationMs`, `Answer` |
+| `build` | `Program`, `Built`, `Fresh`, `FromCache`, `Stale` |
+| `record.end` | `Lines`, `Dropped` |
+
+- **Version and strictness.** Every line carries `V`, now 1. A file of another version is refused as a whole, naming both versions. An unknown event or key, a
+  missing key or a wrong value refuses the line, and its step is not whole. Skipping unknown keys was the other choice: then a misspelled key reads as
+  "not measured" for ever. The price: a new key raises `V`, and records up to 14 days old need the tool of their commit, unless the reader keeps the older version.
+- **One launcher, one step, one file:** `<folder>/<TraceId>/programs-<SpanId of the step>.clef` (`file_of`), made new and never appended to. So a launcher inside another
+  (`ci step -- ./dev ci run`) or beside it never writes into a file of another. `TraceId` begins and ends with a letter or digit, so it is a plain folder name on every system.
+  **A span is made only from a process** (`Span`): `<pid>-<start in µs>` for a program, with `-<n>` for the n-th step of the launcher that is this process. The reader refuses any other span, and a program whose
+  `Pid` is not its span's. A `step.start` names the process of its command the same way (`CommandSpan`). A second launcher with the same span finds the file there, runs its command and records nothing.
+- **A run is the folder of its `TraceId`** (`read_folder`): all its files, no other folder, so what an earlier job left is never read. A bad file is named and hides no other. The reader takes
+  at most 256 files and 64 MiB a run and says how many it left. **Clean-up of old run folders:** `job-record` in CI, which removes its own after the upload and any older than 14 days beside it;
+  `./dev disk clean` on a developer's machine, by the folder's entry in `docs/kept-folders.toml`. Both come with the launcher (part B), which is the first to make the folder.
+- **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
+  of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no
+  trace, so a view compares the steps with the job's list.
+- **A program in two files is counted once.** An outer launcher also sees what the inner one started, under the same `SpanId`; the innermost whole step has it (`RunRecord::programs`), and the command of a
+  step is that step, not a program of the one around it. How deep a step is comes from every file whose place can be read, also a cut one. On Linux two launchers can read boot times one second apart, so equal pids whose
+  starts differ by exactly that are one program. The numbers of a `step.end` cover everything below that step, so steps inside one another are never added up.
+- **Not read is `null` with `<Key>Why`,** one of six words: `not offered`, `not allowed`, `gone before a look`, `still running`, `switched off`, `reading failed`. The word list is closed,
+  so no path or message gets in this way.
+- **Names.** `Program` is a file name listed in `docs/runs.toml`; one function makes it (`Program::of`) and writes `other` for the rest. `Service` and `KeyKind` are lower-case
+  words with hyphens and no dot, so never an address. `Step` is the name given to the launcher, never the command; `Job` is the job's name. Both are text a person wrote: a word with
+  the marks of a command, a path, an address or a setting, or over 32 characters, becomes `?` (`Build ./dev` is `Build ?`), and `unnamed` stands for a title of which no word is left. A view sends the names of the
+  job's list of steps through the same function (`Title::given`) before it compares; two steps can then have one title. The type cannot know a short secret in plain words.
+- **Kind** of a step, given by its caller: `setup`, `compile`, `test`, `check`, `installer`, `other` (also when nothing was given). A view sums time by it, not by the program: `npm`
+  installs, builds and tests.
+- **Outcomes:** `ok` (code 0), `failed` (another code, or a signal), `not known` (it ended and nobody could read how, as below the step's command on some systems), `cancelled`,
+  `ended with its step` (the step had failed), `ended by judge`, `released` (still running). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence`, `spin` or
+  `waiting`, also when the judge only reports. **`waiting`** is silence over the limit with a proof that still holds at the look: throttle's own status says the program waits in its queue, or the last thing it printed is
+  cargo's "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It never ends a program; the job's own limit ends a wait that never does.
+- **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse`, `service` or `build` lines without place (`TraceId` to `Step`); the launcher
+  adds the place and counts a refused line, and each one past 2 MiB, in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
+  `switched off`, `fresh on purpose`.
+- **Why a build took longer** is in `build` and the samples: how many packages cargo began to build (`Built`, failed ones included), how many were fresh, how many compiler calls the compiler cache answered (`FromCache`), and why the first built one was not fresh (`source`, `dependency`, `settings`, `environment`,
+  `not built before`, `other`, `nothing`), beside the cores other programs used. cargo prints a line for each package it builds; the fresh ones and the reason only with `--verbose`, or `fresh` in its
+  JSON messages. What was not asked for is `null` with `not offered`. `nothing` stands exactly when no package was built; any other pair is refused.
+- **Bounds:** 2 MiB a file, 4 KiB a line. Beside the room for `step.start`, `step.end` and `record.end`, programs have six eighths of a file, samples one (more than an hour, one every 5 s) and facts one (`Room`). The
+  start of a program keeps the room for its end, so an end is written exactly when its start was, however late it comes. What does not fit is counted in `Dropped`, also an end whose start was left out:
+  `Lines` and `Dropped` together are everything that was offered. The launcher asks before it hands a line to its writer, so nothing gets lost after that.
 
 ## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
 
@@ -56,7 +115,7 @@ Decision 440 salvages WP-13 to WP-16 from the local branch `feat/adr0112-wp1-own
 | WP-13 file sink, common fields, ids | still salvaged under 440; its three `PADDOCK_LOG_*` ids become `DEVKIT_RUN_ID` and `DEVKIT_PARENT_ID` | 0.5, stays in 440 |
 | WP-14 output tee | not salvaged: decision 4. Its masking code and tests (multi-line values, values masked before a cut) are the start of step 3 | 0.5, leaves 440 |
 | WP-15 log bundle, merged view, upload | not salvaged: decision 5 and `runs log` | 0.75, leaves 440 |
-| WP-16 log schema, generated check | still salvaged under 440, with the fields of this text; `programs.clef` is checked by it when it lands, by step 2's tests until then | 1.25, stays in 440 |
+| WP-16 log schema, generated check | still salvaged under 440, with the fields of this text; the record of the programs is checked by it when it lands, by step 2's tests until then | 1.25, stays in 440 |
 
 **No hour counts twice.** The 1.25 days of WP-14 and WP-15 and the 0.5 day of 0119 WP-13 leave the 17.5 to 19.5 days of decision 439, because steps 2 to 4 do that work.
 That estimate gave the CI part only as a wide guess (3 to 5 days), so the new sum is a guess too: about 15.75 to 17.75.
@@ -89,13 +148,26 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 | 8. Reuse facts, outside services, what was skipped | 10 | the same step twice shows as repeated; one changed input does not; a sample repository in CI |
 | 9. How it ended and by whom, growth, run id in app logs | 4 | – |
 | 10. The other steps | 12 | the unwrapped-step check of 0118 section 6, id by `./dev check new-id --reserve` |
-| 11. The judge: report-only, then enforcing | 8 | a slow healthy program under load: 0 ended |
+| 11. The judge: reports in the trial runs, ends when it lands | 8 | a slow healthy program under load: 0 ended |
 | 12. Delete `pre_push/stall.rs` and `history.rs` | 4 | – |
 | 13. The test watcher (836) | 18 | its own plan |
 | 14. C201 reads product code | 8 | C201, held on `feat/clock-verdict-check` |
 
 About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the independent review added 10. These hours replace WP-5, 6, 8, 9, 11 and 12 of 0118; WP-3, 7, 10,
-15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main. A blocking check starts with zero findings (ER-41).
+15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main, which comes with this change. A blocking check starts with zero findings (ER-41).
+
+**One branch, one landing** (decisions 928, 929; the full version, 921). All steps are built by two people on `feat/ci-shim` and land once:
+
+| Order | Steps | What it proves before the next |
+|---|---|---|
+| The contract above | | types, samples and refusals |
+| `runs why`, seen before; launcher and recorder on three systems at once | 1, 5; 2, 6 | same results, exit codes and bytes as on main |
+| Facts and a sample repository; this Mac; the other CI steps with the check for unwrapped ones | 8; 3, 4, 7, 9; 10 | masking, jobs with credentials |
+| Product code read by C201; the register of known helpers (WP5 of 836) | 14; new | the compile cache server is measured too |
+| The judge and the test watcher, last, on a branch of their own; the old judges and fixed limits go | 11, 12; 13 | full runs with no healthy program judged hung, then ending is switched on before the landing |
+
+So there is no week of report-only on main; trial runs on the branch take its place, and nothing waits for a run after the landing. If the judge does not prove itself, its branch
+stays out, `stall.rs` and `history.rs` stay, and the rest lands. With the register, the trials and the reviews the estimate is 149 to 171 hours.
 
 ## What it takes from other texts
 
@@ -103,7 +175,7 @@ About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the i
 |---|---|---|
 | 0112 | log fields, masking, view in time order; its tee and log bundle are replaced | the job as a fixture, its ledger and clean-up, the log schema |
 | 0055 (branch, Proposed) | stable event names; a missing end means "did not end"; readers never guess. `EventId` in the landing's events becomes `SpanId` | the app half, written anew when an app is active; it is not brought to review |
-| 0131 (branch, Proposed) | the definition of progress and its values | everything; nothing in it is changed |
+| 0131 (Proposed, on main with this change) | the definition of progress and its limits | everything; its limits changed on 2026-12-23, with their measurement there |
 | 0119 | the job's `Scope` around every command and the list of ended processes (WP-13), changed for a step that succeeds | everything else: held starts, lifetimes, the ban on others |
 
 ## Common practice (ER-37)
@@ -114,5 +186,5 @@ left out: one user, private code. Judging by CPU and I/O goes beyond them, becau
 
 ## Open
 
-- Silence per step: 5 minutes (ADR 0131) or 30. A healthy `npm ci` printed nothing for 331 s; whether it also showed no CPU and I/O is not known. Step 2 measures it.
+- The limits of ADR 0131 (30 and 15 minutes) are Proposed. The recorder measures the longest silence of every step and test; they come down with that number.
 - The CI bucket `ci-records` and its keys can be removed by the user; no code on main reads or writes it.

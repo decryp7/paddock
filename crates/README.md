@@ -2157,7 +2157,7 @@ declared data are passed in; no file or process I/O), `publish = false`.
 The core of `throttle`, moved out of `tools/throttle` with every behaviour intact so that a second program can take a slot through
 the same code. Library name `paddock_throttle`; modules as in the tool's README (`lock` and `core` admission and the pure slot rule,
 `slotfile` the kernel locks, `gate` load, `runner` the run, `hang` and `waitfor` the stall and queue detectors, `log` and `capture` the
-logs, `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
+logs, `programs` the record of the programs a step ran (types and strict reader; ADR 0118's amendment of 2026-12-22), `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
 clock, fake process table and fake load. No Tauri, no feature flags.
 
 ## `paddock-shim` (user decision 77, 2026-11-26)

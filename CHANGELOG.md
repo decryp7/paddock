@@ -8,6 +8,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 - A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.
 
+### The record of the programs a CI step runs: its contract (ADR 0118, amendment of 2026-12-22; ADR 0131, both Proposed)
+
+- `paddock_throttle::programs`: the types of a step's record (`<folder>/<TraceId>/programs-<SpanId>.clef`, one file for each launcher) and of the
+  facts file, and a strict reader of a run. Another format version, an unknown key or a missing one is refused by name; a step with a missing
+  line, or a program without its start or end, is not whole. Nothing writes a record yet.
+- `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
+  (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
+
 ### `@decryp7/paddock-ui`: the live feed and the assistant retry a failed read (ADR 0058, rollout step 3)
 
 - `withLiveFeed`: a failed listen or snapshot is tried again on its own (after 2 s, 4 s and 8 s, then every 15 s) while the error and its Retry
