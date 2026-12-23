@@ -30,12 +30,14 @@ shell_lock_take() {
   exec 9>&-
   # The real `exec` is a plain command, never part of an `if` or `&&` condition: dash then drops its redirection after the test.
   _sl_ok=0
+  # probe-quiet: a file that cannot be opened is the answer 2, which the caller names in its own warning
   (exec 9>>"$1") 2>/dev/null && _sl_ok=1
   if [ "$_sl_ok" = 1 ]; then exec 9>>"$1"; fi
   umask "$_sl_um"
   [ "$_sl_ok" = 1 ] || return 2
   _sl_rc=0
   # exit 1 is busy, any other failure (no perl, no flock in it) is "cannot be used here"
+  # probe-quiet: both are answers, which the caller names in its own warning
   perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2;
     for (0 .. $ARGV[0] * 10) { flock($f, LOCK_EX | LOCK_NB) and exit 0; exit 2 unless $!{EWOULDBLOCK} || $!{EAGAIN}; select(undef, undef, undef, 0.1) }
     exit 1' "$_sl_n" 2>/dev/null || _sl_rc=$?

@@ -67,7 +67,7 @@ log_event() {
 
 # The one kernel lock of the shell scripts (scripts/shell-lock.sh), found beside this script: in the repository, and in the installed
 # folder, where `./dev hooks install-launcher` puts both. A launcher without it goes on without the lock, with the warning below.
-here=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || here=""
+here=$(cd "$(dirname "$0")" && pwd) || here=""
 # probe-quiet: a launcher installed without its helper goes on without the lock; the caller's warning names it
 if [ -r "$here/shell-lock.sh" ]; then . "$here/shell-lock.sh"; else shell_lock_take() { return 2; }; fi
 lock_secs=${RUN_LATEST_LOCK_SECS:-2} # digits; the helper reads anything else as 2 and `08` as 8
@@ -118,9 +118,9 @@ fill() { # export the folder at $tree into $cache/$tree: temporary folder, then 
   tmp=$(mktemp -d "$cache/.tmp.XXXXXX") || return 1
   # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
   if git -C "$repo" archive "$tree" 2>/dev/null | tar -x -C "$tmp" 2>/dev/null && [ -n "$(ls -A "$tmp")" ]; then
-    # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
     # Without the lock (no perl) two calls can fill at once: `mv` of a folder onto an existing folder moves it *inside*, so what is
     # left of our temporary folder in the export is removed, whichever call renamed first.
+    # probe-quiet: a fallback chain; a failure takes the next source and the one warning line at the end says what was used
     mv "$tmp" "$cache/$tree" 2>/dev/null || { rm -rf "$tmp"; [ -d "$cache/$tree" ]; }
     rm -rf "${cache:?}/$tree/${tmp##*/}"
   else rm -rf "$tmp"; return 1; fi
