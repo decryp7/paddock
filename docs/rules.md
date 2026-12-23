@@ -424,38 +424,11 @@ every open origin branch), which replaces every citation and sets the rule field
     tested, and `--gates` forces them on. WebKit legs run only in the nightly, on a tag and on a manual `ci.yml` run with `webkit`: a release
     workflow's manual dispatch (a rule 54 run) no longer asks for it (`dyno-`, `pitwall-` and `spotter-release.yml` had `webkit: dispatch`), so it
     builds installers and leaves the testing to the train's run (user decision 382, 2026-12-11).
-    (a6) **The demos' installers are built in the counting `ci.yml` run (decision 784 (e) of 2026-12-19).** An app whose `paddock.ci.json`
-    has a `bundle` block (its runners, bundle kinds and sidecars; no app is named in the tool) has its installers built by `ci.yml`'s
-    `bundle <app> (<os>)` job, which runs the `bundle-app` action beside the tests and takes no secret. The planner decides per app, for
-    the exact `base..head`: **due** when the change reaches **the app itself** (its code, a shared crate or a UI package it builds from, its
-    contract, its package manifest, its Tauri capabilities: the installers hold that code, so (a0) keeps building them), or what the
-    installers are made from (the generic inputs `app-installers`, `installer-npm-tree` and `installer-build-image` of
-    [docs/repo-graph.toml](repo-graph.toml): the Tauri configurations, icons, the bundler manifest, lockfile and build script, the sidecar,
-    the installer hooks, the root npm manifest and lockfile, the CI image; the `bundle-app` action, `scripts/demo/bundle.sh` and the `bundle`
-    job itself), **or whenever the plan is everything**, which includes a model that could not be read; the planner never answers "not due"
-    when it cannot decide. A change that reaches neither the app nor its installers (the dev tool, docs) pays nothing extra; a conformance source still counts as a release path, through the `keychain` action (a release action of docs/repo-graph.toml that runs the conformance tool), as it does for every release path today: narrowing that is a decision of its own.
-    A run that builds none (a member run, a tag run of `ci.yml`, an app's own release gate) records that once as `none`, which `landing-held`
-    refuses, never as a per-app "not due". Which apps are judged comes from [docs/ci-rule54.toml](ci-rule54.toml) (`phase_apps` and `release_preparation`);
-    when that is empty the scope line says "judges no installer" instead of a silent nothing. The scope line carries a `bundles` record with the
-    head commit (one entry per wanted app: due, or not due with the reason). `./dev ci landing-held` refuses a green run unless that record
-    names the commit that lands, has an entry for each wanted app, and, for each due app, the run expected its `bundle` legs, which the run
-    verdict has shown ran (a skipped, cancelled or missing leg is not held). A failed-only rerun reruns the failed leg and its record is read
-    from the run's own line, never from another commit's. A member run (a dispatch with a base) builds none; the landing run of the final head
-    does. The nightly builds the bundles of the apps it plans through the same job (nothing is published), and a red one stops the line (rule 63);
-    while the demos are out of the nightly (`nightly_demos = false`, decision 907 of 2026-12-22) theirs are built by the landing that reaches them and by their release only.
-    The demos' `keychain` job is not repeated: `ci.yml`'s `c99` job, whose input `c99-reads` covers `apps/**/Cargo.toml`, the `src-tauri`
-    capabilities and the code C99 reads, runs C99 over the whole repository whenever any of them changes, so the demos' own keychain job
-    would judge the same input twice. The tag path is unchanged: `<app>-v*` runs the gates, then the bundles, then the release. The
-    demos' rule 54 dispatch, its throwaway ref and the `gates` input are gone; products keep (a1) to (a5) (decision 731 unchanged).
-    (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
-    [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
-    apps only (`shell-demo`, `workbench-demo`); the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
-    failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
-    applies to the demos alone and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
-    switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
-    security tests run in the push and member gates when a shared input they read changes (user decision 447; BUILT(leg) does not count as built;
-    it widens decision 270's text-audit mechanism). The ADRs that assumed a product release build per train or member are named in
-    [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
+    (a6) **The demos' installers are no longer built (23 December 2026: the move to GPUI).** It replaces decision 784 (e): the `bundle` job of
+    `ci.yml`, its action and script, the demos' release workflows and the run's installer record are gone, and no landing asks for a demo's
+    installers. Their source stays under `apps/`. `phase_apps` in [docs/ci-rule54.toml](ci-rule54.toml) is empty, so while the foundation
+    phase is set rule 54 asks no app; the products' installers, release workflows and tags are unchanged.
+
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
