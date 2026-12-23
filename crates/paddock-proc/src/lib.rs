@@ -84,7 +84,7 @@ pub mod statewait;
 mod supervised;
 mod sys;
 mod tree;
-pub mod usage;
+mod usage;
 mod waited;
 mod warm;
 mod watch;
