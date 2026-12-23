@@ -12,6 +12,10 @@ target="$(cygpath -u "$temp")/cargo-target"
 tools="$target/.tauri"
 id=net.decryptology.paddock-shell-demo
 say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
+winps() { # winps <what>: the processes of this proof (pid, parent, name, command line), with the windows that have a title
+  say "$1: processes (pid ppid name command line): $(powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -match 'setup|nsis|nsu|msiexec|paddock|shell-demo|uninstall' } | ForEach-Object { \$_.ProcessId.ToString() + ' ' + \$_.ParentProcessId.ToString() + ' ' + \$_.Name + ' ' + \$_.CommandLine }" 2>&1 | tr -d '\r' | tr '\n' '|' | cut -c1-1200)"
+  say "$1: windows with a title: $(powershell -NoProfile -Command "Get-Process | Where-Object { \$_.MainWindowTitle } | ForEach-Object { \$_.ProcessName + ' / ' + \$_.MainWindowTitle }" 2>&1 | tr -d '\r' | tr '\n' '|' | cut -c1-500)"
+}
 not_measured() { echo "::error::NOT MEASURED: $1"; exit 6; }
 uninstall_key='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 entries() { reg query "$uninstall_key" /s /f "Paddock Shell Demo" 2> /dev/null | grep -c 'DisplayName' || true; }
@@ -94,12 +98,17 @@ run)
   "$main" --update-now > "$work/old-run.log" 2>&1 < /dev/null &
   for _ in $(seq 240); do [ -s "$data/trial.log" ] && break; sleep 1; done
   sleep 3
+  if [ ! -s "$data/trial.log" ]; then
+    winps "after the wait for the new program"
+    for f in "$(site)"/logs/*; do [ -f "$f" ] && say "log $f, errors and install lines: $(grep -iE 'install|update|fail|error' "$f" 2> /dev/null | tail -n 12 | cut -c1-260 | tr '\n' '|' | cut -c1-1800)"; done
+  fi
   check "the new program wrote its first line" '[ -s "$data/trial.log" ]'
   check "the changed setting's file is still in the same data folder" '[ -f "$data/canary.txt" ]'
   check "exactly one uninstall entry" '[ "$(entries)" = 1 ]'
   say "files of the program folder: $(ls "$(site)" | tr '\n' ' ')"
   check "no file of the old version stays (no old agent or resources)" '[ -z "$(ls "$(site)" | grep -i "agent")" ]'
   say "the old program's log, last lines: $(tail -n 6 "$work/old-run.log" | tr '\n' '|' | cut -c1-600)"
+  for f in $(find "$APPDATA/$id" "$LOCALAPPDATA/$id" -maxdepth 2 -name updates.json 2> /dev/null); do say "updater record $f: $(tr '\n' ' ' < "$f" | cut -c1-600)"; done
   say "feed requests: $(tr '\n' '|' < "$work/server.log" 2> /dev/null | cut -c1-500)"
   say "the old program's lines about the update: $(grep -m20 -iE 'update|signature|install|failed|panick' "$work/old-run.log" 2> /dev/null | tr '\n' '|' | cut -c1-900)"
   stop_server

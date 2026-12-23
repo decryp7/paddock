@@ -62,6 +62,7 @@ if [ "$fail" -ne 0 ]; then
   echo "--- pkexec stand-in log (each call and its exit code):"; sed -n '1,20p' "$PKEXEC_LOG" 2> /dev/null | cut -c1-300
   echo "--- log files under the home:"; find "$HOME" -name '*.log' -type f 2> /dev/null | sed -n '1,10p'
   for f in $(find "$HOME" -name '*.log' -type f 2> /dev/null | sed -n '1,3p'); do echo "--- $f"; sed -n '1,40p' "$f" | cut -c1-300; done
+  for f in $(find "$HOME" -name 'updates.json' -type f 2> /dev/null | sed -n '1,3p'); do echo "--- $f (the updater's record, with the reason of a failed install)"; cut -c1-1500 "$f"; echo; done
   echo "--- data folder:"; ls -la "$data" 2> /dev/null | cut -c1-160
   echo "--- install folder: $(dpkg -L paddock-shell-demo 2> /dev/null | sed -n '1,40p' | tr '\n' ' ')"
   echo "--- dpkg status: $(dpkg -s paddock-shell-demo 2> /dev/null | sed -n 's/^Version: //p;s/^Status: //p' | tr '\n' ' ')"
