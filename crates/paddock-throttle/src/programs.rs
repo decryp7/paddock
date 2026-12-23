@@ -9,8 +9,12 @@
 //!   measured" for ever. A new event or key raises [`V`].
 //! - **A value that could not be read is `null` with its reason** in `<Key>Why`, one of [`Unread`]; never 0 (ER-33). `null` without a reason
 //!   is itself an answer and stands only in `Job`, `ParentSpanId`, `Signal`, `EndedBy`, `ReusedFrom` and `Reason`.
-//! - **Never in a line:** arguments, paths, variables. The types hold no place for them: a [`Name`] has no separator, a [`Key`] is a hash, a
-//!   reason comes from a closed list. A program whose name the settings do not list is written as [`OTHER`].
+//! - **Never in a line:** arguments, paths, variables. A program is written only through [`Program::of`], which knows the settings' list and
+//!   writes [`OTHER`] for the rest; a [`Slug`] holds no dot, so no address; a [`Key`] is a hash; a reason comes from a closed list. `Job` and
+//!   `Step` are text a person wrote: a [`Title`] refuses the marks of a command, a path or an address, but it cannot know a secret word, so
+//!   a step's title is the name given to the launcher, never its command ([`Title::given`]).
+//! - **The size is bounded by dropping, never by refusing** ([`Room`]): a step has a share of the file, and only the lines of its programs,
+//!   samples and facts are left out, counted in `Dropped`.
 
 mod keys;
 pub mod read;
@@ -23,13 +27,14 @@ use std::fmt;
 pub const FILE: &str = "programs.clef";
 /// The format version, the key `V` of every line.
 pub const V: u64 = 1;
-/// The largest record a reader takes. A writer near it leaves out everything but starts, ends and `record.end`, and counts the rest in
-/// `Dropped`.
+/// The largest record a reader takes. A writer keeps below it with [`Room`].
 pub const MAX_BYTES: usize = 2 << 20;
 /// The longest line, its line break not counted.
 pub const MAX_LINE: usize = 4096;
 /// The program name written for a program the settings do not list.
 pub const OTHER: &str = "other";
+/// The title written when a step or job was given none, or one a [`Title`] cannot hold.
+pub const UNNAMED: &str = "unnamed";
 
 /// `1` switches the recording on. Unset or anything else: the launcher only starts the command.
 pub const RECORD_VAR: &str = "DEVKIT_RECORD";
@@ -148,6 +153,9 @@ words! {
         Ok = "ok",
         /// Another exit code, or a signal nobody here sent.
         Failed = "failed",
+        /// It ended, and nobody could read how: a program below the step's command, on a system that tells its exit code only to the
+        /// program that started it.
+        NotKnown = "not known",
         /// Ended because the run was cancelled (`EndedBy` `cancel`).
         Cancelled = "cancelled",
         /// Ended because its step had failed (`EndedBy` `failed step`).
@@ -163,11 +171,43 @@ impl Outcome {
     /// Who ended it (`EndedBy`); `None` when it ended by itself or still runs.
     pub fn ended_by(self) -> Option<&'static str> {
         match self {
-            Outcome::Ok | Outcome::Failed | Outcome::Released => None,
+            Outcome::Ok | Outcome::Failed | Outcome::NotKnown | Outcome::Released => None,
             Outcome::Cancelled => Some("cancel"),
             Outcome::SteppedDown => Some("failed step"),
             Outcome::EndedByJudge => Some("judge"),
         }
+    }
+
+    /// Whether a program that left `left` behind can have ended this way. The reader refuses the rest, so a result nobody read is never
+    /// shown as good or bad (ER-33).
+    pub fn fits(self, left: Left) -> bool {
+        let still = matches!(left, Left::Unread(Unread::StillRunning));
+        match self {
+            Outcome::Ok => left == Left::Code(0),
+            Outcome::Failed => !matches!(left, Left::Code(0) | Left::Unread(_)),
+            Outcome::NotKnown => matches!(left, Left::Unread(_)) && !still,
+            Outcome::Released => still,
+            // Ended from here: whatever it left, it does not run any more.
+            Outcome::Cancelled | Outcome::SteppedDown | Outcome::EndedByJudge => !still,
+        }
+    }
+}
+
+words! {
+    /// What a step is for, as its caller says (`Kind`): a view sums time by it. The program cannot tell, `npm` installs, builds and tests.
+    Work {
+        /// Fetches or installs what the work needs.
+        Setup = "setup",
+        /// Builds code.
+        Compile = "compile",
+        /// Runs tests.
+        Test = "test",
+        /// Judges code without running it: lint, format, a gate.
+        Check = "check",
+        /// Packs an installer.
+        Installer = "installer",
+        /// Anything else, and a step whose caller said nothing.
+        Other = "other",
     }
 }
 
@@ -189,10 +229,64 @@ words! {
     }
 }
 
+/// The lines a step always writes: `step.start`, `step.end` and `record.end`, each as long as a line can be.
+const OWN: usize = 3 * (MAX_LINE + 1);
+/// The steps of one file whose own lines always have room.
+pub const STEPS: usize = 40;
+
+/// What one step may still write. Its own three lines always fit; the lines of its programs, its samples and its facts are left out when
+/// its share is used, and the launcher counts them in `Dropped`. So a step that starts thousands of programs loses some of them, never
+/// its result, and takes no room from the steps after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Room {
+    share: usize,
+    programs: usize,
+}
+
+impl Room {
+    /// The room of a step whose record begins after `file` bytes: half of what is free beside the own lines of [`STEPS`] steps. `None`
+    /// when not even its own lines fit: the step is then not recorded.
+    pub fn after(file: usize) -> Option<Room> {
+        (file + OWN <= MAX_BYTES).then(|| {
+            let share = MAX_BYTES.saturating_sub(STEPS * OWN + file) / 2;
+            // Programs stop first, so that samples and facts go on.
+            Room {
+                share,
+                programs: share / 4 * 3,
+            }
+        })
+    }
+
+    /// Whether this line is written. Asked once for each line; `text` is [`Line::text`].
+    pub fn takes(&mut self, event: &Event, text: &str) -> bool {
+        let size = text.len() + 1;
+        let program = match event {
+            Event::StepStart(..) | Event::StepEnd(_) | Event::RecordEnd { .. } => return true,
+            Event::ProgramStart(_) | Event::ProgramEnd(_) => size,
+            Event::Sample(_) | Event::Fact(_) => 0,
+        };
+        let fits = size <= self.share && program <= self.programs;
+        if fits {
+            self.share -= size;
+            self.programs -= program;
+        }
+        fits
+    }
+}
+
+/// What a launcher writes before its first line into a file whose last byte is `last`: a line break when an earlier launcher was ended in
+/// the middle of a line, so that the broken line stays that step's.
+pub fn before_first_line(last: Option<u8>) -> &'static str {
+    match last {
+        None | Some(b'\n') => "",
+        Some(_) => "\n",
+    }
+}
+
 /// A reading: the value, or why there is none.
 pub type Reading<T> = Result<T, Unread>;
 
-/// A checked piece of text: the type, what it accepts, its longest form.
+/// A checked piece of text: the type, its longest form, what it accepts.
 macro_rules! text {
     ($(#[$m:meta])* $name:ident, $max:literal, $ok:expr) => {
         $(#[$m])*
@@ -201,8 +295,8 @@ macro_rules! text {
         impl $name {
             /// The text, when it is one this type accepts.
             pub fn new(text: &str) -> Option<$name> {
-                let ok: fn(char) -> bool = $ok;
-                (!text.is_empty() && text.chars().count() <= $max && text.chars().all(ok)).then(|| $name(text.into()))
+                let ok: fn(&str) -> bool = $ok;
+                (!text.is_empty() && text.chars().count() <= $max && ok(text)).then(|| $name(text.into()))
             }
             /// The text.
             pub fn as_str(&self) -> &str {
@@ -214,19 +308,83 @@ macro_rules! text {
 
 text! {
     /// An id: `TraceId`, `SpanId`, `ParentSpanId`, `ReusedFrom`. ASCII letters, digits, `.`, `_`, `-`.
-    Id, 128, |c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+    Id, 128, |t| t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 text! {
-    /// The name of a program file, a kind of key or a service: no separator, so never a path or an address.
-    Name, 64, |c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')
+    /// The plain name of a service or a kind of key: lower-case words with hyphens, each begins with a letter and has at most 20
+    /// characters. No dot, so no address; no long word, so no token.
+    Slug, 64, |t| t.split('-').all(|w| w.len() <= 20
+        && w.starts_with(|c: char| c.is_ascii_lowercase())
+        && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
 }
 text! {
-    /// A job's or a step's title, as the workflow writes it.
-    Title, 200, |c| !c.is_control()
+    /// A job's or a step's title: words of at most 32 characters with the marks of a sentence. A command, a path, an address, a file
+    /// name or a setting is refused by its marks, and a token by its length.
+    Title, 200, |t| t.split(' ').all(title_word)
 }
 text! {
     /// The hash of a result's inputs, lower-case hexadecimal.
-    Key, 128, |c| matches!(c, '0'..='9' | 'a'..='f')
+    Key, 128, |t| t.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+/// Whether a word may stand in a [`Title`]. A dot or a colon only ends a word (`172.16.1.1`, `host.net` and `http://` do not pass), and a
+/// slash stands only between digits (`2/3`).
+fn title_word(word: &str) -> bool {
+    let plain = word.trim_end_matches(['.', ':', ')', ',']);
+    let chars: Vec<char> = plain.chars().collect();
+    let digit = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_some_and(char::is_ascii_digit)
+    };
+    word.chars().count() <= 32
+        && !plain.starts_with('-')
+        && chars.iter().enumerate().all(|(i, c)| match c {
+            '/' => digit(i.checked_sub(1)) && digit(Some(i + 1)),
+            c => {
+                c.is_alphanumeric()
+                    || matches!(
+                        c,
+                        '-' | '_' | '+' | '&' | '\'' | '#' | '%' | '(' | ')' | ','
+                    )
+            }
+        })
+}
+
+impl Title {
+    /// The title of a step or a job: the name it was given, [`UNNAMED`] when it was given none or one that does not fit. Never the
+    /// command in its place.
+    pub fn given(name: Option<&str>) -> Title {
+        name.and_then(Title::new)
+            .unwrap_or_else(|| Title(UNNAMED.into()))
+    }
+}
+
+/// A program as a line names it. [`Program::of`] is the only way to make one, so a name the settings do not list is never written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Program(String);
+
+impl Program {
+    /// The program with this file name (`Cargo.EXE` is `cargo`): its name when `listed` knows it, else [`OTHER`].
+    pub fn of(file_name: &str, listed: impl Fn(&str) -> bool) -> Program {
+        let low = file_name.to_ascii_lowercase();
+        let name = low.strip_suffix(".exe").unwrap_or(&low);
+        Program::read(name)
+            .filter(|p| listed(p.as_str()))
+            .unwrap_or_else(|| Program(OTHER.into()))
+    }
+
+    /// The name in a line. The reader cannot know the writer's list; it holds the form.
+    fn read(name: &str) -> Option<Program> {
+        let ok = |c: char| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '+')
+        };
+        ((1..=64).contains(&name.len()) && name.chars().all(ok)).then(|| Program(name.into()))
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// An amount with two decimals (`3.25`), kept in hundredths so that a line reads back as it was written.
@@ -244,15 +402,15 @@ pub struct Place {
     pub parent: Option<Id>,
     /// The CI job; `None` outside CI.
     pub job: Option<Title>,
-    /// The step.
+    /// The step, by the name given to the launcher ([`Title::given`]).
     pub step: Title,
 }
 
 /// The start of a step or a program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    /// The program's file name, without `.exe`; [`OTHER`] when the settings do not list it.
-    pub program: Name,
+    /// The program.
+    pub program: Program,
     /// Its process id, for a reader of the machine's own logs; never something to act on (rule 53).
     pub pid: u32,
 }
@@ -347,7 +505,7 @@ pub struct Reuse {
     /// The hash of the inputs.
     pub key: Key,
     /// Which kind of key: two keys are compared only within one kind. `tree` is the launcher's own coarse one.
-    pub kind: Name,
+    pub kind: Slug,
     /// Whether there was a result, and from where, or why not.
     pub answer: ReuseAnswer,
 }
@@ -365,7 +523,7 @@ pub enum ReuseAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
     /// The service, by the plain name the tool gives it (`package-registry`), never an address.
-    pub service: Name,
+    pub service: Slug,
     /// How often it was asked.
     pub tries: u32,
     /// How long all tries took.
@@ -420,9 +578,9 @@ pub struct FactLine {
 /// What happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// `step.start`: the first line of a step's record.
-    StepStart(Start),
-    /// `step.end`.
+    /// `step.start`: the first line of a step's record, with what the step is for.
+    StepStart(Start, Work),
+    /// `step.end`: the last line before `record.end`.
     StepEnd(End),
     /// `program.start`.
     ProgramStart(Start),
@@ -462,10 +620,11 @@ impl Line {
         o.opt_text("Job", self.place.job.as_ref().map(Title::as_str));
         o.text("Step", self.place.step.as_str());
         match &self.event {
-            Event::StepStart(s) | Event::ProgramStart(s) => {
-                o.text("Program", s.program.as_str());
-                o.num("Pid", s.pid.into());
+            Event::StepStart(s, work) => {
+                s.write(&mut o);
+                o.text("Kind", work.word());
             }
+            Event::ProgramStart(s) => s.write(&mut o),
             Event::StepEnd(e) | Event::ProgramEnd(e) => e.write(&mut o),
             Event::Sample(s) => {
                 o.hundredths("CoresBusy", s.cores_busy);
@@ -494,9 +653,13 @@ impl Line {
             step: k.typed("Step", Title::new)?,
         };
         let event = match word.as_str() {
-            "step.start" => Event::StepStart(Start::read(&mut k)?),
+            "step.start" => Event::StepStart(Start::read(&mut k)?, k.typed("Kind", Work::of)?),
             "program.start" => Event::ProgramStart(Start::read(&mut k)?),
-            "step.end" => Event::StepEnd(End::read(&mut k)?),
+            // The launcher waits for the step's own command, so that one is never left to run.
+            "step.end" => match End::read(&mut k)? {
+                e if e.outcome == Outcome::Released => return Err(Refusal::Value("Outcome")),
+                e => Event::StepEnd(e),
+            },
             "program.end" => Event::ProgramEnd(End::read(&mut k)?),
             "sample" => Event::Sample(Sample {
                 cores_busy: k.hundredths("CoresBusy")?,
@@ -525,7 +688,7 @@ impl Event {
     /// The event's word in a line.
     pub fn word(&self) -> &'static str {
         match self {
-            Event::StepStart(_) => "step.start",
+            Event::StepStart(..) => "step.start",
             Event::StepEnd(_) => "step.end",
             Event::ProgramStart(_) => "program.start",
             Event::ProgramEnd(_) => "program.end",
@@ -537,9 +700,14 @@ impl Event {
 }
 
 impl Start {
+    fn write(&self, o: &mut Out) {
+        o.text("Program", self.program.as_str());
+        o.num("Pid", self.pid.into());
+    }
+
     fn read(k: &mut Keys) -> Result<Start, Refusal> {
         Ok(Start {
-            program: k.typed("Program", Name::new)?,
+            program: k.typed("Program", Program::read)?,
             pid: k.small("Pid")?,
         })
     }
@@ -591,6 +759,9 @@ impl End {
                 .map_or_else(Left::Unread, Left::Code),
         };
         let outcome = k.typed("Outcome", Outcome::of)?;
+        if !outcome.fits(left) {
+            return Err(Refusal::Value("Outcome"));
+        }
         if k.opt_string("EndedBy")?.as_deref() != outcome.ended_by() {
             return Err(Refusal::Value("EndedBy"));
         }
@@ -666,7 +837,7 @@ impl Fact {
     fn read(word: &str, k: &mut Keys) -> Result<Fact, Refusal> {
         match word {
             "reuse" => {
-                let (key, kind) = (k.typed("Key", Key::new)?, k.typed("KeyKind", Name::new)?);
+                let (key, kind) = (k.typed("Key", Key::new)?, k.typed("KeyKind", Slug::new)?);
                 let (hit, from) = (k.flag("Hit")?, k.opt_typed("ReusedFrom", Id::new)?);
                 let reason = k.opt_typed("Reason", MissReason::of)?;
                 let answer = match (hit, from, reason) {
@@ -678,7 +849,7 @@ impl Fact {
                 Ok(Fact::Reuse(Reuse { key, kind, answer }))
             }
             "service" => Ok(Fact::Service(Service {
-                service: k.typed("Service", Name::new)?,
+                service: k.typed("Service", Slug::new)?,
                 tries: k.small("Tries")?,
                 duration_ms: k.num("DurationMs")?,
                 answer: k.answer("Answer")?,
