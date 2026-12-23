@@ -5,13 +5,13 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-/// A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs and the
-/// report-only gates.toml entry, then regenerates the lists with `check lists`.
+/// A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs, then
+/// regenerates the lists with `check lists`.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// What the check holds, one line (its title).
     title: String,
-    /// The ER-21 class or reason, for the gates entry's `owner`.
+    /// The ER-21 class or reason, written into the stub's header.
     #[arg(long)]
     owner: String,
     /// The branch that adds the check (default: the current branch).
