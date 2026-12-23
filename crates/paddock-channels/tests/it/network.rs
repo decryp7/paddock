@@ -8,6 +8,7 @@ use paddock_download::{Header, ProxyMode, ProxyRules, ProxyServer, TransportErro
 use paddock_jobs::time::SystemClock;
 use paddock_net::{Egress, Policy, Reach, StaticLookup, SystemLookup, UreqWire};
 use paddock_secrets::Secret;
+use paddock_testkit::wait::HANG_GUARD;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ fn request(port: u16) -> PostRequest {
             Header::new("Authorization", "Bearer abc").unwrap(),
         ],
         body: br#"{"title":"x"}"#.to_vec(),
-        timeout: Duration::from_secs(10),
+        timeout: HANG_GUARD,
         lan: false,
     }
 }
@@ -157,7 +158,8 @@ fn mail(port: u16, login: Option<&str>) -> MailRequest {
         to: vec!["a@example.org".into(), "b@example.org".into()],
         subject: "Disk low".into(),
         body: "C: has 2 GB left".into(),
-        step_timeout: Duration::from_secs(5),
+        // Not under test where it is not set. Windows takes over 2 s to refuse a connection to a closed port (5.6 s on a busy runner).
+        step_timeout: HANG_GUARD,
         lan: false,
     }
 }
