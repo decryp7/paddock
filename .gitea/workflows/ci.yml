@@ -5,9 +5,8 @@
 # push to main, the `base` input of a manual run, the `landing_base` input of a landing run (the base the dispatch chose: a complete green run or a green landing run of its own diff); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
 # branches and trains run by dispatch.
-# nightly.yml runs everything, Chromium and WebKit, every night (the safety net for a wrong filter). The reference apps' browser
-# jobs (e2e, e2e-webkit) and the apps' WebKit legs run only there, on a v* tag and on a manual run with `webkit`: never on a branch,
-# a train or a push to main (user, 2026-11-24).
+# nightly.yml runs everything every night (the safety net for a wrong filter). There are no browser tests (decision 938 of
+# 2026-12-23): no job starts a browser to test a page; git keeps the specs at fec45d056d.
 # Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release); this
 # workflow ends with the publish dry run, so a tag never meets a packaging problem first.
 #
@@ -37,7 +36,7 @@ on:
         required: false
         default: ""
       webkit:
-        description: "Also run the reference apps' browser jobs (Chromium and WebKit) and the apps' WebKit lines, as the nightly does"
+        description: "No browser tests exist since decision 938 of 2026-12-23: this input starts no job"
         type: boolean
         default: false
       os_full:
@@ -56,7 +55,7 @@ on:
   workflow_call:
     inputs:
       webkit:
-        description: "Also run the WebKit job"
+        description: "No browser tests exist since decision 938 of 2026-12-23: this input starts no job"
         type: boolean
         default: false
       app:
@@ -711,12 +710,6 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui i18n
 
-      - name: Build @decryp7/paddock-e2e
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui build-e2e
-
       - name: Build the shell demo
         if: needs.plan.outputs.ui == 'true'
         env:
@@ -765,161 +758,6 @@ jobs:
         if: always()
         with:
           job-name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
-  # The reference apps in the browser (gallery and shell demo; axe, keyboard, CSP, 320 px), in two shards that run at the
-  # same time: the specs run one at a time within a shard (playwright.config.ts), so splitting the files halves the wait.
-  # The apps compile from source (tsconfig paths), so a shard needs no library build. Only when the planner wants the browser jobs
-  # (`webkit`: the nightly, a v* tag before publish.yml, a manual ask), never on a branch, a train or a push to main (user, 2026-11-24).
-  e2e:
-    name: reference apps (shard ${{ matrix.shard }}/2)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    env:
-      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
-      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
-      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag run builds the tool from source; a `release: true` run on a branch (rule 54) downloads it (decision 383).
-      # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      # Playwright's browsers and Chrome for Testing are baked into the image (ci-image/): nothing is downloaded per job.
-      - uses: ./.gitea/actions/node-caches
-        with:
-          name: e2e-${{ matrix.shard }}
-
-      - name: Install
-        working-directory: .
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
-
-      - name: Reference app checks
-        # CI names its ports (@decryp7/paddock-e2e refuses a default there: another job could hold it), one pair per shard.
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-          PW_PORT: ${{ matrix.shard == 1 && '4300' || '4310' }}
-          SHELL_DEMO_PORT: ${{ matrix.shard == 1 && '4301' || '4311' }}
-          WORKBENCH_DEMO_PORT: ${{ matrix.shard == 1 && '4302' || '4312' }}
-          E2E_SHARD: ${{ matrix.shard }}/2
-        run: ./dev ci run ui e2e
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: reference apps (shard ${{ matrix.shard }}/2)
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
-  # WebKit is the engine of WKWebView, which the macOS apps render in: the three ui Playwright projects run in Playwright's own WebKit
-  # build, for v* tags, nightly.yml and a manual ask only (the planner's `webkit`, as the e2e job). On Linux, in the CI image that bakes
-  # WebKit in: the CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), where Playwright's WebKit cannot
-  # register with WindowServer (Playwright #43066). macOS WebKit (the WKWebView build) is then a local run on a Mac with a login session;
-  # no macOS WebKit in CI is accepted for now (user, 2026-11-25).
-  e2e-webkit:
-    name: reference apps in WebKit (Linux)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e-webkit')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e-webkit"]'), 'e2e-webkit') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
-      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
-      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      # CI names its ports (@decryp7/paddock-e2e refuses a default there), apart from the e2e shards' 4300-4312 and nightly.yml's 4330-4332; the job's
-      # two test steps share them (declared once).
-      PADDOCK_WEBKIT: "1"
-      PW_PORT: "4340"
-      SHELL_DEMO_PORT: "4341"
-      WORKBENCH_DEMO_PORT: "4342"
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      # Playwright's browsers, WebKit with its Linux dependencies included, are baked into the image (ci-image/): nothing is downloaded.
-      - uses: ./.gitea/actions/node-caches
-        with:
-          name: e2e-webkit
-
-      - name: Install
-        working-directory: .
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
-
-      - name: Reference app checks in WebKit
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: |
-          npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
-
-      # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
-      - name: Test kit self-test in WebKit
-        if: ${{ !cancelled() }}
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
-
-      # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
-      # only its timeout in the log and nothing kept to show why.
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        if: failure()
-        with:
-          name: e2e-webkit-results
-          path: ui/.angular/playwright-results
-          if-no-files-found: ignore
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: reference apps in WebKit (Linux)
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
@@ -1517,7 +1355,7 @@ jobs:
   # the shared app-gates action, only the halves the change reaches (rust, ui). Linux (the paddock-ci image) carries the
   # whole contract: prepare, checks, the Rust gates and the UI. An app that lists Windows or macOS in `os` also gets a host
   # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain). The shell demo
-  # (plan S18) and the workbench demo (X50 W8) are the first legs: their UI is ui/projects/<app> (tested by the ui and e2e
+  # (plan S18) and the workbench demo (X50 W8) are the first legs: their UI is ui/projects/<app> (tested by the ui
   # jobs), built here because Tauri embeds it (tauri.conf.json frontendDist). A change to a shell crate or to the UI that
   # breaks an app fails here before a tag. Installers come from <app>-release.yml (an `<app>-v*` tag or a manual run).
   # Host legs: the same physical checkout path and a kept build folder every run (kept-clone, build-folder), the pinned

@@ -461,8 +461,10 @@ pub fn scope_of(model: &JobModel, plan: &Value, legs: &[Value], webkit: bool, os
         .iter()
         .any(|l| l["ui"].as_bool() == Some(true) || l["e2e_leg"].as_str().is_some_and(|e| e.starts_with("e2e")));
     let ui = plan["ui"].as_bool() == Some(true) || ui_leg;
+    // A workflow with no job that reads the plan's `webkit` output has no browser tests, so there is no engine to declare.
+    let browsers = model.jobs.iter().any(|job| job.reads_webkit);
     let mut engines = BTreeSet::new();
-    if ui {
+    if ui && browsers {
         engines.insert("chromium".to_string());
         if webkit {
             engines.insert("webkit".to_string());
