@@ -488,12 +488,24 @@ pub(crate) fn run_wrapper_with_cargo(
     extra_env: &[(&str, String)],
     cargo: impl FnOnce(StandIn) -> StandIn,
 ) -> (i32, String, String) {
+    run_wrapper_args(f, home, &["hello"], extra_env, cargo)
+}
+
+/// [`run_wrapper_with_cargo`] with arguments of the test's own.
+#[cfg(unix)]
+fn run_wrapper_args(
+    f: &Fixture,
+    home: &Path,
+    args: &[&str],
+    extra_env: &[(&str, String)],
+    cargo: impl FnOnce(StandIn) -> StandIn,
+) -> (i32, String, String) {
     let shims = f.cargo_home.path().join("shims");
     install_cargo(&shims, true, cargo);
     let shims_dir = shims.to_path_buf();
     let mut cmd = TestCommand::new("sh");
     cmd.arg(f.root().join("dev"))
-        .arg("hello")
+        .args(args)
         .current_dir(f.root())
         .path_first(&shims_dir)
         .env("PADDOCK_DEV_HOME", home)
@@ -507,6 +519,7 @@ pub(crate) fn run_wrapper_with_cargo(
         .env_remove("CARGO_BUILD_TARGET_DIR")
         // `dev` changes its messages and defaults on a CI runner; a test opts in through `extra_env`.
         .env_remove("GITHUB_ACTIONS")
+        .env_remove("PADDOCK_DEV")
         // What decides whether a cold build goes through the compile cache (a developer's shim, a tag run's ref).
         .env_remove("RUSTC_WRAPPER")
         .env_remove("GITHUB_REF")
@@ -589,6 +602,44 @@ fn cached_tool_for(path: &Path, hash: &str) {
             .when_args(&["--version"], Actions::new().stdout("0"))
             .when_args(&["self"], Actions::new().stdout(&format!("embedded {hash}"))),
     );
+}
+
+/// A CI job pins its tool once (job-isolation). The launcher of a step starts that one: finding it anew took 2.5 to 6 s for each command on
+/// Windows (CI run 11805). Everything else, and a job without a pin, is as before.
+#[cfg(unix)]
+#[test]
+fn the_launcher_of_a_ci_step_is_the_tool_the_job_pinned() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let (hash, _) = f.both(&[("RUSTC", rustc.clone())]);
+    let home = scratch.path().join("home");
+    cached_tool_for(&home.join("bin").join(&hash).join("paddock-dev-test-host"), &hash);
+    let pinned = scratch.path().join("pinned");
+    write_tool(
+        &pinned,
+        &StandIn::new(Path::new(""), "pinned").answers(Actions::new().stdout_with("pinned ran {args}")),
+    );
+    let ci = ("GITHUB_ACTIONS", "true".to_string());
+    let pin = |p: &Path| ("PADDOCK_DEV", p.display().to_string());
+    let run = |args: &[&str], env: &[(&str, String)]| {
+        let mut env = env.to_vec();
+        env.push(("RUSTC", rustc.clone()));
+        let (code, out, err) = run_wrapper_args(&f, &home, args, &env, |c| building(c, shim_cargo()));
+        assert_eq!(code, 0, "{err}");
+        out.trim().to_string()
+    };
+    for args in [["ci", "step"], ["ci", "run"]] {
+        assert_eq!(run(&args, &[ci.clone(), pin(&pinned)]), format!("pinned ran {}", args.join(" ")));
+        assert_eq!(run(&args, &[pin(&pinned)]), format!("cached ran {}", args.join(" ")), "not a CI job");
+        assert_eq!(run(&args, std::slice::from_ref(&ci)), format!("cached ran {}", args.join(" ")), "nothing pinned");
+        assert_eq!(
+            run(&args, &[ci.clone(), pin(&scratch.path().join("gone"))]),
+            format!("cached ran {}", args.join(" ")),
+            "the pinned one is gone"
+        );
+    }
+    assert_eq!(run(&["ci", "plan"], &[ci, pin(&pinned)]), "cached ran ci plan", "only the launcher");
 }
 
 /// A git hook runs its commands with `GIT_DIR` set (and a worktree's hooks may set `GIT_WORK_TREE`): the wrapper finds the repository

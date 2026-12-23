@@ -121,10 +121,14 @@ tool_missing() {
   return 1
 }
 
+# pinned: whether the job has its tool already. Then no toolchain is looked for: that took seconds for each kit step on Windows.
+pinned() { [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ]; }
+
 # kit_choice: prints "<dev|shell> <reason>".
 kit_choice() {
   if [ "${PADDOCK_CI_KIT:-}" = shell ]; then echo "shell PADDOCK_CI_KIT=shell"; return; fi
   if why=$(release_reason); then echo "shell $why"; return; fi
+  if pinned; then echo "dev the tool this job pinned"; return; fi
   if why=$(tool_missing); then echo "shell $why"; return; fi
   echo "dev ./dev ci steps are available"
 }
@@ -132,7 +136,7 @@ kit_choice() {
 # The toolchain the repository pins is installed before the first ./dev or rustc call of the job (run 8034: on Windows build-jobs ran
 # before setup-rust, the pinned version was not there yet, `rustc` could not run and the wrapper fell back). `./dev --ensure-toolchain`
 # installs it with rustup when rustc does not run (bounded, logged); a machine without rustup is left to the choice below.
-if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${PADDOCK_TOOLCHAIN_FAILED:-}" != 1 ] && command -v rustup >/dev/null 2>&1 && [ -f "$root/dev" ] && [ -f "$root/tools/paddock-dev/Cargo.toml" ]; then
+if [ "${GITHUB_ACTIONS:-}" = true ] && ! pinned && [ "${PADDOCK_TOOLCHAIN_FAILED:-}" != 1 ] && command -v rustup >/dev/null 2>&1 && [ -f "$root/dev" ] && [ -f "$root/tools/paddock-dev/Cargo.toml" ]; then
   if ! bash "$root/dev" --ensure-toolchain; then
     # Remembered for the rest of the job: later steps do not try again (900 s each) and use the shell kit, which needs no Rust.
     PADDOCK_TOOLCHAIN_FAILED=1

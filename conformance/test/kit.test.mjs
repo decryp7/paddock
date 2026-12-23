@@ -230,6 +230,28 @@ test('PADDOCK_CI_KIT=shell is the fallback switch: every step runs its script, a
   }
 });
 
+test('a job with a pinned tool looks for no toolchain and no download again, and a release run keeps the shell', () => {
+  const c = checkout();
+  try {
+    // A rustc that would say it was asked: each look costs a second or more on Windows.
+    exe(join(c.root, 'bin', 'rustc'), `echo asked >> "${c.root}/rustc-asked"`);
+    exe(join(c.root, 'bin', 'rustup'), 'exit 0');
+    const pinned = { PADDOCK_DEV: join(c.root, 'pinned-tool'), RUSTC_WRAPPER: 'sccache' };
+    const r = c.run(['host', 'host-tools'], pinned);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /^kit: dev \(the tool this job pinned\)$/m, r.stderr);
+    assert.match(r.log, /^pinned ci host-tools .*wrapper= *$/m, r.log);
+    assert.doesNotMatch(r.log, /^dev /m, 'the wrapper is not started, not even for the toolchain');
+    assert.ok(!existsSync(join(c.root, 'rustc-asked')), 'rustc is not asked');
+    assert.match(c.run(['host', 'host-tools']).log, /^dev --ensure-toolchain /m, 'a job without a pin asks as before');
+    assert.match(c.run(['which'], { ...pinned, PADDOCK_DEV: join(c.root, 'gone') }).stderr, /kit: dev \(\.\/dev/, 'a pin that is gone counts as none');
+    assert.equal(c.run(['which'], { ...pinned, GITHUB_REF: 'refs/tags/x-v1' }).stdout.trim(), 'shell');
+    assert.equal(c.run(['which'], { ...pinned, PADDOCK_CI_KIT: 'shell' }).stdout.trim(), 'shell');
+  } finally {
+    c.done();
+  }
+});
+
 test('a checkout whose ./dev wrapper is missing, or with no rustc, keeps the shell and says why', () => {
   const c = checkout();
   try {
