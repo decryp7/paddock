@@ -5,6 +5,22 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
+/// What a compiler needs to be found; nothing else of the job.
+const BUILD: [&str; 12] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "SYSTEMROOT",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "COMSPEC",
+];
+
 fn one(program: &Path, args: &[&str]) -> f64 {
     let begun = Instant::now();
     let mut c = paddock_testkit::TestCommand::new(program);
@@ -31,21 +47,25 @@ fn measure_starts() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("target");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let built = std::process::Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            "paddock-run",
-            "--bin",
-            "run",
-            "--target-dir",
-        ])
-        .arg(&target)
-        .current_dir(root)
-        .status()
-        .unwrap();
+    let built =
+        paddock_testkit::TestCommand::new(env!("CARGO"))
+            .args([
+                "build",
+                "--release",
+                "--locked",
+                "-p",
+                "paddock-run",
+                "--bin",
+                "run",
+                "--target-dir",
+            ])
+            .arg(&target)
+            .current_dir(root)
+            .envs(std::env::vars_os().filter(|(k, _)| {
+                BUILD.contains(&k.to_string_lossy().to_ascii_uppercase().as_str())
+            }))
+            .status()
+            .unwrap();
     assert!(built.success());
     let exe = std::env::consts::EXE_SUFFIX;
     let small = target.join("release").join(format!("run{exe}"));
