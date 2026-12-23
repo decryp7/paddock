@@ -25,7 +25,7 @@ use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
-use paddock_run::launch::{By, Ended, NotRun, Own, Step, Stop};
+use paddock_run::launch::{By, Ended, NotRun, Step, Stop};
 use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
 use std::io::Write;
@@ -430,13 +430,10 @@ impl Shell<'_> {
         let start = Instant::now();
         let (code, how) = match recorded {
             Some((recorder, title, work)) => {
+                let program = cmd.get_program().to_string_lossy().into_owned();
                 let step = Step {
-                    program: cmd.get_program().to_string_lossy().into_owned(),
-                    command: cmd,
-                    target: Arc::new(Own),
-                    title,
-                    work,
                     limit: Some(limit),
+                    ..Step::new(cmd, program, title, work)
                 };
                 self.record_line(recorder, step, text)
             }
@@ -465,7 +462,7 @@ impl Shell<'_> {
         match recorder.run(step, &[text.to_string()], self.dir, &mut stop) {
             Ok(e) => match (e.by, e.status) {
                 (By::Stop(_), _) => cancelled(),
-                (By::Limit, _) => self.over_limit(),
+                (By::Limit | By::Still, _) => self.over_limit(),
                 (By::Itself, Some(s)) => ended(s),
                 (By::Itself, None) => (1, "its exit status could not be read".into()),
             },

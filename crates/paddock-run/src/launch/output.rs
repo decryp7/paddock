@@ -41,6 +41,12 @@ pub trait Target: Send + Sync {
     fn err(&self, piece: &[u8]) -> std::io::Result<()>;
     /// Whether both end in one place: then they share a pipe, so that their order stays.
     fn one_place(&self) -> bool;
+    /// For how long the target itself made the step wait so far (a log on a slow disk). It is no time of the step.
+    fn held(&self) -> Duration {
+        Duration::ZERO
+    }
+    /// The step is being ended: nothing of it is worth a wait any more.
+    fn let_go(&self) {}
 }
 
 /// One line of the launcher's own in this process's errors. Where nobody reads it any more it is dropped.
@@ -250,6 +256,12 @@ impl Output {
             None => None,
         };
         Ok((Output { streams, builds }, Ends { out: out.1, err }))
+    }
+
+    /// Whether a piece waits for its reader now: the step may stand still because of us.
+    pub fn is_writing(&self) -> bool {
+        let of = |s: &Arc<Stream>| s.writing.load(Ordering::SeqCst);
+        self.streams.iter().any(of)
     }
 
     /// The bytes passed on so far.

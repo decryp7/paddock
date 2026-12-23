@@ -49,7 +49,9 @@ accepted, named as without effect, and will go.
 
 **Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 78 refused (a build folder inside the home folder), 80 ended at
 `--run-max`, 81 hung, 126/127 the command could not be started, 129/130/143 stopped by SIGHUP/SIGINT/SIGTERM. A command can return these too:
-the failure line on standard error and the end record tell them apart. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
+the failure line on standard error and the end record tell them apart. A
+stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
+ended. What a command leaves running in its group after a failure is ended too. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
 elsewhere it is the low byte, and a non-zero code whose low byte is 0 becomes 1.
 
 ## The run log
@@ -104,7 +106,6 @@ folder. A process without `HOME` finds its home through the user database.
 | `DEVKIT_RUN_NO_COPY=1`, `DEVKIT_RUN_VERBOSE=1`, `DEVKIT_RUN_STDERR_TAIL=0` | as `--no-copy`; log events on standard error; no tail of standard error in the failure report |
 | `DEVKIT_RUN_STDIN=inherit` | the command reads the caller's standard input instead of nothing |
 | `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
-| `DEVKIT_RUN_DRAIN_MS` | how long to wait for output that a background process still holds |
 | `DEVKIT_RUN_STATUS_FILE`, `DEVKIT_RUN_END_FILE`, `DEVKIT_RUN_ROW` | what a caller asks of the runs below it: events, the end record, the name of its row |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 

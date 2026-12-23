@@ -2,23 +2,17 @@
 
 use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
-use crate::hang::{HangWatch, Verdict};
-use crate::launch::{By, Observer, Record, TURN};
+use crate::launch::{self, By, NotRun, Own, Record, Step, Still, Target};
 use crate::log::Field;
-use crate::programs::Id;
+use crate::programs::{Id, Title};
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::status::Event;
 use crate::timefmt::clock_text;
-use paddock_proc::{
-    ProcessId, RunState, command, kill_tree, lower_priority, run_state, tree_progress,
-};
-#[cfg(unix)]
+use paddock_proc::{command, lower_priority};
 use std::io::IsTerminal;
-use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -489,35 +483,33 @@ const LOCAL_CMD: usize = 1000;
 const SAMPLE: Duration = Duration::from_secs(5);
 
 /// The record of a command on this machine, beside its run log. `None` when it is off or cannot be made: the command runs without.
-fn observer(h: &Session, args: &Argv, log: &RunLog) -> Option<Observer> {
+fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
     if !h.cfg.record {
         return None;
     }
-    let of = |k: &str| crate::boot::env_get(k);
-    let made = Id::new(h.log.run_id())
-        .ok_or_else(|| "the run's id cannot name a folder".to_string())
-        .and_then(|trace| {
-            let record = Record {
-                folder: capture::record_of(log.path()),
-                trace,
-                parent: crate::launch::parent(of),
-                job: None,
-                sample: SAMPLE,
-                // Every name may stand here: the record stays on this machine.
-                listed: Arc::new(|_| true),
-                key: None,
-                local: Some(h.cfg.secrets.command(args).cut(LOCAL_CMD)),
-            };
-            Observer::new(record, &args.raw()[0])
-        });
-    made.inspect_err(|why| {
-        h.log.warn(
-            "run.record",
-            h.own(&format!("this command is not recorded: {why}")),
-            &[],
-        );
+    let Some(trace) = Id::new(h.log.run_id()) else {
+        not_recorded(h, "the run's id cannot name a folder");
+        return None;
+    };
+    Some(Record {
+        folder: capture::record_of(log.path()),
+        trace,
+        parent: crate::launch::parent(crate::boot::env_get),
+        job: None,
+        sample: SAMPLE,
+        // Every name may stand here: the record stays on this machine.
+        listed: Arc::new(|_| true),
+        key: None,
+        local: Some(h.cfg.secrets.command(args).cut(LOCAL_CMD)),
     })
-    .ok()
+}
+
+fn not_recorded(h: &Session, why: &str) {
+    h.log.warn(
+        "run.record",
+        h.own(&format!("this command is not recorded: {why}")),
+        &[],
+    );
 }
 
 /// Cleans the folders of the run logs and of the troubleshooting log when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
@@ -607,71 +599,56 @@ struct Ended {
     quiet_max: Option<f64>,
 }
 
-/// Copies one output pipe of the command to `run`'s own stream and the run log, counting the bytes (the hang detector's output
-/// signal) and keeping the stderr tail when asked. The log is last: it is the one that can hold the output up.
-fn pump(
-    mut from: impl Read + Send + 'static,
-    mut screen: impl Write + Send + 'static,
-    stream: Stream,
+/// Where the output of `run`'s command goes: on to the caller, the end of the errors into memory, and into the run log. The log is last: it is
+/// the one that can hold the output up.
+struct Passed {
+    on: Arc<dyn Target>,
     log: Option<Arc<RunLog>>,
-    bytes: Arc<AtomicU64>,
-    tail: Option<Arc<Mutex<Vec<u8>>>>,
-    open: Arc<AtomicUsize>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        while let Ok(n) = from.read(&mut buf) {
-            if n == 0 {
-                break;
-            }
-            let chunk = &buf[..n];
-            let _ = screen.write_all(chunk);
-            let _ = screen.flush();
-            bytes.fetch_add(n as u64, Ordering::SeqCst);
-            if let Some(t) = &tail
-                && let Ok(mut t) = t.lock()
-            {
-                t.extend_from_slice(chunk);
-                let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
-                t.drain(..over);
-            }
-            if let Some(l) = &log {
-                l.write(stream, chunk);
-            }
+    /// The end of the errors, when it is asked for.
+    tail: Option<Mutex<Vec<u8>>>,
+}
+
+impl Passed {
+    fn keep(&self, from: Stream, piece: &[u8]) {
+        if let Some(l) = &self.log {
+            l.write(from, piece);
         }
-        open.fetch_sub(1, Ordering::SeqCst);
-    })
-}
-
-fn held(log: &Option<Arc<RunLog>>) -> Duration {
-    log.as_ref().map_or(Duration::ZERO, |l| l.held())
-}
-
-/// The command is being ended: its output waits for no disk any more.
-fn let_go(log: &Option<Arc<RunLog>>) {
-    if let Some(l) = log {
-        l.let_go();
     }
 }
 
-/// Starts the command and waits for it.
-fn exec(
-    h: &Session,
-    args: &Argv,
-    opts: RunOpts,
-    stop: Stop<'_>,
-    nested: bool,
-    run_log: Option<Arc<RunLog>>,
-) -> Ended {
-    // Set once the wait loop has ended; every later way out of this function carries it.
-    let quiet_cell: std::cell::Cell<Option<f64>> = std::cell::Cell::new(None);
-    let ended = |code: i32, desc: String, tail: Option<Safe>| Ended {
-        quiet_max: quiet_cell.get(),
-        code,
-        desc,
-        tail,
-        hung: false,
-    };
+/// A caller that reads no more costs its own copy only: the log goes on.
+impl Target for Passed {
+    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+        let _ = self.on.out(piece);
+        self.keep(Stream::Out, piece);
+        Ok(())
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        let _ = self.on.err(piece);
+        if let Some(Ok(mut t)) = self.tail.as_ref().map(Mutex::lock) {
+            t.extend_from_slice(piece);
+            let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
+            t.drain(..over);
+        }
+        self.keep(Stream::Err, piece);
+        Ok(())
+    }
+    /// The log tells the two apart.
+    fn one_place(&self) -> bool {
+        false
+    }
+    fn held(&self) -> Duration {
+        self.log.as_ref().map_or(Duration::ZERO, |l| l.held())
+    }
+    fn let_go(&self) {
+        if let Some(l) = &self.log {
+            l.let_go();
+        }
+    }
+}
+
+/// The command of a step, with everything it is given.
+fn command_of(h: &Session, args: &Argv, low: bool, nested: bool) -> std::process::Command {
     let words = args.raw();
     let mut cmd = command(&words[0]);
     cmd.args(&words[1..]);
@@ -684,8 +661,7 @@ fn exec(
     cmd.env_remove(crate::capture::END_FILE_VAR);
     // A `run` of this command is a part of this step (run_nested); a nested run passes on the marker it was given.
     if !nested {
-        let held = format!("{}:{}", h.log.run_id(), h.pid);
-        cmd.env(HELD_VAR, &held);
+        cmd.env(HELD_VAR, format!("{}:{}", h.log.run_id(), h.pid));
     }
     // No thread or job number is set for the step (user decisions 605 to 607, 613, 652): every tool uses its own default, the operating
     // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
@@ -696,331 +672,152 @@ fn exec(
         cmd.stdin(Stdio::inherit());
     }
     // `--low`: nice 10 (below normal on Windows), children inherit it. Nothing else lowers a step (user decision 584: normal priority).
-    let low = opts.low;
     if low {
         lower_priority(&mut cmd);
     }
-    #[cfg(unix)]
-    if !std::io::stdin().is_terminal() {
-        use std::os::unix::process::CommandExt;
-        // Its own process group, so a stop reaches the whole tree (a terminal user keeps Ctrl-C going straight to the command).
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "`run` waits for the command and ends its group"
-        )]
-        cmd.process_group(0);
-    }
-    let observer = run_log.as_ref().and_then(|l| observer(h, args, l));
-    if let Some(o) = &observer {
-        o.tell(&mut cmd);
-    }
-    // Both streams are pipes: `run` copies them to its own and to the run log, and counts them for the hang detector.
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let code = if e.kind() == std::io::ErrorKind::NotFound {
-                exit::NOT_FOUND
-            } else {
-                exit::NOT_RUNNABLE
-            };
-            if let Some(o) = observer {
-                o.discard();
+    cmd
+}
+
+/// Starts the command through the launcher and waits for it; its words for how it ended.
+fn exec(
+    h: &Session,
+    args: &Argv,
+    opts: RunOpts,
+    stop: Stop<'_>,
+    nested: bool,
+    run_log: Option<Arc<RunLog>>,
+) -> Ended {
+    let class = crate::quiet::classify(args.raw());
+    let target = Arc::new(Passed {
+        on: Arc::new(Own),
+        log: run_log.clone(),
+        tail: h.cfg.stderr_tail.then(Mutex::default),
+    });
+    let agent = run_log.as_ref().map(|l| l.agent());
+    let command = command_of(h, args, opts.low, nested);
+    let program = h.own(&args.raw()[0]).to_string();
+    let log = Arc::clone(&h.log);
+    let step = Step {
+        target: Arc::clone(&target) as Arc<dyn Target>,
+        limit: opts.run_max,
+        // Always read: with a limit it ends a hung command, without one it only tells the longest time (decision 411).
+        still: opts.stall.map_or(Still::Measured, Still::Ends),
+        low: opts.low,
+        at_terminal: h.cfg.stdin_inherit && std::io::stdin().is_terminal(),
+        started: Some(Box::new(move |id| {
+            let pid = id.map(|id| Field::from(id.pid()));
+            log.info(
+                "run.run",
+                "command started",
+                &pid.map(|p| ("ChildPid", p)).into_iter().collect::<Vec<_>>(),
+            );
+        })),
+        ..Step::new(
+            command,
+            program,
+            Title::given(agent.as_deref()),
+            class.work(),
+        )
+    };
+    let mut told = false;
+    let mut asked = || {
+        let code = stop().filter(|_| !std::mem::replace(&mut told, true))?;
+        h.log.warn(
+            "run.run",
+            "stop requested: ending the command and everything it started",
+            &[("ExitCode", Field::from(code))],
+        );
+        Some(code - exit::SIGNAL)
+    };
+    let record = run_log.as_ref().and_then(|l| record(h, args, l));
+    let ran = launch::run(step, record, &mut asked).or_else(|e| match e {
+        NotRun::Unrecorded(step, why) => {
+            not_recorded(h, &why);
+            launch::run(*step, None, &mut asked)
+        }
+        no_start => Err(no_start),
+    });
+    let ended = |code: i32, desc: String| Ended {
+        code,
+        desc,
+        tail: None,
+        hung: false,
+        quiet_max: None,
+    };
+    let ran = match ran {
+        Ok(ran) => ran,
+        Err(NotRun::NoStart(code, why)) => {
+            (h.say)(&format!("run: {why}"));
+            if let Some(l) = &run_log {
+                l.note(&h.own(&format!("run: {why}")));
             }
-            let msg = format!("cannot run '{}': {e}", h.own(&words[0]));
-            (h.say)(&format!("run: {msg}"));
+            return ended(code, why);
+        }
+        // Not even its output could be passed on: no pipe or no thread.
+        Err(NotRun::Unrecorded(_, why)) => {
+            (h.say)(&format!("run: {why}"));
+            return ended(exit::NOT_RUNNABLE, why);
+        }
+    };
+    let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
+    let (code, desc) = match (ran.by, ran.status) {
+        (By::Stop(signal), _) => (exit::SIGNAL + signal, "stopped by a signal to `run`".into()),
+        (By::Still, _) => {
+            let limit = secs(opts.stall);
+            let basis = crate::quiet::BASIS;
+            let msg = format!(
+                "hung: no output, CPU or I/O for {limit} s (class {}, default {} s, {basis}); ended the command and everything it started",
+                class.name(),
+                crate::quiet::default_limit(class).as_secs(),
+            );
+            (h.say)(&msg);
+            h.log.warn(
+                "run.hang",
+                h.own(&msg),
+                &[
+                    ("QuietSeconds", Field::from(secs(ran.quiet))),
+                    ("StallSeconds", Field::from(limit)),
+                    ("Class", Field::from(class.name())),
+                ],
+            );
             if let Some(l) = &run_log {
                 l.note(&h.own(&format!("run: {msg}")));
             }
-            return ended(code, msg, None);
-        }
-    };
-    if low {
-        // Unix: through the held child, right after the start (no fork window); Windows lowered it with the creation flags.
-        paddock_proc::lower_spawned(&child);
-    }
-    let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let bytes = Arc::new(AtomicU64::new(0));
-    let open = Arc::new(AtomicUsize::new(0));
-    let mut pumps = Vec::new();
-    let log_arc = run_log.clone();
-    if let Some(out) = child.stdout.take() {
-        open.fetch_add(1, Ordering::SeqCst);
-        pumps.push(pump(
-            out,
-            std::io::stdout(),
-            Stream::Out,
-            log_arc.clone(),
-            Arc::clone(&bytes),
-            None,
-            Arc::clone(&open),
-        ));
-    }
-    if let Some(err) = child.stderr.take() {
-        open.fetch_add(1, Ordering::SeqCst);
-        let t = h.cfg.stderr_tail.then(|| Arc::clone(&tail));
-        pumps.push(pump(
-            err,
-            std::io::stderr(),
-            Stream::Err,
-            log_arc,
-            Arc::clone(&bytes),
-            t,
-            Arc::clone(&open),
-        ));
-    }
-    let id = ProcessId::of(child.id());
-    h.log.info(
-        "run.run",
-        "command started",
-        &[("ChildPid", Field::from(child.id()))],
-    );
-    let class = crate::quiet::classify(args.raw());
-    let observing = match (observer, id) {
-        (Some(o), Some(root)) => {
-            let title = crate::programs::Title::given(Some(
-                &run_log.as_ref().map_or_else(String::new, |l| l.agent()),
-            ));
-            Some(o.start(root, title, class.work(), Arc::clone(&bytes)))
-        }
-        (Some(o), None) => {
-            o.discard();
-            None
-        }
-        (None, _) => None,
-    };
-    let mut stopped: Option<i32> = None;
-    let mut deadline: Option<Instant> = None;
-    let run_end = opts.run_max.map(|m| Instant::now() + m);
-    let mut over_run = false;
-    let t_start = Instant::now();
-    let since_start = || u64::try_from(t_start.elapsed().as_micros()).unwrap_or(u64::MAX);
-    // Always watched: with a limit it ends a hung command, without one it only measures the longest quiet stretch (decision 411).
-    let mut hang = Some(match opts.stall {
-        Some(d) => HangWatch::new(d, since_start()),
-        None => HangWatch::measuring(since_start()),
-    });
-    let mut hung = false;
-    let mut hang_noted = false;
-    if hang.is_some() && id.is_none() {
-        // No identity, no CPU reading (and nothing to end by): the detector is not measured, never a silent pass (ER-33).
-        hang = None;
-        if opts.stall.is_some() {
-            let msg = "--stall: the command's start time cannot be read, so its CPU time cannot be either; the hang detector is off for this run";
-            (h.say)(msg);
-            h.log.warn("run.hang", msg, &[]);
-        }
-    }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) => {}
-            Err(_) => break None,
-        }
-        if stopped.is_none()
-            && let Some(code) = stop()
-        {
-            stopped = Some(code);
-            h.log.warn(
-                "run.run",
-                "stop requested: ending the command and everything it started",
-                &[("ExitCode", Field::from(code))],
+            let desc = format!(
+                "hung: no output, CPU or I/O for {limit} s (class {}, {basis}), so it was ended",
+                class.name()
             );
-            let_go(&run_log);
-            if let Some(id) = id {
-                let _ = kill_tree(id);
-            }
-            deadline = Some(Instant::now() + Duration::from_secs(10));
+            (exit::HUNG, desc)
         }
-        if !over_run
-            && stopped.is_none()
-            && run_end.is_some_and(|e| Instant::now() >= e + held(&run_log))
-        {
-            over_run = true;
-            let msg = format!(
-                "run limit: the command ran {} s; ending it and everything it started",
-                opts.run_max.map_or(0, |m| m.as_secs())
-            );
+        (By::Limit, _) => {
+            let limit = secs(opts.run_max);
+            let msg =
+                format!("run limit: the command ran {limit} s; ended it and everything it started");
             (h.say)(&msg);
             h.log.warn("run.run", h.own(&msg), &[]);
-            let_go(&run_log);
-            if let Some(id) = id {
-                let _ = kill_tree(id);
-            }
-            deadline = Some(Instant::now() + Duration::from_secs(10));
+            (
+                exit::RUN_LIMIT,
+                format!("ended after the run limit of {limit} s"),
+            )
         }
-        if let Some(w) = hang.as_mut()
-            && run_log.as_ref().is_some_and(|l| l.holds())
-        {
-            // It may stand still because of us.
-            w.touch(since_start());
-        } else if !hung
-            && !over_run
-            && stopped.is_none()
-            && let (Some(w), Some(id)) = (hang.as_mut(), id)
-        {
-            let now = since_start();
-            match w.observe(now, bytes.load(Ordering::SeqCst), || tree_progress(id)) {
-                // `run` sets no spin check (HangWatch::spinning), so a watch here never says Spinning.
-                Verdict::Alive | Verdict::Spinning(_) => {}
-                Verdict::NotMeasured => {
-                    if !hang_noted && opts.stall.is_some() {
-                        hang_noted = true;
-                        let msg = "--stall: the CPU time and I/O of the command's processes cannot be read now; \
-                                   the hang detector waits (unknown is never idle)";
-                        (h.say)(msg);
-                        h.log.warn("run.hang", msg, &[]);
-                    }
-                }
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a production read after the event that settles it: the hang verdict means the whole --stall window passed with no output and no CPU, and a stop lasts until the command is resumed, so the read follows the window instead of racing a change; it only excuses a paused command (App Tamer) and any other state ends it, as before"
-                )]
-                Verdict::Hung(quiet) => {
-                    if run_state(id) == RunState::Stopped {
-                        // Paused by a signal or the OS (App Tamer): not stuck, it goes on when resumed.
-                        w.touch(now);
-                        h.log.info(
-                            "run.hang",
-                            "quiet, but the command is stopped (paused), not hung",
-                            &[],
-                        );
-                    } else {
-                        hung = true;
-                        let limit = opts.stall.map_or(0.0, |d| d.as_secs_f64());
-                        let msg = format!(
-                            "hung: no output, CPU or I/O for {limit} s (class {}, default {} s, {}); ending the command and everything it started",
-                            class.name(),
-                            crate::quiet::default_limit(class).as_secs(),
-                            crate::quiet::BASIS
-                        );
-                        (h.say)(&msg);
-                        h.log.warn(
-                            "run.hang",
-                            h.own(&msg),
-                            &[
-                                ("QuietSeconds", Field::from(quiet.as_secs_f64())),
-                                ("StallSeconds", Field::from(limit)),
-                                ("Class", Field::from(class.name())),
-                                ("OutputBytes", Field::from(bytes.load(Ordering::SeqCst))),
-                            ],
-                        );
-                        if let Some(l) = &run_log {
-                            l.note(&h.own(&format!("run: {msg}")));
-                        }
-                        let_go(&run_log);
-                        // By the identity `run` holds (pid plus start time, rule 53): its group, then each process of its tree.
-                        let _ = kill_tree(id);
-                        deadline = Some(Instant::now() + Duration::from_secs(10));
-                    }
-                }
-            }
+        (By::Itself, None) => (1, "could not wait for the command".into()),
+        (By::Itself, Some(status)) => {
+            #[cfg(unix)]
+            let sig = std::os::unix::process::ExitStatusExt::signal(&status);
+            #[cfg(not(unix))]
+            let sig = None;
+            describe_exit(status.code(), sig)
         }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            let _ = child.kill();
-            deadline = None;
-        }
-        std::thread::sleep(TURN);
     };
-    quiet_cell.set(
-        hang.as_ref()
-            .map(|w| w.longest_quiet(since_start()).as_secs_f64()),
-    );
-    if let Some(o) = observing {
-        o.held(held(&run_log));
-        let by = match stopped {
-            Some(code) => By::Stop(code),
-            None if hung || over_run => By::Limit,
-            None => By::Itself,
-        };
-        if let Err(why) = o.finish(status, by) {
-            h.log.warn(
-                "run.record",
-                h.own(&format!("the record of this command is not whole: {why}")),
-                &[],
-            );
-        }
+    let tail = target.tail.as_ref().and_then(|t| t.lock().ok());
+    let tail = tail.map(|t| safe_tail(&t, &h.cfg.secrets));
+    Ended {
+        code,
+        desc,
+        tail: tail.filter(|t| code != 0 && !t.as_str().is_empty()),
+        hung: ran.by == By::Still,
+        quiet_max: ran.quiet.map(|q| q.as_secs_f64()),
     }
-    // The command ended, but a background process it started may still hold an output pipe open. Never wait for that
-    // for long: give the pipes `drain` to run dry, keep watching for a stop request, then leave the readers behind.
-    let closed = || open.load(Ordering::SeqCst) == 0;
-    if !pumps.is_empty() {
-        if !closed() {
-            h.log.info(
-                "run.run",
-                "command exited; draining its output",
-                &[("DrainMs", Field::from(h.cfg.drain.as_millis() as u64))],
-            );
-        }
-        let end = Instant::now() + h.cfg.drain;
-        // What the disk still holds up comes from the command itself, not from somebody it left behind.
-        let holds = || run_log.as_ref().is_some_and(|l| l.holds());
-        while !closed() && (Instant::now() < end || holds()) {
-            if stopped.is_none()
-                && let Some(code) = stop()
-            {
-                stopped = Some(code);
-                let_go(&run_log);
-                h.log.warn(
-                    "run.run",
-                    "stop requested while draining the command's output",
-                    &[("ExitCode", Field::from(code))],
-                );
-                break;
-            }
-            std::thread::sleep(TURN);
-        }
-        if closed() {
-            for p in pumps {
-                let _ = p.join();
-            }
-        } else {
-            h.log.warn(
-                "run.run",
-                "the output is still held open by a process the command left running; not waiting for it",
-                &[],
-            );
-        }
-    }
-    let tail_str = tail
-        .lock()
-        .ok()
-        .map(|t| safe_tail(&t, &h.cfg.secrets))
-        .filter(|t| !t.as_str().is_empty());
-    if let Some(code) = stopped {
-        return ended(code, "stopped by a signal to `run`".into(), tail_str);
-    }
-    if hung {
-        let limit = opts.stall.map_or(0.0, |d| d.as_secs_f64());
-        return Ended {
-            code: exit::HUNG,
-            desc: format!(
-                "hung: no output, CPU or I/O for {limit} s (class {}, {}), so it was ended",
-                class.name(),
-                crate::quiet::BASIS
-            ),
-            tail: tail_str,
-            hung: true,
-            quiet_max: quiet_cell.get(),
-        };
-    }
-    if over_run {
-        let m = opts.run_max.map_or(0, |m| m.as_secs());
-        return ended(
-            exit::RUN_LIMIT,
-            format!("ended after the run limit of {m} s"),
-            tail_str,
-        );
-    }
-    let Some(status) = status else {
-        return ended(1, "could not wait for the command".into(), tail_str);
-    };
-    #[cfg(unix)]
-    let sig = std::os::unix::process::ExitStatusExt::signal(&status);
-    #[cfg(not(unix))]
-    let sig = None;
-    let (code, desc) = describe_exit(status.code(), sig);
-    ended(code, desc, if code == 0 { None } else { tail_str })
 }
 
 #[cfg(test)]
@@ -1086,6 +883,8 @@ mod tests {
     }
 
     use crate::procs::OsProcs;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// A disk that takes nothing until it is let go, and everything from then on.
@@ -1250,69 +1049,73 @@ mod tests {
     /// The person at the screen has read a line before the log makes its writer wait.
     #[test]
     fn the_screen_gets_a_piece_before_the_log_holds_it_up() {
-        #[derive(Clone, Default)]
-        struct Screen(Arc<Mutex<u64>>);
-        impl Write for Screen {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                *self.0.lock().unwrap() += bytes.len() as u64;
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
+        #[derive(Default)]
+        struct Screen(AtomicU64);
+        impl Target for Screen {
+            fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+                self.0.fetch_add(piece.len() as u64, Ordering::SeqCst);
                 Ok(())
             }
-        }
-        /// Counts what was read.
-        struct Endless(Arc<AtomicU64>);
-        impl Read for Endless {
-            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
-                if self.0.load(Ordering::SeqCst) > 80_000_000 {
-                    return Ok(0);
-                }
-                to.fill(b'y');
-                self.0.fetch_add(to.len() as u64, Ordering::SeqCst);
-                Ok(to.len())
+            fn err(&self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn one_place(&self) -> bool {
+                false
             }
         }
+        const ALL: u64 = 80_000_000;
         let Held { log, go, .. } = held_run();
-        let (screen, read) = (Screen::default(), Arc::new(AtomicU64::new(0)));
-        let open = Arc::new(AtomicUsize::new(1));
-        let counted = Arc::new(AtomicU64::new(0));
-        let thread = pump(
-            Endless(Arc::clone(&read)),
-            screen.clone(),
-            Stream::Out,
-            Some(Arc::clone(&log)),
-            Arc::clone(&counted),
-            None,
-            open,
-        );
+        let screen = Arc::new(Screen::default());
+        let passed = Passed {
+            on: Arc::clone(&screen) as Arc<dyn Target>,
+            log: Some(Arc::clone(&log)),
+            tail: None,
+        };
+        let given = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&given);
+        let thread = std::thread::spawn(move || {
+            let piece = [b'y'; 8192];
+            while counted.fetch_add(8192, Ordering::SeqCst) < ALL {
+                passed.out(&piece).unwrap();
+            }
+        });
         paddock_testkit::wait::wait_until("the log holds the output", || log.holds());
-        let (shown, taken) = (*screen.0.lock().unwrap(), read.load(Ordering::SeqCst));
-        assert!(taken < 80_000_000, "it is held in the middle");
-        assert_eq!((shown, counted.load(Ordering::SeqCst)), (taken, taken));
+        let (shown, given) = (
+            screen.0.load(Ordering::SeqCst),
+            given.load(Ordering::SeqCst),
+        );
+        assert!(given < ALL, "it is held in the middle");
+        assert_eq!(shown, given, "the piece that is held is on the screen");
         drop(go);
         thread.join().unwrap();
     }
 
-    /// Only the end of the errors is kept in memory, however much a command says.
+    /// Only the end of the errors is kept in memory, however much a command says; a caller that reads no more costs nothing of it.
     #[test]
-    fn the_pump_keeps_the_end_of_the_errors_and_no_more() {
-        let said: Vec<u8> = (0..100_000u32)
-            .flat_map(|n| (n as u8).to_le_bytes())
-            .collect();
-        let tail = Arc::new(Mutex::new(Vec::new()));
-        pump(
-            std::io::Cursor::new(said.clone()),
-            std::io::sink(),
-            Stream::Err,
-            None,
-            Arc::default(),
-            Some(Arc::clone(&tail)),
-            Arc::new(AtomicUsize::new(1)),
-        )
-        .join()
-        .unwrap();
-        let kept = tail.lock().unwrap();
+    fn the_end_of_the_errors_is_kept_and_no_more() {
+        struct Closed;
+        impl Target for Closed {
+            fn out(&self, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn err(&self, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn one_place(&self) -> bool {
+                false
+            }
+        }
+        let said: Vec<u8> = (0..100_000u32).map(|n| n as u8).collect();
+        let passed = Passed {
+            on: Arc::new(Closed),
+            log: None,
+            tail: Some(Mutex::default()),
+        };
+        for piece in said.chunks(8192) {
+            passed.err(piece).unwrap();
+            passed.out(b"no error").unwrap();
+        }
+        let kept = passed.tail.unwrap().into_inner().unwrap();
         assert_eq!(kept.len(), TAIL_BYTES + TAIL_BEFORE);
         assert!(said.ends_with(&kept));
     }
