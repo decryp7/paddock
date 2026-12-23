@@ -86,6 +86,20 @@ pub fn branch_of_run(text: &str, run: u64) -> Option<String> {
         .map(branch)
 }
 
+/// Every run the file's landing waited on: its id, the branch and when the landing named it, in the file's order.
+pub fn runs(text: &str) -> Vec<(u64, String, Micros)> {
+    let mut out: Vec<(u64, String, Micros)> = Vec::new();
+    for v in text.lines().take(MAX_LINES).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let (Some(run), Some(at)) = (v["Run"].as_u64(), v["@t"].as_str().and_then(micros)) else {
+            continue;
+        };
+        if v["Event"] == "run" && !out.iter().any(|(r, _, _)| *r == run) {
+            out.push((run, v["Branch"].as_str().unwrap_or("").to_string(), at));
+        }
+    }
+    out
+}
+
 /// Whether a wait step's `What` (`wait --ci-run 11206`) names exactly run `run`.
 fn waits_on(what: &str, run: u64) -> bool {
     let mut words = what.split_whitespace();

@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
+
+- `./dev runs why <run>` explains one landing from the job times, logs and landing files that exist today: its phases, the chain of jobs that
+  set the run's length, with the kind of work in each, how long the last job waited for a slot, what is at stake, and what the test cache and a
+  stop at the first red job would have saved. What a log or a file does not hold is `not measured`, never 0.
+- `./dev runs why --last <n>` gives the same savings for the last landings, red runs counted, with mean, median and most; `--without <job>`
+  leaves jobs out, such as installers that no longer run in a landing.
+
 ### The record of the programs a CI step runs: its contract (ADR 0118, amendment of 2026-12-22; ADR 0131, both Proposed)
 
 - `paddock_throttle::programs`: the types of `programs.clef` and of the facts file, and a strict reader. Another format version, an unknown key

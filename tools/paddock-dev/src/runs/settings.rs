@@ -1,5 +1,5 @@
-//! The settings of the program record, read by this one reader: what is recorded, when a silent or spinning program counts as hung, and
-//! what each program is for. The code names no tool; the file does, so another repository brings a file of its own.
+//! The settings of the program record and of its views, read by this one reader: what is recorded, when a silent or spinning program
+//! counts as hung, what each program is for, and what the views need to know of the CI's jobs and logs. The code names no tool; the file does, so another repository brings a file of its own.
 //!
 //! Strict: a missing file, section or key, an unknown one, or a value outside its bounds is an error that names it, never a default.
 
@@ -68,6 +68,12 @@ pub struct Settings {
     /// Processor time, not time, without output, reading or writing after which a program spins.
     pub spin_cpu: Duration,
     kinds: BTreeMap<String, Kind>,
+    /// The workflow file whose runs decide a landing.
+    pub workflow: String,
+    /// The jobs whose work one cache could save: the group's name, then the jobs' ids in the workflow file.
+    pub groups: BTreeMap<String, Vec<String>>,
+    /// What a job does from the line of its log on that a pattern matches: (kind, pattern).
+    pub phases: Vec<(String, String)>,
 }
 
 /// A section of the file, its keys taken out one by one.
@@ -131,6 +137,9 @@ impl Settings {
         let mut record = Section::open(&mut file, "record")?;
         let mut judge = Section::open(&mut file, "judge")?;
         let mut kinds = Section::open(&mut file, "kinds")?;
+        let mut why = Section::open(&mut file, "why")?;
+        let groups = Section::open(&mut file, "groups")?;
+        let phases = Section::open(&mut file, "phases")?;
         if let Some(k) = file.keys().next() {
             return Err(format!("unknown section or key `{k}`"));
         }
@@ -150,10 +159,23 @@ impl Settings {
             test_silence: minutes(judge.number("test_silence_min", 1..=240)?),
             spin_cpu: minutes(judge.number("spin_cpu_min", 1..=240)?),
             kinds: programs(&mut kinds)?,
+            workflow: match why.take("workflow")? {
+                Value::String(w) if !w.is_empty() => w,
+                _ => return Err("`workflow` in `[why]` must be the path of a file".into()),
+            },
+            groups: lists(&groups)?.into_iter().collect(),
+            phases: lists(&phases)?
+                .into_iter()
+                .flat_map(|(kind, patterns)| patterns.into_iter().map(move |p| (kind.clone(), p)))
+                .collect(),
         };
+        for (_, p) in &settings.phases {
+            regex::Regex::new(p).map_err(|e| format!("a pattern in `[phases]` cannot be read: {e}"))?;
+        }
         record.close()?;
         judge.close()?;
         kinds.close()?;
+        why.close()?;
         Ok(settings)
     }
 
@@ -167,6 +189,26 @@ impl Settings {
     pub fn kind_of(&self, program: &str) -> Option<Kind> {
         self.kinds.get(&plain(program)).copied()
     }
+}
+
+/// A section whose keys are names of its own, each with a list of texts that is not empty.
+fn lists(section: &Section<'_>) -> Result<Vec<(String, Vec<String>)>, String> {
+    let name = section.name;
+    let texts = |v: &Value| -> Option<Vec<String>> {
+        let list: Option<Vec<String>> = v.as_array()?.iter().map(|t| t.as_str().map(str::to_string)).collect();
+        list.filter(|l| !l.is_empty() && l.iter().all(|t| !t.is_empty()))
+    };
+    if section.keys.is_empty() {
+        return Err(format!("`[{name}]` is empty"));
+    }
+    section
+        .keys
+        .iter()
+        .map(|(k, v)| match texts(v) {
+            Some(l) => Ok((k.clone(), l)),
+            None => Err(format!("`{k}` in `[{name}]` must be a list of texts, at least one")),
+        })
+        .collect()
 }
 
 /// Every listed program with its kind; a program stands in one list only.
@@ -194,7 +236,7 @@ fn programs(section: &mut Section<'_>) -> Result<BTreeMap<String, Kind>, String>
 mod tests {
     use super::*;
 
-    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n";
+    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
 
     #[test]
     fn the_file_gives_the_settings_and_a_programs_kind() {
@@ -207,6 +249,8 @@ mod tests {
         assert_eq!(s.kind_of("make"), Some(Kind::Compile));
         assert_eq!(s.kind_of("Make.EXE"), Some(Kind::Compile));
         assert_eq!(s.kind_of("cc"), None);
+        assert_eq!((s.workflow.as_str(), &s.groups["libs"]), ("w.yml", &vec!["lib".to_string()]));
+        assert_eq!(s.phases, [("test".to_string(), "^Starting".to_string())]);
         assert_eq!(
             Settings::parse(&GOOD.replace("\"report\"", "\"end\"")).unwrap().judge,
             JudgeMode::End
@@ -232,6 +276,10 @@ mod tests {
             ("[\"sh\"]", "[\"make\"]", "`make` stands twice"),
             ("[\"sh\"]", "[\"/bin/sh\"]", "not a program's file name"),
             ("test = []\n", "", "`test` is missing in `[kinds]`"),
+            ("\"w.yml\"", "3", "`workflow` in `[why]` must be"),
+            ("[\"lib\"]", "\"lib\"", "`libs` in `[groups]` must be a list"),
+            ("libs = [\"lib\"]\n", "", "`[groups]` is empty"),
+            ("^Starting", "(", "a pattern in `[phases]` cannot be read"),
             ("[record]", "[record", "docs/runs.toml cannot be read"),
         ];
         for (from, to, says) in cases {
