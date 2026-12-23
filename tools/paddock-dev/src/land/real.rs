@@ -1083,7 +1083,14 @@ impl Ports for Real {
         if ran.text().contains(&format!("run {run} finished:")) {
             let args = ["runs", "log", &run.to_string(), "--warnings"];
             let said = self.own(&format!("warnings-{run}"), &wt, &args, WARNINGS_MOST);
-            eprintln!("{}", warnings_shown(run, said.map(|s| s.text())));
+            let said = said.and_then(|s| {
+                if s.code == Some(0) {
+                    Ok(s.text())
+                } else {
+                    Err(s.why("runs log --warnings"))
+                }
+            });
+            eprintln!("{}", warnings_shown(run, said));
             Ok(())
         } else {
             Err(ran.why("wait --ci-run"))
@@ -1565,6 +1572,22 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").exists());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// The run ended; its warnings cannot be shown, because the command fails, or because it is not there any more.
+    #[cfg(unix)]
+    #[test]
+    fn a_landing_goes_on_when_the_warnings_of_its_run_cannot_be_shown() {
+        for then in ["exit 0", "rm \"$0\""] {
+            let d = tempfile::tempdir().unwrap();
+            let mut p = ports_at(d.path(), &d.path().join("logs"));
+            p.tool = d.path().join("tool");
+            let text = format!("#!/bin/sh\n[ \"$1\" = wait ] || exit 3\necho \"run 7 finished: success\"\n{then}\n");
+            std::fs::write(&p.tool, text).unwrap();
+            std::fs::set_permissions(&p.tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
+            assert_eq!(p.tool.exists(), then == "exit 0", "the second call had its tool or not");
+        }
     }
 
     /// `runs log` finds a landing's local logs by the id every command of it gets.
