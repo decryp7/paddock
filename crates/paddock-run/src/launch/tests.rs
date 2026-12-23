@@ -749,7 +749,7 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
     );
     let first = &r.lines[0];
     assert!(
-        matches!(&first.event, Event::StepStart(s, Work::Test, about) if s.program.as_str() == "cc" && about.host.is_some())
+        matches!(&first.event, Event::StepStart(s, Work::Test, about) if s.program.as_str() == "cc" && about.host.as_ref().is_some_and(|h| h.cores.is_ok()))
     );
     assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "7-70-3");
     let facts = r
