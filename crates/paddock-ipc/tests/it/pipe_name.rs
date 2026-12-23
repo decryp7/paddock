@@ -493,7 +493,7 @@ mod windows {
                 let mut s = Stream::connect(&name, Duration::from_secs(8))?;
                 s.write_all(&[0x42])?;
                 // Ends at the test's signal or when the test drops the sender (a failed assertion); the bound is a hang guard.
-                let _ = wait_done.recv_timeout(Duration::from_secs(60));
+                let _ = wait_done.recv_timeout(paddock_testkit::HANG_GUARD);
                 Ok::<(), std::io::Error>(())
             })
         };
