@@ -4,10 +4,11 @@
 
 use super::model::Micros;
 use super::settings::Settings;
-use super::why::{Landing, Last, Why, landings, last, trusted_time, why};
+use super::why::{Landing, LandingFiles, Last, RunView, Save, Trusted, Why, executions, landing_files, landings, last, trusted_time, why};
 use super::why_text::{last_json, last_text, why_json, why_text};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
+use paddock_cli::outcome::Measured;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -45,12 +46,21 @@ fn server(hidden: &[u64]) -> Fake {
 
 /// The same, after `edit` changed its jobs.
 fn server_with(hidden: &[u64], edit: impl Fn(&mut Vec<Value>)) -> Fake {
+    server_of(["jobs.json", "runs.json"], hidden, edit)
+}
+
+/// The server with the runs of 2026-12-23, one of them with two attempts.
+fn server_with_attempts() -> Fake {
+    server_of(["jobs-attempts.json", "runs-attempts.json"], &[], |_| {})
+}
+
+fn server_of([jobs, runs]: [&str; 2], hidden: &[u64], edit: impl Fn(&mut Vec<Value>)) -> Fake {
     let mut f = Fake::default();
     let list = |name: &str, id: &str| -> Vec<Value> {
         let all: Vec<Value> = serde_json::from_str(&read(name)).unwrap();
         all.into_iter().filter(|v| !hidden.contains(&v[id].as_u64().unwrap())).collect()
     };
-    let (mut jobs, mut runs) = (list("jobs.json", "run_id"), list("runs.json", "id"));
+    let (mut jobs, mut runs) = (list(jobs, "run_id"), list(runs, "id"));
     edit(&mut jobs);
     for (n, page) in jobs.chunks(50).enumerate() {
         f.json(
@@ -81,7 +91,10 @@ fn ask(f: &mut Fake, texts: &[String], run: u64, without: &[&str]) -> Result<Why
     why(
         &mut Client::new(f, SERVER, "example/paddock", "t"),
         &settings(),
-        texts,
+        &LandingFiles {
+            texts: texts.to_vec(),
+            unread: Vec::new(),
+        },
         run,
         &without,
     )
@@ -92,11 +105,33 @@ fn ask_last(f: &mut Fake, n: usize, without: &[&str]) -> Last {
     last(
         &mut Client::new(f, SERVER, "example/paddock", "t"),
         &settings(),
-        &texts(&[]),
+        &files(),
         n,
         &without,
     )
     .unwrap()
+}
+
+fn files() -> LandingFiles {
+    LandingFiles {
+        texts: texts(&[]),
+        unread: Vec::new(),
+    }
+}
+
+/// The value of a measurement that must be one.
+fn known<T>(m: Measured<T>) -> T {
+    match m {
+        Measured::Value(v) => v,
+        Measured::Not(why) => panic!("not measured: {}", why.as_str()),
+    }
+}
+
+/// The answer for `run` in the newest two landings.
+fn of_two(f: &mut Fake, run: u64, without: &[&str]) -> RunView {
+    let l = ask_last(f, 2, without);
+    let mut all = l.landings.into_iter().flat_map(|v| v.runs);
+    known(all.find(|(r, _)| *r == run).unwrap().1)
 }
 
 fn secs(t: Micros) -> i64 {
@@ -106,7 +141,7 @@ fn secs(t: Micros) -> i64 {
 #[test]
 fn run_11693_reads_as_the_table_made_by_hand() {
     let w = ask(&mut server(&[]), &texts(&[]), 11693, &[]).unwrap();
-    let (length, moved, pieces) = w.landing.as_ref().unwrap();
+    let (length, moved, pieces) = known(w.landing.as_ref());
     assert_eq!((secs(*length), moved.map(secs)), (30 * 60 + 57, Some(29 * 60 + 54)));
     let pieces: Vec<(&str, i64)> = pieces.iter().map(|p| (p.name.as_str(), secs(p.time))).collect();
     assert_eq!(
@@ -142,7 +177,7 @@ fn run_11693_reads_as_the_table_made_by_hand() {
     let total = |kind: &str| {
         w.chain
             .iter()
-            .map(|c| c.phases.as_ref().unwrap().get(kind).copied().unwrap_or(0))
+            .map(|c| known(c.phases.as_ref()).get(kind).copied().unwrap_or(0))
             .sum::<Micros>()
     };
     let all: Micros = w.chain.iter().map(|c| c.time).sum();
@@ -167,9 +202,9 @@ fn a_slot_held_by_a_neighbour_is_named_and_a_neighbour_that_was_not_read_is_not_
     let w = ask(&mut server(&[]), &texts(&[]), 11687, &[]).unwrap();
     assert!(w.held.iter().any(|h| h.ends_with("of run 11686")), "{:?}", w.held);
     // Its logs are not in the recording.
-    assert!(w.chain.iter().all(|c| c.phases.is_err()));
+    assert!(w.chain.iter().all(|c| matches!(c.phases, Measured::Not(_))));
     assert!(why_text(&w).contains("not measured: the server has no log of it"));
-    assert!(w.run.groups[0].not_measured.len() > 3 && w.run.groups[0].trusted_most.as_seen == 0);
+    assert!(w.run.groups[0].gaps.len() > 3 && matches!(w.run.groups[0].trusted, Measured::Not(_)));
 
     let alone = ask(&mut server(&[11686]), &texts(&[]), 11687, &[]).unwrap();
     assert!(alone.held.is_empty());
@@ -186,7 +221,7 @@ fn a_slot_held_by_a_neighbour_is_named_and_a_neighbour_that_was_not_read_is_not_
 #[test]
 fn a_run_without_a_landing_file_or_a_workflow_is_not_measured() {
     let none = ask(&mut server(&[]), &texts(&["land-"]), 11693, &[]).unwrap();
-    assert!(none.landing.is_err() && none.repeated.is_empty());
+    assert!(matches!(none.landing, Measured::Not(_)) && none.repeated.is_empty());
     assert!(why_text(&none).contains("landing of run 11693: not measured: no kept landing event file"));
     let mut f = server(&[]);
     f.remove_json(&format!(
@@ -201,55 +236,192 @@ fn a_run_without_a_landing_file_or_a_workflow_is_not_measured() {
 fn the_savings_of_a_landing_count_its_red_run_and_its_logs() {
     let l = ask_last(&mut server(&[]), 2, &[]);
     let v = &l.landings[1];
-    let runs: Vec<(u64, bool)> = v.runs.iter().map(|r| (r.run, r.first_red.is_some())).collect();
+    let runs: Vec<RunView> = v.runs.iter().map(|(_, r)| known(r.clone())).collect();
+    let red: Vec<(u64, bool)> = runs.iter().map(|r| (r.run, r.first_red.is_some())).collect();
     assert_eq!(
-        runs,
+        red,
         [(11672, true), (11692, false), (11693, false)],
         "the red run of the earlier start is this landing's"
     );
     assert_eq!((v.run, l.landings[0].run), (Some(11693), Some(11687)));
-    let (red, green) = (&v.runs[0], &v.runs[2]);
-    // Its red job was the last to end, so a stop there saves nothing.
+    let (red, green) = (&runs[0], &runs[2]);
+    // Its red job was the last to end, so a stop there saves nothing and cuts nothing.
     assert_eq!(red.first_red.as_deref(), Some("crate (windows-latest)"));
-    assert_eq!((red.stop_at_red.as_seen, green.stop_at_red.as_seen), (0, 0));
+    assert_eq!((&red.stop_at_red, red.hidden_reds.len()), (&Measured::Value(Save::default()), 0));
+    assert_eq!(green.stop_at_red, Measured::Value(Save::default()));
     // What failed must run: no cache takes the red job away, and it set the run's length.
     assert_eq!(red.groups[2].whole.as_seen, 0);
     // The Windows leg's log has 47 trusted packages; the other legs' logs are not here.
     let names: Vec<&str> = green.groups.iter().map(|g| g.group.as_str()).collect();
     assert_eq!(names, ["crates", "dev tool", "crates + dev tool"]);
-    assert_eq!(green.groups[0].not_measured.len(), 4, "{:?}", green.groups[0].not_measured);
-    for g in &green.groups {
-        assert!(
-            g.whole.as_seen >= g.trusted_most.as_seen && g.trusted_most.as_seen >= g.trusted_least.as_seen,
-            "{g:?}"
-        );
-    }
-    // Without both groups the last job starts at once and the other installer, at 996 s, ends the run.
-    assert_eq!(
-        green.groups[2].whole.as_seen,
-        green.groups[1].whole.as_seen.max(green.groups[2].whole.as_seen)
-    );
+    assert_eq!(green.groups[0].gaps.len(), 4, "{:?}", green.groups[0].gaps);
     assert!(green.replay_off.abs() < 30 * S, "{}", green.replay_off);
     let text = last_text(&l);
-    // A log without its count is no zero: neither in a landing's cell, nor in the lines over all, nor in the text of one run.
-    let cell = |line: &str, title: &str| {
-        let cells = |l: &str| l.split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>();
-        let head = cells(text.lines().find(|l| l.starts_with("| landing |")).unwrap());
-        let at = head.iter().position(|t| t == title).unwrap();
-        cells(text.lines().find(|l| l.starts_with(line)).unwrap())[at].clone()
-    };
-    for line in ["| fix/ipc-slow-start-timeout", "| **mean**", "| **most**"] {
-        assert_eq!(cell(line, "dev tool: trusted today"), "not measured", "{line}");
-        assert_eq!(cell(line, "dev tool: whole job").matches("measured").count(), 0, "{line}");
-    }
-    assert!(
-        cell("| fix/ipc-slow-start-timeout", "crates: trusted today").starts_with("at least "),
-        "{text}"
-    );
-    let one = why_text(&ask(&mut server(&[]), &texts(&[]), 11693, &[]).unwrap());
-    assert!(one.contains("trusted today not measured"), "{one}");
     assert!(text.contains("counted above: 1 of 4: 11672 (crate (windows-latest)"), "{text}");
     assert_eq!(last_json(&l)["landings"][1]["runs"][0]["run"], 11672);
+}
+
+/// The cell of the line that begins with `line` in the column whose title begins with `title`.
+fn cell(text: &str, line: &str, title: &str) -> String {
+    let cells = |l: &str| l.split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>();
+    let head = cells(text.lines().find(|l| l.starts_with("| landing |")).unwrap());
+    let at = head.iter().position(|t| t.starts_with(title)).unwrap();
+    cells(text.lines().find(|l| l.starts_with(line)).unwrap())[at].clone()
+}
+
+#[test]
+fn what_was_not_measured_is_a_gap_in_every_number_and_never_a_zero() {
+    // A log without its count: that column has a gap, the others do not.
+    let text = last_text(&ask_last(&mut server(&[]), 2, &[]));
+    for line in [
+        "| fix/ipc-slow-start-timeout",
+        "| fix/slots-no-clock-bounds",
+        "| **mean**",
+        "| **median**",
+        "| **most**",
+    ] {
+        assert_eq!(cell(&text, line, "dev tool: trusted today"), "not measured", "{line}");
+        assert!(!cell(&text, line, "dev tool: whole job").contains("measured"), "{line}");
+    }
+    let one = why_text(&ask(&mut server(&[]), &texts(&[]), 11693, &[]).unwrap());
+    assert!(one.contains("trusted today not measured"), "{one}");
+
+    // A run the server no longer has: its landing has no number at all, and stays out of the mean.
+    let l = ask_last(&mut server(&[11687]), 2, &[]);
+    let text = last_text(&l);
+    for title in [
+        "CI",
+        "replay off",
+        "crates: whole job",
+        "crates + dev tool: whole",
+        "stop at the first red",
+    ] {
+        assert_eq!(cell(&text, "| fix/slots-no-clock-bounds", title), "not measured", "{title}");
+    }
+    let mean = cell(&text, "| **mean**", "crates: whole job");
+    let other = cell(&text, "| fix/ipc-slow-start-timeout", "crates: whole job");
+    assert_eq!(mean, format!("{} (1 of 2 measured)", other.trim_end_matches('?')));
+    assert!(
+        text.contains("not measured, so fix/slots-no-clock-bounds is in no mean: run 11687: the server's list has no such run"),
+        "{text}"
+    );
+    assert!(last_json(&l)["landings"][0]["runs"][0]["notMeasured"].is_string());
+}
+
+#[test]
+fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
+    // Run 11672 again, but the dev tool on macOS is red after six minutes. A stop there cuts the crates on Windows, which were red too.
+    let early = |jobs: &mut Vec<Value>| {
+        let of = |j: &&mut Value| j["run_id"] == 11672 && j["name"] == "paddock-dev (macos-latest)";
+        jobs.iter_mut().find(of).unwrap()["conclusion"] = json!("failure");
+    };
+    let r = of_two(&mut server_with(&[], early), 11672, &[]);
+    assert_eq!(r.first_red.as_deref(), Some("paddock-dev (macos-latest)"));
+    assert_eq!(r.hidden_reds, ["crate (windows-latest)"]);
+    // Until the end of the run there are 2006 s. The failed-only round after it, 11692, does the crates on Windows only: it now has to do the rest
+    // as well.
+    let saved = known(r.stop_at_red.clone()).as_seen;
+    assert!(saved < r.length - 300 * S, "{} of {}", secs(saved), secs(r.length));
+    let text = last_text(&ask_last(&mut server_with(&[], early), 2, &[]));
+    assert!(
+        cell(&text, "| fix/ipc-slow-start-timeout", "stop at the first red").starts_with("at most "),
+        "{text}"
+    );
+    assert!(
+        text.contains("saved at most, for crate (windows-latest) would have been found only in the next run"),
+        "{text}"
+    );
+
+    // Without that round nobody knows the cost.
+    let lost = of_two(&mut server_with(&[11692], early), 11672, &[]);
+    assert!(
+        matches!(&lost.stop_at_red, Measured::Not(why) if why.as_str().contains("run 11692, which does the cut jobs")),
+        "{lost:?}"
+    );
+}
+
+#[test]
+fn an_attempt_counts_a_job_again_only_when_it_ran_again() {
+    let mut f = server_with_attempts();
+    let day = |t: &str| (crate::rfc3339::parse_ms(t).unwrap() * 1000.0) as Micros;
+    let listed = Client::new(&mut f, SERVER, "example/paddock", "t")
+        .jobs_between(day("2026-12-22T20:00:00Z"), day("2026-12-23T00:00:00Z"))
+        .unwrap();
+    let of_nightly = |attempt| listed.iter().filter(|j| j.run == 11736 && j.attempt == attempt).count();
+    assert_eq!(of_nightly(1), of_nightly(2), "every job is listed twice");
+    let ran: Vec<_> = executions(&listed).into_iter().filter(|(j, _)| j.run == 11736).collect();
+    assert_eq!(ran.len(), of_nightly(1) + 1);
+    let past: Vec<_> = ran
+        .iter()
+        .filter(|(_, past)| *past)
+        .map(|(j, _)| (&*j.times.name, &*j.times.conclusion))
+        .collect();
+    assert_eq!(past, [("reference apps (shard 2/2)", "failure")]);
+    let again: Vec<_> = ran.iter().filter(|(j, _)| j.attempt == 2).map(|(j, _)| &*j.times.name).collect();
+    assert_eq!(again, ["reference apps (shard 2/2)"]);
+
+    // Its neighbour 11737: three slots on Windows, not six, and a replay that ends where the run did.
+    let w = ask(&mut f, &texts(&[]), 11737, &[]).unwrap();
+    let slots = w.machines.iter().find(|(n, _, _)| n == "runner-3").unwrap().2.clone();
+    assert_eq!(slots, Measured::Value(3));
+    assert!(w.run.replay_off.abs() < 15 * S, "{}", secs(w.run.replay_off));
+    assert!(matches!(w.landing, Measured::Not(_)));
+}
+
+#[test]
+fn a_freed_value_inside_the_replays_error_is_marked() {
+    let mut l = ask_last(&mut server(&[]), 1, &[]);
+    let title = "crates: whole job";
+    let shown = |l: &Last| cell(&last_text(l), "| fix/ipc-slow-start-timeout", title);
+    let before = shown(&l);
+    let Measured::Value(last) = &mut l.landings[0].runs.last_mut().unwrap().1 else {
+        panic!()
+    };
+    last.replay_off = -3_600 * S;
+    assert!(
+        !before.ends_with('?') && shown(&l) == format!("{before}?"),
+        "{before} {}",
+        shown(&l)
+    );
+}
+
+#[test]
+fn a_landing_file_that_was_not_read_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [("land-1", Some("{}")), ("land-2", None)] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        if let Some(text) = text {
+            std::fs::write(dir.path().join(name).join("events.clef"), text).unwrap();
+        }
+    }
+    let read = landing_files(dir.path());
+    assert_eq!((read.texts.len(), read.unread.len()), (1, 1));
+    assert!(read.unread[0].starts_with("land-2: "), "{:?}", read.unread);
+    let mut l = ask_last(&mut server(&[]), 1, &[]);
+    l.unread = read.unread;
+    assert!(last_text(&l).contains("a landing may be missing here: 1: land-2: "));
+    assert_eq!(landing_files(&dir.path().join("none")).unread.len(), 1);
+}
+
+#[test]
+fn a_green_job_that_skipped_the_record_step_saves_nothing_today_for_that_reason() {
+    let step = settings().record_step;
+    let workflow = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(settings().workflow)).unwrap();
+    assert!(workflow.contains(&format!("name: {step}\n")), "{step}");
+    let skipped = |jobs: &mut Vec<Value>| {
+        let of = |j: &&mut Value| j["run_id"] == 11693 && j["name"].as_str().unwrap().starts_with("paddock-dev (");
+        for j in jobs.iter_mut().filter(of) {
+            j["steps"] = json!([{"name": step, "conclusion": "skipped"}]);
+        }
+    };
+    let mut f = server_with(&[], skipped);
+    let g = ask(&mut f, &texts(&[]), 11693, &[]).unwrap().run.groups[1].clone();
+    assert_eq!((g.trusted, g.gaps.len()), (Measured::Value(Default::default()), 0));
+    assert!(
+        g.nothing.len() >= 4 && g.nothing.iter().all(|(_, why)| why.contains("skipped the step")),
+        "{:?}",
+        g.nothing
+    );
 }
 
 #[test]
@@ -283,7 +455,7 @@ fn a_job_left_out_is_gone_from_the_baseline_too() {
     assert_eq!((all.run.left_out.as_seen, secs(some.run.left_out.as_seen)), (0, 374));
     assert!(why_text(&some).contains("the jobs left out, alone: 6m14s") && !why_text(&all).contains("alone"));
     // Three slots in the time of this run, however many the machine has on another day.
-    let slots: Vec<usize> = all.machines.iter().map(|(_, _, n)| *n).collect();
+    let slots: Vec<usize> = all.machines.iter().map(|(_, _, n)| known(n.clone())).collect();
     assert!(slots.contains(&3), "{slots:?}");
 }
 
@@ -332,12 +504,19 @@ fn the_trusted_time_is_a_share_of_the_tests_and_never_of_a_failed_package() {
         "        PASS [   9.000s] (4/4) d x::four",
     ];
     let with = |last: &str| trusted_time(&log(&[&run[..], &[last]].concat()));
+    let of = |least, most| {
+        Ok(Trusted {
+            least: least * S,
+            most: most * S,
+            why: None,
+        })
+    };
     // 20 s of tests in 15 s: a and b, or b and d. c failed: it is in the whole and in neither, and its 10 s stay.
-    assert_eq!(with("test-cache shadow: matched 2, passed 2, findings 0"), Ok((3 * S, 5 * S)));
-    assert_eq!(with("test-cache shadow: matched 0, passed 0, findings 0"), Ok((0, 0)));
+    assert_eq!(with("test-cache shadow: matched 2, passed 2, findings 0"), of(3, 5));
+    assert_eq!(with("test-cache shadow: matched 0, passed 0, findings 0"), of(0, 0));
     assert_eq!(
         with("test-cache shadow: matched 9, passed 9, findings 0"),
-        Ok((5 * S, 5 * S)),
+        of(5, 5),
         "no more than passed"
     );
     // Run 11672: a test hung in both its tries and set the length, so no more than 2 s could go.
@@ -350,7 +529,14 @@ fn the_trusted_time_is_a_share_of_the_tests_and_never_of_a_failed_package() {
         "     Summary [  92.000s] 3 tests run",
         "test-cache shadow: matched 2, passed 2, findings 0",
     ];
-    assert_eq!(trusted_time(&log(&hung)), Ok((2 * S, 2 * S)));
+    assert_eq!(trusted_time(&log(&hung)), of(2, 2));
     assert!(with("nothing of it").unwrap_err().contains("no count"));
+    // Why nothing is trusted, when the log says it.
+    let never = [
+        "test-cache shadow: matched 0, passed 0, findings 0",
+        "test-cache lookup: reused 0 of 1; ran because: never cached 1",
+    ];
+    let t = trusted_time(&log(&[&run[..], &never[..]].concat())).unwrap();
+    assert_eq!((t.most, t.why.as_deref()), (0, Some("ran because: never cached 1")));
     assert!(trusted_time(&log(&["test-cache shadow: matched 3, passed 3, findings 0"])).is_err());
 }

@@ -1,23 +1,24 @@
 //! What `./dev runs why` prints, as text and as JSON. No reading and no judging: every number is in [`super::why`]'s answer.
 
 use super::model::{Micros, human};
-use super::why::{GroupSave, LandingView, Last, RunView, Save, Why};
+use super::why::{LandingView, Last, Range, RunView, Save, Why};
+use paddock_cli::outcome::Measured;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// What a person must know to read the numbers of the savings.
 const MEANING: &[&str] = &[
-    "as seen: every job waits for a slot as long as it did. freed: the slots are given out again (a model; its error is in the replay column).",
-    "whole job: the group's green jobs do not run at all, the most any cache can save. trusted today: only the tests of the packages the cache",
-    "would skip today, between the least and the most, because the logs count these packages and do not name them. The build is not saved.",
+    "as seen: every job waits for a slot as long as it did. freed: the slots are given out again (a model; how far it ends from the real end is",
+    "its error). A freed value with a ? is smaller than that error. Jobs of other runs stay where they were.",
+    "whole job: the group's green jobs do not run at all, their build included. That is an upper limit: a cache of test results saves no build.",
+    "trusted today: only the tests of the packages the cache would skip today, between the least and the most, because the logs count these",
+    "packages and do not name them.",
+    "stop at the first red: the jobs it cuts run in the landing's next run, and that cost is taken off. \"at most\": another red job was cut too,",
+    "which the next run would have found only then.",
 ];
 
 fn percent(part: Micros, all: Micros) -> i64 {
     if all > 0 { (part * 100 + all / 2) / all } else { 0 }
-}
-
-fn pair(s: Save) -> String {
-    format!("{} / {}", signed(s.as_seen), signed(s.freed))
 }
 
 /// A saved time; a change can also make a run longer.
@@ -33,12 +34,21 @@ fn save_json(s: Save) -> Value {
     json!({"asSeen": s.as_seen, "freed": s.freed})
 }
 
+fn range_json(r: &Range) -> Value {
+    json!({"least": save_json(r.least), "most": save_json(r.most)})
+}
+
+fn reasons_json(of: &[(String, String)]) -> Value {
+    of.iter().map(|(job, why)| json!({"job": job, "why": why})).collect()
+}
+
 fn run_json(r: &RunView) -> Value {
     json!({
-        "run": r.run, "firstRed": r.first_red, "lengthMicros": r.length, "replayOffMicros": r.replay_off, "leftOut": save_json(r.left_out), "stopAtRed": save_json(r.stop_at_red),
+        "run": r.run, "firstRed": r.first_red, "lengthMicros": r.length, "replayOffMicros": r.replay_off, "leftOut": save_json(r.left_out),
+        "stopAtRed": r.stop_at_red.json(|s| save_json(*s)), "stopAtRedIsAtMost": r.hidden_reds,
         "groups": r.groups.iter().map(|g| json!({
-            "group": g.group, "whole": save_json(g.whole), "trustedLeast": save_json(g.trusted_least), "trustedMost": save_json(g.trusted_most),
-            "notMeasured": g.not_measured,
+            "group": g.group, "whole": save_json(g.whole), "trusted": g.trusted.json(range_json),
+            "nothingToday": reasons_json(&g.nothing), "jobsNotMeasured": reasons_json(&g.gaps),
         })).collect::<Vec<_>>(),
     })
 }
@@ -47,21 +57,23 @@ fn run_json(r: &RunView) -> Value {
 pub fn why_json(w: &Why) -> Value {
     json!({
         "run": run_json(&w.run), "event": w.event,
-        "landing": w.landing.as_ref().map_or_else(|e| json!({"notMeasured": e}), |(length, moved, pieces)| json!({
+        "landing": w.landing.json(|(length, moved, pieces)| json!({
             "lengthMicros": length, "mainMovedMicros": moved,
             "pieces": pieces.iter().map(|p| json!({"name": p.name, "micros": p.time})).collect::<Vec<_>>(),
         })),
         "chain": w.chain.iter().map(|c| json!({
             "job": c.name, "micros": c.time, "waitedMicros": c.waited, "cause": c.cause,
-            "phases": c.phases.as_ref().map_or_else(|e| json!({"notMeasured": e}), |p| json!(p)),
+            "phases": c.phases.json(|p| json!(p)),
         })).collect::<Vec<_>>(),
         "held": w.held, "gainWithoutWaitMicros": w.gain_without_wait, "repeated": w.repeated,
-        "machines": w.machines.iter().map(|(n, t, s)| json!({"name": n, "workMicros": t, "seenAtOnce": s})).collect::<Vec<_>>(),
+        "machines": w.machines.iter().map(|(n, t, s)| json!({"name": n, "workMicros": t, "seenAtOnce": s.json(|n| json!(n))})).collect::<Vec<_>>(),
     })
 }
 
 /// The savings of one run, a line for each group.
 fn savings(r: &RunView) -> Vec<String> {
+    let error = r.replay_off.abs();
+    let shown = |s: Save| range(&s.into(), error);
     let mut out = vec![format!(
         "would have saved (as seen / freed; a replay of the real run ends {} off)",
         signed(r.replay_off)
@@ -69,25 +81,32 @@ fn savings(r: &RunView) -> Vec<String> {
     if r.left_out != Save::default() {
         out.push(format!(
             "  the jobs left out, alone: {}; the lines below come on top",
-            pair(r.left_out)
+            shown(r.left_out)
         ));
     }
     for g in &r.groups {
         out.push(format!(
-            "  cache {}: whole job {}, trusted today {}",
+            "  cache {}: whole job, build included, at most {}; trusted today {}",
             g.group,
-            pair(g.whole),
-            range(g.trusted_least, g.trusted_most, !g.not_measured.is_empty())
+            shown(g.whole),
+            cell(&g.trusted, error)
         ));
         // The joined group repeats the others' jobs.
         if !g.group.contains(" + ") {
-            out.extend(g.not_measured.iter().map(|n| format!("    not measured: {n}")));
+            out.extend(g.gaps.iter().map(|(job, why)| format!("    not measured: {job}: {why}")));
+            out.extend(g.nothing.iter().map(|(job, why)| format!("    nothing today: {job}: {why}")));
         }
     }
-    out.push(match &r.first_red {
-        Some(job) => format!("  stop at the first red job ({job}): {}", pair(r.stop_at_red)),
-        None => "  stop at the first red job: 0, the run has none".into(),
-    });
+    let Some(job) = &r.first_red else {
+        out.push("  stop at the first red job: 0, the run has none".into());
+        return out;
+    };
+    let at_most = if r.hidden_reds.is_empty() { "" } else { "at most " };
+    out.push(format!(
+        "  stop at the first red job ({job}): {}",
+        r.stop_at_red.text(|s| format!("{at_most}{}", shown(*s)))
+    ));
+    out.extend(r.hidden_reds.iter().map(|j| format!("    found only in the next run: {j}")));
     out
 }
 
@@ -97,7 +116,7 @@ pub fn why_text(w: &Why) -> String {
     let chain_sum: Micros = w.chain.iter().map(|c| c.time).sum();
     let mut stake: Vec<(String, Micros)> = Vec::new();
     match &w.landing {
-        Ok((length, moved, pieces)) => {
+        Measured::Value((length, moved, pieces)) => {
             let moved = moved.map_or_else(|| "main did not move".into(), |m| format!("main moved at {}", human(m)));
             let list: Vec<String> = pieces.iter().map(|p| format!("{} {}", p.name, human(p.time))).collect();
             out.push(format!("landing of run {}: {} to the end, {moved}", w.run.run, human(*length)));
@@ -110,7 +129,7 @@ pub fn why_text(w: &Why) -> String {
                     .map(|p| (p.name.trim_start_matches("of it ").to_string(), p.time)),
             );
         }
-        Err(e) => out.push(format!("landing of run {}: not measured: {e}", w.run.run)),
+        Measured::Not(why) => out.push(format!("landing of run {}: not measured: {}", w.run.run, why.as_str())),
     }
     out.push(format!("CI ({}) {}, the chain of jobs that set it:", w.event, human(w.run.length)));
     let mut phases: BTreeMap<&str, Micros> = BTreeMap::new();
@@ -123,7 +142,7 @@ pub fn why_text(w: &Why) -> String {
         };
         out.push(format!("  {} {}{waited} ({})", c.name, human(c.time), c.cause));
         match &c.phases {
-            Ok(p) => {
+            Measured::Value(p) => {
                 read += c.time;
                 for (k, t) in p {
                     *phases.entry(k).or_default() += t;
@@ -133,7 +152,7 @@ pub fn why_text(w: &Why) -> String {
                 let p: Vec<String> = p.iter().map(|(k, t)| format!("{k} {}", human(**t))).collect();
                 out.push(format!("    {}", p.join(", ")));
             }
-            Err(e) => out.push(format!("    not measured: {e}")),
+            Measured::Not(why) => out.push(format!("    not measured: {}", why.as_str())),
         }
     }
     let mut sorted: Vec<(&str, Micros)> = phases.into_iter().collect();
@@ -161,15 +180,8 @@ pub fn why_text(w: &Why) -> String {
         stake.push(("wait for a slot, at most".into(), w.gain_without_wait));
     }
     for (name, work, slots) in &w.machines {
-        let least = if *slots > 0 {
-            human(work / *slots as i64)
-        } else {
-            "not measured".into()
-        };
-        out.push(format!(
-            "machine {name}: {} of this run's work, {slots} jobs seen at once, so {least} at least",
-            human(*work)
-        ));
+        let least = slots.text(|n| format!("{n} jobs seen at once, so {} at least", human(work / *n as i64)));
+        out.push(format!("machine {name}: {} of this run's work, {least}", human(*work)));
     }
     stake.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
     let list: Vec<String> = stake
@@ -191,49 +203,19 @@ pub fn why_text(w: &Why) -> String {
 pub fn last_json(l: &Last) -> Value {
     json!({
         "landings": l.landings.iter().map(|v| json!({
-            "branch": v.branch, "run": v.run, "lengthMicros": v.length, "runs": v.runs.iter().map(run_json).collect::<Vec<_>>(), "notMeasured": v.not_measured,
+            "branch": v.branch, "run": v.run, "lengthMicros": v.length,
+            "runs": v.runs.iter().map(|(run, r)| match r {
+                Measured::Value(r) => run_json(r),
+                Measured::Not(why) => json!({"run": run, "notMeasured": why.as_str()}),
+            }).collect::<Vec<_>>(),
+            "otherWorkflows": v.other.iter().map(|(run, w)| json!({"run": run, "workflow": w})).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "notLanded": l.not_landed, "without": l.without,
+        "filesNotRead": l.unread, "notLanded": l.not_landed, "without": l.without,
     })
 }
 
-/// The sum of one saving over a landing's runs.
-fn sum(v: &LandingView, of: &dyn Fn(&RunView) -> Save) -> Save {
-    let mut out = Save::default();
-    for r in &v.runs {
-        out += of(r);
-    }
-    out
-}
-
-/// What a column of the table reads from a run: a saving, or its least and its most.
-struct Column {
-    title: String,
-    least: Box<dyn Fn(&RunView) -> Save>,
-    most: Box<dyn Fn(&RunView) -> Save>,
-    /// Whether a job of the run it needs could not be measured.
-    gap: Box<dyn Fn(&RunView) -> bool>,
-}
-
-impl Column {
-    /// The saving in one landing: `as seen / freed`, or `least to most` of the two.
-    fn cell(&self, v: &LandingView) -> String {
-        range(sum(v, &self.least), sum(v, &self.most), self.has_gap(v))
-    }
-
-    fn has_gap(&self, v: &LandingView) -> bool {
-        v.runs.iter().any(|r| (self.gap)(r))
-    }
-}
-
-/// A saving, or its least and its most. With a `gap`, a job that could not be measured, only the least is known, and a least of nothing is no
-/// measurement.
-fn range(least: Save, most: Save, gap: bool) -> String {
-    match gap {
-        true if least == Save::default() => return "not measured".into(),
-        true => return format!("at least {}", pair(least)),
-        false => {}
-    }
+/// A saving, or its least and its most, as seen and freed. A freed value inside the replay's `error` gets a `?`.
+fn range(r: &Range, error: Micros) -> String {
     let one = |a: Micros, b: Micros| {
         if a == b {
             signed(a)
@@ -241,56 +223,82 @@ fn range(least: Save, most: Save, gap: bool) -> String {
             format!("{} to {}", signed(a), signed(b))
         }
     };
-    format!("{} / {}", one(least.as_seen, most.as_seen), one(least.freed, most.freed))
+    let (least, most) = (r.least.freed, r.most.freed);
+    let mark = if most != 0 && most.abs() < error { "?" } else { "" };
+    format!("{} / {}{mark}", one(r.least.as_seen, r.most.as_seen), one(least, most))
+}
+
+/// The same in a table, where a gap has no room for its reason: those stand below.
+fn cell(r: &Measured<Range>, error: Micros) -> String {
+    match r {
+        Measured::Value(r) => range(r, error),
+        Measured::Not(_) => "not measured".into(),
+    }
+}
+
+/// A column of savings: what it reads from a run, and whether that is only an upper limit there.
+struct Column {
+    title: String,
+    read: Box<dyn Fn(&RunView) -> Measured<Range>>,
+    at_most: fn(&RunView) -> bool,
+}
+
+impl Column {
+    fn at_most(&self, landings: &[LandingView]) -> &'static str {
+        let runs = landings.iter().flat_map(|v| &v.runs);
+        let limit = |(_, r): &(u64, Measured<RunView>)| matches!(r, Measured::Value(r) if (self.at_most)(r));
+        if runs.into_iter().any(limit) { "at most " } else { "" }
+    }
 }
 
 fn columns(l: &Last) -> Vec<Column> {
-    let names: Vec<String> = l
-        .landings
-        .iter()
-        .flat_map(|v| &v.runs)
-        .next()
-        .map_or_else(Vec::new, |r| r.groups.iter().map(|g| g.group.clone()).collect());
-    let of = |n: usize, read: fn(&GroupSave) -> Save| -> Box<dyn Fn(&RunView) -> Save> {
-        Box::new(move |r| r.groups.get(n).map(read).unwrap_or_default())
-    };
-    let whole = names.iter().enumerate().map(|(n, name)| Column {
-        title: format!("{name}: whole job"),
-        least: of(n, |g| g.whole),
-        most: of(n, |g| g.whole),
-        gap: Box::new(|_| false),
+    let runs = || l.landings.iter().flat_map(|v| &v.runs);
+    let names = runs().find_map(|(_, r)| match r {
+        Measured::Value(r) => Some(r.groups.iter().map(|g| g.group.clone()).collect::<Vec<_>>()),
+        Measured::Not(_) => None,
     });
-    let trusted = names.iter().enumerate().map(|(n, name)| Column {
-        title: format!("{name}: trusted today"),
-        least: of(n, |g| g.trusted_least),
-        most: of(n, |g| g.trusted_most),
-        gap: Box::new(move |r| r.groups.get(n).is_some_and(|g| !g.not_measured.is_empty())),
+    let mut out = Vec::new();
+    if !l.without.is_empty() {
+        out.push(Column {
+            title: format!("without {}, alone", l.without.join(", ")),
+            read: Box::new(|r| Measured::Value(r.left_out.into())),
+            at_most: |_| false,
+        });
+    }
+    let names: Vec<(usize, String)> = names.unwrap_or_default().into_iter().enumerate().collect();
+    out.extend(names.iter().map(|(n, name)| {
+        let n = *n;
+        Column {
+            title: format!("{name}: whole job, build included (upper limit)"),
+            read: Box::new(move |r| Measured::Value(r.groups[n].whole.into())),
+            at_most: |_| false,
+        }
+    }));
+    out.extend(names.iter().map(|(n, name)| {
+        let n = *n;
+        Column {
+            title: format!("{name}: trusted today"),
+            read: Box::new(move |r| r.groups[n].trusted.clone()),
+            at_most: |_| false,
+        }
+    }));
+    out.push(Column {
+        title: "stop at the first red, cut jobs run in the next run".into(),
+        read: Box::new(|r| r.stop_at_red.clone().map(Range::from)),
+        at_most: |r| !r.hidden_reds.is_empty(),
     });
-    let stop = Column {
-        title: "stop at the first red".into(),
-        least: Box::new(|r| r.stop_at_red),
-        most: Box::new(|r| r.stop_at_red),
-        gap: Box::new(|_| false),
-    };
-    let left_out = (!l.without.is_empty()).then(|| Column {
-        title: format!("without {}, alone", l.without.join(", ")),
-        least: Box::new(|r| r.left_out),
-        most: Box::new(|r| r.left_out),
-        gap: Box::new(|_| false),
-    });
-    left_out.into_iter().chain(whole).chain(trusted).chain([stop]).collect()
+    out
 }
 
-/// Mean, median and most of one time over the landings.
-fn over(mut each: Vec<Micros>) -> [Micros; 3] {
-    each.sort_unstable();
-    let n = each.len().max(1);
-    [
-        each.iter().sum::<Micros>() / n as i64,
-        each.get(n / 2).copied().unwrap_or(0),
-        each.last().copied().unwrap_or(0),
-    ]
-}
+/// The mean, the median and the most of one time, which is there at least once.
+const OVER: [(&str, fn(Vec<Micros>) -> Micros); 3] = [
+    ("mean", |t| t.iter().sum::<Micros>() / t.len() as i64),
+    ("median", |mut t| {
+        t.sort_unstable();
+        t[t.len() / 2]
+    }),
+    ("most", |t| t.into_iter().max().unwrap_or(0)),
+];
 
 /// The answer of `--last` for a person: a table with a line for each landing, then each column over all of them.
 pub fn last_text(l: &Last) -> String {
@@ -312,79 +320,126 @@ pub fn last_text(l: &Last) -> String {
         let runs: Vec<String> = v
             .runs
             .iter()
-            .map(|r| {
-                if r.first_red.is_some() {
-                    format!("**{}**", r.run)
-                } else {
-                    r.run.to_string()
-                }
+            .map(|(run, r)| match r {
+                Measured::Value(r) if r.first_red.is_some() => format!("**{run}**"),
+                Measured::Value(_) => run.to_string(),
+                Measured::Not(_) => format!("{run} (not measured)"),
             })
             .collect();
-        let worst = v.runs.iter().map(|r| r.replay_off).max_by_key(|t| t.abs()).unwrap_or(0);
+        // The worst of its runs: a sum would let two errors cancel each other.
+        let each: Measured<Vec<Micros>> = Measured::all(v.runs.iter().map(|(_, r)| r.as_ref().map(|r| r.replay_off)));
+        let worst = each.map(|t| t.into_iter().max_by_key(|t| t.abs()).unwrap_or(0));
+        let error = match &worst {
+            Measured::Value(t) => t.abs(),
+            Measured::Not(_) => 0,
+        };
+        let short = |m: &Measured<Micros>, show: fn(Micros) -> String| match m {
+            Measured::Value(t) => show(*t),
+            Measured::Not(_) => "not measured".into(),
+        };
         let mut cells = vec![
             v.branch.clone(),
             runs.join(" "),
-            human(v.runs.iter().map(|r| r.length).sum()),
-            signed(worst),
+            short(&v.sum(|r| Measured::Value(r.length)), human),
+            short(&worst, signed),
         ];
-        cells.extend(columns.iter().map(|c| c.cell(v)));
+        cells.extend(columns.iter().map(|c| match v.sum(&c.read) {
+            Measured::Value(r) => format!("{}{}", c.at_most(std::slice::from_ref(v)), range(&r, error)),
+            gap => cell(&gap, 0),
+        }));
         out.push(format!("| {} |", cells.join(" | ")));
     }
-    for (n, name) in ["mean", "median", "most"].into_iter().enumerate() {
+    for (name, of) in OVER {
         let mut cells = vec![format!("**{name}**"), String::new(), String::new(), String::new()];
         cells.extend(columns.iter().map(|c| {
-            let at =
-                |of: &dyn Fn(&RunView) -> Save, read: fn(Save) -> Micros| over(l.landings.iter().map(|v| read(sum(v, of))).collect())[n];
-            let save = |of: &dyn Fn(&RunView) -> Save| Save {
-                as_seen: at(of, |s| s.as_seen),
-                freed: at(of, |s| s.freed),
-            };
-            range(save(&c.least), save(&c.most), l.landings.iter().any(|v| c.has_gap(v)))
+            let over = Measured::over(l.landings.iter().map(|v| v.sum(&c.read)), |all| {
+                let at = |read: fn(&Range) -> Micros| of(all.iter().map(read).collect());
+                Range {
+                    least: Save {
+                        as_seen: at(|r| r.least.as_seen),
+                        freed: at(|r| r.least.freed),
+                    },
+                    most: Save {
+                        as_seen: at(|r| r.most.as_seen),
+                        freed: at(|r| r.most.freed),
+                    },
+                }
+            });
+            match over.value {
+                Measured::Value(_) => format!("{}{}", c.at_most(&l.landings), over.text(|r| range(r, 0))),
+                Measured::Not(_) => "not measured".into(),
+            }
         }));
         out.push(format!("| {} |", cells.join(" | ")));
     }
     out.push(String::new());
-    let runs = || l.landings.iter().flat_map(|v| &v.runs);
-    let red: Vec<String> = runs()
+    out.extend(below(l));
+    out.extend(MEANING.iter().map(|m| (*m).to_string()));
+    out.join("\n")
+}
+
+/// What the table has no room for: the red runs, what was not measured and why, and what is in no number.
+fn below(l: &Last) -> Vec<String> {
+    let mut out = Vec::new();
+    let all = || l.landings.iter().flat_map(|v| &v.runs);
+    let judged = || {
+        all().filter_map(|(_, r)| match r {
+            Measured::Value(r) => Some(r),
+            Measured::Not(_) => None,
+        })
+    };
+    let red: Vec<String> = judged()
         .filter_map(|r| {
-            r.first_red
-                .as_ref()
-                .map(|j| format!("{} ({j}, {} saved)", r.run, pair(r.stop_at_red)))
+            let saved = r.stop_at_red.text(|s| range(&(*s).into(), r.replay_off.abs()));
+            let hidden = match r.hidden_reds.as_slice() {
+                [] => String::new(),
+                reds => format!(" at most, for {} would have been found only in the next run", reds.join(" and ")),
+            };
+            Some(format!("{} ({}, {saved} saved{hidden})", r.run, r.first_red.as_ref()?))
         })
         .collect();
     out.push(format!(
         "red runs of these landings, counted above: {} of {}: {}",
         red.len(),
-        runs().count(),
+        all().count(),
         if red.is_empty() { "none".into() } else { red.join("; ") }
     ));
-    out.extend(
-        l.landings
+    for v in &l.landings {
+        out.extend(v.runs.iter().filter_map(|(_, r)| match r {
+            Measured::Value(_) => None,
+            Measured::Not(why) => Some(format!("not measured, so {} is in no mean: {}", v.branch, why.as_str())),
+        }));
+        let other = v
+            .other
             .iter()
-            .flat_map(|v| &v.not_measured)
-            .map(|n| format!("not measured: {n}")),
-    );
-    // One line for each job and reason, with its runs.
-    let mut missing: BTreeMap<String, usize> = BTreeMap::new();
-    for m in runs().flat_map(|r| r.groups.iter().filter(|g| !g.group.contains(" + ")).flat_map(|g| &g.not_measured)) {
-        let job = m.split_once(" in run ").map_or(m.clone(), |(job, rest)| {
-            format!("{job}: {}", rest.split_once(": ").map_or(rest, |(_, why)| why))
-        });
-        *missing.entry(job).or_default() += 1;
+            .map(|(run, w)| format!("in no number: run {run} of {}, a run of {w}", v.branch));
+        out.extend(other);
     }
-    out.push(format!(
-        "trusted time not measured: {}",
-        if missing.is_empty() {
-            "nowhere".into()
-        } else {
-            format!("{} jobs", missing.values().sum::<usize>())
+    // One line for each job and reason, with its runs.
+    let grouped = |read: fn(&super::why::GroupSave) -> &Vec<(String, String)>| {
+        let mut n: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for r in judged().flat_map(|r| r.groups.iter().filter(|g| !g.group.contains(" + ")).flat_map(read)) {
+            *n.entry(r.clone()).or_default() += 1;
         }
-    ));
-    out.extend(missing.iter().map(|(m, n)| format!("  in {n} runs: {m}")));
+        n
+    };
+    for (title, reasons) in [
+        ("trusted today, not measured", grouped(|g| &g.gaps)),
+        ("trusted today, nothing to save", grouped(|g| &g.nothing)),
+    ] {
+        out.push(format!("{title}: {} jobs", reasons.values().sum::<usize>()));
+        out.extend(reasons.iter().map(|((job, why), n)| format!("  in {n} runs: {job}: {why}")));
+    }
+    if !l.unread.is_empty() {
+        out.push(format!(
+            "landing files not read, so a landing may be missing here: {}: {}",
+            l.unread.len(),
+            l.unread.join("; ")
+        ));
+    }
     if !l.not_landed.is_empty() {
         let runs: Vec<String> = l.not_landed.iter().map(u64::to_string).collect();
         out.push(format!("runs of branches that have not landed, in no sum: {}", runs.join(", ")));
     }
-    out.extend(MEANING.iter().map(|m| (*m).to_string()));
-    out.join("\n")
+    out
 }

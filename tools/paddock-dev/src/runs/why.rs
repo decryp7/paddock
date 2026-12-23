@@ -13,8 +13,10 @@ use super::worklog::{self, Kinds};
 use crate::ci_runs::client::{Client, ListedJob, RunInfo};
 use crate::log_text::plain;
 use paddock_ci_config::jobs::runner_jobs;
+use paddock_cli::outcome::Measured;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::Sum;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -91,13 +93,33 @@ pub fn landings(texts: &[String]) -> (Vec<Landing>, Vec<Landing>) {
     (landed, open.into_values().flatten().collect())
 }
 
-/// The texts of every kept landing event file; an unreadable one is left out.
-pub fn landing_texts(land_dir: &Path) -> Vec<String> {
-    let Ok(folders) = std::fs::read_dir(land_dir) else {
-        return Vec::new();
+/// The kept landing event files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LandingFiles {
+    /// The texts of the ones that were read.
+    pub texts: Vec<String>,
+    /// The others, by name, and why; a landing may be missing with them.
+    pub unread: Vec<String>,
+}
+
+/// Reads the event file of every landing kept in `land_dir`.
+pub fn landing_files(land_dir: &Path) -> LandingFiles {
+    let mut out = LandingFiles::default();
+    let folders = match std::fs::read_dir(land_dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
+        Ok(folders) => folders,
+        Err(e) => {
+            out.unread.push(format!("{}: {e}", land_dir.display()));
+            return out;
+        }
     };
-    let files = folders.flatten().map(|e| e.path().join("events.clef"));
-    files.filter_map(|f| std::fs::read_to_string(f).ok()).collect()
+    for folder in folders {
+        match std::fs::read_to_string(folder.path().join("events.clef")) {
+            Ok(text) => out.texts.push(text),
+            Err(e) => out.unread.push(format!("{}: {e}", folder.file_name().to_string_lossy())),
+        }
+    }
+    out.unread.sort();
+    out
 }
 
 /// What the workflow says of one of its jobs.
@@ -129,33 +151,71 @@ fn declarations(workflow: &str) -> Result<Vec<Declaration>, String> {
         .collect()
 }
 
+/// What a job is beside its times.
+struct About {
+    /// Its id in the workflow; empty for a neighbour's.
+    id: String,
+    /// When each of its steps began, and its name.
+    steps: Vec<(Micros, String)>,
+    /// It is green and skipped the step that records test results.
+    unrecorded: bool,
+}
+
 /// What was read of a window: every job that ran in it, of every run, with what the workflow says of the asked runs' jobs.
 struct World {
     jobs: Vec<Job>,
-    /// The id of each job in the workflow; empty for a neighbour's.
-    ids: Vec<String>,
-    /// When each step of each job began, and its name.
-    steps: Vec<Vec<(Micros, String)>>,
+    about: Vec<About>,
     runs: BTreeMap<u64, RunInfo>,
     /// Asked runs whose jobs cannot be judged, and why.
     unknown: BTreeMap<u64, String>,
+    /// Asked runs of another workflow (a release gate): no runs of the landing's own jobs.
+    other: BTreeMap<u64, String>,
+}
+
+/// The executions in the server's list: each job with whether a later attempt replaced it. A new attempt lists every job of its run again; one
+/// that keeps its start and end did not run again, and counts once, as it was listed first.
+pub(super) fn executions(listed: &[ListedJob]) -> Vec<(&ListedJob, bool)> {
+    let mut newest: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut by_name: BTreeMap<(u64, &str), Vec<&ListedJob>> = BTreeMap::new();
+    for j in listed {
+        let n = newest.entry(j.run).or_default();
+        *n = (*n).max(j.attempt);
+        if j.times.started.is_some() {
+            by_name.entry((j.run, &j.times.name)).or_default().push(j);
+        }
+    }
+    let mut out = Vec::new();
+    for ((run, _), mut rows) in by_name {
+        rows.sort_by_key(|j| (j.attempt, j.times.id));
+        // Each execution with the last attempt that listed it.
+        let mut seen: Vec<(&ListedJob, u64)> = Vec::new();
+        for j in rows {
+            let same = |(k, last): &&mut (&ListedJob, u64)| {
+                *last < j.attempt && k.times.started == j.times.started && k.times.completed == j.times.completed
+            };
+            match seen.iter_mut().find(same) {
+                Some((_, last)) => *last = j.attempt,
+                None => seen.push((j, j.attempt)),
+            }
+        }
+        out.extend(seen.into_iter().map(|(j, last)| (j, last < newest[&run])));
+    }
+    out.sort_by_key(|(j, _)| j.times.id);
+    out
 }
 
 impl World {
     fn read(c: &mut Client<'_>, s: &Settings, asked: &BTreeSet<u64>, from: Micros, to: Micros) -> Result<World, String> {
         let listed = c.jobs_between(from, to)?;
         let runs: BTreeMap<u64, RunInfo> = c.runs_between(from, to)?.into_iter().map(|r| (r.id, r)).collect();
-        let mut unknown: BTreeMap<u64, String> = BTreeMap::new();
+        let (mut unknown, mut other): (BTreeMap<u64, String>, BTreeMap<u64, String>) = Default::default();
         let file = s.workflow.rsplit('/').next().unwrap_or(&s.workflow);
         let mut commits: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         for run in asked {
             match runs.get(run) {
                 None => drop(unknown.insert(*run, "the server's list has no such run in this time".into())),
                 Some(r) if !r.finished() => drop(unknown.insert(*run, "it has not ended".into())),
-                // Another workflow's run (a release gate) is no run of the landing's own jobs.
-                Some(r) if r.workflow().rsplit('/').next() != Some(file) => {
-                    drop(unknown.insert(*run, format!("a run of {}", r.workflow())))
-                }
+                Some(r) if r.workflow().rsplit('/').next() != Some(file) => drop(other.insert(*run, r.workflow().to_string())),
                 Some(r) => commits.entry(&r.head_sha).or_default().push(*run),
             }
         }
@@ -176,53 +236,60 @@ impl World {
         }
         let mut w = World {
             jobs: Vec::new(),
-            ids: Vec::new(),
-            steps: Vec::new(),
+            about: Vec::new(),
             runs,
             unknown,
+            other,
         };
-        for j in &listed {
-            w.add(j, declared.get(&j.run).map(|d| d.as_slice()));
+        for (j, past) in executions(&listed) {
+            w.add(j, past, declared.get(&j.run).map(|d| d.as_slice()), &s.record_step);
         }
         w.connect(&declared);
         Ok(w)
     }
 
     /// Adds a job that ran; one that was skipped, or that waits or runs still, has no place in a schedule.
-    fn add(&mut self, j: &ListedJob, declared: Option<&[Declaration]>) {
+    fn add(&mut self, j: &ListedJob, past: bool, declared: Option<&[Declaration]>, record_step: &str) {
         let t = &j.times;
         let (Some(pool), Some(start), Some(end)) = (&t.runner, t.started, t.completed) else {
             return;
         };
         let of = declared.and_then(|d| d.iter().filter(|d| d.name.is_match(&t.name)).max_by_key(|d| d.known));
-        self.ids.push(of.map_or_else(String::new, |d| d.id.clone()));
-        self.steps
-            .push(t.steps.iter().filter_map(|s| Some((s.started?, s.name.clone()))).collect());
+        self.about.push(About {
+            id: of.map_or_else(String::new, |d| d.id.clone()),
+            steps: t.steps.iter().filter_map(|s| Some((s.started?, s.name.clone()))).collect(),
+            unrecorded: t.conclusion == "success" && t.steps.iter().any(|s| s.name == record_step && s.conclusion == "skipped"),
+        });
+        // What a neighbour's job waited for is not read, and an earlier attempt is over: both stand where they were.
+        let fixed = past || declared.is_none();
         self.jobs.push(Job {
             id: t.id,
             run: j.run,
             name: t.name.clone(),
             pool: pool.clone(),
-            created: t.created.unwrap_or(start),
+            created: if fixed { start } else { t.created.unwrap_or(start) },
             start,
             end: end.max(start),
             needs: Vec::new(),
-            red: t.conclusion == "failure" && of.is_none_or(|d| !d.optional),
+            red: !past && t.conclusion == "failure" && of.is_none_or(|d| !d.optional),
+            again: !past && j.attempt > 1,
+            past,
         });
     }
 
     /// Fills in the jobs each job waited for.
     fn connect(&mut self, declared: &BTreeMap<u64, std::rc::Rc<Vec<Declaration>>>) {
         let mut at: BTreeMap<(u64, &str), Vec<usize>> = BTreeMap::new();
-        for (i, (j, id)) in self.jobs.iter().zip(&self.ids).enumerate() {
-            at.entry((j.run, id.as_str())).or_default().push(i);
+        for (i, (j, about)) in self.jobs.iter().zip(&self.about).enumerate().filter(|(_, (j, _))| !j.past) {
+            at.entry((j.run, about.id.as_str())).or_default().push(i);
         }
         let needs: Vec<Vec<usize>> = self
             .jobs
             .iter()
-            .zip(&self.ids)
-            .map(|(j, id)| {
-                let own = declared.get(&j.run).and_then(|d| d.iter().find(|d| d.id == *id));
+            .zip(&self.about)
+            .map(|(j, about)| {
+                let own = declared.get(&j.run).filter(|_| !j.past);
+                let own = own.and_then(|d| d.iter().find(|d| d.id == about.id));
                 let needed = own.map_or(&[][..], |d| d.needs.as_slice());
                 needed
                     .iter()
@@ -237,13 +304,14 @@ impl World {
         }
     }
 
+    /// The jobs that count for `run`: of each its last attempt.
     fn of_run(&self, run: u64) -> impl Iterator<Item = usize> + '_ {
-        (0..self.jobs.len()).filter(move |i| self.jobs[*i].run == run)
+        schedule::of_run(&self.jobs, run)
     }
 
     /// The jobs of `run` that belong to `ids`.
     fn of_ids<'a>(&'a self, run: u64, ids: &'a [String]) -> impl Iterator<Item = usize> + 'a {
-        self.of_run(run).filter(move |i| ids.contains(&self.ids[*i]))
+        self.of_run(run).filter(move |i| ids.contains(&self.about[*i].id))
     }
 
     /// When the run's first job was queued and its last one ended.
@@ -296,6 +364,7 @@ fn with_steps(lines: &[(Micros, String)], steps: &[(Micros, String)]) -> Vec<(Mi
 static ENDED: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^\s+(?:TRY \d+ )?([A-Z-]+) \[\s*([0-9.]+)s\] \([^)]*\) ([^\s:]+)(.*)$").ok());
 static SUMMARY: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\s+Summary \[\s*([0-9.]+)s\]").ok());
+static UNUSED: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^test-cache lookup: reused \d+ of \d+; (ran because: .+)$").ok());
 static TRUSTED: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^test-cache shadow: matched (\d+), ").ok());
 
 /// A package's tests with their seconds (every try counts), and whether one of them failed.
@@ -305,11 +374,22 @@ struct Tested {
     failed: bool,
 }
 
+/// The test time that the results the cache already trusts would have saved in a job.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Trusted {
+    /// At least this.
+    pub least: Micros,
+    /// At most this.
+    pub most: Micros,
+    /// Why it is nothing, when the log or the job says so.
+    pub why: Option<String>,
+}
+
 /// The least and the most test time that the results the cache already trusts would have saved in a job. The log counts the trusted
 /// packages and does not name them: the least takes them to be the quickest, the most the slowest. A package with a failed test is not
 /// one of them, whatever it cost, and a run is never shorter than the longest test that stays: one that hung twice for 900 s sets the
 /// length, whoever else is left out. The build is not saved.
-pub(super) fn trusted_time(lines: &[(Micros, String)]) -> Result<(Micros, Micros), String> {
+pub(super) fn trusted_time(lines: &[(Micros, String)]) -> Result<Trusted, String> {
     let number = |r: &LazyLock<Option<Regex>>, l: &str| -> Option<f64> { r.as_ref()?.captures(l)?.get(1)?.as_str().parse().ok() };
     let mut packages: BTreeMap<String, Tested> = BTreeMap::new();
     let (mut wall, mut open) = (0.0, false);
@@ -336,7 +416,12 @@ pub(super) fn trusted_time(lines: &[(Micros, String)]) -> Result<(Micros, Micros
                 let share = if all > 0.0 { some.iter().sum::<f64>() / all } else { 0.0 };
                 ((share * wall).min((wall - stays).max(0.0)) * 1e6).round() as Micros
             };
-            return Ok((time(&costs[..n]), time(&costs[costs.len() - n..])));
+            let because = |(_, l): &(Micros, String)| Some(UNUSED.as_ref()?.captures(l)?.get(1)?.as_str().to_string());
+            return Ok(Trusted {
+                least: time(&costs[..n]),
+                most: time(&costs[costs.len() - n..]),
+                why: if n == 0 { lines.iter().find_map(because) } else { None },
+            });
         } else if open && let Some(c) = ENDED.as_ref().and_then(|r| r.captures(l)) {
             let package = packages.entry(c[3].to_string()).or_default();
             *package.tests.entry(c[4].to_string()).or_default() += c[2].parse::<f64>().unwrap_or(0.0);
@@ -355,26 +440,64 @@ pub struct Save {
     pub freed: Micros,
 }
 
-impl std::ops::AddAssign for Save {
-    fn add_assign(&mut self, o: Save) {
-        self.as_seen += o.as_seen;
-        self.freed += o.freed;
+impl Sum for Save {
+    fn sum<I: Iterator<Item = Save>>(all: I) -> Save {
+        all.fold(Save::default(), |a, b| Save {
+            as_seen: a.as_seen + b.as_seen,
+            freed: a.freed + b.freed,
+        })
+    }
+}
+
+impl std::ops::Sub for Save {
+    type Output = Save;
+    fn sub(self, o: Save) -> Save {
+        Save {
+            as_seen: self.as_seen - o.as_seen,
+            freed: self.freed - o.freed,
+        }
+    }
+}
+
+/// A saving known only to lie between two.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Range {
+    /// At least this.
+    pub least: Save,
+    /// At most this.
+    pub most: Save,
+}
+
+impl From<Save> for Range {
+    fn from(exact: Save) -> Range {
+        Range { least: exact, most: exact }
+    }
+}
+
+impl Sum for Range {
+    fn sum<I: Iterator<Item = Range>>(all: I) -> Range {
+        let (least, most): (Vec<Save>, Vec<Save>) = all.map(|r| (r.least, r.most)).unzip();
+        Range {
+            least: least.into_iter().sum(),
+            most: most.into_iter().sum(),
+        }
     }
 }
 
 /// What a cache of one group of jobs would have saved.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupSave {
     /// The group; several joined by ` + `.
     pub group: String,
-    /// The jobs would not have run at all: the most any cache can save. A red job is kept: what fails must run.
+    /// The jobs would not have run at all, their build included: no cache of test results saves this much. A red job is kept: what fails must
+    /// run.
     pub whole: Save,
-    /// The tests of the packages trusted today would not have run: at least this.
-    pub trusted_least: Save,
-    /// The same, at most this.
-    pub trusted_most: Save,
-    /// Jobs whose log does not say it; they count as nothing saved.
-    pub not_measured: Vec<String>,
+    /// The tests of the packages trusted today would not have run.
+    pub trusted: Measured<Range>,
+    /// Why some of its jobs save nothing today: (job, reason).
+    pub nothing: Vec<(String, String)>,
+    /// The jobs whose log does not say it: (job, reason).
+    pub gaps: Vec<(String, String)>,
 }
 
 /// One run of a landing.
@@ -392,8 +515,10 @@ pub struct RunView {
     pub left_out: Save,
     /// What each group's cache would have saved, then all groups together.
     pub groups: Vec<GroupSave>,
-    /// What a stop at the first red job would have saved; 0 for a run without one.
-    pub stop_at_red: Save,
+    /// What a stop at the first red job would have saved, less what the jobs it cuts cost in the landing's next run; 0 for a run without one.
+    pub stop_at_red: Measured<Save>,
+    /// Red jobs a stop would have cut: the next round would have found them later, so the saving is at most the one above.
+    pub hidden_reds: Vec<String>,
 }
 
 /// One landing with what it could have saved.
@@ -406,9 +531,16 @@ pub struct LandingView {
     /// From its start to its end, the last start only.
     pub length: Micros,
     /// Its runs of the workflow, the red ones too.
-    pub runs: Vec<RunView>,
-    /// Runs that are not judged, and why.
-    pub not_measured: Vec<String>,
+    pub runs: Vec<(u64, Measured<RunView>)>,
+    /// Its runs of other workflows, which are in no number: (run, workflow).
+    pub other: Vec<(u64, String)>,
+}
+
+impl LandingView {
+    /// The sum over its runs of what `read` finds in each; a run that cannot be judged is a gap of all of them.
+    pub fn sum<T: Sum>(&self, read: impl Fn(&RunView) -> Measured<T>) -> Measured<T> {
+        self.runs.iter().map(|(_, r)| r.as_ref().and_then(&read)).sum()
+    }
 }
 
 /// What `--last` answers.
@@ -416,33 +548,58 @@ pub struct LandingView {
 pub struct Last {
     /// The landings, oldest first.
     pub landings: Vec<LandingView>,
+    /// Landing files that were not read: a landing may be missing.
+    pub unread: Vec<String>,
     /// Runs of branches that have not landed: they are in no sum.
     pub not_landed: Vec<u64>,
     /// The jobs left out of every number (`--without`).
     pub without: Vec<String>,
 }
 
-/// The logs that were read, by job; the reason when there is none.
-struct Logs(BTreeMap<u64, Result<Vec<(Micros, String)>, String>>);
+/// What the logs said, by job.
+#[derive(Default)]
+struct Logs {
+    trusted: BTreeMap<u64, Result<Trusted, String>>,
+    phases: BTreeMap<u64, Measured<BTreeMap<String, Micros>>>,
+}
 
 impl Logs {
-    fn read(c: &mut Client<'_>, jobs: BTreeSet<u64>) -> Logs {
-        let ids: Vec<u64> = jobs.into_iter().collect();
-        let texts = c.logs(&ids);
-        let read = |t: Result<Option<String>, String>| match t {
-            Ok(Some(t)) => Ok(stamped(&t)),
-            Ok(None) => Err("the server has no log of it".to_string()),
-            Err(e) => Err(format!("its log cannot be read: {e}")),
-        };
-        Logs(ids.into_iter().zip(texts.into_iter().map(read)).collect())
+    /// Reads the logs of the jobs in `tested` for what the cache trusts and of the ones in `chain` for their phases. Each is reduced to that as
+    /// it arrives: twenty landings have about 200 MB of logs.
+    fn read(c: &mut Client<'_>, w: &World, s: &Settings, tested: &BTreeSet<usize>, chain: &BTreeSet<usize>) -> Logs {
+        let mut out = Logs::default();
+        let kinds = Kinds::new(&s.phases);
+        let of: BTreeMap<u64, usize> = tested.union(chain).map(|i| (w.jobs[*i].id, *i)).collect();
+        let ids: Vec<u64> = of.keys().copied().collect();
+        c.each_log(&ids, |id, text| {
+            let lines = match text {
+                Ok(Some(t)) => Ok(stamped(&t)),
+                Ok(None) => Err("the server has no log of it".to_string()),
+                Err(e) => Err(format!("its log cannot be read: {e}")),
+            };
+            let i = of[&id];
+            if tested.contains(&i) {
+                out.trusted
+                    .insert(id, lines.as_deref().map_err(Clone::clone).and_then(trusted_time));
+            }
+            if chain.contains(&i) {
+                let job = &w.jobs[i];
+                let split = lines.map(|l| worklog::split(&with_steps(&l, &w.about[i].steps), &kinds, job.start, job.end));
+                out.phases.insert(id, split.into());
+            }
+        });
+        out
     }
 
-    fn of(&self, job: u64) -> Result<&[(Micros, String)], String> {
-        match self.0.get(&job) {
-            Some(Ok(l)) => Ok(l),
-            Some(Err(e)) => Err(e.clone()),
-            None => Err("its log was not asked for".into()),
+    fn trusted(&self, w: &World, i: usize) -> Result<Trusted, String> {
+        if w.about[i].unrecorded {
+            return Ok(Trusted {
+                why: Some("it skipped the step that records test results".into()),
+                ..Trusted::default()
+            });
         }
+        let read = self.trusted.get(&w.jobs[i].id);
+        read.cloned().unwrap_or_else(|| Err("its log was not asked for".into()))
     }
 }
 
@@ -456,13 +613,40 @@ fn groups(s: &Settings) -> Vec<(String, Vec<String>)> {
     out
 }
 
-/// The jobs of the groups in `runs`: the ones whose logs say what the cache trusts.
-fn tested(w: &World, s: &Settings, runs: &BTreeSet<u64>, without: &[String]) -> BTreeSet<u64> {
+/// The jobs of the groups in `runs` whose logs say what the cache trusts.
+fn tested(w: &World, s: &Settings, runs: &BTreeSet<u64>, without: &[String]) -> BTreeSet<usize> {
     let ids: Vec<String> = s.groups.values().flatten().filter(|i| !without.contains(i)).cloned().collect();
-    runs.iter().flat_map(|r| w.of_ids(*r, &ids)).map(|i| w.jobs[i].id).collect()
+    let jobs = runs.iter().flat_map(|r| w.of_ids(*r, &ids));
+    jobs.filter(|i| !w.about[*i].unrecorded).collect()
 }
 
-fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, without: &[String]) -> Result<RunView, String> {
+/// What the jobs `cut` of a run, whose schedule is `from`, cost in the landing's next run `next`, which has to do them.
+fn cost_of(w: &World, from: &[Job], cut: &[usize], waits: Waits, next: u64, without: &[String]) -> Micros {
+    let (jobs, kept) = w.around(next);
+    // A failed-only round may use one slot of a machine that showed three in the run before it.
+    let mut slots = schedule::seen_at_once(from);
+    for (pool, n) in schedule::seen_at_once(&jobs) {
+        let most = slots.entry(pool).or_default();
+        *most = (*most).max(n);
+    }
+    let gone = Change {
+        gone: gone(w, &kept, without),
+        ..Change::default()
+    };
+    let end = |jobs: &[Job]| what_if(jobs, &slots, &gone, waits).run_end(jobs, next);
+    match (end(&schedule::carried(from, cut, &jobs, next)), end(&jobs)) {
+        (Some(with), Some(real)) => with - real,
+        _ => 0,
+    }
+}
+
+/// The places of the jobs left out, in a list whose jobs stand at `kept` in the world.
+fn gone(w: &World, kept: &[usize], without: &[String]) -> BTreeSet<usize> {
+    (0..kept.len()).filter(|n| without.contains(&w.about[kept[*n]].id)).collect()
+}
+
+/// What `run` could have saved; `next` is the landing's run after it.
+fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, next: Option<u64>, without: &[String]) -> Result<RunView, String> {
     if let Some(why) = w.unknown.get(&run) {
         return Err(format!("run {run}: {why}"));
     }
@@ -472,40 +656,45 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, without: &[String]) 
     let slots = schedule::seen_at_once(&jobs);
     let place: BTreeMap<usize, usize> = kept.iter().enumerate().map(|(n, i)| (*i, n)).collect();
     // Left out of the baseline too, in every run of the time.
-    let gone: BTreeSet<usize> = (0..jobs.len()).filter(|n| without.contains(&w.ids[kept[*n]])).collect();
+    let gone = gone(w, &kept, without);
     let end = |change: &Change, waits| what_if(&jobs, &slots, change, waits).run_end(&jobs, run);
     let base = Change {
         gone: gone.clone(),
         ..Change::default()
     };
-    let Some(before) = end(&base, Waits::AsSeen).zip(end(&base, Waits::Replayed)) else {
-        return Err(format!("run {run}: nothing of it is left without {}", without.join(", ")));
-    };
+    // A run of nothing but jobs left out takes no time, and nothing more can be saved in it.
+    let before = [Waits::AsSeen, Waits::Replayed].map(|waits| end(&base, waits).unwrap_or(from));
     let real = |waits| end(&Change::default(), waits).unwrap_or(to);
     let left_out = Save {
-        as_seen: real(Waits::AsSeen) - before.0,
-        freed: real(Waits::Replayed) - before.1,
+        as_seen: real(Waits::AsSeen) - before[0],
+        freed: real(Waits::Replayed) - before[1],
     };
     // When everything is gone nothing is left to wait for: the whole run is saved.
     let save = |change: Change| Save {
-        as_seen: before.0 - end(&change, Waits::AsSeen).unwrap_or(from),
-        freed: before.1 - end(&change, Waits::Replayed).unwrap_or(from),
+        as_seen: before[0] - end(&change, Waits::AsSeen).unwrap_or(from),
+        freed: before[1] - end(&change, Waits::Replayed).unwrap_or(from),
     };
     let groups = groups(s)
         .into_iter()
         .map(|(group, ids)| {
             let of: Vec<usize> = w.of_ids(run, &ids).collect();
-            let (mut least, mut most, mut not_measured) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
-            for i in of.iter().filter(|i| !gone.contains(&place[*i])) {
-                match logs.of(w.jobs[*i].id).and_then(trusted_time) {
-                    Ok((a, b)) => {
-                        least.insert(place[i], a);
-                        most.insert(place[i], b);
-                    }
-                    Err(e) => not_measured.push(format!("{} in run {run}: {e}", w.jobs[*i].name)),
-                }
-            }
-            let shorter = |shorter| Change { shorter, ..base.clone() };
+            let mine = || of.iter().filter(|i| !gone.contains(&place[*i]));
+            let each: Vec<(usize, Result<Trusted, String>)> = mine().map(|i| (*i, logs.trusted(w, *i))).collect();
+            let name = |i: usize| w.jobs[i].name.clone();
+            let shorter = |time: fn(&Trusted) -> Micros| {
+                let times = each.iter().filter_map(|(i, t)| Some((place[i], time(t.as_ref().ok()?))));
+                save(Change {
+                    shorter: times.collect(),
+                    ..base.clone()
+                })
+            };
+            let gaps: Vec<(String, String)> = each
+                .iter()
+                .filter_map(|(i, t)| Some((name(*i), t.as_ref().err()?.clone())))
+                .collect();
+            let parts = each
+                .iter()
+                .map(|(i, t)| Measured::from(t.clone().map_err(|e| format!("{} in run {run}: {e}", name(*i)))));
             GroupSave {
                 group,
                 whole: save(Change {
@@ -517,9 +706,15 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, without: &[String]) 
                         .collect(),
                     ..Change::default()
                 }),
-                trusted_least: save(shorter(least)),
-                trusted_most: save(shorter(most)),
-                not_measured,
+                trusted: Measured::all(parts).map(|_| Range {
+                    least: shorter(|t| t.least),
+                    most: shorter(|t| t.most),
+                }),
+                nothing: each
+                    .iter()
+                    .filter_map(|(i, t)| Some((name(*i), t.as_ref().ok()?.why.clone()?)))
+                    .collect(),
+                gaps,
             }
         })
         .collect();
@@ -527,6 +722,24 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, without: &[String]) 
         .of_run(run)
         .filter(|i| w.jobs[*i].red && !gone.contains(&place[i]))
         .min_by_key(|i| w.jobs[*i].end);
+    let stop = Change {
+        stop_at_red: BTreeSet::from([run]),
+        ..base.clone()
+    };
+    // The jobs a stop cuts are not saved: the landing's next run has to do them.
+    let cut = [Waits::AsSeen, Waits::Replayed].map(|waits| what_if(&jobs, &slots, &stop, waits).cut);
+    let cost = match next {
+        _ if cut.iter().all(Vec::is_empty) => Measured::Value(Save::default()),
+        None => Measured::not(format!("run {run}: the run after it, which does the cut jobs, is not known")),
+        Some(n) => match w.unknown.get(&n) {
+            Some(why) => Measured::not(format!("run {n}, which does the cut jobs: {why}")),
+            None => Measured::Value(Save {
+                as_seen: cost_of(w, &jobs, &cut[0], Waits::AsSeen, n, without),
+                freed: cost_of(w, &jobs, &cut[1], Waits::Replayed, n, without),
+            }),
+        },
+    };
+    let hidden = cut[0].iter().filter(|i| jobs[**i].red).map(|i| jobs[*i].name.clone());
     Ok(RunView {
         run,
         first_red: first_red.map(|i| w.jobs[i].name.clone()),
@@ -534,16 +747,14 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, without: &[String]) 
         replay_off: real(Waits::Replayed) - to,
         left_out,
         groups,
-        stop_at_red: save(Change {
-            stop_at_red: BTreeSet::from([run]),
-            ..base.clone()
-        }),
+        stop_at_red: cost.map(|cost| save(stop) - cost),
+        hidden_reds: hidden.collect(),
     })
 }
 
 /// The newest `n` landings with what each could have saved.
-pub fn last(c: &mut Client<'_>, s: &Settings, texts: &[String], n: usize, without: &[String]) -> Result<Last, String> {
-    let (mut landed, open) = landings(texts);
+pub fn last(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, n: usize, without: &[String]) -> Result<Last, String> {
+    let (mut landed, open) = landings(&files.texts);
     landed.retain(|l| l.all_runs().next().is_some());
     landed.drain(..landed.len().saturating_sub(n));
     let (Some(from), Some(to)) = (
@@ -554,23 +765,23 @@ pub fn last(c: &mut Client<'_>, s: &Settings, texts: &[String], n: usize, withou
     };
     let asked: BTreeSet<u64> = landed.iter().flat_map(|l| l.all_runs().map(|(r, _)| *r)).collect();
     let w = World::read(c, s, &asked, from - BEFORE, to)?;
-    let logs = Logs::read(c, tested(&w, s, &asked, without));
+    let logs = Logs::read(c, &w, s, &tested(&w, s, &asked, without), &BTreeSet::new());
     let landings = landed
         .iter()
         .map(|l| {
-            let (mut runs, mut not_measured) = (Vec::new(), Vec::new());
-            for (run, _) in l.all_runs() {
-                match run_view(&w, s, &logs, *run, without) {
-                    Ok(v) => runs.push(v),
-                    Err(e) => not_measured.push(e),
-                }
-            }
+            let own: Vec<u64> = l.all_runs().map(|(r, _)| *r).filter(|r| !w.other.contains_key(r)).collect();
+            let after = own.iter().skip(1).copied().map(Some).chain([None]);
+            let views = own.iter().zip(after);
+            let runs: Vec<(u64, Measured<RunView>)> = views
+                .map(|(run, next)| (*run, run_view(&w, s, &logs, *run, next, without).into()))
+                .collect();
+            let green = |(_, r): &&(u64, Measured<RunView>)| matches!(r, Measured::Value(r) if r.first_red.is_none());
             LandingView {
                 branch: l.branch.clone(),
-                run: runs.iter().rev().find(|r| r.first_red.is_none()).map(|r| r.run),
+                run: runs.iter().rev().find(green).map(|(r, _)| *r),
                 length: l.end() - l.start(),
+                other: l.all_runs().filter_map(|(r, _)| Some((*r, w.other.get(r)?.clone()))).collect(),
                 runs,
-                not_measured,
             }
         })
         .collect();
@@ -582,6 +793,7 @@ pub fn last(c: &mut Client<'_>, s: &Settings, texts: &[String], n: usize, withou
         .collect();
     Ok(Last {
         landings,
+        unread: files.unread.clone(),
         not_landed,
         without: without.to_vec(),
     })
@@ -607,8 +819,8 @@ pub struct ChainJob {
     pub waited: Micros,
     /// Why it did not start earlier, for a person.
     pub cause: String,
-    /// What it did; `Err` when its log is not there.
-    pub phases: Result<BTreeMap<String, Micros>, String>,
+    /// What it did.
+    pub phases: Measured<BTreeMap<String, Micros>>,
 }
 
 /// What `runs why <run>` answers.
@@ -619,7 +831,7 @@ pub struct Why {
     /// What started it (`push`, `workflow_dispatch`).
     pub event: String,
     /// The landing's length, when main moved, and its pieces in order; why not, when no event file names the run.
-    pub landing: Result<(Micros, Option<Micros>, Vec<Piece>), String>,
+    pub landing: Measured<(Micros, Option<Micros>, Vec<Piece>)>,
     /// The chain, first job first.
     pub chain: Vec<ChainJob>,
     /// The jobs of other runs that held a slot of the last job's machine while it waited.
@@ -627,7 +839,7 @@ pub struct Why {
     /// How much earlier the run would have ended had its last job not waited.
     pub gain_without_wait: Micros,
     /// The machines: name, work of this run, most jobs seen at once.
-    pub machines: Vec<(String, Micros, usize)>,
+    pub machines: Vec<(String, Micros, Measured<usize>)>,
     /// Jobs that an earlier run of this landing had done on the same commit.
     pub repeated: Vec<String>,
 }
@@ -675,31 +887,50 @@ fn pieces(l: &Landing) -> Vec<Piece> {
     out
 }
 
+fn no_file(files: &LandingFiles) -> String {
+    let unread = match files.unread.len() {
+        0 => String::new(),
+        n => format!("; {n} files were not read: {}", files.unread.join("; ")),
+    };
+    format!("no kept landing event file names this run{unread}")
+}
+
 /// Why run `run` took as long as it did.
-pub fn why(c: &mut Client<'_>, s: &Settings, texts: &[String], run: u64, without: &[String]) -> Result<Why, String> {
+pub fn why(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, run: u64, without: &[String]) -> Result<Why, String> {
     let times = c.run_times(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
     let (Some(created), Some(completed)) = (times.created, times.completed) else {
         return Err(format!("run {run} has not ended"));
     };
-    let (landed, open) = landings(texts);
-    let landing = landed.into_iter().chain(open).rfind(|l| l.runs.iter().any(|(r, _)| *r == run));
+    let (landed, open) = landings(&files.texts);
+    let landing = landed.into_iter().chain(open).rfind(|l| l.all_runs().any(|(r, _)| *r == run));
     let earlier: Vec<(u64, Micros)> = landing
         .iter()
         .flat_map(|l| l.all_runs())
         .filter(|(r, _)| *r < run)
         .copied()
         .collect();
-    let asked: BTreeSet<u64> = earlier.iter().map(|(r, _)| *r).chain([run]).collect();
+    let later: Vec<u64> = landing
+        .iter()
+        .flat_map(|l| l.all_runs())
+        .map(|(r, _)| *r)
+        .filter(|r| *r > run)
+        .collect();
+    let to = landing
+        .as_ref()
+        .filter(|_| !later.is_empty())
+        .map_or(completed, |l| l.end().max(completed));
+    let asked: BTreeSet<u64> = earlier.iter().map(|(r, _)| *r).chain([run]).chain(later.iter().copied()).collect();
     let from = earlier.iter().map(|(_, at)| *at).chain([created]).min().unwrap_or(created);
-    let w = World::read(c, s, &asked, from - BEFORE, completed)?;
+    let w = World::read(c, s, &asked, from - BEFORE, to)?;
+    if let Some(workflow) = w.other.get(&run) {
+        return Err(format!("run {run} is a run of {workflow}"));
+    }
     if let Some(e) = w.unknown.get(&run) {
         return Err(format!("run {run}: {e}"));
     }
     let links = schedule::chain(&w.jobs, run);
-    let mut wanted = tested(&w, s, &BTreeSet::from([run]), without);
-    wanted.extend(links.iter().map(|l| w.jobs[l.job].id));
-    let logs = Logs::read(c, wanted);
-    let kinds = Kinds::new(&s.phases);
+    let on_chain: BTreeSet<usize> = links.iter().map(|l| l.job).collect();
+    let logs = Logs::read(c, &w, s, &tested(&w, s, &BTreeSet::from([run]), without), &on_chain);
     let named = |k: usize| match w.jobs[k].run {
         r if r == run => w.jobs[k].name.clone(),
         r => format!("{} of run {r}", w.jobs[k].name),
@@ -720,8 +951,10 @@ pub fn why(c: &mut Client<'_>, s: &Settings, texts: &[String], run: u64, without
                 waited,
                 cause,
                 phases: logs
-                    .of(j.id)
-                    .map(|lines| worklog::split(&with_steps(lines, &w.steps[l.job]), &kinds, j.start, j.end)),
+                    .phases
+                    .get(&j.id)
+                    .cloned()
+                    .unwrap_or_else(|| Measured::not("its log was not asked for")),
             }
         })
         .collect();
@@ -747,7 +980,7 @@ pub fn why(c: &mut Client<'_>, s: &Settings, texts: &[String], run: u64, without
         };
         (0..w.jobs.len()).rfind(same)
     };
-    let planned = |i: &usize| !w.ids[*i].is_empty() && !w.jobs[*i].needs.is_empty();
+    let planned = |i: &usize| !w.about[*i].id.is_empty() && !w.jobs[*i].needs.is_empty();
     let repeated = w.of_run(run).filter(planned).filter_map(|i| {
         let k = &w.jobs[twice(i)?];
         Some(format!(
@@ -760,17 +993,21 @@ pub fn why(c: &mut Client<'_>, s: &Settings, texts: &[String], run: u64, without
     });
     Ok(Why {
         event: times.event,
-        landing: landing
-            .map(|l| (l.end() - l.start(), l.moved.map(|m| m - l.start()), pieces(&l)))
-            .ok_or_else(|| "no kept landing event file names this run".to_string()),
+        landing: landing.map_or_else(
+            || Measured::not(no_file(files)),
+            |l| match l.runs.iter().any(|(r, _)| *r == run) {
+                true => Measured::Value((l.end() - l.start(), l.moved.map(|m| m - l.start()), pieces(&l))),
+                false => Measured::not("this run belongs to an earlier start of the landing, whose steps are not read"),
+            },
+        ),
         chain,
         held,
         gain_without_wait: schedule::gain_without_last_wait(&w.jobs, run),
         machines: machines
             .into_iter()
-            .map(|(p, t)| (p.to_string(), t, slots.get(p).copied().unwrap_or(0)))
+            .map(|(p, t)| (p.to_string(), t, slots.get(p).copied().ok_or("no job of it took any time").into()))
             .collect(),
         repeated: repeated.collect(),
-        run: run_view(&w, s, &logs, run, without)?,
+        run: run_view(&w, s, &logs, run, later.iter().copied().find(|r| !w.other.contains_key(r)), without)?,
     })
 }

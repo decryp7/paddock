@@ -70,6 +70,8 @@ pub struct Settings {
     kinds: BTreeMap<String, Kind>,
     /// The workflow file whose runs decide a landing.
     pub workflow: String,
+    /// The step that notes which test results a cache may use later; empty when there is none.
+    pub record_step: String,
     /// The jobs whose work one cache could save: the group's name, then the jobs' ids in the workflow file.
     pub groups: BTreeMap<String, Vec<String>>,
     /// What a job does from the line of its log on that a pattern matches: (kind, pattern).
@@ -163,6 +165,10 @@ impl Settings {
                 Value::String(w) if !w.is_empty() => w,
                 _ => return Err("`workflow` in `[why]` must be the path of a file".into()),
             },
+            record_step: match why.take("record_step")? {
+                Value::String(w) => w,
+                _ => return Err("`record_step` in `[why]` must be a step's name".into()),
+            },
             groups: lists(&groups)?.into_iter().collect(),
             phases: lists(&phases)?
                 .into_iter()
@@ -236,7 +242,7 @@ fn programs(section: &mut Section<'_>) -> Result<BTreeMap<String, Kind>, String>
 mod tests {
     use super::*;
 
-    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
+    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
 
     #[test]
     fn the_file_gives_the_settings_and_a_programs_kind() {
@@ -277,6 +283,7 @@ mod tests {
             ("[\"sh\"]", "[\"/bin/sh\"]", "not a program's file name"),
             ("test = []\n", "", "`test` is missing in `[kinds]`"),
             ("\"w.yml\"", "3", "`workflow` in `[why]` must be"),
+            ("\"Record\"", "3", "`record_step` in `[why]` must be"),
             ("[\"lib\"]", "\"lib\"", "`libs` in `[groups]` must be a list"),
             ("libs = [\"lib\"]\n", "", "`[groups]` is empty"),
             ("^Starting", "(", "a pattern in `[phases]` cannot be read"),

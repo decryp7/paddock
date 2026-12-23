@@ -337,8 +337,9 @@ impl JobTimes {
 pub struct ListedJob {
     /// The run.
     pub run: u64,
-    /// The commit it tested.
-    pub sha: String,
+    /// Which attempt of the run listed it. A new attempt lists every job of the run again, under new ids and with a new `created`, also the
+    /// ones that did not run again: those keep their old start and end.
+    pub attempt: u64,
     /// Its name, runner, times and steps.
     pub times: JobTimes,
 }
@@ -519,7 +520,7 @@ impl<'a> Client<'a> {
             .iter()
             .map(|j| ListedJob {
                 run: j["run_id"].as_u64().unwrap_or(0),
-                sha: j["head_sha"].as_str().unwrap_or("").to_string(),
+                attempt: j["run_attempt"].as_u64().unwrap_or(1),
                 times: JobTimes::from_json(j),
             })
             .collect())
@@ -698,11 +699,15 @@ impl<'a> Client<'a> {
         self.texts(&urls)
     }
 
-    /// The logs of `jobs`, asked eight at a time; `Ok(None)` where the server has none (404). The server has no list of logs, so this is
-    /// one request per log, and the caller names only the logs it reads.
-    pub fn logs(&mut self, jobs: &[u64]) -> Vec<Result<Option<String>, String>> {
-        let urls: Vec<String> = jobs.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
-        self.texts(&urls)
+    /// Gives the log of each job of `jobs` to `each`, `Ok(None)` where the server has none (404): eight are asked for and in memory at a
+    /// time. The server has no list of logs, so this is one request per log, and the caller names only the logs it reads.
+    pub fn each_log(&mut self, jobs: &[u64], mut each: impl FnMut(u64, Result<Option<String>, String>)) {
+        for some in jobs.chunks(usize::try_from(TOGETHER).unwrap_or(1)) {
+            let urls: Vec<String> = some.iter().map(|j| format!("{}/jobs/{j}/logs", self.api())).collect();
+            for (job, text) in some.iter().zip(self.texts(&urls)) {
+                each(*job, text);
+            }
+        }
     }
 
     fn texts(&mut self, urls: &[String]) -> Vec<Result<Option<String>, String>> {

@@ -36,6 +36,10 @@ pub struct Job {
     pub needs: Vec<usize>,
     /// Whether it ended red.
     pub red: bool,
+    /// Somebody started it again at `created`: it could not start earlier, however long ago the jobs it needs had ended.
+    pub again: bool,
+    /// It was started again later. It held its slot, and that is all: it is no part of its run's end, chain or colour.
+    pub past: bool,
 }
 
 impl Job {
@@ -47,7 +51,21 @@ impl Job {
 
 /// When job `i` could have started: when the last job it needs had ended.
 pub fn ready(jobs: &[Job], i: usize) -> Micros {
-    jobs[i].needs.iter().map(|n| jobs[*n].end).max().unwrap_or(jobs[i].created)
+    earliest(&jobs[i], jobs[i].needs.iter().map(|n| jobs[*n].end).max())
+}
+
+/// The same when the last job it needs ends at `needed`.
+fn earliest(job: &Job, needed: Option<Micros>) -> Micros {
+    match needed {
+        Some(t) if job.again => t.max(job.created),
+        Some(t) => t,
+        None => job.created,
+    }
+}
+
+/// The jobs of `run` that count for it.
+pub fn of_run(jobs: &[Job], run: u64) -> impl Iterator<Item = usize> + '_ {
+    (0..jobs.len()).filter(move |i| jobs[*i].run == run && !jobs[*i].past)
 }
 
 /// The most jobs seen at once on each machine. The number of slots is not known; this is what was in use.
@@ -99,7 +117,7 @@ pub struct Link {
 /// the needed job, so it stays inside the run.
 pub fn chain(jobs: &[Job], run: u64) -> Vec<Link> {
     let mut out = Vec::new();
-    let mut next = (0..jobs.len()).filter(|i| jobs[*i].run == run).max_by_key(|i| jobs[*i].end);
+    let mut next = of_run(jobs, run).max_by_key(|i| jobs[*i].end);
     let mut seen = BTreeSet::new();
     while let Some(i) = next.filter(|i| seen.insert(*i)) {
         let waited = jobs[i].start - ready(jobs, i);
@@ -129,7 +147,7 @@ pub fn chain(jobs: &[Job], run: u64) -> Vec<Link> {
 
 /// How much earlier `run` would have ended had its last job not waited for a slot: the other jobs, or that job itself, end next.
 pub fn gain_without_last_wait(jobs: &[Job], run: u64) -> Micros {
-    let of_run = || (0..jobs.len()).filter(|i| jobs[*i].run == run);
+    let of_run = || of_run(jobs, run);
     let Some(last) = of_run().max_by_key(|i| jobs[*i].end) else {
         return 0;
     };
@@ -157,14 +175,19 @@ pub struct Change {
     pub stop_at_red: BTreeSet<u64>,
 }
 
-/// The jobs' new times: `None` for a job that is gone or never started.
+/// What the jobs did after a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcome(Vec<Option<(Micros, Micros)>>);
+pub struct Outcome {
+    /// Each job's new times: `None` for one that is gone or never started.
+    at: Vec<Option<(Micros, Micros)>>,
+    /// The jobs a stop at a red one ended or kept from starting, in the order they had really started.
+    pub cut: Vec<usize>,
+}
 
 impl Outcome {
     /// When the last job of `run` ends; `None` when none ran.
     pub fn run_end(&self, jobs: &[Job], run: u64) -> Option<Micros> {
-        let ends = self.0.iter().zip(jobs).filter(|(_, j)| j.run == run);
+        let ends = self.at.iter().zip(jobs).filter(|(_, j)| j.run == run && !j.past);
         ends.filter_map(|(t, _)| t.map(|(_, e)| e)).max()
     }
 }
@@ -173,7 +196,8 @@ impl Outcome {
 pub fn what_if(jobs: &[Job], slots: &BTreeMap<String, usize>, change: &Change, waits: Waits) -> Outcome {
     let length = |i: usize| (jobs[i].duration() - change.shorter.get(&i).copied().unwrap_or(0)).max(0);
     let mut at: Vec<Option<(Micros, Micros)>> = vec![None; jobs.len()];
-    let mut stopped: BTreeMap<u64, Micros> = BTreeMap::new();
+    let mut cut: Vec<usize> = Vec::new();
+    let mut stopped: BTreeSet<u64> = BTreeSet::new();
     let mut waiting: Vec<usize> = (0..jobs.len()).filter(|i| !change.gone.contains(i)).collect();
     waiting.sort_by_key(|i| (jobs[*i].start, jobs[*i].id));
     let mut running: Vec<usize> = Vec::new();
@@ -183,9 +207,15 @@ pub fn what_if(jobs: &[Job], slots: &BTreeMap<String, usize>, change: &Change, w
         running.sort_by_key(|i| at[*i].map(|(_, e)| e));
         while let Some(i) = running.first().copied().filter(|i| at[*i].is_some_and(|(_, e)| e <= now)) {
             running.remove(0);
-            if jobs[i].red && change.stop_at_red.contains(&jobs[i].run) {
+            if jobs[i].red && change.stop_at_red.contains(&jobs[i].run) && stopped.insert(jobs[i].run) {
                 let end = at[i].map_or(now, |(_, e)| e);
-                stopped.entry(jobs[i].run).or_insert(end);
+                cut.extend(
+                    waiting
+                        .iter()
+                        .chain(&running)
+                        .copied()
+                        .filter(|k| jobs[*k].run == jobs[i].run && !jobs[*k].past),
+                );
                 waiting.retain(|w| jobs[*w].run != jobs[i].run);
                 for (t, j) in at.iter_mut().zip(jobs) {
                     if j.run == jobs[i].run
@@ -200,7 +230,7 @@ pub fn what_if(jobs: &[Job], slots: &BTreeMap<String, usize>, change: &Change, w
         let could = |i: usize, at: &[Option<(Micros, Micros)>]| -> Option<Micros> {
             let needs: Vec<usize> = jobs[i].needs.iter().copied().filter(|n| !change.gone.contains(n)).collect();
             let from = needs.iter().map(|n| at[*n].map(|(_, e)| e)).collect::<Option<Vec<_>>>()?;
-            let from = from.into_iter().max().unwrap_or(jobs[i].created);
+            let from = earliest(&jobs[i], from.into_iter().max());
             Some(match waits {
                 Waits::AsSeen => from + (jobs[i].start - ready(jobs, i)).max(0),
                 Waits::Replayed => from,
@@ -232,7 +262,44 @@ pub fn what_if(jobs: &[Job], slots: &BTreeMap<String, usize>, change: &Change, w
             None => break,
         }
     }
-    Outcome(at)
+    cut.sort_unstable_by_key(|i| (jobs[*i].start, jobs[*i].id));
+    Outcome { at, cut }
+}
+
+/// The schedule `to` after its run `next` also has to do the jobs `cut` of an earlier run, whose schedule is `from`. A job that `next` does
+/// anyway is not added. An added one needs the same jobs by name, waits for its slot as long as it did, and runs its whole time.
+pub fn carried(from: &[Job], cut: &[usize], to: &[Job], next: u64) -> Vec<Job> {
+    let mut out = to.to_vec();
+    let mut place: BTreeMap<&str, usize> = of_run(to, next).map(|i| (to[i].name.as_str(), i)).collect();
+    let Some(created) = of_run(to, next).map(|i| to[i].created).min() else {
+        return out;
+    };
+    for i in cut {
+        let job = &from[*i];
+        if place.contains_key(job.name.as_str()) {
+            continue;
+        }
+        let needs = job
+            .needs
+            .iter()
+            .filter_map(|n| place.get(from[*n].name.as_str()))
+            .copied()
+            .collect();
+        let added = Job {
+            run: next,
+            created,
+            needs,
+            red: false,
+            again: false,
+            ..job.clone()
+        };
+        out.push(added);
+        let last = out.len() - 1;
+        let start = ready(&out, last) + (job.start - ready(from, *i)).max(0);
+        (out[last].start, out[last].end) = (start, start + job.duration());
+        place.insert(&job.name, last);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -252,6 +319,8 @@ mod tests {
             end: end * S,
             needs: needs.to_vec(),
             red: false,
+            again: false,
+            past: false,
         }
     }
 
@@ -350,6 +419,45 @@ mod tests {
         // The same run without a red job is not stopped.
         jobs[1].red = false;
         assert_eq!(ends(&jobs, &change).0, 551);
+    }
+
+    #[test]
+    fn the_jobs_a_stop_cuts_run_in_the_next_round_unless_it_does_them_anyway() {
+        let mut jobs = run();
+        jobs[1].red = true;
+        let change = Change {
+            stop_at_red: BTreeSet::from([1]),
+            ..Change::default()
+        };
+        let stopped = what_if(&jobs, &seen_at_once(&jobs), &change, Waits::AsSeen);
+        assert_eq!(stopped.cut, [2, 3], "b was running and c was waiting when a went red at 350");
+        // The next round did only the plan and the failed a. With b and c it also waits: c 301 s for a slot as before.
+        let next = [job(2, "plan", "small", 1000, 1050, &[]), job(2, "a", "big", 1050, 1350, &[0])];
+        let all = carried(&jobs, &stopped.cut, &next, 2);
+        assert_eq!(all[..2], next);
+        let added: Vec<(&str, i64, i64, &[usize])> = all[2..]
+            .iter()
+            .map(|j| (j.name.as_str(), j.start / S, j.end / S, j.needs.as_slice()))
+            .collect();
+        assert_eq!(added, [("b", 1052, 1452, &[0][..]), ("c", 1351, 1551, &[0][..])]);
+        // A full next round has them already.
+        let full: Vec<Job> = run().into_iter().map(|j| Job { run: 2, ..j }).collect();
+        assert_eq!(carried(&jobs, &stopped.cut, &full, 2), full);
+    }
+
+    #[test]
+    fn an_earlier_attempt_holds_its_slot_and_counts_for_nothing_else() {
+        // c failed at 551; somebody started it again at 2000, long after its plan had ended.
+        let mut jobs = run();
+        jobs[3].past = true;
+        jobs.push(job(1, "c", "big", 2010, 2110, &[0]));
+        (jobs[4].again, jobs[4].created) = (true, 2000 * S);
+        assert_eq!(ready(&jobs, 4), 2000 * S);
+        assert_eq!(chain(&jobs, 1).iter().map(|l| l.job).collect::<Vec<_>>(), [0, 4]);
+        assert_eq!(ends(&jobs, &Change::default()), (2110, 2100), "never before it was asked for");
+        assert_eq!(seen_at_once(&jobs)["big"], 2);
+        jobs.truncate(4);
+        assert_eq!(ends(&jobs, &Change::default()).0, 452, "the earlier attempt is not its run's end");
     }
 
     #[test]

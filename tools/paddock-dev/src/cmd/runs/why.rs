@@ -41,7 +41,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         .and_then(|d| crate::ci_runs::find_root(&d))
         .ok_or_else(|| CliError::usage("runs why runs inside the repository: it reads its settings and its landing files."))?;
     let settings = Settings::read(&root).map_err(|e| CliError::failure(format!("::error::runs why: {e}.")))?;
-    let texts = why::landing_texts(&crate::git::state_dir(&root).join("land"));
+    let files = why::landing_files(&crate::git::state_dir(&root).join("land"));
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
     let not_measured = |e: String| {
@@ -54,10 +54,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         )
     };
     if let Some(run) = a.run {
-        let w = why::why(&mut client, &settings, &texts, run, &a.without).map_err(not_measured)?;
+        let w = why::why(&mut client, &settings, &files, run, &a.without).map_err(not_measured)?;
         return Ok(Report::new(why_text::why_json(&w), why_text::why_text(&w)));
     }
     let n = usize::try_from(a.last.unwrap_or(1)).unwrap_or(1);
-    let l = why::last(&mut client, &settings, &texts, n, &a.without).map_err(not_measured)?;
+    let l = why::last(&mut client, &settings, &files, n, &a.without).map_err(not_measured)?;
     Ok(Report::new(why_text::last_json(&l), why_text::last_text(&l)))
 }
