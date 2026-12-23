@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 /// Output that may still come after the command's end is waited for this long at a time, and [`LAST_OUTPUT`] in all: a helper that keeps
 /// the pipe open does not hold the step, and one that ends just after the command (`cmd > >(tee log)`) still prints its last lines. That is
 /// why the wait does not end with the command's own output, which a mark written into the pipe behind it would show.
+///
+/// Known gap: between a finished read and the mark that a write has begun, a pump thread that gets no processor for this long looks quiet,
+/// and what it still holds is lost. No order of the marks closes it.
 const QUIET_OUTPUT: Duration = Duration::from_millis(500);
 const LAST_OUTPUT: Duration = Duration::from_secs(10);
 /// More than a pipe of the usual size and its reader hold. What comes after so much was not the command's: it had ended before. Exception: on
