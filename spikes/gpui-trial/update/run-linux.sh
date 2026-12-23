@@ -33,7 +33,14 @@ esac
 mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"
 # A process group of its own: the new program, started by the old one, is in it, and only this group is ended at the end.
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 APPIMAGE_EXTRACT_AND_RUN=1
-setsid dbus-run-session -- xvfb-run -a "$program" --update-now > "$work/old-run.log" 2>&1 & old=$!
+# One X server for the whole run, so that the new program started by the old one (the relaunch after the install) has a display too.
+xdisplay=:99
+setsid Xvfb $xdisplay -screen 0 1280x1024x24 -nolisten tcp > "$work/xvfb.log" 2>&1 & xvfb=$!
+for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+[ -S /tmp/.X11-unix/X99 ] || { say "NOT MEASURED: the X server did not start"; exit 6; }
+trap 'kill $server 2> /dev/null; kill $xvfb 2> /dev/null' EXIT
+export DISPLAY=$xdisplay
+setsid dbus-run-session -- "$program" --update-now > "$work/old-run.log" 2>&1 & old=$!
 # The new program's first line: it makes trial.log in the data folder, which the old program never does. A real signal, with a limit.
 limit=240; [ "$mode" != pass ] && limit=60
 for _ in $(seq $limit); do [ -s "$data/trial.log" ] && break; sleep 1; done
