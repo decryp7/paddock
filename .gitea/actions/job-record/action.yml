@@ -15,6 +15,8 @@ runs:
   steps:
     - id: write
       name: Write the result record
+      # Every step here: without it nothing runs in a cancelled job, and the action still reads as passed (ci-actions.test.mjs).
+      if: always()
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
@@ -39,7 +41,7 @@ runs:
     # input). `ci_job_model` checks both on every step of this action that uses another action.
     - name: Upload the result record
       id: upload
-      if: steps.write.outputs.path != ''
+      if: always() && steps.write.outputs.path != ''
       continue-on-error: true
       timeout-minutes: 1
       uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
@@ -55,6 +57,7 @@ runs:
     # is an earlier job's (the build folder is kept between jobs) and is left out (`--newer-than`). A job that ran no test tool writes nothing and uploads nothing.
     - id: results
       name: Write the test results
+      if: always()
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
@@ -71,7 +74,7 @@ runs:
           || echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
     - name: Upload the test results
       id: upload-results
-      if: steps.results.outputs.path != ''
+      if: always() && steps.results.outputs.path != ''
       continue-on-error: true
       timeout-minutes: 1
       uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
@@ -81,7 +84,7 @@ runs:
         retention-days: 14
         if-no-files-found: warn
     - name: Say that the record was not uploaded
-      if: steps.upload.outcome == 'failure'
+      if: always() && steps.upload.outcome == 'failure'
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''

@@ -28,6 +28,28 @@ test('our own YAML reader reads every workflow and action as the yaml package do
   for (const f of files) assert.deepEqual(trimmed(parseYaml(read(f))), trimmed(parseYamlPackage(read(f))), f);
 });
 
+/** The steps without `always()` of every action some step uses under `always()`: `<action>: <step>`. A step of an action has an `if` of its
+ *  own, `success()` when it names none, so in a cancelled job the action starts, runs nothing and still reads as passed (CI run 11795: no
+ *  record came and no job slot was given back). */
+function skippedWhenCancelled(users, actions) {
+  const always = (s) => conjuncts(s.if).includes('always()');
+  const used = new Set(users.filter(always).map((s) => /^\.\/\.gitea\/actions\/([\w-]+)$/.exec(s.uses ?? '')?.[1]).filter(Boolean));
+  return [...used].sort().flatMap((n) => (actions[n] ?? []).filter((s) => !always(s)).map((s) => `${n}: ${s.name ?? s.id ?? s.uses ?? 'run'}`));
+}
+
+test('an action that runs whatever happened runs its steps whatever happened, in a cancelled job too', () => {
+  const use = (uses, cond) => ({ uses: `./.gitea/actions/${uses}`, if: cond });
+  const two = { a: [{ name: 'says so', if: "${{ always() && steps.x.outputs.y != '' }}" }, { name: 'does not', if: "steps.x.outputs.y != ''" }, { id: 'silent' }] };
+  assert.deepEqual(skippedWhenCancelled([use('a', '${{ always() }}')], two), ['a: does not', 'a: silent']);
+  assert.deepEqual(skippedWhenCancelled([use('a', 'success()'), use('a')], two), [], 'its user does not ask for it');
+
+  const actions = Object.fromEntries(names.map((n) => [n, loadAction(n).runs.steps]));
+  const users = workflowFiles().flatMap((f) => Object.values(loadWorkflow(f).jobs ?? {}).flatMap((j) => j.steps ?? []));
+  const all = [...users, ...Object.values(actions).flat()];
+  assert.ok(all.filter((s) => conjuncts(s.if).includes('always()') && s.uses).length > 20, 'the uses are seen');
+  assert.deepEqual(skippedWhenCancelled(all, actions), []);
+});
+
 /** Declared input names of an action.yml / a workflow_call block: keys at the first indent under `inputs:`. */
 function declaredInputs(text) {
   const lines = text.split('\n');

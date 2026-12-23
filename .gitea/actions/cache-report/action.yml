@@ -23,6 +23,7 @@ runs:
   using: composite
   steps:
     - name: Cache report
+      if: always()
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''

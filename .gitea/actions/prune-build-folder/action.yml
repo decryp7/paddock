@@ -10,7 +10,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - shell: bash
+    - if: always()
+      shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
         MAX_GB: ${{ inputs.max-gb }}
