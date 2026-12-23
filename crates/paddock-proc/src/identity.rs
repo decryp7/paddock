@@ -408,6 +408,31 @@ mod tests {
         );
     }
 
+    /// A terminated Windows process stays in the table, and opens, while any handle to it is open (Microsoft Learn, "Terminating a
+    /// process"); the `Child` of its parent is one. The look must still say it is gone (Pitcrew's runner look, nightly 9578).
+    #[cfg(windows)]
+    #[test]
+    fn a_child_ended_while_its_handle_is_kept_is_gone() {
+        use crate::testchild::{Mode, child};
+        use paddock_testkit::wait::{HANG_GUARD, poll_until_within};
+        let c = crate::Supervised::spawn(child(Mode::Sleep)).unwrap();
+        let id = ProcessId::of(c.id().unwrap()).unwrap();
+        assert!(
+            !id.has_ended() && id.presence() != Presence::Gone,
+            "the probe sees a live child as not ended"
+        );
+        crate::kill_tree(id);
+        // Not waited for and not dropped: `c` keeps the process object listed.
+        assert!(
+            poll_until_within(HANG_GUARD, || crate::sys::has_ended_by_handle(id)),
+            "the handle is signaled"
+        );
+        assert_eq!(id.presence(), Presence::Gone);
+        assert_eq!(id.presence_near(), Presence::Gone);
+        assert!(id.has_ended() && !id.confirmed_running() && !id.may_be_alive());
+        drop(c);
+    }
+
     #[test]
     fn a_start_time_within_the_clock_slack_may_be_the_same_start() {
         assert!(at(5_000_000).is_near(at(5_000_000 + CLOCK_SLACK_MICROS)));
