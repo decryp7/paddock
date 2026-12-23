@@ -577,7 +577,7 @@ impl Sim {
                 Some(m),
                 None,
                 // A name in the in-memory store: no folder of the real disk, so no shared temp parent (rule 97).
-                std::path::PathBuf::from("/in-memory/model-lock-folder"),
+                paddock_testkit::path::abs(["in-memory", "model-lock-folder"]),
             )
         };
         Sim {

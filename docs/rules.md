@@ -838,7 +838,7 @@ Status of this part: in force (user decision 873, 2026-12-22; decision 870 of 20
 115. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
 316, 2026-12-07): not `docs/*.toml`, `conformance/*.json`, `apps/*/paddock.ci.json` or the like. The fixture is a const or a file under the
 test's own folder, so the test passes or fails with the code it tests. A test whose purpose is to check the live tree says `live` in its name.
-The check that flagged it (C192) was dropped, decision 932 of 2026-12-23: 350 findings, of which a test's own fixture is the rule and review the way. *Why:* the activated trial of run 9891 switched apps on in
+The check that flagged it was dropped, decision 932 of 2026-12-23: 350 findings, of which a test's own fixture is the rule and review the way. *Why:* the activated trial of run 9891 switched apps on in
 `docs/ci-active-apps.toml` and four tests that read it failed ([lessons.md](lessons.md)). Status: in force.
 
 ## A probe's failure reaches the log (user decision 291, 2026-12-06)
