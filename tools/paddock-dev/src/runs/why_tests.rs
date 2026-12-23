@@ -318,10 +318,18 @@ fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
     let r = of_two(&mut server_with(&[], early), 11672, &[]);
     assert_eq!(r.first_red.as_deref(), Some("paddock-dev (macos-latest)"));
     assert_eq!(r.hidden_reds, ["crate (windows-latest)"]);
-    // Until the end of the run there are 2006 s. The failed-only round after it, 11692, does the crates on Windows only: it now has to do the rest
-    // as well.
-    let saved = known(r.stop_at_red.clone()).as_seen;
-    assert!(saved < r.length - 300 * S, "{} of {}", secs(saved), secs(r.length));
+    // The failed-only round after it, 11692, did less than what is cut here, so a stop saves less than the time the run went on after the red job.
+    let ends = |red: bool| {
+        let all: Vec<Value> = serde_json::from_str(&read("jobs.json")).unwrap();
+        let of = |j: &&Value| j["run_id"] == 11672 && j["runner_name"].is_string() && (!red || j["name"] == "paddock-dev (macos-latest)");
+        let ms = |j: &Value| crate::rfc3339::parse_ms(j["completed_at"].as_str()?);
+        all.iter().filter(of).filter_map(ms).fold(0.0, f64::max)
+    };
+    let (saved, went_on) = (
+        known(r.stop_at_red.clone()).as_seen,
+        ((ends(false) - ends(true)) * 1000.0) as Micros,
+    );
+    assert!(saved < went_on - 60 * S, "{} of {}", secs(saved), secs(went_on));
     let text = last_text(&ask_last(&mut server_with(&[], early), 2, &[]));
     assert!(
         cell(&text, "| fix/ipc-slow-start-timeout", "stop at the first red").starts_with("at most "),
@@ -366,6 +374,17 @@ fn an_attempt_counts_a_job_again_only_when_it_ran_again() {
     assert_eq!(slots, Measured::Value(3));
     assert!(w.run.replay_off.abs() < 15 * S, "{}", secs(w.run.replay_off));
     assert!(matches!(w.landing, Measured::Not(_)));
+
+    // A neighbour's job that waited a quarter of an hour for a reason nobody reads: a replay that moved it to its creation would free its slot.
+    let late = |jobs: &mut Vec<Value>| {
+        let of = |j: &&mut Value| j["run_id"] == 11736 && j["name"] == "paddock-dev (windows-latest)";
+        for j in jobs.iter_mut().filter(of) {
+            j["started_at"] = json!("2026-12-22T21:49:10Z");
+        }
+    };
+    let mut f = server_of(["jobs-attempts.json", "runs-attempts.json"], &[], late);
+    let off = ask(&mut f, &texts(&[]), 11737, &[]).unwrap().run.replay_off;
+    assert!(off.abs() < 15 * S, "{}", secs(off));
 }
 
 #[test]
