@@ -35,6 +35,7 @@ modules = [
     "job_outcome",
     "light",
     "log_text",
+    "looked",
     "nextest_log",
     "npm_allow",
     "pathfind",

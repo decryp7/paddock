@@ -306,7 +306,7 @@ impl Throttle {
                 "throttle.fs",
                 "the file system of the lock folder is not known; locks are used as they are",
                 &[
-                    ("Why", Field::from(self.own(&why))),
+                    ("Why", Field::from(self.own(why))),
                     (
                         "Root",
                         Field::from(self.own(&self.cfg.root.to_string_lossy())),
@@ -550,7 +550,7 @@ impl Throttle {
             "throttle.mark",
             "announced a CI job",
             &[
-                ("Name", Field::from(self.own(&name))),
+                ("Name", Field::from(self.own(name))),
                 ("Pid", Field::from(pid)),
             ],
         );
@@ -568,7 +568,7 @@ impl Throttle {
             "throttle.mark",
             "CI job marker removed",
             &[
-                ("Name", Field::from(self.own(&name))),
+                ("Name", Field::from(self.own(name))),
                 ("Pid", Field::from(pid)),
                 ("Was", Field::from(gone)),
             ],
@@ -886,7 +886,7 @@ impl Throttle {
     ) -> Vec<(&'static str, Field)> {
         let p = self.pressure();
         vec![
-            ("Lane", Field::from(self.own(&lane))),
+            ("Lane", Field::from(self.own(lane))),
             ("Running", Field::from(running)),
             ("Allowed", Field::from(allowed)),
             ("MaxSlots", Field::from(self.cfg.slots)),
