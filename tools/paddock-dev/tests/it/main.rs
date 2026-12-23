@@ -60,6 +60,8 @@ mod check_units;
 mod check_util;
 mod ci_isolation;
 mod ci_isolation_windows;
+mod ci_step;
+mod ci_step_switch;
 mod cli;
 mod cmd_registry;
 mod contracts;

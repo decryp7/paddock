@@ -261,6 +261,7 @@ pub fn run(a: &BrowserRepeatArgs, out: &mut dyn Write) -> i32 {
         project: a.app.clone(),
         phase: "browser-repeat".into(),
         keep_going: false,
+        kind: paddock_throttle::programs::Work::Other,
         list: a.list,
         max_secs: LINE_MAX_SECS,
         heavy: false,
