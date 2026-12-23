@@ -11,7 +11,7 @@ h1 { margin: 0; font-size: 20px; }
 header p { margin: 4px 0 0; color: var(--soft); }
 main { display: grid; gap: 10px; padding: 8px 16px 16px; grid-template-columns: repeat(7, minmax(170px, 1fr)); overflow-x: auto; }
 section { background: var(--column); border-radius: 8px; padding: 0 8px 8px; min-width: 0; }
-h2 { position: sticky; top: 0; margin: 0; padding: 10px 2px 8px; background: var(--column); font-size: 15px; }
+h2 { position: sticky; top: 0; z-index: 3; margin: 0; padding: 10px 2px 8px; background: var(--column); font-size: 15px; }
 h2 .name { display: inline-block; }
 h2 .name::first-letter { text-transform: uppercase; }
 h2 .count { font-weight: 400; color: var(--soft); }
