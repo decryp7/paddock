@@ -1349,7 +1349,7 @@ Usage: dev new [OPTIONS] <COMMAND>
 
 Commands:
   module   A paddock-dev module: its source file, `pub mod` in lib.rs, its layer entry (C178) and its test module with the path rule of C171
-  check    A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs and the report-only gates.toml entry, then regenerates the lists with `check lists`
+  check    A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs, then regenerates the lists with `check lists`
   setting  A `PADDOCK_*` setting: its row and its constant in the sorted declaration table (C175)
 
 Options:
@@ -1371,7 +1371,7 @@ Options:
   -h, --help           Print help
 
 === new check
-A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs and the report-only gates.toml entry, then regenerates the lists with `check lists`
+A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs, then regenerates the lists with `check lists`
 
 Usage: dev new check [OPTIONS] --owner <OWNER> <TITLE>
 
@@ -1380,7 +1380,7 @@ Arguments:
 
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
-      --owner <OWNER>    The ER-21 class or reason, for the gates entry's `owner`
+      --owner <OWNER>    The ER-21 class or reason, written into the stub's header
       --branch <BRANCH>  The branch that adds the check (default: the current branch)
       --root <ROOT>      The repository root (default: the folder containing .git)
   -h, --help             Print help

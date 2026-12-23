@@ -214,7 +214,7 @@ impl Check for C176 {
             let sites = scan(&text, test_file(f));
             let view = (!sites.is_empty()).then(|| CommentView::of(&text, Kind::Rust));
             for s in sites {
-                let site = Finding::warn(
+                let site = Finding::error(
                     "C176",
                     RULE,
                     f,
@@ -227,7 +227,7 @@ impl Check for C176 {
                 );
                 let Some(view) = &view else { continue };
                 findings.push(view.waiver(s.line, "shared-temp-parent").apply(site, || {
-                    Finding::warn(
+                    Finding::error(
                         "C176",
                         RULE,
                         f,

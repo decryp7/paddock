@@ -73,10 +73,10 @@ The Rust checks (generated from each check's `impl Check`):
 | C173 | No new shell, PowerShell, Python or JavaScript tooling file outside the allow list and its shrink-only baseline | root | gate | all | born in Rust |
 | C174 | a test fixture that builds a git repository with many git starts uses paddock-testkit's git_fixture | root | report-only | all | born in Rust |
 | C175 | a PADDOCK_ variable is read through paddock-ci-config's settings, not by a string literal in the tools | root | gate | all | born in Rust |
-| C176 | a test builds its paths in a temp folder it owns, never by joining onto the shared temp parent | root | report-only | all | born in Rust |
-| C177 | a test does not read a register a tool writes as the live file: a fixture copy, or its shape through the accessor | root | report-only | all | born in Rust |
+| C176 | a test builds its paths in a temp folder it owns, never by joining onto the shared temp parent | root | gate | all | born in Rust |
+| C177 | a test does not read a register a tool writes as the live file: a fixture copy, or its shape through the accessor | root | gate | all | born in Rust |
 | C178 | paddock-dev's modules refer only to their own layer or a layer it uses (tools/paddock-dev/layers.toml) | root | gate | all | born in Rust |
-| C179 | a crate whose tests read files the graph cannot resolve declares them in [package.metadata.paddock] test-reads | root | report-only | all | born in Rust |
+| C179 | a crate whose tests read files the graph cannot resolve declares them in [package.metadata.paddock] test-reads | root | gate | all | born in Rust |
 | C180 | under pipefail, no `\| grep -q`, `\| grep -m` or `\| head`: match a here-string or the captured output | root | gate | all | born in Rust |
 | C181 | a test reads a lock's state through paddock_testkit::lock::await_free or await_held, never once in an assertion | root | gate | all | born in Rust |
 | C182 | a remote `uses:` in a workflow or action is pinned to a full commit SHA (local paths are exempt) | root | gate | all | born in Rust |

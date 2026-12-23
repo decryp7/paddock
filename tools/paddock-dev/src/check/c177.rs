@@ -214,7 +214,7 @@ impl Check for C177 {
             probes += 1;
             for s in scan(&text, test_file(f)) {
                 let writer = TOOL_WRITTEN.iter().find(|r| r.path == s.path).map_or("", |r| r.writer);
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C177",
                     RULE,
                     f,

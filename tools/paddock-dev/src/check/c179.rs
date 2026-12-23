@@ -269,7 +269,7 @@ impl Check for C179 {
                     "Read each site and list the repository files it reads as globs relative to the root in the crate's `[package.metadata.paddock] test-reads` (an empty list when it touches none), or rewrite the site as a literal chain from CARGO_MANIFEST_DIR. Never write a glob only to silence this: a glob the tests do not read, or miss, makes the key wrong. `./dev ci test-cache blind` lists every site.",
                 )
             };
-            findings.push(Finding::warn("C179", RULE, &manifest, 1, message, next));
+            findings.push(Finding::error("C179", RULE, &manifest, 1, message, next));
         }
         CheckOutput {
             findings,
