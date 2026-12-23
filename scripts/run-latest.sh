@@ -67,7 +67,7 @@ log_event() {
 
 # The one kernel lock of the shell scripts (scripts/shell-lock.sh), found beside this script: in the repository, and in the installed
 # folder, where `./dev hooks install-launcher` puts both. A launcher without it goes on without the lock, with the warning below.
-here=$(cd "$(dirname "$0")" && pwd) || here=""
+here=$(cd "$(dirname "$0")" && pwd) # empty when it fails
 # probe-quiet: a launcher installed without its helper goes on without the lock; the caller's warning names it
 if [ -r "$here/shell-lock.sh" ]; then . "$here/shell-lock.sh"; else shell_lock_take() { return 2; }; fi
 lock_secs=${RUN_LATEST_LOCK_SECS:-2} # digits; the helper reads anything else as 2 and `08` as 8
