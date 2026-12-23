@@ -74,8 +74,8 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 - **Whole** is a step whose file opens with `step.start` and closes with one `step.end` and `record.end`, whose count (`Lines`) is right, whose every line has the run, job, step and span
   of its start and of the file's name, and whose every program has one start and one end. Any other is "not measured". Lines need not be in the order of `@t`. A step without a file leaves no
   trace, so a view compares the steps with the job's list.
-- **A program in two files is counted once.** An outer launcher also sees what the inner one started, under the same `SpanId`; the innermost whole step has it (`RunRecord::programs`), and the command of an inner
-  step is that step, not a program of the outer one. How deep a step is comes from every file whose place can be read, also a cut one. On Linux two launchers can read boot times one second apart, so equal pids whose
+- **A program in two files is counted once.** An outer launcher also sees what the inner one started, under the same `SpanId`; the innermost whole step has it (`RunRecord::programs`), and the command of a
+  step is that step, not a program of the one around it. How deep a step is comes from every file whose place can be read, also a cut one. On Linux two launchers can read boot times one second apart, so equal pids whose
   starts differ by exactly that are one program. The numbers of a `step.end` cover everything below that step, so steps inside one another are never added up.
 - **Not read is `null` with `<Key>Why`,** one of six words: `not offered`, `not allowed`, `gone before a look`, `still running`, `switched off`, `reading failed`. The word list is closed,
   so no path or message gets in this way.

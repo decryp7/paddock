@@ -237,16 +237,11 @@ impl RunRecord {
             std::iter::successors(Some(span), up).take(parent.len())
         };
         let whole = || placed.iter().filter(|(_, s)| s.whole());
-        // The commands of the steps inside `outer`.
-        let commands = |outer: &Span| -> Vec<(u32, u64, u64)> {
-            whole()
-                .filter(|(p, _)| around(&p.span).skip(1).any(|s| s == outer))
-                .filter_map(|(_, s)| s.command())
-                .collect()
-        };
+        // One pid at one time is one process, so a program that is a step's command is found by both.
+        let commands: Vec<_> = whole().filter_map(|(_, s)| s.command()).collect();
         let mut found: BTreeMap<(u32, u64), Vec<(usize, ProgramRecord<'_>)>> = BTreeMap::new();
         for (step, record) in whole() {
-            let (depth, commands) = (around(&step.span).count(), commands(&step.span));
+            let depth = around(&step.span).count();
             let mut starts = BTreeMap::new();
             for l in &record.lines {
                 let (end, (at, start)) = match &l.event {

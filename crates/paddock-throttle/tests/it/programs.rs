@@ -951,11 +951,15 @@ fn launchers_inside_one_another_count_every_program_once() {
         again.starts(secs, "cargo", later);
         again.ends(secs + 1.0, later, fine());
     }
+    // So is a pid that was the command of a step before.
+    let later = ProcessId::new(31, StartTime::from_micros(at(205.0)));
+    again.starts(205.0, "cargo", later);
+    again.ends(206.0, later, fine());
     again.close(210.0, fine());
     again.save(dir.path());
     assert_eq!(
         counted(dir.path()),
-        [(10, 20), (20, 30), (30, 32), (40, 32), (40, 32)]
+        [(10, 20), (20, 30), (30, 32), (40, 31), (40, 32), (40, 32)]
     );
 }
 
