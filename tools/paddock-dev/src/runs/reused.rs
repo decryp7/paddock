@@ -3,6 +3,7 @@
 //! named with its cost, whether it could be spared is for a person (ER-37).
 
 use super::programs::{JobPrograms, StepView, time};
+use crate::looked::Looked;
 use paddock_throttle::programs::{Answer, Fact, ReuseAnswer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -38,7 +39,7 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 *answers.entry(answer).or_default() += 1;
             }
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
-                (Ok(0), _) => format!("{} built nothing: all was there", b.program.as_str()),
+                (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
                 (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
                 (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
                 (Err(why), _) => format!("{} built: not measured ({})", b.program.as_str(), why.word()),
@@ -68,12 +69,39 @@ fn listed<K: std::fmt::Display>(before: &str, counts: &BTreeMap<K, u64>) -> Stri
     }
 }
 
-/// The compile cache of a job, from the numbers its own server had at the end (`ci sccache-stats`); `None` when they were not kept.
+/// The compile cache of a job, from the numbers its own server had at the end (`ci sccache-stats`); `None` when they were not kept. A build can
+/// ask for every file and be let through each time, so without a hit or a miss only the number of requests tells whether it was asked.
 pub fn compile_cache(metrics: &Value) -> Option<String> {
     let (hits, misses) = (metrics["cache_hits"].as_u64()?, metrics["cache_misses"].as_u64()?);
-    Some(match (hits, misses) {
-        (0, 0) => "compile cache: not asked, everything that was needed lay in the build folder or nothing was compiled".into(),
-        _ => format!("compile cache: {hits} of {} compiler calls answered", hits + misses),
+    let passed = metrics["cache_not_cacheable"].as_u64().unwrap_or(0);
+    let mut why: Vec<(&String, u64)> = metrics["cache_reasons"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, n)| Some((k, n.as_u64()?)))
+        .collect();
+    why.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let why: Vec<String> = why.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    let why = if why.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", why.join(", "))
+    };
+    Some(match metrics["cache_requests"].as_u64() {
+        _ if hits + misses > 0 => {
+            let more = if passed > 0 {
+                format!("; {passed} more could not be cached{why}")
+            } else {
+                String::new()
+            };
+            format!("compile cache: {hits} of {} compiler calls answered{more}", hits + misses)
+        }
+        Some(0) => {
+            let numbers = Looked::at(1, "set of the job's cache numbers", "sets");
+            format!("compile cache: {}", numbers.none("request"))
+        }
+        Some(n) => format!("compile cache: asked {n} times, 0 answered; {passed} could not be cached{why}"),
+        None => "compile cache: 0 hits and 0 misses; how often it was asked is not measured".into(),
     })
 }
 
@@ -161,12 +189,15 @@ fn counted(names: impl Iterator<Item = String>) -> Vec<String> {
     of.into_iter().map(times).collect()
 }
 
-/// [`again`] as lines; one that says so when nothing was.
-pub fn again_lines(all: &[Again]) -> Vec<String> {
+/// [`again`] as lines. `looked` is the jobs whose records were compared.
+pub fn again_lines(all: &[Again], looked: &Looked) -> Vec<String> {
     if all.is_empty() {
-        return vec!["No recorded work was done twice in this run with the same input.".into()];
+        return vec![format!(
+            "Work done twice with the same input: {}",
+            looked.none("recorded result or step")
+        )];
     }
-    let mut out = vec!["Done more than once in this run with the same input:".to_string()];
+    let mut out = vec![format!("Done more than once with the same input, in {}:", looked.those())];
     for a in all.iter().take(MOST) {
         let cost = a.ms.map_or_else(String::new, |ms| format!("; again: {}", time(ms)));
         out.push(format!("  {}, in {}{cost}", a.what, a.jobs.join(", ")));
@@ -211,14 +242,18 @@ mod tests {
         }
     }
 
+    fn records(n: usize) -> Looked {
+        Looked::at(n, "job record", "job records")
+    }
+
     #[test]
     fn the_same_step_twice_shows_as_repeated_and_one_changed_input_does_not() {
         let (a, b) = (job(vec![step("Build", "aa")]), job(vec![step("Build", "aa"), step("Build", "ab")]));
         let found = again(&[("one", &a), ("two", &b)]);
         assert_eq!(
-            again_lines(&found),
+            again_lines(&found, &records(2)),
             [
-                "Done more than once in this run with the same input:",
+                "Done more than once with the same input, in the 2 job records that were read:",
                 "  Build, in one, two; again: 0.0s"
             ]
         );
@@ -226,7 +261,11 @@ mod tests {
         assert!(again(&[("one", &a), ("two", &other)]).is_empty());
         let both = job(vec![step("Build", "aa"), step("Build", "aa")]);
         assert_eq!(again(&[("one", &both)])[0].jobs, ["one 2 times"]);
-        assert_eq!(again_lines(&[]).len(), 1);
+        assert_eq!(
+            again_lines(&[], &records(2).without(["three".to_string()])),
+            ["Work done twice with the same input: no recorded result or step in the 2 job records that were read; not read: 1 (three)"]
+        );
+        assert!(again_lines(&[], &records(0))[0].contains("not measured"));
     }
 
     #[test]
@@ -288,7 +327,19 @@ mod tests {
         assert!(
             compile_cache(&json!({"cache_hits": 0, "cache_misses": 0}))
                 .unwrap()
-                .contains("not asked")
+                .ends_with("how often it was asked is not measured")
+        );
+        let numbers = |requests: u64, passed: u64| {
+            let reasons = json!({"incremental": 126, "multiple input files": 123, "crate-type (bin)": 34});
+            json!({"cache_hits": 0, "cache_misses": 0, "cache_requests": requests, "cache_not_cacheable": passed, "cache_reasons": reasons})
+        };
+        assert_eq!(
+            compile_cache(&numbers(283, 283)).unwrap(),
+            "compile cache: asked 283 times, 0 answered; 283 could not be cached (incremental 126, multiple input files 123, crate-type (bin) 34)"
+        );
+        assert_eq!(
+            compile_cache(&numbers(0, 0)).unwrap(),
+            "compile cache: no request in the 1 set of the job's cache numbers that was read"
         );
     }
 }

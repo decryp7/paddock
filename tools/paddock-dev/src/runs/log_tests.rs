@@ -214,7 +214,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
-         \x20 SEEN BEFORE in 1 of 2 earlier failed jobs of its name: 4 crate (macos)\n\
+         \x20 SEEN BEFORE in 4 crate (macos): 1 of the 2 earlier failed jobs of its name that were read\n\
          \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
          \x20 all of it: ./dev runs log 7 --job \"crate (linux)\""
@@ -329,18 +329,70 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
         printed.ends_with(&steps_for(&steps, &env).text),
         "an upload that failed prints the same"
     );
-    let log: String = printed.lines().map(|l| format!("2026-12-23T10:02:00.0000000Z {l}\n")).collect();
+    let stamped = |text: &str| -> String { text.lines().map(|l| format!("2026-12-23T10:02:00.0000000Z {l}\n")).collect() };
+    let begins = "::group::Run ./.gitea/actions/job-record\n";
+    let log = stamped(&format!("{begins}{printed}"));
     assert!(!log.contains("rustc"), "{log}");
     let mut f = red_run();
+    f.json(
+        &format!("{API}/runs/{RUN}/jobs?limit=50&page=1"),
+        json!({"total_count": 1, "jobs": [job(
+            3,
+            "crate (windows)",
+            "cancelled",
+            json!([step("Run ./.gitea/actions/job-record", "success", "10:02:00", "10:02:01")]),
+        )]}),
+    );
     f.log(3, &log);
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
     let want = "crate (windows)\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   its programs are not measured, the record is not whole: its record did not arrive, only its steps, through its log\n";
     assert!(text.starts_with(want), "{text}");
-    f.log(3, "2026-12-23T10:02:00.0000000Z nothing recorded\n");
+    // What any program can print is no record: outside the part of the record step, of another run or job, or of two jobs at once.
+    let first = printed.lines().next().unwrap();
+    let build = printed.replace("\"Build\"", "\"Made up\"");
+    for (log, why) in [
+        (format!("{begins}{first}\n"), "its log names no recorded step"),
+        (printed.clone(), "its log does not hold the part of its record step"),
+        (format!("{begins}{build}{begins}"), "its record step wrote no record"),
+        (
+            format!("{begins}{}", printed.replace("job-record-crate-windows-a1", "job-record-docs-a1")),
+            "its log names the record of another job",
+        ),
+        (
+            format!(
+                "{begins}{}",
+                printed.replace("job-record-crate-windows-a1", "job-record-crate-windows-a2")
+            ),
+            "its log names the record of another job",
+        ),
+        (
+            format!("{begins}{}", printed.replace("ci-7-1-crate", "ci-8-1-crate")),
+            "its log names steps of ci-8-1-crate, which is not this run",
+        ),
+        (
+            format!("{begins}{printed}{}", printed.replace("ci-7-1-crate", "ci-7-1-docs")),
+            "its log names steps of more than one job",
+        ),
+    ] {
+        f.log(3, &stamped(&log));
+        let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
+        assert!(text.contains(&format!("it sent no record, and {why}")), "{why}: {text}");
+    }
+    // A step the server lists as skipped wrote nothing, whatever the log says.
+    f.json(
+        &format!("{API}/runs/{RUN}/jobs?limit=50&page=1"),
+        json!({"total_count": 1, "jobs": [job(
+            3,
+            "crate (windows)",
+            "cancelled",
+            json!([step("Run ./.gitea/actions/job-record", "skipped", "10:02:00", "10:02:00")]),
+        )]}),
+    );
+    f.log(3, &log);
     let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (windows)"])).unwrap();
-    assert!(text.contains("it sent no record, and its log names no recorded step"), "{text}");
+    assert!(text.contains("its record step did not run"), "{text}");
 }
 
 #[test]
@@ -418,7 +470,10 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
     let first = "09:59:00 landing | push-check begins";
     assert_eq!(
         of(runs.path()),
-        [first, "09:59:00 local | no log of this machine carries the id land-1"]
+        [
+            first,
+            "09:59:00 local | no command with the id land-1 in the 1 folder of run logs of this machine that was read"
+        ]
     );
     let log = RunLog::create(
         "land-1",
@@ -475,6 +530,18 @@ fn a_running_job_is_followed_line_by_line_and_a_job_that_was_over_only_by_its_en
         last,
         ["10:00:15 crate | line 15", "10:02:10 crate | job ended: failure after 2m10s"]
     );
+    // A job that ended while it was followed, and of which the server has no log: that is said, not left out.
+    let mut run = Follow::new(RUN, &[]);
+    let going = [running(json!([step("Build", "", "10:00:01", "")]))];
+    serve(&mut f, "", &going);
+    f.forget_log(1);
+    assert_eq!(run.turn(&mut client(&mut f)).unwrap().0, ["10:00:01 crate | step: Build"]);
+    serve(&mut f, "failure", &[job(1, "crate", "failure", json!([]))]);
+    let (last, _) = run.turn(&mut client(&mut f)).unwrap();
+    assert!(
+        last.contains(&"crate | not measured: it ended and the server has no log of it".to_string()),
+        "{last:?}"
+    );
 }
 
 #[test]
@@ -518,13 +585,81 @@ fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost()
     let (value, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
     assert_eq!(
         text,
-        "2 different warnings:\n\
+        "2 different warnings in the 2 logs that were read; not read: 1 (crate (windows): the server has no log of it):\n\
          \x20 HELPER NOT LIVE: the build runs without the compile cache., in crate (linux); the compile steps of these jobs took 1m11s\n\
          \x20 slot 3 is busy (3 times), in crate (linux), docs\n\
-         \x20 and 1 findings of checks about places in the code, in docs\n\
-         \x20 not measured: crate (windows): the server has no log of it"
+         \x20 and 1 findings of checks about places in the code, in docs"
+    );
+    // A job whose record does not say what it compiled is named beside the sum of the others; no log read is no "no warning".
+    f.log(2, &format!("{at} ::warning::the build runs without the compile cache.\n"));
+    let (_, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
+    assert!(
+        text.contains("the compile steps of these jobs took 1m11s; not read: 1 (docs)"),
+        "{text}"
+    );
+    f.log(1, "fine\n");
+    f.log(2, "fine\n");
+    let (_, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
+    assert!(
+        text.starts_with("no `::warning` line in the 2 logs that were read; not read: 1 (crate"),
+        "{text}"
+    );
+    f.forget_log(1);
+    f.forget_log(2);
+    let (_, text) = warnings_of(&mut client(&mut f), RUN, &[], &helpers).unwrap();
+    assert!(
+        text.starts_with("not measured whether there is any `::warning` line: no log was read"),
+        "{text}"
     );
     assert_eq!(value["warnings"][0]["helper"], true);
+}
+
+/// The words by which `runs log --warnings` knows a helper that is out, against the lines that say so, each read from the file that writes it.
+#[test]
+fn every_line_that_says_a_helper_is_out_is_known_as_one() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let file: toml::Table = read("docs/runs.toml").parse().unwrap();
+    let helpers: Vec<String> = file["warnings"]["helpers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap().to_lowercase())
+        .collect();
+    for (file, says) in [
+        (
+            "tools/paddock-dev/src/ci_setup_rust.rs",
+            "the compile cache lives and dies with the job",
+        ),
+        ("tools/paddock-dev/src/ci_setup_rust.rs", "the build runs without the compile cache"),
+        (
+            "tools/paddock-dev/src/ci_host/sccache_stats.rs",
+            "the S3 timeout guard cut or refused requests",
+        ),
+        ("tools/paddock-dev/src/ci_host/sccache_stats.rs", "S3 writes refused"),
+        (
+            ".gitea/actions/setup-rust/action.yml",
+            "The compile cache lives and dies with the job",
+        ),
+        ("conformance/ci/dev-tool-cache.sh", "Actions cache service ${url} did not answer"),
+    ] {
+        let text = read(file);
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains(says)).collect();
+        assert!(!lines.is_empty(), "{file} no longer says \"{says}\"");
+        assert!(
+            !lines.iter().any(|l| l.contains("::notice::")),
+            "{file}: a helper that is out is a warning"
+        );
+        let (found, _) = super::warnings::collect([("crate", vec![format!("::warning::{says}")])], &helpers);
+        assert!(found[0].helper, "{says} is not in [warnings] helpers of docs/runs.toml");
+    }
+}
+
+/// The launcher gives a step's programs a file for what they reused, and a step that runs tests would get invented facts from them. Cargo and
+/// nextest take the variable from the root `.cargo/config.toml`; without that entry this test is red.
+#[test]
+fn a_test_run_has_no_file_to_tell_facts_to() {
+    assert_eq!(std::env::var("DEVKIT_FACTS_FILE").as_deref(), Ok(""));
 }
 
 /// Two lists speak of the same programs: `[kinds]` of docs/runs.toml, whose starts are recorded, and throttle's list of those whose arguments

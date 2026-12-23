@@ -492,7 +492,9 @@ impl<'a> Client<'a> {
     pub fn runs_page_where(&mut self, page: u32, query: &str) -> Result<RunsPage, String> {
         let query = if query.is_empty() { String::new() } else { format!("{query}&") };
         let url = format!("{}/runs?{query}limit=50&page={page}", self.api());
-        let body = self.retry(|c| c.http.get_json(&url, &c.token))?.unwrap_or(Value::Null);
+        // The list of a repository is there, however short: a missing one is a wrong name or a token without access, not "no runs" (ER-33).
+        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let body = body.ok_or("the server shows no list of runs here: a wrong repository name, or a token without access to it")?;
         Ok(RunsPage::from_json(&body))
     }
 

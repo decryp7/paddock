@@ -3,6 +3,7 @@
 //! of one job. Pure: logs go in, lines come out. It judges nothing.
 
 use super::programs::time;
+use crate::looked::Looked;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -81,12 +82,16 @@ pub fn collect<'a>(logs: impl IntoIterator<Item = (&'a str, Vec<String>)>, helpe
     (out, places)
 }
 
-/// The summary: `compiled` is the time the recorded compile steps of a job took, what a helper that is not live costs at most.
-pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, unread: &[String]) -> Vec<String> {
+/// The summary: `compiled` is the time the recorded compile steps of a job took, what a helper that is not live costs at most; a job whose
+/// record could not be read is not in it. `looked` is the logs that were searched.
+pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, looked: &Looked) -> Vec<String> {
     let mut out = vec![match all.len() {
-        0 => "No job printed a warning.".to_string(),
-        1 => "1 warning:".to_string(),
-        n => format!("{n} different warnings:"),
+        0 => looked.none("`::warning` line"),
+        n => format!(
+            "{n} different {} in {}:",
+            if n == 1 { "warning" } else { "warnings" },
+            looked.those()
+        ),
     }];
     for w in all.iter().take(MOST) {
         let times = if w.times > 1 {
@@ -94,11 +99,13 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, 
         } else {
             String::new()
         };
-        let cost: u64 = w.jobs.iter().filter_map(|j| compiled.get(j)).sum();
-        let cost = match (w.helper, cost) {
+        let known: Vec<u64> = w.jobs.iter().filter_map(|j| compiled.get(j).copied()).collect();
+        let without = w.jobs.iter().filter(|j| !compiled.contains_key(*j)).cloned();
+        let records = Looked::at(known.len(), "record of these jobs", "records of these jobs").without(without);
+        let cost = match (w.helper, known.iter().sum()) {
             (false, _) => String::new(),
-            (true, 0) => "; what it cost is not measured".into(),
-            (true, ms) => format!("; the compile steps of these jobs took {}", time(ms)),
+            (true, 0) => format!("; what it cost: {}", records.none("compile step")),
+            (true, ms) => format!("; the compile steps of these jobs took {}{}", time(ms), records.missed()),
         };
         let mark = if w.helper { "HELPER NOT LIVE: " } else { "" };
         out.push(format!("  {mark}{}{times}, in {}{cost}", w.text, w.jobs.join(", ")));
@@ -113,7 +120,6 @@ pub fn text(all: &[Warning], places: &Places, compiled: &BTreeMap<String, u64>, 
             places.jobs.join(", ")
         ));
     }
-    out.extend(unread.iter().map(|u| format!("  not measured: {u}")));
     out
 }
 

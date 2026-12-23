@@ -81,6 +81,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             }
         ));
     }
+    // says-none: what the writer of the file puts into it
     lines.push("The file holds job, step, branch and runner names, times and outcomes; no token, argument or file content.".to_string());
     lines.push(trace::how_to_open(&a.out.display().to_string()));
     Ok(Report::new(

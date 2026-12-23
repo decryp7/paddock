@@ -6,6 +6,7 @@ use super::landing_events;
 use super::model::{Micros, human};
 use crate::ci_runs::client::{Client, JobTimes, RunInfo};
 use crate::log_text::plain;
+use crate::looked::Looked;
 use paddock_proc::ProcessId;
 use paddock_throttle::capture::{Found, record_of, running};
 use paddock_throttle::launch::{LocalFacts, read_local};
@@ -181,33 +182,47 @@ pub(super) fn stamp(s: &str) -> Option<Micros> {
     parse_rfc3339_micros(&iso).and_then(|at| Micros::try_from(at).ok())
 }
 
-/// The newest landing in `dir`, when its process still runs. Its folder is `land-<14 digits of time>-<process>`.
-pub fn landing(dir: &Path) -> Option<Landing> {
-    let id = std::fs::read_dir(dir)
-        .ok()?
+/// The newest landing in `dir` whose process still runs; `Err` when one may run and cannot be read. Its folder is
+/// `land-<14 digits of time>-<process>`; a newer one that is over hides none that runs.
+pub fn landing(dir: &Path) -> Result<Option<Landing>, String> {
+    let list = match std::fs::read_dir(dir) {
+        // No landing ever ran here.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        list => list.map_err(|e| format!("{} cannot be read: {e}", dir.display()))?,
+    };
+    let mut ids: Vec<String> = list
         .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
         .filter(|n| n.starts_with("land-"))
-        .max()?;
-    let pid = id.rsplit('-').next()?.parse().ok()?;
-    let events = std::fs::read_to_string(dir.join(&id).join("events.clef")).ok()?;
-    let (spans, _) = landing_events::parse(&events);
-    let first = spans.iter().map(|s| s.start).min()?;
-    // A number that was handed on belongs to a program that started later.
-    let started = ProcessId::of(pid)?.started().as_micros();
-    if Micros::try_from(started).unwrap_or(Micros::MAX) > first {
-        return None;
+        .collect();
+    ids.sort_by(|a, b| b.cmp(a));
+    // per-item: one question to the system for each landing that is kept; a file is read only for one whose number is in use
+    for id in ids {
+        let pid = id.rsplit('-').next().and_then(|p| p.parse().ok());
+        let Some(process) = pid.and_then(ProcessId::of) else {
+            continue;
+        };
+        let file = dir.join(&id).join("events.clef");
+        let events = std::fs::read_to_string(&file).map_err(|e| format!("{id} may run: {} cannot be read: {e}", file.display()))?;
+        let (spans, _) = landing_events::parse(&events);
+        // A number that was handed on belongs to a program that started later.
+        let started = Micros::try_from(process.started().as_micros()).unwrap_or(Micros::MAX);
+        if spans.iter().map(|s| s.start).min().is_some_and(|first| started > first) {
+            continue;
+        }
+        let open = spans.into_iter().filter(|s| s.end.is_none());
+        let steps = open.map(|s| (s.step, s.branch, s.start)).collect();
+        return Ok(Some(Landing { id, steps }));
     }
-    let open = spans.into_iter().filter(|s| s.end.is_none());
-    Some(Landing {
-        id,
-        steps: open.map(|s| (s.step, s.branch, s.start)).collect(),
-    })
+    Ok(None)
 }
+
+/// The words the server has for a run that is not over; `waiting` is one that its concurrency group holds.
+const NOT_OVER: [&str; 3] = ["in_progress", "queued", "waiting"];
 
 /// The runs of the CI that are not over, the oldest first.
 pub fn ci(c: &mut Client<'_>) -> Result<Vec<CiRun>, String> {
     let mut runs: BTreeMap<u64, RunInfo> = BTreeMap::new();
-    for state in ["in_progress", "queued"] {
+    for state in NOT_OVER {
         let page = c.runs_page_where(1, &format!("status={state}"))?;
         runs.extend(page.runs.into_iter().map(|r| (r.id, r)));
     }
@@ -229,7 +244,7 @@ pub struct View {
     /// The commands on this machine.
     pub local: Result<Vec<Local>, String>,
     /// The landing that is under way.
-    pub landing: Option<Landing>,
+    pub landing: Result<Option<Landing>, String>,
     /// The CI's runs, and when the server was asked; `None` when it was not to be.
     pub ci: Option<(Micros, Result<Vec<CiRun>, String>)>,
 }
@@ -239,7 +254,7 @@ impl Default for View {
     fn default() -> View {
         View {
             local: Ok(Vec::new()),
-            landing: None,
+            landing: Ok(None),
             ci: None,
         }
     }
@@ -265,7 +280,10 @@ impl View {
         let mut out = Vec::new();
         match &self.local {
             Err(why) => out.push(format!("this machine: not measured: {why}")),
-            Ok(all) if all.is_empty() => out.push("this machine: no command of ours runs".into()),
+            Ok(all) if all.is_empty() => {
+                let folder = Looked::at(1, "folder of run logs", "folders");
+                out.push(format!("this machine: {}", folder.none("running command of ours")));
+            }
             Ok(all) => {
                 out.push(format!("this machine, running: {}", all.len()));
                 for l in all {
@@ -279,6 +297,7 @@ impl View {
                     }
                     out.push(match &l.said {
                         Some((at, line)) => format!("    said {} ago: {}", since(*at), cut(line)),
+                        // says-none: its log was read and is empty but for the two lines throttle writes
                         None => "    said nothing yet".into(),
                     });
                 }
@@ -289,16 +308,24 @@ impl View {
                 }
             }
         }
-        if let Some(l) = &self.landing {
-            out.push(format!("landing {}", l.id));
-            for (step, branch, start) in &l.steps {
-                out.push(format!("  {step} ({branch}) for {}", since(*start)));
+        match &self.landing {
+            Ok(None) => {}
+            Err(why) => out.push(format!("landing: not measured: {why}")),
+            Ok(Some(l)) => {
+                out.push(format!("landing {}", l.id));
+                for (step, branch, start) in &l.steps {
+                    out.push(format!("  {step} ({branch}) for {}", since(*start)));
+                }
             }
         }
         match &self.ci {
             None => {}
             Some((_, Err(why))) => out.push(format!("CI: not measured: {why}")),
-            Some((_, Ok(runs))) if runs.is_empty() => out.push("CI: nothing runs".into()),
+            Some((_, Ok(runs))) if runs.is_empty() => {
+                let lists = Looked::at(NOT_OVER.len(), "list of the server", "lists of the server");
+                let states = NOT_OVER.join(", ");
+                out.push(format!("CI: {} ({states})", lists.none("run")));
+            }
             Some((at, Ok(runs))) => {
                 out.push(format!("CI, asked {} ago, running: {}", since(*at), runs.len()));
                 for (run, jobs) in runs {
@@ -335,7 +362,8 @@ impl View {
         let here: Option<Vec<Value>> = self.local.as_ref().ok().map(|all| all.iter().map(local).collect());
         json!({
             "local": here, "localNotMeasured": self.local.as_ref().err(),
-            "landing": self.landing.as_ref().map(|l| json!({"id": l.id, "steps": l.steps})), "ci": ci,
+            "landing": self.landing.as_ref().ok().and_then(Option::as_ref).map(|l| json!({"id": l.id, "steps": l.steps})),
+            "landingNotMeasured": self.landing.as_ref().err(), "ci": ci,
         })
     }
 }

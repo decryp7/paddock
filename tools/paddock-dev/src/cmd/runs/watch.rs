@@ -58,7 +58,7 @@ fn execute(a: &Args, io: &mut Io<'_>) -> Report {
     let mut asked: Option<Instant> = None;
     let mut look = |view: &mut View| {
         view.local = watcher.look(&runs);
-        view.landing = land.as_deref().and_then(watch::landing);
+        view.landing = land.as_deref().map_or(Ok(None), watch::landing);
         if !a.no_ci && asked.is_none_or(|t| t.elapsed() >= ASK) {
             asked = Some(Instant::now());
             let ci = match &mut client {

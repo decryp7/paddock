@@ -190,7 +190,7 @@ fn run_11693_reads_as_the_table_made_by_hand() {
         "main moved at 29m54s",
         "waited 11m54s for a slot",
         "2m41s earlier",
-        "no other run held a slot",
+        "slots held meanwhile: no job of another run on that machine in the ",
     ] {
         assert!(text.contains(says), "{says} in\n{text}");
     }

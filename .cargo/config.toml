@@ -16,6 +16,13 @@ linker = "rust-lld.exe"
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# What a test run tells about reuse or a service is invented. A step that runs tests has a file for such facts (`DEVKIT_FACTS_FILE`, the launcher sets
+# it), and its tests would write into it: run 11831 showed results made twice and a store that was away, all of it from unit tests. Cargo and
+# nextest give every test these variables, here and in every workspace below. Empty means that nobody asks
+# (`paddock_throttle::programs::tell`); a test that needs a file names its own.
+[env]
+DEVKIT_FACTS_FILE = { value = "", force = true }
+
 # The Gitea cargo registry the shared crates are published to (`publish = ["decryp7"]`; no token needed to read). It is
 # defined here, once, because cargo reads configuration from the current folder upwards, not from the manifest: every
 # workspace that uses a shared crate by path (crates/, apps/<app>/...) needs it, as the crates' manifests name it

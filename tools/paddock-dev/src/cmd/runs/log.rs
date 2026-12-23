@@ -161,6 +161,7 @@ fn follow(a: &Args, run: u64, client: &mut Client<'_>, io: &mut Io<'_>, token: &
     let mut say = |l: &str| crate::log_text::write_line(out, &scrub(l, token)).is_ok();
     let how = match log::follow(client, Follow::new(run, &a.job), &mut pause, &mut say) {
         Stopped::Over => "is over",
+        // says-none: it says what this command does
         Stopped::Reader => "is no longer followed",
         Stopped::Time => {
             return Err(CliError::new(

@@ -3,11 +3,12 @@
 //! other store. It deletes nothing and fails nothing.
 
 use super::config::gib;
-use super::measure::{Size, sizes};
+use super::measure::{Size, folder_size, par_map};
 use super::record::{self, Kind, Measured, Record};
+use crate::looked::Looked;
 use crate::worktree::note::{format_utc, now_secs};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How many folders are measured together.
 const JOBS: usize = 4;
@@ -23,17 +24,22 @@ pub struct Grown {
     pub now: Size,
     /// What its record kept.
     pub before: Option<Measured>,
+    /// How long measuring took.
+    pub took: Duration,
 }
 
 /// Measures `folders` that are there, for `limit` each at most, and keeps every whole size in its folder's record.
 pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
     let there: Vec<PathBuf> = folders.iter().filter(|f| f.is_dir()).cloned().collect();
-    let found = sizes(&there, JOBS, limit);
+    let found = par_map(&there, JOBS, |f| {
+        let start = Instant::now();
+        (folder_size(f, limit), start.elapsed())
+    });
     let at = now_secs();
     let mut out: Vec<Grown> = there
         .into_iter()
         .zip(found)
-        .map(|(path, now)| {
+        .map(|(path, (now, took))| {
             let record = record::read(&path).ok().flatten();
             let before = record.as_ref().and_then(|r| r.measured);
             // Half a size kept would show as growth the next time.
@@ -43,7 +49,13 @@ pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
                 let measured = Some(Measured { bytes: now.bytes, at });
                 let _ = record::write(&path, &Record { measured, ..r.clone() });
             }
-            Grown { path, record, now, before }
+            Grown {
+                path,
+                record,
+                now,
+                before,
+                took,
+            }
         })
         .collect();
     out.sort_by(|a, b| b.now.bytes.cmp(&a.now.bytes).then_with(|| a.path.cmp(&b.path)));
@@ -71,8 +83,8 @@ impl Grown {
     pub fn text(&self) -> String {
         let more = if self.now.partial { "over " } else { "" };
         let change = match self.before {
-            None => "first measured now".into(),
-            Some(_) if self.now.partial => "not measured to the end".into(),
+            _ if self.now.partial => "not measured to the end".into(),
+            None => Looked::at(usize::from(self.record.is_some()), "owner record", "owner records").none("earlier size"),
             Some(b) if self.now.bytes >= b.bytes => format!("{} more than on {}", gib(self.now.bytes - b.bytes), format_utc(b.at)),
             Some(b) => format!("{} less than on {}", gib(b.bytes - self.now.bytes), format_utc(b.at)),
         };
@@ -83,7 +95,12 @@ impl Grown {
             Kind::Worktree => "worktree",
             Kind::Scratch => "scratch folder",
         });
-        format!("{more}{} ({change}), {kind} {name}, {}", gib(self.now.bytes), self.owner())
+        format!(
+            "{more}{} ({change}), {kind} {name}, {}, read in {:.1} s",
+            gib(self.now.bytes),
+            self.owner(),
+            self.took.as_secs_f64()
+        )
     }
 }
 
@@ -111,9 +128,9 @@ mod tests {
         let build = folder(root.path(), "tree-1-crates", Some(own));
         let first = measure(std::slice::from_ref(&build), LONG);
         assert!(
-            first[0]
-                .text()
-                .contains("(first measured now), build folder tree-1-crates, of worktree tree (implementer:x)"),
+            first[0].text().contains(
+                "(no earlier size in the 1 owner record that was read), build folder tree-1-crates, of worktree tree (implementer:x)"
+            ),
             "{}",
             first[0].text()
         );
@@ -150,7 +167,10 @@ mod tests {
         let found = measure(std::slice::from_ref(&dir), Duration::ZERO);
         assert!(found[0].now.partial);
         assert!(
-            found[0].text().starts_with("over ") && found[0].text().ends_with("of ci:7/crate"),
+            found[0].text().starts_with("over ")
+                && found[0]
+                    .text()
+                    .contains(" (not measured to the end), kept folder slot, of ci:7/crate, read in 0."),
             "{}",
             found[0].text()
         );
