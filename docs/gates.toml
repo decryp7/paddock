@@ -632,3 +632,19 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
 since = 2026-12-07
 approved = "user"
+
+[[not_gated]]
+id = "C07"
+apps = ["shell-demo", "workbench-demo"]
+reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
+owner = "ADR 0060 WP-6"
+since = 2026-12-23
+approved = "user"
+
+[[not_gated]]
+id = "C08"
+apps = ["shell-demo", "workbench-demo"]
+reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
+owner = "ADR 0060 WP-6"
+since = 2026-12-23
+approved = "user"
