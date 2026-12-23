@@ -1324,7 +1324,6 @@ test("a kit app's end-to-end legs and failure report: ci.yml forwards the shard,
   assert.match(step, /name: \$\{\{ matrix\.app \}\}-\$\{\{ matrix\.e2e_leg \|\| 'ui' \}\}-results-\$\{\{ strategy\.job-index \}\}/, 'one name per leg');
   // `./dev ci run` derives E2E_INDEX (i of i/N) from E2E_SHARD (tools/paddock-dev/src/ci_run/tests.rs); the step hands it the shard.
   assert.match(read(join(ACTIONS, 'app-gates', 'action.yml')), /E2E_SHARD: \$\{\{ inputs\.e2e-shard \}\}\n[\s\S]*?\.\/dev ci run "\$APP" "\$E2E_PHASE"/);
-  assert.equal(ciContract('spotter').e2eArtifacts, 'apps/spotter/app/.angular/playwright-results', "the folder the old spotter.yml uploaded");
 });
 
 test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string', () => {

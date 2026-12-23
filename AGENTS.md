@@ -1,7 +1,7 @@
 # Paddock: rules for coding agents and contributors
 
 The Paddock app family in one repository (ADR [0014](docs/adr/0014-monorepo-under-paddock.md)): the shared Rust crates
-(`crates/`), the shared UI packages `@decryp7/paddock-ui` and `@decryp7/paddock-e2e` (`ui/`), the conformance, ESLint and
+(`crates/`), the shared UI packages `@decryp7/paddock-ui` (`ui/`), the conformance and
 TypeScript presets, the family docs (`docs/`) and the apps under `apps/<app>/`. See README.md.
 
 Read this file and the nearest `apps/<app>/AGENTS.md` (an app's own part: its architecture, where its logic lives, its
@@ -17,16 +17,16 @@ copied). Read them before any change; their reasons are in [docs/lessons.md](doc
 ```
 crates/          shared Rust crates, one Cargo workspace (crates/Cargo.toml); paddock-slots, paddock-repo-files and
                  paddock-repo-graph are the libraries under tools/paddock-dev
-ui/              @decryp7/paddock-ui, @decryp7/paddock-e2e, the gallery and the demo UIs (one Angular workspace)
+ui/              @decryp7/paddock-ui, the gallery and the demo UIs (one Angular workspace)
 apps/<app>/      one app each (debrief, dyno, pacenotes, pitcrew, pitwall, sighter, spotter and the two demos), its tree
                  unchanged below its folder, its own Cargo workspace and Cargo.lock, and paddock.ci.json (its CI contract)
-conformance/ eslint/ tsconfig/ lint/ icons/ templates/    shared checks, presets, the icon pipeline, new-app templates
+conformance/ tsconfig/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, new-app templates
 docs/            family docs: rules, lessons, ADRs, plans, research; an app's docs stay in apps/<app>/docs
 tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo workspace and lockfile; run it with `./dev`, which
                  builds or fetches the binary its inputs name)
 scripts/         family scripts: ./dev plan (CI's plan), new-app.mjs, demo-release.mjs
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
-package.json     the one npm workspace and package-lock.json (ui, eslint, icons, the demos, apps/*/app)
+package.json     the one npm workspace and package-lock.json (ui, icons, the demos, apps/*/app)
 ```
 
 ## Working in the monorepo
@@ -385,7 +385,12 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   detector do it: `paddock_proc::tree_progress` and `paddock_proc::hang::HangWatch`, used by `throttle --stall` and by
   `paddock_proc::run_bounded` with `Limits::hang_guarded()`. The job's own timeout stays as the backstop.
 - **Heavy steps start at once (user decision 584, 2026-12-17; a five-day trial).** `./dev` and throttle no longer queue a step: it starts at once, at normal priority, and sets no job or thread number (user decisions 605 to 607, 613, 652: cargo, nextest, Vitest and Playwright use their own defaults, the operating system shares the machine, and a variable you set yourself reaches the command as it is; in CI the runner's own capacity is the only number of jobs). Do not wait for or hold back a step; `--priority train` and the queue flags have no effect. Still run every heavy step through `./dev`: the log and the hang detector come from it. A worktree without this change still queues: merge main first. The train's CI reservation and the trial queue are unchanged. The switch back is `QUEUE_DEFAULT` in `crates/paddock-throttle/src/config.rs`.
-- **E2E and screenshots run on fresh code (guidance; a binding rule is proposed).** A running dev server is reused only with `PW_REUSE_SERVER=1`; default ports derive from the worktree path (`e2ePort` in `@decryp7/paddock-e2e`); a config that consumes `ui/dist` or the css fails at load with "rebuild ui: npm run build -w ui" when they were built from older sources (`build-guard.ts`, content stamps; lessons.md). New Playwright configs use these.
+- **No browser tests, no ESLint, few Angular specs (decision 938, 2026-12-23).** The apps move to GPUI. Every Playwright
+  spec, the kit `@decryp7/paddock-e2e`, ESLint with its preset and most Angular unit specs are removed; do not add them
+  again. A spec stays only when a change in Rust or in shared data can break a frozen Angular app and nothing else would
+  notice, or when the page alone protects the user's data. What was removed, what stays and how to bring it back:
+  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test (`e2e-tauri`) runs
+  for a tag or a manual run only. A fix release of an Angular app is not tested in a browser.
 - **A test that starts a compiler or `cargo build` is in the build class.** Its function name starts with `build_`, and a call to
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
@@ -459,7 +464,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   ```sh
   npm ci
   ./dev plan origin/main
-  (cd ui && npm run test:tokens && npm run lint && npm test && npm run build && npx playwright test --project=gallery)
+  (cd ui && npm run test:tokens && npm test && npm run build)
   (cd crates && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings)
   ```
 

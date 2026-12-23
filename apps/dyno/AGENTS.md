@@ -671,7 +671,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
   cargo deny --workspace check
   node --test scripts/check-capabilities.test.mjs
   node scripts/check-capabilities.mjs
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng lint && npx ng build && npx ng test --watch=false)
+  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
   ```
 
 ## Dependencies and releases

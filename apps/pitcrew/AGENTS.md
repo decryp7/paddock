@@ -646,7 +646,7 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
   cargo test --workspace
   cargo deny --workspace check
   node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish, check-index
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng lint && npx ng build && npx ng test --watch=false)
+  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
   ```
 
 ## Dependencies and releases
