@@ -76,84 +76,38 @@ fn a_red_full_run_without_a_round_names_itself_and_a_green_or_missing_one_passes
     assert!(matches!(failed_first(&runs, HEAD, "ci.yml", TRAIN), Finding::NotMeasured(_)));
 }
 
+/// Decision 932 of 2026-12-23: every guard blocks. A refusal stops the dispatch with the ::error:: and the exact command, a finding that
+/// could not look stops it too (exit 6), the coordinator's override goes on and logs its reason, and a pass goes on with no warning.
 #[test]
-fn report_only_prints_what_it_would_refuse_and_goes_on_blocking_refuses_and_an_override_is_logged() {
+fn a_guard_refuses_and_stops_the_dispatch_and_an_override_is_logged() {
     let refuse = Finding::Refuse {
         why: "the last full run 8868 is failure".into(),
         next: "./dev ci dispatch ci.yml --ref train/x --input since_run=8868 --max 2h".into(),
     };
-    let report = Mode::ReportOnly("no first green use is recorded".into());
     let mut log = Vec::new();
-    let d = decide(Guard::FailedFirst, &report, &refuse, None, &mut log);
-    let text = String::from_utf8(log).unwrap();
-    assert!(
-        matches!(&d, Decision::Go(row) if row["result"] == "refuse" && row["mode"] == "report-only"),
-        "{d:?}"
-    );
-    assert!(
-        text.starts_with("::warning::") && text.contains("would refuse") && text.contains("since_run=8868"),
-        "{text}"
-    );
-    // Blocking: the dispatch stops with the ::error:: and the exact command.
-    let blocking = Mode::Blocking { first_green: 8900 };
-    let mut log = Vec::new();
-    let d = decide(Guard::FailedFirst, &blocking, &refuse, None, &mut log);
+    let d = decide(Guard::FailedFirst, &refuse, None, &mut log);
     let text = String::from_utf8(log).unwrap();
     assert!(
         matches!(&d, Decision::Stop { not_measured: false, message } if message.contains("since_run=8868")),
         "{d:?}"
     );
     assert!(text.starts_with("::error::dispatch: refused by guard failed-first"), "{text}");
-    // Not measured blocks too, with its own exit.
-    let d = decide(
-        Guard::GreenMain,
-        &blocking,
-        &Finding::NotMeasured("no nightly".into()),
-        None,
-        &mut Vec::new(),
-    );
+    // Not measured stops too, with its own exit.
+    let d = decide(Guard::GreenMain, &Finding::NotMeasured("no nightly".into()), None, &mut Vec::new());
     assert!(matches!(d, Decision::Stop { not_measured: true, .. }));
     // The coordinator's override goes on and logs the reason.
     let mut log = Vec::new();
-    let d = decide(Guard::FailedFirst, &blocking, &refuse, Some("test renamed in the fix"), &mut log);
+    let d = decide(Guard::FailedFirst, &refuse, Some("test renamed in the fix"), &mut log);
     let text = String::from_utf8(log).unwrap();
     assert!(matches!(&d, Decision::Go(row) if row["overridden"] == "test renamed in the fix"));
     assert!(text.contains("--full-anyway \"test renamed in the fix\""), "{text}");
-    // Positive control: a pass goes on in both modes without a warning.
+    // Positive control: a pass goes on without a warning.
     let mut log = Vec::new();
     assert!(matches!(
-        decide(Guard::FailedFirst, &blocking, &Finding::Pass("green".into()), None, &mut log),
+        decide(Guard::FailedFirst, &Finding::Pass("green".into()), None, &mut log),
         Decision::Go(_)
     ));
     assert!(!String::from_utf8(log).unwrap().contains("::"));
-}
-
-#[test]
-fn the_register_switches_a_guard_to_blocking_once_and_the_repositorys_starts_report_only() {
-    let empty = "# header\n[first_green]\n";
-    assert!(matches!(mode_of(Ok(empty), Guard::GreenMain), Mode::ReportOnly(_)));
-    let one = with_first_green(empty, Guard::GreenMain, 8901).unwrap();
-    assert_eq!(mode_of(Ok(&one), Guard::GreenMain), Mode::Blocking { first_green: 8901 });
-    assert!(matches!(mode_of(Ok(&one), Guard::FailedFirst), Mode::ReportOnly(_)));
-    assert!(
-        with_first_green(&one, Guard::GreenMain, 8902)
-            .unwrap_err()
-            .contains("already recorded")
-    );
-    // An unreadable or malformed register never switches a guard on by accident.
-    assert!(matches!(mode_of(Err("missing"), Guard::GreenMain), Mode::ReportOnly(_)));
-    assert!(matches!(
-        mode_of(Ok("[first_green]\ngreen-mian = 1\n"), Guard::GreenMain),
-        Mode::ReportOnly(_)
-    ));
-    assert!(matches!(
-        mode_of(Ok("[first_green]\n\"green-main\" = \"x\"\n"), Guard::GreenMain),
-        Mode::ReportOnly(_)
-    ));
-    let real = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(DISPATCH_GUARDS)).unwrap();
-    for g in [Guard::FailedFirst, Guard::GreenMain] {
-        assert!(recorded(&real, g).is_ok(), "{DISPATCH_GUARDS} reads");
-    }
 }
 
 fn apps() -> BTreeSet<String> {
@@ -556,20 +510,18 @@ fn the_train_audits_refuse_a_red_head_and_never_pass_on_another_tree() {
             Finding::NotMeasured(_)
         ));
     }
-    // Blocking from the start, with no record in the register: a refusal stops the dispatch.
-    let mode = mode_of(Ok("[first_green]\n"), Guard::TrainAudits);
-    assert!(matches!(mode, Mode::Blocking { .. }));
+    // A refusal stops the dispatch.
     let refuse = Finding::Refuse {
         why: "w".into(),
         next: "n".into(),
     };
     assert!(matches!(
-        decide(Guard::TrainAudits, &mode, &refuse, None, &mut Vec::new()),
+        decide(Guard::TrainAudits, &refuse, None, &mut Vec::new()),
         Decision::Stop { not_measured: false, .. }
     ));
     // The coordinator's override lets it go, logged.
     assert!(matches!(
-        decide(Guard::TrainAudits, &mode, &refuse, Some("known red, fixed next"), &mut Vec::new()),
+        decide(Guard::TrainAudits, &refuse, Some("known red, fixed next"), &mut Vec::new()),
         Decision::Go(_)
     ));
 }

@@ -2988,22 +2988,19 @@ impl crate::wait::Clock for StepClock {
     }
 }
 
-fn adapter_root(register: Option<&str>) -> tempfile::TempDir {
+fn adapter_root() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join(".gitea/workflows")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("apps")).unwrap();
     std::fs::write(
         tmp.path().join(".gitea/workflows/ci.yml"),
         "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\n      since_run:\n        default: \"\"\n      base:\n        default: \"\"\njobs:\n  t:\n    runs-on: ubuntu-latest\n",
     )
     .unwrap();
-    if let Some(text) = register {
-        std::fs::create_dir_all(tmp.path().join("docs")).unwrap();
-        std::fs::write(tmp.path().join(crate::registers::DISPATCH_GUARDS), text).unwrap();
-    }
     tmp
 }
 
-fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, String) {
+fn adapter_dispatch(server: &mut Server, root: &Path, git_ref: &str) -> (Result<Sent, String>, String) {
     let target = crate::ci_runs::dispatch::Target {
         server: "https://gitea.invalid",
         repo: "decryp7/paddock",
@@ -3012,7 +3009,7 @@ fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, 
     let d = real::HeldDispatch {
         target,
         root,
-        git_ref: TRAIN_BRANCH,
+        git_ref,
         max_wait: std::time::Duration::from_secs(60),
         find_max: std::time::Duration::from_secs(30),
         find_interval: std::time::Duration::from_secs(5),
@@ -3026,12 +3023,12 @@ fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, 
 
 #[test]
 fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carries_it() {
-    let root = adapter_root(None);
+    let root = adapter_root();
     let mut server = Server {
         posted: Vec::new(),
         lists_run: true,
     };
-    let (r, log) = adapter_dispatch(&mut server, root.path());
+    let (r, log) = adapter_dispatch(&mut server, root.path(), "feat/f");
     assert_eq!(
         r.unwrap(),
         Sent::Yes { run: 9001 },
@@ -3039,15 +3036,15 @@ fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carri
     );
     let token = server.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string();
     assert!(token.ends_with(".member"), "{token}");
-    assert_eq!(server.posted[0]["ref"], TRAIN_BRANCH);
-    // The guards ran (report-only here: no register): green-main could not see a nightly and said so.
-    assert!(log.contains("::warning::dispatch guard green-main (report-only"), "{log}");
+    assert_eq!(server.posted[0]["ref"], "feat/f");
+    // A branch that is not a train has no guard (the guards are the train's: the next test).
+    assert!(!log.contains("guard"), "{log}");
     // A server that never lists the run: the dispatch was sent once and is lost, never "the newest run".
     let mut silent = Server {
         posted: Vec::new(),
         lists_run: false,
     };
-    let (r, _) = adapter_dispatch(&mut silent, root.path());
+    let (r, _) = adapter_dispatch(&mut silent, root.path(), "feat/f");
     assert!(
         matches!(r.unwrap(), Sent::Lost(why) if why.contains(&silent.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string()))
     );
@@ -3059,7 +3056,7 @@ fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carri
 /// `run-test/x` waits and sends nothing; the control, with no landing, sends.
 #[test]
 fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_stress_run() {
-    let root = adapter_root(None);
+    let root = adapter_root();
     std::fs::write(
         root.path().join(".gitea/workflows/ci.yml"),
         "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\n      since_run:\n        default: \"\"\n      base:\n        default: \"\"\njobs:\n  t:\n    runs-on: windows-latest\n",
@@ -3103,13 +3100,13 @@ fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_st
 }
 
 #[test]
-fn a_blocking_guard_stops_the_real_adapter_before_anything_is_sent() {
-    let root = adapter_root(Some("[first_green]\n\"green-main\" = 1\n"));
+fn a_guard_stops_the_real_adapter_before_anything_is_sent() {
+    let root = adapter_root();
     let mut server = Server {
         posted: Vec::new(),
         lists_run: true,
     };
-    let (r, log) = adapter_dispatch(&mut server, root.path());
+    let (r, log) = adapter_dispatch(&mut server, root.path(), TRAIN_BRANCH);
     assert!(
         matches!(r.unwrap(), Sent::Refused { measured: false, ref why } if why.contains("green-main")),
         "{log}"

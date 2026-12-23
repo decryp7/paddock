@@ -2,14 +2,14 @@
 //! A red nightly holds trains (user decision 359, its second half). The newest finished scheduled `nightly.yml` run on main that measured
 //! something ([`latest`]) is read with its red jobs, each with its first error (the failing step's own line, [`super::rule54::read_run`],
 //! the reader rule 54 prints with). `./dev ci landing-held` holds a train's landing while that nightly is red and a red job has no fix
-//! branch recorded for it (`./dev ci nightly-ack <job> --fix-branch <b>`, or `--commit <sha>` for a fix that landed and whose branch was deleted, [`record_ack`]), until a later nightly is green ([`judge`]). The fix's commit is what is recorded; a job whose commit is on main is counted fixed, any other shows "fix pending: <branch>".
+//! fix recorded for it (`./dev ci nightly-ack <job> --fix-branch <b>`, or `--commit <sha>` for a fix that landed and whose branch was deleted, [`record_ack`]), until a later nightly is green ([`judge`]). A fix is recorded by JOB, not by run (decision 932 of 2026-12-23: a new red run has a new id, and a record by run id held up the very fix it was made for): it covers the job in every later red run until its commit is in the tree the red run tested, which means the fix was tried and the job is still red ([`judge_red`]). The judge and the records are generic over a source name (`nightly`, `installers`): a hold has a name, a red run and a fix. The fix's commit is what is recorded; a job whose commit is on main is counted fixed, any other shows "fix pending: <branch>".
 //! `./dev ci fix-items --nightly` files one fix item per red job in the lessons file ([`add_to_lessons`]), and `--weekly` does so for the
 //! newest weekly runs of the inactive apps ([`latest_weekly`]), which hold nothing.
 //!
-//! The acknowledgements live in the repository's state folder, like the rule 54 records: `<state>/nightly-ack/<run>.json`, one file per
-//! nightly run, `{"run": <id>, "jobs": {"<job>": {"branch": ..., "commit": ...}}}`. A nightly that cannot be read is not held (ER-33), never a pass; so is
-//! a nightly that tested a commit without this rule ([`RULE_FILE`]: no nightly has run since the rule landed). The hold is report-only
-//! until its first green use is recorded in `docs/ci-dispatch-guards.toml` (guard `red-nightly`, ER-41).
+//! The acknowledgements live in the repository's state folder, like the rule 54 records: `<state>/<source>-fix/by-job.json`,
+//! `{"jobs": {"<job>": {"branch": ..., "commit": ..., "run": <the red run it was recorded against>}}}`. A nightly that cannot be read is not held (ER-33), never a pass; so is
+//! a nightly that tested a commit without this rule ([`RULE_FILE`]: no nightly has run since the rule landed). The hold blocks
+//! (decision 932 of 2026-12-23): `./dev land` reads it before it dispatches CI, and `landing-held` reads it again.
 
 use super::client::{Client, RunInfo};
 use serde_json::{Value, json};
@@ -126,14 +126,66 @@ impl Ack {
     }
 }
 
-/// The hold of `latest` (the newest finished scheduled nightly, or why it cannot be read). `has_rule(sha)` says whether the nightly's
-/// commit carries this rule ([`RULE_FILE`]); `acks` are the fixes recorded for the nightly's run, by job, and `landed(commit)` says whether
-/// a fix's commit is on main.
+/// The hold of the red jobs `red` of the finished run `run` of a source (its name is only for words), which tested the commit `sha`. A red
+/// job is covered while a fix is recorded for it (`acks`, by job) and its commit is not yet in the tree the run tested (`in_tree(commit,
+/// sha)`): the fix is on its way. When the fix is in that tree and the job is still red, the record is spent and the job is open again, so
+/// a fix that did not work holds the landing, and a new red run needs no new record to let its own fix land. Never a pass when `in_tree`
+/// cannot say (ER-33). The one judge of every source; [`judge`] is the nightly's.
+pub fn judge_red(
+    source: &str,
+    run: u64,
+    sha: &str,
+    red: &[RedJob],
+    acks: &BTreeMap<String, Ack>,
+    in_tree: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
+) -> Hold {
+    let mut open: Vec<RedJob> = Vec::new();
+    let mut named: Vec<String> = Vec::new();
+    for j in red {
+        let Some(a) = acks.get(&j.job) else {
+            open.push(j.clone());
+            continue;
+        };
+        match a.commit.as_deref().map(|c| (c, in_tree(c, sha))) {
+            Some((_, Ok(true))) => open.push(RedJob {
+                job: j.job.clone(),
+                error: format!(
+                    "{}; the recorded fix {} is in the tree this run tested and the job is still red",
+                    j.error,
+                    a.label()
+                ),
+            }),
+            Some((c, Err(why))) => {
+                return Hold::NotMeasured(format!(
+                    "whether the fix {} of {:?} is in the tree of {source} run {run} cannot be read ({why})",
+                    short(c),
+                    j.job
+                ));
+            }
+            _ => named.push(format!("{} -> fix pending: {}", j.job, a.label())),
+        }
+    }
+    if open.is_empty() {
+        return Hold::Clear(format!(
+            "{source} run {run} ({}) is red, and every red job has a fix on its way: {}",
+            short(sha),
+            named.join("; ")
+        ));
+    }
+    Hold::Held {
+        run,
+        sha: sha.to_string(),
+        jobs: open,
+    }
+}
+
+/// The nightly's hold: `latest` is the newest finished scheduled nightly (or why it cannot be read). `has_rule(sha)` says whether the
+/// nightly's commit carries this rule ([`RULE_FILE`]); `acks` are the fixes recorded for `nightly`, by job ([`read_acks`]).
 pub fn judge(
     latest: Result<Option<Nightly>, String>,
     has_rule: &mut dyn FnMut(&str) -> Result<bool, String>,
-    acks: &mut dyn FnMut(u64) -> Result<BTreeMap<String, Ack>, String>,
-    landed: &mut dyn FnMut(&str) -> Result<bool, String>,
+    acks: &mut dyn FnMut() -> Result<BTreeMap<String, Ack>, String>,
+    in_tree: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
 ) -> Hold {
     let n = match latest {
         Err(why) => return Hold::NotMeasured(format!("the nightly runs on main cannot be read ({why})")),
@@ -164,43 +216,9 @@ pub fn judge(
     if n.red.is_empty() {
         return Hold::Clear(format!("the newest scheduled nightly, run {} ({}), is green", n.run, short(&n.sha)));
     }
-    let acked = match acks(n.run) {
-        Ok(a) => a,
-        Err(why) => {
-            return Hold::NotMeasured(format!(
-                "the fix branches recorded for nightly run {} cannot be read ({why})",
-                n.run
-            ));
-        }
-    };
-    let open: Vec<RedJob> = n.red.iter().filter(|j| !acked.contains_key(&j.job)).cloned().collect();
-    if open.is_empty() {
-        // A fix whose commit is on main is fixed; any other is pending, named by its branch (else its commit). A checkout that cannot
-        // say is pending with the reason, never fixed (ER-33). Pending lifts the hold, as a recorded fix branch always did.
-        let named: Vec<String> = n
-            .red
-            .iter()
-            .map(|j| {
-                let a = &acked[&j.job];
-                let state = match a.commit.as_deref().map(|c| (c, landed(c))) {
-                    Some((c, Ok(true))) => format!("fixed ({} is on main)", short(c)),
-                    Some((_, Err(why))) => format!("fix pending: {} (whether it is on main cannot be read: {why})", a.label()),
-                    _ => format!("fix pending: {}", a.label()),
-                };
-                format!("{} -> {state}", j.job)
-            })
-            .collect();
-        return Hold::Clear(format!(
-            "nightly run {} ({}) is red, and every red job has a fix: {}",
-            n.run,
-            short(&n.sha),
-            named.join("; ")
-        ));
-    }
-    Hold::Held {
-        run: n.run,
-        sha: n.sha,
-        jobs: open,
+    match acks() {
+        Ok(a) => judge_red("nightly", n.run, &n.sha, &n.red, &a, in_tree),
+        Err(why) => Hold::NotMeasured(format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
     }
 }
 
@@ -356,42 +374,33 @@ pub fn has_rule(root: &Path, sha: &str) -> Result<bool, String> {
     Ok(git.text(&["cat-file", "-e", &format!("{sha}:{RULE_FILE}")]).is_ok())
 }
 
-// ---- the recorded fix branches ----
+// ---- the recorded fixes ----
 
-/// `<state>/nightly-ack/<run>.json`.
-pub fn ack_path(state: &Path, run: u64) -> PathBuf {
-    state.join("nightly-ack").join(format!("{run}.json"))
+/// `<state>/<source>-fix/by-job.json`: one record per source for the whole repository, keyed by job name.
+pub fn ack_path(state: &Path, source: &str) -> PathBuf {
+    state.join(format!("{source}-fix")).join("by-job.json")
 }
 
-/// The fixes recorded for nightly `run`, by job. No file: none. A job's entry is `{"branch": ..., "commit": ...}` (either may be missing,
-/// not both); a bare string is a record from before commits were kept: a branch alone.
-pub fn read_acks(state: &Path, run: u64) -> Result<BTreeMap<String, Ack>, String> {
-    let p = ack_path(state, run);
+/// The fixes recorded for `source`, by job. No file: none. A job's entry is `{"branch": ..., "commit": ..., "run": ...}` (branch and run may
+/// be missing, the commit may not: a fix without one cannot be told from a fix that was tried).
+pub fn read_acks(state: &Path, source: &str) -> Result<BTreeMap<String, Ack>, String> {
+    let p = ack_path(state, source);
     let text = match std::fs::read_to_string(&p) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON ({e})", p.display()))?;
-    if v["run"].as_u64() != Some(run) {
-        return Err(format!("{} is for another run than {run}", p.display()));
-    }
     let jobs = v["jobs"].as_object().ok_or_else(|| format!("{} has no jobs", p.display()))?;
     let name = |x: &Value| x.as_str().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
     jobs.iter()
         .map(|(job, e)| {
-            let ack = match e {
-                Value::String(_) => Ack {
-                    branch: name(e),
-                    commit: None,
-                },
-                _ => Ack {
-                    branch: name(&e["branch"]),
-                    commit: name(&e["commit"]),
-                },
+            let ack = Ack {
+                branch: name(&e["branch"]),
+                commit: name(&e["commit"]),
             };
-            if ack.branch.is_none() && ack.commit.is_none() {
-                return Err(format!("{}: the fix of {job:?} names neither a branch nor a commit", p.display()));
+            if ack.commit.is_none() {
+                return Err(format!("{}: the fix of {job:?} names no commit", p.display()));
             }
             Ok((job.clone(), ack))
         })
@@ -429,31 +438,34 @@ pub fn resolve_ack(root: &Path, branch: Option<&str>, commit: Option<&str>) -> R
     })
 }
 
-/// Whether the fix commit `commit` is on main (`origin/main`) in the checkout at `root`: a fix that landed. An error when the checkout
-/// cannot say (a commit it does not have, no `origin/main`).
-pub fn landed_on_main(root: &Path, commit: &str) -> Result<bool, String> {
-    crate::git::Git::new(root).is_ancestor(commit, "origin/main")
+/// Whether the fix commit `commit` is in the tree of `sha` (an ancestor of it) in the checkout at `root`. An error when the checkout cannot
+/// say (a commit it does not have).
+pub fn in_tree(root: &Path, commit: &str, sha: &str) -> Result<bool, String> {
+    crate::git::Git::new(root).is_ancestor(commit, sha)
 }
 
-/// Records `ack` as the fix of red job `job` of nightly `nightly` (merged with what is recorded; a job's later record replaces its
-/// earlier one). Refuses a job that is not red in that run.
-pub fn record_ack(state: &Path, nightly: &Nightly, job: &str, ack: &Ack) -> Result<(), String> {
+/// Records `ack` as the fix of red job `job` of the red run `nightly` of `source` (merged with what is recorded, whatever run it was made
+/// against; a job's later record replaces its earlier one). Refuses a job that is not red in that run.
+pub fn record_ack(state: &Path, source: &str, nightly: &Nightly, job: &str, ack: &Ack) -> Result<(), String> {
     if !nightly.red.iter().any(|j| j.job == job) {
         let red: Vec<&str> = nightly.red.iter().map(|j| j.job.as_str()).collect();
         return Err(format!(
-            "{job:?} is not a red job of nightly run {} (red: {})",
+            "{job:?} is not a red job of {source} run {} (red: {})",
             nightly.run,
             if red.is_empty() { "none".to_string() } else { red.join(", ") }
         ));
     }
-    let mut acks = read_acks(state, nightly.run)?;
+    let mut acks = read_acks(state, source)?;
     acks.insert(job.to_string(), ack.clone());
     let jobs: BTreeMap<&String, Value> = acks
         .iter()
-        .map(|(j, a)| (j, json!({"branch": a.branch, "commit": a.commit})))
+        .map(|(j, a)| {
+            let run = (j == job).then_some(nightly.run);
+            (j, json!({"branch": a.branch, "commit": a.commit, "run": run}))
+        })
         .collect();
-    let p = ack_path(state, nightly.run);
-    let value = json!({ "run": nightly.run, "jobs": jobs });
+    let p = ack_path(state, source);
+    let value = json!({ "jobs": jobs });
     paddock_env::write_atomic(&p, value.to_string().as_bytes(), false).map_err(|e| format!("{}: {e}", p.display()))
 }
 

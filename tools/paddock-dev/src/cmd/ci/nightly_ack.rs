@@ -49,7 +49,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Err(r) => return Ok(r),
     };
     let state = crate::git::state_dir(&root);
-    match nightly_hold::record_ack(&state, &n, &a.job, &ack) {
+    match nightly_hold::record_ack(&state, "nightly", &n, &a.job, &ack) {
         Ok(()) => Ok(Report::new(
             serde_json::json!({"run": n.run, "job": a.job, "fix_branch": ack.branch, "commit": ack.commit}),
             format!(
@@ -58,7 +58,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                 ack.commit.as_deref().map_or("no commit", |c| c.get(..10).unwrap_or(c)),
                 a.job,
                 n.run,
-                nightly_hold::ack_path(&state, n.run).display()
+                nightly_hold::ack_path(&state, "nightly").display()
             ),
         )),
         Err(why) => {

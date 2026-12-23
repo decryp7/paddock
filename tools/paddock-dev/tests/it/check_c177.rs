@@ -31,9 +31,8 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 const INCLUDE: &str = "const CFG: &str = include_str!(\"../../../../docs/test-cache.toml\");\n";
-const READ: &str =
-    "fn t() {\n    let p = repo_root().join(\"docs/ci-dispatch-guards.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n";
-const TEMP: &str = "fn t() {\n    let d = tempfile::tempdir().unwrap();\n    let _ = std::fs::read_to_string(d.path().join(\"docs/ci-dispatch-guards.toml\"));\n}\n";
+const READ: &str = "fn t() {\n    let p = repo_root().join(\"docs/test-cache.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n";
+const TEMP: &str = "fn t() {\n    let d = tempfile::tempdir().unwrap();\n    let _ = std::fs::read_to_string(d.path().join(\"docs/test-cache.toml\"));\n}\n";
 
 /// Positive control for the fixture: both live reads are warnings at their line, never errors (report-only, ER-41).
 #[test]

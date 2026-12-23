@@ -91,6 +91,8 @@ struct Fake {
     gates: Gates,
     rule54: Rule54,
     held: Held,
+    /// What the red-nightly hold says before CI is dispatched.
+    nightly: Held,
     remote: Option<String>,
     pushed: Option<String>,
     calls: Vec<String>,
@@ -155,6 +157,7 @@ impl Default for Fake {
             rule54: Rule54::Held("shell-demo: green".into()),
             held: Held::Landable,
             installers: crate::ci_runs::installers::Hold::Clear("the installers are built at c5".into()),
+            nightly: Held::Landable,
             remote: None,
             pushed: None,
             calls: Vec::new(),
@@ -362,6 +365,10 @@ impl Ports for Fake {
         self.log(format!("installers {}", &head[..1]));
         self.installers.clone()
     }
+    fn nightly_hold(&mut self) -> Held {
+        self.log("nightly-hold".to_string());
+        self.nightly.clone()
+    }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
         self.log(format!("push-main {}", &head[..1]));
         self.pushed = Some(head.to_string());
@@ -467,6 +474,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
         [
             "fetch",
             "head fix/x",
+            "nightly-hold",
             "prepare fix/x b",
             "tree-tool",
             "prerequisites",
@@ -1224,6 +1232,35 @@ fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
     };
     assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
     assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
+}
+
+/// Decision 932 of 2026-12-23: the red-nightly hold is read before CI is dispatched, so a branch that cannot land costs no run. A refusal
+/// stops the branch with the hold's own line and starts nothing; an unreadable hold stops it as not measured; a clear one goes on to
+/// the dispatch. Positive control: the clear hold is asked once and the dispatch follows it.
+#[test]
+fn the_red_nightly_hold_is_read_before_ci_is_dispatched_and_a_refusal_starts_nothing() {
+    let run = |nightly: Held| {
+        let mut f = Fake {
+            nightly,
+            ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+            ..Fake::default()
+        };
+        let (mut ev, _) = events();
+        let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
+        (out, f.calls)
+    };
+    let (out, calls) = run(Held::Landable);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    let pos = |what: &str, calls: &[String]| calls.iter().position(|c| c.starts_with(what));
+    assert!(pos("nightly-hold", &calls) < pos("dispatch", &calls), "{calls:?}");
+    for (held, kind) in [
+        (Held::Refused("a red job has no fix".into()), StopKind::Refused),
+        (Held::NotHeld("no token".into()), StopKind::NotMeasured),
+    ] {
+        let (out, calls) = run(held);
+        assert_eq!(stopped_at(&out[0]), Some((Step::NightlyHold, kind)), "{out:?}");
+        assert!(pos("dispatch", &calls).is_none() && pos("prepare", &calls).is_none(), "{calls:?}");
+    }
 }
 
 /// Decision 926 of 2026-12-23: a landing never waits for the nightly. No port reads a clock or a setting before its CI dispatch (the

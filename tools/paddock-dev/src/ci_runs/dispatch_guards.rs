@@ -12,9 +12,8 @@
 //!   failure of another inactive app is printed as that app's fix item and does not refuse. The override is `--red-main-anyway "<reason>"`
 //!   (a train that carries the fix), logged.
 //!
-//! Both start report-only (ER-41): they print what they would refuse as a `::warning::` and the dispatch goes on, until their first
-//! green use is recorded by run id in [`DISPATCH_GUARDS`] (`./dev ci guard-record`, which switches the guard to blocking in the same step).
-//! Anything unreadable is "not measured", never a pass (ER-33): report-only prints it, blocking refuses it.
+//! Every guard blocks (decision 932 of 2026-12-23: none waits for a first green run), and anything unreadable is "not measured", never a
+//! pass (ER-33): it refuses too.
 //!
 //! A run's kind is read from its dispatch token ([`DispatchTag`], in the title through the workflow's `run-name`); a run without one
 //! (dispatched before the token, or by another tool) is read from its plan job's mode line ([`read_marker`]): `full=true` is a full
@@ -26,7 +25,6 @@ use crate::active_apps;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::read_marker;
-use crate::registers::DISPATCH_GUARDS;
 use paddock_ci_config::settings::PADDOCK_DISPATCH_AUDITS;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,25 +38,21 @@ pub enum Guard {
     /// The repository-wide audits (the member audits and the conformance line) green on the train's head before a dispatch (user,
     /// 2026-11-25): 4 of 8 red train rounds were audits that failed only on the merged train.
     TrainAudits,
-    /// Not a dispatch guard but a landing's (user decision 359): `ci landing-held` holds a train while the newest scheduled nightly on
-    /// main is red and a red job has no fix branch ([`super::nightly_hold`]). Its mode is kept in the same register.
-    RedNightly,
 }
 
 impl Guard {
-    /// Its name in [`DISPATCH_GUARDS`] and the log.
+    /// Its name in the log.
     pub fn name(self) -> &'static str {
         match self {
             Guard::FailedFirst => "failed-first",
             Guard::GreenMain => "green-main",
             Guard::TrainAudits => "train-audits",
-            Guard::RedNightly => "red-nightly",
         }
     }
 
     /// The guard of a name.
     pub fn parse(name: &str) -> Option<Guard> {
-        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits, Guard::RedNightly]
+        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits]
             .into_iter()
             .find(|g| g.name() == name)
     }
@@ -69,74 +63,7 @@ impl Guard {
             Guard::FailedFirst => "--full-anyway",
             Guard::GreenMain => "--red-main-anyway",
             Guard::TrainAudits => "--audits-anyway",
-            // A landing has no override: a red job is released by its fix branch (`./dev ci nightly-ack`).
-            Guard::RedNightly => "(none: ./dev ci nightly-ack <job> --fix-branch <branch> | --commit <sha>)",
         }
-    }
-}
-
-/// Whether a guard refuses or only reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    /// Report-only (ER-41): prints what it would refuse, the dispatch goes on. The text says why (no record yet, or an unreadable
-    /// register).
-    ReportOnly(String),
-    /// Blocking since its first green use.
-    Blocking {
-        /// The run of that use.
-        first_green: u64,
-    },
-}
-
-/// The run id recorded for `guard` in the register text; `Err` for a text that is not the register's shape.
-pub fn recorded(text: &str, guard: Guard) -> Result<Option<u64>, String> {
-    let v: toml::Table = text.parse().map_err(|e| format!("{DISPATCH_GUARDS} is not TOML: {e}"))?;
-    let table = v
-        .get("first_green")
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| format!("{DISPATCH_GUARDS} has no [first_green] table"))?;
-    if let Some(k) = table.keys().find(|k| Guard::parse(k).is_none()) {
-        return Err(format!(
-            "{DISPATCH_GUARDS}: first_green.{k} is not a guard (failed-first, green-main, train-audits, red-nightly)"
-        ));
-    }
-    match table.get(guard.name()) {
-        None => Ok(None),
-        Some(id) => id
-            .as_integer()
-            .filter(|n| *n > 0)
-            .map(|n| Some(n as u64))
-            .ok_or_else(|| format!("{DISPATCH_GUARDS}: first_green.{} is not a run id", guard.name())),
-    }
-}
-
-/// The mode of `guard` from the register text (`None`: the file is missing or unreadable, with the reason): report-only unless a run
-/// is recorded. An unreadable register never switches a guard on or off by accident: it stays report-only, with the reason.
-pub fn mode_of(text: Result<&str, &str>, guard: Guard) -> Mode {
-    // The audits are established tests the member gate already blocks on (user, 2026-11-17), not a new check: blocking from the start.
-    if guard == Guard::TrainAudits {
-        return Mode::Blocking { first_green: 0 };
-    }
-    match text.map_err(str::to_string).and_then(|t| recorded(t, guard)) {
-        Ok(Some(first_green)) => Mode::Blocking { first_green },
-        Ok(None) => Mode::ReportOnly(format!("no first green use is recorded in {DISPATCH_GUARDS}")),
-        Err(e) => Mode::ReportOnly(format!("{DISPATCH_GUARDS} cannot be read ({e})")),
-    }
-}
-
-/// The register text with `run` recorded for `guard`; refuses a guard already recorded (the first green use is recorded once).
-pub fn with_first_green(text: &str, guard: Guard, run: u64) -> Result<String, String> {
-    if let Some(id) = recorded(text, guard)? {
-        return Err(format!(
-            "{} is already recorded at run {id}: the first green use is recorded once",
-            guard.name()
-        ));
-    }
-    let mut out = text.trim_end().to_string();
-    out.push_str(&format!("\n\"{}\" = {run}\n", guard.name()));
-    match recorded(&out, guard)? {
-        Some(id) if id == run => Ok(out),
-        _ => Err(format!("{DISPATCH_GUARDS} could not take the record for {}", guard.name())),
     }
 }
 
@@ -161,7 +88,7 @@ pub enum Finding {
 pub enum Decision {
     /// The dispatch goes on; the JSON row of the guard for the report.
     Go(serde_json::Value),
-    /// The dispatch stops: blocking mode and a refusal (`not_measured: false`) or a finding that could not look (`true`).
+    /// The dispatch stops: a refusal (`not_measured: false`) or a finding that could not look (`true`).
     Stop {
         /// Whether the guard could not look (exit 6) rather than refused (exit 4).
         not_measured: bool,
@@ -170,16 +97,11 @@ pub enum Decision {
     },
 }
 
-/// Applies a guard's mode and the coordinator's override (a non-empty reason) to its finding, and logs it: a pass as a plain line, a
-/// refusal or not-measured as a `::warning::` (report-only, or overridden with the reason) or an `::error::` (blocking).
-pub fn decide(guard: Guard, mode: &Mode, finding: &Finding, override_reason: Option<&str>, log: &mut dyn std::io::Write) -> Decision {
+/// Applies the coordinator's override (a non-empty reason) to a guard's finding, and logs it: a pass as a plain line, a refusal or
+/// not-measured as a `::warning::` (overridden with the reason) or an `::error::` (the dispatch stops).
+pub fn decide(guard: Guard, finding: &Finding, override_reason: Option<&str>, log: &mut dyn std::io::Write) -> Decision {
     let name = guard.name();
-    let (mode_name, mode_why) = match mode {
-        Mode::ReportOnly(why) => ("report-only", why.clone()),
-        Mode::Blocking { first_green: 0 } => ("blocking", "blocking: established tests (user, 2026-11-17)".to_string()),
-        Mode::Blocking { first_green } => ("blocking", format!("blocking since run {first_green}")),
-    };
-    let row = |result: &str, detail: &str, overridden: Option<&str>| serde_json::json!({"guard": name, "mode": mode_name, "result": result, "detail": detail, "overridden": overridden});
+    let row = |result: &str, detail: &str, overridden: Option<&str>| serde_json::json!({"guard": name, "result": result, "detail": detail, "overridden": overridden});
     let (result, why, next) = match finding {
         Finding::Pass(seen) => {
             let _ = writeln!(log, "dispatch guard {name}: pass: {seen}");
@@ -203,22 +125,11 @@ pub fn decide(guard: Guard, mode: &Mode, finding: &Finding, override_reason: Opt
         );
         return Decision::Go(row(result, &why, Some(reason)));
     }
-    match mode {
-        Mode::ReportOnly(_) => {
-            let _ = writeln!(
-                log,
-                "::warning::dispatch guard {name} (report-only, ER-41: {mode_why}; the dispatch goes on) would refuse: {why}. Next: {next}."
-            );
-            Decision::Go(row(result, &why, None))
-        }
-        Mode::Blocking { .. } => {
-            let message = format!("dispatch: refused by guard {name} ({mode_why}): {why}. Next: {next}.");
-            let _ = writeln!(log, "::error::{message}");
-            Decision::Stop {
-                not_measured: matches!(finding, Finding::NotMeasured(_)),
-                message,
-            }
-        }
+    let message = format!("dispatch: refused by guard {name}: {why}. Next: {next}.");
+    let _ = writeln!(log, "::error::{message}");
+    Decision::Stop {
+        not_measured: matches!(finding, Finding::NotMeasured(_)),
+        message,
     }
 }
 
@@ -363,8 +274,8 @@ pub fn applies(git_ref: &str, kind: RunKind, takes_since: bool) -> Applies {
 }
 
 /// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
-/// full run of a workflow that takes `since_run` on any branch; green-main and the audits for a train. Each is decided by its mode in
-/// [`DISPATCH_GUARDS`] under `root` and its override. The JSON rows of the guards that let it go, or the stop.
+/// full run of a workflow that takes `since_run` on any branch; green-main and the audits for a train. Each is decided by its finding and its
+/// override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
 pub fn check_train(
     http: &mut dyn Http,
@@ -381,8 +292,6 @@ pub fn check_train(
     if !(applies.failed_first || applies.green_main || applies.audits) {
         return Ok(Vec::new());
     }
-    let register = std::fs::read_to_string(root.join(DISPATCH_GUARDS)).map_err(|e| e.to_string());
-    let mode = |g: Guard| mode_of(register.as_deref().map_err(String::as_str), g);
     let branch = req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string();
     let Target { server, repo, token } = *target;
     let mut rows = Vec::new();
@@ -415,13 +324,7 @@ pub fn check_train(
             Ok(None) => Finding::NotMeasured(format!("branch {branch} is not on the server")),
             Err(e) => Finding::NotMeasured(format!("the head of {branch} cannot be read: {e}")),
         };
-        go(decide(
-            Guard::FailedFirst,
-            &mode(Guard::FailedFirst),
-            &finding,
-            overrides.full_anyway,
-            log,
-        ))?;
+        go(decide(Guard::FailedFirst, &finding, overrides.full_anyway, log))?;
     }
     if applies.green_main {
         let apps = apps_in(root);
@@ -452,13 +355,7 @@ pub fn check_train(
                 );
             }
         }
-        go(decide(
-            Guard::GreenMain,
-            &mode(Guard::GreenMain),
-            &green.finding,
-            overrides.red_main_anyway,
-            log,
-        ))?;
+        go(decide(Guard::GreenMain, &green.finding, overrides.red_main_anyway, log))?;
     }
     // Last: the audits take minutes, so they run only once the guards that read the API let the dispatch go, and only before a full
     // run of the train (its first dispatch and its landing run): a failed-only round reruns what failed, a member run is narrowed.
@@ -472,13 +369,7 @@ pub fn check_train(
             Ok(None) => Finding::NotMeasured(format!("branch {branch} is not on the server")),
             Err(e) => Finding::NotMeasured(format!("the head of {branch} cannot be read: {e}")),
         };
-        go(decide(
-            Guard::TrainAudits,
-            &mode(Guard::TrainAudits),
-            &finding,
-            overrides.audits_anyway,
-            log,
-        ))?;
+        go(decide(Guard::TrainAudits, &finding, overrides.audits_anyway, log))?;
     }
     Ok(rows)
 }
@@ -603,7 +494,7 @@ pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
     Some((full, newest_red))
 }
 
-/// The failed-first finding with its two allowances (user, 2026-11-25), recorded in [`DISPATCH_GUARDS`]: a full run may go without a
+/// The failed-first finding with its two allowances (user, 2026-11-25), a full run may go without a
 /// failed-only round when the round would add nothing, because every commit since the red full run cleanly reverts a member's merge
 /// (`revert`), or because the round would rerun everything on the same head anyway (`round_full`: its rerun plan is the whole run).
 /// Each is `Ok(Some(why))` when it holds; `Ok(None)` or `Err` (it could not be told) leaves the refusal as it is. Only a refusal

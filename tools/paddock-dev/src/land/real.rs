@@ -1300,6 +1300,18 @@ impl Ports for Real {
         crate::ci_runs::installers::landing_hold(crate::ci_runs::SERVER, crate::ci_server::REPO, &self.root, head)
     }
 
+    fn nightly_hold(&mut self) -> Held {
+        use crate::ci_runs::nightly_hold::Hold;
+        match crate::ci_runs::landing_nightly_hold(&self.server, &self.repo, &self.root) {
+            Hold::Clear(seen) => {
+                self.notes.push(format!("nightly hold: {seen}"));
+                Held::Landable
+            }
+            hold @ Hold::Held { .. } => Held::Refused(hold.line()),
+            hold @ Hold::NotMeasured(_) => Held::NotHeld(hold.line()),
+        }
+    }
+
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         // A plain push: the server refuses anything but a fast-forward of main, and the pre-push hook holds it on landing-held.

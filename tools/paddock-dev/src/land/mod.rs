@@ -123,6 +123,8 @@ pub enum Step {
     Rule54Gates,
     /// Rule 54.
     Rule54,
+    /// The red-nightly hold, read before CI is dispatched (decision 932).
+    NightlyHold,
     /// `ci landing-held`.
     LandingHeld,
     /// The push of main to the head.
@@ -162,6 +164,7 @@ impl Step {
             Step::Rerun => "rerun",
             Step::Rule54Gates => "rule54-gates",
             Step::Rule54 => "rule54",
+            Step::NightlyHold => "nightly-hold",
             Step::LandingHeld => "landing-held",
             Step::PushMain => "push-main",
             Step::Confirm => "confirm",
@@ -387,6 +390,9 @@ pub trait Ports {
     fn rule54(&mut self, branch: &str, head: &str, gates: Gates) -> Rule54;
     /// `ci landing-held --sha <head>`.
     fn landing_held(&mut self, head: &str) -> Held;
+    /// The red-nightly hold ([`crate::ci_runs::nightly_hold`]): asked before CI is dispatched, so a branch that cannot land is refused
+    /// before it spends a run (decision 932 of 2026-12-23). `Refused`: a red job has no fix recorded; `NotHeld`: it could not be read.
+    fn nightly_hold(&mut self) -> Held;
     /// The demo installers' hold for a landing of `head` ([`crate::ci_runs::installers::hold`]): red, owed after the daily run, unreadable or clear.
     fn installers_hold(&mut self, head: &str) -> crate::ci_runs::installers::Hold;
     /// Pushes `head` to main (a fast-forward from `old_main`, never forced).
@@ -858,6 +864,28 @@ fn land_inner(
                 sha: head,
             });
         }
+        traced(
+            ports,
+            ev,
+            Step::NightlyHold,
+            branch,
+            "the red-nightly hold, before CI is dispatched",
+            |p| match p.nightly_hold() {
+                Held::Landable => Ok(((), "clear".into())),
+                Held::Refused(why) => Err(stop(
+                    Step::NightlyHold,
+                    StopKind::Refused,
+                    why,
+                    "a red nightly job has no fix recorded: land its fix, or record it with the command above; nothing of this round was started",
+                )),
+                Held::NotHeld(why) => Err(stop(
+                    Step::NightlyHold,
+                    StopKind::NotMeasured,
+                    why,
+                    "the nightly hold could not be read: read why, then run `./dev land` again; nothing of this round was started",
+                )),
+            },
+        )?;
         // The installers' hold, before prepare, the push check and the dispatch: a red installer stops the line here, so no CI run is lost on a
         // landing that cannot go on (decision 930 of 2026-12-23). The line is printed at every landing and recorded as the step's event.
         traced(ports, ev, Step::Installers, branch, "the demo installers' hold (installers.yml on main)", |p| {
