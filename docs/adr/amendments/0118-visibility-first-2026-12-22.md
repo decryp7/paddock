@@ -53,7 +53,7 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
 
 | `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |
 |---|---|
-| `step.start`, `program.start` | `Program`, `Pid` |
+| `step.start`, `program.start` | `Program`, `Pid`; `step.start` also `Kind` |
 | `step.end`, `program.end` | `ExitCode`, `Signal`, `Outcome`, `EndedBy`, `DurationMs`, `CpuMs`, `IdleMs`, `PeakBytes`, `ReadBytes`, `WrittenBytes`, `OutputBytes`, `LongestQuietMs`, `LastSign`, `Looks`, `LooksNotMeasured`, `Judged`, `JudgeDue`, `JudgeLooks`, `JudgeNotMeasured` |
 | `sample`, every 5 s | `CoresBusy`, `FreeBytes`, `Pressure`, `OtherCores` |
 | `reuse` | `Key`, `KeyKind`, `Hit`, `ReusedFrom`, `Reason` |
@@ -64,15 +64,26 @@ Built with this text: `crates/paddock-throttle/src/programs.rs` (types, writing 
   missing key or a wrong value refuses the line, and its step is not whole. Skipping unknown keys was the other choice: then a misspelled key reads as
   "not measured" for ever. The price: a new key raises `V`, and records up to 14 days old need the tool of their commit, unless the reader keeps the older version.
 - **One step, one launcher, one stretch of lines:** from `step.start` to `record.end`, whose `Lines` counts those before it. Steps follow one another in a job's file and never
-  mix; a launcher that runs beside another writes its own file. A step without its end, or with another count, is "not measured"; the other steps stay good.
+  mix; a launcher that runs beside another writes its own file, and a job begins a new one. **Whole** is a step whose last line before `record.end` is its only
+  `step.end`, whose count is right, and whose every line has the job, step and span of its `step.start`; any other is "not measured", and the other steps stay good. A file with two
+  `TraceId`s is refused. A launcher writes a line break first when the file does not end with one (`before_first_line`), so the half line of a killed one does not hide the next
+  step. "Whole" is said of a step, not of the file: a file cut between two steps only looks shorter, so a view compares it with the job's list of steps.
 - **Not read is `null` with `<Key>Why`,** one of six words: `not offered`, `not allowed`, `gone before a look`, `still running`, `switched off`, `reading failed`. The word list is closed,
   so no path or message gets in this way.
-- **Names.** `Program` is a file name listed in `docs/runs.toml`, any other program is `other`. No type holds an argument, a path or an address.
-- **Outcomes:** `ok`, `failed`, `cancelled`, `ended with its step` (the step had failed), `ended by judge`, `released`. `Judged` says `alive`, `silence` or `spin`, also when the judge only reports.
+- **Names.** `Program` is a file name listed in `docs/runs.toml`; one function makes it (`Program::of`) and writes `other` for the rest. `Service` and `KeyKind` are lower-case
+  words with hyphens and no dot, so never an address. `Step` is the name given to the launcher, never the command; `Job` is the job's name. Both are text a person wrote: the type
+  refuses the marks of a command, a path, an address or a setting and any word over 32 characters, and `unnamed` stands for a title that is missing or does not fit. It cannot know
+  a short secret in plain words.
+- **Kind** of a step, given by its caller: `setup`, `compile`, `test`, `check`, `installer`, `other` (also when nothing was given). A view sums time by it, not by the program: `npm`
+  installs, builds and tests.
+- **Outcomes:** `ok` (code 0), `failed` (another code, or a signal), `not known` (it ended and nobody could read how, as below the step's command on some systems), `cancelled`,
+  `ended with its step` (the step had failed), `ended by judge`, `released` (still running). An outcome that does not fit the exit code or signal is refused. `Judged` says `alive`, `silence` or `spin`, also when the judge only reports.
 - **Facts file.** The launcher makes one for each step and names it in `DEVKIT_FACTS_FILE`. A tool appends whole `reuse` or `service` lines without place (`TraceId` to `Step`); the launcher
-  adds the place and counts a refused line in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
+  adds the place and counts a refused line, and each one past 2 MiB, in `Dropped`. Unset: the tool writes nothing. Why a result was not reused is one of: `no record`, `inputs unknown`, `too old`, `not trusted`,
   `switched off`, `fresh on purpose`.
-- **Bounds:** 2 MiB a record, then only starts, ends and `record.end`; 4 KiB a line.
+- **Bounds:** 2 MiB a file, 4 KiB a line. A step may use half of what is free beside the room of 40 steps for `step.start`, `step.end` and `record.end` (`Room`). Past its share,
+  program lines are left out first, then samples and facts, all counted in `Dropped`: a step that starts 3,324 programs loses some of their lines and nothing else. With `Dropped`
+  over 0, a program without an end is not known, not still running.
 
 ## What happens to a step's processes (replaces this part of 0119 section 7 and WP-13)
 

@@ -4607,6 +4607,28 @@ Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over bran
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
 
+## Longest silence of a heavy step (2026-12-23, feat/ci-shim)
+
+Question: how long can a healthy step be silent (no output, processor time, reading or writing)? It sets the first limits of `docs/runs.toml` (ADR 0131).
+Read from the end records of `throttle run` under `<dev-targets>/runs` on the 14-core Mac: every log since 2026-12-15 whose last line has a `quiet_max_secs`. One
+reading of the existing logs, no new runs.
+
+| | |
+|---|---|
+| Steps with a value, not ended by the detector | 4,355 |
+| Silent for over 5 minutes | 17; 15 ended well |
+| Longest that was not ended | 864 s (the step failed); 750 s (ended well); `cargo-test` 513 s |
+| Ended by the detector, limit 900 s then | 3, at 901 s |
+| Longest since 2026-12-19 | 230 s |
+
+**The three that were ended** belong to two push checks that ran at once on 2026-12-18, from 07:05 to about 07:46 UTC. Two were `cargo clippy` whose last line is
+"Blocking waiting for file lock on build directory", after three waits for the package cache. In the same minutes six other steps of the same two checks were silent
+for 628 to 864 s and then went on; four of them passed. So these two waited for a lock while the others worked, and were most likely no hangs; which step held the lock is
+not in the logs. The third, a `./dev ci` row, printed nothing: its cause is not known.
+
+What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
+three runs); or anything about a single test. To read it again: `throttle quiet-report`, and for the cut ones `"state":"hung"` in the last line of a log.
+
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 
 What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and
