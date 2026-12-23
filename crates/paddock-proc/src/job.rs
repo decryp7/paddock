@@ -21,7 +21,8 @@ use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAndIoAccountingInformation,
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject,
 };
@@ -96,6 +97,15 @@ impl Job {
         )
     }
 
+    /// [`Job::members`] without the console hosts Windows itself put there.
+    pub(crate) fn programs(&self) -> Option<Vec<crate::ProcessId>> {
+        let found = self.members()?;
+        Some(crate::look::programs(
+            found,
+            crate::sys::process_list().as_deref(),
+        ))
+    }
+
     /// Puts `child` into a new kill-on-close job. Processes it starts afterwards join the job too (nested jobs: Windows 8
     /// and later, also when the app itself runs in a job).
     pub(crate) fn assign(child: &Child, commit_limit: Option<u64>) -> io::Result<Job> {
@@ -112,6 +122,59 @@ impl Job {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// From now on the job's processes outlive it: closing its handle ends nothing.
+    pub(crate) fn let_go(&self) -> io::Result<()> {
+        let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: `info` is a valid structure of the size passed, for the class passed; no limit flag is set.
+        let set = unsafe {
+            SetInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// What the job's processes have used, the ended ones included; `None` when the job cannot be queried.
+    pub(crate) fn totals(&self) -> Option<crate::look::TreeTotals> {
+        let used: JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION =
+            self.query(JobObjectBasicAndIoAccountingInformation)?;
+        // 100 ns units.
+        let hundreds = used.BasicInfo.TotalUserTime + used.BasicInfo.TotalKernelTime;
+        Some(crate::look::TreeTotals {
+            cpu_micros: u64::try_from(hundreds).ok()? / 10,
+            io: Some(crate::usage::IoBytes {
+                read: used.IoInfo.ReadTransferCount,
+                written: used.IoInfo.WriteTransferCount,
+                other: used.IoInfo.OtherTransferCount,
+            }),
+        })
+    }
+
+    /// One information class of the job, read into its structure.
+    fn query<T: Default>(
+        &self,
+        class: windows_sys::Win32::System::JobObjects::JOBOBJECTINFOCLASS,
+    ) -> Option<T> {
+        let mut info = T::default();
+        // SAFETY: `info` is a live structure of the size passed; its caller names the class whose structure `T` is.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                class,
+                (&raw mut info).cast(),
+                std::mem::size_of::<T>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(info)
     }
 
     /// A new, empty kill-on-close job, optionally with a per-process commit limit.

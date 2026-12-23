@@ -25,6 +25,8 @@ use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
+use paddock_throttle::launch::{By, Ended, NotRun, Step, Stop};
+use paddock_throttle::programs::{Title, Work};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,9 +57,41 @@ pub struct RunArgs {
     /// Put every line through the machine-wide heavy slot (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH.
     #[arg(long)]
     pub heavy: bool,
+    /// What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other.
+    #[arg(long, value_parser = work, default_value = "other")]
+    pub kind: Work,
     /// The repository root (default: the folder with a `.git` above the current one).
     #[arg(long)]
     pub root: Option<PathBuf>,
+}
+
+/// A step's kind from its word.
+pub fn work(word: &str) -> Result<Work, String> {
+    Work::of(word).ok_or_else(|| {
+        let all: Vec<&str> = Work::ALL.iter().map(|w| w.word()).collect();
+        format!("one of {}", all.join(", "))
+    })
+}
+
+/// Who writes down what a line did (`ci_runs::step`).
+pub trait Records {
+    /// Runs `step`, whose command is `argv` in `dir`, and records it.
+    fn run(&self, step: Step, argv: &[String], dir: &Path, stop: Stop<'_>) -> Result<Ended, NotRun>;
+}
+
+/// Finds the recorder of the job an environment describes, for a checkout. `None`: its lines are not recorded.
+pub type FindRecords<'a> = &'a dyn Fn(&dyn Fn(&str) -> Option<String>, &Path) -> Option<Box<dyn Records>>;
+
+/// What the lines of a phase run in.
+pub(crate) struct Job<'a> {
+    /// The checkout.
+    pub root: &'a Path,
+    /// The whole environment of each line.
+    pub env: &'a HashMap<String, String>,
+    /// Set when the run is to stop.
+    pub stop: &'a Arc<AtomicBool>,
+    /// Who writes the lines down.
+    pub recorder: Option<&'a dyn Records>,
 }
 
 /// One step of a phase.
@@ -125,15 +159,22 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 }
 
 /// `dev ci run`: a CI step's contract (plain lines, `::error::` on failure, the failing line's exit code).
-pub fn run(args: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn run(args: &RunArgs, records: FindRecords<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
-    run_with(args, &env, &stop, out, err)
+    run_with(args, &env, &stop, records, out, err)
 }
 
 /// [`run`] with the environment and the stop flag given (tests).
-pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<AtomicBool>, out: &mut dyn Write, _err: &mut dyn Write) -> i32 {
+pub fn run_with(
+    args: &RunArgs,
+    env: &HashMap<String, String>,
+    stop: &Arc<AtomicBool>,
+    records: FindRecords<'_>,
+    out: &mut dyn Write,
+    _err: &mut dyn Write,
+) -> i32 {
     let fail = |out: &mut dyn Write, cause: String, next: &str| {
         let _ = writeln!(
             out,
@@ -234,7 +275,14 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
             "install tools/throttle (`cargo install --path tools/throttle --locked`), or run without --heavy",
         );
     }
-    execute(args, &root, &lines, &child_env, &heavy, stop, out)
+    let recorder = records(&|name| env.get(name).cloned(), &root);
+    let job = Job {
+        root: &root,
+        env: &child_env,
+        stop,
+        recorder: recorder.as_deref(),
+    };
+    execute(args, &job, &lines, &heavy, out)
 }
 
 fn throttle_prefix(env: &HashMap<String, String>) -> Vec<String> {
@@ -253,17 +301,11 @@ pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
 
 /// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
 /// the run in its messages).
-pub(crate) fn execute(
-    args: &RunArgs,
-    root: &Path,
-    lines: &[Line],
-    env: &HashMap<String, String>,
-    heavy: &[String],
-    stop: &Arc<AtomicBool>,
-    out: &mut dyn Write,
-) -> i32 {
+pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], heavy: &[String], out: &mut dyn Write) -> i32 {
+    let Job { root, env, stop, recorder } = *job;
     let started = Instant::now();
     let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
+    let count = lines.iter().filter(|l| matches!(l, Line::Cmd { .. })).count();
     for l in lines {
         let (text, cwd) = match l {
             Line::Cd(dir) => {
@@ -298,7 +340,19 @@ pub(crate) fn execute(
             Some(folder) => with_build_folder(text, folder),
             None => text.clone(),
         };
-        let (code, how) = run_line(&run_text, &dir, env, heavy, args.max_secs, stop, out);
+        let mut title = format!("{} {}", args.project, args.phase);
+        if count > 1 {
+            title = format!("{title} {}/{count}", ran + 1);
+        }
+        let shell = Shell {
+            dir: &dir,
+            env,
+            heavy,
+            max_secs: args.max_secs,
+            stop,
+        };
+        let recorded = recorder.map(|r| (r, Title::given(Some(&title)), args.kind));
+        let (code, how) = shell.run_line(&run_text, recorded, out);
         ran += 1;
         if code != 0 {
             failed += 1;
@@ -376,32 +430,87 @@ fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[
     cmd
 }
 
-/// Runs one line; the exit code (124 for the time limit, 130 cancelled, 127 not started) and how it ended.
-fn run_line(
-    text: &str,
-    dir: &Path,
-    env: &HashMap<String, String>,
-    heavy: &[String],
+/// What every line of a phase runs in.
+struct Shell<'a> {
+    dir: &'a Path,
+    env: &'a HashMap<String, String>,
+    heavy: &'a [String],
     max_secs: u64,
-    stop: &Arc<AtomicBool>,
-    out: &mut dyn Write,
-) -> (i32, String) {
-    let _ = writeln!(out, "::group::{text}");
-    let _ = out.flush();
-    let (heavy, limit) = crate::throttle::run_time_only(heavy, Duration::from_secs(max_secs));
-    let cmd = line_command(text, dir, env, &heavy);
-    let start = Instant::now();
-    let result = run_waited_cancellable(cmd, limit, Sink::Inherit, stop);
-    let secs = start.elapsed().as_secs_f64();
-    let (code, how) = match result {
-        Ok((Outcome::Exited(s), _)) => (s.code().unwrap_or(1), describe_status(s)),
-        Ok((_, true)) => (130, "cancelled".to_string()),
-        Ok((_, false)) => (124, format!("timed out after {max_secs} s; the line's process tree was ended")),
-        Err(e) => (127, format!("not started: {e}")),
-    };
-    let _ = writeln!(out, "ran: {text} ({how}, {secs:.1} s)");
-    let _ = writeln!(out, "::endgroup::");
-    (code, how)
+    stop: &'a Arc<AtomicBool>,
+}
+
+impl Shell<'_> {
+    /// Runs one line; the exit code (124 for the time limit, 130 cancelled, 126 or 127 not started) and how it ended. `recorded`: where its
+    /// record goes, under which title and as what.
+    fn run_line(&self, text: &str, recorded: Option<(&dyn Records, Title, Work)>, out: &mut dyn Write) -> (i32, String) {
+        let _ = writeln!(out, "::group::{text}");
+        let _ = out.flush();
+        let (heavy, limit) = crate::throttle::run_time_only(self.heavy, Duration::from_secs(self.max_secs));
+        let cmd = line_command(text, self.dir, self.env, &heavy);
+        let start = Instant::now();
+        let (code, how) = match recorded {
+            Some((recorder, title, work)) => {
+                let step = Step {
+                    program: cmd.get_program().to_string_lossy().into_owned(),
+                    command: cmd,
+                    title,
+                    work,
+                    limit: Some(limit),
+                };
+                self.record_line(recorder, step, text)
+            }
+            None => self.plain_line(cmd, limit),
+        };
+        let secs = start.elapsed().as_secs_f64();
+        let _ = writeln!(out, "ran: {text} ({how}, {secs:.1} s)");
+        let _ = writeln!(out, "::endgroup::");
+        (code, how)
+    }
+
+    fn plain_line(&self, cmd: std::process::Command, limit: Duration) -> (i32, String) {
+        match run_waited_cancellable(cmd, limit, Sink::Inherit, self.stop) {
+            Ok((Outcome::Exited(s), _)) => ended(s),
+            Ok((_, true)) => cancelled(),
+            Ok((_, false)) => self.over_limit(),
+            Err(e) => (127, format!("not started: {e}")),
+        }
+    }
+
+    fn record_line(&self, recorder: &dyn Records, step: Step, text: &str) -> (i32, String) {
+        let limit = step.limit.unwrap_or(Duration::MAX);
+        let mut told = false;
+        // The flag says that a stop came, not which: the one a CI runner sends. It is handed on once.
+        let mut stop = || (self.stop.load(Ordering::SeqCst) && !std::mem::replace(&mut told, true)).then_some(TERM);
+        match recorder.run(step, &[text.to_string()], self.dir, &mut stop) {
+            Ok(e) => match (e.by, e.status) {
+                (By::Stop(_), _) => cancelled(),
+                (By::Limit, _) => self.over_limit(),
+                (By::Itself, Some(s)) => ended(s),
+                (By::Itself, None) => (1, "its exit status could not be read".into()),
+            },
+            Err(NotRun::NoStart(code, why)) => (code, format!("not started: {why}")),
+            Err(NotRun::Unrecorded(step, why)) => {
+                paddock_throttle::launch::say(&format!("this step is not recorded: {why}"));
+                self.plain_line(step.command, limit)
+            }
+        }
+    }
+
+    fn over_limit(&self) -> (i32, String) {
+        let text = format!("timed out after {} s; the line's process tree was ended", self.max_secs);
+        (124, text)
+    }
+}
+
+/// SIGTERM.
+const TERM: i32 = 15;
+
+fn ended(status: std::process::ExitStatus) -> (i32, String) {
+    (status.code().unwrap_or(1), describe_status(status))
+}
+
+fn cancelled() -> (i32, String) {
+    (130, "cancelled".into())
 }
 
 #[cfg(test)]

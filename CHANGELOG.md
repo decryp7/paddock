@@ -4,10 +4,6 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### `paddock-dev`: no quiet window for landings
-
-- A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.
-
 ### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
 
 - `./dev runs why <run>` explains one landing from the job times, logs and landing files that exist today: its phases, the chain of jobs that
@@ -23,9 +19,18 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock_throttle::programs`: the types of a step's record (`<folder>/<TraceId>/programs-<SpanId>.clef`, one file for each launcher) and of the
   facts file, and a strict reader of a run. Another format version, an unknown key or a missing one is refused by name; a step with a missing
-  line, or a program without its start or end, is not whole. Nothing writes a record yet.
+  line, or a program without its start or end, is not whole.
+- `paddock_throttle::launch`: runs a command with its own output, exit code and signals, looks once a second at every program below it and writes
+  the step's record from a thread of its own. A helper of a good step goes on and is named; after a failure or a cancel everything is ended.
+  Whatever goes wrong with the record, the step runs. `./dev ci step --name <n> --kind <k> -- <command>` and each line of `./dev ci run` use it;
+  they record only with `DEVKIT_RECORD=1`. `job-record` uploads the record with the job's result.
+- `paddock_proc::Supervised`: `looker` (the whole tree with its processor time and memory), `peek`, `left_behind` and `let_go`.
 - `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
   (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
+
+### `paddock-dev`: no quiet window for landings
+
+- A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.
 
 ### `@decryp7/paddock-ui`: the live feed and the assistant retry a failed read (ADR 0058, rollout step 3)
 
