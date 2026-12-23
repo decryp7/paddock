@@ -7,11 +7,12 @@ for GPUI, not an ADR text: `git show fec45d056d:<path>`.
 ## Bring one app's tests back
 
 ```sh
-git checkout fec45d056d -- apps/<app>/app/e2e apps/<app>/app/playwright.config.ts apps/<app>/app/src
+git checkout fec45d056d -- apps/<app>/app/e2e apps/<app>/app/playwright.config.ts ui/projects/paddock-e2e ':(glob)apps/<app>/app/src/**/*.spec.ts'
 ```
 
-`apps/<app>/app/src` brings the unit specs back (and the sources of that commit: take only the `*.spec.ts` files if the
-app changed since). The packages (`@playwright/test`, ESLint) and the `package.json` scripts come from the same commit.
+Only the `*.spec.ts` files come back from `app/src`, never the sources; a spec may need a change where the app changed since.
+`ui/projects/paddock-e2e` is the browser kit the specs import. The packages (`@playwright/test`, ESLint) and the
+`package.json` scripts come from the same commit.
 The browser command was tried once in a scratch clone for `apps/dyno` and `ui/e2e` (46 and 48 files).
 
 ## Folders
@@ -37,47 +38,37 @@ sidecars), run by `debrief.yml` for a `debrief-v*` tag or a manual run only.
 
 ## Unit specs that stay
 
-- `apps/debrief/app/src/app/ai/ai-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/core/backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/core/files-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/core/skew-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/core/tools-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/dialog-windows/dialog-commands-boot.spec.ts`: IPC: the commands a dialog sends are the declared ones
-- `apps/debrief/app/src/app/dialog-windows/dialog-contracts.spec.ts`: IPC: the contract file Rust reads matches the registry
-- `apps/debrief/app/src/app/dumps/dumps-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/investigate/investigate-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/popout/popout-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/profiling/profiling-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/timeline/runs-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/updates/updates.spec.ts`: update
-- `apps/debrief/app/src/app/video/video-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/debrief/app/src/app/windowing/windowing-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/dyno/app/src/app/core/tauri-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/dyno/app/src/app/features/settings/settings-dialog-commands.spec.ts`: IPC: the commands a dialog sends are the declared ones
-- `apps/dyno/app/src/app/shell/contributions.spec.ts`: IPC: the manifest Rust reads matches the registry
-- `apps/pitcrew/app/src/app/core/tauri-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/pitcrew/app/src/app/features/updates/updates-page.spec.ts`: update
-- `apps/pitwall/app/src/app/core/tauri-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/pitwall/app/src/app/features/playground/chat-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `apps/pitwall/app/src/app/shell/contributions.spec.ts`: IPC: the manifest Rust reads matches the registry
-- `apps/spotter/app/src/app/core/tauri-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `ui/projects/paddock-ui/ipc/testing/src/counting-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `ui/projects/paddock-ui/shell/jobs/src/jobs-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `ui/projects/paddock-ui/shell/notify/src/cause-codes.spec.ts`: wire: every Rust health cause code has UI words
-- `ui/projects/paddock-ui/shell/settings/src/settings-backend.spec.ts`: IPC: command names and arguments the UI sends
-- `ui/projects/paddock-ui/shell/src/dialog-commands.spec.ts`: IPC: the commands a dialog sends are the declared ones
-- `ui/projects/paddock-ui/shell/src/manifest.spec.ts`: IPC: the manifest Rust reads matches the registry
-- `ui/projects/paddock-ui/shell/startup/src/backend.spec.ts`: IPC: command names and arguments the UI sends
-- `ui/projects/paddock-ui/shell/testing/src/reference-apps.spec.ts`: IPC: the manifest Rust reads matches the registry
-- `ui/projects/paddock-ui/shell/testing/src/reference-dialogs.spec.ts`: IPC: the commands a dialog sends are the declared ones
-- `ui/projects/paddock-ui/workbench/assistant/src/backend.spec.ts`: IPC: command names and arguments the UI sends
-- `ui/projects/paddock-ui/workbench/testing/src/reference-dialogs.spec.ts`: IPC: the commands a dialog sends are the declared ones
-- `ui/projects/workbench-demo/src/app/demo.contributions.spec.ts`: the one spec `scripts/new-app.mjs` copies into a new app
-- `ui/test/tokens/`: token and contrast tests (node only)
+`git ls-files '*.spec.ts'` lists them. A spec stays when one of these holds:
 
-A spec that names a command as a literal string does not notice a rename in Rust; it only holds the page to what it
-sends. Only the specs that read a file Rust writes or reads (dialog contracts, `paddock-manifest.json`, cause codes)
-notice a Rust change. A Rust-only change does not run any of them today.
+- it holds a command name or argument the page sends: nothing compares them with what Rust registers. A spec that
+  names a command as a literal string does not notice a rename in Rust; it only holds the page to what it sends;
+- it reads data Rust writes or reads (wire files, generated fixtures and command tables, case tables, contract files,
+  manifests);
+- it guards security, privacy or file safety (sanitising, redaction, secrets, permissions, overwrite);
+- it alone protects a confirmation or what the user typed.
+
+A renamed command reaches the specs that can see it this way: a Rust test fails until the generated names are
+regenerated, and that file is the page's; Debrief's `dialog-contracts.json` runs both halves of the app
+(`page-spec-reads` in docs/repo-graph.toml). The product apps are inactive, so their specs run in the weekly run and
+on a release, not on a branch.
+
+The class "a list of what stays, made by hand" missed files twice. This command finds the removed specs that may be of
+it; every line it prints is to be read:
+
+```sh
+kw='sanit|javascript:|redact|secret|token|path|overwrit|delet|discard|unsaved|encrypt|permission'
+git diff --no-renames --name-only --diff-filter=D fec45d056d -- '*.spec.ts' ':!*e2e*' | while read -r f; do t=$(git show "fec45d056d:$f"); why=
+  printf '%s' "$t" | grep -qE "\.json['\"\`]|/generated/|readFileSync|(\.\./){4}" && why="$why data"
+  { printf '%s\n' "$f"; printf '%s' "$t" | grep -E "^[[:space:]]*(it|test|describe)[.(]"; } | grep -qiE "$kw" && why="$why word"
+  printf '%s' "$t" | grep -qiE "javascript:|<script|onerror=" && why="$why script"
+  printf '%s' "$t" | grep -qE "invoke|mockIPC|Backend|bridge" && printf '%s' "$t" | grep -qE "['\"][a-z]+(_[a-z0-9]+)+['\"]" && why="$why command"
+  [ -n "$why" ] && echo "$f:$why"; done
+```
+
+On 23 December 2026 it printed 128 files (word 103, data 27, script 3, command 3; a file may have several). Read, and
+left removed: the word is a design token, a model's token count, a displayed file or tree path, a drawn path, or a
+window or layout action; the data is a fixture's file name or the page's own sources read by a lint; the command or
+script hit is in a mock backend's spec.
 
 ## Specs matched as data safety
 
@@ -93,9 +84,9 @@ notice a Rust change. A Rust-only change does not run any of them today.
 | debrief dock/dock-features.spec.ts | closing a popped-out panel (window only) | goes (first) | none needed: no data operation |
 | debrief dock/dock-ui.spec.ts | the chosen saved perspective is renamed or deleted | stays | page only |
 | debrief dock/dock.spec.ts | Delete key closes a tab (layout) | goes (first) | none needed: no data operation |
-| debrief extensions/keybinding-overrides.spec.ts | key recording | goes (first) | none needed: no data operation |
+| debrief extensions/keybinding-overrides.spec.ts | key recording | stays | page only |
 | debrief investigate/playbooks/playbooks.spec.ts | the chosen playbook is edited or deleted | stays | page only |
-| debrief layout-plan/layout-plan.spec.ts | layout geometry | goes (first) | none needed: no data operation |
+| debrief layout-plan/layout-plan.spec.ts | layout geometry | stays | page only |
 | debrief lenses/lenses.spec.ts | the chosen lens is deleted | stays | page only |
 | debrief lifecycle/lifecycle.spec.ts | autosave held while a crash restore is offered | stays | page only |
 | debrief live/live-tail-settings.spec.ts | a setting does not overwrite what is being typed | stays | page only |
@@ -105,7 +96,7 @@ notice a Rust change. A Rust-only change does not run any of them today.
 | debrief popout/popout-shell.spec.ts | a pop-out window does not autosave over the session | stays | page only |
 | debrief popout/popout.service.spec.ts | pop-out window lifecycle | goes (first) | none needed: no data operation |
 | debrief profile/history/history.spec.ts | no restore over unsaved edits | stays | page only |
-| debrief profile/pipeline-editor.spec.ts | a "not run yet" label | goes (first) | none needed: no data operation |
+| debrief profile/pipeline-editor.spec.ts | a "not run yet" label | stays | page only |
 | debrief projects/projects.spec.ts | the unsaved flag the close question reads | stays | page only |
 | debrief schedules/schedules.spec.ts | an invalid schedule draft is kept, not saved | stays | page only |
 | debrief settings/engine-settings.store.spec.ts | settings drafts until applied | stays | page only |
@@ -116,7 +107,7 @@ notice a Rust change. A Rust-only change does not run any of them today.
 | debrief tools/provide-tools.spec.ts | autosave is started | stays | page only |
 | debrief undo/integration.spec.ts | profile draft kept when the profile cannot be read | stays | page only |
 | debrief video/mock/mock-video-backend.spec.ts | mock backend only | goes (first) | none needed: no shipped rule |
-| debrief video/video-format.spec.ts | wording of a removal | goes (first) | none needed: no data operation |
+| debrief video/video-format.spec.ts | wording of a removal | stays | page only |
 | debrief video/video-settings.spec.ts | the chosen video build is deleted or rolled back | stays | page only |
 | debrief video/video-view.spec.ts | an unsaved note is kept | stays | page only |
 | debrief video/video.store.spec.ts | the chosen ffmpeg build is deleted | stays | page only |
@@ -127,7 +118,7 @@ notice a Rust change. A Rust-only change does not run any of them today.
 | dyno features/alarms/alarms-page.spec.ts | the named alert rule is deleted, only after yes | stays | page only |
 | dyno features/extras/extras-page.spec.ts | settings draft discard | stays | page only |
 | dyno features/map/map-page.spec.ts | licence credit line (matched by name, not data safety) | stays | page only |
-| dyno features/power/wake-devices.spec.ts | shows unsaved computers (display) | goes (first) | none needed: no data operation |
+| dyno features/power/wake-devices.spec.ts | shows unsaved computers (display) | stays | page only |
 | dyno features/settings/settings-page.spec.ts | a stale save keeps the draft | stays | page only |
 | dyno features/settings/widget-choosers.spec.ts | a second edit does not undo the first | stays | page only |
 | dyno state/bench.store.spec.ts | the chosen bench run is deleted | stays | page only |
@@ -162,9 +153,9 @@ notice a Rust change. A Rust-only change does not run any of them today.
 | ui shell/settings/src/settings.store.spec.ts | settings drafts across changes | stays | page only |
 | ui shell/settings/window/src/settings-close.spec.ts | closing with unsaved settings asks first | stays | page only |
 | ui shell/settings/window/src/settings-ui.spec.ts | closing with unsaved settings asks first | stays | page only |
-| ui shell/storage/dialog/src/storage-confirm-dialog.spec.ts | wording and focus of a confirmation | goes (first) | none needed: no data operation |
-| ui shell/undo/src/undo.store.spec.ts | undo memory (hint) | goes (first) | none needed: no data operation |
-| ui src/lib/layout-plan.spec.ts | layout geometry | goes (first) | none needed: no data operation |
+| ui shell/storage/dialog/src/storage-confirm-dialog.spec.ts | wording and focus of a confirmation | stays | page only |
+| ui shell/undo/src/undo.store.spec.ts | undo memory (hint) | stays | page only |
+| ui src/lib/layout-plan.spec.ts | layout geometry | stays | page only |
 | ui widgets/src/grid.spec.ts | the chosen widget is removed | stays | page only |
 | ui widgets/src/widgets.spec.ts | the chosen widget preset is deleted | stays | page only |
 | ui workbench/assistant/src/assistant.spec.ts | the chosen conversation is deleted or restored | stays | page only |
@@ -173,19 +164,25 @@ notice a Rust change. A Rust-only change does not run any of them today.
 | ui workbench/dock/src/dock-review2.spec.ts | layouts deleted elsewhere are forgotten | stays | page only |
 | ui workbench/dock/src/layout-dialogs.spec.ts | the chosen layout is deleted and undone | stays | page only |
 
+A "goes" row has nothing to lose: it is a mock backend's own behaviour (no shipped rule), or layout, wording or window
+behaviour with no data operation. The table was made by hand and missed confirmations the page alone holds (stopping a
+process, pruning, removing a runner, a parser, a channel, stored data or a client, replacing a file, approving a
+pairing or a plugin's permissions, closing over unsaved edits); those specs are back and `git ls-files` lists them.
+
 ## Update specs
 
-Pitwall's three update specs go: the rule is tested in `apps/pitwall/crates/pitwall-core/src/update_state.rs` and
-`apps/pitwall/crates/pitwall-server/src/updates.rs`. Debrief's `updates.spec.ts` stays because it holds the command
-names (its rule has `apps/debrief/app/src-tauri/src/updater/tests.rs`). Pitcrew's `updates-page.spec.ts` stays: the
-confirmation before "Update all" is held by the page alone.
+Pitwall's `update-banner.spec.ts` and `updates.store.spec.ts` stay: asking before a download is held by the page. Its
+`update-text.spec.ts` goes (wording); the schedule rule is tested in
+`apps/pitwall/crates/pitwall-core/src/update_state.rs`
+(`nothing_is_due_until_the_user_turns_it_on_then_the_first_run_is_immediate`,
+`weekly_and_daily_schedules_run_after_their_interval`, `a_failed_attempt_retries_after_an_hour_not_every_tick`) and
+`apps/pitwall/crates/pitwall-server/src/updates.rs`. Pitcrew's `updates-page.spec.ts` stays: the confirmation before
+"Update all" is held by the page alone.
 
 ## For a later step
 
-- Conformance checks about TypeScript that still have a subject and stay for now: C45 and C48 (dialog windows), C71 (test
-  timing), C98 (read retry opt-outs), C138 (scrollers), C154 (specs wait on a condition). C137, C139, C156 (browser tests)
-  and C140 (opt-outs of an ESLint rule) are retired.
-- Code with no user left: the planner's and the app workflows' browser leg and shard handling (`e2e`, `e2eShards`,
-  `webkit`), the `eslint-files` light command, the browser parts of the CI image (`ci-image/Dockerfile`, `verify.sh`),
-  test helpers under `ui/` and `apps/*/app/src` that only removed specs imported.
-- The pictures of the manuals stay; nothing can take them again until the GPUI kit can.
+One entry. What is left of the removed tools and still has a subject or is more than a deletion: the conformance checks
+about TypeScript (C45, C48, C71, C98, C138, C154); the planner's and the workflows' browser leg, shard and `webkit`
+handling (`e2e`, `e2eShards`); the browser parts of the CI image (`ci-image/Dockerfile`, `verify.sh`; the image is not
+rebuilt now); and rule 120, which has no subject. The pictures of the manuals stay; nothing can take them again until
+the GPUI kit can.
