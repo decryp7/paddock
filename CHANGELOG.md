@@ -340,6 +340,16 @@ Conventional Commits; one semver tag for the whole repo.
   one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
   not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
 
+### `paddock-proc` (Windows): a process that ended while a handle to it is open is `Gone` (ER-21; nightly 9578, CI run 11747)
+- The process table is a snapshot: Windows keeps an ended process listed, and openable, while any handle to it is open (Microsoft Learn,
+  "Terminating a process"), and the snapshot can lag a process whose object is already signalled. `tree::presence`, `ProcessId::presence`,
+  `presence_near`, `recorded_presence` and so `has_ended`, `confirmed_running`, `may_be_alive` and `terminate` now settle the table's look
+  with the process object (`sys::object`: one `OpenProcess`; the start time and the zero-length wait are read from that same handle, so a pid
+  handed on cannot answer for another process). Signalled or no such pid is `Gone`; a refused open (access denied) is never `Gone`
+  (`ended_when_open_fails`: only "no such pid" is an end). `has_ended_by_handle` is the same read.
+- Pitcrew: `Probe::running_runner` no longer takes a listed process whose command line could not be read for a runner once it has ended.
+- Callers checked: the install stop of `paddock-service` and Throttle's `probe::exists` waited on or read the same look; both follow.
+
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
   with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;
