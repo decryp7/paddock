@@ -4,7 +4,7 @@
 
 use super::programs::{JobPrograms, StepView, time};
 use crate::looked::Looked;
-use paddock_throttle::programs::{Answer, Fact, ReuseAnswer};
+use paddock_run::programs::{Answer, Fact, ReuseAnswer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -221,7 +221,7 @@ pub fn json(all: &[Again]) -> Value {
 mod tests {
     use super::*;
     use crate::facts;
-    use paddock_throttle::programs::{Build, MissReason, Program, Unread};
+    use paddock_run::programs::{Build, MissReason, Program, Unread};
     use std::time::Duration;
 
     fn step(title: &str, key: &str) -> StepView {

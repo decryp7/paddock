@@ -1,7 +1,7 @@
 //! Parsing never panics, on any input; masking never leaks a following secret.
 
-use paddock_throttle::mask::Secrets;
-use paddock_throttle::safe::Argv;
+use paddock_run::mask::Secrets;
+use paddock_run::safe::Argv;
 use proptest::prelude::*;
 
 proptest! {
@@ -55,23 +55,23 @@ proptest! {
 
     #[test]
     fn liveness_judgements_never_panic(pid in any::<u32>(), start in any::<u64>()) {
-        let procs = paddock_throttle::procs::FakeProcs::new();
+        let procs = paddock_run::procs::FakeProcs::new();
         procs.run(pid, start / 1_000_000);
-        use paddock_throttle::procs::RecordedStart::{Os, Unknown};
-        prop_assert!(!paddock_throttle::procs::is_gone(&procs, pid, Unknown), "a live pid without a recorded start is never gone");
-        let _ = paddock_throttle::procs::is_gone(&procs, pid, Os(start));
+        use paddock_run::procs::RecordedStart::{Os, Unknown};
+        prop_assert!(!paddock_run::procs::is_gone(&procs, pid, Unknown), "a live pid without a recorded start is never gone");
+        let _ = paddock_run::procs::is_gone(&procs, pid, Os(start));
     }
 
     #[test]
     fn the_real_process_table_never_panics_on_any_pid(pid in any::<u32>()) {
-        let _ = paddock_throttle::procs::Procs::probe(&paddock_throttle::procs::OsProcs, pid);
+        let _ = paddock_run::procs::Procs::probe(&paddock_run::procs::OsProcs, pid);
     }
 
     #[test]
     fn guard_paths_never_panic(dir in ".{0,80}") {
         let cwd = std::path::Path::new("/");
-        let _ = paddock_throttle::guard::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
-        let _ = paddock_throttle::guard::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
+        let _ = paddock_run::guard::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
+        let _ = paddock_run::guard::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
     }
 }
 
@@ -79,8 +79,8 @@ proptest! {
 fn pid_zero_and_huge_pids_are_gone_never_a_group_probe() {
     for pid in [0u32, u32::MAX, i32::MAX as u32 + 1] {
         assert_eq!(
-            paddock_throttle::procs::Procs::probe(&paddock_throttle::procs::OsProcs, pid),
-            paddock_throttle::procs::Presence::Gone,
+            paddock_run::procs::Procs::probe(&paddock_run::procs::OsProcs, pid),
+            paddock_run::procs::Presence::Gone,
             "pid {pid}"
         );
     }
@@ -90,7 +90,7 @@ fn pid_zero_and_huge_pids_are_gone_never_a_group_probe() {
 #[test]
 fn the_signal_probe_never_aims_at_a_group() {
     // kill(0, 0) would probe this process's own group and succeed; kill(-1, 0) every process we may signal
-    assert!(!paddock_throttle::probe::exists(0));
-    assert!(!paddock_throttle::probe::exists(u32::MAX));
-    assert!(paddock_throttle::probe::exists(std::process::id()));
+    assert!(!paddock_run::probe::exists(0));
+    assert!(!paddock_run::probe::exists(u32::MAX));
+    assert!(paddock_run::probe::exists(std::process::id()));
 }

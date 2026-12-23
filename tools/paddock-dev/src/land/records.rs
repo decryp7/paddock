@@ -26,7 +26,7 @@ pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<
         Ended::Stopped { .. } => ("stopped", None, head),
         Ended::AlreadyLanded { .. } | Ended::Planned { .. } => return None,
     };
-    let ended_at = paddock_throttle::timefmt::rfc3339_micros(ev.now_us());
+    let ended_at = paddock_run::timefmt::rfc3339_micros(ev.now_us());
     let (rounds, ci_runs) = ev.tally(branch);
     let hours = first_commit_at.and_then(|f| hours_between(f, &ended_at));
     Some(json!({

@@ -79,7 +79,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 
 /// The folder of this machine's run logs.
 pub(super) fn local_runs() -> std::path::PathBuf {
-    paddock_throttle::boot::config(true).0.runs_dir()
+    paddock_run::boot::config(true).0.runs_dir()
 }
 
 fn landing(a: &Args, id: &str) -> Result<Report, CliError> {

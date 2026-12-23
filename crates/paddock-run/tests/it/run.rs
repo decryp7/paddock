@@ -2,9 +2,9 @@
 //! the other "running" step is a real process (the count goes by identity).
 use crate::helpers::*;
 use paddock_proc::ProcessId;
-use paddock_throttle::exit;
-use paddock_throttle::runner::{LOW_MEMORY_MB, RunOpts, begin, run};
-use paddock_throttle::safe::Argv;
+use paddock_run::exit;
+use paddock_run::runner::{LOW_MEMORY_MB, RunOpts, begin, run};
+use paddock_run::safe::Argv;
 use std::time::{Duration, Instant};
 
 /// Plants the "running" entry of another live process (a `sleep` the test started) and returns its handle.
@@ -129,7 +129,7 @@ fn a_short_command_costs_little_more_than_the_command() {
 fn a_command_over_the_run_limit_is_ended_with_the_run_limit_code() {
     let rig = Rig::new();
     let n = rig.agent(12);
-    let args = paddock_throttle::safe::Argv::new(["sh", "-c", "sleep 30"]);
+    let args = paddock_run::safe::Argv::new(["sh", "-c", "sleep 30"]);
     let t = std::time::Instant::now();
     let code = run(
         &n.h,
@@ -152,11 +152,10 @@ fn a_nested_run_logs_its_command_without_the_values_this_machine_knows() {
     let value = ["quiet", "Harbour", "72"].concat();
     let rig = Rig::new();
     let mut cfg = rig.cfg();
-    cfg.secrets =
-        paddock_throttle::mask::Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+    cfg.secrets = paddock_run::mask::Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
     let n = rig.agent_with(12, cfg);
-    let args = paddock_throttle::safe::Argv::new(["git", "no-such-command", &value]);
-    let code = paddock_throttle::runner::run_nested(
+    let args = paddock_run::safe::Argv::new(["git", "no-such-command", &value]);
+    let code = paddock_run::runner::run_nested(
         &n.h,
         &"N".into(),
         &args,
@@ -177,11 +176,10 @@ fn a_failed_run_logs_the_end_of_its_errors_without_the_values_this_machine_knows
     let value = ["quiet", "Harbour", "72"].concat();
     let rig = Rig::new();
     let mut cfg = rig.cfg();
-    cfg.secrets =
-        paddock_throttle::mask::Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+    cfg.secrets = paddock_run::mask::Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
     let n = rig.agent_with(12, cfg);
     let say = format!("echo could not sign in as {value} >&2; exit 3");
-    let args = paddock_throttle::safe::Argv::new(["sh", "-c", &say]);
+    let args = paddock_run::safe::Argv::new(["sh", "-c", &say]);
     assert_eq!(run(&n.h, req("N"), &args, RunOpts::default(), &|| None), 3);
     let log = std::fs::read_to_string(rig.root().join("log-12.clef")).unwrap();
     assert!(log.contains("could not sign in as ***"), "{log}");

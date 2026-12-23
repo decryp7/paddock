@@ -9,7 +9,7 @@
 //! - `--file <path> --line <regex>`: until a line (appended after the wait began, or any with `--include-past`) matches;
 //! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record throttle writes as the last
 //!   line of the log (exit code, seconds, ran or hung; user decision 422), read through throttle's own reader
-//!   (`paddock_throttle::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
+//!   (`paddock_run::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
 //! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed);
 //! - `--until <RFC 3339 time>`: until that clock time (a time given in advance), read through the clock port
 //!   ([`Clock::now_unix`], user decision 358); a clock that cannot say the time is NOT MEASURED, never a pass.
@@ -798,7 +798,7 @@ impl Probe for LineProbe<'_> {
     }
 }
 
-/// Waits for the final record of a throttle run log ([`paddock_throttle::capture::RunEnd`], user decision 422). It reads only the end of
+/// Waits for the final record of a throttle run log ([`paddock_run::capture::RunEnd`], user decision 422). It reads only the end of
 /// the log, through throttle's own reader: lines that merely look like an ending (the queue's `summary`, `done rc=` and `timing`
 /// lines, a nested run's record) never end it. A record already in the log counts (it is the run's last word).
 pub struct RunEndProbe<'a> {
@@ -834,21 +834,21 @@ impl Probe for RunEndProbe<'_> {
             .files
             .read_from(&self.path, 0, 256.min(len))
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
-        if paddock_throttle::capture::writes_end_record(&String::from_utf8_lossy(&head)) == Some(false) {
+        if paddock_run::capture::writes_end_record(&String::from_utf8_lossy(&head)) == Some(false) {
             return Ok(Poll::Failed(format!(
                 "this log has no run record ({} was written by a throttle that writes none): use --file --line",
                 self.path.display()
             )));
         }
-        let from = len.saturating_sub(paddock_throttle::capture::END_TAIL_BYTES);
+        let from = len.saturating_sub(paddock_run::capture::END_TAIL_BYTES);
         let bytes = self
             .files
             .read_from(&self.path, from, len - from)
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
         let tail = String::from_utf8_lossy(&bytes);
         // The record names the log by the absolute path throttle printed; a relative spelling is tried in its absolute form too.
-        let end = paddock_throttle::capture::read_end(&tail, &self.path)
-            .or_else(|| paddock_throttle::capture::read_end(&tail, Path::new(&absolute(&self.path))));
+        let end = paddock_run::capture::read_end(&tail, &self.path)
+            .or_else(|| paddock_run::capture::read_end(&tail, Path::new(&absolute(&self.path))));
         Ok(match end {
             Some(e) => Poll::Done(format!(
                 "the throttled command ended: exit {}, {:.1} s, {}",
@@ -3147,7 +3147,7 @@ mod tests {
             "{}\nthrottle: pre-push waiting 62s: waiting behind train work\n\
              throttle: pre-push summary: exit 0, 20.9 s, ran; log {text}\n\
              throttle: pre-push done rc=0 at 02:26:34Z, ran 21s (held 21s, waited 1515s), releasing\n",
-            paddock_throttle::capture::LOG_HEADER
+            paddock_run::capture::LOG_HEADER
         );
         let mut http = FakeHttp {
             answers: vec![],
@@ -3161,7 +3161,7 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 5s"), "{}", e.message);
         // Positive control: the same log with the record as its last line ends the wait, and says how the command ended.
-        let end = paddock_throttle::capture::RunEnd {
+        let end = paddock_run::capture::RunEnd {
             exit: 7,
             seconds: 3.2,
             hung: false,
@@ -3203,7 +3203,7 @@ mod tests {
         );
         assert!(!log.contains("gave up after"), "it must not run to --max: {log}");
         // Control: the same log with the header (and no record yet) goes on to its limit; an empty log too.
-        files.put("/old.log", &format!("{}\nstill running\n", paddock_throttle::capture::LOG_HEADER));
+        files.put("/old.log", &format!("{}\nstill running\n", paddock_run::capture::LOG_HEADER));
         let (r, _) = run(&a, &files, &mut http, &[]);
         assert!(r.unwrap_err().message.starts_with("::error::wait: gave up after 5s"));
         files.put("/old.log", "");
@@ -3794,8 +3794,8 @@ mod tests {
         let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
         let text = log_path.to_string_lossy().into_owned();
         let files = FakeFiles::default();
-        files.put(&text, &format!("{}\n", paddock_throttle::capture::LOG_HEADER));
-        let end = paddock_throttle::capture::RunEnd {
+        files.put(&text, &format!("{}\n", paddock_run::capture::LOG_HEADER));
+        let end = paddock_run::capture::RunEnd {
             exit: 0,
             seconds: 1.0,
             hung: false,

@@ -1,8 +1,8 @@
 //! The troubleshooting log (rule 56): its form, the correlation id, and the time each phase took.
 
 use crate::helpers::*;
-use paddock_throttle::runner::{RunOpts, run};
-use paddock_throttle::safe::Argv;
+use paddock_run::runner::{RunOpts, run};
+use paddock_run::safe::Argv;
 
 fn json(line: &str) -> serde_json::Value {
     serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"))

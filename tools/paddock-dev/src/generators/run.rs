@@ -231,7 +231,7 @@ pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
     let text = format!("{}\n{}", o.stderr_text(), o.stdout_text());
     match o.outcome {
         paddock_proc::Outcome::Exited(status) => {
-            if heavy && status.code() == Some(paddock_throttle::exit::RUN_LIMIT) && text.contains("run limit: ") {
+            if heavy && status.code() == Some(paddock_run::exit::RUN_LIMIT) && text.contains("run limit: ") {
                 return Ran::TimedOut;
             }
             if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("throttle ") {

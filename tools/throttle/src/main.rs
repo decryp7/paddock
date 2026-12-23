@@ -1,13 +1,13 @@
 //! The `throttle` program: arguments and environment in, ports wired to the real clock, process table and load.
 
-use paddock_throttle::boot::{self, env_get};
-use paddock_throttle::cli::{self, Cli, USAGE};
-use paddock_throttle::clock::{Clock, SystemClock};
-use paddock_throttle::config::ended_names;
-use paddock_throttle::exit::{self, process_exit};
-use paddock_throttle::mask::Secrets;
-use paddock_throttle::runner::{RunOpts, announce, run};
-use paddock_throttle::session::{Request, Session};
+use paddock_run::boot::{self, env_get};
+use paddock_run::cli::{self, Cli, USAGE};
+use paddock_run::clock::{Clock, SystemClock};
+use paddock_run::config::ended_names;
+use paddock_run::exit::{self, process_exit};
+use paddock_run::mask::Secrets;
+use paddock_run::runner::{RunOpts, announce, run};
+use paddock_run::session::{Request, Session};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,17 +44,17 @@ fn main() {
 fn shim_main(tool: &'static str, argv: &[std::ffi::OsString]) -> i32 {
     let (int, term, hup) = stop_flags();
     let stop = move || exit::stop_code(int.load(Ordering::SeqCst), term.load(Ordering::SeqCst), hup.load(Ordering::SeqCst));
-    paddock_shim::run(tool, &argv[0], &argv[1..], &stop)
+    paddock_run::front::run(tool, &argv[0], &argv[1..], &stop)
 }
 
 /// `throttle shims install <dir>`: one line per tool, and a non-zero exit when one was refused.
 fn shims_install(dir: &str) -> i32 {
-    use paddock_shim::install::{Installed, install};
+    use paddock_run::front::install::{Installed, install};
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
         .unwrap_or_default();
     let mut refused = false;
-    for (name, r) in install(std::path::Path::new(dir), &exe, paddock_shim::SHIMMED) {
+    for (name, r) in install(std::path::Path::new(dir), &exe, paddock_run::front::SHIMMED) {
         match r {
             Installed::Made(p) => println!("{name}: linked {}", p.display()),
             Installed::Present(p) => println!("{name}: already {}", p.display()),
@@ -69,7 +69,7 @@ fn shims_install(dir: &str) -> i32 {
 
 fn real_main() -> i32 {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if let Some(tool) = paddock_shim::called_as(argv.first().map(|a| a.as_os_str())) {
+    if let Some(tool) = paddock_run::front::called_as(argv.first().map(|a| a.as_os_str())) {
         return shim_main(tool, &argv);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -134,7 +134,7 @@ fn real_main() -> i32 {
     let h: Session = boot::session(cfg, &warnings, &run_id, "throttle");
     match parsed {
         Cli::QuietReport => {
-            for line in paddock_throttle::quiet::read_report(&h.cfg.runs_dir()).lines() {
+            for line in paddock_run::quiet::read_report(&h.cfg.runs_dir()).lines() {
                 println!("{line}");
             }
             0
@@ -143,7 +143,7 @@ fn real_main() -> i32 {
             let cwd = std::env::current_dir().unwrap_or_default();
             let home = env_get("HOME").or_else(|| env_get("USERPROFILE")).map(PathBuf::from);
             if !h.cfg.allow_home_target {
-                let mut dirs = paddock_throttle::guard::build_dirs(
+                let mut dirs = paddock_run::guard::build_dirs(
                     env_get("CARGO_TARGET_DIR").as_deref(),
                     env_get("CARGO_BUILD_TARGET_DIR").as_deref(),
                     &r.command,
@@ -151,15 +151,15 @@ fn real_main() -> i32 {
                 let cargo_home = env_get("CARGO_HOME")
                     .map(PathBuf::from)
                     .or_else(|| home.as_ref().map(|p| p.join(".cargo")));
-                dirs.extend(paddock_throttle::guard::config_target_dirs(&cwd, cargo_home.as_deref()));
-                if let Some(v) = paddock_throttle::guard::violation(&dirs, home.as_deref(), &cwd) {
+                dirs.extend(paddock_run::guard::config_target_dirs(&cwd, cargo_home.as_deref()));
+                if let Some(v) = paddock_run::guard::violation(&dirs, home.as_deref(), &cwd) {
                     let hint =
                         env_get("THROTTLE_BUILD_ROOT_HINT").unwrap_or_else(|| "a folder outside your home, e.g. on a work disk".into());
                     eprintln!("ER-14: build dir inside ~ ({v}); use {hint} (THROTTLE_ALLOW_HOME_TARGET=1 overrides)");
                     h.log.warn(
                         "throttle.guard",
                         "refused: build dir inside the home folder",
-                        &[("Dir", paddock_throttle::log::Field::from(h.own(&v)))],
+                        &[("Dir", paddock_run::log::Field::from(h.own(&v)))],
                     );
                     announce(
                         &h.cfg.secrets,
@@ -172,7 +172,7 @@ fn real_main() -> i32 {
                     return exit::REFUSED;
                 }
             }
-            let command = paddock_throttle::safe::Argv::new(r.command.iter().cloned());
+            let command = paddock_run::safe::Argv::new(r.command.iter().cloned());
             let req = Request::new(&h.cfg, &r.name, &cwd, &command, env_get("THROTTLE_ROW").as_deref());
             if !r.without_effect.is_empty() {
                 (h.say)(&format!(
@@ -186,18 +186,18 @@ fn real_main() -> i32 {
                 low: r.low,
                 run_max: r.run_max.map(std::time::Duration::from_secs_f64),
                 // The flag wins over THROTTLE_STALL; with neither, the class default of the command applies (decision 411).
-                stall: paddock_throttle::quiet::resolve(
+                stall: paddock_run::quiet::resolve(
                     match r.stall {
-                        Some(0.0) => paddock_throttle::quiet::Stall::Off,
-                        Some(s) => paddock_throttle::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
+                        Some(0.0) => paddock_run::quiet::Stall::Off,
+                        Some(s) => paddock_run::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
                         None => h.cfg.stall,
                     },
-                    paddock_throttle::quiet::classify(command.raw()),
+                    paddock_run::quiet::classify(command.raw()),
                 ),
             };
             // Inside another run (THROTTLE_HELD from a live one): a part of that step.
-            if let Some(outer) = paddock_throttle::runner::held_by(&h, env_get(paddock_throttle::runner::HELD_VAR).as_deref()) {
-                return paddock_throttle::runner::run_nested(&h, &req.name, &command, opts, &stop, &outer);
+            if let Some(outer) = paddock_run::runner::held_by(&h, env_get(paddock_run::runner::HELD_VAR).as_deref()) {
+                return paddock_run::runner::run_nested(&h, &req.name, &command, opts, &stop, &outer);
             }
             run(&h, req, &command, opts, &stop)
         }

@@ -1,4 +1,4 @@
-//! What the programs of a job did, from the records the launcher wrote ([`paddock_throttle::programs`]): the view behind
+//! What the programs of a job did, from the records the launcher wrote ([`paddock_run::programs`]): the view behind
 //! `./dev runs log --program`. Pure: an artifact's bytes go in, steps come out. A step whose record is not whole keeps what was read and says
 //! what is missing; a number nobody could read is "not measured", never 0 (ER-33).
 
@@ -6,8 +6,8 @@ use super::model::{Micros, human};
 use super::reused;
 use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
-use paddock_throttle::programs::read::{RunRecord, read_step};
-use paddock_throttle::programs::{End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Span, Unread};
+use paddock_run::programs::read::{RunRecord, read_step};
+use paddock_run::programs::{End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Span, Unread};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 

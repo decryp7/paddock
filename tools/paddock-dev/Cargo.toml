@@ -63,7 +63,7 @@ paddock-net = { path = "../../crates/paddock-net", default-features = false }
 paddock-repo-graph = { path = "../../crates/paddock-repo-graph", features = ["git-history", "cargo-metadata", "content"] }
 paddock-slots = { path = "../../crates/paddock-slots" }
 # pre_push: the queue status channel a row's `./dev` child writes when it queues for a slot (`status`, one definition for writer and reader, ER-22).
-paddock-throttle = { path = "../../crates/paddock-throttle" }
+paddock-run = { path = "../../crates/paddock-run" }
 yaml-rust2 = "0.13"
 # svg-drift: its scratch export folder, removed on every exit
 tempfile = "3"

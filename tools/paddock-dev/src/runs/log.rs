@@ -20,8 +20,8 @@ use crate::ci_runs::{
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::looked::Looked;
-use paddock_throttle::capture::logs_of;
-use paddock_throttle::timefmt::{rfc3339_micros, stamp_text};
+use paddock_run::capture::logs_of;
+use paddock_run::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -482,7 +482,7 @@ fn ended_badly(s: &programs::StepView) -> Option<String> {
     let Some(end) = &s.end else {
         return Some(format!("{}: its end is not in the record", s.title));
     };
-    if matches!(end.outcome, paddock_throttle::programs::Outcome::Ok) {
+    if matches!(end.outcome, paddock_run::programs::Outcome::Ok) {
         return None;
     }
     let quiet = end.used.longest_quiet_ms.ok().filter(|ms| *ms >= 60_000);

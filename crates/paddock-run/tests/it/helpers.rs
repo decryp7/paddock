@@ -1,12 +1,12 @@
 //! A made-up machine: a clock that only moves when told to, a process table and a load made by hand. The files are real, in a temp folder.
 #![allow(dead_code)]
 
-use paddock_throttle::clock::{Clock, FakeClock};
-use paddock_throttle::config::Config;
-use paddock_throttle::log::Logger;
-use paddock_throttle::machine::FakeLoad;
-use paddock_throttle::procs::FakeProcs;
-use paddock_throttle::session::{Request, Session};
+use paddock_run::clock::{Clock, FakeClock};
+use paddock_run::config::Config;
+use paddock_run::log::Logger;
+use paddock_run::machine::FakeLoad;
+use paddock_run::procs::FakeProcs;
+use paddock_run::session::{Request, Session};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +46,7 @@ impl Rig {
     }
 
     pub fn cfg(&self) -> Config {
-        let (mut c, _) = Config::from_env(&|_| None, &paddock_throttle::places::Host::none());
+        let (mut c, _) = Config::from_env(&|_| None, &paddock_run::places::Host::none());
         c.root = self.root().to_path_buf();
         c
     }

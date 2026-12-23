@@ -1,7 +1,7 @@
 //! What a command line and a text look like once they are kept, and the reader of cargo's build folder.
 use crate::helpers::*;
-use paddock_throttle::mask::Secrets;
-use paddock_throttle::safe::Argv;
+use paddock_run::mask::Secrets;
+use paddock_run::safe::Argv;
 use std::fs;
 
 fn args(v: &[&str]) -> String {
@@ -84,7 +84,7 @@ fn masking_free_text() {
 
 #[test]
 fn guard_config_reader() {
-    use paddock_throttle::guard::{config_target_dirs, target_dir_in};
+    use paddock_run::guard::{config_target_dirs, target_dir_in};
     assert_eq!(
         target_dir_in("[build]\njobs = 2\ntarget-dir = \"/x/y\" # c\n").as_deref(),
         Some("/x/y")

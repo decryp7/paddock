@@ -4,7 +4,7 @@ use crate::cmd::{Flow, Io};
 use crate::runs::watch::{self, View, Watcher};
 use crate::wait::CurlHttp;
 use paddock_cli::Report;
-use paddock_throttle::clock::{Clock, SystemClock};
+use paddock_run::clock::{Clock, SystemClock};
 use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).

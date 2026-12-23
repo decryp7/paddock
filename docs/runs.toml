@@ -16,7 +16,7 @@ mode = "report"
 # Measured 2026-12-23 on 4,355 local steps since 2026-12-15 (docs/benchmarks.md, "Longest silence of a heavy step"): 17 were silent for
 # over 5 minutes and 15 of them ended well, the longest after 750 s. The limit was 15 minutes then, and two steps that only waited for
 # cargo's lock were ended at 901 s: the longest silence is not known.
-# Until the judge runs, throttle's own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-throttle/src/quiet.rs.
+# Until the judge runs, throttle's own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-run/src/quiet.rs.
 step_silence_min = 30
 # Tests: not measured yet. 15 is the limit the test runner has today (C114).
 test_silence_min = 15

@@ -19,7 +19,7 @@ use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
-use paddock_throttle::programs::{Event, Line, Span, read};
+use paddock_run::programs::{Event, Line, Span, read};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 

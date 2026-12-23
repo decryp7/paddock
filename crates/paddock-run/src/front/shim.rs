@@ -1,19 +1,19 @@
 //! One shim run: decide, run the real tool with the same arguments and streams, report events.
 
-use crate::event::{RunEvent, Sinks};
-use crate::project::{self, Project};
-use crate::resolve::{Own, find_real};
-use crate::sinks::{RunLogSink, StallReport};
+use crate::boot::{self, env_get};
+use crate::clock::{Clock, SystemClock};
+use crate::exit::{self, describe_exit};
+use crate::front::event::{RunEvent, Sinks};
+use crate::front::project::{self, Project};
+use crate::front::resolve::{Own, find_real};
+use crate::front::sinks::{RunLogSink, StallReport};
+use crate::hang::{HangWatch, Verdict};
+use crate::launch::TURN;
+use crate::log::Field;
+use crate::procs::OsProcs;
+use crate::runner::{HELD_VAR, Stop, begin, held_by_procs};
+use crate::session::{Request, Session};
 use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
-use paddock_throttle::boot::{self, env_get};
-use paddock_throttle::clock::{Clock, SystemClock};
-use paddock_throttle::exit::{self, describe_exit};
-use paddock_throttle::hang::{HangWatch, Verdict};
-use paddock_throttle::launch::TURN;
-use paddock_throttle::log::Field;
-use paddock_throttle::procs::OsProcs;
-use paddock_throttle::runner::{HELD_VAR, Stop, begin, held_by_procs};
-use paddock_throttle::session::{Request, Session};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -152,7 +152,7 @@ fn supervised(
     // The record names the tool and the project, never the arguments (ER-27).
     let req = Request {
         name: tool.into(),
-        cwd: h.own(&paddock_throttle::timefmt::oneline(&cwd.to_string_lossy())),
+        cwd: h.own(&crate::timefmt::oneline(&cwd.to_string_lossy())),
         cmdline: tool.into(),
         row: None,
     };
@@ -172,7 +172,7 @@ fn supervised(
 
     let mut cmd = command(real);
     cmd.args(args);
-    cmd.env(paddock_throttle::programs::RUN_ID_VAR, &run_id);
+    cmd.env(crate::programs::RUN_ID_VAR, &run_id);
     cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
     // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
     cmd.stdin(Stdio::inherit())

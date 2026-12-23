@@ -920,13 +920,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "paddock-shim"
+name = "paddock-run"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
+ "libc",
  "paddock-env",
  "paddock-proc",
- "paddock-throttle",
  "paddock-workspace-hack",
+ "serde_json",
+ "sysinfo",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -949,20 +953,6 @@ dependencies = [
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",
-]
-
-[[package]]
-name = "paddock-throttle"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "libc",
- "paddock-env",
- "paddock-proc",
- "paddock-workspace-hack",
- "serde_json",
- "sysinfo",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1435,10 +1425,9 @@ dependencies = [
  "ctrlc",
  "paddock-env",
  "paddock-proc",
- "paddock-shim",
+ "paddock-run",
  "paddock-testkit",
  "paddock-testkit-start",
- "paddock-throttle",
  "serde_json",
  "signal-hook",
  "tempfile",

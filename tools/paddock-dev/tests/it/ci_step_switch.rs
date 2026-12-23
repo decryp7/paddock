@@ -1,11 +1,11 @@
-//! Where a CI job may record its steps (`DEVKIT_RECORD`, `paddock_throttle::launch`). A release never does, and neither does a job that
+//! Where a CI job may record its steps (`DEVKIT_RECORD`, `paddock_run::launch`). A release never does, and neither does a job that
 //! holds a secret which publishes or signs: there the launcher only starts the command, so nothing new stands between that secret and what
 //! it signs. Read from the parsed workflows, never by text matching.
 #![allow(clippy::unwrap_used)]
 
 use crate::job_credentials::words_of;
 use crate::workflow_steps::{actions, parse, workflows};
-use paddock_throttle::programs::RECORD_VAR;
+use paddock_run::programs::RECORD_VAR;
 use std::collections::BTreeSet;
 use yaml_rust2::Yaml;
 

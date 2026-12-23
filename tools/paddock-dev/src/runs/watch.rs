@@ -8,10 +8,10 @@ use crate::ci_runs::client::{Client, JobTimes, RunInfo};
 use crate::log_text::plain;
 use crate::looked::Looked;
 use paddock_proc::ProcessId;
-use paddock_throttle::capture::{Found, record_of, running};
-use paddock_throttle::launch::{LocalFacts, read_local};
-use paddock_throttle::programs::{Event, Line};
-use paddock_throttle::timefmt::parse_rfc3339_micros;
+use paddock_run::capture::{Found, record_of, running};
+use paddock_run::launch::{LocalFacts, read_local};
+use paddock_run::programs::{Event, Line};
+use paddock_run::timefmt::parse_rfc3339_micros;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -160,7 +160,7 @@ fn tail(log: &Path) -> (Option<(Micros, String)>, String) {
     let Ok((at, head, end)) = read() else {
         return (None, String::new());
     };
-    let run = paddock_throttle::capture::run_of(&head).unwrap_or("").to_string();
+    let run = paddock_run::capture::run_of(&head).unwrap_or("").to_string();
     // The log's own first two lines are nothing the command said.
     let own = |l: &&str| l.starts_with("throttle: run");
     let last = end.lines().rev().find(|l| !l.trim().is_empty() && !own(l));

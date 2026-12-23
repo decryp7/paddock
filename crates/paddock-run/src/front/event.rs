@@ -10,7 +10,7 @@ pub enum RunEvent<'a> {
     Started {
         /// The tool, as called (`cargo`).
         tool: &'a str,
-        /// The project the run belongs to ([`crate::project`]).
+        /// The project the run belongs to ([`crate::front::project`]).
         project: &'a str,
         /// Epoch microseconds.
         start_us: u64,

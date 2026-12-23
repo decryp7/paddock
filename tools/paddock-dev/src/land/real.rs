@@ -371,7 +371,7 @@ impl Real {
             .env("GCM_INTERACTIVE", "never");
         // What it starts belongs to this landing: the local logs of the push check's rows carry the id, and `runs log` finds them by it.
         if let Some(id) = self.logs.file_name() {
-            cmd.env(paddock_throttle::programs::RUN_ID_VAR, id);
+            cmd.env(paddock_run::programs::RUN_ID_VAR, id);
         }
         if !self.quiet {
             eprintln!(

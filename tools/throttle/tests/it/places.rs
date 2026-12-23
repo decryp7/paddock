@@ -4,8 +4,8 @@
 
 use crate::procutil::*;
 use paddock_env::Os;
-use paddock_throttle::config::Config;
-use paddock_throttle::places::Host;
+use paddock_run::config::Config;
+use paddock_run::places::Host;
 use std::fs;
 use std::path::{Path, PathBuf};
 

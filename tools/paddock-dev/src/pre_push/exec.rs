@@ -1096,7 +1096,7 @@ impl RealExec {
         // How the run ended, typed: hung and the run limit are read from this record.
         if gate.heavy {
             call = call.env(
-                paddock_throttle::capture::END_FILE_VAR,
+                paddock_run::capture::END_FILE_VAR,
                 self.end_file(gate).to_string_lossy().to_string(),
             );
         }
@@ -1432,7 +1432,7 @@ impl Exec for RealExec {
         let mut timing = None;
         if gate.heavy {
             // The typed end of the run (`THROTTLE_END_FILE`): there is none for a row that is not ours.
-            let end = paddock_throttle::capture::read_end_of(&self.end_file(gate));
+            let end = paddock_run::capture::read_end_of(&self.end_file(gate));
             timing = end.as_ref().map(|e| Timing {
                 queued: 0.0,
                 ran: e.seconds,
@@ -2708,11 +2708,11 @@ mod tests {
         }
 
         /// The end is read from the typed end record the row's
-        /// `THROTTLE_END_FILE` names (`paddock_throttle::capture::RunEnd`, written by the real tool: `tools/throttle` tests/it/no_queue.rs).
+        /// `THROTTLE_END_FILE` names (`paddock_run::capture::RunEnd`, written by the real tool: `tools/throttle` tests/it/no_queue.rs).
         /// The gate here writes it with the same writer. Controls: the same exit codes without a record are the row's own failure.
         #[test]
         fn a_hung_or_capped_row_is_read_from_the_end_record() {
-            use paddock_throttle::capture::RunEnd;
+            use paddock_run::capture::RunEnd;
             let d = tempfile::tempdir().unwrap();
             let ex = repo_with_fake_cargo(d.path(), true);
             let end_path = |g: &Gate| ex.logs.join(format!("{}.end", log_name(&g.id)));

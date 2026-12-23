@@ -1,9 +1,9 @@
 //! The clean-up of the run logs against a run in another process, on every system: the log of one that lives is held there by a lock (Unix) or
 //! by how the file is open (Windows), and only a second process shows that.
 
+use paddock_run::capture::{Keep, RunLog, clean, record_of, running};
+use paddock_run::mask::Secrets;
 use paddock_testkit::TestCommand;
-use paddock_throttle::capture::{Keep, RunLog, clean, record_of, running};
-use paddock_throttle::mask::Secrets;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;

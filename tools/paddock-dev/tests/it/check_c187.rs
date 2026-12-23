@@ -282,7 +282,7 @@ mod scan_shapes {
 
     /// Removal by age alone (user, 2026-12-02, in chat, decision 217): the delete sits in the branch of an `if` whose condition reads an
     /// age and no process, so the judgement elsewhere in the function is not what the delete rests on. The first branch is the shape of
-    /// the two `queue` branches of `paddock-throttle` (a stale `.tmp` file, an unreadable ticket) that were false alarms.
+    /// the two `queue` branches of `paddock-run` (a stale `.tmp` file, an unreadable ticket) that were false alarms.
     const AGE_ONLY: &str = "fn queue(&self) {\n    for f in files {\n        if self.age_of(&f).is_some_and(|a| a >= self.limit) {\n            let _ = self.store.remove_file(&f);\n            continue;\n        }\n        if !t.pid.is_some_and(|p| pid_alive(&*self.procs, p, ep)) {\n            let _ = self.store.remove_file(&f);\n        }\n    }\n}\n";
 
     #[test]
