@@ -15,6 +15,37 @@ use paddock_ci_config::settings::{PADDOCK_INTERNAL_TMP_ROOT, PADDOCK_JOB_TEMP, P
 use std::io::Write;
 use std::path::Path;
 
+/// What Git's bash on a Windows host holds as `/tmp` (`cygpath -w /tmp`), asked once, bounded. `None` when bash cannot be asked.
+fn bash_tmp() -> Option<String> {
+    let mut cmd = paddock_proc::command(Path::new("bash"));
+    cmd.args(["-c", "cygpath -w /tmp"]);
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(20))).ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
+    (!line.is_empty()).then_some(line)
+}
+
+/// The line to print about Git bash's `/tmp` on a Windows host, if any (run 11848, ER-27). Git's bash keeps one `/tmp` for every bash of the
+/// user's session, taken from the first job that started a bash; the runner deletes that job's folder when the job ends, and then every
+/// bash of the jobs still running prints `could not find /tmp, please create!`, also into the data of a test that reads `2>&1`.
+/// `mount` cannot change it (measured on the runner: "Operation not permitted"), so the line names the folder and the next step.
+fn bash_tmp_note(bash_tmp: Option<&str>, exists: bool, job_tmp: &str) -> Option<String> {
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let t = bash_tmp?;
+    if norm(t) == norm(job_tmp) {
+        return None;
+    }
+    Some(if exists {
+        format!(
+            "job-tmpdir: Git bash's /tmp is {t}, the folder of another job, not {job_tmp}; it goes with that job and every bash still running here then prints \"could not find /tmp\""
+        )
+    } else {
+        format!(
+            "::warning::job-tmpdir: Git bash's /tmp is {t}, which does not exist (the folder of a job that ended), so every bash here prints \"bash.exe: warning: could not find /tmp, please create!\" (run 11848). \
+             Next step: give Git bash a stable /tmp on this runner with one line in its etc\\fstab, `<a folder that stays> /tmp ntfs binary,noacl,posix=0 0 0`; `mount` cannot do it"
+        )
+    })
+}
+
 fn die(msg: impl AsRef<str>) -> Stop {
     Stop::die_as("job-tmpdir", msg)
 }
@@ -205,6 +236,11 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             ],
         )?;
         io.say(format!("job-tmpdir: temp folders in {t}"));
+        let asked = bash_tmp();
+        let exists = asked.as_deref().is_some_and(|p| Path::new(p).is_dir());
+        if let Some(note) = bash_tmp_note(asked.as_deref(), exists, &native) {
+            io.say(note);
+        }
         return Ok(());
     }
     let mut t = t;
@@ -388,6 +424,25 @@ pub fn command(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
 mod tests {
     use super::*;
     use crate::ci_isolation::testkit::{ctx, go};
+
+    #[test]
+    fn a_bash_tmp_that_points_to_a_missing_folder_or_to_another_job_is_said_with_the_next_step() {
+        // Run 11848: the first job on the host ended, its folder was deleted, and every bash of the other jobs said "could not find /tmp".
+        let missing = bash_tmp_note(Some(r"C:\gitea-runner\work\a\tmp"), false, r"C:\gitea-runner\work\b\tmp").unwrap();
+        assert!(
+            missing.starts_with("::warning::job-tmpdir: ") && missing.contains(r"C:\gitea-runner\work\a\tmp"),
+            "{missing}"
+        );
+        assert!(missing.contains("fstab") && missing.contains("could not find /tmp"), "{missing}");
+        let other = bash_tmp_note(Some(r"C:\gitea-runner\work\a\tmp"), true, r"C:\gitea-runner\work\b\tmp").unwrap();
+        assert!(other.contains("another job") && !other.starts_with("::warning::"), "{other}");
+        // This job's own folder, a bash that could not be asked: nothing to say.
+        assert_eq!(
+            bash_tmp_note(Some(r"c:/gitea-runner/work/b/tmp/"), true, r"C:\gitea-runner\work\b\tmp"),
+            None
+        );
+        assert_eq!(bash_tmp_note(None, false, r"C:\gitea-runner\work\b\tmp"), None);
+    }
 
     fn job(d: &Path) -> (String, String, String) {
         let temp = d.join("work/0123456789abcdef/tmp");

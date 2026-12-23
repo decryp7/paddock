@@ -103,6 +103,20 @@ cmd_setup() {
       echo "TEMP=$native"
     } >> "${GITHUB_ENV:?GITHUB_ENV is not set}"
     echo "job-tmpdir: temp folders in $t" >&2
+    # Git's bash keeps one /tmp for every bash of the user's session, from the first job that started one; the runner deletes that job's
+    # folder when it ends and every bash still running prints "could not find /tmp" (run 11848). `mount` cannot change it (measured:
+    # "Operation not permitted"), so say what it is and the next step (tools/paddock-dev/src/ci_isolation/tmpdir.rs, bash_tmp_note).
+    if command -v cygpath >/dev/null 2>&1; then
+      local bt
+      bt="$(cygpath -w /tmp 2>/dev/null | head -n 1 | tr -d '\r')" || bt=""
+      if [ -n "$bt" ] && [ "$(cygpath -u "$bt" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$mixed" | tr 'A-Z' 'a-z')" ] && [ "$(printf '%s' "$bt" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$native" | tr 'A-Z' 'a-z')" ]; then
+        if [ -d /tmp ]; then
+          echo "job-tmpdir: Git bash's /tmp is $bt, the folder of another job, not $native; it goes with that job and every bash still running here then prints \"could not find /tmp\"" >&2
+        else
+          echo "::warning::job-tmpdir: Git bash's /tmp is $bt, which does not exist (the folder of a job that ended), so every bash here prints \"bash.exe: warning: could not find /tmp, please create!\" (run 11848). Next step: give Git bash a stable /tmp on this runner with one line in its etc\\fstab, \`<a folder that stays> /tmp ntfs binary,noacl,posix=0 0 0\`; \`mount\` cannot do it" >&2
+        fi
+      fi
+    fi
     return 0
   fi
   if [ "${RUNNER_OS:-}" = macOS ] && volume_is_external "$t"; then
