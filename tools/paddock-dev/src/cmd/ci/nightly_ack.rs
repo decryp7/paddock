@@ -10,11 +10,17 @@ pub const ORDER: u32 = 530;
 /// pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The red job, as the nightly run names it (quote it: `"crate (windows-latest)"`).
-    job: String,
+    /// The red job, as the nightly run names it (quote it: `"crate (windows-latest)"`). Not given with `--unmeasured`.
+    #[arg(required_unless_present = "unmeasured")]
+    job: Option<String>,
+    /// A night that cannot be judged (its run cannot be read, it ran before the rule, its records are unreadable) stops every landing with
+    /// no other way out: this records WHY, for the run named by `--run` and for that run only (decision 932 of 2026-12-23). The record is
+    /// logged here and read by the hold; a later night is judged again.
+    #[arg(long, value_name = "WHY", conflicts_with_all = ["fix_branch", "commit"])]
+    unmeasured: Option<String>,
     /// The pushed branch that fixes it (`refs/remotes/origin/<branch>` must exist: run `git fetch origin` after pushing). Its commit is
     /// what is recorded; the hold is lifted for the job until that commit is on main, and counts the job fixed then.
-    #[arg(long, required_unless_present = "commit")]
+    #[arg(long, required_unless_present_any = ["commit", "unmeasured"])]
     fix_branch: Option<String>,
     /// The fix's commit, for a fix that already landed and whose branch is gone (or to pin a branch's commit): the hold counts the job
     /// fixed once this commit is an ancestor of `origin/main`.
@@ -40,6 +46,24 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 fn execute(a: &Args) -> Result<Report, CliError> {
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
     let root = find_root(&cwd).unwrap_or(cwd);
+    if let Some(why) = &a.unmeasured {
+        let Some(run) = a.run else {
+            return Err(CliError::failure("--unmeasured needs --run <id>: the one night it is for.".to_string())
+                .with_hint("Name the run the landing's hold printed."));
+        };
+        let state = crate::git::state_dir(&root);
+        return match nightly_hold::record_unmeasured(&state, run, why) {
+            Ok(()) => Ok(Report::new(
+                serde_json::json!({"run": run, "unmeasured": why}),
+                format!(
+                    "recorded: nightly run {run} may go though it cannot be judged ({}), for that run only: {why}",
+                    nightly_hold::unmeasured_path(&state).display()
+                ),
+            )),
+            Err(e) => Err(CliError::failure(e).with_hint("Say why in one line and record it again.")),
+        };
+    }
+    let job = a.job.clone().unwrap_or_default();
     let ack = match nightly_hold::resolve_ack(&root, a.fix_branch.as_deref(), a.commit.as_deref()) {
         Ok(ack) => ack,
         Err(why) => return Err(CliError::failure(why).with_hint("Fix the argument and record it again.")),
@@ -49,14 +73,14 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Err(r) => return Ok(r),
     };
     let state = crate::git::state_dir(&root);
-    match nightly_hold::record_ack(&state, "nightly", &n, &a.job, &ack) {
+    match nightly_hold::record_ack(&state, "nightly", &n, &job, &ack) {
         Ok(()) => Ok(Report::new(
-            serde_json::json!({"run": n.run, "job": a.job, "fix_branch": ack.branch, "commit": ack.commit}),
+            serde_json::json!({"run": n.run, "job": job, "fix_branch": ack.branch, "commit": ack.commit}),
             format!(
                 "recorded {} ({}) as the fix of {:?} of nightly run {} ({})",
                 ack.branch.as_deref().unwrap_or("no branch"),
                 ack.commit.as_deref().map_or("no commit", |c| c.get(..10).unwrap_or(c)),
-                a.job,
+                job,
                 n.run,
                 nightly_hold::ack_path(&state, "nightly").display()
             ),

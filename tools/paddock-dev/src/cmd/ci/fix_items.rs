@@ -150,10 +150,38 @@ fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict:
 
 /// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
 fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
-    match nightly_of(a.run, &a.server, &a.repo) {
-        Ok(n) => file_red_jobs(&root_of(a), &n),
+    // Whatever the night says, a report-only marker past its end is filed (decision 932 of 2026-12-23), so nothing waits unseen.
+    let root = root_of(a);
+    let late = file_overdue_markers(&root);
+    let report = match nightly_of(a.run, &a.server, &a.repo) {
+        Ok(n) => file_red_jobs(&root, &n),
         Err(r) => Ok(r),
+    }?;
+    Ok(match late {
+        Some(text) => Report { text: format!("{}\n{text}", report.text), ..report },
+        None => report,
+    })
+}
+
+/// The report-only markers past their end ([`crate::ci_runs::report_only::overdue`]) as fix items in the lessons file of `root`, once each:
+/// the line to print, `None` when none is late.
+fn file_overdue_markers(root: &std::path::Path) -> Option<String> {
+    use crate::ci_runs::report_only;
+    let today = crate::check::today_utc().parse().ok()?;
+    let (markers, _) = report_only::scan(root);
+    let late = report_only::overdue(&markers, today);
+    if late.is_empty() {
+        return None;
     }
+    let file = root.join(crate::registers::LESSONS);
+    let text = std::fs::read_to_string(&file).ok()?;
+    let added = report_only::add_to_lessons(&text, &late, today).map(|updated| std::fs::write(&file, updated).is_ok());
+    Some(format!(
+        "{} report-only marker(s) past their end ({}): {}",
+        late.len(),
+        if added == Some(true) { "filed as fix items" } else { "already filed" },
+        late.iter().map(|m| format!("{}:{}", m.file, m.line)).collect::<Vec<_>>().join(", ")
+    ))
 }
 
 /// `ci fix-items --weekly`: the same for this week's runs of the inactive apps.
@@ -316,6 +344,7 @@ mod tests {
             sha: "b3c254a2d0000000000000000000000000000000".into(),
             red,
             not_tested: Vec::new(),
+            created_ms: None,
         };
         let red = nightly_hold::RedJob {
             job: "Dyno / app dyno (macos-latest)".into(),

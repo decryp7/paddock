@@ -39,6 +39,7 @@ pub mod remote_rows;
 pub mod remote_split;
 #[cfg(test)]
 mod replay;
+pub mod report_only;
 pub mod reservation;
 pub mod results;
 pub mod results_adapt;
@@ -195,13 +196,20 @@ pub fn bundles_cover(server: &str, repo: &str, workflow: &str, run: u64, sha: &s
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
 /// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
 pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
+    let apps = dispatch_guards::apps_in(root);
     let latest = match token() {
-        Err(_) => Err("GITEA_TOKEN is not set, so the runs cannot be read".to_string()),
-        Ok(token) => {
-            let mut http = CurlHttp;
-            let mut client = Client::new(&mut http, server, repo, &token);
-            nightly_hold::latest(&mut client)
-        }
+        Err(_) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
+        Ok(token) => match dispatch_guards::demos_in(root) {
+            Err(e) => Err(nightly_hold::Unread::of(format!("the demo apps cannot be read: {e}"))),
+            Ok(demos) => {
+                let mut http = CurlHttp;
+                let mut client = Client::new(&mut http, server, repo, &token);
+                let mut answered = |sha: &str| {
+                    dispatch_guards::answered_at_remote(&mut CurlHttp, server, repo, &token, sha, &apps, &demos)
+                };
+                nightly_hold::latest_for_hold(&mut client, &apps, &mut answered)
+            }
+        },
     };
     let state = crate::git::state_dir(root);
     nightly_hold::judge(
@@ -209,6 +217,7 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
         &mut |sha| nightly_hold::has_rule(root, sha),
         &mut || nightly_hold::read_acks(&state, "nightly"),
         &mut |commit, sha| nightly_hold::in_tree(root, commit, sha),
+        &mut || nightly_hold::read_unmeasured(&state),
     )
 }
 

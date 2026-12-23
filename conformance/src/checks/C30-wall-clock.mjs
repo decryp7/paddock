@@ -21,6 +21,7 @@ import { error, warn } from '../finding.mjs';
 import { parseAllowList, readAllowList } from '../util/allow-list.mjs';
 
 /** Whether an unlisted site and the allow list's growth are errors (the user's decision of 2026-11-18, after the list is on main). */
+// report-only: since 2026-12-23 until 2027-01-06 -- 17 unlisted wall-clock sites and 12 stale allow entries are fixed or listed with the user's approval, then this is true
 export const BLOCKING = false;
 /** The allow list of today's sites. */
 export const ALLOW = 'conformance/c30-allow.json';

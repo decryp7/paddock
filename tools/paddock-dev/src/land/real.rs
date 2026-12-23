@@ -1117,14 +1117,10 @@ impl Ports for Real {
     }
 
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
-        let git = crate::git::Git::new(&self.root);
-        let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
-        eprintln!(
-            "land: {} and the commits it differs from only by merges of main: {}",
-            &to[..9.min(to.len())],
-            chain.iter().map(|c| &c[..9.min(c.len())]).collect::<Vec<_>>().join(" ")
-        );
-        Ok(chain.iter().any(|c| c == from))
+        // The one answer, shared with the failed-first guard: the guard must let a full run go that this skips the round for.
+        let held = crate::ci_runs::dispatch_guards::only_main_merges(&self.root, from, to)?;
+        eprintln!("land: {}", held.as_deref().unwrap_or("the branch changed something of its own"));
+        Ok(held.is_some())
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {

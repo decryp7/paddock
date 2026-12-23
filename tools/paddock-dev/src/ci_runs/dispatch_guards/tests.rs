@@ -691,3 +691,53 @@ fn the_live_demos_are_the_two_reference_apps() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert_eq!(demos_in(&root), Ok(["shell-demo", "workbench-demo"].map(String::from).into()));
 }
+
+/// Decision 932 of 2026-12-23 (five landings of 22 December, red runs 11585, 11612, 11614, 11652, 11655, each printed "would refuse"):
+/// `./dev land` skips the failed-only round when the head differs from the red run's commit only by merges of main, so the guard must let
+/// that full run go, by the same function. Positive control: a commit of the branch's own after the red run is still refused.
+#[test]
+fn a_head_that_differs_from_the_red_run_only_by_merges_of_main_is_let_go_by_the_guard_land_uses() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let o = crate::git_env::git()
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["checkout", "-qb", "fix/x"]);
+    std::fs::write(root.join("b.txt"), "own\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "fix: own"]);
+    let red = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    std::fs::write(root.join("c.txt"), "main moves\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "chore: main moves"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["checkout", "-q", "fix/x"]);
+    git(&["merge", "-q", "--no-ff", "-m", "Merge origin/main into fix/x", "main"]);
+    let merged = git(&["rev-parse", "HEAD"]);
+    let runs = vec![run(11585, Some(RunKind::Full), &red, "failure")];
+    let refused = failed_first(&runs, &merged, "ci.yml", "fix/x");
+    assert!(matches!(refused, Finding::Refuse { .. }), "the bare guard refuses: {refused:?}");
+    let allowed = round_not_needed(root, &red, &merged);
+    assert!(allowed.as_ref().is_ok_and(|w| w.is_some()), "{allowed:?}");
+    assert!(matches!(without_round(refused.clone(), allowed, Ok(None)), Finding::Pass(_)));
+    // Positive control: the branch's own commit after the merge is something the round is for.
+    std::fs::write(root.join("d.txt"), "more own\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "fix: more own"]);
+    let own = git(&["rev-parse", "HEAD"]);
+    assert_eq!(round_not_needed(root, &red, &own), Ok(None));
+    assert_eq!(only_main_merges(root, &red, &own), Ok(None));
+}

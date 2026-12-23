@@ -312,7 +312,7 @@ pub fn check_train(
                         (Finding::Refuse { .. }, Some((full, newest_red))) => {
                             let (full_head, newest_red) = (full.head.clone(), newest_red);
                             drop(client);
-                            let revert = clean_reverts(root, &full_head, &head);
+                            let revert = round_not_needed(root, &full_head, &head);
                             let round = round_is_full(http, target, newest_red, read);
                             without_round(finding, revert, round)
                         }
@@ -509,6 +509,35 @@ pub fn without_round(finding: Finding, revert: Result<Option<String>, String>, r
     Finding::Pass(format!(
         "{why}, but no failed-only round is needed: {allowed}; the full run before landing is this run (ER-10)"
     ))
+}
+
+/// Whether `to` differs from `from` only by merges of `origin/main`: the one answer of `./dev land` (it skips the failed-only round then)
+/// and of the failed-first guard (it lets the full run go then), read with [`rule54::member::chain`] (decision 932 of 2026-12-23: the
+/// guard refused five landings on 22 December that the landing had decided to send at once). `Ok(Some(why))` when it holds, `Ok(None)`
+/// when the branch changed something of its own, `Err` when git cannot tell.
+pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
+    let git = crate::git::Git::new(root);
+    let chain = super::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+    Ok(chain.iter().any(|c| c == from).then(|| {
+        format!(
+            "{} differs from the red run's {} only by merges of main",
+            short(to),
+            short(from)
+        )
+    }))
+}
+
+/// The reason a full run needs no failed-only round after the red full run at `from`, when the commits since it only revert members
+/// cleanly or only merge main (`Ok(None)`: neither; `Err`: git could not tell and neither held).
+pub fn round_not_needed(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
+    match clean_reverts(root, from, to) {
+        Ok(Some(w)) => Ok(Some(w)),
+        other => match only_main_merges(root, from, to) {
+            Ok(Some(w)) => Ok(Some(w)),
+            Ok(None) => other,
+            Err(e) => other.and_then(|o| o.map_or(Err(e), |w| Ok(Some(w)))),
+        },
+    }
 }
 
 /// Whether every commit of `from..to` (first parent) cleanly reverts a member's merge: a commit with one parent that names the merge

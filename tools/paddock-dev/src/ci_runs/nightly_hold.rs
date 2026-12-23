@@ -13,7 +13,7 @@
 
 use super::client::{Client, RunInfo};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The workflow file of the nightly.
@@ -67,7 +67,31 @@ pub struct Nightly {
     pub red: Vec<RedJob>,
     /// What it was meant to test and did not, each with why (`dyno: ...`): not measured, so the run is not green even with no red job (ER-33).
     pub not_tested: Vec<String>,
+    /// When the run was created, milliseconds since the epoch (`None`: not given).
+    pub created_ms: Option<u64>,
 }
+
+/// Why the newest night could not be read, and which run it was when that is known: a record made with `nightly-ack --unmeasured` for
+/// exactly that run lets the landing go (decision 932 of 2026-12-23: an unreadable night must never stop every landing with no way out).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    /// The run that could not be judged; `None` when not even the list of runs could be read.
+    pub run: Option<u64>,
+    /// Why.
+    pub why: String,
+}
+
+impl Unread {
+    /// A failure with no run to name (the server, the token, the list).
+    pub fn of(why: impl Into<String>) -> Unread {
+        Unread { run: None, why: why.into() }
+    }
+}
+
+/// How long a recorded fix covers a red job: the red run it was recorded against and the next night (a night is 24 hours apart, 36 leaves
+/// a late one room). After that the job holds again until it is recorded again (decision 932 of 2026-12-23: a record never hides a red job
+/// for good).
+pub const COVER_MS: u64 = 36 * 3600 * 1000;
 
 impl Nightly {
     /// What the run is called in a line: `nightly run 11599`, `weekly run 11700`.
@@ -106,6 +130,10 @@ pub struct Ack {
     pub branch: Option<String>,
     /// The fix's commit; `None` only in a record made before commits were kept (the branch is then all there is).
     pub commit: Option<String>,
+    /// The red run the record was made against; `None` in a record that names none (it covers nothing: it must be recorded again).
+    pub run: Option<u64>,
+    /// When that run was created, milliseconds since the epoch.
+    pub run_ms: Option<u64>,
 }
 
 impl Ack {
@@ -113,8 +141,15 @@ impl Ack {
     pub fn branch(b: &str) -> Ack {
         Ack {
             branch: Some(b.to_string()),
-            commit: None,
+            ..Ack::default()
         }
+    }
+
+    /// Whether the record still covers the red run `run`, created at `ran_ms`: the run it was made against, or one created within
+    /// [`COVER_MS`] after it.
+    fn covers(&self, run: u64, ran_ms: Option<u64>) -> bool {
+        self.run == Some(run)
+            || matches!((self.run_ms, ran_ms), (Some(a), Some(r)) if r >= a && r - a <= COVER_MS)
     }
 
     /// What the fix is called in a line: its branch, else its commit.
@@ -135,6 +170,7 @@ pub fn judge_red(
     source: &str,
     run: u64,
     sha: &str,
+    ran_ms: Option<u64>,
     red: &[RedJob],
     acks: &BTreeMap<String, Ack>,
     in_tree: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
@@ -146,6 +182,18 @@ pub fn judge_red(
             open.push(j.clone());
             continue;
         };
+        if !a.covers(run, ran_ms) {
+            open.push(RedJob {
+                job: j.job.clone(),
+                error: format!(
+                    "{}; the fix {} was recorded for run {} and covers that run and the next night only: record it again if it is still on its way",
+                    j.error,
+                    a.label(),
+                    a.run.map_or("none".to_string(), |r| r.to_string())
+                ),
+            });
+            continue;
+        }
         match a.commit.as_deref().map(|c| (c, in_tree(c, sha))) {
             Some((_, Ok(true))) => open.push(RedJob {
                 job: j.job.clone(),
@@ -180,36 +228,55 @@ pub fn judge_red(
 }
 
 /// The nightly's hold: `latest` is the newest finished scheduled nightly (or why it cannot be read). `has_rule(sha)` says whether the
-/// nightly's commit carries this rule ([`RULE_FILE`]); `acks` are the fixes recorded for `nightly`, by job ([`read_acks`]).
+/// nightly's commit carries this rule ([`RULE_FILE`]); `acks` are the fixes recorded for `nightly`, by job ([`read_acks`]); `accepted` is
+/// the one run recorded with `nightly-ack --unmeasured` ([`read_unmeasured`]): a night that cannot be judged does not hold the landing
+/// when that run is the one, for that run only.
 pub fn judge(
-    latest: Result<Option<Nightly>, String>,
+    latest: Result<Option<Nightly>, Unread>,
     has_rule: &mut dyn FnMut(&str) -> Result<bool, String>,
     acks: &mut dyn FnMut() -> Result<BTreeMap<String, Ack>, String>,
     in_tree: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
+    accepted: &mut dyn FnMut() -> Result<Option<(u64, String)>, String>,
 ) -> Hold {
+    let mut nm = |run: Option<u64>, why: String| -> Hold {
+        match (run, accepted()) {
+            (Some(id), Ok(Some((a, reason)))) if a == id => Hold::Clear(format!(
+                "nightly run {id} cannot be judged ({why}); the landing goes on a recorded reason for that run only: {reason}"
+            )),
+            (Some(id), _) => Hold::NotMeasured(format!(
+                "{why}. Next: fix what stops it, or record a reason for this run only and the landing goes: `./dev ci nightly-ack --unmeasured \"<why it cannot be judged>\" --run {id}`"
+            )),
+            (None, _) => Hold::NotMeasured(format!(
+                "{why}. Next: the runs of the server must be readable (GITEA_TOKEN, the network); no run is known to record a reason for"
+            )),
+        }
+    };
     let n = match latest {
-        Err(why) => return Hold::NotMeasured(format!("the nightly runs on main cannot be read ({why})")),
+        Err(u) => return nm(u.run, format!("the nightly runs on main cannot be read ({})", u.why)),
         Ok(None) => {
-            return Hold::NotMeasured(format!(
-                "no finished scheduled {NIGHTLY} run on main that measured something among the newest runs"
-            ));
+            return nm(
+                None,
+                format!("no finished scheduled {NIGHTLY} run on main that measured something among the newest runs"),
+            );
         }
         Ok(Some(n)) => n,
     };
     match has_rule(&n.sha) {
         Err(why) => {
-            return Hold::NotMeasured(format!(
-                "whether nightly run {} ({}) ran with this rule cannot be read ({why})",
-                n.run,
-                short(&n.sha)
-            ));
+            return nm(
+                Some(n.run),
+                format!("whether nightly run {} ({}) ran with this rule cannot be read ({why})", n.run, short(&n.sha)),
+            );
         }
         Ok(false) => {
-            return Hold::NotMeasured(format!(
-                "no nightly has run since the rule landed: the newest, run {} ({}), tested a commit without {RULE_FILE}",
-                n.run,
-                short(&n.sha)
-            ));
+            return nm(
+                Some(n.run),
+                format!(
+                    "no nightly has run since the rule landed: the newest, run {} ({}), tested a commit without {RULE_FILE}",
+                    n.run,
+                    short(&n.sha)
+                ),
+            );
         }
         Ok(true) => {}
     }
@@ -217,8 +284,11 @@ pub fn judge(
         return Hold::Clear(format!("the newest scheduled nightly, run {} ({}), is green", n.run, short(&n.sha)));
     }
     match acks() {
-        Ok(a) => judge_red("nightly", n.run, &n.sha, &n.red, &a, in_tree),
-        Err(why) => Hold::NotMeasured(format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
+        Ok(a) => match judge_red("nightly", n.run, &n.sha, n.created_ms, &n.red, &a, in_tree) {
+            Hold::NotMeasured(why) => nm(Some(n.run), why),
+            other => other,
+        },
+        Err(why) => nm(Some(n.run), format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
     }
 }
 
@@ -250,6 +320,33 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
     }
 }
 
+/// [`latest`] for the landing hold: only the jobs that block hold it (decision 932 of 2026-12-23). A failed job of an app the nightly does
+/// not answer for is that app's fix item (`./dev ci fix-items`) and holds nothing; [`crate::active_apps::classify_nightly`] sorts them, with
+/// `answered_at(sha)` the apps main's runs of that commit answer for and `apps` every app. Any failure carries the run it was reading.
+pub fn latest_for_hold(
+    client: &mut Client,
+    apps: &BTreeSet<String>,
+    answered_at: &mut dyn FnMut(&str) -> Result<BTreeSet<String>, String>,
+) -> Result<Option<Nightly>, Unread> {
+    let Some((r, jobs)) = super::dispatch_guards::newest_night(client, true).map_err(Unread::of)? else {
+        return Ok(None);
+    };
+    let at = |why: String| Unread { run: Some(r.id), why };
+    let mut n = of_run(client, &r, &super::dispatch_guards::failed_jobs(&jobs), Vec::new()).map_err(at)?;
+    if n.red.is_empty() {
+        return Ok(Some(n));
+    }
+    let answered = answered_at(&r.head_sha).map_err(at)?;
+    let expected = super::verdict::run_expected(client, &jobs);
+    let pairs: Vec<(String, String)> = n.red.iter().map(|j| (r.workflow().to_string(), j.job.clone())).collect();
+    let blocking: BTreeSet<String> = crate::active_apps::classify_nightly(&pairs, &answered, apps, &expected)
+        .blocking
+        .into_iter()
+        .collect();
+    n.red.retain(|j| blocking.contains(&format!("{}: {}", r.workflow(), j.job)));
+    Ok(Some(n))
+}
+
 /// The finished run `info` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first
 /// errors, and what it did not test. A run with none reads no log; a red one reads at most [`super::rule54::MAX_LOGS`] logs, and a job past them says so.
 fn of_run(client: &mut Client, info: &RunInfo, failed: &[String], not_tested: Vec<String>) -> Result<Nightly, String> {
@@ -259,6 +356,7 @@ fn of_run(client: &mut Client, info: &RunInfo, failed: &[String], not_tested: Ve
         sha: info.head_sha.clone(),
         red,
         not_tested,
+        created_ms: super::time::ts(&info.created_at).map(|m| m as u64),
     };
     if failed.is_empty() {
         return Ok(of(Vec::new()));
@@ -398,6 +496,8 @@ pub fn read_acks(state: &Path, source: &str) -> Result<BTreeMap<String, Ack>, St
             let ack = Ack {
                 branch: name(&e["branch"]),
                 commit: name(&e["commit"]),
+                run: e["run"].as_u64(),
+                run_ms: e["run_ms"].as_u64(),
             };
             if ack.commit.is_none() {
                 return Err(format!("{}: the fix of {job:?} names no commit", p.display()));
@@ -435,6 +535,7 @@ pub fn resolve_ack(root: &Path, branch: Option<&str>, commit: Option<&str>) -> R
     Ok(Ack {
         branch: branch.map(str::to_string),
         commit: Some(resolved),
+        ..Ack::default()
     })
 }
 
@@ -456,17 +557,54 @@ pub fn record_ack(state: &Path, source: &str, nightly: &Nightly, job: &str, ack:
         ));
     }
     let mut acks = read_acks(state, source)?;
-    acks.insert(job.to_string(), ack.clone());
+    acks.insert(
+        job.to_string(),
+        Ack {
+            run: Some(nightly.run),
+            run_ms: nightly.created_ms,
+            ..ack.clone()
+        },
+    );
+    // Every record keeps its own run: rewriting the file never changes another job's.
     let jobs: BTreeMap<&String, Value> = acks
         .iter()
-        .map(|(j, a)| {
-            let run = (j == job).then_some(nightly.run);
-            (j, json!({"branch": a.branch, "commit": a.commit, "run": run}))
-        })
+        .map(|(j, a)| (j, json!({"branch": a.branch, "commit": a.commit, "run": a.run, "run_ms": a.run_ms})))
         .collect();
     let p = ack_path(state, source);
     let value = json!({ "jobs": jobs });
     paddock_env::write_atomic(&p, value.to_string().as_bytes(), false).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// `<state>/nightly-fix/unmeasured.json`: the one night a person said may go though it could not be judged.
+pub fn unmeasured_path(state: &Path) -> PathBuf {
+    state.join("nightly-fix").join("unmeasured.json")
+}
+
+/// The run recorded with `nightly-ack --unmeasured`, with its reason; `None` when none is recorded.
+pub fn read_unmeasured(state: &Path) -> Result<Option<(u64, String)>, String> {
+    let p = unmeasured_path(state);
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON ({e})", p.display()))?;
+    match (v["run"].as_u64(), v["reason"].as_str().map(str::trim).filter(|r| !r.is_empty())) {
+        (Some(run), Some(reason)) => Ok(Some((run, reason.to_string()))),
+        _ => Err(format!("{} names no run and reason", p.display())),
+    }
+}
+
+/// Records that run `run` may not hold a landing though it cannot be judged, for `reason`: that run only (a later run is judged again).
+/// A reason is required; the previous record, if any, is replaced.
+pub fn record_unmeasured(state: &Path, run: u64, reason: &str) -> Result<(), String> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err("a reason is required: why can the run not be judged, and why may the landing go".to_string());
+    }
+    let p = unmeasured_path(state);
+    paddock_env::write_atomic(&p, json!({"run": run, "reason": reason}).to_string().as_bytes(), false)
+        .map_err(|e| format!("{}: {e}", p.display()))
 }
 
 // ---- the fix items ----

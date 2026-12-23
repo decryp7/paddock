@@ -1506,14 +1506,18 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
         &mut has_rule,
         &mut || Ok(std::collections::BTreeMap::new()),
         &mut |_, _| Ok(false),
+        &mut || Ok(None),
     ) {
         Hold::Held { run, jobs, .. } => assert_eq!((run, jobs.len()), (10023, NIGHTLY_RED.len())),
         other => panic!("{other:?}"),
     }
     let all: std::collections::BTreeMap<String, nightly_hold::Ack> =
-        n.red.iter().map(|j| (j.job.clone(), nightly_hold::Ack::branch("fix/x"))).collect();
+        n.red
+            .iter()
+            .map(|j| (j.job.clone(), nightly_hold::Ack { run: Some(n.run), ..nightly_hold::Ack::branch("fix/x") }))
+            .collect();
     assert!(matches!(
-        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut || Ok(all.clone()), &mut |_, _| Ok(false)),
+        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut || Ok(all.clone()), &mut |_, _| Ok(false), &mut || Ok(None)),
         Hold::Clear(_)
     ));
     // The fix items: one per red job, filed once.
