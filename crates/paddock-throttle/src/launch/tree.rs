@@ -438,7 +438,7 @@ impl<'a> Tree<'a> {
             at: id.started().as_micros(),
             event: Event::ProgramStart(Start {
                 program,
-                pid: id.pid(),
+                process: id,
             }),
         });
     }

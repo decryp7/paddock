@@ -307,7 +307,7 @@ fn a_line(trace: &str, event: Event) -> Line {
 fn start_line(trace: &str) -> Line {
     let start = Start {
         program: Program::of("cc", |_| true),
-        pid: 1,
+        process: id(1, 10),
     };
     a_line(trace, Event::StepStart(start, Work::Compile))
 }
@@ -446,7 +446,7 @@ fn child() {
                     .collect();
                 let has = |f: &dyn Fn(&Event) -> bool| lines.iter().any(|l| f(&l.event));
                 has(&|e| matches!(e, Event::Sample(_)))
-                    && has(&|e| matches!(e, Event::ProgramStart(p) if p.pid == helper))
+                    && has(&|e| matches!(e, Event::ProgramStart(p) if p.process.pid() == helper))
             });
             if what == "leaves" { 0 } else { 3 }
         }
@@ -514,7 +514,7 @@ fn step_end(r: &StepRecord) -> &End {
 
 fn step_pid(r: &StepRecord) -> u32 {
     match &r.lines[0].event {
-        Event::StepStart(s, _) => s.pid,
+        Event::StepStart(s, _) => s.process.pid(),
         other => panic!("{other:?}"),
     }
 }
@@ -530,9 +530,10 @@ fn programs_of(r: &StepRecord) -> Vec<(u32, &End)> {
     r.lines
         .iter()
         .filter_map(|l| match &l.event {
-            Event::ProgramStart(p) if p.pid != step_pid(r) => {
-                Some((p.pid, end(&l.place.span).expect("every program ends")))
-            }
+            Event::ProgramStart(p) if p.process.pid() != step_pid(r) => Some((
+                p.process.pid(),
+                end(&l.place.span).expect("every program ends"),
+            )),
             _ => None,
         })
         .collect()

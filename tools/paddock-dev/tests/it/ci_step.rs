@@ -342,7 +342,7 @@ mod processes {
         let programs = run.programs();
         let found: Vec<_> = programs
             .iter()
-            .filter(|p| p.start.pid == pid)
+            .filter(|p| p.start.process.pid() == pid)
             .map(|p| p.step.step.as_str())
             .collect();
         assert_eq!(found, ["inner"]);

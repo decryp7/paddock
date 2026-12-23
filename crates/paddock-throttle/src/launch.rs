@@ -204,7 +204,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
             event: Event::StepStart(
                 Start {
                     program: named.clone(),
-                    pid: root.pid(),
+                    process: root,
                 },
                 work,
             ),
