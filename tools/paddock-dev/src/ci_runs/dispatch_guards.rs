@@ -565,12 +565,17 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
                 }
                 continue; // still running with nothing red yet: the night before speaks
             }
+            // A cancelled night with no failed or cancelled job in its list (jobs that never started may not be listed at all) is no green
+            // night: it is unread with its run, whatever else was tested.
+            if r.conclusion == "cancelled" && !red {
+                return Err(at(format!(
+                    "run {} was cancelled and no job of it is red or cancelled in its list",
+                    r.id
+                )));
+            }
             let tested = of_run(client, &r, &jobs).map_err(|e| at(format!("what run {} tested is not measured: {e}", r.id)))?;
             if tested != Tested::Nothing {
                 return Ok(if red { Some((r, jobs)) } else { ended_red.or(Some((r, jobs))) });
-            }
-            if r.conclusion == "cancelled" && !red {
-                return Err(at(format!("run {} was cancelled and tested nothing", r.id)));
             }
             if red && ended_red.is_none() {
                 ended_red = Some((r, jobs));

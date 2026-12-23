@@ -1127,7 +1127,11 @@ fn every_conclusion_of_the_newest_night_has_an_answer_and_an_unknown_one_is_unre
                 ("skipped", true) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(20), "{what}"),
                 ("a conclusion nobody knows", _) => assert_eq!(got.unwrap_err().run, Some(30), "{what}"),
                 (_, true) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(30), "{what}"),
-                ("cancelled", false) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(30), "cancelled and green so far: {what}"),
+                ("cancelled", false) => assert_eq!(
+                    got.unwrap_err().run,
+                    Some(30),
+                    "cancelled with every listed job green is unread: {what}"
+                ),
                 (_, false) => assert_eq!(got.unwrap().map(|(r, _)| r.id), Some(30), "{what}"),
             }
         }
