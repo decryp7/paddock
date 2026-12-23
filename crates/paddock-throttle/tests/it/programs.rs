@@ -668,7 +668,8 @@ fn full_samples_or_programs_leave_room_for_a_fact_and_a_fact_for_them() {
             let started = w.put(&Written::line(kind, (kind == START).then_some(&span)));
             started && (kind != START || w.put(&Written::line(END, Some(&span))))
         };
-        while next(&mut w, full) {}
+        let filled = (0..20_000).any(|_| !next(&mut w, full));
+        assert!(filled, "the share of line {full} has no end");
         for other in kinds.into_iter().filter(|k| *k != full) {
             assert!(
                 next(&mut w, other),
