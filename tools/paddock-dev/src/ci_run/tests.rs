@@ -42,12 +42,33 @@ impl Repo {
             &args,
             &e,
             &Arc::new(AtomicBool::new(false)),
-            &|_, _| None,
+            &|get, _| get(NO_ROOM).map(|_| Box::new(NoRoom) as Box<dyn Records>),
             &mut out,
             &mut Vec::new(),
         );
         (code, String::from_utf8(out).unwrap())
     }
+}
+
+/// Set: the recorder of these lines is [`NoRoom`].
+const NO_ROOM: &str = "TEST_NO_ROOM";
+
+/// A recorder whose disk takes no record.
+struct NoRoom;
+
+impl Records for NoRoom {
+    fn run(&self, step: Step, _: &[String], _: &Path, _: Stop<'_>) -> Result<Ended, NotRun> {
+        Err(NotRun::Unrecorded(Box::new(step), "no room".into()))
+    }
+}
+
+/// A record is about a line and never decides whether it runs.
+#[test]
+fn a_line_that_cannot_be_recorded_still_runs() {
+    let r = Repo::new("ui", &json(&["echo ran > here", "exit 7"]));
+    let (code, log) = r.run("ui", "checks", |_| {}, &[(NO_ROOM, "1")]);
+    assert_eq!(code, 7, "{log}");
+    assert!(r.root().join("here").exists(), "{log}");
 }
 
 fn json(lines: &[&str]) -> String {
