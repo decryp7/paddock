@@ -522,8 +522,9 @@ machine's configuration, not in code):
 2. In `C:\Program Files\Git\etc\fstab` replace the line `none /tmp usertemp binary,posix=0,noacl 0 0` by
    `C:/gitea-runner/tmp /tmp ntfs binary,posix=0,noacl 0 0` (a second line for `/tmp` beside it is not known to win). The first line
    (`none / cygdrive binary,posix=0,noacl,user 0 0`) stays. Take the file from a backup of its first lines, an update of Git can write it again.
-3. The check: every job's `job-tmpdir setup` asks `cygpath -w /tmp` and prints one `::warning::` line unless `/tmp` exists outside the
-   runner's work folder (a job's own folder, a missing one and a bash that cannot be asked are each a warning), so a Git update that
+3. The check: every job's `job-tmpdir setup` asks `cygpath -w /tmp` and prints one `::warning::` line unless `/tmp` exists and is
+   `tmp` beside the runner's work folder (a job's own folder, a missing one and a bash that cannot be asked are each a warning; another
+   stable folder is a note: nothing in it is cleaned up), so a Git update that
    takes the line away is seen in the next job. Jobs still running without this check (older branches) are not warned.
 
 ## Mac CI runner (ADR 0120)

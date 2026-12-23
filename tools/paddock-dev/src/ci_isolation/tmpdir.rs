@@ -45,11 +45,13 @@ const BASH_TMP_DOC: &str = "docs/dev-setup.md#windows-runner-a-stable-tmp-for-gi
 /// of the user's session, taken from the first job that started a bash; the runner deletes that job's folder when the job ends, and then
 /// every bash of the jobs still running prints `could not find /tmp, please create!`, also into the data of a test that reads `2>&1`.
 /// `mount` cannot change it (measured on the runner: "Operation not permitted"); only a stable folder in the runner's `etc/fstab` does.
-/// Silent only when `/tmp` exists and lies outside the runner's work folder (`work_root`); every other case, this job's own folder
-/// included (it goes with the job), and a bash that cannot be asked (not measured, never a pass), is one `::warning::` line. The same
+/// Silent only when `/tmp` exists and is the declared folder (`declared_tmp`: `tmp` beside the work folder, `work_root`). A `/tmp` outside
+/// the work folder that is another folder is a plain note (stable, but nothing in it is cleaned up); every other case, this job's own
+/// folder included (it goes with the job), and a bash that cannot be asked (not measured, never a pass), is one `::warning::` line. The same
 /// check notices when an update of Git takes the line away again.
 fn bash_tmp_note(bash_tmp: Option<&str>, exists: bool, work_root: &str) -> Option<String> {
-    let fix = format!("Next step: replace the line `none /tmp usertemp ...` in Git's etc\\fstab by a stable folder ({BASH_TMP_DOC})");
+    let fix =
+        format!("Next step: replace the line `none /tmp usertemp ...` in Git's etc\\fstab by the runner's stable folder ({BASH_TMP_DOC})");
     let Some(t) = bash_tmp else {
         return Some(format!(
             "::warning::job-tmpdir: Git bash's /tmp NOT MEASURED: `cygpath -w /tmp` gave no answer, so a stable /tmp is not proven. {fix}"
@@ -65,10 +67,56 @@ fn bash_tmp_note(bash_tmp: Option<&str>, exists: bool, work_root: &str) -> Optio
             "::warning::job-tmpdir: Git bash's /tmp is {t}, which does not exist, so every bash here prints \"could not find /tmp\". {fix}"
         ));
     }
+    if !declared_tmp(work_root).is_some_and(|d| is_inside(t, &d) && is_inside(&d, t)) {
+        return Some(format!(
+            "job-tmpdir: Git bash's /tmp is {t}: stable, but not the runner's own folder, so nothing in it is cleaned up ({BASH_TMP_DOC})"
+        ));
+    }
     None
 }
 
-/// The files and folders of the stable `/tmp` older than `max_age` (by their own modification time), which the sweep removes (ER-51).
+/// The one folder of the runner that is Git bash's stable `/tmp` and ours to clean: `tmp` beside the runner's work folder (the work
+/// folder's parent is the runner's root), so no machine path stands in the code. `None` when the work folder has no parent.
+fn declared_tmp(work_root: &str) -> Option<String> {
+    let w = work_root.replace('\\', "/");
+    let root = w.trim_end_matches('/').rsplit_once('/')?.0;
+    (!root.is_empty()).then(|| format!("{root}/tmp"))
+}
+
+/// Is this entry a link, a junction or another reparse point? Such an entry is never followed, read for its age or entered.
+fn is_link(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+/// The newest modification time of an entry: its own, and for a folder everything inside it (so a folder with a fresh file in it is
+/// fresh). Links are not entered; at most `budget` entries are read, and a folder that cannot be read keeps its own time.
+fn newest_inside(path: &Path, own: std::time::SystemTime, budget: &mut u32) -> std::time::SystemTime {
+    let mut newest = own;
+    let Ok(entries) = std::fs::read_dir(path) else { return newest };
+    for e in entries.flatten() {
+        if *budget == 0 {
+            return std::time::SystemTime::now();
+        }
+        *budget -= 1;
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        let t = m.modified().unwrap_or(own);
+        newest = newest.max(t);
+        if m.is_dir() && !is_link(&m) {
+            newest = newest.max(newest_inside(&e.path(), t, budget));
+        }
+    }
+    newest
+}
+
+/// The entries of `folder` older than `max_age` by their newest file inside, which the sweep removes (ER-51). A link is never listed;
+/// an entry that cannot be read, or has too many files to read, counts as fresh.
 fn stale_in(folder: &Path, now: std::time::SystemTime, max_age: std::time::Duration) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -76,11 +124,17 @@ fn stale_in(folder: &Path, now: std::time::SystemTime, max_age: std::time::Durat
     let mut old: Vec<_> = entries
         .flatten()
         .filter(|e| {
-            e.metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| now.duration_since(t).ok())
-                .is_some_and(|age| age > max_age)
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else { return false };
+            if is_link(&m) {
+                return false;
+            }
+            let Ok(own) = m.modified() else { return false };
+            let newest = if m.is_dir() {
+                newest_inside(&e.path(), own, &mut 100_000)
+            } else {
+                own
+            };
+            now.duration_since(newest).is_ok_and(|age| age > max_age)
         })
         .map(|e| e.path())
         .collect();
@@ -91,15 +145,23 @@ fn stale_in(folder: &Path, now: std::time::SystemTime, max_age: std::time::Durat
 /// How long a file may stay in the stable `/tmp` of a Windows runner (docs/kept-folders.toml, `windows-bash-tmp`).
 const BASH_TMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
-/// `sweep` on Windows: the entries of the stable `/tmp` that are older than [`BASH_TMP_MAX_AGE`]. Only a `/tmp` outside the runner's work
-/// folder that exists is swept: a job's own folder goes with its job, and an unknown one is never touched.
-fn sweep_bash_tmp(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
-    let Some(tmp) = bash_tmp() else { return Ok(()) };
-    let work = work_root(&job_temp(ctx)?);
-    if is_inside(&tmp, &work) || !Path::new(&tmp).is_dir() {
+/// `sweep` on Windows: the entries of the runner's own stable `/tmp` that are older than [`BASH_TMP_MAX_AGE`]. `asked` is what Git bash
+/// says `/tmp` is. Only that folder, and only when it is exactly the declared one (`declared_tmp`) after links are resolved, is touched:
+/// with today's `usertemp` line `/tmp` can be the Windows account's own temp folder, which holds other programs' files. A link inside it is
+/// never followed, and what cannot be removed (in use) is skipped.
+fn sweep_bash_tmp(ctx: &Ctx, io: &mut Sinks<'_>, asked: Option<&str>) -> R<()> {
+    let Some(tmp) = asked else { return Ok(()) };
+    let Some(declared) = declared_tmp(&work_root(&job_temp(ctx)?)) else {
+        return Ok(());
+    };
+    let (Ok(real), Ok(want)) = (std::fs::canonicalize(tmp), std::fs::canonicalize(&declared)) else {
+        return Ok(());
+    };
+    let linked = std::fs::symlink_metadata(&declared).is_ok_and(|m| is_link(&m));
+    if real != want || linked {
         return Ok(());
     }
-    for old in stale_in(Path::new(&tmp), std::time::SystemTime::now(), BASH_TMP_MAX_AGE) {
+    for old in stale_in(&real, std::time::SystemTime::now(), BASH_TMP_MAX_AGE) {
         let gone = if old.is_dir() {
             std::fs::remove_dir_all(&old)
         } else {
@@ -111,12 +173,20 @@ fn sweep_bash_tmp(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
                 old.display()
             )),
             Err(e) => io.say(format!(
-                "::warning::job-tmpdir: cannot remove {} from the stable /tmp: {e}",
+                "job-tmpdir: kept {} in the stable /tmp, it cannot be removed now: {e}",
                 old.display()
             )),
         }
     }
     Ok(())
+}
+
+/// What `setup` says about Git bash's `/tmp` on a Windows host (see [`bash_tmp_note`]).
+fn say_bash_tmp(io: &mut Sinks<'_>, asked: Option<&str>, work_root: &str) {
+    let exists = asked.is_some_and(|p| Path::new(p).is_dir());
+    if let Some(note) = bash_tmp_note(asked, exists, work_root) {
+        io.say(note);
+    }
 }
 
 fn die(msg: impl AsRef<str>) -> Stop {
@@ -309,11 +379,7 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             ],
         )?;
         io.say(format!("job-tmpdir: temp folders in {t}"));
-        let asked = bash_tmp();
-        let exists = asked.as_deref().is_some_and(|p| Path::new(p).is_dir());
-        if let Some(note) = bash_tmp_note(asked.as_deref(), exists, &work_root(&t)) {
-            io.say(note);
-        }
+        say_bash_tmp(io, bash_tmp().as_deref(), &work_root(&t));
         return Ok(());
     }
     let mut t = t;
@@ -427,7 +493,7 @@ fn first_line(path: &Path) -> String {
 /// `sweep`: socket folders whose owner folder is gone (a job killed before its remove) and internal job folders whose runner folder is gone.
 pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
-        return sweep_bash_tmp(ctx, io);
+        return sweep_bash_tmp(ctx, io, bash_tmp().as_deref());
     }
     let iroot = internal_root(ctx);
     if let Ok(entries) = std::fs::read_dir(&iroot) {
@@ -504,7 +570,17 @@ mod tests {
     fn the_bash_tmp_is_silent_only_when_it_is_a_folder_outside_the_work_folder_that_exists() {
         // Run 11848: the first job on the host ended, its folder was deleted, and every bash of the other jobs said "could not find /tmp".
         assert_eq!(work_root(r"C:\gitea-runner\work\7b4b\tmp"), "C:/gitea-runner/work");
-        assert_eq!(bash_tmp_note(Some("C:/gitea-runner/tmp"), true, WORK), None, "the stable folder");
+        assert_eq!(
+            bash_tmp_note(Some("C:/gitea-runner/tmp"), true, WORK),
+            None,
+            "the declared stable folder"
+        );
+        assert_eq!(declared_tmp(WORK).as_deref(), Some("C:/gitea-runner/tmp"));
+        let stable_other = bash_tmp_note(Some(r"C:\Users\a\AppData\Local\Temp"), true, WORK).unwrap();
+        assert!(
+            !stable_other.starts_with("::warning::") && stable_other.contains("stable, but not"),
+            "{stable_other}"
+        );
         let other = r"C:\gitea-runner\work\a\tmp";
         let said = |t: Option<&str>, exists| bash_tmp_note(t, exists, WORK).unwrap();
         let (gone, alive) = (said(Some(other), false), said(Some(other), true));
@@ -553,6 +629,117 @@ mod tests {
             .collect();
         assert_eq!(got, ["old"], "a folder made now is fresh; only the old file goes");
         assert!(stale_in(&d.path().join("missing"), now, BASH_TMP_MAX_AGE).is_empty());
+    }
+
+    /// A job under `d` (RUNNER_TEMP is `d/work/<id>/tmp`, so the declared stable folder is `d/tmp`) and what its `sweep` and `setup` say.
+    fn windows_ctx(d: &Path) -> Ctx {
+        let (temp, env_file, sockets) = job(d);
+        ctx(&[
+            ("RUNNER_OS", "Windows"),
+            ("RUNNER_TEMP", &temp),
+            ("GITHUB_ENV", &env_file),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+        ])
+    }
+
+    fn age(p: &Path, days: u64) {
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+        std::fs::File::options().read(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    fn sweep_says(c: &Ctx, asked: Option<&str>) -> String {
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        sweep_bash_tmp(c, &mut Sinks { out: &mut o, err: &mut e }, asked).unwrap();
+        String::from_utf8(e).unwrap()
+    }
+
+    #[test]
+    fn the_sweep_cleans_only_the_declared_folder_never_the_accounts_temp_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let c = windows_ctx(d.path());
+        let (stable, account) = (d.path().join("tmp"), d.path().join("account-temp"));
+        for dir in [&stable, &account] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("old"), "x").unwrap();
+            age(&dir.join("old"), 30);
+        }
+        // With today's `usertemp` line /tmp can be the account's temp folder: other programs' files, never touched.
+        let said = sweep_says(&c, Some(account.to_str().unwrap()));
+        assert!(account.join("old").exists() && said.is_empty(), "{said}");
+        assert_eq!(sweep_says(&c, None), "", "a bash that cannot be asked cleans nothing");
+        assert!(
+            sweep_says(&c, Some(stable.to_str().unwrap())).contains("removed"),
+            "the declared folder is cleaned"
+        );
+        assert!(!stable.join("old").exists() && account.join("old").exists());
+    }
+
+    #[test]
+    fn an_old_folder_with_a_fresh_file_inside_stays_and_a_link_inside_is_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let c = windows_ctx(d.path());
+        let stable = d.path().join("tmp");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(stable.join("busy")).unwrap();
+        std::fs::create_dir_all(stable.join("idle")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(stable.join("busy/in-use"), "x").unwrap();
+        std::fs::write(stable.join("idle/old"), "x").unwrap();
+        std::fs::write(outside.join("old"), "x").unwrap();
+        for p in [
+            stable.join("busy"),
+            stable.join("idle/old"),
+            stable.join("idle"),
+            outside.join("old"),
+        ] {
+            age(&p, 30);
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, stable.join("link")).unwrap();
+        let said = sweep_says(&c, Some(stable.to_str().unwrap()));
+        assert!(
+            stable.join("busy/in-use").exists(),
+            "an old folder with a fresh file inside is in use: {said}"
+        );
+        assert!(!stable.join("idle").exists(), "an old folder with only old files goes: {said}");
+        assert!(outside.join("old").exists(), "a link is not followed: {said}");
+        #[cfg(unix)]
+        assert!(stable.join("link").exists(), "and a link is not removed either");
+    }
+
+    #[test]
+    fn a_declared_folder_that_is_itself_a_link_is_not_cleaned() {
+        let d = tempfile::tempdir().unwrap();
+        let c = windows_ctx(d.path());
+        let account = d.path().join("account-temp");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(account.join("old"), "x").unwrap();
+        age(&account.join("old"), 30);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&account, d.path().join("tmp")).unwrap();
+            sweep_says(&c, Some(d.path().join("tmp").to_str().unwrap()));
+            assert!(account.join("old").exists(), "the link points at somebody else's folder");
+        }
+    }
+
+    #[test]
+    fn setup_says_nothing_for_the_declared_folder_and_a_note_not_a_warning_for_another_stable_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (stable, account) = (d.path().join("tmp"), d.path().join("account-temp"));
+        std::fs::create_dir_all(&stable).unwrap();
+        std::fs::create_dir_all(&account).unwrap();
+        let work = work_root(&job(d.path()).0);
+        let says = |asked: Option<&str>| {
+            let (mut o, mut e) = (Vec::new(), Vec::new());
+            say_bash_tmp(&mut Sinks { out: &mut o, err: &mut e }, asked, &work);
+            String::from_utf8(e).unwrap()
+        };
+        assert_eq!(says(Some(stable.to_str().unwrap())), "");
+        let note = says(Some(account.to_str().unwrap()));
+        assert!(note.contains("stable, but not") && !note.contains("::warning::"), "{note}");
+        assert!(says(Some(&job(d.path()).0)).starts_with("::warning::"), "this job's own folder");
+        assert!(says(None).contains("NOT MEASURED"));
     }
 
     fn job(d: &Path) -> (String, String, String) {
@@ -796,12 +983,15 @@ mod tests {
             ("GITHUB_ENV", &env_file),
             ("PADDOCK_SOCKET_ROOT", &sockets),
         ]);
-        assert_eq!(go(&c, &["tmpdir", "setup"]).0, 0);
+        let (code, _, err) = go(&c, &["tmpdir", "setup"]);
+        assert_eq!(code, 0);
         let lines = std::fs::read_to_string(&env_file).unwrap();
         assert!(
             lines.contains("TMP=") && lines.contains("TEMP=") && !lines.contains("PADDOCK_SOCKET_BASE"),
             "{lines}"
         );
+        // `setup` asks Git's bash where /tmp is and says so; where there is no cygpath (not a Windows host) that is "not measured".
+        assert!(cfg!(windows) || err.contains("NOT MEASURED"), "{err}");
     }
 
     #[test]

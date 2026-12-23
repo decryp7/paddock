@@ -1685,8 +1685,9 @@ test('job-tmpdir on Windows is silent only when Git bash\'s /tmp exists outside 
     const work = join(root, 'work');
     const jobTmp = join(work, 'job1', 'tmp');
     mkdirSync(jobTmp, { recursive: true });
-    const stable = join(root, 'stable');
+    const stable = join(root, 'tmp');
     mkdirSync(stable);
+    mkdirSync(join(root, 'account-temp'));
     const asked = bashTmp({ jobTmp, stable, work, root });
     const envFile = join(root, 'github-env');
     writeFileSync(envFile, '');
@@ -1698,6 +1699,9 @@ test('job-tmpdir on Windows is silent only when Git bash\'s /tmp exists outside 
   const stable = run(({ stable }) => stable);
   assert.equal(stable.status, 0, stable.stderr);
   assert.doesNotMatch(stable.stderr, /::warning::/, 'a stable folder that exists: nothing to say');
+  const account = run(({ root }) => join(root, 'account-temp'));
+  assert.match(account.stderr, /job-tmpdir: Git bash's \/tmp is .*: stable, but not the runner's own folder/);
+  assert.doesNotMatch(account.stderr, /::warning::/, 'a note, not a warning');
   const own = run(({ jobTmp }) => jobTmp);
   assert.match(own.stderr, /::warning::job-tmpdir: Git bash's \/tmp is .*a folder of the runner's jobs.*dev-setup\.md#windows-runner-a-stable-tmp-for-git-bash/, 'this job\'s own folder goes with the job');
   const other = run(({ work }) => join(work, 'other', 'tmp'));

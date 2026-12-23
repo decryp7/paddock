@@ -73,9 +73,10 @@ internal_job_temp() {
 
 # windows_bash_tmp_note <this job's temp folder, as a path bash reads>: one ::warning:: line unless bash's /tmp exists outside the work folder.
 windows_bash_tmp_note() {
-  local work bt btu low fix="Next step: replace the line \`none /tmp usertemp ...\` in Git's etc\\fstab by a stable folder (docs/dev-setup.md#windows-runner-a-stable-tmp-for-git-bash)"
+  local work declared bt btu low fix="Next step: replace the line \`none /tmp usertemp ...\` in Git's etc\\fstab by the runner's stable folder (docs/dev-setup.md#windows-runner-a-stable-tmp-for-git-bash)"
   work="$(dirname "$(dirname "$1")")"
   work="$(printf '%s' "$work" | tr 'A-Z' 'a-z')"
+  declared="$(dirname "$work")/tmp"
   if ! command -v cygpath >/dev/null 2>&1 || ! bt="$(cygpath -w /tmp)" || [ -z "$bt" ]; then
     echo "::warning::job-tmpdir: Git bash's /tmp NOT MEASURED: cygpath -w /tmp gave no answer, so a stable /tmp is not proven. $fix" >&2
     return 0
@@ -90,6 +91,8 @@ windows_bash_tmp_note() {
     *)
       if [ ! -d "$btu" ]; then
         echo "::warning::job-tmpdir: Git bash's /tmp is $bt, which does not exist, so every bash here prints \"could not find /tmp\". $fix" >&2
+      elif [ "$low" != "$declared" ]; then
+        echo "job-tmpdir: Git bash's /tmp is $bt: stable, but not the runner's own folder, so nothing in it is cleaned up (docs/dev-setup.md#windows-runner-a-stable-tmp-for-git-bash)" >&2
       fi
       ;;
   esac
@@ -130,7 +133,7 @@ cmd_setup() {
     # Git's bash keeps one /tmp for every bash of the user's session, from the first job that started one; the runner deletes that job's
     # folder when it ends and every bash still running prints "could not find /tmp" (run 11848). `mount` cannot change it (measured:
     # "Operation not permitted"), so a stable folder in Git's etc/fstab is the cure (docs/dev-setup.md). Silent only when /tmp exists
-    # outside the runner's work folder; the same rule as tools/paddock-dev/src/ci_isolation/tmpdir.rs, bash_tmp_note.
+    # and is the runner's own `tmp` beside the work folder; the same rule as tools/paddock-dev/src/ci_isolation/tmpdir.rs, bash_tmp_note.
     windows_bash_tmp_note "$t"
     return 0
   fi

@@ -411,7 +411,7 @@ key = "none by job: a program that makes a name here uses mktemp (a random name)
 lock = "none: nothing here is read after the job that made it, and the sweep removes whole entries by age only"
 owner = "the runner machine's configuration; `ci isolation` (job-tmpdir sweep) cleans it"
 cap = "7 days of entries (BASH_TMP_MAX_AGE in tools/paddock-dev/src/ci_isolation/tmpdir.rs)"
-eviction = "job-tmpdir `sweep` (job-isolation's acquire) removes the entries older than 7 days by their own modification time, only when /tmp exists and lies outside the runner's work folder; a secret must not stay in it after a job (jobs keep theirs in the per-job TMPDIR, which the runner deletes)"
+eviction = "job-tmpdir `sweep` (job-isolation's acquire) removes the entries older than 7 days by their own modification time, only when Git bash's /tmp, links resolved, is exactly this folder (`tmp` beside the runner's work folder; never the account's temp folder, never through a link) and by the newest file inside an entry, skipping what cannot be removed; a secret must not stay in it after a job (jobs keep theirs in the per-job TMPDIR, which the runner deletes)"
 sites = []
 
 [[derivation]]
