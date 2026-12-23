@@ -268,19 +268,19 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "an invented value in a redaction test, in the history of feat/run only (the file builds it from parts now); remove once feat/run is on main"
+description = "an invented value in a redaction test: the code under test must hide it"
 condition = "AND"
 targetRules = ["gitlab-pat"]
-paths = ['''^crates/paddock-throttle/tests/it/masking\.rs$''']
+paths = ['''^crates/paddock-throttle/tests/it/ported\.rs$''']
 regexes = [
   '''^glpat-abcdefghijklmnopqrst$''',
 ]
 
 [[allowlists]]
-description = "an invented value in a redaction test, in the history of feat/run only (the file builds it from parts now); remove once feat/run is on main"
+description = "an invented value in a redaction test: the code under test must hide it"
 condition = "AND"
 targetRules = ["stripe-access-token"]
-paths = ['''^crates/paddock-throttle/tests/it/masking\.rs$''']
+paths = ['''^crates/paddock-throttle/tests/it/ported\.rs$''']
 regexes = [
   '''^sk_live_abcdefghijklmnopqrstuvwx$''',
 ]
