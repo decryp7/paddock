@@ -486,6 +486,19 @@ fn every_step_of_a_job_full_of_large_ones_keeps_its_result() {
 }
 
 #[test]
+fn programs_leave_room_for_the_samples_and_facts_after_them() {
+    let mut room = Room::after(0).expect("an empty file has room");
+    let line = |n: usize| Line::parse(LINUX.lines().nth(n).unwrap().as_bytes()).unwrap();
+    let (program, sample) = (line(1), line(2));
+    let mut fits = |l: &Line| room.takes(&l.event, &l.text());
+    let written = (0..MAX_BYTES).take_while(|_| fits(&program)).count();
+    assert!(written > 1_000 && !fits(&program), "{written}");
+    // An hour of samples, one every 5 s.
+    let samples = (0..720).filter(|_| fits(&sample)).count();
+    assert_eq!(samples, 720, "the programs took the room of the samples");
+}
+
+#[test]
 fn the_longest_line_is_shorter_than_a_line_may_be() {
     let end = changed(MACOS, 6, |o| {
         for key in ["Job", "Step"] {
