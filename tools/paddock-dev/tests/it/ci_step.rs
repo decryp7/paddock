@@ -540,3 +540,39 @@ mod processes {
         paddock_testkit::wait::wait_until("the end of the step's command", || !command.confirmed_running());
     }
 }
+
+/// MEASUREMENT ONLY (never lands): what Git's bash says about /tmp under variants of the child's environment.
+#[cfg(windows)]
+#[test]
+fn zz_probe_what_bash_maps_tmp_to() {
+    let script = "echo \"tmp=$(cygpath -w /tmp 2>&1)\"; mount 2>&1 | grep -i ' /tmp'; echo \"TMP=$TMP TEMP=$TEMP TMPDIR=$TMPDIR USERPROFILE=$USERPROFILE\"; ls -ld /tmp 2>&1";
+    let mut report = String::new();
+    for variant in ["default", "no TMP and TEMP", "no TMP, TEMP, TMPDIR", "only TMP", "only TEMP", "USERPROFILE kept"] {
+        let mut c = TestCommand::new("bash");
+        match variant {
+            "no TMP and TEMP" => {
+                c.env_remove("TMP").env_remove("TEMP");
+            }
+            "no TMP, TEMP, TMPDIR" => {
+                c.env_remove("TMP").env_remove("TEMP").env_remove("TMPDIR");
+            }
+            "only TMP" => {
+                c.env_remove("TEMP").env_remove("TMPDIR");
+            }
+            "only TEMP" => {
+                c.env_remove("TMP").env_remove("TMPDIR");
+            }
+            "USERPROFILE kept" => {
+                if let Some(p) = std::env::var_os("USERPROFILE") {
+                    c.env("USERPROFILE", p);
+                }
+            }
+            _ => {}
+        }
+        let out = c.args(["-c", script]).output().unwrap();
+        report.push_str(&format!("\n[{variant}] status {:?}\n{}stderr: {}", out.status.code(), text(&out.stdout), text(&out.stderr)));
+    }
+    let real_temp = std::env::var_os("TEMP").map(PathBuf::from);
+    report.push_str(&format!("\nthis process: TEMP={real_temp:?} exists={:?} USERPROFILE={:?}", real_temp.as_ref().map(|p| p.is_dir()), std::env::var_os("USERPROFILE")));
+    panic!("PROBE REPORT{report}");
+}
