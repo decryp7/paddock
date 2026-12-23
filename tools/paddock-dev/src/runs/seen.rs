@@ -1,3 +1,4 @@
+// ci-runs-reader: compares the failed jobs of earlier runs with this one's, for a person; no pass/fail verdict on a commit
 //! Whether a failure of a run was seen in a run before it: what tells a new fault from one that comes back (ER-21). Pure: the logs of the
 //! failed jobs of earlier runs go in, the runs that failed the same way come out. It says where to look and judges nothing: that a failure came
 //! before does not make it a flaky one.
