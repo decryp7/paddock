@@ -418,7 +418,13 @@ fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
         &w,
         &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()),
     );
-    wait_until("the old day is gone", || !old.exists());
+    wait_until("the clean-up says that it is done", || {
+        std::fs::read_dir(&logs)
+            .unwrap()
+            .flatten()
+            .any(|f| w.read(&f.path()).contains("old run logs removed"))
+    });
+    assert!(!old.exists(), "the old day is gone");
     w.release();
     assert_eq!(finish(hold).0, 0);
     assert!(new.exists() && other.exists());

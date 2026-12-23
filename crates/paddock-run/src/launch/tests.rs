@@ -515,7 +515,7 @@ fn child() {
     };
     let code = match what.as_str() {
         "sleep" => {
-            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
             std::thread::sleep(SLEEPER);
             0
         }
@@ -527,7 +527,7 @@ fn child() {
                 .stderr(std::process::Stdio::null());
             let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
             paddock_proc::spawn_detached(&mut helper, env).unwrap();
-            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
             std::thread::sleep(SLEEPER);
             0
         }
@@ -536,7 +536,7 @@ fn child() {
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::default()).unwrap();
             let file = PathBuf::from(std::env::var(DEAF).unwrap());
             std::fs::write(file, format!("{}\n", std::process::id())).unwrap();
-            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
             std::thread::sleep(SLEEPER);
             0
         }
@@ -584,7 +584,7 @@ fn child() {
                 eprintln!("{talk} err {n}");
             }
             if talk.ends_with("waits") {
-                // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+                // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
                 std::thread::sleep(SLEEPER);
             }
             0
