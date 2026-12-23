@@ -5300,3 +5300,17 @@ A command that writes more than about 100 MB in a tenth of a second still loses 
 **A folder's size at the end of a CI job** (2026-12-24, feat/run; the same Mac, reading only): the kept folder of the crates, 64.6 GiB: 14.1 s before for the first
 reading and 3.0 s for the second; after, with the same warm cache, 3.7 s with one thread, 1.3 s with 4, 1.4 s with 8 and 1.7 s with 16. The first reading after a cold start
 is not measured for the new way, nor is Windows, where the old way read 18.1 GiB in 5.6 s and gave up on over 156 GiB after 20 s (run 11838).
+
+## The start of `./dev`'s program by the name it is called (2026-12-24, feat/run)
+
+Whether the front of a typed tool and the watcher around a test need a small program of their own. Mac mini (14 cores, macOS 27.3), release builds at a836b07b8a and the
+changes that became 0421d4ab90; each program started with nothing to do. "By its name" is the look at the own name and nothing else.
+
+| Program | One start, median of 150 | 90 % within | 2,000 starts, 14 at once |
+|---|---|---|---|
+| `./dev`'s (36.8 MB), by its name | 3.37 ms | 3.67 ms | 1.37 s |
+| `./dev`'s, `--version` | 3.88 ms | | 1.46 s |
+| the small one, `crates/paddock-run/src/bin/run.rs` (2.2 MB) | 2.78 ms | | 1.38 s |
+| `/usr/bin/true` | 1.27 ms | | 1.20 s |
+
+The small program would save 0.6 ms per start. The cold start, Linux and Windows are not measured yet.
