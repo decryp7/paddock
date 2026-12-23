@@ -137,7 +137,7 @@ endpoint = "pitcrew-service"
 scenario = "busy"
 fault = "unanswered"
 blocks_tag = "pitcrew-v*"
-note = "At 32 connections the accept loop waits for a free place before it takes the next client: the 33rd waits unanswered instead of being refused busy. On Windows it ended the endpoint until 2026-12-23 (an instance above the pipe's cap); the new end there is read, not measured yet."
+note = "At 32 connections the accept loop waits for a free place before it takes the next client: the 33rd waits unanswered instead of being refused busy. On Windows it ended the endpoint until 2026-12-23 (an instance above the pipe's cap); the 33rd client waits there too since (run 11792)."
 
 [[ratchet]]
 instance = "I26"

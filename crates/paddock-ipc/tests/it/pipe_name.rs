@@ -167,8 +167,8 @@ mod windows {
     };
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
-        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-        SetKernelObjectSecurity,
+        GetSecurityDescriptorLength, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        SECURITY_ATTRIBUTES, SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -380,7 +380,15 @@ mod windows {
             // SAFETY: reads this thread's last-error value.
             return Err(unsafe { GetLastError() });
         }
-        bytes.truncate(len as usize);
+        // `len` is only set when the buffer is too small (0 on success, run 11791): the descriptor says its own length.
+        // SAFETY: Windows filled the buffer with a valid descriptor.
+        let len = unsafe { GetSecurityDescriptorLength(bytes.as_mut_ptr().cast()) } as usize;
+        // More than the header of 20 bytes: an owner, a group and a list were read.
+        assert!(
+            len > 20 && len <= bytes.len(),
+            "a descriptor of {len} bytes"
+        );
+        bytes.truncate(len);
         Ok(bytes)
     }
 
@@ -473,12 +481,24 @@ mod windows {
         assert!(read[0] && read[3], "nothing was compared: {read:?}");
     }
 
+    /// T6's control: the comparison sees two lists that differ, in an entry and in one right.
+    #[test]
+    fn t6_control_two_different_lists_compare_unequal() {
+        let owner = created_at_once("D:P(A;;GA;;;OW)").expect("the owner's list");
+        let read_only = created_at_once("D:P(A;;GR;;;OW)").expect("a list with one right less");
+        let two = created_at_once("D:P(A;;GA;;;OW)(A;;GA;;;SY)").expect("a list of two entries");
+        println!("{} {} {}", owner.len(), read_only.len(), two.len());
+        assert_ne!(owner, read_only);
+        assert_ne!(owner, two);
+    }
+
     /// Only the anchor may change the access list: an instance that serves a client may not.
     #[test]
     fn t6_an_instance_of_a_client_cannot_change_the_access_list() {
         let pipe = PipeName::claim(&fresh_name("t6w"), &Access::owner_only()).expect("claim");
         let instance = pipe.next().expect("next");
         let before = descriptor(&instance);
+        assert!(before.is_ok(), "{before:?}");
         let everyone = Parsed::new("D:P(A;;GA;;;WD)");
         // SAFETY: a valid handle and a valid descriptor for the duration of the call.
         let ok = unsafe {
