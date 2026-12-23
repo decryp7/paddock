@@ -4,6 +4,7 @@ pub mod about;
 pub mod assets;
 pub mod axis;
 pub mod commands;
+pub mod crash;
 pub mod dialogs;
 pub mod draw;
 pub mod dyno;

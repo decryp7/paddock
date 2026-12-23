@@ -79,6 +79,12 @@ case "${1:-}" in
     }
     run "unit and window tests" 60 --features test-support --lib --test ui
     run "leak tests" 4 --features leak-detection --test ui leaks
+    # The crash test has no harness and so no "test result" line: its exit code and the four lines it prints are the evidence.
+    rc=0
+    cargo test --locked --offline --manifest-path app/Cargo.toml --features test-support --test crash 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+    kinds=$(grep -c '^\(view\|worker\|thread\|dialog\): report with message' "$log" || true)
+    say "crash tests: $kinds of 4 kinds ended with a report and a told restart, exit $rc"
+    if [ "$rc" -ne 0 ] || [ "$kinds" -ne 4 ]; then failed=1; fi
     exit $failed
     ;;
 
@@ -166,6 +172,12 @@ case "${1:-}" in
       TRIAL_PLANT=$name EXPECT=fail xvfb-run -a -s "-screen 0 1440x900x24" bash linux/selftest.sh planted "$name" || failed=1
     done
     TRIAL_PLANT=tray EXPECT=fail dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash linux/selftest.sh planted tray || failed=1
+    # The crash test with the report left out must go red.
+    if CRASH_PLANT=no-report cargo test --locked --offline --manifest-path app/Cargo.toml --features test-support --test crash > "$work/crash-planted.log" 2>&1; then
+      echo "::error::the crash test stayed green with its hook left out"; failed=1
+    else
+      say "planted: the crash test is red without the hook"
+    fi
     # A screen with nothing drawn on it must be called blank.
     fb="$work/fb-blank"; rm -rf "$fb"; mkdir -p "$fb"
     xvfb-run -a -s "-screen 0 1440x900x24 -fbdir $fb" sleep 3

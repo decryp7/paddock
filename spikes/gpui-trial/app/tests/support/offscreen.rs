@@ -13,19 +13,33 @@ pub struct Offscreen {
     pub cx: HeadlessAppContext,
     pub main: AnyWindowHandle,
     pub data: std::path::PathBuf,
+    /// The folder belongs to the caller (the crash test's parent): it is not removed.
+    keep: bool,
 }
 
 impl Drop for Offscreen {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.data);
     }
 }
 
 impl Offscreen {
+    #[allow(dead_code)]
     pub fn start(commands: &[&str]) -> Self {
         let data = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("picture-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).unwrap();
+        let mut app = Self::start_in(&data, Rc::new(|_| {}), commands);
+        app.keep = false;
+        app
+    }
+
+    /// The same in a folder of the caller's, with what the app tells the user (a start after a crash tells it) handed to `tell`.
+    pub fn start_in(data: &Path, tell: Rc<dyn Fn(&str)>, commands: &[&str]) -> Self {
+        let data = data.to_path_buf();
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(gpui_trial::assets::Assets),
@@ -35,7 +49,7 @@ impl Offscreen {
         let config = Config {
             data: data.clone(),
             tray: Rc::new(FakeTray::default()),
-            tell: Rc::new(|_| {}),
+            tell,
             events: received,
             foreground: false,
             hidden: false,
@@ -43,7 +57,7 @@ impl Offscreen {
         cx.update(|cx| start(config, cx)).unwrap();
         cx.run_until_parked();
         let main = cx.update(|cx| cx.global::<Shell>().main().unwrap().0);
-        let mut app = Self { cx, main, data };
+        let mut app = Self { cx, main, data, keep: true };
         commands.iter().for_each(|c| app.command(c));
         app
     }
@@ -55,6 +69,7 @@ impl Offscreen {
     }
 
     /// Opens a page of the app in this size.
+    #[allow(dead_code)]
     pub fn page(&mut self, id: &str, width: f32, height: f32) -> (AnyWindowHandle, gpui::AnyView) {
         self.command(&format!("page.open:{id}"));
         let (window, view) = self.cx.update(|cx| gpui_trial::pages::window(id, cx)).unwrap();

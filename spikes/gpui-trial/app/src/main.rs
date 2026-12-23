@@ -24,6 +24,8 @@ struct Args {
     data: PathBuf,
     hidden: bool,
     selftest: Option<String>,
+    /// `--crash <view|worker|dialog>`: a hidden command that panics there, for the crash proof.
+    crash: Option<String>,
 }
 
 fn args() -> Result<Args, String> {
@@ -31,6 +33,7 @@ fn args() -> Result<Args, String> {
         data: default_data()?,
         hidden: false,
         selftest: None,
+        crash: None,
     };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
@@ -45,6 +48,7 @@ fn args() -> Result<Args, String> {
                 write_events(rows, &given.next().ok_or("--write-events needs a file")?)?;
                 std::process::exit(0);
             }
+            "--crash" => a.crash = Some(given.next().ok_or("--crash needs view, worker or dialog")?),
             "--hidden" => a.hidden = true,
             // The old Tauri demo of the update proof starts this program again with the arguments it was started with.
             "--update-now" => {}
@@ -139,15 +143,14 @@ fn main() {
     }
     start_log(&args.data).unwrap_or_else(|e| fail(&e));
     log::info!("start, pid {}, data {}", std::process::id(), args.data.display());
-    let usual = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |p| {
-        log::error!("{p}");
-        usual(p);
+    // A panic anywhere writes a report into the data folder and ends the program; the next start says what happened.
+    gpui_trial::crash::install(&args.data, env!("CARGO_PKG_VERSION"), |what| {
+        log::error!("panic: {what}");
         // GPUI's Windows part panics when it cannot start; without a console nobody would see why.
         if cfg!(windows) {
-            message("Paddock trial stopped", &format!("{p}\n\nThe details are in trial.log."));
+            message("Paddock trial stopped", &format!("{what}\n\nThe details are in trial.log."));
         }
-    }));
+    });
     let app = gpui_platform::application()
         .with_assets(gpui_trial::assets::Assets)
         .with_quit_mode(QuitMode::Explicit);
@@ -173,6 +176,21 @@ fn main() {
         if let Err(e) = start(config, cx) {
             log::error!("the app did not start: {e:#}");
             return cx.quit();
+        }
+        if let Some(kind) = args.crash.clone() {
+            // The hidden command of the crash proof: a moment after the window is up, then (for the dialog) with a dialog open.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                if kind == "dialog" {
+                    cx.update(|cx| gpui_trial::shell::run(&gpui_trial::commands::Command::new(gpui_trial::commands::ABOUT), cx));
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                }
+                if let Err(e) = cx.update(|cx| gpui_trial::crash::plant(&kind, cx)) {
+                    eprintln!("--crash: {e}");
+                    std::process::exit(2);
+                }
+            })
+            .detach();
         }
         #[cfg(target_os = "macos")]
         if let Some(name) = args.selftest {

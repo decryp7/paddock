@@ -65,6 +65,12 @@ harness = false
 required-features = ["test-support"]
 
 [[test]]
+name = "crash"
+path = "tests/crash/main.rs"
+harness = false
+required-features = ["test-support"]
+
+[[test]]
 name = "measure"
 path = "tests/measure/main.rs"
 harness = false

@@ -141,6 +141,20 @@ pub fn start(config: Config, cx: &mut App) -> anyhow::Result<()> {
     dialogs::init(config.foreground, cx);
     commands::bind_keys(cx);
 
+    // A crash of the last run: say so, and start with the default layout (the saved one may be what broke it).
+    if let Some(why) = crate::crash::take_previous(&config.data) {
+        log::warn!("the last run ended with a crash: {why}");
+        let layout = config.data.join(FILE_NAME);
+        if layout.exists() {
+            let aside = config.data.join(format!("{FILE_NAME}.before-crash"));
+            if let Err(e) = std::fs::rename(&layout, &aside) {
+                log::warn!("the saved layout could not be put aside: {e}");
+            }
+        }
+        (config.tell)(&format!(
+            "Paddock trial ended unexpectedly the last time: {why}.\n\nIt starts with the default layout. The report is in the data folder."
+        ));
+    }
     let store = LayoutStore::open(config.data.join(FILE_NAME));
     if let Some(problem) = store.problem() {
         log::warn!("the saved state was not used as it was: {problem:?}");
@@ -294,6 +308,8 @@ pub fn show_main(cx: &mut App) {
         let bench = cx.new(|cx| Workbench::new(workbench, foreground, window, cx));
         cx.global_mut::<Shell>().main = Some((handle, bench.clone()));
         window.on_window_should_close(cx, close_requested);
+        let adapter = crate::system::adapter(window);
+        crate::crash::set_adapter(&format!("{} ({})", adapter.name, adapter.driver));
         cx.new(|cx| MainView::new(bench, window, cx))
     });
     cx.spawn(async move |cx| {

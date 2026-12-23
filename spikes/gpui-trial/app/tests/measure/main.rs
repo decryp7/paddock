@@ -26,6 +26,121 @@ fn memory_mb() -> f64 {
     String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap() / 1024.0
 }
 
+/// `LOG_BUFFER=1` prints GPUI's own log lines about the graphics card's instance buffer with this process's memory beside each.
+struct BufferLog;
+
+impl log::Log for BufferLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info
+    }
+    fn log(&self, r: &log::Record) {
+        let text = r.args().to_string();
+        if text.contains("instance buffer") {
+            println!("LOG {:.0} MB: {text}", memory_mb());
+        }
+    }
+    fn flush(&self) {}
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// libmalloc: gives the pages of freed blocks back to the system; `zone` null means every zone, `goal` 0 means all it can.
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
+/// The kinds of memory this process holds, from `vmmap --summary` (only with `LOG_BUFFER=1`): the graphics memory is `IOAccelerator`.
+fn kinds(when: &str) {
+    if std::env::var_os("LOG_BUFFER").is_none() {
+        return;
+    }
+    let out = std::process::Command::new("/usr/bin/vmmap").args(["--summary", &std::process::id().to_string()]).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    println!("VMMAP {when}:");
+    // The region table, only the kinds that hold 10 MB or more dirty or swapped (the fourth size column is the resident-and-dirty one).
+    let mut in_table = false;
+    for l in text.lines() {
+        if l.starts_with("REGION TYPE") || l.starts_with("Physical footprint") {
+            println!("VMMAP   {l}");
+            in_table = l.starts_with("REGION TYPE");
+        } else if l.starts_with("TOTAL") {
+            println!("VMMAP   {l}");
+            in_table = false;
+        } else if in_table && l.split_whitespace().any(|w| w.ends_with('M') && w.trim_end_matches('M').parse::<f64>().is_ok_and(|v| v >= 10.0)) {
+            println!("VMMAP   {l}");
+        }
+    }
+}
+
+/// `SITES=1`: counts every heap block of 1 MiB or more by the stack that asked for it (a growing Vec asks again and again).
+mod sites {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    pub struct Counting;
+    thread_local! { static INSIDE: Cell<bool> = const { Cell::new(false) }; }
+    static TABLE: Mutex<Option<HashMap<String, (u64, u64, usize)>>> = Mutex::new(None);
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub fn switch(on: bool) {
+        ON.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn note(size: usize) {
+        if size < 1 << 20 || !ON.load(std::sync::atomic::Ordering::Relaxed) || INSIDE.with(|i| i.replace(true)) {
+            return;
+        }
+        let text = std::backtrace::Backtrace::force_capture().to_string();
+        let key: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()) && l.contains(": ")).skip(2).take(14).collect();
+        let key = key.join("\n");
+        let mut t = TABLE.lock().unwrap();
+        let e = t.get_or_insert_with(HashMap::new).entry(key).or_insert((0, 0, 0));
+        e.0 += 1;
+        e.1 += size as u64;
+        e.2 = e.2.max(size);
+        INSIDE.with(|i| i.set(false));
+    }
+
+    pub fn print(top: usize) {
+        let t = TABLE.lock().unwrap();
+        let mut all: Vec<_> = t.iter().flatten().collect();
+        all.sort_by_key(|(_, v)| std::cmp::Reverse(v.1));
+        for (key, (n, total, max)) in all.into_iter().take(top) {
+            println!("SITE {n} blocks, {:.0} MB asked in all, largest {:.1} MB:\n{key}", *total as f64 / 1048576.0, *max as f64 / 1048576.0);
+        }
+    }
+
+    // SAFETY: every call is passed to the system allocator unchanged; the counting only reads the size.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            note(l.size());
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            note(l.size());
+            unsafe { System.alloc_zeroed(l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+            note(new);
+            unsafe { System.realloc(p, l, new) }
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOC: sites::Counting = sites::Counting;
+
+/// The physical footprint `vmmap` reports for this process (what Activity Monitor calls its memory: the graphics memory counts).
+fn footprint() -> String {
+    let out = std::process::Command::new("/usr/bin/vmmap").args(["--summary", &std::process::id().to_string()]).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    text.lines().find(|l| l.starts_with("Physical footprint:")).and_then(|l| l.split_whitespace().last()).unwrap_or("?").to_string()
+}
+
 fn report(what: &str, mut times: Vec<Duration>) {
     times.sort();
     let at = |p: f64| times[((times.len() - 1) as f64 * p) as usize].as_secs_f64() * 1000.0;
@@ -53,6 +168,7 @@ fn frames(app: &mut Offscreen, w: AnyWindowHandle, what: &str, frames: usize, mu
         }
     }
     report(what, times);
+    println!("{what}: memory before the read-back {:.0} MB, footprint {}", memory_mb(), footprint());
     let mut times = vec![];
     for i in 0..60 {
         change(app, frames + i);
@@ -82,6 +198,10 @@ fn main() {
     if std::env::var_os("MEASURE").is_none() {
         return println!("not measured: MEASURE=1 starts it");
     }
+    if std::env::var_os("LOG_BUFFER").is_some() {
+        log::set_logger(&BufferLog).expect("one logger");
+        log::set_max_level(log::LevelFilter::Info);
+    }
     let only = std::env::var("ONLY").ok();
     let wants = |part: &str| only.as_deref().is_none_or(|o| o == part);
     if cfg!(debug_assertions) {
@@ -98,6 +218,9 @@ fn main() {
     }
     if wants("timeline") {
         timeline();
+    }
+    if only.as_deref() == Some("rounds") {
+        rounds();
     }
     if wants("dyno") {
         dyno();
@@ -205,6 +328,7 @@ fn timeline() {
     let page = view.downcast::<Timeline>().unwrap();
     app.cx.capture_screenshot(w).unwrap();
     println!("timeline page open: {:.0} MB", memory_mb());
+    kinds("timeline page open");
     let show = |app: &mut Offscreen, name: &str, change: &dyn Fn(&mut Timeline, usize)| {
         frames(app, w, name, 600, |app, i| {
             app.cx.update(|cx| {
@@ -214,6 +338,7 @@ fn timeline() {
                 })
             })
         });
+        kinds(name);
     };
     show(&mut app, "timeline, all 12 hours, lanes scrolling", &|p, i| {
         let y = (i as f32 * 20.0) % 19_000.0;
@@ -229,6 +354,57 @@ fn timeline() {
         }
         p.axis.pan(if i % 400 < 200 { 60_000.0 } else { -60_000.0 });
     });
+    println!("timeline, before the app is dropped: {:.0} MB", memory_mb());
+    drop(show);
+    drop(page);
+    drop(app);
+    println!("timeline, after the app is dropped: {:.0} MB", memory_mb());
+    kinds("after the app is dropped");
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("RELIEF").is_some() {
+        // SAFETY: a plain libmalloc call with no pointer given.
+        let given = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        println!("timeline, after malloc_zone_pressure_relief gave back {:.0} MB: {:.0} MB", given as f64 / 1048576.0, memory_mb());
+        kinds("after the relief");
+    }
+}
+
+/// Open, scroll and close the timeline `ROUNDS` times: one level (kept blocks, reused) or a rise every round (a leak).
+fn rounds() {
+    let n: usize = std::env::var("ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    sites::switch(std::env::var_os("SITES").is_some());
+    for round in 1..=n {
+        {
+            let mut app = Offscreen::start(&[]);
+            let (w, view) = app.page("timeline", 1440.0, 900.0);
+            let page = view.downcast::<Timeline>().unwrap();
+            app.cx.capture_screenshot(w).unwrap();
+            // No read-back (`READBACK=1` adds the 60 screenshots `frames` takes): a real window reads nothing back.
+            for i in 0..620 {
+                app.cx.update(|cx| {
+                    page.update(cx, |p, cx| {
+                        p.scroll.set_offset(point(px(0.0), px(-((i as f32 * 20.0) % 19_000.0))));
+                        cx.notify();
+                    })
+                });
+                app.cx.update_window(w, |_, w, cx| w.render_frame(cx)).unwrap();
+            }
+            if std::env::var_os("READBACK").is_some() {
+                for _ in 0..60 {
+                    app.cx.capture_screenshot(w).unwrap();
+                }
+            }
+            if round == 1 {
+                println!("ROUND 1 before the page is closed: RSS {:.0} MB, footprint {}", memory_mb(), footprint());
+            }
+        }
+        let out = std::process::Command::new("/usr/bin/vmmap").args(["--summary", &std::process::id().to_string()]).output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let footprint = text.lines().find(|l| l.starts_with("Physical footprint:")).map_or("?", |l| l.split_whitespace().last().unwrap_or("?"));
+        println!("ROUND {round}: RSS {:.0} MB, footprint {footprint}", memory_mb());
+    }
+    sites::switch(false);
+    sites::print(6);
 }
 
 fn dyno() {
