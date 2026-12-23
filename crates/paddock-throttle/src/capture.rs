@@ -2,8 +2,10 @@
 //! (ADR 0090's captured tool output, its minimal part). `<runs>` is `<dev-targets>/runs` (docs/dev-setup.md, "Where things live").
 //!
 //! **Masked.** What the environment calls a secret and well-known token shapes are replaced before a byte is written
-//! ([`crate::mask::Secrets`]); [`Keep::Off`] keeps no output at all. **Never in the way:** a thread of its own writes the file, from a buffer
-//! of [`BUFFER`] bytes; when a slow disk lets it fill up, output is left out of the file, and the place and the number of bytes are written there.
+//! ([`crate::mask::Secrets`]); [`Keep::Off`] keeps no output at all. **Nothing lost while the disk
+//! takes something:** a thread of its own writes the file, from a buffer of [`BUFFER`] bytes. When that is full, the copying of the output waits
+//! for the disk, and the command with it, as with `tee`; the run's end says for how long. Only a disk that takes nothing for [`STUCK`], or a
+//! run that is being stopped, leaves output out of the file, and the place and the number of bytes are written there.
 //!
 //! A shared cache (ER-51): **owner** throttle (only it writes or removes these files, and only names of its own shape); **size** no limit
 //! (decision 1676 of 2026-12-23); **eviction** [`clean`], once a day: every log not written to for [`MAX_AGE`], whoever wrote it, and
@@ -17,15 +19,17 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Logs not written to for this long are removed.
 pub const MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
-/// The most output that waits for the writer (memory, not a limit of the log): a command that writes 50 MB at once loses none of it, however
+/// The most output that waits for the writer (memory, not a limit of the log): a command that writes 50 MB at once is not held up, however
 /// slow the disk is. Measured: docs/benchmarks.md, "Masking and writing of the run log".
 pub const BUFFER: usize = 64 << 20;
-/// How long the end of a run waits for a disk that takes nothing.
+/// How long a command, and the end of a run, wait for a disk that takes nothing.
 const STUCK: Duration = Duration::from_secs(10);
+/// How long the end of a run that was stopped waits for the disk at all.
+const AFTER_STOP: Duration = Duration::from_secs(2);
 /// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
 /// reads it through [`read_end_of`], never a line of the log text (ER-42).
 pub const END_FILE_VAR: &str = "THROTTLE_END_FILE";
@@ -376,6 +380,8 @@ pub struct RunEnd {
     pub class: Option<String>,
     /// The longest stretch, in seconds, with no output and no CPU change (decision 411); `None` when it was not measured.
     pub quiet_max_secs: Option<f64>,
+    /// For how many of the seconds the log's disk held the command; `None` in a record written before the measure.
+    pub held_secs: Option<f64>,
 }
 
 impl RunEnd {
@@ -390,6 +396,7 @@ impl RunEnd {
             "state": if self.hung { "hung" } else { "ran" },
             "class": self.class,
             "quiet_max_secs": self.quiet_max_secs,
+            "held_secs": self.held_secs,
             "log": log.to_string_lossy(),
         })
         .to_string()
@@ -425,6 +432,7 @@ pub fn read_end(tail: &str, log: &Path) -> Option<RunEnd> {
         },
         class: v["class"].as_str().map(String::from),
         quiet_max_secs: v["quiet_max_secs"].as_f64(),
+        held_secs: v["held_secs"].as_f64(),
     })
 }
 
@@ -504,6 +512,26 @@ struct Queue {
     /// The writer has left.
     done: bool,
     lost: Lost,
+    /// How many of the command's streams wait for room now, since when, and for how long before that.
+    holds: u32,
+    since: Option<Instant>,
+    held: Duration,
+    /// The value of `written` at which a stream gave up waiting: none waits again before the disk has taken something.
+    gave_up: Option<u64>,
+    /// The run is being stopped: nothing waits any more.
+    let_go: bool,
+}
+
+impl Queue {
+    /// Whether a stream has to wait before it adds a piece of `bytes`.
+    fn is_full_for(&self, bytes: usize) -> bool {
+        self.waiting + bytes + PIECE > BUFFER
+            && !(self.let_go || self.ended || self.gave_up == Some(self.written))
+    }
+
+    fn held(&self) -> Duration {
+        self.held + self.since.map_or(Duration::ZERO, |s| s.elapsed())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -518,7 +546,42 @@ impl Shared {
     }
 
     fn add(&self, piece: Piece) {
+        self.put(&mut self.lock(), piece);
+    }
+
+    /// Adds output, once there is room for it; gives up on a disk that takes nothing for `stuck`.
+    fn add_output(&self, from: Stream, bytes: Vec<u8>, stuck: Duration) {
         let mut q = self.lock();
+        if q.is_full_for(bytes.len()) {
+            q.holds += 1;
+            q.since.get_or_insert_with(Instant::now);
+            let (mut written, mut moved) = (q.written, Instant::now());
+            while q.is_full_for(bytes.len()) {
+                if q.written != written {
+                    (written, moved) = (q.written, Instant::now());
+                }
+                let left = stuck.saturating_sub(moved.elapsed());
+                if left.is_zero() {
+                    q.gave_up = Some(written);
+                    self.moved.notify_all();
+                    break;
+                }
+                let (next, _) = self
+                    .moved
+                    .wait_timeout(q, left)
+                    .unwrap_or_else(PoisonError::into_inner);
+                q = next;
+            }
+            q.holds -= 1;
+            if q.holds == 0 {
+                q.held = q.held();
+                q.since = None;
+            }
+        }
+        self.put(&mut q, Piece::Output(from, bytes));
+    }
+
+    fn put(&self, q: &mut Queue, piece: Piece) {
         if q.ended {
             return;
         }
@@ -602,18 +665,27 @@ impl Shared {
         }
     }
 
-    /// Waits until the writer has left; gives up on a disk that takes nothing for `stuck`.
+    /// Waits until the writer has left; gives up on a disk that takes nothing for `stuck`, and after a stop on a slow one too.
     fn finished(&self, stuck: Duration) -> Lost {
         let mut q = self.lock();
+        let until = q.let_go.then(|| Instant::now() + AFTER_STOP);
         while !q.done {
             let before = q.written;
+            let left = until.map_or(stuck, |u| {
+                stuck.min(u.saturating_duration_since(Instant::now()))
+            });
             let (next, wait) = self
                 .moved
-                .wait_timeout(q, stuck)
+                .wait_timeout(q, left)
                 .unwrap_or_else(PoisonError::into_inner);
             q = next;
-            if wait.timed_out() && !q.done && q.written == before {
-                let why = format!("the disk took nothing for {} s", stuck.as_secs());
+            let stopped = until.is_some_and(|u| Instant::now() >= u);
+            if !q.done && (stopped || wait.timed_out() && q.written == before) {
+                let why = if stopped {
+                    "the run was stopped before the disk had taken it".to_string()
+                } else {
+                    format!("the disk took nothing for {} s", stuck.as_secs())
+                };
                 return Lost {
                     bytes: q.lost.bytes + q.waiting as u64,
                     why: Some(q.lost.why.clone().unwrap_or(why)),
@@ -624,7 +696,7 @@ impl Shared {
     }
 }
 
-/// An open run log. Shared by the output pumps; nothing here waits for the disk but [`RunLog::finish`].
+/// An open run log. Shared by the output pumps, which wait here while the disk is behind ([`RunLog::write`]).
 #[derive(Debug)]
 pub struct RunLog {
     path: PathBuf,
@@ -653,6 +725,16 @@ impl RunLog {
                 (false, Secrets::default())
             }
         };
+        RunLog::over(path, copy, file, secrets)
+    }
+
+    /// The log at `path`, written to `file`.
+    pub(crate) fn over(
+        path: PathBuf,
+        copy: bool,
+        file: impl Write + Send + 'static,
+        secrets: Secrets,
+    ) -> std::io::Result<RunLog> {
         let shared = Arc::new(Shared::default());
         let writer = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -672,11 +754,27 @@ impl RunLog {
         folder.map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
-    /// Appends output of one stream. Never waits: what the buffer cannot take is left out and counted.
+    /// Appends output of one stream. While the buffer is full it waits for the disk; what a stuck disk leaves over is left out and counted.
     pub fn write(&self, from: Stream, bytes: &[u8]) {
         if self.copy && !bytes.is_empty() {
-            self.shared.add(Piece::Output(from, bytes.to_vec()));
+            self.shared.add_output(from, bytes.to_vec(), STUCK);
         }
+    }
+
+    /// Whether the command's output waits for the disk now: the command may stand still because of us.
+    pub fn holds(&self) -> bool {
+        self.shared.lock().holds > 0
+    }
+
+    /// For how long the output has waited for the disk so far.
+    pub fn held(&self) -> Duration {
+        self.shared.lock().held()
+    }
+
+    /// The run is being stopped: no output waits for the disk from now on, and [`RunLog::finish`] waits only for a moment.
+    pub fn let_go(&self) {
+        self.shared.lock().let_go = true;
+        self.shared.moved.notify_all();
     }
 
     /// Appends a line of throttle's own.
@@ -810,6 +908,7 @@ mod tests {
                 hung: false,
                 class: Some("cargo-test".into()),
                 quiet_max_secs: Some(2.5),
+                held_secs: None,
             },
         );
         let end = read_end_of(log.path()).expect("the record");
@@ -833,6 +932,7 @@ mod tests {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         let line = end.record(&log_path());
         assert_eq!(
@@ -918,6 +1018,7 @@ mod tests {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         assert_eq!(
             read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),
@@ -1005,6 +1106,7 @@ mod tests {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         early.finish(&Safe::default(), &end);
         // An older log, whose command printed the line itself.
@@ -1046,6 +1148,7 @@ mod tests {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         }
     }
 
@@ -1113,66 +1216,135 @@ mod tests {
         }
     }
 
-    /// 50 MB in the pieces a pipe gives, while the disk takes nothing at all.
+    /// 50 MB in the pieces a pipe gives, while the disk takes nothing at all: the command is not held up.
     #[test]
-    fn fifty_megabytes_at_once_wait_for_the_disk_and_none_is_left_out() {
+    fn fifty_megabytes_at_once_wait_for_the_disk_and_not_the_command() {
         let shared = Shared::default();
         let piece = vec![b'y'; 8 * 1024];
         for _ in 0..50_000_000 / piece.len() + 1 {
-            shared.add(Piece::Output(Stream::Out, piece.clone()));
+            shared.add_output(Stream::Out, piece.clone(), Duration::ZERO);
         }
-        assert_eq!(shared.lock().lost, Lost::default());
+        let q = shared.lock();
+        assert_eq!((&q.lost, q.held()), (&Lost::default(), Duration::ZERO));
     }
 
+    /// A writer to a disk of its own, and the two streams of a command that say three times what the buffer holds. Gives what is on the
+    /// disk, what the log says it lost and how long the streams were held.
+    fn much_output(
+        fails: bool,
+        stuck: Duration,
+        meanwhile: impl FnOnce(&Shared, std::sync::mpsc::Sender<()>),
+    ) -> (String, Lost, Duration, u64) {
+        let shared = Arc::new(Shared::default());
+        let to = Arc::new(Mutex::new(Vec::new()));
+        let (go, wait) = std::sync::mpsc::channel();
+        let disk = Disk {
+            to: Arc::clone(&to),
+            go: wait,
+            fails,
+        };
+        let writer = Arc::clone(&shared);
+        let writer = std::thread::spawn(move || writer.write_all(disk, &Secrets::default()));
+        let line = [&[b'x'; 65_535][..], b"\n"].concat();
+        let lines = 3 * BUFFER / 2 / line.len();
+        let streams = [Stream::Out, Stream::Err].map(|from| {
+            let (shared, line) = (Arc::clone(&shared), line.clone());
+            std::thread::spawn(move || {
+                for _ in 0..lines {
+                    shared.add_output(from, line.clone(), stuck);
+                    assert!(shared.lock().waiting <= BUFFER);
+                }
+            })
+        });
+        meanwhile(&shared, go);
+        streams.into_iter().for_each(|s| s.join().unwrap());
+        shared.add(Piece::End("the end\n".into()));
+        let lost = shared.finished(STUCK);
+        writer.join().unwrap();
+        let text = String::from_utf8(to.lock().unwrap().clone()).unwrap();
+        let held = shared.lock().held();
+        (text, lost, held, (2 * lines * line.len()) as u64)
+    }
+
+    fn until_held(shared: &Shared) {
+        paddock_testkit::wait::wait_until("a stream waits for the disk", || {
+            shared.lock().holds > 0
+        });
+    }
+
+    /// Both streams wait, neither for the other, and the disk gets every byte.
     #[test]
-    fn a_disk_that_stands_still_costs_the_log_and_never_the_command() {
-        for fails in [false, true] {
-            let shared = Arc::new(Shared::default());
-            let to = Arc::new(Mutex::new(Vec::new()));
-            let (go, wait) = std::sync::mpsc::channel();
-            let disk = Disk {
-                to: Arc::clone(&to),
-                go: wait,
-                fails,
-            };
-            let writer = Arc::clone(&shared);
-            let thread = std::thread::spawn(move || writer.write_all(disk, &Secrets::default()));
-            // Three times what the buffer holds. It would wait here for ever if anything waited for the disk.
-            let line = [&[b'x'; 999][..], b"\n"].concat();
-            let lines = 3 * BUFFER / line.len();
-            for _ in 0..lines {
-                shared.add(Piece::Output(Stream::Out, line.clone()));
-                shared.add(Piece::Output(Stream::Err, line.clone()));
-                assert!(shared.lock().waiting <= BUFFER);
-            }
-            shared.add(Piece::End("the end\n".into()));
-            let stuck = shared.finished(Duration::from_millis(1));
-            assert!(stuck.why.is_some_and(|w| w.contains("took nothing")));
+    fn a_disk_that_is_behind_holds_the_output_and_loses_none() {
+        let (text, lost, held, all) = much_output(false, STUCK, |shared, go| {
+            until_held(shared);
+            // From here on it takes everything.
             drop(go);
-            thread.join().unwrap();
-            let lost = shared.finished(STUCK);
-            let text = String::from_utf8(to.lock().unwrap().clone()).unwrap();
-            let all = (2 * lines * line.len()) as u64;
+        });
+        let kept: usize = text
+            .lines()
+            .filter(|l| l.starts_with('x'))
+            .map(|l| l.len() + 1)
+            .sum();
+        assert_eq!((kept as u64, lost), (all, Lost::default()));
+        assert!(held > Duration::ZERO && text.ends_with("x\nthe end\n"));
+    }
+
+    /// A disk that takes nothing holds the output once, for as long as a stuck one may, and what is left out is said where it is.
+    #[test]
+    fn a_disk_that_stands_still_costs_the_log_and_not_the_command() {
+        for fails in [false, true] {
+            let stuck = Duration::from_millis(50);
+            let (text, lost, held, all) = much_output(fails, stuck, |shared, go| {
+                paddock_testkit::wait::wait_until("the streams have given up", || {
+                    let q = shared.lock();
+                    q.lost.bytes >= 2 * (BUFFER as u64) - 1_000_000
+                });
+                let end = shared.finished(Duration::from_millis(1));
+                assert!(end.why.is_some_and(|w| w.contains("took nothing")));
+                drop(go);
+            });
+            assert!(
+                held >= stuck && held < 20 * stuck,
+                "{held:?}: it waits once"
+            );
             if fails {
                 assert_eq!(lost.why.as_deref(), Some("the disk is full"));
                 assert!(lost.bytes >= all && text.is_empty(), "{lost:?}");
                 continue;
             }
-            let kept = text.lines().filter(|l| l.starts_with('x')).count() * line.len();
+            let kept: usize = text
+                .lines()
+                .filter(|l| l.starts_with('x'))
+                .map(|l| l.len() + 1)
+                .sum();
             assert_eq!((kept as u64 + lost.bytes, lost.why), (all, None));
             let said: u64 = text
                 .lines()
                 .filter_map(|l| {
-                    l.strip_prefix("[throttle: ")?
-                        .split(' ')
-                        .next()?
-                        .parse::<u64>()
-                        .ok()
+                    let n = l.strip_prefix("[throttle: ")?.split(' ').next()?;
+                    n.parse::<u64>().ok()
                 })
                 .sum();
             assert_eq!(said, lost.bytes, "each gap is said where it is");
             assert!(text.ends_with("the end\n"));
         }
+    }
+
+    /// A stop frees both streams at once, however long a stuck disk may take otherwise, and the end waits no longer than a moment.
+    #[test]
+    fn a_stop_lets_go_of_the_output_and_of_the_end() {
+        let begun = Instant::now();
+        let never = Duration::from_secs(3600);
+        let (_, lost, ..) = much_output(false, never, |shared, go| {
+            until_held(shared);
+            shared.lock().let_go = true;
+            shared.moved.notify_all();
+            paddock_testkit::wait::wait_until("the streams go on", || shared.lock().holds == 0);
+            let end = shared.finished(never);
+            assert!(end.why.is_some_and(|w| w.contains("was stopped")));
+            drop(go);
+        });
+        assert!(lost.bytes > 0 && begun.elapsed() < never);
     }
 
     /// A log's file that notes, as it is closed, whether the writer had said before that it is done.

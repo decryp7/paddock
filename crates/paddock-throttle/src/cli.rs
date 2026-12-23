@@ -60,6 +60,12 @@ const OF_THE_QUEUE: &[(&str, bool)] = &[
     ("--priority", true),
 ];
 
+/// Whether the option of `run` is followed by its value.
+pub(crate) fn takes_a_value(option: &str) -> bool {
+    matches!(option, "--run-max" | "--stall" | "--log-file")
+        || OF_THE_QUEUE.iter().any(|o| o.1 && o.0 == option)
+}
+
 /// Parses the arguments after the program name. Err is the message to print (exit 64).
 pub fn parse(args: &[String]) -> Result<Cli, String> {
     let mut it = args.iter().peekable();

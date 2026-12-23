@@ -138,6 +138,23 @@ fn a_known_tool_keeps_its_arguments_and_no_secret() {
         ],
         "throttle run a -- curl -u ***",
     );
+    // The same without the two dashes, below throttle's own options, and through `./dev`.
+    is(
+        &["throttle", "run", "a", "curl", "-u", &format!("bob:{v}")],
+        "throttle run a curl -u ***",
+    );
+    is(
+        &["throttle", "run", "--run-max", "9", "--low", "a", "tool", v],
+        "throttle run --run-max 9 --low a tool ***",
+    );
+    is(
+        &["./dev", "throttle", "run", "a", "cargo", "test", "-p", "x"],
+        "./dev throttle run a cargo test -p x",
+    );
+    is(
+        &["./dev", "ci", "run", "conformance", "paddock"],
+        "./dev ci run conformance paddock",
+    );
     is(
         &[
             "./dev", "ci", "step", "--name", "Install", "--", "npm", "ci",
@@ -176,6 +193,8 @@ const FORMS: &[&[&str]] = &[
     &["cargo", "login", "@"],
     &["npx", "tool", "@"],
     &["throttle", "run", "a", "--", "tool", "@"],
+    &["throttle", "run", "a", "tool", "@"],
+    &["dev", "throttle", "run", "--stall", "9", "a", "tool", "@"],
 ];
 
 #[test]

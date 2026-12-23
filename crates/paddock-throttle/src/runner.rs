@@ -318,8 +318,32 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
         ],
     );
     let _mark = begin(h, &req);
-    let t2 = h.now();
     let run_log = open_run_log(h, &name, args);
+    run_into(h, &req, args, opts, stop, run_log)
+}
+
+/// The words for a disk that held the command up for more than a moment, so that nobody takes the disk for the command.
+fn held_words(held: Duration) -> String {
+    if held < Duration::from_secs(1) {
+        return String::new();
+    }
+    format!(
+        "; the log's disk held this command for {} s",
+        held.as_secs()
+    )
+}
+
+/// [`run`] with its log open.
+fn run_into(
+    h: &Session,
+    req: &Request,
+    args: &Argv,
+    opts: RunOpts,
+    stop: Stop<'_>,
+    run_log: Option<Arc<RunLog>>,
+) -> i32 {
+    let name = &req.name;
+    let t2 = h.now();
     let t_run = Instant::now();
     let Ended {
         code,
@@ -329,19 +353,21 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
         quiet_max,
     } = exec(h, args, opts, stop, false, run_log.clone());
     let ran = h.now().saturating_sub(t2);
+    let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
     status_event(
         h,
         Event::Done {
-            id: status_id(h, &name),
+            id: status_id(h, name),
             ran_secs: t_run.elapsed().as_secs_f64(),
             code,
             at_ms: now_ms(h),
         },
     );
     let summary = h.own(&format!(
-        "throttle: {name} summary: exit {code}, {:.1} s, {}{}",
+        "throttle: {name} summary: exit {code}, {:.1} s, {}{}{}",
         t_run.elapsed().as_secs_f64(),
         if hung { "hung" } else { "ran" },
+        held_words(held),
         run_log
             .as_ref()
             .map_or(String::new(), |l| format!("; log {}", l.path().display()))
@@ -353,6 +379,7 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
         hung,
         class: Some(crate::quiet::classify(args.raw()).name().to_string()),
         quiet_max_secs: quiet_max,
+        held_secs: Some(held.as_secs_f64()),
     };
     if let Some(l) = &run_log {
         // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
@@ -380,8 +407,11 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
-        && let Err(e) =
-            crate::history::History::of(&h.cfg).record(row, t_run.elapsed().as_secs_f64(), h.now())
+        && let Err(e) = crate::history::History::of(&h.cfg).record(
+            row,
+            t_run.elapsed().saturating_sub(held).as_secs_f64(),
+            h.now(),
+        )
     {
         h.log.warn(
             "throttle.history",
@@ -396,6 +426,10 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
         &[
             ("Phase", Field::from("run")),
             ("DurationMs", Field::from(ms(t_run))),
+            (
+                "HeldByLogMs",
+                Field::from(u64::try_from(held.as_millis()).unwrap_or(u64::MAX)),
+            ),
             ("ExitCode", Field::from(code)),
             ("Exit", Field::from(h.own(&desc))),
         ],
@@ -565,10 +599,11 @@ struct Ended {
 }
 
 /// Copies one output pipe of the command to throttle's own stream and the run log, counting the bytes (the hang detector's output
-/// signal) and keeping the stderr tail when asked.
+/// signal) and keeping the stderr tail when asked. The log is last: it is the one that can hold the output up.
 fn pump(
     mut from: impl Read + Send + 'static,
-    to_stderr: bool,
+    mut screen: impl Write + Send + 'static,
+    stream: Stream,
     log: Option<Arc<RunLog>>,
     bytes: Arc<AtomicU64>,
     tail: Option<Arc<Mutex<Vec<u8>>>>,
@@ -581,18 +616,8 @@ fn pump(
                 break;
             }
             let chunk = &buf[..n];
-            if to_stderr {
-                let mut out = std::io::stderr().lock();
-                let _ = out.write_all(chunk);
-                let _ = out.flush();
-            } else {
-                let mut out = std::io::stdout().lock();
-                let _ = out.write_all(chunk);
-                let _ = out.flush();
-            }
-            if let Some(l) = &log {
-                l.write(if to_stderr { Stream::Err } else { Stream::Out }, chunk);
-            }
+            let _ = screen.write_all(chunk);
+            let _ = screen.flush();
             bytes.fetch_add(n as u64, Ordering::SeqCst);
             if let Some(t) = &tail
                 && let Ok(mut t) = t.lock()
@@ -601,9 +626,23 @@ fn pump(
                 let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
                 t.drain(..over);
             }
+            if let Some(l) = &log {
+                l.write(stream, chunk);
+            }
         }
         open.fetch_sub(1, Ordering::SeqCst);
     })
+}
+
+fn held(log: &Option<Arc<RunLog>>) -> Duration {
+    log.as_ref().map_or(Duration::ZERO, |l| l.held())
+}
+
+/// The command is being ended: its output waits for no disk any more.
+fn let_go(log: &Option<Arc<RunLog>>) {
+    if let Some(l) = log {
+        l.let_go();
+    }
 }
 
 /// Starts the command and waits for it.
@@ -697,7 +736,8 @@ fn exec(
         open.fetch_add(1, Ordering::SeqCst);
         pumps.push(pump(
             out,
-            false,
+            std::io::stdout(),
+            Stream::Out,
             log_arc.clone(),
             Arc::clone(&bytes),
             None,
@@ -709,7 +749,8 @@ fn exec(
         let t = h.cfg.stderr_tail.then(|| Arc::clone(&tail));
         pumps.push(pump(
             err,
-            true,
+            std::io::stderr(),
+            Stream::Err,
             log_arc,
             Arc::clone(&bytes),
             t,
@@ -773,12 +814,16 @@ fn exec(
                 "stop requested: ending the command and everything it started",
                 &[("ExitCode", Field::from(code))],
             );
+            let_go(&run_log);
             if let Some(id) = id {
                 let _ = kill_tree(id);
             }
             deadline = Some(Instant::now() + Duration::from_secs(10));
         }
-        if !over_run && stopped.is_none() && run_end.is_some_and(|e| Instant::now() >= e) {
+        if !over_run
+            && stopped.is_none()
+            && run_end.is_some_and(|e| Instant::now() >= e + held(&run_log))
+        {
             over_run = true;
             let msg = format!(
                 "run limit: the command ran {} s; ending it and everything it started",
@@ -786,12 +831,18 @@ fn exec(
             );
             (h.say)(&msg);
             h.log.warn("throttle.run", h.own(&msg), &[]);
+            let_go(&run_log);
             if let Some(id) = id {
                 let _ = kill_tree(id);
             }
             deadline = Some(Instant::now() + Duration::from_secs(10));
         }
-        if !hung
+        if let Some(w) = hang.as_mut()
+            && run_log.as_ref().is_some_and(|l| l.holds())
+        {
+            // It may stand still because of us.
+            w.touch(since_start());
+        } else if !hung
             && !over_run
             && stopped.is_none()
             && let (Some(w), Some(id)) = (hang.as_mut(), id)
@@ -845,6 +896,7 @@ fn exec(
                         if let Some(l) = &run_log {
                             l.note(&h.own(&format!("throttle: {msg}")));
                         }
+                        let_go(&run_log);
                         // By the identity throttle holds (pid plus start time, rule 53): its group, then each process of its tree.
                         let _ = kill_tree(id);
                         deadline = Some(Instant::now() + Duration::from_secs(10));
@@ -863,6 +915,7 @@ fn exec(
             .map(|w| w.longest_quiet(since_start()).as_secs_f64()),
     );
     if let Some(o) = observing {
+        o.held(held(&run_log));
         let by = match stopped {
             Some(code) => By::Stop(code),
             None if hung || over_run => By::Limit,
@@ -888,11 +941,14 @@ fn exec(
             );
         }
         let end = Instant::now() + h.cfg.drain;
-        while !closed() && Instant::now() < end {
+        // What the disk still holds up comes from the command itself, not from somebody it left behind.
+        let holds = || run_log.as_ref().is_some_and(|l| l.holds());
+        while !closed() && (Instant::now() < end || holds()) {
             if stopped.is_none()
                 && let Some(code) = stop()
             {
                 stopped = Some(code);
+                let_go(&run_log);
                 h.log.warn(
                     "throttle.run",
                     "stop requested while draining the command's output",
@@ -1015,5 +1071,251 @@ mod tests {
             &secrets,
         );
         assert_eq!(tail.as_str(), "could not sign in as ***\nend");
+    }
+
+    use crate::procs::OsProcs;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    /// A disk that takes nothing until it is let go, and everything from then on.
+    struct Disk {
+        file: std::fs::File,
+        go: Receiver<()>,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let _ = self.go.recv();
+            self.file.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Held {
+        dir: tempfile::TempDir,
+        h: Session,
+        said: Arc<Mutex<Vec<String>>>,
+        log: Arc<RunLog>,
+        go: Sender<()>,
+    }
+
+    fn held_run() -> Held {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        cfg.end_file = Some(dir.path().join("end.json"));
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&said);
+        let h = Session::new(
+            cfg,
+            Arc::clone(&clock),
+            Arc::new(OsProcs),
+            Arc::new(crate::machine::FakeLoad::new(1.0)),
+            Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
+            std::process::id(),
+            Arc::new(move |m: &str| kept.lock().unwrap().push(m.into())),
+        );
+        let path = dir.path().join("20261223T000000.000Z-sh.log");
+        let (go, wait) = channel();
+        let disk = Disk {
+            file: std::fs::File::create(&path).unwrap(),
+            go: wait,
+        };
+        let log = Arc::new(RunLog::over(path, true, disk, Secrets::default()).unwrap());
+        Held {
+            dir,
+            h,
+            said,
+            log,
+            go,
+        }
+    }
+
+    /// More than the log's buffer and a pipe hold, from a command that names `mark`.
+    #[cfg(unix)]
+    fn talks_much(mark: &str) -> Argv {
+        Argv::new(["sh", "-c", "yes \"$0\" | head -c 80000000", mark])
+    }
+
+    fn request() -> Request {
+        Request {
+            name: "N".into(),
+            cwd: "x".into(),
+            cmdline: "x".into(),
+            row: None,
+        }
+    }
+
+    /// The disk stands still for longer than the hang detector would wait: the command is held by us, and is not hung. The time is told in the
+    /// summary, in the end's record and apart from the command's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_the_logs_disk_holds_up_is_not_hung_and_the_time_is_told() {
+        let Held {
+            dir,
+            h,
+            said,
+            log,
+            go,
+        } = held_run();
+        let stall = Duration::from_millis(300);
+        let opts = RunOpts {
+            stall: Some(stall),
+            ..RunOpts::default()
+        };
+        let look = Arc::clone(&log);
+        let disk = std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("held for longer than the limit", || {
+                look.held() > 4 * stall
+            });
+            drop(go);
+        });
+        let code = run_into(
+            &h,
+            &request(),
+            &talks_much("held"),
+            opts,
+            &|| None,
+            Some(Arc::clone(&log)),
+        );
+        disk.join().unwrap();
+        let said = said.lock().unwrap().join("\n");
+        assert_eq!(code, 0, "{said}");
+        assert!(
+            said.contains("; the log's disk held this command for 1 s"),
+            "{said}"
+        );
+        assert!(!said.contains("not in the run log"), "{said}");
+        let end = capture::read_end_of(&dir.path().join("end.json")).unwrap();
+        assert!(end.held_secs.is_some_and(|s| s > 1.0), "{end:?}");
+        assert!(
+            end.quiet_max_secs.is_none_or(|q| q < 1.0),
+            "the time held is no quiet time of the command: {end:?}"
+        );
+        let kept = std::fs::metadata(log.path()).unwrap().len();
+        assert!(kept >= 80_000_000, "every byte is there: {kept}");
+    }
+
+    /// A stop while the disk stands still: the command and everything below it are gone, and nobody waits for the disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_reaches_a_command_that_is_held_up_at_once() {
+        let Held {
+            dir, h, log, go, ..
+        } = held_run();
+        let mark = dir.path().to_string_lossy().into_owned();
+        let look = Arc::clone(&log);
+        let stop = move || look.holds().then_some(143);
+        let begun = Instant::now();
+        let args = talks_much(&mark);
+        let code = run_into(
+            &h,
+            &request(),
+            &args,
+            RunOpts::default(),
+            &stop,
+            Some(Arc::clone(&log)),
+        );
+        let took = begun.elapsed();
+        drop(go);
+        assert_eq!(code, 143);
+        assert!(
+            took < Duration::from_secs(9),
+            "{took:?}: it waited for the disk"
+        );
+        paddock_testkit::wait::wait_until("everything it started is gone", || {
+            paddock_proc::processes_mentioning(&mark).is_empty()
+        });
+    }
+
+    /// The person at the screen has read a line before the log makes its writer wait.
+    #[test]
+    fn the_screen_gets_a_piece_before_the_log_holds_it_up() {
+        #[derive(Clone, Default)]
+        struct Screen(Arc<Mutex<u64>>);
+        impl Write for Screen {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                *self.0.lock().unwrap() += bytes.len() as u64;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        /// Counts what was read.
+        struct Endless(Arc<AtomicU64>);
+        impl Read for Endless {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.load(Ordering::SeqCst) > 80_000_000 {
+                    return Ok(0);
+                }
+                to.fill(b'y');
+                self.0.fetch_add(to.len() as u64, Ordering::SeqCst);
+                Ok(to.len())
+            }
+        }
+        let Held { log, go, .. } = held_run();
+        let (screen, read) = (Screen::default(), Arc::new(AtomicU64::new(0)));
+        let open = Arc::new(AtomicUsize::new(1));
+        let counted = Arc::new(AtomicU64::new(0));
+        let thread = pump(
+            Endless(Arc::clone(&read)),
+            screen.clone(),
+            Stream::Out,
+            Some(Arc::clone(&log)),
+            Arc::clone(&counted),
+            None,
+            open,
+        );
+        paddock_testkit::wait::wait_until("the log holds the output", || log.holds());
+        let (shown, taken) = (*screen.0.lock().unwrap(), read.load(Ordering::SeqCst));
+        assert!(taken < 80_000_000, "it is held in the middle");
+        assert_eq!((shown, counted.load(Ordering::SeqCst)), (taken, taken));
+        drop(go);
+        thread.join().unwrap();
+    }
+
+    /// Only the end of the errors is kept in memory, however much a command says.
+    #[test]
+    fn the_pump_keeps_the_end_of_the_errors_and_no_more() {
+        let said: Vec<u8> = (0..100_000u32)
+            .flat_map(|n| (n as u8).to_le_bytes())
+            .collect();
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        pump(
+            std::io::Cursor::new(said.clone()),
+            std::io::sink(),
+            Stream::Err,
+            None,
+            Arc::default(),
+            Some(Arc::clone(&tail)),
+            Arc::new(AtomicUsize::new(1)),
+        )
+        .join()
+        .unwrap();
+        let kept = tail.lock().unwrap();
+        assert_eq!(kept.len(), TAIL_BYTES + TAIL_BEFORE);
+        assert!(said.ends_with(&kept));
+    }
+
+    #[test]
+    fn a_line_that_is_said_holds_no_value_this_machine_knows() {
+        let value = ["quiet", "Harbour", "72"].concat();
+        let Held { mut h, said, .. } = held_run();
+        h.cfg.secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let kept = Arc::clone(&said);
+        let h = Session::new(
+            h.cfg,
+            h.clock,
+            h.procs,
+            h.load,
+            h.log,
+            h.pid,
+            Arc::new(move |m: &str| kept.lock().unwrap().push(m.into())),
+        );
+        (h.say)(&format!("cannot open /x/{value}"));
+        assert_eq!(*said.lock().unwrap(), ["cannot open /x/***"]);
     }
 }

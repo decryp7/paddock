@@ -257,7 +257,30 @@ impl Secrets {
     }
 }
 
+/// Where the command begins in `words`, a call of throttle's `run` without the two dashes: `run [options] <name> <command>`.
+fn command_of_run(words: &[String]) -> Option<usize> {
+    let run = match base(words.first()?) {
+        "throttle" | "heavy" => 1,
+        "dev" | "paddock-dev" if words.get(1).is_some_and(|w| w == "throttle") => 2,
+        _ => return None,
+    };
+    let mut at = words.get(run).filter(|w| *w == "run").map(|_| run + 1)?;
+    while let Some(option) = words.get(at).filter(|w| w.starts_with("--")) {
+        if option == "--" {
+            return None;
+        }
+        at += 1 + usize::from(crate::cli::takes_a_value(option));
+    }
+    // Behind the name.
+    Some(at + 1).filter(|at| words.get(*at).is_some_and(|w| w != "--"))
+}
+
 fn command(words: &[String], out: &mut Vec<String>) {
+    if let Some(at) = command_of_run(words) {
+        let mut state = Words::default();
+        out.extend(words[..at].iter().map(|w| state.word(w)));
+        return command(&words[at..], out);
+    }
     let Some((first, rest)) = words.split_first() else {
         return;
     };

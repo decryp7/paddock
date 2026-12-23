@@ -3379,6 +3379,7 @@ exit $rc
                     hung,
                     class: None,
                     quiet_max_secs: None,
+                    held_secs: None,
                 };
                 let line = end.record(&end_path(&gate(id, "")));
                 gate(id, &format!("printf '%s\\n' '{line}' > \"$THROTTLE_END_FILE\"; exit {exit}"))

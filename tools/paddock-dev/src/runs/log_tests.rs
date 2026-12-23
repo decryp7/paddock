@@ -435,6 +435,7 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         },
     );
     let around = Landing {

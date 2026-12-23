@@ -37,6 +37,7 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         hung: false,
         class: None,
         quiet_max_secs: None,
+        held_secs: None,
     };
     make("over").finish(&Default::default(), &end);
     let log = make("pre-push-5");
