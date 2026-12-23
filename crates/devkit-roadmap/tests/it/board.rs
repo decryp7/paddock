@@ -57,10 +57,15 @@ fn busy() -> Roadmap {
         review: "r.md".into(),
         at: now().at,
     });
+    let mut theirs = entry(16, State::Next);
+    theirs.kind = Kind::Question;
+    theirs.owner = Some("bob".into());
+    let mut own_but_finished = decision(17);
+    own_but_finished.owner = Some("ann".into());
     let mut part = entry(11, State::Next);
     part.serves = vec![10];
     let mut finished = entry(12, State::Done);
-    finished.serves = vec![10, 13];
+    finished.serves = vec![10, 13, 17];
     finished.moved = Some(now().at);
     let mut old = entry(14, State::Done);
     old.moved = Some(at(MONDAY - 2 * 86_400).at);
@@ -78,6 +83,9 @@ fn busy() -> Roadmap {
             decision(10),
             part,
             decision(13),
+            theirs,
+            own_but_finished,
+            entry(18, State::Building),
             entry(15, State::Parked),
         ],
         vec![finished, old],
@@ -98,8 +106,9 @@ fn every_entry_stands_in_its_column_with_its_marks() {
         cards(column(&html, name)).iter().map(id).collect()
     };
     assert_eq!(ids("inbox"), ["9"]);
-    assert_eq!(ids("next"), ["1", "2", "3", "11"]);
-    assert_eq!(ids("building"), ["4", "5", "6"]);
+    assert_eq!(ids("waits for you"), ["1", "3"]);
+    assert_eq!(ids("next"), ["2", "11", "16"]);
+    assert_eq!(ids("building"), ["4", "5", "6", "18"]);
     assert_eq!(ids("review"), ["7"]);
     assert_eq!(ids("landing"), ["8"]);
     assert_eq!(
@@ -107,10 +116,16 @@ fn every_entry_stands_in_its_column_with_its_marks() {
         ["12"],
         "not the one of the day before yesterday"
     );
-    assert_eq!(
-        ids("decisions and headings"),
-        ["13", "10"],
-        "what a person has to judge comes first"
+    // The columns are the page's order: what waits for the person first.
+    assert!(html.find("waits for you") < html.find("aria-label=\"inbox\""));
+    let foot = html.split_once("<footer>").unwrap().1;
+    assert!(
+        foot.contains("3 decisions and headings are not cards: `roadmap find &lt;words&gt;`"),
+        "{foot}"
+    );
+    assert!(
+        foot.contains("The parts of 2 are all finished: `roadmap` names"),
+        "{foot}"
     );
     let has = |name: &str, n: usize, marks: &[&str]| {
         let all = cards(column(&html, name));
@@ -121,30 +136,23 @@ fn every_entry_stands_in_its_column_with_its_marks() {
             .collect();
         assert_eq!(got, marks, "{name} {n}");
     };
-    has("next", 0, &["waits for you"]);
-    has("next", 1, &["blocked by 1, 4"]);
-    has("next", 2, &["waits for you", "question"]);
-    has("next", 3, &[]);
-    has("building", 1, &["urgent: main is red"]);
+    has("waits for you", 0, &[]);
+    has("waits for you", 1, &["question"]);
+    has("next", 0, &["blocked by 1, 4"]);
+    has("next", 1, &[]);
+    has("next", 2, &["question"]);
+    has("building", 0, &[]);
+    has("building", 1, &["urgent: main is red", "not counted"]);
     has("building", 2, &["ready for review"]);
+    has("building", 3, &["no branch, not counted"]);
     has("landing", 0, &["cleared"]);
-    has(
-        "decisions and headings",
-        0,
-        &[
-            "waits for you",
-            "all its work is finished",
-            "1 of 1 parts finished",
-        ],
-    );
-    has("decisions and headings", 1, &["1 of 2 parts finished"]);
     assert!(
-        column(&html, "next").contains("<p class=\"foot\">1 \u{b7} "),
+        column(&html, "waits for you").contains("<p class=\"foot\">1 \u{b7} "),
         "number, age, owner"
     );
-    assert!(cards(column(&html, "next"))[0].contains(" \u{b7} ann</p>"));
+    assert!(cards(column(&html, "waits for you"))[0].contains(" \u{b7} ann</p>"));
     assert!(
-        html.contains("parked 1, not shown. Not measured: "),
+        html.contains("`roadmap` names what to close. Not measured: "),
         "{html}"
     );
     assert!(html.contains("As of 2026-03-02 12:00; 2 changes are not on the server"));
@@ -163,6 +171,32 @@ fn a_column_says_its_count_and_its_limit() {
     let head = column(&html, "review").split_once("</h2>").unwrap().0;
     assert!(head.contains("1 of 1") && !head.contains("over"), "{head}");
     assert!(column(&page(&map(vec![]), &ann(), None), "next").contains("nothing here"));
+}
+
+/// The page names its warnings itself, folded, and a text in one stays a text.
+#[test]
+fn the_warnings_stand_on_the_page_folded() {
+    let none = page(&map(vec![entry(1, State::Next)]), &ann(), None);
+    assert!(!none.contains("<details>"));
+    let mut late = entry(1, State::Next);
+    late.due = Some("2026-02-01".parse().unwrap());
+    let mut twice = with_branch(2, State::Building);
+    twice.branch = vec!["<b>".into()];
+    let html = page(
+        &map(vec![late, twice, with_branch(3, State::Building)]),
+        &ann(),
+        None,
+    );
+    let (_, folded) = html.split_once("<details><summary>").unwrap();
+    let folded = folded.split_once("</details>").unwrap().0;
+    assert!(
+        folded.contains("<li>date: 1 was due 2026-02-01"),
+        "{folded}"
+    );
+    assert!(
+        folded.contains("<li>limit: ") && !html.contains("<b>"),
+        "{folded}"
+    );
 }
 
 /// Hundreds of cards: the first ones are open to see, the others one click away and in the page for the browser's search.
@@ -185,7 +219,7 @@ fn a_tag_shows_only_its_entries_and_the_limits_stay_whole() {
     all.push(tagged);
     m = Roadmap::new(all, vec![]);
     let html = page(&m, &ann(), Some("docs"));
-    assert_eq!(cards(&html).len(), 1);
+    assert_eq!(cards(html.split_once("<main>").unwrap().1).len(), 1);
     assert!(
         html.contains("only entries tagged docs") && column(&html, "review").contains("1 of 1")
     );
@@ -201,7 +235,8 @@ fn hostile() -> (Roadmap, Settings) {
     let mut d = decision(2);
     d.title = bad.into();
     let mut s = Settings::default();
-    s.names.insert(State::Next, "\"><script>x</script>".into());
+    s.names
+        .insert(State::Next, "\" onfocus=\"x\"><script>x</script>".into());
     (map(vec![e, d]), s)
 }
 
@@ -228,6 +263,10 @@ fn no_text_of_an_entry_becomes_part_of_the_page() {
             assert!(!html.contains(tag), "{tag} got into the page");
         }
     }
+    assert!(
+        !whole.contains("\" onfocus="),
+        "a text got out of its attribute"
+    );
     // The control: the texts are there, as texts.
     assert!(
         whole.contains("&lt;script&gt;document.title=&#39;x&#39;") && whole.contains("&amp;amp;")
@@ -333,7 +372,7 @@ fn a_browser_shows_it_readable_in_light_and_dark_and_loads_nothing() {
                     look["scrolls"], true,
                     "the long column scrolls by itself: {look}"
                 );
-                assert_eq!(look["seen"], 25 + 1 + 3 + 1 + 1 + 1 + 2, "{look}");
+                assert_eq!(look["seen"], 2 + 1 + 25 + 4 + 1 + 1 + 1, "{look}");
                 backgrounds.push(look["page"].as_str().unwrap().to_string());
             }
         }

@@ -139,6 +139,10 @@ fn a_library_without_a_server_goes_the_whole_way() {
     ok(&at, &["roadmap", "--board"]);
     let html = std::fs::read_to_string(at.join(".git/roadmap-board.html")).unwrap();
     assert!(html.contains("Neap tides are an hour late") && html.contains("done today"));
+    assert!(
+        html.contains("`./dev roadmap ") && !html.contains("`roadmap"),
+        "a command can be copied"
+    );
     ok(&at, &["roadmap", "--board", "board.html", "--tag", "none"]);
     assert!(!std::fs::read_to_string(at.join("board.html")).unwrap().contains("Neap tides"));
     assert_eq!(dev(&at, &["roadmap", "--board", "tides.py"]).code, 4);
@@ -296,18 +300,22 @@ fn sorted(mut l: Vec<String>) -> Vec<String> {
 #[test]
 fn the_machine_reads_branches_dates_and_records_from_the_server_s_main_branch() {
     let (_dir, m) = harbour();
-    let branches: Vec<(String, i64)> = m
+    let branches: Vec<(String, i64, bool)> = m
         .branches()
         .unwrap()
         .into_iter()
-        .map(|b| (b.name, (MONDAY - b.last) / DAY))
+        .map(|b| (b.name, (MONDAY - b.last) / DAY, b.pushed))
         .collect();
-    // No branch of a tool, not main itself, and of the one that is here and on the server the newer.
+    // No branch of a tool, not main itself, and of the one that is here and on the server the newer, which counts as pushed.
     assert_eq!(
         branches,
-        [("docs/lamps".to_string(), 3), ("feat/copied".into(), 5), ("feat/other".into(), 1)]
+        [
+            ("docs/lamps".to_string(), 3, true),
+            ("feat/copied".into(), 5, false),
+            ("feat/other".into(), 1, true)
+        ]
     );
-    let names: Vec<String> = branches.into_iter().map(|(n, _)| n).collect();
+    let names: Vec<String> = branches.into_iter().map(|(n, ..)| n).collect();
     assert_eq!(
         m.unmerged(&names).unwrap(),
         ["docs/lamps", "feat/other"],

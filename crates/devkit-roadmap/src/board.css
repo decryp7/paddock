@@ -9,22 +9,23 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 syst
 header { padding: 12px 16px 8px; }
 h1 { margin: 0; font-size: 20px; }
 header p { margin: 4px 0 0; color: var(--soft); }
-main { display: grid; gap: 10px; padding: 8px 16px 16px; grid-template-columns: repeat(6, minmax(170px, 1fr)) minmax(230px, 1.4fr); overflow-x: auto; }
+main { display: grid; gap: 10px; padding: 8px 16px 16px; grid-template-columns: repeat(7, minmax(170px, 1fr)); overflow-x: auto; }
 section { background: var(--column); border-radius: 8px; padding: 0 8px 8px; min-width: 0; }
 h2 { position: sticky; top: 0; margin: 0; padding: 10px 2px 8px; background: var(--column); font-size: 15px; }
 h2 .name { display: inline-block; }
 h2 .name::first-letter { text-transform: uppercase; }
 h2 .count { font-weight: 400; color: var(--soft); }
 ol { list-style: none; margin: 0; padding: 0; }
-li { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin: 0 0 6px; padding: 7px 8px; }
-li p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
-li .foot, .none, footer { color: var(--soft); font-size: 13px; }
-li .foot { margin-top: 3px; }
+ol li { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin: 0 0 6px; padding: 7px 8px; }
+ol li p { margin: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+ol li .foot, .none, footer { color: var(--soft); font-size: 13px; }
+ol li .foot { margin-top: 3px; }
 .mark { display: inline-block; margin: 4px 4px 0 0; padding: 1px 7px; border-radius: 9px; font-size: 12px; background: var(--plain); color: var(--text); }
 .you { background: var(--you); color: var(--on-you); }
 .good { background: var(--good); color: var(--on-good); }
 .bad { background: var(--bad); color: var(--on-bad); }
 h2 .mark { margin: 0 0 0 4px; }
+header ul { margin: 0; padding: 0 0 0 20px; max-height: 35vh; overflow-y: auto; overflow-wrap: anywhere; }
 summary { cursor: pointer; padding: 6px 2px; }
 details[open] summary { margin-bottom: 6px; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }

@@ -2,7 +2,7 @@
 //! has no script, loads nothing and changes nothing.
 
 use crate::entry::{Entry, Kind, State};
-use crate::roadmap::Roadmap;
+use crate::roadmap::{Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::Sight;
 use crate::time::{Now, length, seconds};
@@ -30,12 +30,20 @@ pub fn board(
     broken: Option<&str>,
 ) -> String {
     let seen = look(map, settings, sight, now);
-    let warnings = seen.found.len() + usize::from(broken.is_some());
     let open: Vec<&Entry> = map.open().iter().filter(|e| filter.takes(e)).collect();
-    // A decision, and work that others do, is a heading: it stands at the side until someone works on it itself.
-    let aside = |e: &Entry| {
+    // What only the person can do or answer has a column of its own.
+    let own = |e: &Entry| settings.me.is_some() && e.owner == settings.me;
+    let yours = |e: &Entry| {
+        let question = map.stand(e) == Stand::Question && e.owner.is_none();
         matches!(e.state, State::Inbox | State::Next)
-            && (e.kind == Kind::Decision || map.stand(e) == Stand::Heading)
+            && map.stand(e) != Stand::Judge
+            && (own(e) || question)
+    };
+    // A decision, and work that others do, is a heading and no work of its own until someone works on it itself.
+    let heading = |e: &Entry| {
+        matches!(e.state, State::Inbox | State::Next)
+            && !yours(e)
+            && (e.kind == Kind::Decision || matches!(map.stand(e), Stand::Heading | Stand::Judge))
     };
     let mut page = String::from(BOARD_MARK);
     page.push_str(
@@ -61,13 +69,26 @@ pub fn board(
             safe(broken)
         ));
     }
-    if warnings > 0 {
+    if !seen.found.is_empty() {
+        let warnings: String = seen
+            .found
+            .iter()
+            .map(|w| format!("<li>{}: {}</li>\n", safe(w.rule), safe(&w.text)))
+            .collect();
         page.push_str(&format!(
-            "<p><span class=\"mark you\">{warnings} warning{}</span> The overview in the terminal names them.</p>\n",
-            if warnings == 1 { "" } else { "s" }
+            "<details><summary><span class=\"mark you\">{} warning{}</span></summary>\n<ul tabindex=\"0\">\n{warnings}</ul>\n</details>\n",
+            seen.found.len(),
+            if seen.found.len() == 1 { "" } else { "s" }
         ));
     }
     page.push_str("</header>\n<main>\n");
+    let cards: Vec<String> = open
+        .iter()
+        .filter(|e| yours(e))
+        .map(|e| card(e, &marks(map, settings, e), now))
+        .collect();
+    let count = cards.len().to_string();
+    column(&mut page, "waits for you", &count, false, &cards);
     for state in [
         State::Inbox,
         State::Next,
@@ -77,7 +98,7 @@ pub fn board(
     ] {
         let cards: Vec<String> = open
             .iter()
-            .filter(|e| e.state == state && !aside(e))
+            .filter(|e| e.state == state && !yours(e) && !heading(e))
             .map(|e| card(e, &marks(map, settings, e), now))
             .collect();
         // A limit counts what holds a place in the whole roadmap, whatever the filter shows.
@@ -104,27 +125,22 @@ pub fn board(
         .collect();
     let name = format!("{} today", settings.name(State::Done));
     column(&mut page, &name, &done.len().to_string(), false, &done);
-    let mut heads: Vec<&&Entry> = open.iter().filter(|e| aside(e)).collect();
-    heads.sort_by_key(|e| map.stand(e) != Stand::Judge);
-    let heads: Vec<String> = heads
-        .into_iter()
-        .map(|e| {
-            let mut marks = marks(map, settings, e);
-            let parts = map.serving(e.id).count();
-            if parts > 0 {
-                let left = map.serving(e.id).filter(|s| !s.state.finished()).count();
-                marks.push((
-                    "plain",
-                    format!("{} of {parts} parts finished", parts - left),
-                ));
-            }
-            card(e, &marks, now)
-        })
-        .collect();
-    let count = heads.len().to_string();
-    column(&mut page, "decisions and headings", &count, false, &heads);
     let parked = open.iter().filter(|e| e.state == State::Parked).count();
     let mut foot = format!("{} {parked}, not shown.", settings.name(State::Parked));
+    let headings: Vec<&&Entry> = open.iter().filter(|e| heading(e)).collect();
+    if !headings.is_empty() {
+        foot.push_str(&format!(
+            " {} decisions and headings are not cards: `roadmap find <words>` finds them.",
+            headings.len()
+        ));
+    }
+    let finished = headings.iter().filter(|e| map.stand(e) == Stand::Judge);
+    let finished = finished.count();
+    if finished > 0 {
+        foot.push_str(&format!(
+            " The parts of {finished} are all finished: `roadmap` names what to close."
+        ));
+    }
     let mut unread = seen.unread;
     unread.dedup();
     if !unread.is_empty() {
@@ -140,19 +156,25 @@ pub fn board(
 /// What a card says beside its title.
 fn marks(map: &Roadmap, settings: &Settings, e: &Entry) -> Vec<Mark> {
     let stand = map.stand(e);
-    let question = stand == Stand::Question;
-    let own = settings.me.is_some() && e.owner == settings.me;
     let mut marks: Vec<Mark> = Vec::new();
     marks.extend(
         e.urgent
             .as_ref()
             .map(|why| ("bad", format!("urgent: {why}"))),
     );
-    if e.state != State::Parked && (own || stand == Stand::Judge || (question && e.owner.is_none()))
-    {
+    // The limit above the column does not count this card; without the word the number looks wrong.
+    if settings.limits.of(e.state).is_some() && !counts(e) {
+        let why = if e.branch.is_empty() {
+            "no branch, not counted"
+        } else {
+            "not counted"
+        };
+        marks.push(("plain", why.into()));
+    }
+    if settings.me.is_some() && e.owner == settings.me && e.state.active() {
         marks.push(("you", "waits for you".into()));
     }
-    marks.extend(question.then(|| ("plain", "question".into())));
+    marks.extend((stand == Stand::Question).then(|| ("plain", "question".into())));
     marks.extend((stand == Stand::Judge).then(|| ("plain", "all its work is finished".into())));
     let needs = map.waits_for(e);
     if !needs.is_empty() {

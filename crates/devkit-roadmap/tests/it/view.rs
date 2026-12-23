@@ -117,7 +117,8 @@ fn a_heading_comes_back_when_its_work_is_finished() {
         m.settle(&Settings::default().limits, &now());
         let text = page(&m, &Settings::default(), &Filter::default()).text;
         assert!(
-            text.contains("judge 1: all its work is finished")
+            text.contains("TO CLOSE (1)  1 entry 1  `roadmap done 1 --evidence <proof>`")
+                && text.contains("FOR YOU (0)")
                 && text.contains("LEFT          1 open, 0 with hours (0 h)"),
             "{kind:?}: {text}"
         );
@@ -266,8 +267,8 @@ fn the_page_answers_what_runs_waits_comes_next_and_is_left() {
 2026-03-02 12:00; 2 changes are not on the server
 RUNS NOW      doing 1 of 1, review 0 of 1, landing 0
               doing        1  entry 1  [work/1]  3 h
-FOR YOU (2)   7 entry 7
-              judge 10: all its work is finished: `roadmap done 10 --evidence <proof>`. entry 10
+FOR YOU (1)   7 entry 7
+TO CLOSE (1)  10 entry 10  `roadmap done 10 --evidence <proof>`
 NEXT          4 entry 4  (after 1)
               7 entry 7
               9 entry 9
@@ -356,9 +357,9 @@ fn over_ten_warnings_the_oldest_ten_are_shown_and_the_rest_is_a_count() {
 fn a_persons_own_entries_come_first_and_are_not_behind_the_count() {
     let mut all = Vec::new();
     for id in 1..=9 {
-        let mut part = entry(id + 20, State::Done);
-        part.serves = vec![id];
-        all.extend([entry(id, State::Next), part]);
+        let mut question = entry(id, State::Next);
+        question.kind = devkit_roadmap::Kind::Question;
+        all.push(question);
     }
     let mut mine = entry(10, State::Next);
     mine.owner = Some("ann".into());
@@ -367,7 +368,7 @@ fn a_persons_own_entries_come_first_and_are_not_behind_the_count() {
     settings.me = Some("ann".into());
     let text = page(&map(all), &settings, &Filter::default()).text;
     assert!(
-        text.contains("FOR YOU (10)  10 entry 10\n              judge 1:"),
+        text.contains("FOR YOU (10)  10 entry 10\n              question 1:"),
         "{text}"
     );
     assert!(text.contains("and 5 more"), "{text}");

@@ -92,7 +92,7 @@ impl Stand {
                 Some("with the answer:"),
             ),
             Stand::Judge => row(
-                "a person judges it",
+                "whoever keeps the roadmap closes it",
                 &[DONE],
                 Some("all its work is finished:"),
             ),
@@ -175,7 +175,7 @@ impl Roadmap {
         }
     }
 
-    /// The entries whose whole work is finished while they are not: a person judges them.
+    /// The entries whose whole work is finished while they are not: they only have to be closed.
     pub fn to_judge(&self) -> Vec<&Entry> {
         self.open()
             .iter()

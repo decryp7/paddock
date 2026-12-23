@@ -10,6 +10,8 @@ pub struct Branch {
     pub name: String,
     /// The time of its last commit, in seconds since the Unix epoch.
     pub last: i64,
+    /// Whether the server has it.
+    pub pushed: bool,
 }
 
 /// One line of a file.
@@ -89,6 +91,11 @@ pub trait Sight {
     /// The command that lands `branch`, for the text of a warning.
     fn land_command(&self, branch: &str) -> String {
         format!("land {branch}")
+    }
+
+    /// The command that lists every branch with commits that are not on the main branch, for the text of a warning.
+    fn branches_command(&self) -> String {
+        "git branch --remotes --no-merged".into()
     }
 
     /// Facts for the first line of the overview, in short words.

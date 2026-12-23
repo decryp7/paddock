@@ -100,7 +100,7 @@ fn page(args: &Args) -> Result<Report, CliError> {
             &head,
             broken.as_deref(),
         );
-        write_board(&file, &html)?;
+        write_board(&file, &own::typed(&html))?;
         return Ok(Report::new(
             serde_json::json!({"board": file}),
             format!("the board is in {}", file.display()),
@@ -287,6 +287,10 @@ impl Sight for Eyes {
 
     fn land_command(&self, branch: &str) -> String {
         self.machine.land_command(branch)
+    }
+
+    fn branches_command(&self) -> String {
+        self.machine.branches_command()
     }
 
     fn facts(&self) -> Vec<String> {

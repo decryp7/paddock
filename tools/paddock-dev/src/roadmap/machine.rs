@@ -19,7 +19,7 @@ pub struct Machine {
     pub repo: Repo,
     git: Git<'static>,
     main: OnceCell<Seen<String>>,
-    lost: OnceCell<Seen<BTreeMap<String, Listed>>>,
+    lost: OnceCell<Seen<BTreeMap<String, (Listed, bool)>>>,
 }
 
 impl Machine {
@@ -52,16 +52,22 @@ impl Machine {
             .map_err(Clone::clone)
     }
 
-    /// The branches with commits that are not on main, by name; of one that is here and on the server the newer.
-    fn lost(&self) -> Seen<&BTreeMap<String, Listed>> {
+    /// The branches with commits that are not on main, by name; of one that is here and on the server the newer, with whether the
+    /// server has it.
+    fn lost(&self) -> Seen<&BTreeMap<String, (Listed, bool)>> {
         self.lost
             .get_or_init(|| {
                 let all = branches::not_in(&self.git, &[branches::LOCAL, branches::SERVER], self.main()?).map_err(|e| e.to_string())?;
                 let main = REMOTE_MAIN.rsplit('/').next();
-                let mut by_name: BTreeMap<String, Listed> = BTreeMap::new();
+                let mut by_name: BTreeMap<String, (Listed, bool)> = BTreeMap::new();
                 for b in all.into_iter().filter(|b| !b.of_a_tool() && Some(b.name.as_str()) != main) {
-                    if by_name.get(&b.name).is_none_or(|known| known.date <= b.date) {
-                        by_name.insert(b.name.clone(), b);
+                    let there = b.full.starts_with(branches::SERVER);
+                    let pushed = there || by_name.get(&b.name).is_some_and(|(_, pushed)| *pushed);
+                    match by_name.get_mut(&b.name) {
+                        Some(known) if known.0.date > b.date => known.1 = pushed,
+                        _ => {
+                            by_name.insert(b.name.clone(), (b, pushed));
+                        }
                     }
                 }
                 Ok(by_name)
@@ -98,9 +104,10 @@ impl Sight for Machine {
     }
 
     fn branches(&self) -> Seen<Vec<Branch>> {
-        let of = |b: &Listed| Branch {
+        let of = |(b, pushed): &(Listed, bool)| Branch {
             name: b.name.clone(),
             last: i64::try_from(b.date).unwrap_or(i64::MAX),
+            pushed: *pushed,
         };
         Ok(self.lost()?.values().map(of).collect())
     }
@@ -109,7 +116,7 @@ impl Sight for Machine {
         let (main, lost) = (self.main()?, self.lost()?);
         let mut open = Vec::new();
         for name in names {
-            let Some(b) = lost.get(name) else { continue };
+            let Some((b, _)) = lost.get(name) else { continue };
             // per-item: git compares the content of one branch at a time; the roadmap asks for at most 50
             let changes = self.git.text(&["cherry", main, &b.head]).map_err(|e| e.to_string())?;
             if changes.lines().any(|l| l.starts_with('+')) {
@@ -195,6 +202,10 @@ impl Sight for Machine {
 
     fn land_command(&self, branch: &str) -> String {
         format!("./dev land {branch}")
+    }
+
+    fn branches_command(&self) -> String {
+        "./dev branches open".into()
     }
 
     fn facts(&self) -> Vec<String> {

@@ -71,7 +71,7 @@ pub fn refused(r: Refusal) -> CliError {
 /// A text of the crate with its commands as they are typed here, so that they can be copied. The crate does not know how its commands
 /// are started.
 pub fn typed(text: &str) -> String {
-    text.replace("`roadmap ", "`./dev roadmap ")
+    text.replace("`roadmap ", "`./dev roadmap ").replace("`roadmap`", "`./dev roadmap`")
 }
 
 /// Pushes what the last changes left, and says in lines what a person must know after a write: a push that did not go through and

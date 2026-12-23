@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The most branches whose content is compared with the main branch; that costs one call of git for each.
 const MOST_COMPARED: usize = 50;
+/// A pushed branch from before `from` that had no commit for so long is forgotten: finished work that nobody lands stays there.
+const FORGOTTEN: i64 = 7 * DAY;
 /// The most numbers or names in one line; the rest is a count.
 const MOST_NAMED: usize = 5;
 
@@ -23,7 +25,7 @@ pub(crate) struct Watch {
     pub found: Vec<Warning>,
     /// What could not be measured.
     pub unread: Vec<String>,
-    /// How many branches without an entry are from before `from`.
+    /// How many more branches without an entry are from before `from`: not on the server, or with a commit lately.
     pub old_branches: usize,
     /// The decision records whose text says that they are proposed.
     pub proposed: Vec<String>,
@@ -79,7 +81,24 @@ fn lost_branches(
         .iter()
         .filter(|b| !named.contains(b.name.as_str()))
         .partition(|b| b.last < from);
-    w.old_branches = old.len();
+    let (mut forgotten, other): (Vec<&Branch>, Vec<&Branch>) = old
+        .into_iter()
+        .partition(|b| b.pushed && now.secs - b.last > FORGOTTEN);
+    w.old_branches = other.len();
+    forgotten.sort_by_key(|b| b.last);
+    if !forgotten.is_empty() {
+        let oldest: Vec<&str> = forgotten.iter().take(3).map(|b| b.name.as_str()).collect();
+        w.say(
+            "branch",
+            format!(
+                "{} pushed branches have work that is not in the main branch, no entry and no commit for over {}, the oldest {}: `{}` lists all",
+                forgotten.len(),
+                length(FORGOTTEN),
+                oldest.join(", "),
+                sight.branches_command()
+            ),
+        );
+    }
     let quiet = i64::from(settings.days.branch) * DAY;
     let mut lost: Vec<&Branch> = new
         .into_iter()

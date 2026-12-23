@@ -36,6 +36,7 @@ impl Sight for Eyes {
         let of = |(name, last): &(&str, u64)| Branch {
             name: (*name).into(),
             last: i64::try_from(*last).unwrap(),
+            pushed: !name.starts_with("here/"),
         };
         Ok(self.branches.iter().map(of).collect())
     }
@@ -154,19 +155,16 @@ fn a_branch_whose_content_is_on_main_is_no_warning_and_only_quiet_ones_are_compa
 #[test]
 fn branches_from_before_the_start_are_a_number_until_they_get_a_commit() {
     let mut eyes = Eyes {
-        branches: vec![
-            ("feat/old", MONDAY - 9 * DAY),
-            ("fix/old", MONDAY - 40 * DAY),
-        ],
+        branches: vec![("feat/old", MONDAY - DAY), ("here/old", MONDAY - 40 * DAY)],
         ..Eyes::default()
     };
     let m = map(vec![]);
     let settings = from("2026-03-02");
-    assert_eq!(said(&m, &settings, &eyes, 5), none());
+    assert_eq!(said(&m, &settings, &eyes, 6), none());
     let page = overview(&m, &settings, &eyes, &now(), &Filter::default(), &[], None).text;
     assert!(
         page.contains(
-            "2 branches without an entry are from before 2026-03-02; a new commit brings one back"
+            "2 more branches without an entry are from before 2026-03-02; a new commit brings one back"
         ),
         "{page}"
     );
@@ -177,6 +175,36 @@ fn branches_from_before_the_start_are_a_number_until_they_get_a_commit() {
         all.len() == 1 && all[0].1.starts_with("feat/old has work"),
         "{all:?}"
     );
+}
+
+/// Finished work that nobody landed is on the server and in no entry: one line, however many there are, and nothing is compared.
+#[test]
+fn forgotten_branches_on_the_server_are_one_line_with_the_oldest_three() {
+    let eyes = Eyes {
+        branches: vec![
+            ("fix/b", MONDAY - 8 * DAY),
+            ("fix/a", MONDAY - 9 * DAY),
+            ("fix/d", MONDAY - 7 * DAY),
+            ("fix/c", MONDAY - 7 * DAY - 1),
+            ("fix/e", MONDAY - 7 * DAY - 2),
+            ("here/x", MONDAY - 90 * DAY),
+            ("work/1", MONDAY - 90 * DAY),
+        ],
+        ..Eyes::default()
+    };
+    let m = map(vec![with_branch(1, State::Building)]);
+    let all = said(&m, &from("2026-03-02"), &eyes, 0);
+    let all: Vec<_> = all.into_iter().filter(|(r, _)| *r == "branch").collect();
+    assert_eq!(
+        all,
+        [of(
+            "branch",
+            "4 pushed branches have work that is not in the main branch, no entry and no commit for over 7 d, the oldest fix/a, fix/b, fix/e: \
+             `git branch --remotes --no-merged` lists all"
+        )],
+        "seven days are not over seven days; not the one that is only here, not the one with an entry"
+    );
+    assert!(eyes.compared.borrow().is_empty());
 }
 
 #[test]

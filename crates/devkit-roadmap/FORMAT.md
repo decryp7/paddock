@@ -59,7 +59,7 @@ me = "maintainer"                      # entries with this owner stand under "fo
 tags = ["docs", "speed"]               # the words `tags` may use
 limits = { building = 1, review = 1 }  # the defaults
 names = { building = "doing" }         # another word shown for a state
-from = 2026-03-02                      # the day the warnings begin: nothing from before it is one, and ages count from it
+from = 2026-03-02                      # the day the warnings begin: ages count from it, and pushed branches from before it are one line
 notes = ["../meetings"]                # folders with more texts to search, from this folder; only their own `*.md` and `*.txt` files
 
 [adr]                                  # where the decision records are; default: adr = "docs/adr". None at all: adr = {}

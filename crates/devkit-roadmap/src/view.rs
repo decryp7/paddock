@@ -217,6 +217,7 @@ pub fn overview(
     } else {
         runs(&mut page, map, settings, &open, now);
         waits(&mut page, map, settings, &open, &all.proposed);
+        to_close(&mut page, map, &open);
         next(&mut page, map, &open);
         dates(&mut page, settings, &open, now);
         numbers_of_today(&mut page, map, filter, now);
@@ -364,18 +365,6 @@ fn waits(
     let me = settings.me.as_ref();
     let own = |e: &Entry| me.is_some() && e.owner.as_ref() == me;
     let mut waiting: Vec<(bool, String)> = Vec::new();
-    for e in map
-        .to_judge()
-        .into_iter()
-        .filter(|e| open.iter().any(|o| o.id == e.id))
-    {
-        let says = Stand::Judge.way().page.unwrap_or_default();
-        let command = Stand::Judge.command(e.id);
-        waiting.push((
-            own(e),
-            format!("judge {}: {says} {command}. {}", e.id, e.title),
-        ));
-    }
     for e in open {
         match map.stand(e) {
             Stand::Question => {
@@ -406,6 +395,22 @@ fn waits(
         ));
     }
     page.block(&format!("FOR YOU ({count})"), &shown);
+}
+
+/// The entries whose work is all finished. Nobody has to decide anything about them, so they wait for no one: whoever keeps the roadmap
+/// closes them.
+fn to_close(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
+    let lines: Vec<String> = open
+        .iter()
+        .filter(|e| map.stand(e) == Stand::Judge)
+        .map(|e| {
+            let command = Stand::Judge.command(e.id);
+            format!("{} {}  {command}", e.id, e.title)
+        })
+        .collect();
+    if !lines.is_empty() {
+        page.block(&format!("TO CLOSE ({})", lines.len()), &some_of(lines));
+    }
 }
 
 fn next(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
@@ -495,7 +500,7 @@ fn left(page: &mut Page, map: &Roadmap, settings: &Settings, open: &[&Entry], ol
     )];
     if let Some(from) = settings.from.as_ref().filter(|_| old_branches > 0) {
         lines.push(format!(
-            "{old_branches} branches without an entry are from before {from}; a new commit brings one back"
+            "{old_branches} more branches without an entry are from before {from}; a new commit brings one back"
         ));
     }
     page.block("ASIDE", &lines);
