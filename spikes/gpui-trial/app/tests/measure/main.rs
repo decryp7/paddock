@@ -1,7 +1,7 @@
 //! What a frame costs, without a screen: the program's own work for a frame (view, layout, drawing list), and the graphics card's
 //! part with the picture read back. `--release` or the numbers mean nothing. A run without `MEASURE=1` measures nothing.
 
-#[path = "../offscreen.rs"]
+#[path = "../support/offscreen.rs"]
 mod offscreen;
 
 use gpui::{AnyWindowHandle, Modifiers, ScrollDelta, ScrollEvent, point, px};

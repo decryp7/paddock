@@ -3,7 +3,7 @@
 
 use gpui::{AnyWindowHandle, HeadlessAppContext};
 use gpui_kit::test::TestWindowExt;
-#[path = "../offscreen.rs"]
+#[path = "../support/offscreen.rs"]
 mod offscreen;
 
 use gpui_trial::commands::ABOUT;
