@@ -8,7 +8,7 @@ pub mod host;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyWindowHandle, App, AsyncApp, Keystroke, Window};
-use gpui_trial::commands::{ABOUT, Command};
+use gpui_trial::commands::{ABOUT, CLOSE, Command};
 use gpui_trial::dialogs::blocking;
 use gpui_trial::shell::{Shell, run as command};
 use gpui_trial::system::adapter;
@@ -204,8 +204,9 @@ impl Test {
         println!("TRAY item {item}, id {id}, title {title:?}, menu {labels:?}");
         let find = |text: &str| menu.iter().find(|e| e.label == text && e.enabled).map(|e| e.id).ok_or(format!("no enabled item {text:?} in {labels:?}"));
         let (show, quit) = (find("Show Paddock trial")?, find("Quit")?);
-        // Close the window: the app stays, as it does with a tray.
-        self.cx.update(|cx| main.update(cx, |_, w: &mut Window, _| w.remove_window())).map_err(|e| e.to_string())?;
+        // Close the window the way a person does (the Close command, which asks the app's own close rule): the app stays in the tray.
+        // Removing the window directly would leave the app believing it still has one, and Show would find nothing to do (run 11759).
+        self.cx.update(|cx| main.update(cx, |_, _, cx| command(&Command::new(CLOSE), cx))).map_err(|e| e.to_string())?;
         self.until("the window closes", |cx| cx.windows().is_empty()).await?;
         {
             let (h, i) = (host.clone(), item.clone());

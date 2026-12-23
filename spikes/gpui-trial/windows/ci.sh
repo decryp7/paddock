@@ -107,5 +107,9 @@ case "${1:-}" in
     esac
     ;;
 
-  *) echo "usage: ci.sh prepare|crates|shaders|program|tests|start"; exit 2 ;;
+  update-build) ( cd ../.. && bash spikes/gpui-trial/update/windows-proof.sh build ) ;;
+  update-run) ( cd ../.. && bash spikes/gpui-trial/update/windows-proof.sh run ) ;;
+  update-clean) ( cd ../.. && bash spikes/gpui-trial/update/windows-proof.sh clean ) ;;
+
+  *) echo "usage: ci.sh prepare|crates|shaders|program|tests|start|update-build|update-run|update-clean"; exit 2 ;;
 esac

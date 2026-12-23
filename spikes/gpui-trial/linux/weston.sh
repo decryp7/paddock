@@ -24,6 +24,7 @@ if [ $rc -ne 0 ] && grep -q 'does not provide wl_seat' "$work/$1-$2.err" 2> /dev
   # NOT MEASURED here, never a pass.
   echo "::warning::$1 $2: NOT MEASURED: the compositor offers no wl_seat and GPUI panics without one (a finding, proof 1)"
   echo "crash report of that panic:"; for f in "$work/data-$1-$2"/crash-*.txt; do [ -f "$f" ] && head -12 "$f"; done
+  echo "$2" >> "$work/wayland-not-measured"
   rc=0
 fi
 kill $compositor 2> /dev/null; wait $compositor 2> /dev/null

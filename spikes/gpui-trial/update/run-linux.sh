@@ -23,7 +23,7 @@ case "$kind" in
   deb)
     apt-get install -y -qq "$work"/old/*.deb > "$work/apt-old.log" 2>&1 || { tail -5 "$work/apt-old.log"; exit 6; }
     dpkg -L paddock-shell-demo | sort > "$work/old-files.txt"
-    program=/usr/bin/paddock-shell-demo ;;
+    program=/usr/bin/$(sed -n 's/^Exec=\([^ ]*\).*/\1/;T;p;q' /usr/share/applications/*.desktop) ;;
   appimage)
     install -d "$work/app"; cp "$work"/old/*.AppImage "$work/app/Paddock Shell Demo.AppImage"; chmod +x "$work/app/"*.AppImage
     program="$work/app/Paddock Shell Demo.AppImage" ;;
@@ -31,9 +31,12 @@ case "$kind" in
 esac
 
 mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"
-xvfb-run -a "$program" --update-now > "$work/old-run.log" 2>&1 & old=$!
+# A process group of its own: the new program, started by the old one, is in it, and only this group is ended at the end.
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 APPIMAGE_EXTRACT_AND_RUN=1
+setsid dbus-run-session -- xvfb-run -a "$program" --update-now > "$work/old-run.log" 2>&1 & old=$!
 # The new program's first line: it makes trial.log in the data folder, which the old program never does. A real signal, with a limit.
-for _ in $(seq 240); do [ -s "$data/trial.log" ] && break; kill -0 $old 2> /dev/null || [ -n "$(pgrep -f 'update-now' || true)" ] || break; sleep 1; done
+limit=240; [ "$mode" = refuse ] && limit=60
+for _ in $(seq $limit); do [ -s "$data/trial.log" ] && break; sleep 1; done
 sleep 2
 if [ "$mode" = refuse ]; then
   check "the old program refused the update (no new first line)" '[ ! -s "$data/trial.log" ]'
@@ -49,5 +52,6 @@ else
     check "uninstall leaves no file of the package" '[ -z "$(while read -r f; do [ -f "$f" ] && echo "$f"; done < "$work/new-files.txt")" ]'
   fi
 fi
-kill $old 2> /dev/null || true
+kill -TERM -- -$old 2> /dev/null || true
+say "the old program's log, last lines: $(tail -n 6 "$work/old-run.log" | tr '\n' '|' | cut -c1-600)"
 exit $fail

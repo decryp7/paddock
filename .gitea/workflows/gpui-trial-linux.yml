@@ -96,7 +96,7 @@ jobs:
         timeout-minutes: 15
         run: bash spikes/gpui-trial/linux/ci.sh x11
 
-      - name: Program under Wayland (weston)
+      - name: Program under Wayland (weston); NOT MEASURED while its compositor has no seat
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash spikes/gpui-trial/linux/ci.sh wayland
@@ -111,7 +111,58 @@ jobs:
         timeout-minutes: 10
         run: bash spikes/gpui-trial/linux/ci.sh planted
 
+      - name: Update proof 2, the old and the new programs
+        id: update-build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 45
+        run: bash spikes/gpui-trial/linux/ci.sh update-build
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
+        with:
+          name: update-debs
+          path: spikes/gpui-trial/linux/out-update/
+          if-no-files-found: warn
+
+      - name: Update proof 2, the update runs (deb refused, deb, AppImage)
+        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: bash spikes/gpui-trial/linux/ci.sh update-run
+
       - uses: ./.gitea/actions/job-tmpdir
         if: always()
         with:
           mode: remove
+
+  # Proof 2, finding 2 of the review: a package whose Depends names a library the system lacks stops half way under `dpkg -i`; the same
+  # libraries under Recommends configure it. Plain Ubuntu, so that the CI image's libraries do not hide it. The image is named by digest.
+  depends-half-install:
+    name: depends against recommends (plain ubuntu:24.04)
+    needs: [linux]
+    if: ${{ !cancelled() && needs.linux.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    steps:
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
+        with:
+          name: update-debs
+          path: debs
+      - name: dpkg -i with Depends, then with Recommends
+        shell: bash
+        run: |
+          set -u
+          cd debs
+          pkg=$(dpkg-deb -f new-depends.deb Package)
+          dpkg -i new-depends.deb > depends.log 2>&1; rc=$?
+          echo "Depends: dpkg exit $rc, status: $(dpkg -s "$pkg" 2>&1 | sed -n 's/^Status: //p')"
+          tail -n 6 depends.log
+          dpkg --purge --force-all "$pkg" > /dev/null 2>&1
+          dpkg -i new-recommends.deb > recommends.log 2>&1; rc2=$?
+          echo "Recommends: dpkg exit $rc2, status: $(dpkg -s "$pkg" 2>&1 | sed -n 's/^Status: //p')"
+          exe=$(sed -n 's/^Exec=\([^ ]*\).*/\1/;T;p;q' /usr/share/applications/*.desktop)
+          started=$("/usr/bin/$exe" --selftest window 2>&1 || true)
+          started=${started:0:400}
+          echo "The program started without the libraries says: $started"
+          [ "$rc" -ne 0 ] && [ "$rc2" -eq 0 ] || { echo "::error::expected Depends to stop dpkg and Recommends to configure"; exit 1; }

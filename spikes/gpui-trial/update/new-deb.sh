@@ -8,9 +8,12 @@ program=$1 old=$2 out=$3
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 dpkg-deb -R "$old" "$work/pkg"
-# The old program and its resources go; desktop file and icons stay (same identifier).
-rm -rf "$work/pkg/usr/bin/"* "$work/pkg/usr/lib/paddock-shell-demo" 2> /dev/null || true
-install -D -m 0755 "$program" "$work/pkg/usr/bin/paddock-shell-demo"
+# The old program (the one the desktop file starts) and its sidecars go, with the app's own resources folder; desktop file and icons stay (same identifier).
+exe=$(sed -n 's/^Exec=\([^ ]*\).*/\1/;T;p;q' "$work"/pkg/usr/share/applications/*.desktop)
+[ -n "$exe" ] || { echo "::error::NOT MEASURED: the old package's desktop file names no program"; exit 6; }
+rm -rf "$work/pkg/usr/bin/"* "$work/pkg/usr/lib/"* 2> /dev/null || true
+install -D -m 0755 "$program" "$work/pkg/usr/bin/$exe"
+echo "new package: program $exe, old sidecars and resources removed"
 ctl="$work/pkg/DEBIAN/control"
 sed -i 's/^Version:.*/Version: 0.2.0/' "$ctl"
 if [ -n "${DEPENDS:-}" ]; then sed -i "s/^Depends:.*/Depends: ${DEPENDS}/" "$ctl"; fi

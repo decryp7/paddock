@@ -150,6 +150,10 @@ case "${1:-}" in
       bash linux/weston.sh wayland "$name" || failed=1
     done
     say "wayland: what is on the compositor's screen is NOT MEASURED (no screenshot tool), the frames the compositor asked for are"
+    if [ -f "$work/wayland-not-measured" ]; then
+      echo "::warning::wayland: NOT MEASURED. The program was not run under Wayland: the headless compositor has no wl_seat (weston 13 offers --seat=NAME only, no fake seat)"
+      say "wayland: NOT MEASURED ($(sort -u "$work/wayland-not-measured" | tr '\n' ' ')): this step is green only because nothing was measured"
+    fi
     exit $failed
     ;;
 
@@ -178,12 +182,32 @@ case "${1:-}" in
     else
       say "planted: the crash test is red without the hook"
     fi
-    # A screen with nothing drawn on it must be called blank.
+    # A screen with nothing drawn on it must be called blank: exit 1 of the reader, read while the server still runs (it removes its
+    # framebuffer file when it ends, which made run 11759's control read a missing file and print "blank" for exit 6). Anything but 1 fails it.
     fb="$work/fb-blank"; rm -rf "$fb"; mkdir -p "$fb"
-    xvfb-run -a -s "-screen 0 1440x900x24 -fbdir $fb" sleep 3
-    if node linux/xwd-drawn.mjs "$fb/Xvfb_screen0"; then echo "::error::a blank screen was called drawn"; failed=1; else say "planted: a blank screen is called blank"; fi
+    rc=0
+    xvfb-run -a -s "-screen 0 1440x900x24 -fbdir $fb" bash -c 'sleep 1; node "$1" "$2"' _ linux/xwd-drawn.mjs "$fb/Xvfb_screen0" || rc=$?
+    case $rc in
+      1) say "planted: a blank screen is called blank" ;;
+      *) echo "::error::the blank-screen control gave exit $rc (1 is blank, 0 drawn, 6 not measured)"; failed=1 ;;
+    esac
     exit $failed
     ;;
 
-  *) echo "usage: ci.sh prepare|packages|deny|crates|build|tests|seeds|pictures|x11|wayland|tray|planted"; exit 2 ;;
+  update-build)
+    # Proof 2 on Linux: the old Tauri demo (patched in this checkout only), the new program in its packages, signed with a key made here.
+    second_only update-build
+    [ -x "$exe" ] || not_measured "the program was not built"
+    ( cd ../.. && work="$work" bash spikes/gpui-trial/update/linux-proof.sh build )
+    mkdir -p linux/out-update
+    cp "$work"/update/new-depends.deb "$work"/update/new-recommends.deb linux/out-update/ 2> /dev/null || true
+    ;;
+
+  update-run)
+    second_only update-run
+    [ -d "$work/update/srv" ] || not_measured "update-build made nothing to run"
+    ( cd ../.. && work="$work" bash spikes/gpui-trial/update/linux-proof.sh run )
+    ;;
+
+  *) echo "usage: ci.sh prepare|packages|deny|crates|build|tests|seeds|pictures|x11|wayland|tray|planted|update-build|update-run"; exit 2 ;;
 esac

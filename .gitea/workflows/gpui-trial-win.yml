@@ -90,6 +90,29 @@ jobs:
         timeout-minutes: 5
         run: bash spikes/gpui-trial/windows/ci.sh start
 
+      - name: Update proof 2, the old demo and the new installer
+        id: update-build
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash spikes/gpui-trial/windows/ci.sh update-build
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
+        with:
+          name: update-installer-diff
+          path: spikes/gpui-trial/windows/out-update/
+          if-no-files-found: warn
+
+      - name: Update proof 2, the update run (installs for this user)
+        if: ${{ !cancelled() && steps.update-build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: bash spikes/gpui-trial/windows/ci.sh update-run
+
+      - name: Update proof 2, uninstall and show nothing is left
+        if: always()
+        timeout-minutes: 10
+        run: bash spikes/gpui-trial/windows/ci.sh update-clean
+
       - uses: ./.gitea/actions/job-tmpdir
         if: always()
         with:
