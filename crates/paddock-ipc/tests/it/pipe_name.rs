@@ -123,6 +123,32 @@ mod guard {
     }
 }
 
+/// The one decision of every client that opens a pipe: "taken" asks again for as long as the client waits, "refused" only for the
+/// moment in which a server claims the name, and "not there" is the answer.
+#[test]
+fn a_client_asks_again_when_the_pipe_is_taken_and_for_a_moment_when_it_is_refused() {
+    use paddock_ipc::endpoint::ask_again;
+    use std::io::Error;
+    use std::time::Duration;
+    let (refused, taken, not_there) = (5, 231, 2);
+    let ms = Duration::from_millis;
+    for (code, waited, again) in [
+        (taken, ms(0), true),
+        (taken, ms(60_000), true),
+        (refused, ms(0), true),
+        (refused, ms(249), true),
+        (refused, ms(250), false),
+        (not_there, ms(0), false),
+    ] {
+        assert_eq!(
+            ask_again(&Error::from_raw_os_error(code), waited),
+            again,
+            "error {code} after {waited:?}"
+        );
+    }
+    assert!(!ask_again(&Error::other("no OS error"), ms(0)));
+}
+
 #[cfg(windows)]
 mod windows {
     use super::guard::{checked, fresh_name};
@@ -133,7 +159,15 @@ mod windows {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ,
-        GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -255,6 +289,219 @@ mod windows {
         let instance = pipe.next().expect("next");
         let _client = open_client(&name).expect("a client takes the instance made by next");
         drop(instance);
+    }
+
+    /// A client that asks without a pause while the name is claimed must never get in: what it would get is the anchor, which cuts it
+    /// off. Red before 2026-12-23 (run 11782: both ending tests of Pitcrew's service, on every round).
+    #[test]
+    fn t1_no_client_opens_the_pipe_while_its_name_is_claimed() {
+        for round in 0..200 {
+            let name = fresh_name("t1w");
+            let claimed = std::sync::atomic::AtomicBool::new(false);
+            let asking = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                let client = s.spawn(|| {
+                    asking.wait();
+                    let mut answers = Vec::new();
+                    while !claimed.load(std::sync::atomic::Ordering::SeqCst) {
+                        let answer = open_client(&name).err();
+                        if answers.last() != Some(&answer) {
+                            answers.push(answer);
+                        }
+                    }
+                    answers
+                });
+                asking.wait();
+                let pipe = PipeName::claim(&name, &Access::owner_only());
+                claimed.store(true, std::sync::atomic::Ordering::SeqCst);
+                let answers = client.join().expect("the client's thread");
+                pipe.expect("claim");
+                assert!(
+                    answers.iter().all(Option::is_some),
+                    "round {round}: a client opened the anchor; its answers: {answers:?}"
+                );
+            });
+        }
+    }
+
+    /// The real client that starts while the name is claimed gets a connection that is served, on every round: it asks again when it is
+    /// refused in that moment, and it never gets a connection that is cut off.
+    #[test]
+    fn t1_the_real_client_that_starts_during_the_claim_is_served() {
+        for round in 0..200 {
+            let name = fresh_name("t1r");
+            let asking = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                let client = s.spawn(|| {
+                    asking.wait();
+                    let started = std::time::Instant::now();
+                    loop {
+                        match Stream::connect(&name, HANG_GUARD) {
+                            // The name does not exist yet: the caller's own "not running".
+                            Err(e)
+                                if os_error(&e) == Some(NOT_FOUND)
+                                    && started.elapsed() < HANG_GUARD => {}
+                            other => return other?.write_all(&[0x42]),
+                        }
+                    }
+                });
+                asking.wait();
+                let mut listener =
+                    Listener::bind_fixed(&name, &Access::owner_only()).expect("bind");
+                let served = listener.accept(HANG_GUARD).and_then(|(mut stream, _)| {
+                    let mut b = [0u8; 1];
+                    stream.read(&mut b).map(|n| (n, b[0]))
+                });
+                let asked = client.join().expect("the client's thread");
+                assert!(asked.is_ok(), "round {round}: {asked:?}");
+                assert_eq!(served.expect("accept"), (1, 0x42), "round {round}");
+            });
+        }
+    }
+
+    /// The security descriptor (owner, group, access list) of the pipe behind `h`, as Windows returns it.
+    fn descriptor(h: &OwnedHandle) -> Result<Vec<u8>, u32> {
+        const WHAT: u32 =
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut bytes = vec![0u8; 4096];
+        let mut len = 0u32;
+        // SAFETY: a valid handle and a buffer of the length given.
+        let ok = unsafe {
+            GetKernelObjectSecurity(
+                h.as_raw_handle(),
+                WHAT,
+                bytes.as_mut_ptr().cast(),
+                4096,
+                &mut len,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: reads this thread's last-error value.
+            return Err(unsafe { GetLastError() });
+        }
+        bytes.truncate(len as usize);
+        Ok(bytes)
+    }
+
+    /// A descriptor in Windows' own form, freed with this value.
+    struct Parsed(PSECURITY_DESCRIPTOR);
+
+    impl Parsed {
+        fn new(sddl: &str) -> Parsed {
+            let text: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            // SAFETY: a NUL-terminated text that outlives the call.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    text.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    null_mut(),
+                )
+            };
+            assert_ne!(ok, 0, "{sddl} is not a descriptor");
+            Parsed(sd)
+        }
+    }
+
+    impl Drop for Parsed {
+        fn drop(&mut self) {
+            // SAFETY: allocated by the conversion in `new`.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+
+    /// The descriptor of a pipe that is created with `sddl` at once, as `claim` did until 2026-12-23.
+    fn created_at_once(sddl: &str) -> Result<Vec<u8>, u32> {
+        let w = wide(&fresh_name("t6h"));
+        let parsed = Parsed::new(sddl);
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: parsed.0,
+            bInheritHandle: 0,
+        };
+        // SAFETY: a NUL-terminated name and valid attributes for the duration of the call.
+        let h = unsafe {
+            CreateNamedPipeW(
+                w.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                4096,
+                4096,
+                0,
+                &attributes,
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            // SAFETY: reads this thread's last-error value.
+            return Err(unsafe { GetLastError() });
+        }
+        // SAFETY: a fresh, valid handle nobody else owns.
+        descriptor(&unsafe { OwnedHandle::from_raw_handle(h) })
+    }
+
+    /// T6: after `claim` the pipe has the descriptor it would have if it were created with it, byte for byte, owner included. An
+    /// account that may not set the owner (SYSTEM's lists, on a runner that is not SYSTEM) gets the same error both ways.
+    #[test]
+    fn t6_the_claimed_pipe_has_the_descriptor_it_was_given_byte_for_byte() {
+        let lists = [
+            Access::owner_only().sddl,
+            Access::service_for_interactive_users().sddl,
+            Access::system_for_all_users().sddl,
+            Access::service_for_interactive_users()
+                .sddl
+                .replace("O:SY", ""),
+            Access::service_for_interactive_users()
+                .sddl
+                .replace("O:SY", "O:BA"),
+        ];
+        let mut read = Vec::new();
+        for sddl in lists {
+            let at_once = created_at_once(&sddl);
+            let access = Access { mode: 0o600, sddl };
+            let claimed = PipeName::claim(&fresh_name("t6c"), &access)
+                .and_then(|pipe| Ok(descriptor(&pipe.next()?)))
+                .unwrap_or_else(|e| Err(os_error(&e).expect("an OS error")));
+            assert_eq!(claimed, at_once, "{}", access.sddl);
+            println!("{}: {:?}", access.sddl, claimed.as_ref().map(Vec::len));
+            read.push(claimed.is_ok());
+        }
+        assert!(read[0] && read[3], "nothing was compared: {read:?}");
+    }
+
+    /// Only the anchor may change the access list: an instance that serves a client may not.
+    #[test]
+    fn t6_an_instance_of_a_client_cannot_change_the_access_list() {
+        let pipe = PipeName::claim(&fresh_name("t6w"), &Access::owner_only()).expect("claim");
+        let instance = pipe.next().expect("next");
+        let before = descriptor(&instance);
+        let everyone = Parsed::new("D:P(A;;GA;;;WD)");
+        // SAFETY: a valid handle and a valid descriptor for the duration of the call.
+        let ok = unsafe {
+            SetKernelObjectSecurity(
+                instance.as_raw_handle(),
+                DACL_SECURITY_INFORMATION,
+                everyone.0,
+            )
+        };
+        // SAFETY: reads this thread's last-error value.
+        assert_eq!((ok, unsafe { GetLastError() }), (0, DENIED));
+        assert_eq!(descriptor(&instance), before);
+    }
+
+    /// A list that cannot be set is an error of the claim, and the name is free again: no pipe is left that lets nobody in.
+    #[test]
+    fn t6_a_list_that_cannot_be_set_frees_the_name() {
+        let name = fresh_name("t6f");
+        let access = Access {
+            mode: 0o600,
+            sddl: "D:P(A;;GA;;;no such account)".into(),
+        };
+        assert!(PipeName::claim(&name, &access).is_err());
+        raw_create(&name, true).expect("the name is free");
     }
 
     /// T1's positive control: the probe sees a connectable pipe as a success and an absent name as 2, so the 231 above is

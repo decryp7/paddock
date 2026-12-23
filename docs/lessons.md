@@ -6072,4 +6072,7 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **And a place is free only when the OS has let the connection go.** tokio drops a pipe with its write still pending, and that write keeps the handle and
   the instance while the client does not read; so Pitcrew's places limited nothing. `Pipe::end` ends such a write first. The shared listener of
   `paddock-ipc` (Dyno's helper) cancels every operation before it returns and has no such write.
+- **A name is claimed closed.** `PipeName::claim` made its first instance open to clients and disconnected it a moment later; Pitcrew's ending tests,
+  whose client asks without a pause, were cut off on every round (run 11782, Windows). The first instance now lets nobody in until it is disconnected,
+  and `ask_again` tells a client to repeat a refusal for 250 ms.
 - **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.

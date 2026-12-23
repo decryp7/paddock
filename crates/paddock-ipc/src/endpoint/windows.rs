@@ -21,7 +21,7 @@ use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY,
+    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
     ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError,
     HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
@@ -304,12 +304,12 @@ impl Stream {
     }
 }
 
-/// Opens the pipe `name`, retrying while it is busy. Identification-level impersonation only: whoever serves the pipe
+/// Opens the pipe `name`, asking again while [`super::ask_again`] says so. Identification-level impersonation only: whoever serves the pipe
 /// cannot act as us.
 fn open_pipe(name: &str, timeout: Duration) -> io::Result<OwnedHandle> {
     {
         let wname = wide(name);
-        let deadline = Instant::now() + timeout;
+        let asked = Instant::now();
         loop {
             // SAFETY: a valid NUL-terminated name. Identification-level impersonation only: whoever serves the pipe
             // cannot act as us.
@@ -329,8 +329,13 @@ fn open_pipe(name: &str, timeout: Duration) -> io::Result<OwnedHandle> {
                 return Ok(unsafe { OwnedHandle::from_raw_handle(h) });
             }
             let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) || Instant::now() >= deadline {
+            let waited = asked.elapsed();
+            if waited >= timeout || !super::ask_again(&err, waited) {
                 return Err(err);
+            }
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
             }
             // SAFETY: a valid NUL-terminated name.
             unsafe {

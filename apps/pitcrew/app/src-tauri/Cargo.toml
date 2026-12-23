@@ -49,6 +49,8 @@ ureq = { version = "3", default-features = false, features = ["rustls", "platfor
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
+# Whether a client asks again when the service's pipe is taken or refused (src/service_client.rs).
+paddock-ipc = { path = "../../../../crates/paddock-ipc" }
 # Asking the Service Control Manager whether the service is installed and running (no rights needed).
 windows-service = "0.8"
 # The taskbar's light/dark setting (for the tray icon), read only.

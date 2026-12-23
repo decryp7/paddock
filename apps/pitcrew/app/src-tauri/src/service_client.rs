@@ -40,12 +40,11 @@ impl<T: Read + Write + Send> Stream for T {}
 fn connect() -> Result<Box<dyn Stream>, ClientError> {
     #[cfg(windows)]
     {
-        const ERROR_PIPE_BUSY: i32 = 231;
         let started = std::time::Instant::now();
         loop {
             match pitcrew_core::service_paths::open_pipe_options().open(r"\\.\pipe\pitcrew") {
                 Ok(f) => return Ok(Box::new(f)),
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && started.elapsed() < Duration::from_secs(3) => {
+                Err(e) if started.elapsed() < Duration::from_secs(3) && paddock_ipc::endpoint::ask_again(&e, started.elapsed()) => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
