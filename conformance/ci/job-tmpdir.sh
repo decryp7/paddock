@@ -71,6 +71,30 @@ internal_job_temp() {
   printf '%s\n' "$d"
 }
 
+# windows_bash_tmp_note <this job's temp folder, as a path bash reads>: one ::warning:: line unless bash's /tmp exists outside the work folder.
+windows_bash_tmp_note() {
+  local work bt btu low fix="Next step: replace the line \`none /tmp usertemp ...\` in Git's etc\\fstab by a stable folder (docs/dev-setup.md#windows-runner-a-stable-tmp-for-git-bash)"
+  work="$(dirname "$(dirname "$1")")"
+  work="$(printf '%s' "$work" | tr 'A-Z' 'a-z')"
+  if ! command -v cygpath >/dev/null 2>&1 || ! bt="$(cygpath -w /tmp)" || [ -z "$bt" ]; then
+    echo "::warning::job-tmpdir: Git bash's /tmp NOT MEASURED: cygpath -w /tmp gave no answer, so a stable /tmp is not proven. $fix" >&2
+    return 0
+  fi
+  bt="${bt%$'\r'}"
+  btu="$(cygpath -u "$bt")"
+  low="$(printf '%s' "$btu" | tr 'A-Z' 'a-z')"
+  case "$low/" in
+    "$work"/*)
+      echo "::warning::job-tmpdir: Git bash's /tmp is $bt, a folder of the runner's jobs: it goes with its job, and every bash still running here then prints \"bash.exe: warning: could not find /tmp, please create!\" (run 11848). $fix" >&2
+      ;;
+    *)
+      if [ ! -d "$btu" ]; then
+        echo "::warning::job-tmpdir: Git bash's /tmp is $bt, which does not exist, so every bash here prints \"could not find /tmp\". $fix" >&2
+      fi
+      ;;
+  esac
+}
+
 cmd_setup() {
   local t mixed native base err
   t="$(job_temp)"
@@ -105,19 +129,9 @@ cmd_setup() {
     echo "job-tmpdir: temp folders in $t" >&2
     # Git's bash keeps one /tmp for every bash of the user's session, from the first job that started one; the runner deletes that job's
     # folder when it ends and every bash still running prints "could not find /tmp" (run 11848). `mount` cannot change it (measured:
-    # "Operation not permitted"), so say what it is and the next step (tools/paddock-dev/src/ci_isolation/tmpdir.rs, bash_tmp_note).
-    if command -v cygpath >/dev/null 2>&1; then
-      local bt
-      bt="$(cygpath -w /tmp)" || bt=""
-      bt="${bt%$'\r'}"
-      if [ -n "$bt" ] && [ "$(cygpath -u "$bt" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$mixed" | tr 'A-Z' 'a-z')" ] && [ "$(printf '%s' "$bt" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$native" | tr 'A-Z' 'a-z')" ]; then
-        if [ -d /tmp ]; then
-          echo "job-tmpdir: Git bash's /tmp is $bt, the folder of another job, not $native; it goes with that job and every bash still running here then prints \"could not find /tmp\"" >&2
-        else
-          echo "::warning::job-tmpdir: Git bash's /tmp is $bt, which does not exist (the folder of a job that ended), so every bash here prints \"bash.exe: warning: could not find /tmp, please create!\" (run 11848). Next step: give Git bash a stable /tmp on this runner with one line in its etc\\fstab, \`<a folder that stays> /tmp ntfs binary,noacl,posix=0 0 0\`; \`mount\` cannot do it" >&2
-        fi
-      fi
-    fi
+    # "Operation not permitted"), so a stable folder in Git's etc/fstab is the cure (docs/dev-setup.md). Silent only when /tmp exists
+    # outside the runner's work folder; the same rule as tools/paddock-dev/src/ci_isolation/tmpdir.rs, bash_tmp_note.
+    windows_bash_tmp_note "$t"
     return 0
   fi
   if [ "${RUNNER_OS:-}" = macOS ] && volume_is_external "$t"; then

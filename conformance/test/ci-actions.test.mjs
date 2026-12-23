@@ -1676,6 +1676,38 @@ test('job-tmpdir on macOS says Removable Volumes access first when the runner ca
   assert.doesNotMatch(missing.stderr, /Removable Volumes/);
 });
 
+test('job-tmpdir on Windows is silent only when Git bash\'s /tmp exists outside the runner\'s work folder (run 11848)', () => {
+  // A fake cygpath: -w prints what the test says /tmp is, -u / -m pass a path through.
+  const bin = makeTempDir('paddock-fake-cygpath-');
+  writeFileSync(join(bin, 'cygpath'), '#!/bin/sh\ncase "$1" in -w) if [ "$2" = /tmp ]; then printf "%s\\n" "$BASH_TMP"; else printf "%s\\n" "$2"; fi;; *) printf "%s\\n" "$2";; esac\n', { mode: 0o755 });
+  const run = (bashTmp, { cygpath = true } = {}) => {
+    const root = realpathSync(makeTempDir('paddock-job-tmpdir-'));
+    const work = join(root, 'work');
+    const jobTmp = join(work, 'job1', 'tmp');
+    mkdirSync(jobTmp, { recursive: true });
+    const stable = join(root, 'stable');
+    mkdirSync(stable);
+    const asked = bashTmp({ jobTmp, stable, work, root });
+    const envFile = join(root, 'github-env');
+    writeFileSync(envFile, '');
+    return spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'job-tmpdir.sh'), 'setup'], {
+      env: { PATH: cygpath ? `${bin}:/usr/bin:/bin` : '/usr/bin:/bin', RUNNER_OS: 'Windows', RUNNER_TEMP: jobTmp, GITHUB_ENV: envFile, BASH_TMP: asked },
+      encoding: 'utf8',
+    });
+  };
+  const stable = run(({ stable }) => stable);
+  assert.equal(stable.status, 0, stable.stderr);
+  assert.doesNotMatch(stable.stderr, /::warning::/, 'a stable folder that exists: nothing to say');
+  const own = run(({ jobTmp }) => jobTmp);
+  assert.match(own.stderr, /::warning::job-tmpdir: Git bash's \/tmp is .*a folder of the runner's jobs.*dev-setup\.md#windows-runner-a-stable-tmp-for-git-bash/, 'this job\'s own folder goes with the job');
+  const other = run(({ work }) => join(work, 'other', 'tmp'));
+  assert.match(other.stderr, /a folder of the runner's jobs/, 'the folder of an ended job, missing');
+  const missing = run(({ root }) => join(root, 'stable-gone'));
+  assert.match(missing.stderr, /::warning::job-tmpdir: .* which does not exist/);
+  const unknown = run(({ stable }) => stable, { cygpath: false });
+  assert.match(unknown.stderr, /::warning::job-tmpdir: Git bash's \/tmp NOT MEASURED/, 'a bash that cannot be asked is not a pass');
+});
+
 test('job-tmpdir: the job\'s temp folder is the runner\'s per-job folder, and its sockets get a short private folder of their own', () => {
   const first = runJobTmpdir('setup');
   assert.equal(first.status, 0, first.stderr + first.stdout);

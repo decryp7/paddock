@@ -403,6 +403,17 @@ cap = "one script of a few KiB and a stamp of a few lines"
 eviction = "none: rerunning `./dev hooks install-launcher` replaces both; the dev wrapper's prune_cache only removes folders, never this file"
 sites = ["tools/paddock-dev/src/hook/launcher.rs"]
 
+[[entry]]
+id = "windows-bash-tmp"
+path = "C:\\gitea-runner\\tmp on a Windows runner (Git bash's /tmp, set once by the user in Git's etc/fstab: docs/dev-setup.md#windows-runner-a-stable-tmp-for-git-bash)"
+shared_by = "every bash of every job on the Windows runner host (Git's bash has one /tmp for the user's session); jobs set TMPDIR to their own folder, so only a program that ignores it writes here"
+key = "none by job: a program that makes a name here uses mktemp (a random name); a job's files that must stay apart are in its own TMPDIR"
+lock = "none: nothing here is read after the job that made it, and the sweep removes whole entries by age only"
+owner = "the runner machine's configuration; `ci isolation` (job-tmpdir sweep) cleans it"
+cap = "7 days of entries (BASH_TMP_MAX_AGE in tools/paddock-dev/src/ci_isolation/tmpdir.rs)"
+eviction = "job-tmpdir `sweep` (job-isolation's acquire) removes the entries older than 7 days by their own modification time, only when /tmp exists and lies outside the runner's work folder; a secret must not stay in it after a job (jobs keep theirs in the per-job TMPDIR, which the runner deletes)"
+sites = []
+
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
 why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"
