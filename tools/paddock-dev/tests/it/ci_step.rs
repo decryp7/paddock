@@ -157,8 +157,11 @@ fn the_last_output_waits_for_a_slow_reader() {
     let mut out = child.stdout.take().unwrap();
     let mut got = vec![0; ALL - LATE];
     out.read_exact(&mut got).unwrap();
-    // conformance: hang-guard — stands for a reader that is busy; longer than the launcher waits for output of which nothing comes
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    let launcher = paddock_proc::ProcessId::of(child.id()).unwrap();
+    // Longer than it waits for output of which nothing comes.
+    let busy = std::time::Duration::from_secs(2);
+    let left = paddock_testkit::wait::poll_until_within(busy, || launcher.has_ended());
+    assert!(!left, "the launcher left while its reader still had output to get");
     out.read_to_end(&mut got).unwrap();
     assert_eq!((got.len(), child.wait().unwrap().code()), (ALL, Some(0)));
 }
