@@ -39,7 +39,14 @@ impl Repo {
             .collect();
         e.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let mut out = Vec::new();
-        let code = run_with(&args, &e, &Arc::new(AtomicBool::new(false)), &mut out, &mut Vec::new());
+        let code = run_with(
+            &args,
+            &e,
+            &Arc::new(AtomicBool::new(false)),
+            &|_, _| None,
+            &mut out,
+            &mut Vec::new(),
+        );
         (code, String::from_utf8(out).unwrap())
     }
 }
@@ -271,7 +278,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = Arc::new(AtomicBool::new(true));
     let mut out = Vec::new();
-    let code = run_with(&args, &env, &stop, &mut out, &mut Vec::new());
+    let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
     assert_eq!(code, 130);
     assert!(!r.root().join("one").exists());
 }

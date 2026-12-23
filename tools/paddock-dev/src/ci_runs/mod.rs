@@ -49,6 +49,7 @@ pub mod rule54;
 pub mod run_test;
 pub mod schedule_skip;
 pub mod slow_record;
+pub mod step;
 pub mod step_log;
 mod tested;
 #[cfg(test)]

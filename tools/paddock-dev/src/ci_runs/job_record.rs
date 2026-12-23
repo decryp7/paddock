@@ -468,10 +468,7 @@ fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Repo
         use std::io::Write as _;
         // The program records of this job's own steps go up with it; what an earlier job left in the folder does not. The upload keeps the
         // paths below the folder they share, so the record stays at the top.
-        let programs = crate::ci_run::step::trace(get)
-            .ok()
-            .map(|t| a.dir.join(t.as_str()))
-            .filter(|d| d.is_dir());
+        let programs = super::step::trace(get).ok().map(|t| a.dir.join(t.as_str())).filter(|d| d.is_dir());
         let paths = match programs {
             Some(folder) => format!("path<<END-OF-PATHS\n{}\n{}\nEND-OF-PATHS\n", file.display(), folder.display()),
             None => format!("path={}\n", file.display()),

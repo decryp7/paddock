@@ -3,6 +3,7 @@
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
+use crate::ci_run::Records;
 use crate::runs::settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
@@ -12,7 +13,6 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// `dev ci step`.
 #[derive(Args, Debug)]
@@ -21,24 +21,15 @@ pub struct StepArgs {
     #[arg(long)]
     pub name: Option<String>,
     /// What the step is for: setup, compile, test, check, installer or other.
-    #[arg(long, value_parser = work, default_value = "other")]
+    #[arg(long, value_parser = crate::ci_run::work, default_value = "other")]
     pub kind: Work,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
 }
 
-/// A step's kind from its word.
-pub(crate) fn work(word: &str) -> Result<Work, String> {
-    Work::of(word).ok_or_else(|| {
-        let all: Vec<&str> = Work::ALL.iter().map(|w| w.word()).collect();
-        format!("one of {}", all.join(", "))
-    })
-}
-
 /// Where this job's steps are recorded.
-#[derive(Clone)]
-pub(crate) struct Recorder {
+struct Recorder {
     settings: Arc<Settings>,
     root: PathBuf,
     folder: PathBuf,
@@ -50,7 +41,7 @@ pub(crate) struct Recorder {
 impl Recorder {
     /// The recorder of the job `get` describes, for the checkout at `root`. `None`: its steps are not recorded, and one line says why
     /// when the switch asked for it.
-    pub fn here(get: &dyn Fn(&str) -> Option<String>, root: Option<&Path>) -> Option<Recorder> {
+    fn here(get: &dyn Fn(&str) -> Option<String>, root: Option<&Path>) -> Option<Recorder> {
         if !launch::is_on(get) {
             return None;
         }
@@ -72,7 +63,7 @@ impl Recorder {
         Ok(Some(Recorder {
             settings: Arc::new(settings),
             root: root.to_path_buf(),
-            folder: Path::new(&var(get, "RUNNER_TEMP")?).join(crate::ci_runs::job_record::ARTIFACT_PREFIX),
+            folder: Path::new(&var(get, "RUNNER_TEMP")?).join(super::job_record::ARTIFACT_PREFIX),
             trace: trace(get)?,
             parent: launch::parent(get),
             job: Title::new(&var(get, "GITHUB_JOB")?),
@@ -93,12 +84,18 @@ impl Recorder {
             key: Some(Box::new(move || tree_key(&root, &title, &argv, &dir))),
         }
     }
+}
 
-    /// Runs `step`, whose command is `argv` in `dir`, and records it.
-    pub fn run(&self, step: Step, argv: Vec<String>, dir: &Path, stop: Stop<'_>) -> Result<Ended, NotRun> {
-        let record = self.record(&step.title, argv, dir);
+impl Records for Recorder {
+    fn run(&self, step: Step, argv: &[String], dir: &Path, stop: Stop<'_>) -> Result<Ended, NotRun> {
+        let record = self.record(&step.title, argv.to_vec(), dir);
         launch::run(step, record, stop)
     }
+}
+
+/// [`Recorder::here`] for `ci run`, which finds its checkout itself.
+pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<dyn Records>> {
+    Some(Box::new(Recorder::here(get, Some(root))?))
 }
 
 fn var(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<String, String> {
@@ -106,11 +103,11 @@ fn var(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<String, Strin
 }
 
 /// The id of a CI job's records, the same for every step of it.
-pub(crate) fn trace(get: &dyn Fn(&str) -> Option<String>) -> Result<Id, String> {
+pub fn trace(get: &dyn Fn(&str) -> Option<String>) -> Result<Id, String> {
     let (run, job) = (var(get, "GITHUB_RUN_ID")?, var(get, "GITHUB_JOB")?);
     // A server that numbers no attempts has one.
     let attempt = var(get, "GITHUB_RUN_ATTEMPT").unwrap_or_else(|_| "1".into());
-    let text = format!("ci-{run}-{attempt}-{}", crate::ci_runs::job_record::slug(&job));
+    let text = format!("ci-{run}-{attempt}-{}", super::job_record::slug(&job));
     Id::new(&text).ok_or_else(|| format!("{text:?} is no id"))
 }
 
@@ -158,7 +155,7 @@ pub fn run(args: &StepArgs) -> i32 {
         limit: None,
     };
     let told = Told::listen();
-    match recorder.run(step, args.command.clone(), &dir, &mut || told.next()) {
+    match recorder.run(step, &args.command, &dir, &mut || told.next()) {
         Ok(ended) => {
             if let By::Stop(signal) = ended.by {
                 Told::end_by(signal);
@@ -224,16 +221,5 @@ fn bare(mut command: Command, program: &str) -> i32 {
             launch::say(&why);
             code
         }
-    }
-}
-
-/// How long a stopped line of `ci run` is given is the launcher's; its own limit comes from the caller.
-pub(crate) fn line(command: Command, title: Title, work: Work, limit: Duration) -> Step {
-    Step {
-        program: command.get_program().to_string_lossy().into_owned(),
-        command,
-        title,
-        work,
-        limit: Some(limit),
     }
 }

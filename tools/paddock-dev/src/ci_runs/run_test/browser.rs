@@ -273,5 +273,12 @@ pub fn run(a: &BrowserRepeatArgs, out: &mut dyn Write) -> i32 {
     }
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
-    ci_run::execute(&args, &root, &lines, &env, &[], &stop, out)
+    let recorder = super::super::step::records(&|name| env.get(name).cloned(), &root);
+    let job = ci_run::Job {
+        root: &root,
+        env: &env,
+        stop: &stop,
+        recorder: recorder.as_deref(),
+    };
+    ci_run::execute(&args, &job, &lines, &[], out)
 }

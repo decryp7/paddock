@@ -32,8 +32,14 @@ impl Job {
 
     /// `ci step <args>` as a CI job runs it, recorded or not.
     fn step(&self, recorded: bool, args: &[&str]) -> TestCommand {
+        let mut c = self.ci(recorded);
+        c.arg("step").args(args);
+        c
+    }
+
+    fn ci(&self, recorded: bool) -> TestCommand {
         let mut c = crate::dev_bin::command();
-        c.args(["ci", "step"]).args(args).current_dir(self.repo());
+        c.arg("ci").current_dir(self.repo());
         c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
         c.env("RUNNER_TEMP", self.dir.path().join("temp"));
         if recorded {
@@ -242,6 +248,46 @@ fn a_step_inside_a_step_has_a_record_of_its_own_below_the_first() {
     let (outer, inner) = (&of("outer")[0].place, &of("inner")[0].place);
     assert_eq!((&outer.parent, &inner.parent), (&None, &Some(outer.span.clone())));
     assert_eq!(outer.trace, inner.trace);
+}
+
+/// The lines of `ci run` keep their exit codes and their log, and each has a record of its own.
+#[test]
+fn the_lines_of_a_phase_are_recorded_one_by_one() {
+    let job = Job::new();
+    std::fs::create_dir(job.repo().join("ui")).unwrap();
+    let contract = r#"{"checks": ["printf one", "exit 7"], "slow": ["sleep 600"]}"#;
+    std::fs::write(job.repo().join("ui/paddock.ci.json"), contract).unwrap();
+    let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "ui"]).args(args).output().unwrap();
+    // The times in the log differ from run to run.
+    let log = |out: &Output| {
+        text(&out.stdout)
+            .lines()
+            .filter(|l| !l.contains(" s)") && !l.starts_with("ci run"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (plain, recorded) = (run(false, &["checks"]), run(true, &["checks", "--kind", "check"]));
+    assert_eq!(
+        (plain.status.code(), recorded.status.code()),
+        (Some(7), Some(7)),
+        "{}",
+        text(&recorded.stderr)
+    );
+    assert_eq!(log(&plain), log(&recorded));
+    let out = run(true, &["slow", "--max-secs", "1"]);
+    assert_eq!(out.status.code(), Some(124), "{}", text(&out.stdout));
+    let mut found: Vec<_> = job
+        .steps()
+        .iter()
+        .map(|s| (s[0].place.step.as_str().to_string(), end_of(s).1))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let want = [
+        ("ui checks 1/2", Outcome::Ok),
+        ("ui checks 2/2", Outcome::Failed),
+        ("ui slow", Outcome::Cancelled),
+    ];
+    assert_eq!(found, want.map(|(n, o)| (n.to_string(), o)));
 }
 
 #[cfg(unix)]

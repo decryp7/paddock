@@ -1,4 +1,4 @@
-use crate::ci_run::step;
+use crate::ci_runs::step;
 use crate::cmd::{Flow, Io};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]

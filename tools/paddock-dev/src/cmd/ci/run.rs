@@ -15,5 +15,5 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let a = args.inner;
-    Flow::Exit(ci_run::run(&a, io.out, io.err))
+    Flow::Exit(ci_run::run(&a, &crate::ci_runs::step::records, io.out, io.err))
 }
