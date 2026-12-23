@@ -3183,6 +3183,7 @@ Usage: dev runs [OPTIONS] <COMMAND>
 Commands:
   open  Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
   why   Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
+  log   Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says only why a run is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes. Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of two jobs' lines is only that good
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -3213,6 +3214,25 @@ Options:
       --json             Write exactly one JSON object to standard output (errors included)
       --last <N>         Instead of one run: what each change would have saved in the newest N landings, and over all of them
       --without <JOB>    Leave this job (its id in the workflow file) out of every saving and its baseline, as if it did not exist. Repeatable
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
+
+=== runs log
+Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says only why a run is red, `--program` which programs its steps started and what they used, `--follow` the new lines of a run that still goes. Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of two jobs' lines is only that good
+
+Usage: dev runs log [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  The CI run, or a landing's id
+
+Options:
+      --job <NAME>       Only this job: its name, or a part of it that fits several. Repeatable
+      --json             Write exactly one JSON object to standard output (errors included)
+      --errors           Why the run is red: each failed job's step, its error, its failed tests and the recorded steps that did not end well
+      --program          The programs each recorded step started: how many, how long, what they used
+      --follow           Shows new lines until the run ends
+      --max <DURATION>   The longest to follow [default: 3h]
       --repo <REPO>      The repository [default: decryp7/paddock]
       --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
   -h, --help             Print help

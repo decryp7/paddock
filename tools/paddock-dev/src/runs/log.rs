@@ -263,7 +263,11 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             Ok(None) => ("not measured: the server has no log of it".into(), logfind::Findings::default()),
             Err(e) => (format!("not measured: its log cannot be read: {e}"), logfind::Findings::default()),
         };
-        let tests: Vec<&String> = tests.failed.iter().chain(&tests.vitest_failed).collect();
+        let said = logs[&j.id].as_ref().ok().and_then(Option::as_deref).map(panics).unwrap_or_default();
+        let failed = tests.failed.iter().chain(&tests.vitest_failed).map(|t| (t, "failed test"));
+        // It makes the job red too, though a second try passed.
+        let flaky = tests.flaky.iter().map(|t| (t, "flaky test"));
+        let tests: Vec<(&String, &str)> = failed.chain(flaky).collect();
         text.push(String::new());
         text.push(format!(
             "{}: {}",
@@ -271,10 +275,15 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             step.map_or_else(|| "no failed step is listed".into(), |s| format!("step {:?} failed", s.name))
         ));
         text.push(format!("  {reason}"));
-        text.extend(tests.iter().take(TESTS).map(|t| format!("  failed test: {t}")));
-        if tests.len() > TESTS {
-            text.push(format!("  and {} more failed tests", tests.len() - TESTS));
+        for (t, how) in tests.iter().take(TESTS) {
+            text.push(format!("  {how}: {t}"));
+            let test = t.rsplit(' ').next().unwrap_or(t);
+            text.extend(said.get(test).into_iter().flatten().map(|l| format!("    {l}")));
         }
+        if tests.len() > TESTS {
+            text.push(format!("  and {} more tests", tests.len() - TESTS));
+        }
+        let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
         let ended: Vec<String> = match programs {
             Ok(p) => p.steps.iter().filter_map(ended_badly).collect(),
             Err(why) => vec![format!("its programs are not measured: {why}")],
@@ -282,11 +291,38 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.extend(ended.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         rows.push(json!({
-            "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "failedTests": tests, "programs": ended, "log": j.html_url,
+            "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "failedTests": named("failed test"),
+            "flakyTests": named("flaky test"), "programs": ended, "log": j.html_url,
         }));
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
+}
+
+/// What each test of a log said as it panicked, by the test's name: the place and the first lines of the message, of its first try.
+fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
+    const MESSAGE: usize = 3;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut lines = log.lines().map(plain);
+    while let Some(l) = lines.next() {
+        // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
+        let Some((test, at)) = l
+            .trim_start()
+            .strip_prefix("thread '")
+            .and_then(|r| r.split_once('\''))
+            .and_then(|(test, r)| Some((test, r.split_once(" panicked at ")?.1)))
+        else {
+            continue;
+        };
+        let message = lines
+            .by_ref()
+            .take(MESSAGE)
+            .map(|l| l.trim().to_string())
+            .take_while(|l| !l.is_empty() && !l.starts_with("note: run with"));
+        let said = std::iter::once(at.to_string()).chain(message).collect();
+        out.entry(test.into()).or_insert(said);
+    }
+    out
 }
 
 /// The line of a recorded step that did not end well, with its last sign of life.

@@ -1569,7 +1569,7 @@ fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_it
 const NIGHTLY_RED: &[(&str, &str)] = &[
     (
         "escapes (did a plan drop a target that fails tonight?)",
-        "error: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"token does not have at (step \"Escape monitor\" exited with code 7)",
+        "error: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"token does not have at... (step \"Escape monitor\" exited with code 7)",
     ),
     (
         "paddock-dev (macos-latest)",
@@ -1581,7 +1581,7 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
     ),
     (
         "crates (fmt, workspace hack, unused deps, coverage, deny)",
-        "command failed (exit 1): cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)} (in crates) Next step: run `cargo deny c",
+        "command failed (exit 1): cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)} (in crates) Next step: run `cargo deny c...",
     ),
     (
         "quick checks (C99, audit, heavy tool)",

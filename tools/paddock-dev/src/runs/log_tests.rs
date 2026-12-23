@@ -185,6 +185,40 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     assert_eq!(value["failed"][0]["step"], "Build");
 }
 
+/// The lines of run 11815, the paths shortened.
+#[test]
+fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
+    let mut f = red_run();
+    let log = [
+        "────────────",
+        " Nextest run ID 0 with nextest profile: ci",
+        "    Starting 2 tests across 1 binary",
+        "  TRY 1 FAIL [   5.591s] (─────────) shop::it network::a_refused_connection",
+        "    thread 'network::a_refused_connection' (23320) panicked at tests/it/network.rs:506:5:",
+        "    127.0.0.1 did not answer in time. Check the server and port, then try again.",
+        "    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+        "        PASS [   0.817s] (1/2) shop::it network::another",
+        "  TRY 2 PASS [   2.435s] (2/2) shop::it network::a_refused_connection",
+        "────────────",
+        "     Summary [   9.000s] 2 tests run: 2 passed (1 flaky), 0 skipped",
+        " FLKY-FL 2/2 [   2.435s] (2/2) shop::it network::a_refused_connection",
+        "error: test run failed",
+        "##[error]Process completed with exit code 100.",
+    ]
+    .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
+    .concat();
+    f.log(1, &log);
+    let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    let want = "\
+        \x20 flaky test: shop::it network::a_refused_connection\n\
+        \x20   tests/it/network.rs:506:5:\n\
+        \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
+        \x20 Build: failed";
+    assert!(text.contains(want), "{text}");
+    assert_eq!(value["failed"][0]["flakyTests"], json!(["shop::it network::a_refused_connection"]));
+    assert_eq!(value["failed"][0]["failedTests"], json!([]));
+}
+
 #[test]
 fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     let mut f = red_run();
