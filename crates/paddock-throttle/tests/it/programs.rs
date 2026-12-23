@@ -1,7 +1,8 @@
 //! The record of the programs a step ran (`paddock_throttle::programs`): the sample files read back as they were written, and every
-//! broken form of them is refused or "not whole", with its reason. The samples are written by hand after the format's text; no
-//! recorder existed when they were made.
+//! broken form of them is refused or "not whole", with its reason. The samples are written by [`samples`] with the functions a launcher uses;
+//! text is edited by hand only to damage it.
 
+use paddock_proc::{ProcessId, StartTime};
 use paddock_throttle::programs::read::*;
 use paddock_throttle::programs::*;
 use paddock_throttle::timefmt::{parse_rfc3339_micros, rfc3339_micros};
@@ -19,15 +20,411 @@ fn id(text: &str) -> Id {
     Id::new(text).unwrap_or_else(|| panic!("{text}"))
 }
 
-/// The step of a file named by the ids of its first line that can be read.
+/// The step of a file named by the ids of its first own line that can be read.
 fn read(text: &str) -> Result<StepRecord, String> {
-    let first = text.lines().find_map(|l| Line::parse(l.as_bytes()).ok());
-    let (trace, span) = first.map_or((id("t"), id("s")), |l| (l.place.trace, l.place.span));
+    let own = |l: &Line| !l.place.span.is_program();
+    let first = text
+        .lines()
+        .find_map(|l| Line::parse(l.as_bytes()).ok().filter(own));
+    let (trace, span) = first.map_or((id("t"), Span::step(process(1), 1)), |l| {
+        (l.place.trace, l.place.span)
+    });
     read_step(&trace, &span, text.as_bytes())
 }
 
 fn step(text: &str) -> StepRecord {
     read(text).expect("a record of this version")
+}
+
+/// A writer of records for the tests. It makes every id, name, title and count with the functions a launcher uses, so a rule the contract
+/// leaves open shows here too; text is written by hand only to damage it.
+struct Writer {
+    launcher: ProcessId,
+    place: Place,
+    room: Room,
+    file: String,
+}
+
+/// The process `pid` of the samples. Every reader of a process gets the same start.
+fn process(pid: u32) -> ProcessId {
+    ProcessId::new(pid, StartTime::from_micros(at(0.0) + u64::from(pid)))
+}
+
+/// Seconds after the samples' first moment.
+fn at(secs: f64) -> u64 {
+    parse_rfc3339_micros("2026-12-23T10:00:00.000250Z").unwrap() + (secs * 1e6) as u64
+}
+
+fn named(program: &str, process: ProcessId) -> Start {
+    let listed = |n: &str| {
+        [
+            "cargo",
+            "cargo-nextest",
+            "makensis",
+            "node",
+            "npm",
+            "sccache",
+        ]
+        .contains(&n)
+    };
+    Start {
+        program: Program::of(program, listed),
+        pid: process.pid(),
+    }
+}
+
+impl Writer {
+    /// The first step of the launcher `launcher`, below the step of the launcher around it.
+    fn new(
+        trace: &str,
+        job: Option<&str>,
+        launcher: u32,
+        step: &str,
+        outer: Option<&Writer>,
+    ) -> Writer {
+        let place = Place {
+            trace: id(trace),
+            span: Span::step(process(launcher), 1),
+            parent: outer.map(|o| o.place.span.clone()),
+            job: job.map(|j| Title::given(Some(j))),
+            step: Title::given(Some(step)),
+        };
+        Writer {
+            launcher: process(launcher),
+            place,
+            room: Room::default(),
+            file: String::new(),
+        }
+    }
+
+    fn line(&mut self, secs: f64, place: Place, event: Event) -> bool {
+        let line = Line {
+            at: at(secs),
+            place,
+            event,
+        };
+        let text = line.text();
+        let taken = self.room.takes(&line, &text);
+        if taken {
+            self.file += &(text + "\n");
+        }
+        taken
+    }
+
+    /// A line of the step itself.
+    fn own(&mut self, secs: f64, event: Event) -> bool {
+        self.line(secs, self.place.clone(), event)
+    }
+
+    fn begin(&mut self, secs: f64, program: &str, pid: u32, kind: Work) -> bool {
+        self.own(secs, Event::StepStart(named(program, process(pid)), kind))
+    }
+
+    /// A program the step's command started, or its end.
+    fn program(&mut self, secs: f64, process: ProcessId, event: Event) -> bool {
+        let place = self.place.program(process, &self.place.span);
+        self.line(secs, place, event)
+    }
+
+    fn starts(&mut self, secs: f64, program: &str, process: ProcessId) -> bool {
+        self.program(secs, process, Event::ProgramStart(named(program, process)))
+    }
+
+    fn ends(&mut self, secs: f64, process: ProcessId, end: End) -> bool {
+        self.program(secs, process, Event::ProgramEnd(end))
+    }
+
+    fn fact(&mut self, fact: FactLine) -> bool {
+        let line = fact.at_place(self.place.clone());
+        self.own((line.at - at(0.0)) as f64 / 1e6, line.event)
+    }
+
+    /// `step.end` and `record.end`; both always have room.
+    fn close(&mut self, secs: f64, end: End) -> &str {
+        assert!(self.own(secs, Event::StepEnd(end)) && self.own(secs, self.room.end()));
+        assert!(self.file.len() <= MAX_BYTES, "{}", self.file.len());
+        &self.file
+    }
+
+    /// Puts the file where a launcher puts it.
+    fn save(&self, folder: &Path) {
+        let file = file_of(folder, &self.place.trace, &self.place.span);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, &self.file).unwrap();
+    }
+
+    fn read(&self) -> StepRecord {
+        read_step(&self.place.trace, &self.place.span, self.file.as_bytes())
+            .expect("a record of this version")
+    }
+}
+
+/// An end that ran `ms` with a second between its looks.
+fn end(left: Left, outcome: Outcome, ms: u64, used: Used) -> End {
+    let n = ms / 1000;
+    let judge = Judge {
+        found: Ok(Judged::Alive),
+        due: n,
+        looks: n,
+        not_measured: 0,
+    };
+    End {
+        left,
+        outcome,
+        duration_ms: ms,
+        used,
+        looks: Looks {
+            taken: n,
+            not_measured: 0,
+        },
+        judge,
+    }
+}
+
+fn used([cpu, idle, peak, read, written, output, quiet]: [u64; 7], sign: Sign) -> Used {
+    Used {
+        cpu_ms: Ok(cpu),
+        idle_ms: Ok(idle),
+        peak_bytes: Ok(peak),
+        read_bytes: Ok(read),
+        written_bytes: Ok(written),
+        output_bytes: Ok(output),
+        longest_quiet_ms: Ok(quiet),
+        last_sign: Ok(sign),
+    }
+}
+
+/// A short program that ended well.
+fn fine() -> End {
+    end(
+        Left::Code(0),
+        Outcome::Ok,
+        2_000,
+        used([1_500, 0, 1 << 20, 10, 20, 30, 100], Sign::Cpu),
+    )
+}
+
+fn facts() -> [FactLine; 4] {
+    let reuse = |key, kind, answer| {
+        Fact::Reuse(Reuse {
+            key: Key::new(key).unwrap(),
+            kind: Slug::new(kind).unwrap(),
+            answer,
+        })
+    };
+    [
+        reuse(
+            "9f2c4e6a8b0d1f3a",
+            "test-result",
+            ReuseAnswer::Hit(Some(id("ci-11990-1-crates"))),
+        ),
+        reuse(
+            "0a1b2c3d4e5f6071",
+            "tree",
+            ReuseAnswer::Miss(MissReason::NoRecord),
+        ),
+        Fact::Service(Service {
+            service: Slug::new("package-registry").unwrap(),
+            tries: 2,
+            duration_ms: 1_840,
+            answer: Answer::Status(200),
+        }),
+        Fact::Build(Build {
+            program: named("cargo", process(1)).program,
+            built: Ok(34),
+            fresh: Err(Unread::NotOffered),
+            from_cache: Err(Unread::NotOffered),
+            stale: Ok(Stale::Source),
+        }),
+    ]
+    .into_iter()
+    .zip(6u8..)
+    .map(|(fact, secs)| FactLine {
+        at: at(secs.into()),
+        fact,
+    })
+    .collect::<Vec<_>>()
+    .try_into()
+    .unwrap()
+}
+
+/// The samples: a step on Linux with every kind of line; one that failed; a landing's step on macOS that was silent; a crash on Windows.
+fn samples() -> [(&'static str, String); 5] {
+    let [hit, miss, service, build] = facts();
+    let mut linux = Writer::new("ci-12001-1-crates", Some("crates"), 4090, "Test", None);
+    linux.begin(0.0, "cargo", 4100, Work::Test);
+    linux.starts(0.0, "cargo-nextest", process(4107));
+    linux.own(
+        5.0,
+        Event::Sample(Sample {
+            cores_busy: Ok(Hundredths(725)),
+            free_bytes: Ok(9 << 30),
+            pressure: Ok(Hundredths(1250)),
+            other_cores: Ok(Hundredths(310)),
+        }),
+    );
+    for fact in [hit, miss, service] {
+        linux.fact(fact);
+    }
+    let not_known = Left::Unread(Unread::NotOffered);
+    let work = |cpu| {
+        used(
+            [cpu, 2_000, 2 << 30, 73_400_320, 10_485_760, 18_230, 1_000],
+            Sign::Output,
+        )
+    };
+    linux.ends(
+        61.0,
+        process(4107),
+        end(not_known, Outcome::NotKnown, 60_800, work(412_000)),
+    );
+    let linux = linux
+        .close(62.0, end(Left::Code(0), Outcome::Ok, 61_900, work(413_100)))
+        .to_string();
+
+    let mut second = Writer::new("ci-12001-1-crates", Some("crates"), 4290, "Lint", None);
+    second.begin(63.0, "private-tool", 4300, Work::Check);
+    second.fact(build);
+    second.room.lost(3);
+    let mut failed = end(
+        Left::Code(101),
+        Outcome::Failed,
+        2_100,
+        used([1_900, 0, 50 << 20, 4_096, 0, 512, 0], Sign::Cpu),
+    );
+    failed.judge = Judge {
+        found: Err(Unread::SwitchedOff),
+        due: 0,
+        looks: 0,
+        not_measured: 0,
+    };
+    let second = second.close(65.0, failed).to_string();
+
+    let push = Writer::new("landing-20261223-1", None, 490, "local checks", None);
+    let mut macos = Writer::new("landing-20261223-1", None, 500, "ui tests", Some(&push));
+    macos.begin(0.0, "npm", 501, Work::Test);
+    for (secs, name, pid) in [
+        (1.0, "sccache", 502),
+        (1.0, "node", 503),
+        (2.0, "private-app", 504),
+    ] {
+        macos.starts(secs, name, process(pid));
+    }
+    let quiet = |sign| used([1_200, 957_000, 80_000_000, 1_024, 0, 64, 901_000], sign);
+    let mut silent = end(
+        Left::Signal(9),
+        Outcome::EndedByJudge,
+        959_000,
+        quiet(Sign::Output),
+    );
+    silent.judge.found = Ok(Judged::Silence);
+    macos.ends(960.0, process(503), silent);
+    macos.ends(
+        961.0,
+        process(504),
+        end(
+            Left::Signal(15),
+            Outcome::SteppedDown,
+            959_000,
+            quiet(Sign::Cpu),
+        ),
+    );
+    let no: Reading<u64> = Err(Unread::NotAllowed);
+    let unseen = Used {
+        cpu_ms: no,
+        idle_ms: no,
+        peak_bytes: no,
+        read_bytes: no,
+        written_bytes: no,
+        output_bytes: no,
+        longest_quiet_ms: no,
+        last_sign: Err(Unread::NotAllowed),
+    };
+    let mut released = end(
+        Left::Unread(Unread::StillRunning),
+        Outcome::Released,
+        961_000,
+        unseen,
+    );
+    released.looks.not_measured = 961;
+    released.judge = Judge {
+        found: Err(Unread::NotAllowed),
+        due: 960,
+        looks: 960,
+        not_measured: 960,
+    };
+    macos.ends(962.0, process(502), released);
+    let mut step = end(
+        Left::Code(137),
+        Outcome::Failed,
+        962_000,
+        quiet(Sign::Output),
+    );
+    step.judge.found = Ok(Judged::Silence);
+    let macos = macos.close(962.0, step).to_string();
+
+    let mut windows = Writer::new(
+        "ci-12001-1-windows",
+        Some("windows"),
+        9110,
+        "Build installer",
+        None,
+    );
+    windows.begin(0.0, "powershell", 9120, Work::Installer);
+    windows.starts(1.0, "makensis.exe", process(9188));
+    windows.own(
+        5.0,
+        Event::Sample(Sample {
+            cores_busy: Ok(Hundredths(600)),
+            free_bytes: Ok(4 << 30),
+            pressure: Err(Unread::NotOffered),
+            other_cores: Err(Unread::Failed),
+        }),
+    );
+    let store = Service {
+        service: Slug::new("artifact-store").unwrap(),
+        tries: 3,
+        duration_ms: 30_500,
+        answer: Answer::Word(AnswerWord::Unreachable),
+    };
+    windows.fact(FactLine {
+        at: at(6.0),
+        fact: Fact::Service(store),
+    });
+    let crash = used([7_000, 0, 100 << 20, 2_048, 2_048, 0, 0], Sign::Io);
+    windows.ends(
+        9.0,
+        process(9188),
+        end(
+            Left::Code(-1_073_741_819),
+            Outcome::Failed,
+            8_000,
+            crash.clone(),
+        ),
+    );
+    let windows = windows
+        .close(10.0, end(Left::Code(1), Outcome::Failed, 10_000, crash))
+        .to_string();
+
+    let facts = facts().iter().map(|f| f.text() + "\n").collect();
+    [
+        ("linux", linux),
+        ("linux-second", second),
+        ("macos", macos),
+        ("windows", windows),
+        ("facts", facts),
+    ]
+}
+
+/// The samples on the disk are what the functions write today. A difference is a change of the format: raise `V`, or take it back. Rewrite
+/// them with `PADDOCK_UPDATE_GOLDEN=1`.
+#[test]
+fn the_samples_are_written_by_the_functions_of_a_launcher() {
+    for (name, text) in samples() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/programs/{name}.clef"));
+        paddock_testkit::golden::assert_golden(&path, &text);
+    }
 }
 
 /// Line `n` (from 0) of a sample with `change` made to its object.
@@ -159,6 +556,9 @@ fn values_that_contradict_each_other_are_refused() {
         (MACOS, 4, "Judged", json!("alive"), "Judged"),
         (MACOS, 4, "Judged", json!("waiting"), "Judged"),
         (SECOND, 1, "Stale", json!("file x"), "Stale"),
+        (SECOND, 1, "Stale", json!("nothing"), "Stale"),
+        (SECOND, 1, "Built", json!(0), "Stale"),
+        (LINUX, 1, "Pid", json!(4108), "SpanId"),
         (LINUX, 3, "Reason", json!("too old"), "Reason"),
         (LINUX, 4, "ReusedFrom", json!("ci-1"), "ReusedFrom"),
         (LINUX, 4, "Reason", Value::Null, "Reason"),
@@ -294,18 +694,52 @@ fn a_title_keeps_its_words_and_puts_a_mark_for_a_path_an_address_or_a_setting() 
 
 #[test]
 fn an_id_is_a_plain_name_of_a_folder_and_a_file() {
-    let (trace, span) = (id("ci-12001-1-crates"), id("4100-1766484000000250-1"));
-    let file = file_of(Path::new("records"), &trace, &span);
-    let want = [
-        "records",
-        "ci-12001-1-crates",
-        "programs-4100-1766484000000250-1.clef",
-    ];
-    assert_eq!(file.iter().collect::<Vec<_>>(), want);
+    let span = Span::step(process(4100), 2);
+    let file = file_of(Path::new("records"), &id("ci-12001-1-crates"), &span);
+    let name = format!("programs-{}.clef", span.as_str());
+    assert_eq!(
+        file.iter().collect::<Vec<_>>(),
+        ["records", "ci-12001-1-crates", name.as_str()]
+    );
     for bad in [".", "..", "a.", ".a", "-a", "a/b", "a\\b", "c:", ""] {
         assert_eq!(Id::new(bad), None, "{bad}");
         let line = changed(LINUX, 0, |o| drop(o.insert("TraceId".into(), json!(bad))));
         assert_eq!(refused(&line), Refusal::Value("TraceId"), "{bad}");
+    }
+}
+
+#[test]
+fn a_span_comes_from_a_process_and_says_whose_it_is() {
+    let (program, step) = (Span::program(process(7)), Span::step(process(7), 3));
+    assert!(program.is_program() && !step.is_program());
+    let started = process(7).started().as_micros();
+    assert_eq!(program.as_str(), format!("7-{started}"));
+    assert_eq!(step.as_str(), format!("7-{started}-3"));
+    for span in [&program, &step] {
+        assert_eq!(Span::read(span.as_str()).as_ref(), Some(span));
+    }
+    for bad in [
+        "7", "7-", "s1.1", "7-5-1-1", "07-5", "+7-5", "7--5", "7-5-01", "../7-5", "",
+    ] {
+        assert_eq!(Span::read(bad), None, "{bad}");
+        for key in ["SpanId", "ParentSpanId"] {
+            let line = changed(LINUX, 1, |o| drop(o.insert(key.into(), json!(bad))));
+            assert_eq!(refused(&line), Refusal::Value(key), "{bad}");
+        }
+    }
+    // A program's line has a program's span, and a step's line a step's.
+    for (n, span) in [
+        (1, &step),
+        (6, &step),
+        (0, &program),
+        (2, &program),
+        (7, &program),
+        (8, &program),
+    ] {
+        let line = changed(LINUX, n, |o| {
+            drop(o.insert("SpanId".into(), json!(span.as_str())))
+        });
+        assert_eq!(refused(&line), Refusal::Value("SpanId"), "line {n}");
     }
 }
 
@@ -372,22 +806,22 @@ fn a_step_is_whole_only_with_one_end_and_nothing_of_another_step() {
         ("another job", other(1, "Job", json!("ui")), "line 2: `Job`"),
         (
             "another span",
-            other(2, "SpanId", json!("s2")),
+            other(2, "SpanId", json!(Span::step(process(4090), 2).as_str())),
             "line 3: `SpanId`",
         ),
         (
             "a program in the step's span",
-            other(1, "SpanId", json!("s1")),
+            other(1, "SpanId", json!(Span::step(process(4090), 1).as_str())),
             "line 2: `SpanId`",
         ),
         (
             "another parent",
-            other(3, "ParentSpanId", json!("p")),
+            other(3, "ParentSpanId", json!(Span::program(process(9)).as_str())),
             "line 4: `ParentSpanId`",
         ),
         (
             "another step's record.end",
-            other(8, "SpanId", json!("s2")),
+            other(8, "SpanId", json!(Span::step(process(4090), 2).as_str())),
             "line 9: `SpanId`",
         ),
         (
@@ -398,27 +832,27 @@ fn a_step_is_whole_only_with_one_end_and_nothing_of_another_step() {
         (
             "a start alone",
             counting(&edited(6, None, None), 7),
-            "s1.1 has no end",
+            " has no end",
         ),
         (
             "an end alone",
             counting(&edited(1, None, None), 7),
-            "s1.1 ends without a start",
+            " ends without a start",
         ),
         (
             "a program ends twice",
             counting(&edited(6, Some(line(6)), Some(line(6))), 9),
-            "s1.1 ends twice",
+            " ends twice",
         ),
         (
             "a program starts twice",
             counting(&edited(1, Some(line(1)), Some(line(1))), 9),
-            "s1.1 starts twice",
+            " starts twice",
         ),
         (
             "an end below another",
-            other(6, "ParentSpanId", json!("s9")),
-            "s1.1 has another parent",
+            other(6, "ParentSpanId", json!(Span::program(process(9)).as_str())),
+            " has another parent",
         ),
     ];
     for (name, text, says) in cases {
@@ -429,189 +863,242 @@ fn a_step_is_whole_only_with_one_end_and_nothing_of_another_step() {
 
 #[test]
 fn a_file_belongs_to_the_run_and_the_step_in_its_name() {
-    let (trace, span) = (id("ci-12001-1-crates"), id("s1"));
-    let why = |t: &Id, s: &Id| read_step(t, s, LINUX.as_bytes()).unwrap().why;
+    let (trace, span) = (id("ci-12001-1-crates"), Span::step(process(4090), 1));
+    let why = |t: &Id, s: &Span| read_step(t, s, LINUX.as_bytes()).unwrap().why;
     assert_eq!(why(&trace, &span), None);
     assert!(why(&id("ci-1"), &span).unwrap().contains("`TraceId`"));
-    assert!(why(&trace, &id("s2")).unwrap().contains("`SpanId`"));
+    let next = Span::step(process(4090), 2);
+    assert!(why(&trace, &next).unwrap().contains("`SpanId`"));
 }
 
-/// Puts `text` where a launcher would, with its run, span and parent changed.
-fn put(folder: &Path, text: &str, (trace, span, parent): (&str, &str, Option<&str>)) {
-    let all: String = text
-        .lines()
-        .map(|l| {
-            let mut l = Line::parse(l.as_bytes()).unwrap();
-            let program = matches!(l.event, Event::ProgramStart(_) | Event::ProgramEnd(_));
-            l.place.trace = id(trace);
-            if program {
-                l.place.parent = Some(id(span));
-            } else {
-                (l.place.span, l.place.parent) = (id(span), parent.map(id));
-            }
-            l.text() + "\n"
-        })
+const RUN: &str = "ci-2-1-crates";
+
+/// The programs of a run: who each is counted in, and its pid.
+fn counted(folder: &Path) -> Vec<(u32, u32)> {
+    let run = read_folder(folder, &id(RUN)).unwrap();
+    assert_eq!(run.refused, [""; 0]);
+    let pid = |s: &Span| s.as_str().split('-').next().unwrap().parse().unwrap();
+    let mut all: Vec<_> = run
+        .programs()
+        .iter()
+        .map(|p| (pid(&p.step.span), p.start.pid))
         .collect();
-    let file = file_of(folder, &id(trace), &id(span));
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, all).unwrap();
+    all.sort_unstable();
+    all
+}
+
+/// Three launchers one inside another, as `ci step -- ./dev ci run` with a gate in it writes them: each sees every process below its command.
+/// Launcher 10 runs 11 (the next launcher, by its command), launcher 20 runs 21, launcher 30 runs 31, and 31 starts 32.
+fn nested(folder: &Path, start_seen_by: impl Fn(u32, u32) -> ProcessId) {
+    let mut around: Vec<Writer> = Vec::new();
+    for (launcher, command) in [(10, 11), (20, 21), (30, 31)] {
+        let mut w = Writer::new(RUN, Some("crates"), launcher, "gate", around.last());
+        w.begin(f64::from(launcher), "cargo", command, Work::Check);
+        around.push(w);
+    }
+    for (n, w) in around.iter_mut().enumerate() {
+        let below: Vec<u32> = [20, 21, 30, 31, 32]
+            .into_iter()
+            .filter(|p| *p > 11 + 10 * n as u32)
+            .collect();
+        for pid in &below {
+            w.starts(
+                f64::from(*pid) + 0.5,
+                "cargo",
+                start_seen_by(w.launcher.pid(), *pid),
+            );
+        }
+        for pid in below.iter().rev() {
+            w.ends(
+                100.0 - f64::from(*pid),
+                start_seen_by(w.launcher.pid(), *pid),
+                fine(),
+            );
+        }
+        w.close(120.0 - 10.0 * n as f64, fine());
+        w.save(folder);
+    }
 }
 
 #[test]
-fn a_run_is_read_from_the_files_of_its_launchers_and_no_other_run() {
+fn launchers_inside_one_another_count_every_program_once() {
+    // 21 and 31 are the commands of steps, so they are steps and not programs; 20 and 30 are the launchers themselves.
+    let want = [(10, 20), (20, 30), (30, 32)];
     let dir = tempfile::tempdir().unwrap();
-    let at = dir.path();
-    // One launcher inside another, one beside them, and what an earlier job left.
-    put(at, LINUX, ("ci-2-1-crates", "a", None));
-    put(at, LINUX, ("ci-2-1-crates", "a-in", Some("a")));
-    put(at, SECOND, ("ci-2-1-crates", "b", None));
-    put(at, LINUX, ("ci-1-1-crates", "old", None));
-    let run = read_folder(at, &id("ci-2-1-crates")).unwrap();
-    let spans: Vec<&str> = run
-        .steps
-        .iter()
-        .map(|s| s.place().unwrap().span.as_str())
-        .collect();
-    assert_eq!((spans, &run.refused[..]), (vec!["a", "a-in", "b"], &[][..]));
-    assert!(run.steps.iter().all(StepRecord::whole));
-    // Both launchers of the nested pair saw the program `s1.1`: the inner one has it, and it is counted once.
-    let programs = run.programs();
-    assert_eq!(programs.len(), 1);
+    nested(dir.path(), |_, pid| process(pid));
+    assert_eq!(counted(dir.path()), want);
+
+    // On Linux the launchers can read boot times one second apart.
+    let dir = tempfile::tempdir().unwrap();
+    let late = |launcher, pid| {
+        let start = process(pid).started().as_micros();
+        ProcessId::new(
+            pid,
+            StartTime::from_micros(start + if launcher == 20 { 1_000_000 } else { 0 }),
+        )
+    };
+    nested(dir.path(), late);
+    assert_eq!(counted(dir.path()), want);
+
+    // One pid used again later is another program.
+    let mut again = Writer::new(RUN, Some("crates"), 40, "gate", None);
+    again.begin(200.0, "cargo", 41, Work::Check);
+    for secs in [201.0, 203.0] {
+        let later = ProcessId::new(
+            32,
+            StartTime::from_micros(process(32).started().as_micros() + (secs * 1e6) as u64),
+        );
+        again.starts(secs, "cargo", later);
+        again.ends(secs + 1.0, later, fine());
+    }
+    // So is a pid that was the command of a step before.
+    let later = ProcessId::new(31, StartTime::from_micros(at(205.0)));
+    again.starts(205.0, "cargo", later);
+    again.ends(206.0, later, fine());
+    again.close(210.0, fine());
+    again.save(dir.path());
     assert_eq!(
-        (
-            programs[0].step.span.as_str(),
-            programs[0].place.span.as_str()
-        ),
-        ("a-in", "s1.1")
+        counted(dir.path()),
+        [(10, 20), (20, 30), (30, 32), (40, 31), (40, 32), (40, 32)]
     );
+}
 
-    // The inner record is cut: the outer one still knows the program.
-    let inner = file_of(at, &id("ci-2-1-crates"), &id("a-in"));
-    let text = std::fs::read_to_string(&inner).unwrap();
-    std::fs::write(&inner, &text[..text.len() / 2]).unwrap();
-    let run = read_folder(at, &id("ci-2-1-crates")).unwrap();
-    assert_eq!(run.programs()[0].step.span.as_str(), "a");
-
-    assert!(
-        read_folder(at, &id("ci-3-1-crates"))
-            .unwrap_err()
-            .contains("no record")
+#[test]
+fn a_cut_file_in_the_middle_does_not_part_the_steps_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    nested(dir.path(), |_, pid| process(pid));
+    let middle = file_of(dir.path(), &id(RUN), &Span::step(process(20), 1));
+    let text = std::fs::read_to_string(&middle).unwrap();
+    std::fs::write(&middle, &text[..text.len() / 2]).unwrap();
+    // What only the middle one could say falls back to the outer one: 21 is the command of a step whose end is not known.
+    assert_eq!(
+        counted(dir.path()),
+        [(10, 20), (10, 21), (10, 30), (30, 32)]
     );
+}
+
+#[test]
+fn a_run_is_its_own_folder_and_steps_beside_each_other_stay_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut old = Writer::new("ci-1-1-crates", Some("crates"), 90, "left behind", None);
+    for (w, launcher) in [
+        (&mut old, 90),
+        (&mut Writer::new(RUN, None, 50, "a", None), 50),
+        (&mut Writer::new(RUN, None, 60, "b", None), 60),
+    ] {
+        w.begin(1.0, "npm", launcher + 1, Work::Test);
+        w.starts(2.0, "node", process(launcher + 2));
+        w.ends(3.0, process(launcher + 2), fine());
+        w.close(4.0, fine());
+        w.save(dir.path());
+    }
+    let run = read_folder(dir.path(), &id(RUN)).unwrap();
+    assert!(run.steps.len() == 2 && run.steps.iter().all(StepRecord::whole));
+    assert_eq!(counted(dir.path()), [(50, 52), (60, 62)]);
+    let none = read_folder(dir.path(), &id("ci-3-1-crates"));
+    assert!(none.unwrap_err().contains("no record"));
 }
 
 #[test]
 fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
     let dir = tempfile::tempdir().unwrap();
-    let at = dir.path();
-    let trace = id("ci-2-1-crates");
-    put(at, LINUX, ("ci-2-1-crates", "a", None));
-    let file = |span: &str| file_of(at, &trace, &id(span));
-    std::fs::write(file("empty"), "").unwrap();
-    std::fs::write(file("large"), vec![b' '; MAX_BYTES + 1]).unwrap();
-    std::fs::write(file("newer"), LINUX.replace("\"V\":1", "\"V\":2")).unwrap();
-    std::fs::create_dir(file("folder")).unwrap();
-    let folder = at.join("ci-2-1-crates");
-    std::fs::write(folder.join("programs-..clef"), LINUX).unwrap();
-    std::fs::write(folder.join("facts-a.clef"), FACTS).unwrap();
-    let run = read_folder(at, &trace).unwrap();
+    let trace = id(RUN);
+    let small = |pid: u32| {
+        let mut w = Writer::new(RUN, None, pid, "small", None);
+        w.begin(1.0, "npm", pid + 1, Work::Other);
+        w.close(2.0, fine());
+        w.save(dir.path());
+    };
+    small(900);
+    let file = |pid: u32| file_of(dir.path(), &trace, &Span::step(process(pid), 1));
+    std::fs::write(file(1), "").unwrap();
+    // Larger than all files of a run together may be, and first by its name.
+    std::fs::File::create(file(2))
+        .unwrap()
+        .set_len(MAX_RUN_BYTES + 1)
+        .unwrap();
+    std::fs::write(file(3), LINUX.replace("\"V\":1", "\"V\":2")).unwrap();
+    std::fs::create_dir(file(4)).unwrap();
+    let folder = file(1).parent().unwrap().to_path_buf();
+    for name in ["programs-..clef", "programs-5-5.clef", "facts-1-1-1.clef"] {
+        std::fs::write(folder.join(name), LINUX).unwrap();
+    }
+    let run = read_folder(dir.path(), &trace).unwrap();
     assert!(run.steps.len() == 1 && run.steps[0].whole());
     let mut refused = run.refused;
     refused.sort();
-    for (got, says) in refused.iter().zip([
-        "empty: ",
-        "folder: not a file",
-        "large: ",
-        "newer: line 1: ",
+    let says = [
+        "the file is empty",
+        "more than",
+        "version 2",
+        "not a file",
         "no usable span",
-    ]) {
-        assert!(got.contains(says), "{refused:?}");
+        "no usable span",
+    ];
+    assert_eq!(refused.len(), says.len(), "{refused:?}");
+    for say in says {
+        assert!(
+            refused.iter().any(|r| r.contains(say)),
+            "{say}: {refused:?}"
+        );
     }
-    assert_eq!(refused.len(), 5, "{refused:?}");
 
-    for n in 0..MAX_FILES {
-        put(at, SECOND, ("ci-9-1-crates", &format!("s{n:04}"), None));
-    }
-    let full = || read_folder(at, &id("ci-9-1-crates")).unwrap();
-    assert_eq!((full().steps.len(), full().refused.len()), (MAX_FILES, 0));
-    put(at, SECOND, ("ci-9-1-crates", "s9998", None));
-    put(at, SECOND, ("ci-9-1-crates", "s9999", None));
-    assert_eq!(full().steps.len(), MAX_FILES);
+    let dir = tempfile::tempdir().unwrap();
+    let many = |pids: std::ops::Range<u32>| {
+        for pid in pids {
+            let mut w = Writer::new(RUN, None, pid, "small", None);
+            w.begin(1.0, "npm", 1, Work::Other);
+            w.close(2.0, fine());
+            w.save(dir.path());
+        }
+        read_folder(dir.path(), &trace).unwrap()
+    };
+    let max = MAX_FILES as u32;
+    let full = many(1_000..1_000 + max);
+    assert_eq!((full.steps.len(), full.refused.len()), (MAX_FILES, 0));
+    let over = many(1_000 + max..1_002 + max);
+    assert_eq!(over.steps.len(), MAX_FILES);
     assert!(
-        full().refused[0].starts_with("2 of 258 files are past"),
+        over.refused[0].starts_with("2 of 258 files are past"),
         "{:?}",
-        full().refused
+        over.refused
     );
 }
 
-/// The lines a launcher has written: the ones [`Room`] took.
-#[derive(Default)]
-struct Written {
-    room: Room,
-    file: String,
+fn busy() -> Writer {
+    let mut w = Writer::new(RUN, Some("crates"), 10, "Test", None);
+    assert!(w.begin(0.0, "cargo", 11, Work::Test));
+    w
 }
 
-impl Written {
-    fn put(&mut self, line: &Line) -> bool {
-        let text = line.text();
-        let taken = self.room.takes(line, &text);
-        if taken {
-            self.file += &(text + "\n");
-        }
-        taken
-    }
-
-    /// Line `n` of the sample, for program `span` when it is given.
-    fn line(n: usize, span: Option<&str>) -> Line {
-        let mut l = Line::parse(LINUX.lines().nth(n).unwrap().as_bytes()).unwrap();
-        if let Some(s) = span {
-            l.place.span = id(s);
-        }
-        l
-    }
-
-    fn read_back(mut self) -> StepRecord {
-        assert!(
-            self.put(&Written::line(7, None)),
-            "step.end always has room"
-        );
-        let end = Line {
-            event: self.room.end(),
-            ..Written::line(8, None)
-        };
-        assert!(self.put(&end), "record.end always has room");
-        assert!(self.file.len() <= MAX_BYTES, "{}", self.file.len());
-        let s = step(&self.file);
-        assert_eq!(s.why, None);
-        s
-    }
+fn sample() -> Event {
+    let Event::Sample(s) = Line::parse(LINUX.lines().nth(2).unwrap().as_bytes())
+        .unwrap()
+        .event
+    else {
+        panic!("not a sample")
+    };
+    Event::Sample(s)
 }
-
-const START: usize = 1;
-const SAMPLE: usize = 2;
-const FACT: usize = 3;
-const END: usize = 6;
 
 #[test]
 fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
-    let mut w = Written::default();
-    assert!(w.put(&Written::line(0, None)) && w.put(&Written::line(START, Some("first"))));
-    let mut offered = 2;
-    for n in 0..3324 {
-        let span = format!("p{n}");
-        let started = w.put(&Written::line(START, Some(&span)));
+    let mut w = busy();
+    let first = process(12);
+    assert!(w.starts(0.0, "cargo-nextest", first));
+    for pid in 100..3424 {
+        let started = w.starts(1.0, "node", process(pid));
         assert_eq!(
-            w.put(&Written::line(END, Some(&span))),
+            w.ends(2.0, process(pid), fine()),
             started,
-            "{span}: an end goes with its start"
+            "{pid}: an end goes with its start"
         );
-        offered += 2;
     }
-    assert_eq!(w.room.open().map(Id::as_str).collect::<Vec<_>>(), ["first"]);
-    assert!(
-        w.put(&Written::line(END, Some("first"))),
-        "the first program ends last"
-    );
-    let s = w.read_back();
+    assert_eq!(w.room.open().collect::<Vec<_>>(), [&Span::program(first)]);
+    assert!(w.ends(3.0, first, fine()), "the first program ends last");
+    w.close(4.0, fine());
+    let s = w.read();
+    assert_eq!(s.why, None);
     let kept = s.lines.len() as u64;
     assert!(
         kept > 2_500 && s.dropped > 0,
@@ -620,70 +1107,66 @@ fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
     );
     assert_eq!(
         kept + s.dropped,
-        offered + 2,
+        2 * 3324 + 4,
         "every line is one of the two"
     );
-    assert_eq!(
-        RunRecord {
-            steps: vec![s],
-            refused: vec![]
-        }
-        .programs()
-        .iter()
-        .filter(|p| p.place.span == id("first"))
-        .count(),
-        1
-    );
+    let run = RunRecord {
+        steps: vec![s],
+        refused: vec![],
+    };
+    assert!(run.programs().iter().any(|p| p.start.pid == first.pid()));
 }
 
 #[test]
 fn programs_that_all_run_at_once_keep_room_for_every_end() {
-    let mut w = Written::default();
-    w.put(&Written::line(0, None));
-    let started: Vec<String> = (0..5_000)
-        .map(|n| format!("p{n}"))
-        .filter(|s| w.put(&Written::line(START, Some(s))))
+    let mut w = busy();
+    let started: Vec<u32> = (100..5_100)
+        .filter(|p| w.starts(1.0, "node", process(*p)))
         .collect();
     assert!(started.len() > 500, "{}", started.len());
-    for s in &started {
-        assert!(w.put(&Written::line(END, Some(s))), "{s}");
+    for pid in &started {
+        assert!(w.ends(2.0, process(*pid), fine()), "{pid}");
     }
     assert!(
-        !w.put(&Written::line(END, Some("p4999"))),
+        !w.ends(2.0, process(5_099), fine()),
         "its start was left out"
     );
-    w.read_back();
+    w.close(3.0, fine());
+    assert_eq!(w.read().why, None);
 }
 
 #[test]
 fn full_samples_or_programs_leave_room_for_a_fact_and_a_fact_for_them() {
-    let kinds = [START, SAMPLE, FACT];
+    let kinds = ["programs", "samples", "facts"];
+    let [fact, ..] = facts();
     for full in kinds {
-        let mut w = Written::default();
-        w.put(&Written::line(0, None));
-        let mut n = 0;
-        let mut next = |w: &mut Written, kind| {
-            n += 1;
-            let span = format!("p{n}");
-            let started = w.put(&Written::line(kind, (kind == START).then_some(&span)));
-            started && (kind != START || w.put(&Written::line(END, Some(&span))))
+        let mut w = busy();
+        let mut pid = 100;
+        let mut next = |w: &mut Writer, kind| {
+            pid += 1;
+            match kind {
+                "programs" => {
+                    w.starts(1.0, "node", process(pid)) && w.ends(2.0, process(pid), fine())
+                }
+                "samples" => w.own(5.0, sample()),
+                _ => w.fact(fact.clone()),
+            }
         };
         let filled = (0..20_000).any(|_| !next(&mut w, full));
-        assert!(filled, "the share of line {full} has no end");
+        assert!(filled, "the share of {full} has no end");
         for other in kinds.into_iter().filter(|k| *k != full) {
-            assert!(
-                next(&mut w, other),
-                "line {other} after a full share of line {full}"
-            );
+            assert!(next(&mut w, other), "{other} after a full share of {full}");
         }
         assert!(
-            full != SAMPLE || w.file.lines().count() > 720,
+            full != "samples" || w.file.lines().count() > 720,
             "an hour of samples, one every 5 s"
         );
         w.room.lost(4);
+        w.close(9.0, fine());
+        let s = w.read();
         assert_eq!(
-            w.read_back().dropped,
-            5,
+            (s.why, s.dropped),
+            (None, 5),
             "one line did not fit, four facts were refused"
         );
     }
@@ -695,9 +1178,13 @@ fn the_longest_line_is_shorter_than_a_line_may_be() {
         for key in ["Job", "Step"] {
             o.insert(key.into(), json!(vec!["\u{20000}".repeat(24); 8].join(" ")));
         }
-        for key in ["TraceId", "SpanId", "ParentSpanId"] {
-            o.insert(key.into(), json!("i".repeat(128)));
-        }
+        o.insert("TraceId".into(), json!("i".repeat(128)));
+        let longest = ProcessId::new(u32::MAX, StartTime::from_micros(u64::MAX));
+        o.insert("SpanId".into(), json!(Span::program(longest).as_str()));
+        o.insert(
+            "ParentSpanId".into(),
+            json!(Span::step(longest, u32::MAX).as_str()),
+        );
         for key in [
             "DurationMs",
             "Looks",
@@ -718,7 +1205,7 @@ fn the_longest_line_is_shorter_than_a_line_may_be() {
 
 #[test]
 fn an_end_is_never_longer_than_the_room_its_start_kept() {
-    let mut place = Written::line(START, None);
+    let mut place = Line::parse(LINUX.lines().nth(1).unwrap().as_bytes()).unwrap();
     place.place.step = Title::new(&vec!["\u{20000}".repeat(24); 8].join(" ")).unwrap();
     let start = place.text().len();
     for reading in [Ok(u64::MAX), Err(Unread::Gone)] {
@@ -773,7 +1260,11 @@ fn a_missing_line_a_missing_end_and_a_cut_file_are_not_whole() {
         assert!(!step(&LINUX[..cut]).whole(), "cut at {cut}");
     }
     assert!(read("").unwrap_err().contains("empty"));
-    let large = read_step(&id("t"), &id("s"), &vec![b' '; MAX_BYTES + 1]);
+    let large = read_step(
+        &id("t"),
+        &Span::step(process(1), 1),
+        &vec![b' '; MAX_BYTES + 1],
+    );
     assert!(large.unwrap_err().contains("more than"));
     assert_eq!(
         Line::parse(&vec![b' '; MAX_LINE + 1]),
@@ -878,7 +1369,7 @@ proptest! {
     #[test]
     fn no_bytes_make_the_reader_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
         let _ = Line::parse(&bytes);
-        let _ = read_step(&id("t"), &id("s"), &bytes);
+        let _ = read_step(&id("t"), &Span::step(process(1), 1), &bytes);
         let _ = read_facts(&bytes);
     }
 
@@ -887,7 +1378,7 @@ proptest! {
     fn a_damaged_record_is_never_whole_with_lines_missing(at in 0..LINUX.len(), byte in 0x20u8..0x7f) {
         let mut b = LINUX.as_bytes().to_vec();
         b[at] = byte;
-        if let Ok(s) = read_step(&id("ci-12001-1-crates"), &id("s1"), &b) {
+        if let Ok(s) = read_step(&id("ci-12001-1-crates"), &Span::step(process(4090), 1), &b) {
             prop_assert!(!s.whole() || s.lines.len() == 8);
         }
     }
@@ -903,7 +1394,7 @@ proptest! {
         };
         let judge = Judge { found: Ok(Judged::Silence), due: n[0], looks: n[1], not_measured: n[2] };
         let end = End { left, outcome, duration_ms, used, looks: Looks { taken: n[3], not_measured: n[4] }, judge };
-        let place = Place { trace: id("t"), span: id("s"), parent: Some(id("p")), job: None, step: Title::new("Größe").unwrap() };
+        let place = Place { trace: id("t"), span: Span::program(process(2)), parent: Some(Span::step(process(1), 1)), job: None, step: Title::new("Größe").unwrap() };
         let line = Line { at, place, event: Event::ProgramEnd(end) };
         prop_assert!(line.text().len() <= MAX_LINE);
         // What the reader takes is what the outcome allows: every pair of the two is tried.

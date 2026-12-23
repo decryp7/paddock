@@ -3,7 +3,9 @@
 //! "Whole" is said of a step, never of the run: a step whose launcher wrote no file at all is missing without a trace. A view compares the
 //! steps with the job's own list of them.
 
-use super::{End, Event, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Start, file_of, span_of};
+use super::{
+    End, Event, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, file_of, span_of,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -29,9 +31,19 @@ impl StepRecord {
         self.why.is_none()
     }
 
-    /// Where the step belongs, by its first line.
+    /// Where the step belongs, by the first line that carries its place; also of a step that is not whole.
     pub fn place(&self) -> Option<&Place> {
-        self.lines.first().map(|l| &l.place)
+        let own = |l: &&Line| !l.place.span.is_program();
+        self.lines.iter().find(own).map(|l| &l.place)
+    }
+
+    /// The pid of its command, and when it started and ended.
+    fn command(&self) -> Option<(u32, u64, u64)> {
+        let (first, last) = (self.lines.first()?, self.lines.last()?);
+        match &first.event {
+            Event::StepStart(s, _) => Some((s.pid, first.at, last.at)),
+            _ => None,
+        }
     }
 
     /// Keeps the first reason.
@@ -46,7 +58,7 @@ struct Seen {
     /// The place of `step.start`.
     own: Option<Place>,
     /// Each program that started, and whether it has ended.
-    programs: BTreeMap<Id, (Place, bool)>,
+    programs: BTreeMap<Span, (Place, bool)>,
     step_end: bool,
     record_end: bool,
 }
@@ -112,7 +124,7 @@ fn foreign(own: &Place, line: &Line) -> Option<&'static str> {
         ("TraceId", p.trace != own.trace),
         ("Job", p.job != own.job),
         ("Step", p.step != own.step),
-        ("SpanId", (p.span == own.span) == program),
+        ("SpanId", !program && p.span != own.span),
         ("ParentSpanId", !program && p.parent != own.parent),
     ];
     wrong
@@ -123,7 +135,7 @@ fn foreign(own: &Place, line: &Line) -> Option<&'static str> {
 
 /// The step of one file, which stands in the folder of the run `trace` under the name of `span`. `Err` when nothing in it can be used: it
 /// is empty or too large, or a line has another format version.
-pub fn read_step(trace: &Id, span: &Id, bytes: &[u8]) -> Result<StepRecord, String> {
+pub fn read_step(trace: &Id, span: &Span, bytes: &[u8]) -> Result<StepRecord, String> {
     if bytes.is_empty() {
         return Err("the file is empty".into());
     }
@@ -157,12 +169,13 @@ pub fn read_step(trace: &Id, span: &Id, bytes: &[u8]) -> Result<StepRecord, Stri
         );
     }
     if let Some(own) = &seen.own {
-        for (key, got, name) in [("TraceId", &own.trace, trace), ("SpanId", &own.span, span)] {
+        for (key, got, name) in [
+            ("TraceId", own.trace.as_str(), trace.as_str()),
+            ("SpanId", own.span.as_str(), span.as_str()),
+        ] {
             if got != name {
                 step.blame(format!(
-                    "`{key}` is {} in the file and {} in its name",
-                    got.as_str(),
-                    name.as_str()
+                    "`{key}` is {got} in the file and {name} in its name"
                 ));
             }
         }
@@ -194,61 +207,87 @@ pub struct ProgramRecord<'a> {
     pub end: &'a End,
 }
 
+/// On Linux each launcher counts a start from a boot time it reads in whole seconds, and two readings can be one second apart
+/// (`paddock_proc::StartTime::is_near`). Then the same start differs by exactly this.
+const BOOT_STEP: u64 = 1_000_000;
+
 impl RunRecord {
-    /// Every program of the whole steps, once. A launcher sees the programs of the launchers inside it too, so one program can stand in
-    /// several files: the innermost step has it.
+    /// Every program below the whole steps, once. A launcher sees the programs of the launchers inside it too, so one program can stand in
+    /// several files: the innermost step has it. The command of a step inside another is that step, not a program of the outer one.
     pub fn programs(&self) -> Vec<ProgramRecord<'_>> {
-        let whole: Vec<(&Place, &StepRecord)> = self
+        let placed: Vec<(&Place, &StepRecord)> = self
             .steps
             .iter()
-            .filter(|s| s.whole())
             .filter_map(|s| Some((s.place()?, s)))
             .collect();
-        let outer: BTreeMap<&Id, Option<&Id>> = whole
+        // Every step that says where it belongs, whole or not: a cut file in the middle does not part the ones around it.
+        let parent: BTreeMap<&Span, Option<&Span>> = placed
             .iter()
             .map(|(p, _)| (&p.span, p.parent.as_ref()))
             .collect();
-        // How many steps are around a step. Parents in a circle end the count at the number of steps.
-        let depth = |span: &Id| {
-            let up = |s: &&Id| {
-                outer
+        // A step and the steps around it, itself first. Parents in a circle end at the number of steps.
+        let around = |span| {
+            let up = |s: &&Span| {
+                parent
                     .get(*s)
                     .copied()
                     .flatten()
-                    .filter(|p| outer.contains_key(*p))
+                    .filter(|p| parent.contains_key(*p))
             };
-            std::iter::successors(Some(span), up)
-                .take(outer.len())
-                .count()
+            std::iter::successors(Some(span), up).take(parent.len())
         };
-        let mut found: BTreeMap<&Id, (usize, ProgramRecord<'_>)> = BTreeMap::new();
-        for (step, record) in &whole {
-            let depth = depth(&step.span);
+        let whole = || placed.iter().filter(|(_, s)| s.whole());
+        // One pid at one time is one process, so a program that is a step's command is found by both.
+        let commands: Vec<_> = whole().filter_map(|(_, s)| s.command()).collect();
+        let mut found: BTreeMap<(u32, u64), Vec<(usize, ProgramRecord<'_>)>> = BTreeMap::new();
+        for (step, record) in whole() {
+            let depth = around(&step.span).count();
             let mut starts = BTreeMap::new();
             for l in &record.lines {
-                match &l.event {
-                    Event::ProgramStart(start) => drop(starts.insert(&l.place.span, (l.at, start))),
-                    Event::ProgramEnd(end) => {
-                        let Some((at, start)) = starts.remove(&l.place.span) else {
-                            continue;
-                        };
-                        let place = &l.place;
-                        let p = ProgramRecord {
-                            step,
-                            place,
-                            at,
-                            start,
-                            end,
-                        };
-                        if found.get(&place.span).is_none_or(|(d, _)| *d < depth) {
-                            found.insert(&place.span, (depth, p));
-                        }
+                let (end, (at, start)) = match &l.event {
+                    Event::ProgramStart(start) => {
+                        starts.insert(&l.place.span, (l.at, start));
+                        continue;
                     }
-                    _ => {}
+                    Event::ProgramEnd(end) => match starts.remove(&l.place.span) {
+                        Some(start) => (end, start),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                let is_command = |(pid, from, to): &(u32, u64, u64)| {
+                    *pid == start.pid && *from <= l.at && at <= *to
+                };
+                let Some((pid, began, _)) = l
+                    .place
+                    .span
+                    .parts()
+                    .filter(|_| !commands.iter().any(is_command))
+                else {
+                    continue;
+                };
+                let p = ProgramRecord {
+                    step,
+                    place: &l.place,
+                    at,
+                    start,
+                    end,
+                };
+                let same = found.entry((pid, began % BOOT_STEP)).or_default();
+                let near = |(_, q): &&mut (usize, ProgramRecord<'_>)| {
+                    q.place
+                        .span
+                        .parts()
+                        .is_some_and(|(_, other, _)| other.abs_diff(began) <= BOOT_STEP)
+                };
+                match same.iter_mut().find(near) {
+                    None => same.push((depth, p)),
+                    Some(q) if q.0 < depth => *q = (depth, p),
+                    Some(_) => {}
                 }
             }
         }
-        found.into_values().map(|(_, p)| p).collect()
+        found.into_values().flatten().map(|(_, p)| p).collect()
     }
 }
 
@@ -287,6 +326,14 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
                 continue;
             }
         };
+        // By its own size first: one huge file must not use up the room of the others.
+        if size > MAX_BYTES as u64 {
+            out.refused.push(format!(
+                "{}: the file has {size} bytes, more than {MAX_BYTES}",
+                span.as_str()
+            ));
+            continue;
+        }
         if n >= MAX_FILES || size > left {
             out.refused.push(format!("{} of {total} files are past the limit of {MAX_FILES} files or {MAX_RUN_BYTES} bytes", total - n));
             break;

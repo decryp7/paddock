@@ -6,7 +6,7 @@
 //!   `step.start` and closes with `record.end`, which counts the lines before it. Between them the lines need not be in the order of `@t`.
 //! - **A run is the folder of its `TraceId`** ([`read::read_folder`]). Folders of other runs beside it are not looked at.
 //! - **A program can stand in two files:** a launcher also sees what a launcher inside it started, under the same `SpanId`. It is counted
-//!   once, in the innermost whole step ([`read::RunRecord::programs`]). The numbers of a `step.end` cover everything below the step, so
+//!   once, in the innermost whole step, and not at all when it is the command of a step ([`read::RunRecord::programs`]). The numbers of a `step.end` cover everything below the step, so
 //!   steps inside one another are never added up.
 //! - **Every start has its end.** A program's end is written exactly when its start was ([`Room`]); one that is left to run ends as
 //!   `released`. A step with a start or an end alone is not whole.
@@ -28,6 +28,7 @@ pub mod read;
 
 use crate::timefmt::{parse_rfc3339_micros, rfc3339_micros};
 use keys::{Keys, Out};
+use paddock_proc::ProcessId;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -52,18 +53,18 @@ pub const PARENT_ID_VAR: &str = "DEVKIT_PARENT_ID";
 /// The file a tool appends its [`FactLine`]s to. The launcher makes one for each step. Unset: the tool writes nothing.
 pub const FACTS_FILE_VAR: &str = "DEVKIT_FACTS_FILE";
 
-/// The file of the step `span` of the run `trace`. An [`Id`] is a plain name, so it stays in `folder`. The launcher makes it new; when it is
+/// The file of the step `span` of the run `trace`. Both are plain names, so it stays in `folder`. The launcher makes it new; when it is
 /// there already, or cannot be made, the step runs and is not recorded.
-pub fn file_of(folder: &Path, trace: &Id, span: &Id) -> PathBuf {
+pub fn file_of(folder: &Path, trace: &Id, span: &Span) -> PathBuf {
     folder
         .join(trace.as_str())
         .join(format!("programs-{}.clef", span.as_str()))
 }
 
 /// The step whose file has this name; `None` for another file, `Some(None)` for a record's file with no usable span.
-fn span_of(file_name: &str) -> Option<Option<Id>> {
+fn span_of(file_name: &str) -> Option<Option<Span>> {
     let span = file_name.strip_prefix("programs-")?.strip_suffix(".clef")?;
-    Some(Id::new(span))
+    Some(Span::read(span).filter(|s| !s.is_program()))
 }
 
 /// Why a line, or a whole file, was not taken.
@@ -269,7 +270,7 @@ pub struct Room {
     samples: usize,
     facts: usize,
     /// The programs whose start was written, with the room kept for their end.
-    open: BTreeMap<Id, usize>,
+    open: BTreeMap<Span, usize>,
     lines: u64,
     dropped: u64,
 }
@@ -336,7 +337,7 @@ impl Room {
     }
 
     /// The programs whose start was written and whose end is still due. Each gets one before `step.end`, `released` when it is left to run.
-    pub fn open(&self) -> impl Iterator<Item = &Id> {
+    pub fn open(&self) -> impl Iterator<Item = &Span> {
         self.open.keys()
     }
 
@@ -373,8 +374,8 @@ macro_rules! text {
 }
 
 text! {
-    /// An id: `TraceId`, `SpanId`, `ParentSpanId`, `ReusedFrom`. ASCII letters, digits, `.`, `_`, `-`, with a letter or digit at both ends:
-    /// it names a folder and a file on every system ([`file_of`]). What stands in it is its maker's business.
+    /// The id of a run: `TraceId`, `ReusedFrom`. ASCII letters, digits, `.`, `_`, `-`, with a letter or digit at both ends:
+    /// it names a folder on every system ([`file_of`]). What stands in it is its maker's business.
     Id, 128, |t| t.starts_with(|c: char| c.is_ascii_alphanumeric())
         && t.ends_with(|c: char| c.is_ascii_alphanumeric())
         && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -475,19 +476,78 @@ impl Program {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hundredths(pub u32);
 
+/// The span of a step or of a program, made from a process and nothing else: `<pid>-<start in microseconds>` is a program,
+/// `<pid>-<start>-<n>` the `n`th step of the launcher that is this process. So two launchers that see one program give it one span, and no
+/// span is written that no process stands behind.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Span(String);
+
+impl Span {
+    /// The span of a program.
+    pub fn program(process: ProcessId) -> Span {
+        Span(format!(
+            "{}-{}",
+            process.pid(),
+            process.started().as_micros()
+        ))
+    }
+
+    /// The span of a launcher's step; `n` counts the steps this launcher process ran.
+    pub fn step(launcher: ProcessId, n: u32) -> Span {
+        Span(format!("{}-{n}", Span::program(launcher).0))
+    }
+
+    /// The span of a text, for [`PARENT_ID_VAR`] and a line: `None` unless it is written as the functions above write it.
+    pub fn read(text: &str) -> Option<Span> {
+        let span = Span(text.into());
+        let (pid, start, n) = span.parts()?;
+        let n = n.map(|n| format!("-{n}")).unwrap_or_default();
+        (format!("{pid}-{start}{n}") == text).then_some(span)
+    }
+
+    /// The span.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether it is a program's, not a step's.
+    pub fn is_program(&self) -> bool {
+        matches!(self.parts(), Some((_, _, None)))
+    }
+
+    /// The pid, the start and the number of a step.
+    fn parts(&self) -> Option<(u32, u64, Option<u32>)> {
+        let mut parts = self.0.split('-');
+        let (pid, start) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        let n = parts.next().map(str::parse).transpose().ok()?;
+        parts.next().is_none().then_some((pid, start, n))
+    }
+}
+
 /// Where a line belongs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     /// The run ([`RUN_ID_VAR`]).
     pub trace: Id,
     /// The step's or the program's own span. A `sample`, a fact and `record.end` carry their step's.
-    pub span: Id,
-    /// The span that started it; `None` when nothing named one.
-    pub parent: Option<Id>,
+    pub span: Span,
+    /// The span that started it. For a step that is the step of the launcher around it ([`PARENT_ID_VAR`]), `None` when there is none.
+    pub parent: Option<Span>,
     /// The CI job; `None` outside CI.
     pub job: Option<Title>,
     /// The step, by the name given to the launcher ([`Title::given`]).
     pub step: Title,
+}
+
+impl Place {
+    /// The place of a program that `parent` started, below the step at this place.
+    pub fn program(&self, process: ProcessId, parent: &Span) -> Place {
+        Place {
+            span: Span::program(process),
+            parent: Some(parent.clone()),
+            ..self.clone()
+        }
+    }
 }
 
 /// The start of a step or a program.
@@ -495,7 +555,7 @@ pub struct Place {
 pub struct Start {
     /// The program.
     pub program: Program,
-    /// Its process id, for a reader of the machine's own logs; never something to act on (rule 53).
+    /// Its process id (of a step: its command's), for a reader of the machine's own logs; never something to act on (rule 53).
     pub pid: u32,
 }
 
@@ -662,8 +722,20 @@ pub struct Build {
     pub built: Reading<u64>,
     /// Packages taken from the build folder as they were.
     pub fresh: Reading<u64>,
-    /// Why the first of the built ones was not fresh.
+    /// Compiler calls the compiler cache answered. A package can need several, so this is not a part of `built`.
+    pub from_cache: Reading<u64>,
+    /// Why the first of the built ones was not fresh; [`Stale::Nothing`] exactly when none was built.
     pub stale: Reading<Stale>,
+}
+
+impl Build {
+    /// Whether the reason goes with the number of built packages.
+    fn fits(&self) -> bool {
+        match (self.built, self.stale) {
+            (Ok(built), Ok(stale)) => (built == 0) == (stale == Stale::Nothing),
+            _ => true,
+        }
+    }
 }
 
 words! {
@@ -736,7 +808,7 @@ impl Line {
         let mut o = Out::new(self.event.word(), &rfc3339_micros(self.at));
         o.text("TraceId", self.place.trace.as_str());
         o.text("SpanId", self.place.span.as_str());
-        o.opt_text("ParentSpanId", self.place.parent.as_ref().map(Id::as_str));
+        o.opt_text("ParentSpanId", self.place.parent.as_ref().map(Span::as_str));
         o.opt_text("Job", self.place.job.as_ref().map(Title::as_str));
         o.text("Step", self.place.step.as_str());
         match &self.event {
@@ -767,8 +839,8 @@ impl Line {
         let (at, word) = head(&mut k)?;
         let place = Place {
             trace: k.typed("TraceId", Id::new)?,
-            span: k.typed("SpanId", Id::new)?,
-            parent: k.opt_typed("ParentSpanId", Id::new)?,
+            span: k.typed("SpanId", Span::read)?,
+            parent: k.opt_typed("ParentSpanId", Span::read)?,
             job: k.opt_typed("Job", Title::new)?,
             step: k.typed("Step", Title::new)?,
         };
@@ -794,6 +866,15 @@ impl Line {
             _ => Event::Fact(Fact::read(&word, &mut k)?),
         };
         k.close()?;
+        let pid = place.span.parts().map(|(pid, _, _)| pid);
+        let right = match &event {
+            Event::ProgramStart(s) => place.span.is_program() && pid == Some(s.pid),
+            Event::ProgramEnd(_) => place.span.is_program(),
+            _ => !place.span.is_program(),
+        };
+        if !right {
+            return Err(Refusal::Value("SpanId"));
+        }
         Ok(Line { at, place, event })
     }
 }
@@ -956,6 +1037,7 @@ impl Fact {
                 o.text("Program", b.program.as_str());
                 o.reading("Built", b.built);
                 o.reading("Fresh", b.fresh);
+                o.reading("FromCache", b.from_cache);
                 o.word_reading("Stale", b.stale.map(Stale::word));
             }
         }
@@ -981,12 +1063,19 @@ impl Fact {
                 duration_ms: k.num("DurationMs")?,
                 answer: k.answer("Answer")?,
             })),
-            "build" => Ok(Fact::Build(Build {
-                program: k.typed("Program", Program::read)?,
-                built: k.reading("Built")?,
-                fresh: k.reading("Fresh")?,
-                stale: k.word_reading("Stale", Stale::of)?,
-            })),
+            "build" => {
+                let build = Build {
+                    program: k.typed("Program", Program::read)?,
+                    built: k.reading("Built")?,
+                    fresh: k.reading("Fresh")?,
+                    from_cache: k.reading("FromCache")?,
+                    stale: k.word_reading("Stale", Stale::of)?,
+                };
+                build
+                    .fits()
+                    .then_some(Fact::Build(build))
+                    .ok_or(Refusal::Value("Stale"))
+            }
             other => Err(Refusal::Event(keys::shown(other))),
         }
     }
