@@ -454,23 +454,65 @@ fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String
         .collect()
 }
 
-/// The steps a job wrote into its log.
-pub fn steps_in_log(log: &str) -> read::RunRecord {
+/// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
+const RECORD_STEP: &str = "Run ./.gitea/actions/job-record";
+/// What [`write_for`] says first; the artifact's name follows.
+const WRITTEN: &str = "job result record written: ";
+
+/// The steps the job `name` of the run `run` wrote into its `log`, whose newest attempt is `attempt`. A log holds what every program printed,
+/// so a line counts only where the job's own record step wrote it: behind the last line that begins that step (it is the job's last one of the
+/// workflow; what a build printed stands before it), behind the line that names this job's artifact, and with the one id its launcher gives to
+/// this run, this attempt and one job. `step_ran` is whether the server lists the step as run.
+pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: bool) -> Result<read::RunRecord, String> {
+    if !step_ran {
+        return Err("its record step did not run".into());
+    }
+    let lines: Vec<String> = log.lines().map(crate::log_text::plain).collect();
+    let begins = format!("::group::{RECORD_STEP}");
+    let from = lines
+        .iter()
+        .rposition(|l| *l == begins)
+        .ok_or("its log does not hold the part of its record step")?;
+    let mut lines = lines[from..].iter();
+    let written = lines
+        .find_map(|l| l.strip_prefix(WRITTEN))
+        .ok_or("its record step wrote no record")?;
+    let of = (1..=attempt)
+        .rev()
+        .find(|a| written.contains(&format!("(artifact {}; job ", artifact_name(name, *a))))
+        .ok_or("its log names the record of another job")?;
+    let ours = format!("ci-{run}-{of}-");
+    let mut ids = std::collections::BTreeSet::new();
     let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
-    for l in log.lines().map(crate::log_text::plain) {
+    for l in lines {
         let Some(line) = l.strip_prefix(IN_LOG).and_then(|t| Line::parse(t.as_bytes()).ok()) else {
             continue;
         };
+        if !line.place.trace.as_str().starts_with(&ours) {
+            return Err(format!(
+                "its log names steps of {}, which is not this run",
+                line.place.trace.as_str()
+            ));
+        }
+        ids.insert(line.place.trace.as_str().to_string());
+        if ids.len() > 1 {
+            return Err("its log names steps of more than one job".into());
+        }
         let step = of.entry(line.place.span.clone()).or_insert_with(|| read::StepRecord {
             why: Some("its record did not arrive, only its steps, through its log".into()),
             ..read::StepRecord::default()
         });
         step.lines.push(line);
     }
-    read::RunRecord {
+    Ok(read::RunRecord {
         steps: of.into_values().collect(),
         refused: Vec::new(),
-    }
+    })
+}
+
+/// Whether the server lists the job's record step as one that ran.
+pub fn record_step_ran(steps: &[(String, Option<f64>)], skipped: &[String]) -> bool {
+    steps.iter().any(|(n, _)| n == RECORD_STEP) && !skipped.iter().any(|n| n == RECORD_STEP)
 }
 
 /// `dev ci job-record steps`.
@@ -541,7 +583,7 @@ pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> 
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
     let mut text = format!(
-        "job result record written: {} (artifact {name}; job {:?}, run {}, attempt {}, status {}, {} step(s) with an id)\n",
+        "{WRITTEN}{} (artifact {name}; job {:?}, run {}, attempt {}, status {}, {} step(s) with an id)\n",
         file.display(),
         record.job,
         record.run,

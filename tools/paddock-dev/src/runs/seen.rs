@@ -3,7 +3,10 @@
 //! failed jobs of earlier runs go in, the runs that failed the same way come out. It says where to look and judges nothing: that a failure came
 //! before does not make it a flaky one.
 
-use crate::ci_runs::{client::ListedJob, logfind, step_log::first_error};
+use crate::ci_runs::client::ListedJob;
+use crate::ci_runs::logfind;
+use crate::ci_runs::step_log::{StepSpan, first_error, step_lines};
+use crate::looked::Looked;
 use std::collections::BTreeSet;
 
 /// How far back is looked, in days.
@@ -35,18 +38,36 @@ pub fn without_numbers(text: &str) -> String {
     out
 }
 
+/// The first error of a step that a compiler or a linter gives with its place (` --> src/a.rs:3:5`), with the file and without the numbers: the
+/// line that says how many errors there were is the same for all of them.
+fn placed_error(log: &str, step: &StepSpan) -> Option<String> {
+    let lines = step_lines(log, step)?;
+    lines.windows(3).find_map(|l| {
+        let error = l[0].trim_start();
+        let place = l[1..].iter().find_map(|l| l.trim_start().strip_prefix("--> "))?;
+        let starts = error.starts_with("error: ") || error.starts_with("error[");
+        starts.then(|| without_numbers(&format!("{error} at {}", place.replace('\\', "/"))))
+    })
+}
+
 impl Failure {
     /// From a job's log and the failed step in it.
-    pub fn of(log: &str, step: Option<&crate::ci_runs::step_log::StepSpan>) -> Failure {
+    pub fn of(log: &str, step: Option<&StepSpan>) -> Failure {
         let found = logfind::read(log);
         let tests = [found.failed, found.vitest_failed, found.flaky];
-        let error = first_error(Some(log), step);
-        // A line that says only that a command or a test run failed, or that nothing was found, is the same for every fault.
-        let general = ["first error not found", "failed (exit ", "error: test run failed"];
-        let says_nothing = general.iter().any(|g| error.starts_with(g));
+        // A line that says only that a command, a build or a test run failed is the same for every fault.
+        let general = [
+            "first error not found",
+            "failed (exit ",
+            "error: test run failed",
+            "error: could not compile",
+            "error: aborting due to",
+            "error: process didn't exit successfully",
+        ];
+        let first = || Some(without_numbers(&first_error(Some(log), step))).filter(|e| !general.iter().any(|g| e.starts_with(g)));
         Failure {
             tests: tests.into_iter().flatten().collect(),
-            error: if says_nothing { String::new() } else { without_numbers(&error) },
+            error: step.and_then(|s| placed_error(log, s)).or_else(first).unwrap_or_default(),
         }
     }
 
@@ -78,19 +99,28 @@ pub fn candidates<'a>(all: &'a [ListedJob], run: u64, name: &str) -> Vec<&'a Lis
     of
 }
 
-/// The answer in one line: `looked` is how many earlier failed jobs could be compared.
-pub fn text(places: &[String], looked: usize) -> String {
-    let jobs = if looked == 1 { "failed job" } else { "failed jobs" };
+/// The answer in one line: `looked` is the earlier failed jobs that could be compared ([`compared`]).
+pub fn text(places: &[String], looked: &Looked) -> String {
     if places.is_empty() {
-        return format!("not seen in the {looked} earlier {jobs} of its name that were read (the newest {LOGS} of {DAYS} days at most)");
+        let bound = format!("(the newest {LOGS} of {DAYS} days at most)");
+        return format!("seen before: {} {bound}", looked.none("failure like it"));
     }
     let more = places.len().saturating_sub(NAMED);
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
     let named = places[..places.len().min(NAMED)].join(", ");
-    format!(
-        "SEEN BEFORE in {} of {looked} earlier {jobs} of its name: {named}{more}",
-        places.len()
-    )
+    format!("SEEN BEFORE in {named}{more}: {} of {}", places.len(), looked.those())
+}
+
+/// The earlier jobs a failure was compared with, each with its name and what it failed of: one whose log is gone, or names no failure, is no
+/// job in which this one was "not seen".
+pub fn compared(jobs: &[(String, Option<&Failure>)]) -> Looked {
+    let empty = Failure::default();
+    let (read, without): (Vec<_>, Vec<_>) = jobs.iter().partition(|(_, f)| f.is_some_and(|f| *f != empty));
+    let why = |(name, f): &(String, Option<&Failure>)| match f {
+        Some(_) => format!("{name}: its log names neither a test nor an error"),
+        None => format!("{name}: its log cannot be read"),
+    };
+    Looked::at(read.len(), "earlier failed job of its name", "earlier failed jobs of its name").without(without.into_iter().map(why))
 }
 
 #[cfg(test)]
@@ -128,6 +158,48 @@ mod tests {
         let unnamed = clippy.replace("::error::failed (exit 101): cargo clippy", "error: test run failed");
         assert_eq!(Failure::of(&unnamed, Some(&step)), Failure::default(), "nor is that some test did");
         assert_eq!(without_numbers("port 4501 after 7s"), "port # after #s");
+    }
+
+    fn lint(error: &str, place: &str) -> Failure {
+        let at = "2026-12-09T01:00:02.0Z";
+        let log = format!(
+            "{at} error: {error}\n{at}   --> {place}\n{at} error: could not compile `x` (lib) due to 1 previous error\n{at} ::error::failed (exit 101): cargo clippy\n"
+        );
+        let step = StepSpan {
+            name: "Gates".into(),
+            started: Some("2026-12-09T01:00:00Z".into()),
+            completed: Some("2026-12-09T01:00:09Z".into()),
+        };
+        Failure::of(&log, Some(&step))
+    }
+
+    #[test]
+    fn two_errors_of_a_compiler_are_the_same_only_with_the_same_words_in_the_same_file() {
+        let one = lint("redundant clone", "src/a.rs:3:5");
+        assert!(one.same(&lint("redundant clone", "src\\a.rs:90:1")), "another line, another system");
+        assert!(!one.same(&lint("this loop never loops", "src/a.rs:3:5")));
+        assert!(!one.same(&lint("redundant clone", "src/b.rs:3:5")));
+    }
+
+    #[test]
+    fn a_job_that_could_not_be_compared_is_named_and_not_counted_as_one_without_the_failure() {
+        let (known, empty) = (tests(&["a"]), Failure::default());
+        let jobs = |of: &[Option<&Failure>]| -> Looked {
+            let named: Vec<(String, Option<&Failure>)> = of.iter().enumerate().map(|(n, f)| (format!("{n} crate"), *f)).collect();
+            compared(&named)
+        };
+        let some = text(&[], &jobs(&[Some(&known), Some(&empty), None]));
+        assert!(some.starts_with("seen before: no failure like it in the 1 earlier failed job of its name that was read; not read: 2 ("));
+        assert!(
+            some.contains("1 crate: its log names neither a test nor an error; 2 crate: its log cannot be read"),
+            "{some}"
+        );
+        assert!(text(&[], &jobs(&[None])).contains("not measured whether there is any failure like it"));
+        assert!(text(&[], &jobs(&[])).contains("not measured whether there is any failure like it"));
+        assert!(
+            text(&["4 crate".into()], &jobs(&[Some(&known), None]))
+                .starts_with("SEEN BEFORE in 4 crate: 1 of the 1 earlier failed job of its name that was read; not read: 1 (1 crate")
+        );
     }
 
     #[test]

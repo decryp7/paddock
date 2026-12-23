@@ -76,6 +76,7 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     });
     for (name, trace, span) in files {
         let (Some(trace), Some(span)) = (trace, span) else {
+            // says-none: the reason why a file is refused
             run.refused.push(format!("{name}: no usable name"));
             continue;
         };

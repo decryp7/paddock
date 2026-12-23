@@ -84,15 +84,23 @@ fn a_landing_is_shown_only_while_its_own_process_lives() {
         let line = json!({"@t": at, "SessionId": id, "Event": "start", "EventId": "a", "Step": "wait", "Branch": "x"});
         std::fs::write(folder.join("events.clef"), line.to_string()).unwrap();
     };
-    assert_eq!(landing(dir.path()), None);
+    assert_eq!(landing(dir.path()), Ok(None));
+    assert_eq!(landing(&dir.path().join("never")), Ok(None));
     let me = std::process::id();
     let id = format!("land-20990101000000-{me}");
     put(&id, "2099-01-01T00:00:00Z");
-    let found = landing(dir.path()).unwrap();
-    assert_eq!((found.id, found.steps[0].0.as_str()), (id, "wait"));
+    // A newer one that is over hides it not, one of a process that lives and cannot be read is said.
+    put("land-20990101000001-999999999", "2099-01-01T00:00:01Z");
+    let found = landing(dir.path()).unwrap().unwrap();
+    assert_eq!((&found.id, found.steps[0].0.as_str()), (&id, "wait"));
+    let unread = dir.path().join(format!("land-20990101000002-{me}"));
+    std::fs::create_dir(&unread).unwrap();
+    let why = landing(dir.path()).unwrap_err();
+    assert!(why.contains("land-20990101000002") && why.contains("cannot be read"), "{why}");
+    std::fs::remove_dir(&unread).unwrap();
     // The same number, but this process began after that landing did.
-    put(&format!("land-20990101000001-{me}"), "2001-01-01T00:00:00Z");
-    assert_eq!(landing(dir.path()), None);
+    put(&id, "2001-01-01T00:00:00Z");
+    assert_eq!(landing(dir.path()), Ok(None));
 }
 
 const API: &str = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
@@ -134,6 +142,27 @@ fn runs() -> Vec<CiRun> {
 }
 
 #[test]
+fn a_run_that_waits_for_its_group_is_shown_and_a_server_that_shows_no_list_is_no_quiet_one() {
+    let mut f = Fake::default();
+    let held = json!({"id": 9, "path": "ci.yml@refs/heads/x", "head_branch": "x", "status": "waiting"});
+    f.json(
+        &format!("{API}/runs?status=waiting&limit=50&page=1"),
+        json!({"total_count": 1, "workflow_runs": [held]}),
+    );
+    fn client(f: &mut Fake) -> Client<'_> {
+        Client::new(f, "https://gitea.invalid", "example/paddock", "x")
+    }
+    let ids: Vec<u64> = ci(&mut client(&mut f)).unwrap().iter().map(|r| r.0.id).collect();
+    assert_eq!(ids, [9]);
+    f.error(
+        &format!("{API}/runs?status=queued&limit=50&page=1"),
+        "curl exited with 22: The requested URL returned error: 404",
+    );
+    let why = ci(&mut client(&mut f)).unwrap_err();
+    assert!(why.contains("a wrong repository name, or a token without access"), "{why}");
+}
+
+#[test]
 fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     let local = Local {
         agent: "pre-push-5".into(),
@@ -150,10 +179,10 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     };
     let view = View {
         local: Ok(vec![local]),
-        landing: Some(Landing {
+        landing: Ok(Some(Landing {
             id: "land-1".into(),
             steps: vec![("wait".into(), "x".into(), START)],
-        }),
+        })),
         ci: Some((START + 170_000_000, Ok(runs()))),
     };
     let want = [
@@ -174,12 +203,16 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     assert_eq!(view.text(START + 180_000_000), want);
     let none = View {
         local: Err("x cannot be read".into()),
-        landing: None,
+        landing: Err("land-1 may run".into()),
         ci: Some((START, Err("away".into()))),
     };
     assert_eq!(
         none.text(START),
-        ["this machine: not measured: x cannot be read", "CI: not measured: away"]
+        [
+            "this machine: not measured: x cannot be read",
+            "landing: not measured: land-1 may run",
+            "CI: not measured: away"
+        ]
     );
     assert_eq!(view.json()["ci"]["runs"][1]["jobs"][2]["step"], "Tests");
     assert_eq!(stamp("20261223T100000.000Z"), Some(START));

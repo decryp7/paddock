@@ -117,6 +117,7 @@ pub mod load;
 pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
+pub mod looked;
 pub mod merge_check;
 pub mod merge_drivers;
 pub mod nextest_log;

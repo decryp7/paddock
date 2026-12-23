@@ -2,6 +2,7 @@
 
 use super::model::{Micros, human};
 use super::why::{LandingView, Last, Range, RunView, Save, Why};
+use crate::looked::Looked;
 use paddock_cli::outcome::Measured;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -10,6 +11,7 @@ use std::collections::BTreeMap;
 const MEANING: &[&str] = &[
     "as seen: every job waits for a slot as long as it did. freed: the slots are given out again (a model; how far it ends from the real end is",
     "its error). A freed value with a ? is smaller than that error. Jobs of other runs stay where they were.",
+    // says-none: what the words of the list mean
     "whole job: the group's green jobs do not run at all, their build included. That is an upper limit: a cache of test results saves no build.",
     "trusted today: only the tests of the packages the cache would skip today, between the least and the most, because the logs count these",
     "packages and do not name them.",
@@ -95,10 +97,12 @@ fn savings(r: &RunView) -> Vec<String> {
         // The joined group repeats the others' jobs.
         if !g.group.contains(" + ") {
             out.extend(g.gaps.iter().map(|(job, why)| format!("    not measured: {job}: {why}")));
+            // says-none: a job that was judged, with its reason
             out.extend(g.nothing.iter().map(|(job, why)| format!("    nothing today: {job}: {why}")));
         }
     }
     let Some(job) = &r.first_red else {
+        // says-none: the server's whole list of the run's jobs was read, or the run itself is not measured
         out.push("  stop at the first red job: 0, the run has none".into());
         return out;
     };
@@ -123,6 +127,7 @@ pub fn why_text(w: &Why) -> String {
     let mut stake: Vec<(String, Micros)> = Vec::new();
     match &w.landing {
         Measured::Value((length, moved, pieces)) => {
+            // says-none: the landing's own event file was read, or the landing is not measured
             let moved = moved.map_or_else(|| "main did not move".into(), |m| format!("main moved at {}", human(m)));
             let list: Vec<String> = pieces.iter().map(|p| format!("{} {}", p.name, human(p.time))).collect();
             out.push(format!("landing of run {}: {} to the end, {moved}", w.run.run, human(*length)));
@@ -180,7 +185,7 @@ pub fn why_text(w: &Why) -> String {
             human(w.gain_without_wait)
         ));
         out.push(match w.held.as_slice() {
-            [] => "  no other run held a slot of that machine meanwhile".into(),
+            [] => format!("  slots held meanwhile: {}", w.others.none("job of another run on that machine")),
             held => format!("  slots held by other runs meanwhile: {}", held.join("; ")),
         });
         stake.push(("wait for a slot, at most".into(), w.gain_without_wait));
@@ -197,7 +202,7 @@ pub fn why_text(w: &Why) -> String {
         .collect();
     out.push(format!("at stake: {}", list.join(", ")));
     out.push(match w.repeated.as_slice() {
-        [] => "repeated on the same commit: nothing".into(),
+        [] => format!("repeated on the same commit: {}", w.earlier.none("job done before")),
         r => format!("repeated on the same commit: {}", r.join("; ")),
     });
     out.extend(savings(&w.run));
@@ -433,8 +438,13 @@ fn below(l: &Last) -> Vec<String> {
     out.push(format!(
         "red runs of these landings, counted above: {} of {}: {}",
         red.len(),
-        all().count(),
-        if red.is_empty() { "none".into() } else { red.join("; ") }
+        judged().count(),
+        if red.is_empty() {
+            let unread = all().filter(|(_, r)| matches!(r, Measured::Not(_))).map(|(run, _)| run.to_string());
+            Looked::at(judged().count(), "run", "runs").without(unread).none("red run")
+        } else {
+            red.join("; ")
+        }
     ));
     for v in &l.landings {
         if v.runs.is_empty() {
@@ -447,6 +457,7 @@ fn below(l: &Last) -> Vec<String> {
         let other = v
             .other
             .iter()
+            // says-none: it says where a run is not counted
             .map(|(run, w)| format!("in no number: run {run} of {}, a run of {w}", v.branch));
         out.extend(other);
     }
@@ -460,6 +471,7 @@ fn below(l: &Last) -> Vec<String> {
     };
     for (title, reasons) in [
         ("trusted today, not measured", grouped(|g| &g.gaps)),
+        // says-none: the title of a list of jobs that were judged
         ("trusted today, nothing to save", grouped(|g| &g.nothing)),
     ] {
         out.push(format!("{title}: {} jobs", reasons.values().sum::<usize>()));
@@ -474,6 +486,7 @@ fn below(l: &Last) -> Vec<String> {
     }
     if !l.not_landed.is_empty() {
         let runs: Vec<String> = l.not_landed.iter().map(u64::to_string).collect();
+        // says-none: it says where runs are not counted
         out.push(format!("runs of branches that have not landed, in no sum: {}", runs.join(", ")));
     }
     out

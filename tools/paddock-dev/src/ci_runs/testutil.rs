@@ -248,9 +248,14 @@ impl Http for Fake {
         if let Some(e) = self.errors.get(url) {
             return Err(e.clone());
         }
+        // As the server does: a list of runs with nothing in it is an empty list, not a 404 ([`Fake::error`] gives one).
+        let none = url
+            .contains("/actions/runs?")
+            .then(|| serde_json::json!({"total_count": 0, "workflow_runs": []}));
         self.json
             .get(url)
             .cloned()
+            .or(none)
             .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 404 ({url})"))
     }
 

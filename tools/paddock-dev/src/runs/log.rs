@@ -12,13 +12,14 @@ use super::reused;
 use super::seen;
 use super::warnings;
 use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
-use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, slug, steps_in_log};
+use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
     step_log::{StepSpan, first_error},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
+use crate::looked::Looked;
 use paddock_throttle::capture::logs_of;
 use paddock_throttle::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
@@ -92,6 +93,7 @@ impl Landing<'_> {
         for s in spans {
             out.push((s.start, format!("landing | {} begins", s.step)));
             if let Some(end) = s.end {
+                // says-none: the end event itself was read
                 let how = s.outcome.as_deref().unwrap_or("no result written");
                 out.push((end, format!("landing | {}: {how} after {}", s.step, human(end - s.start))));
             }
@@ -105,7 +107,10 @@ impl Landing<'_> {
         let id = landing_events::id(self.events).unwrap_or_default();
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
-            Ok(all) if all.is_empty() => out.push((from, format!("local | no log of this machine carries the id {id}"))),
+            Ok(all) if all.is_empty() => {
+                let folder = Looked::at(1, "folder of run logs of this machine", "folders");
+                out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
+            }
             Ok(all) => {
                 for l in all {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
@@ -116,6 +121,7 @@ impl Landing<'_> {
                             let hung = if e.hung { ", ended because it hung" } else { "" };
                             (at + ran, format!("local | {}: exit {} after {}{hung}", l.agent, e.exit, human(ran)))
                         }
+                        // says-none: the whole log of the command was read
                         None => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
                     });
                 }
@@ -190,16 +196,20 @@ fn records(c: &mut Client<'_>, run: u64, jobs: &[&TimedJob]) -> Result<Vec<Progr
         })
         .collect::<Vec<Result<_, String>>>();
     // The server took none, from a cancelled job for one: then its steps are in its log.
-    let without: Vec<u64> = std::iter::zip(jobs, &found)
+    let without: BTreeMap<u64, &TimedJob> = std::iter::zip(jobs, &found)
         .filter(|(j, a)| matches!(a, Ok(None)) && j.outcome != JobOutcome::Unfinished)
-        .map(|(j, _)| j.id)
+        .map(|(j, _)| (j.id, *j))
         .collect();
+    let ids: Vec<u64> = without.keys().copied().collect();
     let mut in_log: BTreeMap<u64, Programs> = BTreeMap::new();
-    c.each_log(&without, |id, log| {
+    c.each_log(&ids, |id, log| {
+        let j = without[&id];
+        let ran = record_step_ran(&j.steps, &j.skipped_steps);
         let steps = match log {
-            Ok(Some(log)) => match programs::view(&steps_in_log(&log)) {
-                none if none == JobPrograms::default() => Err("it sent no record, and its log names no recorded step".into()),
-                steps => Ok(steps),
+            Ok(Some(log)) => match steps_in_log(&log, &j.name, run, attempt, ran).map(|r| programs::view(&r)) {
+                Err(why) => Err(format!("it sent no record, and {why}")),
+                Ok(none) if none == JobPrograms::default() => Err("it sent no record, and its log names no recorded step".into()),
+                Ok(steps) => Ok(steps),
             },
             Ok(None) => Err("it sent no record, and the server has no log of it".into()),
             Err(e) => Err(format!("it sent no record, and its log cannot be read: {e}")),
@@ -259,7 +269,9 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .filter_map(|(j, p)| Some((j.name.as_str(), p.as_ref().ok()?)))
         .collect();
     let again = reused::again(&known);
-    text.extend(reused::again_lines(&again));
+    let without = of.iter().zip(&found).filter(|(_, p)| p.is_err()).map(|(j, _)| j.name.clone());
+    let looked = Looked::at(known.len(), "job record", "job records").without(without);
+    text.extend(reused::again_lines(&again, &looked));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
     Ok((
         json!({"run": run, "jobs": rows, "skipped": skipped, "again": reused::json(&again)}),
@@ -279,10 +291,12 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     let (mut logs, mut unread) = (Vec::new(), Vec::new());
     c.each_log(&ids, |id, log| match log {
         Ok(Some(log)) => logs.push((names[&id], log.lines().map(plain).collect())),
+        // says-none: the reason why a log is not read
         Ok(None) => unread.push(format!("{}: the server has no log of it", names[&id])),
         Err(e) => unread.push(format!("{}: {e}", names[&id])),
     });
     logs.sort_by_key(|(name, _): &(&str, Vec<String>)| *name);
+    let read = logs.len();
     let (found, places) = warnings::collect(logs, helpers);
     let without: Vec<&TimedJob> = of
         .iter()
@@ -292,11 +306,13 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     let mut compiled = BTreeMap::new();
     if !without.is_empty() {
         for (j, p) in without.iter().zip(records(c, run, &without)?) {
-            let ms = p.map_or(0, |p| p.compile_ms());
-            compiled.insert(j.name.clone(), ms);
+            if let Ok(p) = p {
+                compiled.insert(j.name.clone(), p.compile_ms());
+            }
         }
     }
-    let text = warnings::text(&found, &places, &compiled, &unread);
+    let looked = Looked::at(read, "log", "logs").without(unread.iter().cloned());
+    let text = warnings::text(&found, &places, &compiled, &looked);
     Ok((
         json!({"run": run, "warnings": warnings::json(&found), "findingsInCode": places.count, "notMeasured": unread}),
         text.join("\n"),
@@ -342,7 +358,10 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.push(format!(
             "{}: {}",
             j.name,
-            step.map_or_else(|| "no failed step is listed".into(), |s| format!("step {:?} failed", s.name))
+            step.map_or_else(
+                || "not measured: the server lists no failed step".into(),
+                |s| format!("step {:?} failed", s.name)
+            )
         ));
         text.push(format!("  {reason}"));
         text.push(format!("  {before}"));
@@ -405,10 +424,11 @@ fn seen_before(c: &mut Client<'_>, run: u64, red: &[&TimedJob], logs: &BTreeMap<
             if own == seen::Failure::default() {
                 return not("its log names neither a failed test nor an error that says why");
             }
-            let read: Vec<(&&ListedJob, &seen::Failure)> = of.iter().filter_map(|b| Some((b, failures.get(&b.times.id)?))).collect();
-            let same = read.iter().filter(|(_, f)| own.same(f));
-            let places: Vec<String> = same.map(|(b, _)| format!("{} {}", b.run, b.times.name)).collect();
-            seen::text(&places, read.len())
+            let name = |b: &ListedJob| format!("{} {}", b.run, b.times.name);
+            let before: Vec<(String, Option<&seen::Failure>)> = of.iter().map(|b| (name(b), failures.get(&b.times.id))).collect();
+            let same = before.iter().filter(|(_, f)| f.is_some_and(|f| own.same(f)));
+            let places: Vec<String> = same.map(|(name, _)| name.clone()).collect();
+            seen::text(&places, &seen::compared(&before))
         })
         .collect()
 }
@@ -543,8 +563,9 @@ impl Follow {
                     out.extend(lines.iter().skip(from).map(|(at, l)| format!("{} {} | {l}", clock(*at), j.name)));
                     s.lines = lines.len().max(s.lines);
                 }
-                // The next turn asks again; a job that ends without one says so below.
-                Ok(None) => {}
+                // The next turn asks again, but not for a job that is over.
+                Ok(None) if j.conclusion.is_empty() => {}
+                Ok(None) => out.push(format!("{} | not measured: it ended and the server has no log of it", j.name)),
                 Err(e) => out.push(format!("{} | its log cannot be read now: {e}", j.name)),
             }
             if !j.conclusion.is_empty() {
