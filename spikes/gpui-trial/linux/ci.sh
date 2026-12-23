@@ -24,7 +24,8 @@ say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1" >> "$GITHUB_
 case "${1:-}" in
   prepare)
     command -v rustup > /dev/null || not_measured "rustup is not in this container; this job installs no toolchain"
-    rustup toolchain list | grep -q "^$rust-" || not_measured "Rust $rust is not in this container; this job installs no toolchain"
+    toolchains=$(rustup toolchain list)
+    grep -q "^$rust-" <<< "$toolchains" || not_measured "Rust $rust is not in this container; this job installs no toolchain"
     mkdir -p "$work/cargo"
     printf '[build]\ntarget-dir = "%s"\n' "$work/target" > "$work/cargo/config.toml"
     {

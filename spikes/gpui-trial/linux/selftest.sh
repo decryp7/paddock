@@ -36,7 +36,7 @@ wait $program; rc=$?
 kill $guard 2> /dev/null; wait $guard 2> /dev/null
 
 cat "$out"
-grep -h 'graphics adapter' "$data/trial.log" 2> /dev/null | head -1
+grep -m1 -h 'graphics adapter' "$data/trial.log" 2> /dev/null
 [ -z "$look" ] || say "$label $name: $look"
 if [ "${EXPECT:-}" = fail ]; then
   if [ $rc -ne 0 ] && grep -q "^FAIL $name" "$out"; then say "planted $name: red as it should be ($(grep -m1 "^FAIL $name" "$out"))"; exit 0; fi
