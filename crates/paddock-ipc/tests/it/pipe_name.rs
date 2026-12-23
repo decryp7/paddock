@@ -342,7 +342,9 @@ mod windows {
                             Err(e)
                                 if os_error(&e) == Some(NOT_FOUND)
                                     && started.elapsed() < HANG_GUARD => {}
-                            other => return other?.write_all(&[0x42]),
+                            Err(e) => return Err(e),
+                            // Handed back open: a client that closed before the accept would be T5's case (error 232, run 11794).
+                            Ok(mut stream) => return stream.write_all(&[0x42]).map(|()| stream),
                         }
                     }
                 });
@@ -354,7 +356,7 @@ mod windows {
                     stream.read(&mut b).map(|n| (n, b[0]))
                 });
                 let asked = client.join().expect("the client's thread");
-                assert!(asked.is_ok(), "round {round}: {asked:?}");
+                assert!(asked.is_ok(), "round {round}: {:?}", asked.err());
                 assert_eq!(served.expect("accept"), (1, 0x42), "round {round}");
             });
         }
