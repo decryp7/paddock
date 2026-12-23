@@ -147,6 +147,11 @@
    "hash": "38e036ad075a5d0e"
   },
   {
+   "file": "apps/debrief/app/src/app/dialog-windows/tauri-dialog-backend.spec.ts",
+   "line": 33,
+   "hash": "ba5233e83fdf412d"
+  },
+  {
    "file": "apps/debrief/app/src/app/dock/dock-ui.spec.ts",
    "line": 256,
    "hash": "a6216afc9af9efed"
@@ -1212,6 +1217,11 @@
    "hash": "6460a11b205cdcd7"
   },
   {
+   "file": "apps/pitwall/app/src/app/features/engines/engine-pins.spec.ts",
+   "line": 14,
+   "hash": "4e187930ab65a393"
+  },
+  {
    "file": "apps/pitwall/app/src/app/features/engines/engines.spec.ts",
    "line": 16,
    "hash": "4e187930ab65a393"
@@ -1235,6 +1245,11 @@
    "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
    "line": 250,
    "hash": "4cd148b7e2b31d74"
+  },
+  {
+   "file": "apps/pitwall/app/src/app/features/models/slots-panel.spec.ts",
+   "line": 17,
+   "hash": "4e187930ab65a393"
   },
   {
    "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",

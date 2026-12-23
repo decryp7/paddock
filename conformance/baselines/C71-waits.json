@@ -87,6 +87,11 @@
    "hash": "59f860a82b144e05"
   },
   {
+   "file": "apps/debrief/app/src/app/undo/undo.spec.ts",
+   "line": 21,
+   "hash": "1976a64f6b3a590e"
+  },
+  {
    "file": "apps/debrief/crates/debrief-ai/src/browser/gentle.rs",
    "line": 197,
    "hash": "62879e665560c54f"
@@ -235,6 +240,11 @@
    "file": "apps/dyno/app/src-tauri/tests/shell.rs",
    "line": 624,
    "hash": "94f4d2aafad68dfd"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/settings/tool-card.spec.ts",
+   "line": 49,
+   "hash": "18b31dc20a466455"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/src/firewall.rs",
