@@ -73,7 +73,10 @@ fn measure_starts() {
     let cached = || {
         let homes = [
             std::env::var_os("HOME").map(PathBuf::from),
-            Some(PathBuf::from("/root")),
+            std::fs::read_to_string("/etc/passwd").ok().and_then(|t| {
+                let root = t.lines().find(|l| l.starts_with("root:"))?;
+                root.split(':').nth(5).map(PathBuf::from)
+            }),
         ];
         homes.into_iter().flatten().find_map(|home| {
             let all = std::fs::read_dir(home.join(".paddock-dev/bin")).ok()?;
@@ -85,11 +88,7 @@ fn measure_starts() {
     let dev = std::env::var_os("PADDOCK_DEV")
         .map(PathBuf::from)
         .or_else(cached)
-        .unwrap_or_else(|| {
-            let listed = std::fs::read_dir("/root/.paddock-dev/bin")
-                .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>());
-            panic!("no tool: {listed:?}")
-        });
+        .expect("the tool");
     let place = |from: &Path, sub: &str, name: &str| {
         let d = dir.path().join(sub);
         std::fs::create_dir_all(&d).unwrap();
