@@ -139,6 +139,33 @@ fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
     assert_eq!((none.end.exit, none.by), (127, None), "{}", none.why);
 }
 
+/// The caller's answer stays the same once it was asked to stop: that is one stop, and the command has its time to clean up.
+#[test]
+fn a_stop_that_stays_asked_for_is_one_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = dir.path().join("on");
+    let stop = || said.exists().then_some(143);
+    let script =
+        "trap 'sleep 0.5; echo cleaned; exit 0' TERM; : > on; while :; do sleep 0.05; done";
+    let (over, text) = shell(dir.path(), "tidy", script, RunOpts::default(), &stop);
+    assert_eq!((over.end.exit, over.by), (143, Some(By::Stop(15))));
+    assert!(text.contains("cleaned"), "{text}");
+}
+
+/// `--low` reaches the command: it is lowered just after its start, so it looks until it is.
+#[test]
+fn a_low_step_runs_at_a_lower_priority() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = "n=0; until [ $(nice) -ge 10 ] || [ $n -ge 100 ]; do n=$((n+1)); sleep 0.05; done; echo \"at $(nice).\"";
+    let low = RunOpts {
+        low: true,
+        ..RunOpts::default()
+    };
+    let (_, text) = shell(dir.path(), "low", script, low, &|| None);
+    let at = text.split("at ").last().unwrap().split('.').next().unwrap();
+    assert!(at.parse::<i32>().unwrap() >= 10, "{text}");
+}
+
 /// Runs the shell's `script` below `dir` with no limit of the caller's own and `env` as the environment of the settings.
 fn plain(
     dir: &Path,

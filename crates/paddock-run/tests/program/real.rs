@@ -524,6 +524,11 @@ fn a_run_inside_a_run_is_a_part_of_its_step() {
         .collect();
     let end = paddock_run::capture::read_end(&w.read(&logs[0]), &logs[0]);
     assert_eq!(end.map(|e| e.exit), Some(7), "{logs:?}");
+    // What it starts belongs to the outer step too, not to it.
+    let marker = r#"echo "$DEVKIT_RUN_HELD"; "$0" INNER -- sh -c 'echo "$DEVKIT_RUN_HELD"'"#;
+    let (_, o, _) = run_out(&w, &["OUTER", "--", "sh", "-c", marker, BIN], &[]);
+    let said: Vec<&str> = o.lines().collect();
+    assert!(said.len() == 2 && said[0] == said[1], "{o}");
     let without = format!("unset DEVKIT_RUN_HELD; {inner}");
     let (code, _o, e) = run_out(&w, &["OUTER", "--", "sh", "-c", &without, BIN], &[]);
     assert_eq!(code, 7, "{e}");

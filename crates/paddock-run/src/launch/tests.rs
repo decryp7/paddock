@@ -272,6 +272,30 @@ fn a_look_in_which_nothing_moved_is_idle_and_one_that_could_not_see_is_not() {
     );
 }
 
+/// A program whose threads could not be read has some all the same.
+#[test]
+fn threads_that_were_not_read_are_no_zero() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let mut tree = Tree::new(
+        id(1, 1),
+        a_step(),
+        Program::of("cc", listed),
+        &listed,
+        &name,
+    );
+    let one = row(id(1, 1), None, 1, None, 0);
+    let two = row(id(2, 2), Some(id(1, 1)), 1, None, 0);
+    look(&mut tree, 1, &[one, two], 0);
+    assert_eq!(tree.counts(), (Ok(2), Ok(6)));
+    let blind = TreeRow {
+        threads: None,
+        ..two
+    };
+    look(&mut tree, 2, &[one, blind], 0);
+    assert_eq!(tree.counts(), (Ok(2), Err(Unread::Failed)));
+}
+
 /// What still ran at the end is released, or was ended with the step; what nobody saw go is not known.
 #[test]
 fn what_a_step_left_is_written_with_what_became_of_it() {
@@ -474,6 +498,8 @@ fn only_the_one_value_switches_the_record_on() {
 }
 
 const CHILD: &str = "LAUNCH_TEST_CHILD";
+/// The file into which a deaf helper writes its process id once it no longer hears a SIGTERM.
+const DEAF: &str = "LAUNCH_TEST_DEAF";
 
 /// Not a test: the program the tests below run, this binary once more.
 #[test]
@@ -489,6 +515,27 @@ fn child() {
     };
     let code = match what.as_str() {
         "sleep" => {
+            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+            std::thread::sleep(SLEEPER);
+            0
+        }
+        // Its helper is in no group of the step and has no parent once this program has ended.
+        "hides a deaf one" => {
+            let mut helper = me("deaf");
+            helper
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+            paddock_proc::spawn_detached(&mut helper, env).unwrap();
+            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
+            std::thread::sleep(SLEEPER);
+            0
+        }
+        "deaf" => {
+            #[cfg(unix)]
+            signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::default()).unwrap();
+            let file = PathBuf::from(std::env::var(DEAF).unwrap());
+            std::fs::write(file, format!("{}\n", std::process::id())).unwrap();
             // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
             std::thread::sleep(SLEEPER);
             0
@@ -642,7 +689,7 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
     );
     let first = &r.lines[0];
     assert!(
-        matches!(&first.event, Event::StepStart(s, Work::Test, _) if s.program.as_str() == "cc")
+        matches!(&first.event, Event::StepStart(s, Work::Test, about) if s.program.as_str() == "cc" && about.host.is_some())
     );
     assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "7-70-3");
     let facts = r
@@ -721,6 +768,40 @@ fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
         Left::Signal(15),
         "the signal itself was passed on"
     );
+}
+
+/// A stop finds what no look at the step's group or its tree finds any more: a helper with a group of its own that does not hear the
+/// signal, whose parent does.
+#[test]
+fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut command = me("hides a deaf one");
+    command.env(DEAF, &file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let mut helper = None;
+    // Asked for once, when the helper no longer hears it.
+    let mut stop = || {
+        if helper.is_none() {
+            let said = std::fs::read_to_string(&file).unwrap_or_default();
+            helper = said
+                .strip_suffix('\n')
+                .map(|pid| ProcessId::of(pid.parse().unwrap()).expect("the helper runs"));
+            return helper.map(|_| 15);
+        }
+        None
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    let helper = helper.unwrap();
+    // The launcher has sent the end and does not wait for it; the system takes a moment.
+    let gone = std::panic::catch_unwind(|| {
+        paddock_testkit::wait::wait_until("the helper has ended", || helper.has_ended());
+    });
+    kill_tree(helper);
+    assert!(gone.is_ok(), "the helper still runs");
+    assert_eq!(ended.by, By::Stop(15));
 }
 
 /// A target that says it made the step wait, and ends no line of it.
