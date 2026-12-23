@@ -48,8 +48,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let root = find_root(&cwd).unwrap_or(cwd);
     if let Some(why) = &a.unmeasured {
         let Some(run) = a.run else {
-            return Err(CliError::failure("--unmeasured needs --run <id>: the one night it is for.".to_string())
-                .with_hint("Name the run the landing's hold printed."));
+            return Err(
+                CliError::failure("--unmeasured needs --run <id>: the one night it is for.".to_string())
+                    .with_hint("Name the run the landing's hold printed."),
+            );
         };
         let state = crate::git::state_dir(&root);
         return match nightly_hold::record_unmeasured(&state, run, why) {

@@ -123,8 +123,8 @@ pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, Str
 }
 
 /// Decides for `workflow` on `sha`; `current` is the asking run's id (left out of the verdict); `before` is main's tip before this push
-/// (the push event's `before`, [`super::green::push_before`]). The basis is the verdict's: the declared scope once its producer is
-/// recorded, the old line before (ER-41).
+/// (the push event's `before`, [`super::green::push_before`]). The basis is the verdict's: the declared scope of the run (decision 932 of 2026-12-23: no
+/// register of first runs, no old line).
 pub fn decide(client: &mut Client, workflow: &str, sha: &str, current: Option<u64>, before: Option<&str>) -> Reuse {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     decide_with(client, workflow, sha, current, &root, before)

@@ -93,7 +93,12 @@ fn a_guard_refuses_and_stops_the_dispatch_and_an_override_is_logged() {
     );
     assert!(text.starts_with("::error::dispatch: refused by guard failed-first"), "{text}");
     // Not measured stops too, with its own exit.
-    let d = decide(Guard::GreenMain, &Finding::NotMeasured("no nightly".into()), None, &mut Vec::new());
+    let d = decide(
+        Guard::FailedFirst,
+        &Finding::NotMeasured("no nightly".into()),
+        None,
+        &mut Vec::new(),
+    );
     assert!(matches!(d, Decision::Stop { not_measured: true, .. }));
     // The coordinator's override goes on and logs the reason.
     let mut log = Vec::new();
@@ -110,69 +115,6 @@ fn a_guard_refuses_and_stops_the_dispatch_and_an_override_is_logged() {
     assert!(!String::from_utf8(log).unwrap().contains("::"));
 }
 
-fn apps() -> BTreeSet<String> {
-    ["debrief", "dyno", "pitwall"].map(String::from).into()
-}
-
-fn main_run(id: u64, workflow: &str, sha: &str, failed: &[&str]) -> MainRun {
-    MainRun {
-        id,
-        workflow: workflow.into(),
-        sha: sha.into(),
-        failed: failed.iter().map(|s| s.to_string()).collect(),
-        // The scope line of the run lists its app jobs with their app leg, as the planner writes them (the name here is a fixture's).
-        expected: failed
-            .iter()
-            .filter_map(|n| {
-                let app = crate::run_scope::strip_caller(n).strip_prefix("app ")?.split(" (").next()?;
-                let leg = [("app".to_string(), app.to_string())].into();
-                Some((
-                    n.to_string(),
-                    crate::run_scope::Expected {
-                        job: "app".into(),
-                        leg,
-                        ..Default::default()
-                    },
-                ))
-            })
-            .collect(),
-        created_ms: Some(NOW - 3_600_000.0),
-    }
-}
-
-/// 2026-11-24T08:00:00Z.
-const NOW: f64 = 1_795_507_200_000.0;
-
-fn demos() -> BTreeSet<String> {
-    ["shell-demo".to_string()].into()
-}
-
-/// The nightly tests the demos whatever the active set says, and `nightly_hold` holds a landing on each of its red jobs, so a red demo leg
-/// refuses here too and is no inactive app's fix item. Positive control: the same leg of a product is.
-#[test]
-fn a_red_demo_leg_stops_a_train_as_it_holds_a_landing() {
-    let apps: BTreeSet<String> = ["dyno", "shell-demo"].map(String::from).into();
-    let push = main_run(8891, "ci.yml", HEAD, &[]);
-    let red = |app: &str, answered: &BTreeSet<String>| {
-        let job = format!("app {app} (ubuntu-latest)");
-        let nightly = main_run(8890, "nightly.yml", HEAD, &[&format!("everything / {job}")]);
-        green_main(Some(&nightly), Some(&push), &apps, NOW, &mut |_| Ok(answered.clone()))
-    };
-    let g = red("shell-demo", &demos());
-    assert!(
-        matches!(&g.finding, Finding::Refuse { why, .. } if why.contains("app shell-demo")) && g.fix_items.is_empty(),
-        "{g:?}"
-    );
-    let g = red("dyno", &demos());
-    assert!(matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("dyno"), "{g:?}");
-    // Decision 907 of 2026-12-22: a commit whose set takes the demos out of the nightly answers for none, so a red demo is a fix item.
-    let g = red("shell-demo", &BTreeSet::new());
-    assert!(
-        matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("shell-demo"),
-        "{g:?}"
-    );
-}
-
 #[test]
 fn the_demos_are_the_apps_whose_contract_declares_installers() {
     let dir = tempfile::tempdir().unwrap();
@@ -186,81 +128,6 @@ fn the_demos_are_the_apps_whose_contract_declares_installers() {
     assert_eq!(demos_in(dir.path()), Ok(["a-demo".to_string()].into()));
     std::fs::write(dir.path().join("apps/a-product/paddock.ci.json"), "{").unwrap();
     assert!(demos_in(dir.path()).is_err(), "an unreadable contract is no answer");
-}
-
-/// The refusal names only the red runs as red: at train ba's landing it read "main is red ... (nightly run 9772 ... and push run 9791
-/// ...)" and the green push run 9791 was taken for a red one. A green run it read is named as green, apart from the red ones.
-#[test]
-fn a_green_main_refusal_names_a_green_run_it_read_as_green_not_among_the_red() {
-    let nightly = main_run(8890, "nightly.yml", HEAD, &["everything / crate (windows-latest)"]);
-    let push = main_run(8891, "ci.yml", OLD, &[]);
-    let mut none_active = |_: &str| Ok(BTreeSet::new());
-    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
-    let Finding::Refuse { why, .. } = &g.finding else { panic!("{g:?}") };
-    let (red, rest) = why.split_once("; ").unwrap_or((why.as_str(), ""));
-    assert!(red.contains("run 8890") && !red.contains("8891"), "{why}");
-    assert!(rest.contains("push run 8891") && rest.contains("green"), "{why}");
-}
-
-#[test]
-fn a_red_foundation_or_active_app_on_main_stops_a_train_and_an_inactive_apps_failure_is_its_fix_item() {
-    let nightly = main_run(
-        8890,
-        "nightly.yml",
-        HEAD,
-        &[
-            "everything / app pitwall (ubuntu-latest, e2e-1)",
-            "installers (Pitwall, no publish)",
-            "everything / crate (windows-latest)",
-        ],
-    );
-    let push = main_run(8891, "ci.yml", HEAD, &["app dyno (macos-latest)"]);
-    let mut none_active = |_: &str| Ok(BTreeSet::new());
-    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
-    let Finding::Refuse { why, next } = &g.finding else {
-        panic!("{g:?}")
-    };
-    assert!(
-        why.contains("crate (windows-latest)") && !why.contains("pitwall") && !why.contains("dyno"),
-        "{why}"
-    );
-    assert!(next.contains("--red-main-anyway"), "{next}");
-    assert_eq!(g.fix_items["pitwall"].len(), 2);
-    assert_eq!(g.fix_items["dyno"], ["ci.yml: app dyno (macos-latest)"]);
-    // Only inactive apps red: the train goes, the fix items are printed.
-    let nightly = main_run(8890, "nightly.yml", HEAD, &["everything / app pitwall (ubuntu-latest, e2e-1)"]);
-    let g = green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut none_active);
-    assert!(matches!(g.finding, Finding::Pass(_)), "{g:?}");
-    assert_eq!(g.fix_items.len(), 2);
-    // Positive control: with dyno active at the push run's commit, its failure stops the train.
-    let mut dyno_at_head = |sha: &str| Ok(if sha == OLD { ["dyno".to_string()].into() } else { BTreeSet::new() });
-    let push_old = main_run(8891, "ci.yml", OLD, &["app dyno (macos-latest)"]);
-    let g = green_main(Some(&nightly), Some(&push_old), &apps(), NOW, &mut dyno_at_head);
-    assert!(
-        matches!(&g.finding, Finding::Refuse { why, .. } if why.contains("app dyno")),
-        "{g:?}"
-    );
-    // Nothing to read, or an unreadable active set: not measured.
-    assert!(matches!(
-        green_main(None, Some(&push), &apps(), NOW, &mut none_active).finding,
-        Finding::NotMeasured(_)
-    ));
-    // A nightly from three days ago speaks for an older main (the schedule is off): not measured, though it was green.
-    let mut stale = main_run(8800, "nightly.yml", HEAD, &[]);
-    stale.created_ms = Some(NOW - 72.0 * 3_600_000.0);
-    let g = green_main(
-        Some(&stale),
-        Some(&main_run(8891, "ci.yml", HEAD, &[])),
-        &apps(),
-        NOW,
-        &mut none_active,
-    );
-    assert!(matches!(&g.finding, Finding::NotMeasured(why) if why.contains("72 h old")), "{g:?}");
-    let mut broken = |_: &str| Err("HTTP 500".to_string());
-    assert!(matches!(
-        green_main(Some(&nightly), Some(&push), &apps(), NOW, &mut broken).finding,
-        Finding::NotMeasured(_)
-    ));
 }
 
 fn job(id: u64, name: &str, conclusion: &str) -> Value {
@@ -311,62 +178,6 @@ fn listed(id: u64, path: &str, event: &str, conclusion: &str, title: &str, sha: 
            "display_title": title, "created_at": "2026-11-24T05:00:00Z"})
 }
 
-#[test]
-fn main_is_read_from_the_newest_nightly_that_measured_something_and_the_newest_push_run() {
-    let mut f = Fake::default();
-    f.json(
-        &format!("{API}/runs?branch=main&limit=50&page=1"),
-        json!({"total_count": 5, "workflow_runs": [
-            listed(905, "nightly.yml@refs/heads/main", "schedule", "cancelled", "", HEAD),
-            listed(904, "nightly.yml@refs/heads/main", "schedule", "success", "", HEAD),
-            listed(903, "ci.yml@refs/heads/main", "push", "failure", "fix: x", HEAD),
-            listed(902, "ci.yml@refs/heads/main", "push", "success", "fix: y", OLD),
-            listed(901, "nightly.yml@refs/heads/main", "schedule", "failure", "", OLD),
-        ]}),
-    );
-    // 904: the gate said "nothing to do" (main unchanged): every other job skipped, so it measured nothing.
-    f.json(
-        &format!("{API}/runs/904/jobs?limit=50&page=1"),
-        json!({"jobs": [job(40, "gate (main changed since the last green nightly?)", "success"), job(41, "everything / crate (ubuntu-latest)", "skipped")]}),
-    );
-    f.json(
-        &format!("{API}/runs/903/jobs?limit=50&page=1"),
-        json!({"jobs": [job(29, "plan", "success"), job(30, "app dyno (macos-latest)", "failure")]}),
-    );
-    // The plan job's log holds the scope line that says the app job's app (read only for a run with a failed job).
-    let (line, rest) = crate::run_scope::TEST_COMPLETE.split_once('\n').unwrap();
-    let mut scope: Value = serde_json::from_str(line.strip_prefix("plan scope: ").unwrap()).unwrap();
-    scope["expected"]["app dyno (macos-latest)"] = json!({"job": "app", "leg": {"app": "dyno"}, "projects": []});
-    f.log(29, &format!("plan scope: {scope}\n{rest}"));
-    f.json(
-        &format!("{API}/runs/901/jobs?limit=50&page=1"),
-        json!({"jobs": [job(10, "gate (main changed since the last green nightly?)", "success"), job(9, "everything / plan", "success"), job(11, "everything / crate (windows-latest)", "failure")]}),
-    );
-    // The nightly calls ci.yml: the called plan job (`everything / plan`) holds the v3 scope line, and its jobs are listed under the
-    // caller's prefix, which the lookup strips.
-    let mut scope: Value = serde_json::from_str(line.strip_prefix("plan scope: ").unwrap()).unwrap();
-    scope["expected"]["crate (windows-latest)"] = json!({"job": "crate", "leg": {"os": "windows-latest"}, "projects": ["crates"]});
-    f.log(9, &format!("plan scope: {scope}\n{rest}"));
-    let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-    let (nightly, push) = read_main(&mut c).unwrap();
-    let at = |mut r: MainRun| {
-        r.created_ms = super::super::time::ts("2026-11-24T05:00:00Z");
-        r
-    };
-    let mut nightly = nightly.unwrap();
-    // The caller-prefixed failed job is placed through the called plan job's line.
-    assert_eq!(nightly.expected["crate (windows-latest)"].job, "crate");
-    nightly.expected.clear();
-    assert_eq!(
-        nightly,
-        at(main_run(901, "nightly.yml", OLD, &["everything / crate (windows-latest)"]))
-    );
-    // The fixture's scope line also expects its conformance job; the app job's entry is the one that matters here.
-    let mut push = push.unwrap();
-    push.expected.retain(|name, _| name.starts_with("app "));
-    assert_eq!(push, at(main_run(903, "ci.yml", HEAD, &["app dyno (macos-latest)"])));
-}
-
 /// The scope line a nightly's plan job logs when it planned one crate job, `name`.
 fn foundation_scope(name: &str) -> String {
     let (line, _) = crate::run_scope::TEST_COMPLETE.split_once('\n').unwrap();
@@ -401,7 +212,7 @@ fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {
         f.log(60, "plan scope: none\n");
         f.log(61, "boom\n");
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-        read_main(&mut c).map(|(n, _)| n.map(|n| (n.id, n.failed)))
+        newest_night(&mut c, false).map(|n| n.map(|(r, jobs)| (r.id, failed_jobs(&jobs))))
     };
     assert_eq!(
         weekly("weekly-apps.yml@refs/heads/main").unwrap(),
@@ -468,62 +279,6 @@ fn only_a_workflow_that_takes_since_run_has_the_failed_first_guard() {
     assert!(takes_since_run("ci.yml", &read));
     assert!(takes_since_run("debrief.yml", &read));
     assert!(!takes_since_run("dyno-release.yml", &read));
-}
-
-/// The repository-wide audits run on the train's head before a dispatch (user, 2026-11-25), blocking from the start (established
-/// tests): a failure refuses with the rows' tail and the next step; a checkout that is not the head, or is dirty, is not measured and the
-/// audits never run on it; only exit 0 passes.
-#[test]
-fn the_train_audits_refuse_a_red_head_and_never_pass_on_another_tree() {
-    let at = |head: &str, dirty: bool| Ok(Checkout { head: head.into(), dirty });
-    let mut ran = 0;
-    let mut green = || {
-        ran += 1;
-        Ok((Some(0), "ok".to_string()))
-    };
-    assert!(matches!(train_audits(at(HEAD, false), HEAD, TRAIN, &mut green), Finding::Pass(_)));
-    assert_eq!(ran, 1);
-    let mut never = || -> AuditRun { panic!("the audits never run on another tree") };
-    assert!(matches!(
-        train_audits(at(OLD, false), HEAD, TRAIN, &mut never),
-        Finding::NotMeasured(_)
-    ));
-    assert!(matches!(
-        train_audits(at(HEAD, true), HEAD, TRAIN, &mut never),
-        Finding::NotMeasured(_)
-    ));
-    assert!(matches!(
-        train_audits(Err("no git".into()), HEAD, TRAIN, &mut never),
-        Finding::NotMeasured(_)
-    ));
-    let Finding::Refuse { why, next } = train_audits(at(HEAD, false), HEAD, TRAIN, &mut || {
-        Ok((Some(5), "member-audits FAILED: golden::x".into()))
-    }) else {
-        panic!()
-    };
-    assert!(why.contains("golden::x") && why.contains("exit 5"), "{why}");
-    assert!(next.contains("--only member-audits,conformance"), "{next}");
-    for nm in [Ok((Some(6), "not measured".to_string())), Err("could not start".to_string())] {
-        let mut r = Some(nm);
-        assert!(matches!(
-            train_audits(at(HEAD, false), HEAD, TRAIN, &mut || r.take().unwrap()),
-            Finding::NotMeasured(_)
-        ));
-    }
-    // A refusal stops the dispatch.
-    let refuse = Finding::Refuse {
-        why: "w".into(),
-        next: "n".into(),
-    };
-    assert!(matches!(
-        decide(Guard::TrainAudits, &refuse, None, &mut Vec::new()),
-        Decision::Stop { not_measured: false, .. }
-    ));
-    // The coordinator's override lets it go, logged.
-    assert!(matches!(
-        decide(Guard::TrainAudits, &refuse, Some("known red, fixed next"), &mut Vec::new()),
-        Decision::Go(_)
-    ));
 }
 
 /// A full run may go without a failed-only round when the round would add nothing (user, 2026-11-25): the commits since the red full
@@ -625,27 +380,20 @@ fn a_clean_revert_of_a_member_merge_is_told_from_a_revert_with_more_in_it() {
 }
 
 /// User decision 759 (trains are gone, decision 709): after a red full run on ANY branch, the next full run waits for a green failed-only
-/// round. The failed-first guard applies to every branch's full dispatch of a workflow that takes `since_run`; green-main and the train
-/// audits stay a train's.
+/// round. The failed-first guard applies to every branch's full dispatch of a workflow that takes `since_run`; it is the only guard
+/// (green-main and the train audits are deleted: decision 932 of 2026-12-23).
 #[test]
-fn the_failed_first_guard_covers_every_branch_and_the_train_guards_stay_on_trains() {
+fn the_failed_first_guard_covers_every_branch() {
     let full: Vec<(String, String)> = Vec::new();
     let round = vec![("since_run".to_string(), "10800".to_string())];
     let member = vec![("base".to_string(), HEAD.to_string())];
-    for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x"] {
-        let a = applies(git_ref, RunKind::of(&full), true);
-        assert!(a.failed_first && !a.green_main && !a.audits, "{git_ref}: {a:?}");
+    for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x", "train/2026-12-18-a"] {
+        assert!(applies(git_ref, RunKind::of(&full), true).failed_first, "{git_ref}");
     }
-    let t = applies("train/2026-12-18-a", RunKind::of(&full), true);
-    assert!(t.failed_first && t.green_main && t.audits, "{t:?}");
     // Positive controls: a failed-only round, a member run and a workflow without `since_run` have no failed-first guard.
     assert!(!applies("fix/x", RunKind::of(&round), true).failed_first);
     assert!(!applies("fix/x", RunKind::of(&member), true).failed_first);
     assert!(!applies("fix/x", RunKind::of(&full), false).failed_first);
-    assert!(
-        !applies("train/a", RunKind::of(&round), true).green_main,
-        "a train's failed-only round skips green-main"
-    );
 }
 
 /// User decision 759 (3): a builder's trial after a red trial is the failed-only round of that red run first (`since_run`); once a round
@@ -703,7 +451,14 @@ fn a_head_that_differs_from_the_red_run_only_by_merges_of_main_is_let_go_by_the_
         let o = crate::git_env::git()
             .arg("-C")
             .arg(root)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .output()
             .unwrap();

@@ -33,9 +33,19 @@ fn not_landed(_: &str, _: &str) -> Result<bool, String> {
 fn judged(latest: Result<Option<Nightly>, Unread>, acks: &[(&str, &str)]) -> Hold {
     let acks: BTreeMap<String, Ack> = acks
         .iter()
-        .map(|(j, b)| (j.to_string(), Ack { run: Some(10023), ..Ack::branch(b) }))
+        .map(|(j, b)| {
+            (
+                j.to_string(),
+                Ack {
+                    run: Some(10023),
+                    ..Ack::branch(b)
+                },
+            )
+        })
         .collect();
-    judge(latest, &mut |_| Ok(true), &mut || Ok(acks.clone()), &mut not_landed, &mut || Ok(None))
+    judge(latest, &mut |_| Ok(true), &mut || Ok(acks.clone()), &mut not_landed, &mut || {
+        Ok(None)
+    })
 }
 
 /// User decision 359: a red nightly holds while a red job has no fix branch; each recorded branch releases its job, and with every job
@@ -84,7 +94,13 @@ fn what_cannot_be_read_is_not_measured() {
         other => panic!("{phrase}: {other:?}"),
     };
     not(
-        judge(Err(Unread::of("HTTP 500")), &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || Ok(None)),
+        judge(
+            Err(Unread::of("HTTP 500")),
+            &mut |_| Ok(true),
+            &mut no_acks,
+            &mut not_landed,
+            &mut || Ok(None),
+        ),
         "HTTP 500",
     );
     not(
@@ -92,7 +108,9 @@ fn what_cannot_be_read_is_not_measured() {
         "no finished scheduled",
     );
     not(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(false), &mut no_acks, &mut not_landed, &mut || Ok(None)),
+        judge(Ok(Some(red(10023))), &mut |_| Ok(false), &mut no_acks, &mut not_landed, &mut || {
+            Ok(None)
+        }),
         "no nightly has run since the rule landed",
     );
     not(
@@ -117,7 +135,9 @@ fn what_cannot_be_read_is_not_measured() {
     );
     // Positive control: the rule's own commit, readable records, a red run: held.
     assert!(matches!(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || Ok(None)),
+        judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut no_acks, &mut not_landed, &mut || Ok(
+            None
+        )),
         Hold::Held { .. }
     ));
 }
@@ -302,7 +322,11 @@ fn a_recorded_commit_is_read_back() {
     };
     record_ack(dir.path(), "nightly", &n, "crate (windows-latest)", &ack).unwrap();
     let back = read_acks(dir.path(), "nightly").unwrap()["crate (windows-latest)"].clone();
-    assert_eq!((back.commit, back.run), (ack.commit, Some(10023)), "the record keeps the run it was made against")
+    assert_eq!(
+        (back.commit, back.run),
+        (ack.commit, Some(10023)),
+        "the record keeps the run it was made against"
+    )
 }
 
 /// A repository with `origin/main` at `landed` (the fix that merged; its branch was deleted), a pushed branch `origin/fix/open` at
@@ -782,23 +806,35 @@ fn a_night_that_gave_way_never_clears_the_red_night_before_it() {
 #[test]
 fn a_record_covers_its_run_and_the_next_night_only_and_keeps_every_jobs_own_run() {
     let dir = tempfile::tempdir().unwrap();
-    let at = |run: u64, ms: u64| Nightly { created_ms: Some(ms), ..red(run) };
-    let ack = |c: &str| Ack { commit: Some(c.into()), ..Ack::default() };
+    let at = |run: u64, ms: u64| Nightly {
+        created_ms: Some(ms),
+        ..red(run)
+    };
+    let ack = |c: &str| Ack {
+        commit: Some(c.into()),
+        ..Ack::default()
+    };
     let night = 24 * 3600 * 1000_u64;
     record_ack(dir.path(), "nightly", &at(100, 1_000), "crate (windows-latest)", &ack(FIXED)).unwrap();
     record_ack(dir.path(), "nightly", &at(101, 1_000 + night), "e2e (webkit)", &ack(OPEN)).unwrap();
     let got = read_acks(dir.path(), "nightly").unwrap();
-    assert_eq!(got["crate (windows-latest)"].run, Some(100), "the second record did not write run null over the first");
+    assert_eq!(
+        got["crate (windows-latest)"].run,
+        Some(100),
+        "the second record did not write run null over the first"
+    );
     assert_eq!(got["e2e (webkit)"].run, Some(101));
-    let judged_at = |run: u64, ms: u64| {
-        judge_red("nightly", run, SHA, Some(ms), &red(run).red, &got, &mut |_, _| Ok(false))
-    };
+    let judged_at = |run: u64, ms: u64| judge_red("nightly", run, SHA, Some(ms), &red(run).red, &got, &mut |_, _| Ok(false));
     let first_only = judge_red("nightly", 100, SHA, Some(1_000), &red(100).red[..1], &got, &mut |_, _| Ok(false));
     assert!(matches!(first_only, Hold::Clear(_)), "its own run");
     assert!(matches!(judged_at(101, 1_000 + night), Hold::Clear(_)), "the next night");
     match judged_at(102, 1_000 + 2 * night) {
         Hold::Held { jobs, .. } => {
-            assert!(jobs.iter().any(|j| j.job == "crate (windows-latest)" && j.error.contains("record it again")), "{jobs:?}");
+            assert!(
+                jobs.iter()
+                    .any(|j| j.job == "crate (windows-latest)" && j.error.contains("record it again")),
+                "{jobs:?}"
+            );
         }
         other => panic!("two nights later the first record is spent: {other:?}"),
     }
@@ -812,7 +848,10 @@ fn a_night_that_cannot_be_judged_goes_on_a_recorded_reason_for_that_run_only() {
     assert!(record_unmeasured(dir.path(), 11736, "  ").is_err(), "a reason is required");
     let broken = || {
         judge(
-            Err(Unread { run: Some(11736), why: "its log cannot be read".into() }),
+            Err(Unread {
+                run: Some(11736),
+                why: "its log cannot be read".into(),
+            }),
             &mut |_| Ok(true),
             &mut no_acks,
             &mut not_landed,
@@ -825,7 +864,12 @@ fn a_night_that_cannot_be_judged_goes_on_a_recorded_reason_for_that_run_only() {
     }
     record_unmeasured(dir.path(), 11700, "an older night").unwrap();
     assert!(matches!(broken(), Hold::NotMeasured(_)), "a record for another run does not help");
-    record_unmeasured(dir.path(), 11736, "the log server is down; the audit job is known red and fixed in batch 1").unwrap();
+    record_unmeasured(
+        dir.path(),
+        11736,
+        "the log server is down; the audit job is known red and fixed in batch 1",
+    )
+    .unwrap();
     assert!(matches!(broken(), Hold::Clear(seen) if seen.contains("for that run only")));
     // The reader itself broken (the list of runs cannot be read): no run is known, so nothing can be accepted.
     let nothing = judge(

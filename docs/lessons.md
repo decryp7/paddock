@@ -5449,8 +5449,7 @@ uses; report-only remains for the first green run at zero. Test: `a_new_report_o
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
 live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own fixture (`active_apps::TEST_FIXTURE`), and a test of the live
-tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
-in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
+tree says `live` in its name. C192 found the pattern (350 live-tree findings) and was deleted (decision 932 of 2026-12-23): a check that reports a pattern nobody fixes is not a check. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
 only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.
 
 - **From the gates register (ER-41), entries whose review_by is within a week; they block the day after it:**
@@ -5526,7 +5525,7 @@ report-only), and nothing at the landing asked about it, so a red night could st
 `./dev ci landing-held` holds a train's landing while the newest finished scheduled nightly on main is red and a red job has no fix branch
 (`./dev ci nightly-ack "<job>" --fix-branch <branch>`), until a later nightly is green; `./dev ci fix-items --nightly` files one fix item
 per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
-starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).
+blocks (decision 932 of 2026-12-23): `./dev land` reads it before it dispatches CI, the record is by job and covers its run and the next night, and a night that cannot be judged goes on `./dev ci nightly-ack --unmeasured "<why>" --run <id>` for that run only.
 
 ## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
 

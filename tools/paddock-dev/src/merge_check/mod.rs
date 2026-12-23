@@ -374,7 +374,7 @@ pub struct Request {
     /// `./dev gen check --base origin/main` ([`generator_step::run`]).
     pub heavy_generators: bool,
     /// Run the member gate (`./dev check --pre-push --member-gate --base <merge>^1`) on the merge (the commit form only; the checkout must be
-    /// the merge result). ADR 0098 WP-1; report-only until its first green run ([`gates::ENFORCED`]).
+    /// the merge result). ADR 0098 WP-1; blocks ([`gates::ENFORCED`] is true).
     pub gates: bool,
     /// Write the merge message with the `Reverted:` lines a re-land explains to this file ([`reland`]; findings only).
     pub write_reverted: Option<PathBuf>,

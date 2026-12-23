@@ -91,8 +91,12 @@ fn accepted(git: &Git, merge: &str, revert: &str) -> Result<bool, String> {
 /// Whether `message` has a [`ACCEPT_TRAILER`] line naming `revert` (a prefix of its id, 7 digits or more) with a reason.
 pub fn accepts(message: &str, revert: &str) -> bool {
     message.lines().any(|l| {
-        let Some(rest) = l.trim().strip_prefix(ACCEPT_TRAILER) else { return false };
-        let Some((sha, reason)) = rest.trim().split_once(':') else { return false };
+        let Some(rest) = l.trim().strip_prefix(ACCEPT_TRAILER) else {
+            return false;
+        };
+        let Some((sha, reason)) = rest.trim().split_once(':') else {
+            return false;
+        };
         let sha = sha.trim();
         sha.len() >= 7 && revert.starts_with(sha) && !reason.trim().is_empty()
     })

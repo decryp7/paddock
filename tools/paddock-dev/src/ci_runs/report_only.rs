@@ -48,12 +48,18 @@ pub fn parse_line(line: &str) -> Option<Result<(End, String), String>> {
     let rest = line.trim_start().strip_prefix(MARKER)?.trim();
     if let Some(reason) = rest.strip_prefix("by design --") {
         let reason = reason.trim();
-        return Some(if reason.is_empty() { Err("`by design` names no reason".into()) } else { Ok((End::ByDesign, reason.into())) });
+        return Some(if reason.is_empty() {
+            Err("`by design` names no reason".into())
+        } else {
+            Ok((End::ByDesign, reason.into()))
+        });
     }
     let words: Vec<&str> = rest.split_whitespace().collect();
     let day_after = |key: &str| words.iter().position(|w| *w == key).and_then(|i| words.get(i + 1)).copied();
     let (Some(since), Some(until)) = (day_after("since"), day_after("until")) else {
-        return Some(Err("it says neither `by design -- <reason>` nor `since <day> until <day> -- <reason>`".into()));
+        return Some(Err(
+            "it says neither `by design -- <reason>` nor `since <day> until <day> -- <reason>`".into(),
+        ));
     };
     let (Ok(since), Ok(until)) = (since.parse::<Date>(), until.parse::<Date>()) else {
         return Some(Err("its days are not YYYY-MM-DD".into()));
@@ -97,7 +103,12 @@ pub fn scan(root: &Path) -> (Vec<Marker>, Vec<String>) {
         for (i, l) in text.lines().enumerate() {
             match parse_line(l) {
                 None => {}
-                Some(Ok((end, reason))) => markers.push(Marker { file: rel.clone(), line: i + 1, end, reason }),
+                Some(Ok((end, reason))) => markers.push(Marker {
+                    file: rel.clone(),
+                    line: i + 1,
+                    end,
+                    reason,
+                }),
                 Some(Err(why)) => bad.push(format!("{rel}:{}: {why}", i + 1)),
             }
         }
@@ -107,7 +118,10 @@ pub fn scan(root: &Path) -> (Vec<Marker>, Vec<String>) {
 
 /// The markers whose end is before `today`.
 pub fn overdue<'a>(markers: &'a [Marker], today: Date) -> Vec<&'a Marker> {
-    markers.iter().filter(|m| matches!(&m.end, End::Until { until, .. } if *until < today)).collect()
+    markers
+        .iter()
+        .filter(|m| matches!(&m.end, End::Until { until, .. } if *until < today))
+        .collect()
 }
 
 /// The markers of `now` whose `since` or `until` differs from the same marker (same file and reason) at the merge base `base`, when the
@@ -115,10 +129,15 @@ pub fn overdue<'a>(markers: &'a [Marker], today: Date) -> Vec<&'a Marker> {
 pub fn moved(base: &[Marker], now: &[Marker]) -> Vec<String> {
     let mut out = Vec::new();
     for m in now {
-        let Some(old) = base.iter().find(|b| b.file == m.file && b.reason == m.reason) else { continue };
+        let Some(old) = base.iter().find(|b| b.file == m.file && b.reason == m.reason) else {
+            continue;
+        };
         if let (End::Until { since: s0, until: u0 }, End::Until { since: s1, until: u1 }) = (&old.end, &m.end) {
             if s0 != s1 || u1 > u0 {
-                out.push(format!("{}:{}: moved from {s0}..{u0} to {s1}..{u1}; a date is never moved later", m.file, m.line));
+                out.push(format!(
+                    "{}:{}: moved from {s0}..{u0} to {s1}..{u1}; a date is never moved later",
+                    m.file, m.line
+                ));
             }
         }
     }
@@ -131,7 +150,12 @@ pub fn of_texts(files: &[(String, String)]) -> Vec<Marker> {
     for (rel, text) in files {
         for (i, l) in text.lines().enumerate() {
             if let Some(Ok((end, reason))) = parse_line(l) {
-                out.push(Marker { file: rel.clone(), line: i + 1, end, reason });
+                out.push(Marker {
+                    file: rel.clone(),
+                    line: i + 1,
+                    end,
+                    reason,
+                });
             }
         }
     }
@@ -170,8 +194,16 @@ mod tests {
 
     #[test]
     fn a_marker_is_read_and_a_bad_one_says_why() {
-        let ok = parse_line("    // report-only: since 2026-12-23 until 2027-01-06 -- x").unwrap().unwrap();
-        assert_eq!(ok.0, End::Until { since: d("2026-12-23"), until: d("2027-01-06") });
+        let ok = parse_line("    // report-only: since 2026-12-23 until 2027-01-06 -- x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ok.0,
+            End::Until {
+                since: d("2026-12-23"),
+                until: d("2027-01-06")
+            }
+        );
         assert_eq!(parse_line("// report-only: by design -- y").unwrap().unwrap().0, End::ByDesign);
         assert!(parse_line("let x = 1;").is_none());
         for (line, why) in [
@@ -202,11 +234,11 @@ mod tests {
     /// A date moved later against the merge base is refused; a marker kept or shortened is not; a new one has no base.
     #[test]
     fn a_date_cannot_be_moved_later_against_the_merge_base() {
-        let base = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-06 -- r\n".into())]);
-        let later = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-10 -- r\n".into())]);
+        let base = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-02 -- r\n".into())]);
+        let later = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-06 -- r\n".into())]);
         let reset = of_texts(&[("a.rs".into(), "// report-only: since 2027-01-05 until 2027-01-09 -- r\n".into())]);
-        let same = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-06 -- r\n".into())]);
-        let shorter = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-02 -- r\n".into())]);
+        let same = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2027-01-02 -- r\n".into())]);
+        let shorter = of_texts(&[("a.rs".into(), "// report-only: since 2026-12-23 until 2026-12-30 -- r\n".into())]);
         assert_eq!(moved(&base, &later).len(), 1);
         assert_eq!(moved(&base, &reset).len(), 1, "a new `since` is a moved one");
         assert!(moved(&base, &same).is_empty() && moved(&base, &shorter).is_empty());

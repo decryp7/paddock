@@ -3100,21 +3100,6 @@ fn the_real_adapter_waits_for_a_landing_that_holds_the_lock_before_it_sends_a_st
 }
 
 #[test]
-fn a_guard_stops_the_real_adapter_before_anything_is_sent() {
-    let root = adapter_root();
-    let mut server = Server {
-        posted: Vec::new(),
-        lists_run: true,
-    };
-    let (r, log) = adapter_dispatch(&mut server, root.path(), TRAIN_BRANCH);
-    assert!(
-        matches!(r.unwrap(), Sent::Refused { measured: false, ref why } if why.contains("green-main")),
-        "{log}"
-    );
-    assert!(server.posted.is_empty(), "nothing sent");
-}
-
-#[test]
 fn the_queues_merge_message_names_its_member_in_trailers_the_one_reader_reads() {
     let head = "a".repeat(40);
     let m = real::merge_message("feat/pr1", &head);

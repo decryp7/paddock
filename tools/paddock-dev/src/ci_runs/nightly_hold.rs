@@ -84,7 +84,10 @@ pub struct Unread {
 impl Unread {
     /// A failure with no run to name (the server, the token, the list).
     pub fn of(why: impl Into<String>) -> Unread {
-        Unread { run: None, why: why.into() }
+        Unread {
+            run: None,
+            why: why.into(),
+        }
     }
 }
 
@@ -148,8 +151,7 @@ impl Ack {
     /// Whether the record still covers the red run `run`, created at `ran_ms`: the run it was made against, or one created within
     /// [`COVER_MS`] after it.
     fn covers(&self, run: u64, ran_ms: Option<u64>) -> bool {
-        self.run == Some(run)
-            || matches!((self.run_ms, ran_ms), (Some(a), Some(r)) if r >= a && r - a <= COVER_MS)
+        self.run == Some(run) || matches!((self.run_ms, ran_ms), (Some(a), Some(r)) if r >= a && r - a <= COVER_MS)
     }
 
     /// What the fix is called in a line: its branch, else its commit.
@@ -265,7 +267,11 @@ pub fn judge(
         Err(why) => {
             return nm(
                 Some(n.run),
-                format!("whether nightly run {} ({}) ran with this rule cannot be read ({why})", n.run, short(&n.sha)),
+                format!(
+                    "whether nightly run {} ({}) ran with this rule cannot be read ({why})",
+                    n.run,
+                    short(&n.sha)
+                ),
             );
         }
         Ok(false) => {
@@ -288,7 +294,10 @@ pub fn judge(
             Hold::NotMeasured(why) => nm(Some(n.run), why),
             other => other,
         },
-        Err(why) => nm(Some(n.run), format!("the fixes recorded for red nightly jobs cannot be read ({why})")),
+        Err(why) => nm(
+            Some(n.run),
+            format!("the fixes recorded for red nightly jobs cannot be read ({why})"),
+        ),
     }
 }
 

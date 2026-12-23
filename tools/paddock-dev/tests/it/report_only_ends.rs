@@ -44,13 +44,21 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
             let lines: Vec<&str> = text.lines().collect();
             for (i, l) in lines.iter().enumerate() {
                 if is_report_only_line(l) && !(i > 0 && lines[i - 1].trim_start().starts_with(MARKER)) {
-                    bad.push(format!("{}:{}: a report-only line with no `{MARKER}` marker above it", f.display(), i + 1));
+                    bad.push(format!(
+                        "{}:{}: a report-only line with no `{MARKER}` marker above it",
+                        f.display(),
+                        i + 1
+                    ));
                 }
             }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    assert!(markers.len() >= 7, "the markers were not found ({}): the scan sees nothing", markers.len());
+    assert!(
+        markers.len() >= 7,
+        "the markers were not found ({}): the scan sees nothing",
+        markers.len()
+    );
 }
 
 /// No `since` or `until` is later than the same marker's at the merge base with origin/main (a clone without it has nothing to compare).
@@ -61,8 +69,20 @@ fn no_report_only_date_is_moved_later_against_the_merge_base() {
         let o = std::process::Command::new("git").args(args).current_dir(&root).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    let Some(base) = git(&["merge-base", "HEAD", "origin/main"]).map(|b| b.trim().to_string()) else { return };
-    let listed = git(&["ls-tree", "-r", "--name-only", &base, "--", "tools/paddock-dev/src", "crates", "conformance/src/checks"]).unwrap_or_default();
+    let Some(base) = git(&["merge-base", "HEAD", "origin/main"]).map(|b| b.trim().to_string()) else {
+        return;
+    };
+    let listed = git(&[
+        "ls-tree",
+        "-r",
+        "--name-only",
+        &base,
+        "--",
+        "tools/paddock-dev/src",
+        "crates",
+        "conformance/src/checks",
+    ])
+    .unwrap_or_default();
     let files: Vec<(String, String)> = listed
         .lines()
         .filter(|f| f.ends_with(".rs") || f.ends_with(".mjs"))

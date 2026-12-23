@@ -158,7 +158,10 @@ fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
         Err(r) => Ok(r),
     }?;
     Ok(match late {
-        Some(text) => Report { text: format!("{}\n{text}", report.text), ..report },
+        Some(text) => Report {
+            text: format!("{}\n{text}", report.text),
+            ..report
+        },
         None => report,
     })
 }
@@ -179,7 +182,11 @@ fn file_overdue_markers(root: &std::path::Path) -> Option<String> {
     Some(format!(
         "{} report-only marker(s) past their end ({}): {}",
         late.len(),
-        if added == Some(true) { "filed as fix items" } else { "already filed" },
+        if added == Some(true) {
+            "filed as fix items"
+        } else {
+            "already filed"
+        },
         late.iter().map(|m| format!("{}:{}", m.file, m.line)).collect::<Vec<_>>().join(", ")
     ))
 }

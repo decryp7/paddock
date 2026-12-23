@@ -1,5 +1,5 @@
 //! What a finished scheduled run tested: the one answer every reader of a night or a weekly run asks before it says "green" ([`super::nightly_hold`],
-//! [`super::dispatch_guards::read_main`]). It is decided from what the run was meant to test and never from a list of job names to leave out:
+//! [`super::dispatch_guards::newest_night`]). It is decided from what the run was meant to test and never from a list of job names to leave out:
 //! each plan job that ran recorded its scope ([`crate::run_scope`]), and the jobs that scope expects either finished or did not. Gates, audits,
 //! caller rows and the jobs that run whatever the plan says are in no plan's selection, so they prove nothing here. A record that cannot be
 //! read is not measured (ER-33). For `weekly-apps.yml` the apps are the ones the workflow calls ci.yml for at the run's commit.

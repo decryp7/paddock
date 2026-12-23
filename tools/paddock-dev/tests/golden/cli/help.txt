@@ -1189,24 +1189,22 @@ Arguments:
   <WORKFLOW>  The workflow file in `.gitea/workflows` (`dyno-release.yml`)
 
 Options:
-      --json                      Write exactly one JSON object to standard output (errors included)
-      --ref <REF>                 The branch or tag to run it on
-      --trial <BRANCH>            The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
-      --onto <REF>                With --trial: merge onto this ref (for example `origin/train/2026-11-13-8`) instead of the open train
-      --trial-dir <DIR>           With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
-      --reland <REVERT>           With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
-      --activate <APPS>           With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
-      --input <KEY=VALUE>         A workflow input, `key=value` (repeat for more)
-      --max <DURATION>            The longest to wait for a busy runner, for example 30m. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
-      --interval <DURATION>       How often to look (default 15s)
-      --repo <REPO>               The repository [default: decryp7/paddock]
-      --server <SERVER>           The Gitea server [default: https://dev.decryptology.net]
-      --root <ROOT>               The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
-      --landing                   Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
-      --full-anyway <REASON>      Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
-      --red-main-anyway <REASON>  Coordinator override of the green-main guard: dispatch a train although main's nightly or push run is red in the foundation or an active app (a train that carries the fix). The reason is logged
-      --audits-anyway <REASON>    Coordinator override of the train-audits guard: dispatch a train although the repository-wide audits failed (or could not run) on its head. The reason is logged
-  -h, --help                      Print help
+      --json                  Write exactly one JSON object to standard output (errors included)
+      --ref <REF>             The branch or tag to run it on
+      --trial <BRANCH>        The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
+      --onto <REF>            With --trial: merge onto this ref (for example `origin/train/2026-11-13-8`) instead of the open train
+      --trial-dir <DIR>       With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
+      --reland <REVERT>       With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
+      --activate <APPS>       With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
+      --input <KEY=VALUE>     A workflow input, `key=value` (repeat for more)
+      --max <DURATION>        The longest to wait for a busy runner, for example 30m. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
+      --interval <DURATION>   How often to look (default 15s)
+      --repo <REPO>           The repository [default: decryp7/paddock]
+      --server <SERVER>       The Gitea server [default: https://dev.decryptology.net]
+      --root <ROOT>           The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
+      --landing               Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
+      --full-anyway <REASON>  Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
+  -h, --help                  Print help
 
 === ci trial-prune
 Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
@@ -1235,14 +1233,15 @@ Options:
 === ci nightly-ack
 Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
 
-Usage: dev ci nightly-ack [OPTIONS] <JOB>
+Usage: dev ci nightly-ack [OPTIONS] [JOB]
 
 Arguments:
-  <JOB>  The red job, as the nightly run names it (quote it: `"crate (windows-latest)"`)
+  [JOB]  The red job, as the nightly run names it (quote it: `"crate (windows-latest)"`). Not given with `--unmeasured`
 
 Options:
-      --fix-branch <FIX_BRANCH>  The pushed branch that fixes it (`refs/remotes/origin/<branch>` must exist: run `git fetch origin` after pushing). Its commit is what is recorded; the hold is lifted for the job until that commit is on main, and counts the job fixed then
       --json                     Write exactly one JSON object to standard output (errors included)
+      --unmeasured <WHY>         A night that cannot be judged (its run cannot be read, it ran before the rule, its records are unreadable) stops every landing with no other way out: this records WHY, for the run named by `--run` and for that run only (decision 932 of 2026-12-23). The record is logged here and read by the hold; a later night is judged again
+      --fix-branch <FIX_BRANCH>  The pushed branch that fixes it (`refs/remotes/origin/<branch>` must exist: run `git fetch origin` after pushing). Its commit is what is recorded; the hold is lifted for the job until that commit is on main, and counts the job fixed then
       --commit <COMMIT>          The fix's commit, for a fix that already landed and whose branch is gone (or to pin a branch's commit): the hold counts the job fixed once this commit is an ancestor of `origin/main`
       --run <RUN>                The nightly run (default: the newest finished scheduled nightly on main)
       --repo <REPO>              The repository [default: decryp7/paddock]

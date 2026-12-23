@@ -1471,8 +1471,8 @@ fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_nig
     assert!(why.contains("ran no test job"), "{why}");
     let n = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap();
     assert_eq!((n.run, n.red.len()), (10023, NIGHTLY_RED.len()));
-    let (night, _) = super::dispatch_guards::read_main(&mut client(&mut f)).unwrap();
-    assert_eq!(night.map(|n| n.id), Some(10023));
+    let night = super::dispatch_guards::newest_night(&mut client(&mut f), false).unwrap();
+    assert_eq!(night.map(|(r, _)| r.id), Some(10023));
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
@@ -1511,13 +1511,27 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
         Hold::Held { run, jobs, .. } => assert_eq!((run, jobs.len()), (10023, NIGHTLY_RED.len())),
         other => panic!("{other:?}"),
     }
-    let all: std::collections::BTreeMap<String, nightly_hold::Ack> =
-        n.red
-            .iter()
-            .map(|j| (j.job.clone(), nightly_hold::Ack { run: Some(n.run), ..nightly_hold::Ack::branch("fix/x") }))
-            .collect();
+    let all: std::collections::BTreeMap<String, nightly_hold::Ack> = n
+        .red
+        .iter()
+        .map(|j| {
+            (
+                j.job.clone(),
+                nightly_hold::Ack {
+                    run: Some(n.run),
+                    ..nightly_hold::Ack::branch("fix/x")
+                },
+            )
+        })
+        .collect();
     assert!(matches!(
-        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut || Ok(all.clone()), &mut |_, _| Ok(false), &mut || Ok(None)),
+        nightly_hold::judge(
+            Ok(Some(n.clone())),
+            &mut has_rule,
+            &mut || Ok(all.clone()),
+            &mut |_, _| Ok(false),
+            &mut || Ok(None)
+        ),
         Hold::Clear(_)
     ));
     // The fix items: one per red job, filed once.

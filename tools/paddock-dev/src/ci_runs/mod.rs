@@ -204,9 +204,7 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
             Ok(demos) => {
                 let mut http = CurlHttp;
                 let mut client = Client::new(&mut http, server, repo, &token);
-                let mut answered = |sha: &str| {
-                    dispatch_guards::answered_at_remote(&mut CurlHttp, server, repo, &token, sha, &apps, &demos)
-                };
+                let mut answered = |sha: &str| dispatch_guards::answered_at_remote(&mut CurlHttp, server, repo, &token, sha, &apps, &demos);
                 nightly_hold::latest_for_hold(&mut client, &apps, &mut answered)
             }
         },
