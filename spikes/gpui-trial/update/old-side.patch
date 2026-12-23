@@ -88,12 +88,12 @@ index 1549f9d842..e29fedda86 100644
 +            }
 +        };
 +        let run = || -> Result<(), String> {
-+            let mut updates = None;
++            let cell = std::cell::RefCell::new(None);
 +            until("the updater is installed", &|| {
-+                updates = app.try_state::<Arc<Updates>>().map(|u| u.inner().clone());
-+                updates.as_ref().map(|_| Ok(()))
++                *cell.borrow_mut() = app.try_state::<Arc<Updates>>().map(|u| u.inner().clone());
++                cell.borrow().is_some().then_some(Ok(()))
 +            })?;
-+            let updates = updates.ok_or("no updater")?;
++            let updates = cell.into_inner().ok_or("no updater")?;
 +            say("1 check");
 +            updates.start_check().map_err(|e| format!("check refused: {e:?}"))?;
 +            until("the check ends", &|| match updates.updater.status().phase {
