@@ -675,7 +675,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
-      # i18n:check and the publish dry run read the built package.
+      # i18n:check reads the built package.
       - name: Build the UI package
         env:
           ACTIONS_RUNTIME_TOKEN: ''

@@ -2,7 +2,8 @@
 # crates to the Gitea cargo registry `decryp7` in dependency order (versions the registry already has and crates still
 # marked as scaffolds are skipped), the npm packages (@decryp7/paddock-ui with all its entry points)
 # to the Gitea npm registry, then the Gitea release with notes. Nothing is ever published from a workstation;
-# `./dev packages publish` (or `cd ui && npm run release`) is the local dry run, and ci.yml runs it on every push.
+# `./dev packages publish` (or `cd ui && npm run release`) is the local dry run; `./dev gen check` runs it (`publish-dry-run`)
+# when a package's files changed. No CI job runs it on a push.
 #
 # The gates run again here on the tagged commit before anything is uploaded (a workflow cannot wait for ci.yml).
 # Secrets: DOCKER_USERNAME / DOCKER_PASSWORD (basic auth for both registries), the job token for the release. Only the `publish` job has

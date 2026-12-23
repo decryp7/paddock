@@ -377,8 +377,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and calls `app-release.yml`
     with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS verify
     (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
-    tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` have no
-    `gates` input (their `gates` job always runs and `bundle` needs it), so (a3) does not apply to them.
+    tag, so a dispatch never ran them with `gates` on or off. The demo apps have no release workflow (23 December 2026).
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule

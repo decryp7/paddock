@@ -7,8 +7,9 @@
 # branches and trains run by dispatch.
 # nightly.yml runs everything every night (the safety net for a wrong filter). There are no browser tests (decision 938 of
 # 2026-12-23): no job starts a browser to test a page; git keeps the specs at fec45d056d.
-# Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release); this
-# workflow ends with the publish dry run, so a tag never meets a packaging problem first.
+# Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release). This
+# workflow runs no publish dry run; the `publish-dry-run` generator check (docs/generators.toml, `./dev gen check`) runs it
+# locally when a package's files changed.
 #
 # Runner labels: ubuntu-latest (jobs in the shared paddock-ci image, ci-image/), windows-latest and macos-latest (host runners, tools used as
 # installed), as in Debrief and Pitwall.
@@ -51,7 +52,7 @@ on:
         description: "Rerun only what failed in this finished ci.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, and inside a job that failed only in nextest only its failed tests (./dev plan --since-run; ER-10). Passed jobs do not run; a full run before landing catches the rest."
         required: false
         default: ""
-  # nightly.yml: everything, with WebKit, for the foundation and the apps docs/ci-active-apps.toml has in the nightly; weekly-apps.yml: one app's legs (`app`).
+  # nightly.yml: everything, for the foundation and the apps docs/ci-active-apps.toml has in the nightly; weekly-apps.yml: one app's legs (`app`).
   workflow_call:
     inputs:
       webkit:
