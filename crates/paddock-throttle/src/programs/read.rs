@@ -292,13 +292,9 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
             break;
         }
         left -= size;
-        let step = if size > MAX_BYTES as u64 {
-            Err(format!("the file has {size} bytes, more than {MAX_BYTES}"))
-        } else {
-            std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| read_step(trace, span, &b))
-        };
+        let step = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| read_step(trace, span, &b));
         match step {
             Ok(step) => out.steps.push(step),
             Err(e) => out.refused.push(format!("{}: {e}", span.as_str())),
