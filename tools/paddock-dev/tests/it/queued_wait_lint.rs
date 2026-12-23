@@ -1,27 +1,27 @@
-//! One limit for one run (user decision 391, ER-12): code that puts a command behind `throttle` gives the limit to `throttle` (`--run-max`),
+//! One limit for one run (user decision 391, ER-12): code that puts a command behind `run` gives the limit to `run` (`--run-max`),
 //! which ends the command with everything it started and says so, and its own timeout is only the backstop. Two limits that race leave
-//! `throttle` killed and its command running.
-//! The builder is `throttle::bounded` (over `with_limits`).
+//! `run` killed and its command running.
+//! The builder is `run_step::bounded` (over `with_limits`).
 //!
-//! A function of `tools/paddock-dev/src` that (1) holds a throttle command (it resolves one with `throttle_prefix` or
-//! `throttle_command_for`, or takes it as a parameter named `heavy` or `throttle`) and (2) runs a command with a bounded runner
+//! A function of `tools/paddock-dev/src` that (1) holds a `run` command (it resolves one with `run_step::prefix`,
+//! or takes it as a parameter named `heavy` or `prefix`) and (2) runs a command with a bounded runner
 //! (`run_waited`, `run_waited_cancellable`, `run_bounded`) and (3) never calls a builder is a finding. Read with syn
-//! (ER-42). Lexical by design: a throttle command handed on under another name, or a bound set in another function, is not seen
+//! (ER-42). Lexical by design: a `run` command handed on under another name, or a bound set in another function, is not seen
 //! (the blind spot is the price of no list: ER-46). The member audits run it on the real tree (`.config/nextest.toml`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 use syn::visit::Visit;
 
-/// Names that resolve a throttle command.
-const RESOLVERS: &[&str] = &["throttle_prefix", "throttle_command_for"];
+/// Names that resolve a `run` command.
+const RESOLVERS: &[&str] = &["prefix"];
 /// Methods that put a command in front of a command line.
 const SPLICES: &[&str] = &["chain", "extend", "extend_from_slice", "into_iter"];
 /// Parameter names that carry one.
-const CARRIERS: &[&str] = &["heavy", "throttle"];
+const CARRIERS: &[&str] = &["heavy", "prefix"];
 /// Calls that bound a whole command by a timeout.
 const BOUNDED: &[&str] = &["run_waited", "run_waited_cancellable", "run_bounded"];
-/// The builders of the limits (`throttle.rs`).
+/// The builders of the limits (`run_step.rs`).
 const BUILDERS: &[&str] = &["with_limits", "bounded"];
 
 /// What one function does, by the names it calls.
@@ -58,7 +58,7 @@ impl Fns {
             syn::FnArg::Typed(t) => matches!(&*t.pat, syn::Pat::Ident(i) if CARRIERS.contains(&i.ident.to_string().as_str())),
             syn::FnArg::Receiver(_) => false,
         });
-        // A resolved throttle command is put in front of a command line (`chain`, `extend`); one used only to ask `throttle dir` is not.
+        // A resolved throttle command is put in front of a command line (`chain`, `extend`); one used only to ask `run dir` is not.
         let splices = body.methods.iter().any(|m| SPLICES.contains(&m.as_str()));
         let holds = carries || (splices && body.calls.iter().any(|c| RESOLVERS.contains(&c.as_str())));
         let bounded = body.calls.iter().any(|c| BOUNDED.contains(&c.as_str()));
@@ -106,35 +106,35 @@ fn scan(text: &str) -> Vec<(String, usize)> {
     f.found
 }
 
-/// Planted instances: the shape of `ci run --heavy` (a throttle command in `heavy`, the whole call bounded by the caller's own limit).
+/// Planted instances: the shape of an executor (a `run` command in `heavy`, the whole call bounded by the caller's own limit).
 const PLANTED: &str = r#"
 fn run_line(text: &str, heavy: &[String], max_secs: u64) -> i32 {
     let cmd = line_command(text, heavy);
     run_waited_cancellable(cmd, Duration::from_secs(max_secs), Sink::Inherit, stop)
 }
 fn resolves_itself(max: u64) {
-    let prefix = throttle_command_for(root, env, has, built, limit).unwrap();
+    let prefix = prefix(root, env).unwrap();
     let line: Vec<String> = prefix.into_iter().chain(args).collect();
     run_bounded(command_of(line), Limits::new(Duration::from_secs(max)));
 }
 "#;
 
-/// The same code given its limits by the one builder, a function that holds no throttle command, one that does not bound
+/// The same code given its limits by the one builder, a function that holds no `run` command, one that does not bound
 /// the call, and a test.
 const CLEAN: &str = r#"
 fn run_line(text: &str, heavy: &[String], max_secs: u64) -> i32 {
     let (heavy, limit) = bounded(heavy, Duration::from_secs(max_secs));
     run_waited_cancellable(line_command(text, &heavy), limit, Sink::Inherit, stop)
 }
-fn asks_throttle_dir(max: u64) {
-    let prefix = throttle_command_for(root, env, has, built, limit).unwrap();
+fn asks_run_dir(max: u64) {
+    let prefix = prefix(root, env).unwrap();
     run_bounded(command_of(prefix.first()), Limits::new(Duration::from_secs(max)));
 }
-fn no_throttle(max: u64) {
+fn no_run(max: u64) {
     run_bounded(command_of(x), Limits::new(Duration::from_secs(max)));
 }
 fn no_bound(heavy: &[String]) {
-    let _ = throttle_prefix(env, has);
+    let _ = prefix(root, env);
     spawn(heavy);
 }
 #[cfg(test)]
@@ -156,7 +156,7 @@ fn the_audit_catches_a_planted_instance_and_passes_the_builder() {
     assert_eq!(
         scan(CLEAN),
         Vec::<(String, usize)>::new(),
-        "the builder, no throttle, no bound and tests are clean"
+        "the builder, no `run`, no bound and tests are clean"
     );
 }
 
@@ -176,7 +176,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn no_code_bounds_a_throttle_command_by_its_own_timeout() {
+fn no_code_bounds_a_run_command_by_its_own_timeout() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     rust_files(&repo.join("tools/paddock-dev/src"), &mut files);
@@ -184,7 +184,7 @@ fn no_code_bounds_a_throttle_command_by_its_own_timeout() {
     let mut findings = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        // A file that never names a bounded runner or a throttle command cannot hold a finding: skip the parse.
+        // A file that never names a bounded runner or a `run` command cannot hold a finding: skip the parse.
         if !BOUNDED.iter().any(|b| text.contains(b)) {
             continue;
         }
@@ -197,7 +197,7 @@ fn no_code_bounds_a_throttle_command_by_its_own_timeout() {
     }
     assert!(
         findings.is_empty(),
-        "these functions bound a throttle command by their own timeout (decision 391): {findings:?}. Next: give the command its limits with \
-         `throttle::bounded` and the timeout that it returns."
+        "these functions bound a `run` command by their own timeout (decision 391): {findings:?}. Next: give the command its limits with \
+         `run_step::bounded` and the timeout that it returns."
     );
 }

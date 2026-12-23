@@ -297,7 +297,7 @@ fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
 }
 
 /// The known-commit shortcut skipped every row of a train tip that is on origin with a green CI run (the commit has a pass record, the
-/// remote lists it, CI is green): `text-audits`, `goldens`, the throttle tests and the rows CI never runs were never planned. A landable
+/// remote lists it, CI is green): `text-audits`, `goldens` and the rows CI never runs were never planned. A landable
 /// main push plans them: commit-lint ran, and `goldens`, which this fixture cannot read, is named not measured, so the push is refused.
 /// The control: the same commit pushed to a branch IS the known commit.
 #[test]
@@ -885,7 +885,7 @@ fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
 }
 
 /// A push to main needs main's guard and the rows CI does not run; the rows the landing check already passed on that exact commit are
-/// not run again, the ones it did not pass (the host tests of `tests tools/throttle`) still are.
+/// not run again, the ones it did not pass (the host tests of `tests tools/x`) still are.
 #[test]
 fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
     use known::Scope;

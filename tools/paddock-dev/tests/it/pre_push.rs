@@ -27,9 +27,9 @@ fn fake_bin(dir: &Path, answer: Actions) -> String {
     format!("{}:/usr/bin:/bin", dir.display())
 }
 
-/// The fake cargo runs without the machine-wide slot: `PADDOCK_THROTTLE=off`, as a machine only its user uses would set it.
+/// The fake cargo runs by itself, without `run` before it.
 fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
-    dev_heavy(path, args, Some("off"), true)
+    dev_with(path, args, Some("off"))
 }
 
 /// The state folder of a run whose `PATH` starts with the test's own folder `path`.
@@ -37,8 +37,13 @@ fn state_of(path: &str) -> String {
     path.split(':').next().unwrap_or("/nonexistent").to_string() + "/state"
 }
 
+/// The dev-targets folder of such a run.
+fn dev_targets_of(path: &str) -> String {
+    path.split(':').next().unwrap_or("/nonexistent").to_string() + "/dev-targets"
+}
+
 #[allow(clippy::disallowed_methods)]
-fn dev_heavy(path: &str, args: &[&str], heavy: Option<&str>, test_off: bool) -> (i32, String, String) {
+fn dev_with(path: &str, args: &[&str], before: Option<&str>) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = crate::dev_bin::command()
         .args(["check", "--pre-push", "--base", "HEAD", "--files", CHANGE])
@@ -50,13 +55,13 @@ fn dev_heavy(path: &str, args: &[&str], heavy: Option<&str>, test_off: bool) -> 
         // must not depend on the build folder the agent that runs it exports.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env_remove("PADDOCK_THROTTLE")
-        .envs(heavy.map(|h| ("PADDOCK_THROTTLE", h)))
-        .envs(test_off.then_some(("PADDOCK_TEST_THROTTLE_OFF", "1")))
+        .envs(before.map(|b| ("PADDOCK_STAND_IN_RUN", b)))
+        // What `run` keeps goes into the test's own folder.
+        .env("PADDOCK_DEV_TARGETS", dev_targets_of(path))
         // Its own state folder (logs, history, build-folder locks): the repository's is shared by every worktree and held by real gates,
         // and a test that took a lock there waited for them for 900 s (train aa member 6, 2026-11-28; ER-14, ER-51).
         .env("PADDOCK_PREPUSH_STATE", state_of(path))
-        // An empty cache: the heavy tool is built (by the fake cargo, which builds nothing) and never taken from the user's.
+        // An empty cache, never the user's.
         .env(
             "PADDOCK_DEV_HOME",
             path.split(':').next().unwrap_or("/nonexistent").to_string() + "/home",
@@ -164,39 +169,46 @@ fn tree_a_run_takes_its_build_folder_lock_in_the_state_folder_it_was_given() {
     assert!(state.join("logs").is_dir(), "no gate logs in {}", state.display());
 }
 
+/// A compile goes through this program's own `run`, which nobody has to install: the row passes and its run log is there, with the command,
+/// what it printed and how it ended.
 #[test]
-fn tree_when_heavy_cannot_be_built_the_compiles_are_not_measured_exit_6_never_a_pass() {
+fn tree_a_compile_row_goes_through_the_programs_own_run_and_leaves_a_run_log() {
     let d = tempfile::tempdir().unwrap();
-    let path = fake_bin(d.path(), Actions::new());
-    let (code, out, err) = dev_heavy(&path, &["--only", "clippy"], None, false);
-    assert_eq!(code, 6, "{err}{out}");
-    assert!(
-        out.contains("NOT MEASURED  clippy crates") && out.contains("no `throttle`"),
-        "{out}"
-    );
-    assert!(!out.contains("ok            clippy"), "{out}");
-}
-
-#[test]
-fn tree_heavy_off_without_the_test_variable_is_an_override_and_not_measured() {
-    let d = tempfile::tempdir().unwrap();
-    let path = fake_bin(d.path(), Actions::new());
-    let (code, out, err) = dev_heavy(&path, &["--only", "clippy"], Some("off"), false);
-    assert_eq!(code, 6, "{err}{out}");
-    assert!(out.starts_with("OVERRIDE SET") || out.contains("\nOVERRIDE SET"), "{out}");
-    assert!(out.contains("NOT MEASURED  clippy crates"), "{out}");
+    let path = fake_bin(d.path(), Actions::new().stdout("compiled by the fake\n"));
+    let (code, out, err) = dev_with(&path, &["--only", "clippy"], None);
+    assert_eq!(code, 0, "{err}{out}");
+    let runs = std::path::PathBuf::from(dev_targets_of(&path)).join("runs");
+    let mut logs = Vec::new();
+    for step in std::fs::read_dir(&runs)
+        .unwrap_or_else(|e| panic!("{}: {e}\n{out}", runs.display()))
+        .flatten()
+    {
+        for f in std::fs::read_dir(step.path()).into_iter().flatten().flatten() {
+            if f.path().extension().is_some_and(|x| x == "log") {
+                logs.push(std::fs::read_to_string(f.path()).unwrap());
+            }
+        }
+    }
+    let ended = |l: &&String| l.contains("compiled by the fake") && l.trim_end().lines().last().is_some_and(|l| l.contains("run-end"));
+    assert!(logs.iter().any(|l| ended(&l)), "{logs:?}");
 }
 
 /// Every name a run of `./dev` started by a test may carry (ADR 0100): what the process builder lists, plus this file's own
-/// named additions (`PADDOCK_DEV_HOME`, `PADDOCK_THROTTLE`, `PADDOCK_TEST_THROTTLE_OFF`, `ENGINEERING_RULES`, and the sccache switch every
+/// named additions (`PADDOCK_DEV_HOME`, `PADDOCK_DEV_TARGETS`, `ENGINEERING_RULES`, and the sccache switch every
 /// started `./dev` carries through `dev_bin::command`) and what `dev` itself sets for its gates (`CARGO_BUILD_JOBS`).
 fn listed(name: &str) -> bool {
     const NAMED: &[&str] = &[
         crate::dev_bin::OFF.0,
         "PADDOCK_DEV_HOME",
         "PADDOCK_PREPUSH_STATE",
-        "PADDOCK_THROTTLE",
-        "PADDOCK_TEST_THROTTLE_OFF",
+        "PADDOCK_DEV_TARGETS",
+        // What `run` hands the command.
+        // macOS sets it itself in a program that uses its text or system services, as `run` does.
+        "__CF_USER_TEXT_ENCODING",
+        "DEVKIT_RUN_ID",
+        "DEVKIT_RUN_HELD",
+        "DEVKIT_RUN_ROW",
+        "DEVKIT_RUN_END_FILE",
         "ENGINEERING_RULES",
         "CARGO_BUILD_JOBS",
         "PWD",
@@ -228,11 +240,10 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
     env.set("PADDOCK_ENV_CANARY", "1");
     let envlog = d.path().join("envlog");
     let path = fake_bin(d.path(), Actions::new().appends_with(&envlog.display().to_string(), "{environ}\n"));
-    let (code, out, err) = dev_heavy(&path, &["--only", "fmt,clippy"], None, false);
-    // Not vacuous: fmt ran (the fake cargo logged its environment) and clippy, which needs a slot tool, is NOT MEASURED because the
-    // machine's heavy.sh was not found (exit 6), instead of running through it.
-    assert_eq!(code, 6, "{err}{out}");
-    assert!(out.contains("NOT MEASURED  clippy crates"), "{out}");
+    let (code, out, err) = dev_with(&path, &["--only", "fmt,clippy"], None);
+    // Not vacuous: fmt and clippy ran (the fake cargo logged their environment), and the compile went through this program's own `run`.
+    assert_eq!(code, 0, "{err}{out}");
+    assert!(out.contains("ok            clippy crates"), "{out}");
     let seen = std::fs::read_to_string(&envlog).expect("the fake cargo never ran, so no environment was checked");
     assert!(
         seen.lines().any(|l| l.starts_with("PATH=")),

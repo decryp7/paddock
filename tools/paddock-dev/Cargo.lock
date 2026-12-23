@@ -2420,11 +2420,13 @@ name = "paddock-run"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "ctrlc",
  "libc",
  "paddock-env",
  "paddock-proc",
  "paddock-workspace-hack",
  "serde_json",
+ "signal-hook",
  "sysinfo",
  "windows-sys 0.61.2",
 ]

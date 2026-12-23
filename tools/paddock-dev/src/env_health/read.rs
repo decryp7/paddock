@@ -1,7 +1,7 @@
 //! The one reader of the machine's resources (ER-22): disk, load and CPU, memory and swap, the open-file limit, the sccache server.
 //!
 //! `./dev health`, `./dev load`, the disk self-clean and `./dev disk` all read the machine through these functions, never through a
-//! `df`, `sysctl` or `/proc` call of their own. Load, idle share and memory come from throttle's own reader
+//! `df`, `sysctl` or `/proc` call of their own. Load, idle share and memory come from `run`'s own reader
 //! ([`paddock_run::machine::SysLoad`]). A figure the platform cannot give is an `Err` with the cause, never a guess (ER-33).
 
 use paddock_ci_config::settings::PADDOCK_DF;
@@ -62,7 +62,7 @@ pub trait Machine {
     fn read(&self, disk_path: &Path) -> Reading;
 }
 
-/// The real machine, read through throttle's reader and the platform's own calls.
+/// The real machine, read through `run`'s reader and the platform's own calls.
 pub struct RealMachine<'a> {
     /// The process environment (the `df` program and the sccache port are read from it).
     pub env: &'a HashMap<String, String>,
@@ -119,7 +119,7 @@ pub fn df_program(env: &HashMap<String, String>) -> &str {
     env.get(PADDOCK_DF.name).filter(|v| !v.is_empty()).map_or("df", String::as_str)
 }
 
-/// The 1- and 5-minute load average (throttle's reader).
+/// The 1- and 5-minute load average (`run`'s reader).
 pub fn load_average() -> Result<(f64, f64), String> {
     SysLoad::default()
         .load()

@@ -1,8 +1,7 @@
-//! The queue status channel: a caller that wraps a command whose children may queue for a slot (the push gate's `./dev gen check` row)
-//! names a file in `THROTTLE_STATUS_FILE`, and every `throttle` run below it appends one JSON line per event to it: queued, admitted,
-//! done. The caller reads the file with [`read`] and so tells a child that waits for a slot ("waiting", never stuck) from one that is
-//! silent while it runs, and splits the queue seconds from the run seconds, with no text of the run log parsed (ER-42: the one
-//! declared format, written and read here, ER-22).
+//! The status file: a caller that wraps a command whose children go through `run` (a push gate's row) names it in `DEVKIT_RUN_STATUS_FILE`,
+//! and every `run` below it appends one JSON line per event: queued, admitted, done. The caller reads it with [`read`] and splits a row's own
+//! time by step, with no text of a run log parsed (ER-42: the one declared format, written and read here, ER-22). Every step starts at once
+//! now, so `queued_secs` is 0; an older tree's `run` still queues, and the reader understands both.
 //!
 //! A line is `{"event":"queued","id":..,"agent":..,"at_ms":..}`, `{"event":"admitted","id":..,"queued_secs":..,"at_ms":..}` or
 //! `{"event":"done","id":..,"ran_secs":..,"code":..,"at_ms":..}`; `at_ms` is the wall clock in milliseconds since the epoch. A line
@@ -14,8 +13,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-/// The variable that names the status file: set by the caller for one row, read by every `throttle run` below it.
-pub const STATUS_FILE_VAR: &str = "THROTTLE_STATUS_FILE";
+/// The variable that names the status file: set by the caller for one row, read by every `run` below it.
+pub const STATUS_FILE_VAR: &str = "DEVKIT_RUN_STATUS_FILE";
 
 /// One event of one run (`id` is the run's: its pid and agent name, so two runs never share one).
 #[derive(Debug, Clone, PartialEq)]
@@ -389,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_waiter_without_a_throttle_record_keeps_waiting() {
+    fn a_live_waiter_without_a_record_keeps_waiting() {
         let mut seen = BTreeMap::new();
         let text = queued("7-gen", 1_000).line() + "\n" + &queued("8-gen", 1_000).line() + "\n";
         let mut s = Summary::of(&text);

@@ -27,6 +27,8 @@ pub(crate) struct Io<'a> {
     pub(crate) err: &'a mut dyn Write,
     /// `--json` was given.
     pub(crate) json: bool,
+    /// The command line as it was typed, without the program: for a command that takes another command's line, whose `--` clap leaves out.
+    pub(crate) args: &'a [String],
 }
 
 // `Command`, one variant per module of this folder, and `Command::run` are written by build.rs from the file names.
@@ -60,6 +62,7 @@ mod probe;
 mod queue;
 mod roadmap;
 mod rules;
+mod run;
 mod runs;
 mod sccache;
 mod self_;
@@ -67,7 +70,6 @@ mod setup;
 mod start_check;
 mod svg_drift;
 mod throttle;
-mod throttle_install;
 mod wait;
 mod worktree;
 // generated-mods:end

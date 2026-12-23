@@ -164,7 +164,13 @@ impl Register {
 /// A scan of the source tree: the files that match a marker, repository-relative with `/`.
 pub fn marker_files(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
-    for top in ["tools/paddock-dev/src", "tools/throttle/src", "scripts", "tools", "conformance/ci"] {
+    for top in [
+        "tools/paddock-dev/src",
+        "crates/paddock-run/src",
+        "scripts",
+        "tools",
+        "conformance/ci",
+    ] {
         walk(&root.join(top), root, &mut found);
     }
     let dev = root.join("dev");

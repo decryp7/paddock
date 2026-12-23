@@ -35,8 +35,8 @@ pub const PASS: &[&str] = &[
     "RUSTC_WRAPPER",
     "DOCKER*",
     "PADDOCK_*",
-    // The marker of the `throttle` step this process runs in: a row's own `throttle run` is a part of it and no step of its own.
-    "THROTTLE_HELD",
+    // The marker of the step this process runs in: a row's own `run` is a part of it and no step of its own.
+    paddock_run::runner::HELD_VAR,
     "XWIN_*",
     "SCCACHE_*",
     "NODE_*",
@@ -124,13 +124,13 @@ mod tests {
     use crate::ci_tool::ToolCall;
     use std::collections::HashMap;
 
-    /// The marker of a step reaches a row's own `throttle run`; another `THROTTLE_` variable of the caller does not.
+    /// The marker of a step reaches a row's own `run`; another `DEVKIT_RUN_` variable of the caller does not.
     #[test]
-    fn the_marker_of_a_step_passes_to_a_child_and_an_unlisted_throttle_variable_does_not() {
-        let parent: HashMap<String, String> = [("THROTTLE_HELD", "r:4242"), ("THROTTLE_OTHER", "9")]
+    fn the_marker_of_a_step_passes_to_a_child_and_an_unlisted_variable_does_not() {
+        let parent: HashMap<String, String> = [("DEVKIT_RUN_HELD", "r:4242"), ("DEVKIT_RUN_OTHER", "9")]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into();
         let child = ToolCall::new("x").pass(PASS.iter().copied()).child_env(&parent);
-        assert_eq!(child, [("THROTTLE_HELD".to_string(), "r:4242".to_string())]);
+        assert_eq!(child, [("DEVKIT_RUN_HELD".to_string(), "r:4242".to_string())]);
     }
 }

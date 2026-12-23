@@ -26,7 +26,7 @@ fn every_line_is_clef_with_the_run_id_as_session_id() {
         );
         assert!(v["@m"].is_string() && v["SourceContext"].is_string(), "{l}");
         assert_eq!(v["SessionId"], "run-11", "{l}");
-        assert_eq!(v["Application"], "throttle");
+        assert_eq!(v["Application"], "run");
         assert_eq!(v["ProcessId"], 11);
     }
     // and the same lines are in the file

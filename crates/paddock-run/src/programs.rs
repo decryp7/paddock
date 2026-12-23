@@ -190,7 +190,7 @@ words! {
         /// Processor time over the limit with no output, reading or writing.
         Spin = "spin",
         /// Silent for longer than the limit, and proven to wait for a lock. A proof is one of two things that still hold at the look:
-        /// throttle's own status says that the program waits in its queue, or the last thing the program printed is cargo's line
+        /// `run`'s own status says that the program waits in its queue, or the last thing the program printed is cargo's line
         /// "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason
         /// to end the program: the job's own limit ends a wait that never does.
         Waiting = "waiting",

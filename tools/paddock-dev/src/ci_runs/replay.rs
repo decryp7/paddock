@@ -263,7 +263,7 @@ const SHAPES: &[Shape] = &[
         on_landing: V::FixItems(9329, "the_queue_model_has_no_wait_cycle"),
         reuse: None,
         trial: None,
-        why: "train aa before its fix (landing run, smoke icons): a FLAKY paddock-run test; with nothing touched it is a fix item and the landing is green; the grade on a real plan is the test below",
+        why: "train aa before its fix (landing run, smoke icons): a FLAKY paddock-throttle test; with nothing touched it is a fix item and the landing is green; the grade on a real plan is the test below",
     },
     Shape {
         name: "flaky-ci-header-reach",
@@ -2090,10 +2090,10 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
     let expected = crate::run_scope::read(&plan_log).unwrap().unwrap().expected;
     // The plan the planner makes for train aa's diff (`./dev plan e7e278361 f59145624`, recorded as plan-9329.json): crates is
     // `packageGraded` (ci.yml's plan job and upload steps), and `gradePackages` holds paddock-ci-config alone: the manifests that gained
-    // `test-reads = []` (paddock-run's among them) changed metadata only.
+    // `test-reads = []` (paddock-throttle's among them) changed metadata only.
     let recorded: Value = serde_json::from_slice(&std::fs::read(dir.join("plan-9329.json")).unwrap()).unwrap();
     assert_eq!(recorded["gradePackages"]["crates"], json!(["paddock-ci-config"]), "{recorded}");
-    let members: std::collections::BTreeSet<String> = ["paddock-ci-config", "paddock-run", "paddock-slots"].map(String::from).into();
+    let members: std::collections::BTreeSet<String> = ["paddock-ci-config", "paddock-throttle", "paddock-slots"].map(String::from).into();
     let grade = |plan: Value| {
         let mut t = Touched::from_plan(&plan);
         t.members = [("crates".to_string(), members.clone())].into();
@@ -2110,11 +2110,11 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
         panic!("a fix item expected")
     };
     assert!(items[0].test.contains("the_queue_model_has_no_wait_cycle"), "{:?}", items[0]);
-    // Control: a real change to paddock-run (code, so in `gradePackages`) still blocks.
-    let r = grade(with_crates(json!(["paddock-ci-config", "paddock-run"]), "gradePackages"));
+    // Control: a real change to paddock-throttle (code, so in `gradePackages`) still blocks.
+    let r = grade(with_crates(json!(["paddock-ci-config", "paddock-throttle"]), "gradePackages"));
     assert!(matches!(&r, GradedResult::Red(why) if why.contains("touched code")), "{r:?}");
     // Control: the same plan read the old way (manifest-only crates in `packages`, as an older recording has no `gradePackages`) blocks.
-    let mut old = with_crates(json!(["paddock-ci-config", "paddock-run"]), "packages");
+    let mut old = with_crates(json!(["paddock-ci-config", "paddock-throttle"]), "packages");
     old.as_object_mut().unwrap().remove("gradePackages");
     let r = grade(old);
     assert!(matches!(&r, GradedResult::Red(why) if why.contains("touched code")), "{r:?}");

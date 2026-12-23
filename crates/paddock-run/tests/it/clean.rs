@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
-const RUNS: &str = "PADDOCK_THROTTLE_TEST_RUNS";
+const RUNS: &str = "PADDOCK_DEVKIT_RUN_TEST_RUNS";
 
 /// The other process: opens a log and holds it until its input ends, as it does when the test is over in any way.
 #[test]

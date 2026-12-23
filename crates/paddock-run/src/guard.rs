@@ -1,5 +1,5 @@
-//! The home guard (ER-14, from heavy.sh): a command whose build folder would land inside the home folder is refused (exit 2,
-//! nothing run, no slot taken). The folder comes from `CARGO_TARGET_DIR`, `--target-dir <d>`, `--target-dir=<d>` and
+//! The home guard (ER-14): a command whose build folder would land inside the home folder is refused (exit 78,
+//! nothing run). The folder comes from `CARGO_TARGET_DIR`, `--target-dir <d>`, `--target-dir=<d>` and
 //! `--config build.target-dir=<d>`. Relative paths resolve against the current folder; symlinks of existing folders are followed.
 
 use std::path::{Path, PathBuf};

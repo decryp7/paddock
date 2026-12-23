@@ -27,13 +27,13 @@ id = "no-dev-pipe"
 kind = "pipe-into"
 tool = "dev"
 into = ["tail", "head", "less"]
-reason = "`./dev` output is never piped to `tail`, `head` or `less`: throttle writes the whole output to a run log and prints that log path first (and a summary line last); the pipe throws away what you then need."
-instead = "Run the command alone (or with `> file 2>&1`), then read the run log file that throttle printed. To wait on a job use the bounded `./dev wait --max <duration>`."
+reason = "`./dev` output is never piped to `tail`, `head` or `less`: `run` writes the whole output to a run log and prints that log path first (and a summary line last); the pipe throws away what you then need."
+instead = "Run the command alone (or with `> file 2>&1`), then read the run log file that `run` printed. To wait on a job use the bounded `./dev wait --max <duration>`."
 
 [[rule]]
 id = "no-dev-timeout"
 kind = "wrapped-by"
 tool = "dev"
 wrappers = ["timeout", "gtimeout"]
-reason = "`./dev` is never wrapped in `timeout`: an outer timeout ends throttle and orphans the command it started."
-instead = "Run `./dev ...` alone; throttle prints its run log path (read that file), `--stall S` ends a hung command, and `./dev wait --max <duration>` is the bounded wait."
+reason = "`./dev` is never wrapped in `timeout`: an outer timeout ends `run` and orphans the command it started."
+instead = "Run `./dev ...` alone; `run` prints its run log path (read that file), `--stall S` ends a hung command, and `./dev wait --max <duration>` is the bounded wait."

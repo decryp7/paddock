@@ -6,7 +6,7 @@ use crate::procutil::*;
 
 /// A holder that writes `<out>.started.<name>` as soon as it runs, then waits for the flag like [`HOLD`].
 fn marked_hold<'a>(name: &'a str, flag: &'a str, out: &'a str, script: &'a str) -> Vec<&'a str> {
-    vec!["run", name, "--", "sh", "-c", script, flag, out, name]
+    vec![name, "--", "sh", "-c", script, flag, out, name]
 }
 
 /// How many steps have written their marker (the world's folder, beside the flag).
@@ -30,7 +30,9 @@ fn three_steps_overlap() {
     let (flag, out) = (w.flag(), w.path("out"));
     let (flag, out) = (flag.to_str().unwrap(), out.to_str().unwrap());
     let sc = script();
-    let mut g: Vec<_> = ["A", "B", "C"].map(|n| throttle(&w, &marked_hold(n, flag, out, &sc))).into();
+    let mut g: Vec<_> = ["A", "B", "C"]
+        .map(|n| run(&w, &marked_hold(n, flag, out, &sc)))
+        .into();
     wait_until("all three started", || started(&w) == 3);
     assert_eq!(w.running(), 3);
     w.release();
@@ -42,7 +44,11 @@ fn three_steps_overlap() {
 #[test]
 fn a_stalled_step_is_ended() {
     let w = World::new();
-    let (code, _o, e) = heavy_out(&w, &["run", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
+    let (code, _o, e) = run_out(
+        &w,
+        &["--stall", "2", "H", "--", "sh", "-c", "sleep 60"],
+        &[],
+    );
     assert_eq!(code, 81, "{e}");
     assert!(e.contains("hung: no output, CPU or I/O for 2 s"), "{e}");
 }
@@ -51,14 +57,17 @@ fn a_stalled_step_is_ended() {
 fn the_lines_say_no_queue_and_the_status_file_keeps_its_events() {
     let w = World::new();
     let status = w.path("status.jsonl");
-    let (code, _o, e) = heavy_out(
+    let (code, _o, e) = run_out(
         &w,
-        &["run", "S", "--", "sh", "-c", "exit 0"],
-        &[("THROTTLE_STATUS_FILE", status.to_str().unwrap())],
+        &["S", "--", "sh", "-c", "exit 0"],
+        &[("DEVKIT_RUN_STATUS_FILE", status.to_str().unwrap())],
     );
     assert_eq!(code, 0, "{e}");
     assert!(e.contains("S starts at once (no queue)"), "{e}");
-    assert!(!e.contains("waited") && !e.contains("holds the lock"), "{e}");
+    assert!(
+        !e.contains("waited") && !e.contains("holds the lock"),
+        "{e}"
+    );
     let text = w.read(&status);
     let events: Vec<&str> = ["queued", "admitted", "done"]
         .into_iter()
@@ -71,7 +80,6 @@ fn the_lines_say_no_queue_and_the_status_file_keeps_its_events() {
 fn a_step_is_given_no_thread_or_job_number_and_the_caller_keeps_its_own() {
     let w = World::new();
     let probe = [
-        "run",
         "J",
         "--",
         "sh",
@@ -79,7 +87,7 @@ fn a_step_is_given_no_thread_or_job_number_and_the_caller_keeps_its_own() {
         "echo jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset}",
     ];
     {
-        let (code, o, e) = heavy_out(
+        let (code, o, e) = run_out(
             &w,
             &probe,
             &[
@@ -92,7 +100,7 @@ fn a_step_is_given_no_thread_or_job_number_and_the_caller_keeps_its_own() {
         assert!(o.contains("jobs=unset nextest=unset rust=unset"), "{o}");
     }
     // The caller's own variable still reaches the command (ER-47).
-    let (code, o, e) = heavy_out(
+    let (code, o, e) = run_out(
         &w,
         &probe,
         &[
@@ -110,13 +118,17 @@ fn the_end_file_tells_a_caller_how_the_run_ended_without_any_queue_line() {
     use paddock_run::capture::read_end_of;
     let w = World::new();
     let end = w.path("end.json");
-    let envs = [("THROTTLE_END_FILE", end.to_str().unwrap())];
-    let (code, _o, e) = heavy_out(&w, &["run", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &envs);
+    let envs = [("DEVKIT_RUN_END_FILE", end.to_str().unwrap())];
+    let (code, _o, e) = run_out(
+        &w,
+        &["--stall", "2", "H", "--", "sh", "-c", "sleep 60"],
+        &envs,
+    );
     assert_eq!(code, 81, "{e}");
     assert!(!e.contains("timing queued"), "no queue line to read: {e}");
     let r = read_end_of(&end).expect("the end record");
     assert!(r.hung && r.exit == 81, "{r:?}");
-    let (code, _o, e) = heavy_out(&w, &["run", "R", "--", "sh", "-c", "exit 3"], &envs);
+    let (code, _o, e) = run_out(&w, &["R", "--", "sh", "-c", "exit 3"], &envs);
     assert_eq!(code, 3, "{e}");
     let r = read_end_of(&end).expect("the end record of the second run");
     assert!(!r.hung && r.exit == 3, "{r:?}");

@@ -356,7 +356,7 @@ fn the_limit_follows_the_cost_class() {
     assert!(run::limit(Cost::Fast) < run::limit(Cost::Heavy));
 }
 
-/// `Real` with a fake `throttle` (the machine-wide slot) and a fake `cargo` (records what it was started with).
+/// `Real` with a fake `run` (the machine-wide slot) and a fake `cargo` (records what it was started with).
 #[cfg(unix)]
 mod real {
     use super::super::registry::Cost;
@@ -388,7 +388,7 @@ mod real {
             ))
             .install()
             .unwrap();
-        StandIn::new(&bin, "fake-throttle").answers(heavy).install().unwrap();
+        StandIn::new(&bin, "fake-run").answers(heavy).install().unwrap();
         Fixture { dir, repo, builds }
     }
 
@@ -396,8 +396,8 @@ mod real {
         HashMap::from([
             ("PATH".to_string(), format!("{}:/usr/bin:/bin", f.dir.path().join("bin").display())),
             (
-                "PADDOCK_THROTTLE".to_string(),
-                f.dir.path().join("bin/fake-throttle").display().to_string(),
+                "PADDOCK_STAND_IN_RUN".to_string(),
+                f.dir.path().join("bin/fake-run").display().to_string(),
             ),
             ("PADDOCK_DEV_TARGET_DIR".to_string(), f.builds.display().to_string()),
         ])
@@ -496,11 +496,11 @@ mod real {
         );
     }
 
-    /// The fake takes `run [--high] gen -- <command>` and records what it was given before the command.
+    /// The fake takes `run gen -- <command>` and records what it was given before the command.
     fn recording_slot(f: &Fixture) -> HashMap<String, String> {
         let mut e = env(f);
-        let t = f.dir.path().join("bin/fake-throttle").display().to_string();
-        e.insert("PADDOCK_THROTTLE".into(), format!("{t} run gen --"));
+        let t = f.dir.path().join("bin/fake-run").display().to_string();
+        e.insert("PADDOCK_STAND_IN_RUN".into(), format!("{t} run gen --"));
         e
     }
 
@@ -553,45 +553,45 @@ mod real {
         assert_eq!(ran, Ran::TimedOut);
     }
 
-    /// The guard is throttle's to keep; the process bound is only its backstop, so a throttle that is slow to end does not make a timeout.
+    /// The guard is `run`'s to keep; the process bound is only its backstop, so a `run` that is slow to end does not make a timeout.
     #[test]
-    fn the_guard_of_a_heavy_entry_is_throttles_run_limit() {
+    fn the_guard_of_a_heavy_entry_is_the_limit_of_run() {
         let f = fixture(
             Actions::new()
-                .appends_with("{dir}/../throttle-args", "{args}\n")
+                .appends_with("{dir}/../run-args", "{args}\n")
                 .sleeps(Duration::from_secs(3))
                 .execs(&Exec::call_arguments().after("--")),
         );
         let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
         let ran = real.run(&f.repo, &argv(), Duration::from_secs(1), &spec());
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
-        let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
+        let given = std::fs::read_to_string(f.dir.path().join("run-args")).unwrap();
         assert!(given.contains("run --run-max 1 gen --"), "{given}");
     }
 
-    /// The other side: a heavy generator that runs longer than its guard is ended by `throttle`'s run limit (exit 80) and is a timeout,
+    /// The other side: a heavy generator that runs longer than its guard is ended by `run`'s run limit (exit 80) and is a timeout,
     /// never drift and never a pass.
     #[test]
     fn a_heavy_entry_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
         let f = fixture(
             Actions::new()
-                .stderr("throttle: run limit: the command ran 1 s; ending it and everything it started")
+                .stderr("run: run limit: the command ran 1 s; ending it and everything it started")
                 .exit(80),
         );
         let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
         assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
-        // Positive control: the same status from a fast entry (no throttle in front of it) is the check's own exit.
+        // Positive control: the same status from a fast entry (no `run` in front of it) is the check's own exit.
         let out = paddock_proc::Output {
             outcome: paddock_proc::Outcome::Exited(exit_status(80)),
             stdout: Vec::new(),
-            stderr: b"throttle: run limit: the command ran 1 s; ending it and everything it started\n".to_vec(),
+            stderr: b"run: run limit: the command ran 1 s; ending it and everything it started\n".to_vec(),
             truncated: false,
         };
         assert!(matches!(ran_from(&out, false), Ran::Exited { code: Some(80), .. }));
         assert_eq!(ran_from(&out, true), Ran::TimedOut);
     }
 
-    /// A wrapper that is not our `throttle` cannot tell its wait from its run, so the guard bounds it from its start (as before).
+    /// A wrapper that is not our `run` cannot tell its wait from its run, so the guard bounds it from its start (as before).
     #[test]
     fn a_foreign_slot_wrapper_is_still_bounded_from_its_start() {
         let f = fixture(Actions::new().sleeps(Duration::from_secs(30)).execs(&Exec::call_arguments()));
@@ -667,11 +667,11 @@ mod real {
     }
 
     #[test]
-    fn throttle_refusing_to_start_is_not_the_checks_verdict() {
+    fn run_refusing_to_start_is_not_the_checks_verdict() {
         let f = fixture(
             Actions::new()
-                .stderr("throttle 0.1 (macos) exit 0x4b: the state folder is on a network volume. Next: x")
-                .exit(75),
+                .stderr("run: run 0.1.0 (macos) exit 0x0000004E: refused: the build folder is inside the home folder. Next: x")
+                .exit(78),
         );
         let real = Real::with(&f.repo, env(&f), Vec::new());
         let ran = real.run(
@@ -684,7 +684,7 @@ mod real {
             },
         );
         assert!(
-            matches!(ran, Ran::Unavailable(ref w) if w.contains("throttle did not start it")),
+            matches!(ran, Ran::Unavailable(ref w) if w.contains("`run` did not start it")),
             "{ran:?}"
         );
     }

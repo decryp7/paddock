@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_throttle");
+pub const BIN: &str = env!("CARGO_BIN_EXE_run");
 /// Every wait in the tests is bounded by the shared hang detector (user decision 711).
 pub use paddock_testkit::HANG_GUARD;
 
@@ -65,7 +65,11 @@ impl Drop for World {
         for id in &left {
             paddock_proc::end(*id);
         }
-        let msg = format!("test left {} process(es) running that mention {}", left.len(), dir.display());
+        let msg = format!(
+            "test left {} process(es) running that mention {}",
+            left.len(),
+            dir.display()
+        );
         if std::thread::panicking() {
             eprintln!("{msg}");
         } else {
@@ -102,7 +106,8 @@ impl World {
     }
     /// How many runs of this world go on now, by their entries in the folder of running steps.
     pub fn running(&self) -> usize {
-        std::fs::read_dir(self.root().join("running")).map_or(0, |r| r.filter_map(Result::ok).count())
+        std::fs::read_dir(self.root().join("running"))
+            .map_or(0, |r| r.filter_map(Result::ok).count())
     }
     pub fn read(&self, p: impl AsRef<Path>) -> String {
         std::fs::read_to_string(p).unwrap_or_default()
@@ -111,7 +116,7 @@ impl World {
 
 /// The shell loop every test holder runs, written once: it waits for the file named by `$<var>` and ends on its own when the flag's
 /// folder is gone (the test's temp folder was deleted, so the flag can never appear) or after `${HOLD_MAX:-3000}` polls of 0.1 s
-/// (at least 5 minutes; the slowest throttle test takes under 30 s, 40 s is the longest wait, ER-12). A holder that nobody released
+/// (at least 5 minutes; the slowest `run` test takes under 30 s, 40 s is the longest wait, ER-12). A holder that nobody released
 /// (a test that panicked) ended up polling for ever with parent pid 1. Afterwards `[ -e <flag> ]` tells released from given up.
 #[macro_export]
 macro_rules! wait_flag_loop {
@@ -128,7 +133,10 @@ macro_rules! wait_flag_loop {
 
 /// The command a holder runs: waits for the flag file (see [`wait_flag_loop`]), then appends its name to the output file; a holder that
 /// gave up writes nothing.
-pub const HOLD: &str = concat!(crate::wait_flag_loop!("$0", "${0%/*}"), r#"; [ -e "$0" ] && echo "$2" >> "$1""#);
+pub const HOLD: &str = concat!(
+    crate::wait_flag_loop!("$0", "${0%/*}"),
+    r#"; [ -e "$0" ] && echo "$2" >> "$1""#
+);
 
 /// The processes of other tests or of the machine never match: the marker is this world's own folder name, unique to the run.
 /// Identities (pid plus start time), never bare pids (rule 53).
@@ -136,12 +144,12 @@ pub fn leaked_in(dir: &Path) -> Vec<paddock_proc::ProcessId> {
     paddock_proc::processes_mentioning(&dir.to_string_lossy())
 }
 
-/// Base environment of a test run of throttle: a private state folder, a private home. `TestCommand`
-/// starts from an empty environment, so no `THROTTLE_*`, `CI` or `CARGO_TARGET_DIR` of the machine reaches the child (no deny-list).
+/// Base environment of a test run: a private state folder, a private home. `TestCommand`
+/// starts from an empty environment, so no `DEVKIT_RUN_*`, `CI` or `CARGO_TARGET_DIR` of the machine reaches the child (no deny-list).
 pub fn base_env(c: &mut TestCommand, w: &World) {
-    c.env("THROTTLE_DIR", w.root())
+    c.env("DEVKIT_RUN_DIR", w.root())
         // The world's home and every per-user folder derived from it, set together: testkit's command sandbox names its own (XDG_*,
-        // APPDATA, ...), and throttle reads XDG_STATE_HOME and XDG_CONFIG_HOME before HOME on Linux, so a HOME alone left the
+        // APPDATA, ...), and `run` reads XDG_STATE_HOME and XDG_CONFIG_HOME before HOME on Linux, so a HOME alone left the
         // sandbox's folders in force there (run 9143, places tests on the Linux runner).
         .env("HOME", w.path("home"))
         .env("USERPROFILE", w.path("home"))
@@ -153,21 +161,21 @@ pub fn base_env(c: &mut TestCommand, w: &World) {
         .env("LOCALAPPDATA", w.path("home/AppData/Local"))
         .env("CARGO_HOME", w.path("home/.cargo"))
         // The run logs go to the world's own dev-targets folder, never the machine's (ER-14).
-        .env("PADDOCK_DEV_TARGETS", w.path("dev-targets"))
+        .env("DEVKIT_RUN_LOGS", w.path("dev-targets/runs"))
         .stdin(Stdio::null());
 }
 
-/// Starts `throttle <args>` in the world.
-pub fn throttle(w: &World, args: &[&str]) -> Guard {
-    heavy_env(w, args, &[])
+/// Starts `run <args>` in the world.
+pub fn run(w: &World, args: &[&str]) -> Guard {
+    run_env(w, args, &[])
 }
 
-pub fn heavy_env(w: &World, args: &[&str], env: &[(&str, &str)]) -> Guard {
-    heavy_in(w, None, args, env)
+pub fn run_env(w: &World, args: &[&str], env: &[(&str, &str)]) -> Guard {
+    run_in(w, None, args, env)
 }
 
-/// Like `heavy_env`, in the folder `cwd`.
-pub fn heavy_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Guard {
+/// Like `run_env`, in the folder `cwd`.
+pub fn run_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Guard {
     let mut c = TestCommand::new(BIN);
     if let Some(d) = cwd {
         c.current_dir(d);
@@ -182,22 +190,27 @@ pub fn heavy_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str
         }
     }
     Guard {
-        child: c.spawn().expect("spawn throttle"),
-        label: format!("throttle {args:?}"),
+        child: c.spawn().expect("spawn run"),
+        label: format!("run {args:?}"),
     }
 }
 
-/// As a value in the `env` of [`heavy_in`]: the variable is removed from throttle's environment instead of set.
+/// As a value in the `env` of [`run_in`]: the variable is removed from `run`'s environment instead of set.
 pub const UNSET: &str = "\u{0}unset";
 
-/// Runs `throttle <args>` to the end and returns (exit code, stdout, stderr).
-pub fn heavy_out(w: &World, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
-    heavy_out_in(w, None, args, env)
+/// Runs `run <args>` to the end and returns (exit code, stdout, stderr).
+pub fn run_out(w: &World, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    run_out_in(w, None, args, env)
 }
 
-/// Like `heavy_out`, in the folder `cwd`.
-pub fn heavy_out_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
-    let mut g = heavy_in(w, cwd, args, env);
+/// Like `run_out`, in the folder `cwd`.
+pub fn run_out_in(
+    w: &World,
+    cwd: Option<&Path>,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (i32, String, String) {
+    let mut g = run_in(w, cwd, args, env);
     let st = g.finish();
     let mut o = String::new();
     let mut e = String::new();
@@ -211,19 +224,22 @@ pub fn heavy_out_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, 
     (st.code().unwrap_or(-1), o, e)
 }
 
-/// `throttle run NAME -- sh -c HOLD FLAG OUT NAME`
+/// `run NAME -- sh -c HOLD FLAG OUT NAME`
 pub fn hold_args<'a>(name: &'a str, flag: &'a str, out: &'a str) -> Vec<&'a str> {
-    vec!["run", name, "--", "sh", "-c", HOLD, flag, out, name]
+    vec![name, "--", "sh", "-c", HOLD, flag, out, name]
 }
 
-/// `throttle run NAME -- sh -c 'echo NAME >> OUT' OUT`
+/// `run NAME -- sh -c 'echo NAME >> OUT' OUT`
 pub fn echo_args<'a>(name: &'a str, out: &'a str) -> Vec<&'a str> {
-    vec!["run", name, "--", "sh", "-c", r#"echo "$1" >> "$0""#, out, name]
+    vec![name, "--", "sh", "-c", r#"echo "$1" >> "$0""#, out, name]
 }
 
 /// A process that has already ended: its (now free) pid.
 pub fn dead_pid() -> u32 {
-    let mut c = command("sh").args(["-c", "exit 0"]).spawn().expect("spawn sh");
+    let mut c = command("sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .expect("spawn sh");
     let pid = c.id();
     let _ = c.wait();
     pid
@@ -232,7 +248,10 @@ pub fn dead_pid() -> u32 {
 /// A long-running process (a live pid); killed when the guard drops.
 pub fn sleeper() -> Guard {
     Guard {
-        child: TestCommand::new("sleep").arg("60").spawn().expect("spawn sleep"),
+        child: TestCommand::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn sleep"),
         label: "sleep 60".into(),
     }
 }

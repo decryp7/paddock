@@ -4,7 +4,7 @@ use super::*;
 use crate::pre_push::skip::{NotHere, SkipReason};
 use std::sync::Condvar;
 
-/// A row that takes a `throttle` slot (a compile, the host tests) or starts a child that does.
+/// A row that takes a `run` slot (a compile, the host tests) or starts a child that does.
 fn is_heavy(p: &Planned) -> bool {
     matches!(p, Planned::Run(g) if g.heavy || g.child_builds)
 }

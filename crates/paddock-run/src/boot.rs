@@ -1,5 +1,5 @@
-//! Starting a run from the real environment: the one place the program wiring lives, so the `throttle` binary and the shim
-//! ([`crate::front`]) start the same way (ER-22). Real clock, process table, load and the environment.
+//! Starting a run from the real environment: the one place the program wiring lives, so a command of `run` and the front of a
+//! tool ([`crate::front`]) start the same way (ER-22). Real clock, process table, load and the environment.
 
 use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
@@ -7,8 +7,8 @@ use crate::log::Logger;
 use crate::machine::SysLoad;
 use crate::places::{self, Host};
 use crate::procs::OsProcs;
+use crate::program::Around;
 use crate::session::Session;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// One variable of the environment; an empty one is not set.
@@ -16,41 +16,15 @@ pub fn env_get(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
-/// The dev-targets folder by the tools' rule (docs/dev-setup.md, "Where things live"; `crate::capture::dev_targets_of`):
-/// `PADDOCK_DEV_TARGETS`, else the parent of `git config paddock.worktreeRoot` read from the current folder, else of
-/// `PADDOCK_WORKTREE_ROOT`. `None` when none gives one: the run logs then go under the lock folder.
-pub fn dev_targets() -> Option<std::path::PathBuf> {
-    use crate::capture::{DEV_TARGETS_ENV, dev_targets_of};
-    if let Some(v) = env_get(DEV_TARGETS_ENV) {
-        return dev_targets_of(Some(&v), None);
-    }
-    let mut git = paddock_proc::command("git");
-    git.args(["config", "--get", "paddock.worktreeRoot"]);
-    let from_git = paddock_proc::run_bounded(
-        git,
-        paddock_proc::Limits::new(std::time::Duration::from_secs(10)).max_output(1 << 16),
-    )
-    .ok()
-    .filter(paddock_proc::Output::success)
-    .map(|o| o.stdout_text().trim().to_string())
-    .filter(|v| !v.is_empty());
-    let root = from_git.or_else(|| env_get("PADDOCK_WORKTREE_ROOT"));
-    dev_targets_of(None, root.as_deref())
-}
-
-/// The configuration of this run from the environment, with the dev-targets folder it was derived from and the settings warnings.
-/// `with_dev_targets` is false for a command that only prints the lock folder.
-pub fn config(with_dev_targets: bool) -> (Config, Vec<String>, Option<PathBuf>) {
-    let dev_targets = if with_dev_targets {
-        dev_targets()
-    } else {
-        None
-    };
-    let host = Host::real(dev_targets.clone());
+/// The settings of this run from the environment and the machine's settings file, with what the program around it knows, and what is wrong
+/// with them.
+pub fn config(around: &Around) -> (Config, Vec<String>) {
+    let host = Host::real(around);
     let (mut cfg, warnings) = Config::from_env(&env_get, &host);
     cfg.record = records_here(&env_get, &host);
     cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
-    (cfg, warnings, dev_targets)
+    cfg.set.clone_from(&around.set);
+    (cfg, warnings)
 }
 
 /// Whether a command's programs are recorded beside its run log: only where this machine's own settings say so ([`places::record_from_config`]),
@@ -75,7 +49,7 @@ pub fn run_id(clock: &dyn Clock, pid: u32) -> String {
         .unwrap_or_else(|| format!("{:x}-{:x}", clock.now_micros(), pid))
 }
 
-/// A run over the real ports: its troubleshooting log under the lock folder, `warnings` said and logged, and its lines on stderr
+/// A run over the real ports: its troubleshooting log under the state folder, `warnings` said and logged, and its lines on stderr
 /// prefixed `who`.
 pub fn session(cfg: Config, warnings: &[String], run_id: &str, who: &'static str) -> Session {
     session_with(
@@ -104,7 +78,7 @@ pub fn session_with(
     ));
     for w in warnings {
         say(w);
-        log.warn("throttle.config", cfg.secrets.own(w), &[]);
+        log.warn("run.config", cfg.secrets.own(w), &[]);
     }
     Session::new(
         cfg,
@@ -132,7 +106,7 @@ mod tests {
             };
             let read = move |p: &std::path::Path| {
                 // conformance: abs-path — the settings file of a modelled host whose HOME is /h, compared as path text
-                (p == std::path::Path::new("/h/.config/throttle/config.toml"))
+                (p == std::path::Path::new("/h/.config/devkit-run/config.toml"))
                     .then(|| settings.to_string())
             };
             let host = Host {

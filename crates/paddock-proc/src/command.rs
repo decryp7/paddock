@@ -93,7 +93,7 @@ pub(crate) fn spawn_retrying(
 mod tests {
     use super::*;
 
-    /// `lower_spawned` (what `throttle run --low` does after the start) lowers a child that was just started, read back from the OS; a
+    /// `lower_spawned` (what `run --low` does after the start) lowers a child that was just started, read back from the OS; a
     /// parent already below the target keeps its level. `sleep` is on every runner.
     #[cfg(unix)]
     #[test]

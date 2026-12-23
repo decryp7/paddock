@@ -1,5 +1,5 @@
 //! The one way from raw text to a text that may be kept or printed. What a command was started with and what it wrote are raw: they can hold a
-//! secret. Whatever names a file, stands in a record or a log, or is said by throttle takes one of the two types made here, so raw text does
+//! secret. Whatever names a file, stands in a record or a log, or is said on the screen takes one of the two types made here, so raw text does
 //! not compile there: [`Safe`], a text, and [`LogName`], a part of a path.
 //!
 //! **A command is judged by what is known to be harmless.** Of the programs in [`TOOLS`] the arguments stay, but for the values that a name
@@ -149,13 +149,17 @@ const TOOLS: &[Tool] = &[
         ],
         ..PLAIN
     },
-    // Throttle itself, under its old name too, and the developer tool that calls it.
+    // This program, under its former names too.
     Tool {
-        names: &["throttle", "heavy", "dev", "paddock-dev"],
-        subs: &[
-            "check", "ci", "deps", "gates", "gen", "land", "merge", "plan", "roadmap", "run",
-            "runs", "throttle", "wait", "worktree",
-        ],
+        names: &["run", "throttle", "heavy"],
+        subs: &["run"],
+        after: After::Command,
+        ..PLAIN
+    },
+    // A project's own developer tool: `./dev`, and the program behind it (`<project>-dev`).
+    Tool {
+        names: &["dev"],
+        subs: &["build", "check", "ci", "run", "test"],
         after: After::Command,
         ..PLAIN
     },
@@ -209,7 +213,9 @@ fn base(program: &str) -> &str {
 }
 
 fn tool(program: &str) -> Option<&'static Tool> {
-    TOOLS.iter().find(|t| t.names.contains(&base(program)))
+    let base = base(program);
+    let name = if base.ends_with("-dev") { "dev" } else { base };
+    TOOLS.iter().find(|t| t.names.contains(&name))
 }
 
 const HIDDEN: &str = "***";
@@ -257,11 +263,11 @@ impl Secrets {
     }
 }
 
-/// Where the command begins in `words`, a call of throttle's `run` without the two dashes: `run [options] <name> <command>`.
+/// Where the command begins in `words`, a call by a former name without the two dashes: `run [options] <name> <command>`.
 fn command_of_run(words: &[String]) -> Option<usize> {
     let run = match base(words.first()?) {
         "throttle" | "heavy" => 1,
-        "dev" | "paddock-dev" if words.get(1).is_some_and(|w| w == "throttle") => 2,
+        "dev" if words.get(1).is_some_and(|w| w == "throttle") => 2,
         _ => return None,
     };
     let mut at = words.get(run).filter(|w| *w == "run").map(|_| run + 1)?;

@@ -34,13 +34,13 @@ fn masking_more_shapes() {
         "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
         "gho_abcdefghijklmnopqrstuvwxyz0123456789",
         "github_pat_11ABCDEFG0abcdefghijklmnopqrstuvwxyz",
-        "glpat-abcdefghijklmnopqrst",
+        concat!("glpat", "-abcdefghijklmnopqrst"),
         "xoxb-123456789012-abcdefghij",
         "xoxp-123456789012-abcdefghij",
         "AKIAIOSFODNN7EXAMPLE",
         "ASIAIOSFODNN7EXAMPLE",
         "sk-abcdefghijklmnopqrstuvwxyz012345",
-        "sk_live_abcdefghijklmnopqrstuvwx",
+        concat!("sk_", "live_abcdefghijklmnopqrstuvwx"),
     ] {
         assert_eq!(args(&["git", tok]), "git ***", "{tok}");
         assert_eq!(

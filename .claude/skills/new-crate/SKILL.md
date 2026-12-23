@@ -8,7 +8,7 @@ description: Use when adding a new shared Rust crate to Paddock's crates/ worksp
 Rules: share first (rule 42, check `crates/README.md` and `ui/README.md` for an existing crate), shared behaviour is tested once
 here (rule 43), no `unwrap`/`expect` on user data or I/O, typed library errors. Background: `crates/README.md` ("Rules for a crate here").
 Work in your own worktree. Get its build folder from `./dev worktree build-dir crates` and pass it as `--config build.target-dir=<dir>`,
-never as `CARGO_TARGET_DIR`; run heavy steps through `./dev throttle`.
+never as `CARGO_TARGET_DIR`; run heavy steps through `./dev run --`.
 
 ## Steps
 1. **Create `crates/paddock-<name>/`** with `Cargo.toml`:

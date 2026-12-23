@@ -258,7 +258,7 @@ impl StreamMask {
     fn say_missing(&mut self, out: &mut Vec<u8>) {
         if let Some(n) = self.missing.take() {
             out.extend_from_slice(
-                format!("[throttle: {n} bytes of output are missing here: the log could not keep up with the command]\n")
+                format!("[run: {n} bytes of output are missing here: the log could not keep up with the command]\n")
                     .as_bytes(),
             );
         }
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             format!(
-                "one\n[throttle: {lost} bytes of output are missing here: the log could not keep up with the command]\ntwo\n"
+                "one\n[run: {lost} bytes of output are missing here: the log could not keep up with the command]\ntwo\n"
             )
         );
     }

@@ -832,17 +832,17 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "tools/throttle/tests/it/real.rs",
+      "path": "crates/paddock-run/tests/program/real.rs",
       "site": "assert!(t0.elapsed().as_secs() < 8);",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "tools/throttle/tests/it/real.rs",
+      "path": "crates/paddock-run/tests/program/real.rs",
       "site": "assert!(t0.elapsed().as_secs() <= 4);",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "tools/throttle/tests/it/real.rs",
+      "path": "crates/paddock-run/tests/program/real.rs",
       "site": "assert!(took.as_secs() < 8, \"throttle waited {took:?} for a background process's stderr\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },

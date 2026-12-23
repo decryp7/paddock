@@ -232,7 +232,7 @@ mod tests {
     const TABLE: &[(&str, &str)] = &[
         ("./dev check --pre-push | tail -20", "no-dev-pipe"),
         ("./dev check --pre-push 2>&1 | tail -20", "no-dev-pipe"),
-        ("./dev throttle -- cargo nextest run | head -50", "no-dev-pipe"),
+        ("./dev run -- cargo nextest run | head -50", "no-dev-pipe"),
         ("./dev plan origin/main --explain | less", "no-dev-pipe"),
         ("./dev plan | grep x | tail -5", "no-dev-pipe"),
         ("cd /x && ./dev gates check | tail", "no-dev-pipe"),
@@ -241,7 +241,7 @@ mod tests {
         ("/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 plan |& head", "no-dev-pipe"),
         ("x=$(./dev plan | tail -1)", "no-dev-pipe"),
         ("timeout 600 ./dev check --pre-push", "no-dev-timeout"),
-        ("gtimeout -k 5 600 ./dev throttle -- cargo build", "no-dev-timeout"),
+        ("gtimeout -k 5 600 ./dev run -- cargo build", "no-dev-timeout"),
         ("timeout 60 ~/.paddock-dev/bin/h/paddock-dev-aarch64 plan", "no-dev-timeout"),
         ("./dev check --pre-push > /tmp/log 2>&1", ""),
         ("./dev check --pre-push 2>&1 | grep error", ""),

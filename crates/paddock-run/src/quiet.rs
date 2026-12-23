@@ -2,8 +2,8 @@
 //!
 //! Every run measures its longest stretch with no output and no CPU ([`crate::hang::HangWatch::measuring`]) and writes it, with its
 //! class, into the end record of its log ([`crate::capture::RunEnd`]). The limits below are set from those numbers with a wide margin
-//! and are the one declared place the default is read from; `throttle quiet-report` shows the measured maxima per class so a limit can
-//! be tightened on evidence. A limit is a hang detector, never a speed limit: it is minutes, not seconds, and `THROTTLE_STALL=0` turns
+//! and are the one declared place the default is read from; `run quiet-report` shows the measured maxima per class so a limit can
+//! be tightened on evidence. A limit is a hang detector, never a speed limit: it is minutes, not seconds, and `DEVKIT_RUN_STALL=0` turns
 //! the detector off.
 
 use std::collections::BTreeMap;
@@ -100,7 +100,7 @@ pub fn classify(args: &[String]) -> Class {
 }
 
 /// Whether the limits below are still a guess: every one is [`FLOOR_SECS`], twice the limit before it. The longest silence of a good step
-/// is not known, because two waits for a lock were ended at that older limit. It stays so until `throttle quiet-report` shows enough runs
+/// is not known, because two waits for a lock were ended at that older limit. It stays so until `run quiet-report` shows enough runs
 /// to set them from evidence. The figures are in docs/benchmarks.md, "Throttle hang detector default" and "Longest silence of a heavy step".
 pub const PROVISIONAL: bool = true;
 
@@ -135,7 +135,7 @@ pub fn default_limit(class: Class) -> Duration {
 pub enum Stall {
     /// Nothing given: the class default applies.
     Default,
-    /// `THROTTLE_STALL=0` or `--stall 0`: the detector is off.
+    /// `DEVKIT_RUN_STALL=0` or `--stall 0`: the detector is off.
     Off,
     /// An explicit limit for every class.
     After(Duration),

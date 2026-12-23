@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 /// Where a row ran (user decision 481a): on this machine, or as a row of a remote gate job (the run id).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Place {
-    /// On this machine, through the throttle.
+    /// On this machine, through `run`.
     #[default]
     Local,
     /// In the gate job of this run on an idle CI runner.
@@ -44,7 +44,7 @@ pub struct Line {
     pub place: Place,
     /// The row id.
     pub id: String,
-    /// Seconds waited for its build folder; `None` for a row that does not go through `throttle`.
+    /// Seconds waited for its build folder; `None` for a row that does not go through `run`.
     pub queued: Option<f64>,
     /// Seconds the row ran (its own run time; a heavy row's, as `heavy` measured it).
     pub ran: f64,

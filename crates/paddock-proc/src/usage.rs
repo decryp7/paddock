@@ -657,7 +657,7 @@ pub fn tree_progress_from(source: &impl ProcessSource, root: ProcessId) -> Optio
     })
 }
 
-/// The progress of the tree at `root` on this OS: the one reading every hang detector uses (user decision 699; `throttle --stall`,
+/// The progress of the tree at `root` on this OS: the one reading every hang detector uses (user decision 699; `run --stall`,
 /// [`crate::run_bounded`] with [`crate::Limits::stall`]). Reads the pids of the tree only.
 pub fn tree_progress(root: ProcessId) -> Option<Progress> {
     tree_progress_from(&OsSource::default(), root)

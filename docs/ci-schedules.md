@@ -216,9 +216,7 @@ night red (nightlies 9661, 9901, 10023). Decision 569: on a branch, a trial, a t
 `cargo deny` step runs with every advisory lint as a warning (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`); the `audit` job of nightly.yml
 (`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile (it fails the nightly only when the repository
 variable `PADDOCK_AUDIT_ENFORCE` is `1`, ER-41; the user sets it); a tag or release run (`publish.yml`, a `PLAN_RELEASE` or tag
-ref) keeps every check strict, so an advisory blocks a tag; ci.yml's step for `tools/throttle` only warns, so a `throttle-v*` tag runs the strict
-`cargo deny check` for it in the `deny` job of throttle-release.yml, which `release` needs: a failed, skipped or cancelled check publishes nothing
-(tag.yml runs nothing of the tagged tree). A change that adds or updates a dependency with an advisory is red at once:
+ref) keeps every check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once:
 `./dev audit compare` in ci.yml's quick job audits the merge base's lockfiles with the same tools and fails a finding the base lacks, for a cargo
 lockfile on another version of the same dependency too (the lettre case; once `PADDOCK_AUDIT_ENFORCE` is `1`, like the nightly audit). The push hook's deny row
 (its scope above) exists only for Pitwall. `tests/it/deny_flags.rs` checks every deny step.

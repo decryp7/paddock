@@ -149,13 +149,6 @@ jobs:
 
       - uses: ./.gitea/actions/host-tools
 
-      # What the full run prepares before its tests (ci.yml's paddock-dev job): paddock-dev's tests read tools/throttle's cargo metadata offline
-      # (run 11270 was red without it). The same action in both workflows (ER-22); a test compares them.
-      - uses: ./.gitea/actions/fetch-tool-deps
-        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.workspace == 'tools/paddock-dev' }}
-        with:
-          root: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
-
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
         id: tests

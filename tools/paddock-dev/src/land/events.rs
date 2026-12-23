@@ -1,6 +1,6 @@
 //! The events of `./dev land` (ER-27; user decisions 735 and 758): every step writes a start event and an end event that share one id,
 //! with UTC times, the outcome and the duration, so a hung or killed step stays visible. One CLEF line per event (the format of
-//! `paddock-log`, ADR 0036, as throttle writes it: `@t`, `@l` omitted for Information, `@m`, `SourceContext`, `Application`,
+//! `paddock-log`, ADR 0036, as `run` writes it: `@t`, `@l` omitted for Information, `@m`, `SourceContext`, `Application`,
 //! `SessionId`), to a kept file in the repository's state folder; a short line for each goes to standard error. No secrets and no user
 //! content: commands, refs, shas, run ids and the tools' own error lines only.
 

@@ -138,7 +138,7 @@ fn a_known_tool_keeps_its_arguments_and_no_secret() {
         ],
         "throttle run a -- curl -u ***",
     );
-    // The same without the two dashes, below throttle's own options, and through `./dev`.
+    // The same without the two dashes, below its own options, and through `./dev`.
     is(
         &["throttle", "run", "a", "curl", "-u", &format!("bob:{v}")],
         "throttle run a curl -u ***",
@@ -152,8 +152,8 @@ fn a_known_tool_keeps_its_arguments_and_no_secret() {
         "./dev throttle run a cargo test -p x",
     );
     is(
-        &["./dev", "ci", "run", "conformance", "paddock"],
-        "./dev ci run conformance paddock",
+        &["./dev", "ci", "run", "conformance", "x"],
+        "./dev ci run conformance x",
     );
     is(
         &[
@@ -203,7 +203,7 @@ fn no_form_brings_a_value_into_a_command_or_a_files_name() {
     for form in FORMS {
         let words: Vec<String> = form.iter().map(|w| w.replace('@', &v)).collect();
         let argv = Argv::new(words);
-        // Nobody told throttle the value: the form alone has to do.
+        // Nobody told it the value: the form alone has to do.
         let secrets = Secrets::default();
         let (command, name) = (secrets.command(&argv), secrets.log_name(&argv));
         assert!(!command.as_str().contains(&v), "{form:?}: {command}");

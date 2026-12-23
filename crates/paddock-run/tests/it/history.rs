@@ -100,76 +100,43 @@ fn the_history_reads_damage_as_no_history_and_never_as_quick() {
     assert_eq!(h.len(), 1);
 }
 
-/// The lock folder (and the history in it) moves where a reboot does not clear it (./dev sets `THROTTLE_DIR=<dev-targets>/throttle`; it was
-/// /private/tmp, and every reboot lost the history, so no row was ever quick, 2026-11-25), and the old folder's file is read once: the
-/// first record copies its lines over, and the new file is read from then on.
-// Unix only: the default folder is derived from HOME and the old folder is a Unix path (LEGACY_ROOT); on Windows the same rules read
-// USERPROFILE and the test would model a different host (the tool's tests ran on Unix only before the core moved into this crate).
-#[cfg(unix)]
+/// The state folder moved, and an older tree still writes to the earlier one: every line of it goes on here, none twice, and the earlier file
+/// is left as it was.
 #[test]
-fn the_history_moves_with_the_lock_folder_and_reads_the_old_file_once() {
+fn the_history_goes_on_from_the_earlier_folder_without_loss_and_adds_nothing_twice() {
     let rig = Rig::new();
-    let old = History::new(rig.root());
-    old.record(&"lockfile crates".into(), 0.4, 1000).unwrap();
-    let new_dir = rig.root().join("kept");
-    let h = History::moved(&new_dir, rig.root());
-    assert_eq!(h.path(), new_dir.join(paddock_run::history::FILE).as_path());
+    let old = rig.root().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let file = old.join(paddock_run::history::EARLIER_FILE);
+    let before =
+        "1000\t400\tlockfile crates\n1001\t9000\tclippy crates\n1001\t9000\tclippy tools\n";
+    std::fs::write(&file, before).unwrap();
+    let mut cfg = rig.cfg();
+    cfg.root = rig.root().join("new");
+    cfg.earlier = vec![old.clone(), rig.root().join("never-there")];
+    let h = History::of(&cfg);
     assert_eq!(
         h.expected_secs("lockfile crates"),
         Some(0.4),
-        "the old file is read while the new one does not exist"
+        "read before anything is written"
     );
-    h.record(&"clippy crates".into(), 90.0, 1001).unwrap();
-    let text = std::fs::read_to_string(h.path()).unwrap();
-    assert!(
-        text.contains("\tlockfile crates") && text.contains("\tclippy crates"),
-        "the old lines came over once: {text}"
-    );
-    // From now on the old file is not read: a line added there later is not seen.
-    old.record(&"only in the old file".into(), 1.0, 1002)
-        .unwrap();
-    assert_eq!(h.expected_secs("only in the old file"), None);
-    // Control: a folder that did not move reads only its own file.
-    assert_eq!(
-        History::moved(rig.root(), rig.root()).expected_secs("only in the old file"),
-        Some(1.0)
-    );
-    // The lock folder is THROTTLE_DIR; THROTTLE_MOVED_FROM names the old one, and without it only a folder with a history is read (a test's
-    // or a CI job's throttle never reads the machine's old folder: Host::none() has none).
-    let host = paddock_run::places::Host::none();
-    let vars = |k: &str| match k {
-        "THROTTLE_DIR" => Some(new_dir.display().to_string()),
-        "THROTTLE_MOVED_FROM" => Some(rig.root().display().to_string()),
-        _ => None,
+    h.record(&"a".into(), 1.0, 1002).unwrap();
+    h.record(&"b".into(), 1.0, 1003).unwrap();
+    let own = |cfg: &paddock_run::config::Config| {
+        std::fs::read_to_string(cfg.root.join(paddock_run::history::FILE)).unwrap()
     };
-    let (c, _) = paddock_run::config::Config::from_env(&vars, &host);
+    assert_eq!(own(&cfg), format!("{before}1002\t1000\ta\n1003\t1000\tb\n"));
+    // An older tree writes again: the line comes over, in its place.
+    std::fs::write(&file, format!("{before}1002\t7000\tlate\n")).unwrap();
+    h.record(&"c".into(), 1.0, 1004).unwrap();
+    assert_eq!(h.len(), 7);
+    assert_eq!(own(&cfg).matches("\tlate\n").count(), 1);
     assert_eq!(
-        (c.root.as_path(), c.moved_from.as_deref()),
-        (new_dir.as_path(), Some(rig.root()))
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{before}1002\t7000\tlate\n")
     );
-    let (c, _) = paddock_run::config::Config::from_env(&|_| None, &host);
-    assert_eq!(c.moved_from, None);
-    // The old folders throttle names itself (ER-22: no caller repeats them): `<dev-targets>/throttle`, then the legacy folder, when they hold a history.
-    let legacy = std::path::Path::new(paddock_run::places::LEGACY_ROOT);
-    let has = |d: &std::path::Path| d == legacy;
-    let with_old = paddock_run::places::Host {
-        has_history: &has,
-        ..paddock_run::places::Host::none()
-    };
-    let default_dir = |k: &str| (k == "HOME").then(|| new_dir.display().to_string());
-    let (c, _) = paddock_run::config::Config::from_env(&default_dir, &with_old);
-    assert_eq!(c.moved_from.as_deref(), Some(legacy));
-    let (c, _) = paddock_run::config::Config::from_env(&default_dir, &host);
-    assert_eq!(
-        c.moved_from, None,
-        "no old folder with a history on this machine: nothing to read"
-    );
-    let only_dir = |k: &str| (k == "THROTTLE_DIR").then(|| new_dir.display().to_string());
-    assert_eq!(
-        paddock_run::config::Config::from_env(&only_dir, &with_old)
-            .0
-            .moved_from,
-        None,
-        "a folder named in the environment reads no old folder of the machine"
-    );
+    // Control: without the earlier folder a new one starts empty.
+    cfg.root = rig.root().join("other");
+    cfg.earlier.clear();
+    assert!(History::of(&cfg).is_empty());
 }

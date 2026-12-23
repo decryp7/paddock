@@ -7,7 +7,7 @@
 //! - `ci slot acquire|release|status`: job-isolation slots over kernel file locks ([`slots`], backed by `paddock-slots`);
 //! - `ci isolation`: the CI kit's job isolation (the port of `conformance/ci/job-isolation.sh`, `job-tmpdir.sh` and `ci-home.sh`,
 //!   [`ci_isolation`], ADR 0025);
-//! - `wait`: one bounded wait for a run of `throttle`, a process, a log line or a CI run ([`wait`]);
+//! - `wait`: one bounded wait for a command of `./dev run`, a process, a log line or a CI run ([`wait`]);
 //! - `check run`: the host of the repository checks in Rust, C39 and C53 first ([`check`], RT-5);
 //! - `check ipc-endpoints`: C102, the register of every listen site and the ratchet of connection endings
 //!   ([`ipc_endpoints`], ADR 0072);
@@ -97,9 +97,6 @@ pub mod generators;
 pub mod git;
 pub mod git_diff;
 pub mod git_env;
-pub mod heavy_cmd;
-pub mod heavy_install;
-pub mod heavy_tool;
 pub mod hook;
 pub mod host_tests;
 pub mod http;
@@ -149,6 +146,7 @@ pub mod repo_root;
 pub mod rfc3339;
 pub mod roadmap;
 pub mod rules_number;
+pub mod run_step;
 pub mod runs;
 pub mod scaffold;
 pub mod sccache_endpoint;
@@ -162,7 +160,6 @@ pub mod test_cache;
 pub mod test_cost;
 pub mod test_features;
 pub mod text_audits;
-pub mod throttle;
 pub mod tool_cache;
 pub mod trailers;
 pub mod unresolved_new;

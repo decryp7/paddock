@@ -1,14 +1,14 @@
 //! How a command ended, in words: its exit code, the signal that killed it (Unix), or the NTSTATUS (Windows).
 
-/// Exit codes of throttle's own failures, chosen so they do not look like a usual command failure (1, 2): the wrapper rule is that
-/// 64 and 78 mean throttle itself refused, 126/127 the command could not start, 128+n a signal; everything else is
+/// Exit codes of `run`'s own failures, chosen so they do not look like a usual command failure (1, 2): the wrapper rule is that
+/// 64 and 78 mean `run` itself refused, 126/127 the command could not start, 128+n a signal; everything else is
 /// the command's own code, passed through. The log and the failure line say which.
 pub const USAGE: i32 = 64;
 /// Refused before anything ran (the home guard).
 pub const REFUSED: i32 = 78;
 /// The command ran longer than `--run-max` and was ended.
 pub const RUN_LIMIT: i32 = 80;
-/// The command was hung (`--stall`): no output, CPU or I/O in its process tree for that long, so throttle ended the tree.
+/// The command was hung (`--stall`): no output, CPU or I/O in its process tree for that long, so `run` ended the tree.
 pub const HUNG: i32 = 81;
 /// The command exists but cannot be run.
 pub const NOT_RUNNABLE: i32 = 126;
@@ -46,7 +46,7 @@ pub fn stop_code(int: bool, term: bool, hup: bool) -> Option<i32> {
     }
 }
 
-/// (the code `throttle` exits with, a description). `code` is the exit code when the process exited by itself, `signal` the
+/// (the code `run` exits with, a description). `code` is the exit code when the process exited by itself, `signal` the
 /// terminating signal (Unix).
 pub fn describe_exit(code: Option<i32>, signal: Option<i32>) -> (i32, String) {
     if let Some(s) = signal {

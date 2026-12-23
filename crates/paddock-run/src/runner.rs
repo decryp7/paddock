@@ -55,11 +55,18 @@ fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
     secrets.own(&tail_of(&text[from..], 40, TAIL_BYTES))
 }
 
-/// The variable throttle hands the command it runs: `<run id>:<pid>` of the run. A throttle run that inherits it from a live one is a part of
-/// that step (`./dev throttle -- ./dev gen check`).
-pub const HELD_VAR: &str = "THROTTLE_HELD";
+/// The variable `run` hands the command it runs: `<run id>:<pid>` of the run. A `run` that inherits it from a live one is a part of
+/// that step (`run -- ./dev gen check`).
+pub const HELD_VAR: &str = "DEVKIT_RUN_HELD";
+/// Its name in a run of an older tree.
+const HELD_BEFORE: &str = "THROTTLE_HELD";
 
-/// The run a `THROTTLE_HELD` value names, when that process is still alive: `Some(text)` for a part of that step, `None` for a step of its
+/// The step this process says it is a part of, whichever tree's run says so.
+pub fn held_value() -> Option<String> {
+    crate::boot::env_get(HELD_VAR).or_else(|| crate::boot::env_get(HELD_BEFORE))
+}
+
+/// The run a `DEVKIT_RUN_HELD` value names, when that process is still alive: `Some(text)` for a part of that step, `None` for a step of its
 /// own (no marker, a malformed one, or a run that is gone: a marker left in a shell that outlived its run).
 pub fn held_by(h: &Session, value: Option<&str>) -> Option<String> {
     held_by_procs(h.procs.as_ref(), value)
@@ -88,7 +95,7 @@ pub fn run_nested(
         "{name} runs as a part of the step {outer} ({HELD_VAR})"
     ));
     h.log.info(
-        "throttle.run",
+        "run.run",
         "nested run inside a step",
         &[
             ("Agent", Field::from(name)),
@@ -109,7 +116,7 @@ pub fn run_nested(
     if code != 0 {
         h.log.event(
             crate::log::Level::Error,
-            "throttle.run",
+            "run.run",
             h.own(&format!("the nested command failed: {desc}")),
             &[("ExitCode", Field::from(code))],
         );
@@ -132,7 +139,7 @@ pub fn failure_line(
 ) -> String {
     let log = log.map_or(String::new(), |p| format!(", log {}", p.display()));
     format!(
-        "throttle {} ({}) exit 0x{:08X}: {cause}. Next: {next}. (run {run_id}{log})",
+        "run {} ({}) exit 0x{:08X}: {cause}. Next: {next}. (run {run_id}{log})",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         code as u32
@@ -152,7 +159,7 @@ pub fn announce(
     if ci() {
         eprintln!("::error::{line}");
     } else {
-        eprintln!("throttle: {line}");
+        eprintln!("run: {line}");
     }
 }
 
@@ -259,7 +266,7 @@ pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
     let running = RunMark::running(&h.cfg.root);
     let memory = h.load.available_memory_mb();
     h.log.info(
-        "throttle.run",
+        "run.run",
         "admitted at once",
         &[
             ("Agent", Field::from(&req.name)),
@@ -270,14 +277,14 @@ pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
     );
     if let Some(mb) = memory.filter(|m| *m < LOW_MEMORY_MB) {
         let msg = format!(
-            "::warning::throttle: {} starts with {:.1} GiB of memory available (under {} GiB) and {running} heavy steps running; it is not held back",
+            "::warning::run: {} starts with {:.1} GiB of memory available (under {} GiB) and {running} heavy steps running; it is not held back",
             req.name,
             mb as f64 / 1024.0,
             LOW_MEMORY_MB / 1024
         );
         (h.say)(&msg);
         h.log.warn(
-            "throttle.memory",
+            "run.memory",
             "low memory at the start of a step",
             &[
                 ("AvailableMemoryMb", Field::from(mb)),
@@ -308,7 +315,7 @@ fn load_now(h: &Session) -> String {
 pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>) -> i32 {
     let name = req.name.clone();
     h.log.info(
-        "throttle.run",
+        "run.run",
         "run starts",
         &[
             ("Agent", Field::from(&name)),
@@ -364,7 +371,7 @@ fn run_into(
         },
     );
     let summary = h.own(&format!(
-        "throttle: {name} summary: exit {code}, {:.1} s, {}{}{}",
+        "run: {name} summary: exit {code}, {:.1} s, {}{}{}",
         t_run.elapsed().as_secs_f64(),
         if hung { "hung" } else { "ran" },
         held_words(held),
@@ -372,7 +379,7 @@ fn run_into(
             .as_ref()
             .map_or(String::new(), |l| format!("; log {}", l.path().display()))
     ));
-    (h.say)(summary.as_str().trim_start_matches("throttle: "));
+    (h.say)(summary.as_str().trim_start_matches("run: "));
     let end = crate::capture::RunEnd {
         exit: code,
         seconds: t_run.elapsed().as_secs_f64(),
@@ -394,13 +401,13 @@ fn run_into(
             );
             (h.say)(&msg);
             h.log.warn(
-                "throttle.capture",
+                "run.capture",
                 h.own(&msg),
                 &[("Path", Field::from(h.own(&l.path().to_string_lossy())))],
             );
         }
     }
-    // The caller's own copy of it (`THROTTLE_END_FILE`): how a caller learns "hung" without reading a line.
+    // The caller's own copy of it (`DEVKIT_RUN_END_FILE`): how a caller learns "hung" without reading a line.
     if let Some(p) = &h.cfg.end_file {
         crate::capture::write_end_file(p, &end);
     }
@@ -414,14 +421,14 @@ fn run_into(
         )
     {
         h.log.warn(
-            "throttle.history",
+            "run.history",
             "could not record the run time; the next run has no history for it",
             &[("Error", Field::from(h.own(&e.to_string())))],
         );
     }
     let t3 = h.now();
     h.log.info(
-        "throttle.phase",
+        "run.phase",
         "command ended",
         &[
             ("Phase", Field::from("run")),
@@ -440,7 +447,7 @@ fn run_into(
     ));
     if code == 0 {
         h.log.info(
-            "throttle.run",
+            "run.run",
             "run ends",
             &[
                 ("ExitCode", Field::from(0)),
@@ -451,7 +458,7 @@ fn run_into(
         let tail_s = tail.unwrap_or_default();
         h.log.event(
             crate::log::Level::Error,
-            "throttle.run",
+            "run.run",
             h.own(&format!("the command failed: {desc}")),
             &[
                 ("Command", Field::from(&req.cmdline)),
@@ -505,7 +512,7 @@ fn observer(h: &Session, args: &Argv, log: &RunLog) -> Option<Observer> {
         });
     made.inspect_err(|why| {
         h.log.warn(
-            "throttle.record",
+            "run.record",
             h.own(&format!("this command is not recorded: {why}")),
             &[],
         );
@@ -513,17 +520,19 @@ fn observer(h: &Session, args: &Argv, log: &RunLog) -> Option<Observer> {
     .ok()
 }
 
-/// Cleans the folder of the run logs when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
+/// Cleans the folders of the run logs and of the troubleshooting log when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
 /// to the next.
 fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
     let log = Arc::clone(&h.log);
     let secrets = h.cfg.secrets.clone();
+    let own_logs = h.cfg.logs_dir();
     let clean = move || {
-        let Some(c) = capture::clean_when_due(&runs, now) else {
+        let Some(mut c) = capture::clean_when_due(&runs, now) else {
             return;
         };
+        capture::clean_own_logs(&own_logs, now, &mut c);
         log.info(
-            "throttle.capture",
+            "run.capture",
             "old run logs removed",
             &[
                 ("Removed", Field::from(c.logs)),
@@ -542,7 +551,7 @@ fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
     };
     // No thread, no clean-up this time.
     let _ = std::thread::Builder::new()
-        .name("throttle-clean".into())
+        .name("run-clean".into())
         .spawn(clean);
 }
 
@@ -569,7 +578,7 @@ fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<RunLog>> {
             clean_run_logs(h, runs, now);
             (h.say)(&format!("{name} run log {}", l.path().display()));
             h.log.info(
-                "throttle.capture",
+                "run.capture",
                 "run log opened",
                 &[("Path", Field::from(h.own(&l.path().to_string_lossy())))],
             );
@@ -577,11 +586,11 @@ fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<RunLog>> {
         }
         Err(e) => {
             let msg = format!(
-                "no run log in {}: {e}; the output goes to the terminal only. Next: set PADDOCK_DEV_TARGETS to a writable folder",
+                "no run log in {}: {e}; the output goes to the terminal only. Next: name a writable folder in DEVKIT_RUN_LOGS",
                 runs.join(agent.as_str()).display()
             );
             (h.say)(&msg);
-            h.log.warn("throttle.capture", h.own(&msg), &[]);
+            h.log.warn("run.capture", h.own(&msg), &[]);
             None
         }
     }
@@ -598,7 +607,7 @@ struct Ended {
     quiet_max: Option<f64>,
 }
 
-/// Copies one output pipe of the command to throttle's own stream and the run log, counting the bytes (the hang detector's output
+/// Copies one output pipe of the command to `run`'s own stream and the run log, counting the bytes (the hang detector's output
 /// signal) and keeping the stderr tail when asked. The log is last: it is the one that can hold the output up.
 fn pump(
     mut from: impl Read + Send + 'static,
@@ -666,11 +675,14 @@ fn exec(
     let words = args.raw();
     let mut cmd = command(&words[0]);
     cmd.args(&words[1..]);
+    for (name, value) in &h.cfg.set {
+        cmd.env(name, value);
+    }
     // The correlation id travels to the command, so its own logs can be matched to this run.
     cmd.env(crate::programs::RUN_ID_VAR, h.log.run_id());
-    // The end file is this run's: a throttle run the command starts never writes it.
+    // The end file is this run's: a `run` the command starts never writes it.
     cmd.env_remove(crate::capture::END_FILE_VAR);
-    // A throttle run of this command is a part of this step (run_nested); a nested run passes on the marker it was given.
+    // A `run` of this command is a part of this step (run_nested); a nested run passes on the marker it was given.
     if !nested {
         let held = format!("{}:{}", h.log.run_id(), h.pid);
         cmd.env(HELD_VAR, &held);
@@ -678,7 +690,7 @@ fn exec(
     // No thread or job number is set for the step (user decisions 605 to 607, 613, 652): every tool uses its own default, the operating
     // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
     // The prompt policy (ER-47, named: paddock_env::command::no_prompts): no standard input and no toolchain auto-install, so a
-    // tool that asks "install X? [Y/n]" cannot hang for hours (cargo llvm-cov did, 2026-11-20). THROTTLE_STDIN=inherit opts in.
+    // tool that asks "install X? [Y/n]" cannot hang for hours (cargo llvm-cov did, 2026-11-20). DEVKIT_RUN_STDIN=inherit opts in.
     paddock_env::command::no_prompts(&mut cmd);
     if h.cfg.stdin_inherit {
         cmd.stdin(Stdio::inherit());
@@ -694,7 +706,7 @@ fn exec(
         // Its own process group, so a stop reaches the whole tree (a terminal user keeps Ctrl-C going straight to the command).
         #[expect(
             clippy::disallowed_methods,
-            reason = "throttle waits for the command and ends its group"
+            reason = "`run` waits for the command and ends its group"
         )]
         cmd.process_group(0);
     }
@@ -702,7 +714,7 @@ fn exec(
     if let Some(o) = &observer {
         o.tell(&mut cmd);
     }
-    // Both streams are pipes: throttle copies them to its own and to the run log, and counts them for the hang detector.
+    // Both streams are pipes: `run` copies them to its own and to the run log, and counts them for the hang detector.
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -716,9 +728,9 @@ fn exec(
                 o.discard();
             }
             let msg = format!("cannot run '{}': {e}", h.own(&words[0]));
-            (h.say)(&format!("throttle: {msg}"));
+            (h.say)(&format!("run: {msg}"));
             if let Some(l) = &run_log {
-                l.note(&h.own(&format!("throttle: {msg}")));
+                l.note(&h.own(&format!("run: {msg}")));
             }
             return ended(code, msg, None);
         }
@@ -759,7 +771,7 @@ fn exec(
     }
     let id = ProcessId::of(child.id());
     h.log.info(
-        "throttle.run",
+        "run.run",
         "command started",
         &[("ChildPid", Field::from(child.id()))],
     );
@@ -796,7 +808,7 @@ fn exec(
         if opts.stall.is_some() {
             let msg = "--stall: the command's start time cannot be read, so its CPU time cannot be either; the hang detector is off for this run";
             (h.say)(msg);
-            h.log.warn("throttle.hang", msg, &[]);
+            h.log.warn("run.hang", msg, &[]);
         }
     }
     let status = loop {
@@ -810,7 +822,7 @@ fn exec(
         {
             stopped = Some(code);
             h.log.warn(
-                "throttle.run",
+                "run.run",
                 "stop requested: ending the command and everything it started",
                 &[("ExitCode", Field::from(code))],
             );
@@ -830,7 +842,7 @@ fn exec(
                 opts.run_max.map_or(0, |m| m.as_secs())
             );
             (h.say)(&msg);
-            h.log.warn("throttle.run", h.own(&msg), &[]);
+            h.log.warn("run.run", h.own(&msg), &[]);
             let_go(&run_log);
             if let Some(id) = id {
                 let _ = kill_tree(id);
@@ -849,7 +861,7 @@ fn exec(
         {
             let now = since_start();
             match w.observe(now, bytes.load(Ordering::SeqCst), || tree_progress(id)) {
-                // throttle sets no spin check (HangWatch::spinning), so a watch here never says Spinning.
+                // `run` sets no spin check (HangWatch::spinning), so a watch here never says Spinning.
                 Verdict::Alive | Verdict::Spinning(_) => {}
                 Verdict::NotMeasured => {
                     if !hang_noted && opts.stall.is_some() {
@@ -857,7 +869,7 @@ fn exec(
                         let msg = "--stall: the CPU time and I/O of the command's processes cannot be read now; \
                                    the hang detector waits (unknown is never idle)";
                         (h.say)(msg);
-                        h.log.warn("throttle.hang", msg, &[]);
+                        h.log.warn("run.hang", msg, &[]);
                     }
                 }
                 #[expect(
@@ -869,7 +881,7 @@ fn exec(
                         // Paused by a signal or the OS (App Tamer): not stuck, it goes on when resumed.
                         w.touch(now);
                         h.log.info(
-                            "throttle.hang",
+                            "run.hang",
                             "quiet, but the command is stopped (paused), not hung",
                             &[],
                         );
@@ -884,7 +896,7 @@ fn exec(
                         );
                         (h.say)(&msg);
                         h.log.warn(
-                            "throttle.hang",
+                            "run.hang",
                             h.own(&msg),
                             &[
                                 ("QuietSeconds", Field::from(quiet.as_secs_f64())),
@@ -894,10 +906,10 @@ fn exec(
                             ],
                         );
                         if let Some(l) = &run_log {
-                            l.note(&h.own(&format!("throttle: {msg}")));
+                            l.note(&h.own(&format!("run: {msg}")));
                         }
                         let_go(&run_log);
-                        // By the identity throttle holds (pid plus start time, rule 53): its group, then each process of its tree.
+                        // By the identity `run` holds (pid plus start time, rule 53): its group, then each process of its tree.
                         let _ = kill_tree(id);
                         deadline = Some(Instant::now() + Duration::from_secs(10));
                     }
@@ -923,7 +935,7 @@ fn exec(
         };
         if let Err(why) = o.finish(status, by) {
             h.log.warn(
-                "throttle.record",
+                "run.record",
                 h.own(&format!("the record of this command is not whole: {why}")),
                 &[],
             );
@@ -935,7 +947,7 @@ fn exec(
     if !pumps.is_empty() {
         if !closed() {
             h.log.info(
-                "throttle.run",
+                "run.run",
                 "command exited; draining its output",
                 &[("DrainMs", Field::from(h.cfg.drain.as_millis() as u64))],
             );
@@ -950,7 +962,7 @@ fn exec(
                 stopped = Some(code);
                 let_go(&run_log);
                 h.log.warn(
-                    "throttle.run",
+                    "run.run",
                     "stop requested while draining the command's output",
                     &[("ExitCode", Field::from(code))],
                 );
@@ -964,7 +976,7 @@ fn exec(
             }
         } else {
             h.log.warn(
-                "throttle.run",
+                "run.run",
                 "the output is still held open by a process the command left running; not waiting for it",
                 &[],
             );
@@ -976,7 +988,7 @@ fn exec(
         .map(|t| safe_tail(&t, &h.cfg.secrets))
         .filter(|t| !t.as_str().is_empty());
     if let Some(code) = stopped {
-        return ended(code, "stopped by a signal to throttle".into(), tail_str);
+        return ended(code, "stopped by a signal to `run`".into(), tail_str);
     }
     if hung {
         let limit = opts.stall.map_or(0.0, |d| d.as_secs_f64());
@@ -1093,6 +1105,10 @@ mod tests {
     }
 
     struct Held {
+        #[cfg_attr(
+            not(unix),
+            expect(dead_code, reason = "held so that the folder stays as long as the run")
+        )]
         dir: tempfile::TempDir,
         h: Session,
         said: Arc<Mutex<Vec<String>>>,
@@ -1139,6 +1155,7 @@ mod tests {
         Argv::new(["sh", "-c", "yes \"$0\" | head -c 80000000", mark])
     }
 
+    #[cfg(unix)]
     fn request() -> Request {
         Request {
             name: "N".into(),

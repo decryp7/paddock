@@ -25,7 +25,7 @@ pub struct BuildJobsArgs {
 }
 
 /// What the host looks like right now, for the log at the start and the end of a job (ER-27, ER-33): the 1- and 5-minute load and the
-/// memory available, through throttle's one reader ([`paddock_run::machine::SysLoad`]), the same on every OS. A figure the OS does not
+/// memory available, through `run`'s one reader ([`paddock_run::machine::SysLoad`]), the same on every OS. A figure the OS does not
 /// give (the load on Windows) says `not measured`. On Linux the memory is what the OS reports, which inside a container is the outer
 /// machine's (a container sees its host's `/proc/meminfo`); the job's own peak is logged apart by `ci sccache-stats`.
 pub fn host_reading() -> String {

@@ -1,4 +1,4 @@
-//! `throttle shims install <dir>`: the links (Windows: copies) that make `throttle` run as `cargo`, `npm`, ... when called by those
+//! `run front install <dir>`: the links (Windows: copies) that make `run` run as `cargo`, `npm`, ... when called by those
 //! names. It writes only the names it is asked for, and never replaces a file it did not write.
 
 use std::path::{Path, PathBuf};
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn links_are_made_once_and_a_foreign_file_is_never_replaced() {
         let t = tempfile::tempdir().unwrap();
-        let exe = t.path().join("throttle");
+        let exe = t.path().join("run");
         std::fs::write(&exe, "x").unwrap();
         let dir = t.path().join("shims");
         std::fs::create_dir_all(&dir).unwrap();

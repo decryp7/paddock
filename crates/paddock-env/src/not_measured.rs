@@ -4,7 +4,7 @@
 //! [`VAR`] to a file for the run (the push gate's host-test rows, `ci test-cache run`); a test that cannot measure appends one JSON
 //! line to it through `paddock_testkit::not_measured` (the writer, [`append`]); the gate reads the file after nextest ends
 //! ([`read`]) and reports the row `not measured`, never passed (a push without a test browser leaves the `real-browser` group's tests to CI: rule 109). One declared format, written and read here (ER-42, ER-22), after the
-//! queue status channel of `paddock_run::status` (`THROTTLE_STATUS_FILE`).
+//! queue status channel of `paddock_run::status` (`DEVKIT_RUN_STATUS_FILE`).
 //!
 //! A line is `{"test":..,"package":..,"reason":..,"next":..,"group":..}`. A line that cannot be understood is counted ([`Read::unreadable`]),
 //! never guessed at; a file that exists but cannot be read is an error to its reader, which treats the run as not measured.

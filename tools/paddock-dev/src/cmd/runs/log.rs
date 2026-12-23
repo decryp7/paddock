@@ -79,7 +79,9 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 
 /// The folder of this machine's run logs.
 pub(super) fn local_runs() -> std::path::PathBuf {
-    paddock_run::boot::config(true).0.runs_dir()
+    let env = crate::process_env::vars().collect();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    paddock_run::boot::config(&crate::run_step::around(&cwd, &env)).0.runs_dir()
 }
 
 fn landing(a: &Args, id: &str) -> Result<Report, CliError> {

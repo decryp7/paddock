@@ -7,8 +7,8 @@
 //! - `--pid <pid>`: until that process exits, identified by pid and start time (rule 53, [`ProcessId`]), so a recycled pid does not
 //!   keep the wait alive;
 //! - `--file <path> --line <regex>`: until a line (appended after the wait began, or any with `--include-past`) matches;
-//! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record throttle writes as the last
-//!   line of the log (exit code, seconds, ran or hung; user decision 422), read through throttle's own reader
+//! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record `run` writes as the last
+//!   line of the log (exit code, seconds, ran or hung; user decision 422), read through `run`'s own reader
 //!   (`paddock_run::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
 //! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed);
 //! - `--until <RFC 3339 time>`: until that clock time (a time given in advance), read through the clock port
@@ -798,8 +798,8 @@ impl Probe for LineProbe<'_> {
     }
 }
 
-/// Waits for the final record of a throttle run log ([`paddock_run::capture::RunEnd`], user decision 422). It reads only the end of
-/// the log, through throttle's own reader: lines that merely look like an ending (the queue's `summary`, `done rc=` and `timing`
+/// Waits for the final record of a run log ([`paddock_run::capture::RunEnd`], user decision 422). It reads only the end of
+/// the log, through `run`'s own reader: lines that merely look like an ending (the queue's `summary`, `done rc=` and `timing`
 /// lines, a nested run's record) never end it. A record already in the log counts (it is the run's last word).
 pub struct RunEndProbe<'a> {
     files: &'a dyn Files,
@@ -829,7 +829,7 @@ impl Probe for RunEndProbe<'_> {
         let Some(len) = len else {
             return Ok(Poll::Pending(format!("{} does not exist yet", self.path.display())));
         };
-        // A log an older throttle wrote has no header and never gets a record: stop at once with the way out (fail fast).
+        // A log an older `run` wrote has no header and never gets a record: stop at once with the way out (fail fast).
         let head = self
             .files
             .read_from(&self.path, 0, 256.min(len))
@@ -846,7 +846,7 @@ impl Probe for RunEndProbe<'_> {
             .read_from(&self.path, from, len - from)
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
         let tail = String::from_utf8_lossy(&bytes);
-        // The record names the log by the absolute path throttle printed; a relative spelling is tried in its absolute form too.
+        // The record names the log by the absolute path `run` printed; a relative spelling is tried in its absolute form too.
         let end = paddock_run::capture::read_end(&tail, &self.path)
             .or_else(|| paddock_run::capture::read_end(&tail, Path::new(&absolute(&self.path))));
         Ok(match end {
@@ -1408,7 +1408,7 @@ pub struct WaitArgs {
     /// The regular expression a line of --file must match.
     #[arg(long, value_name = "REGEX", requires = "file")]
     line: Option<String>,
-    /// Until the throttled command with this run log has ended (throttle's final record of the log: exit code, seconds, ran or hung).
+    /// Until the throttled command with this run log has ended (`run`'s final record of the log: exit code, seconds, ran or hung).
     #[arg(long, value_name = "LOG")]
     run: Option<PathBuf>,
     /// Until this Gitea Actions run completes (the token is read from GITEA_TOKEN).
@@ -3138,7 +3138,7 @@ mod tests {
         }
     }
 
-    /// User decision 422: `--run` ends only on throttle's final record, never on queue lines that look like an ending.
+    /// User decision 422: `--run` ends only on `run`'s final record, never on queue lines that look like an ending.
     #[test]
     fn a_run_wait_ends_on_the_final_record_and_never_on_queue_lines_that_look_like_one() {
         let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
@@ -3183,7 +3183,7 @@ mod tests {
         assert!(r.unwrap_err().message.contains("does not exist yet"));
     }
 
-    /// A log an older throttle wrote has no header and never gets a record: `--run` stops at once with the way out, not at `--max`; a log
+    /// A log an older `run` wrote has no header and never gets a record: `--run` stops at once with the way out, not at `--max`; a log
     /// that is still empty (just created) is only pending.
     #[test]
     fn a_run_wait_on_a_log_without_the_header_stops_at_once_and_an_empty_log_is_pending() {
@@ -3460,7 +3460,7 @@ mod tests {
         )
     }
 
-    /// [`run_clocked`] with the lock folder throttle resolves (`throttle_dir`) and the look at a pid (`look`) given.
+    /// [`run_clocked`] with the lock folder `run` resolves (`throttle_dir`) and the look at a pid (`look`) given.
     #[allow(clippy::too_many_arguments)]
     fn run_world(
         argv: &[&str],

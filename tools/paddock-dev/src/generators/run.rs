@@ -8,8 +8,8 @@ use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixS
 use paddock_proc::{Limits, command, run_bounded};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The longest a check may run, by its cost class. These are hang guards, not measurements: a fast check is a script over files
@@ -63,7 +63,7 @@ impl Ran {
     }
 }
 
-/// How one check is to be started beyond its command: through `throttle` or not, and for which workspace (its
+/// How one check is to be started beyond its command: through `run` or not, and for which workspace (its
 /// folder), whose kept build folder it gets.
 #[derive(Debug, Clone, Copy)]
 pub struct Spec<'a> {
@@ -76,7 +76,7 @@ pub struct Spec<'a> {
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
     /// Runs `argv` in `dir`, ending it after `limit` of run time: a heavy one's wait for the slot does not count (it is bounded by the
-    /// queue's own stall limit), except through a slot wrapper that is not our `throttle`, which cannot tell its wait from its run.
+    /// queue's own stall limit), except through a slot wrapper that is not our `run`, which cannot tell its wait from its run.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry).
     fn exists(&self, path: &Path) -> bool;
@@ -139,14 +139,12 @@ mod command_tests {
 }
 
 /// The real runner: bounded and started through `paddock-proc`. Every check runs with no job number of ours (the caller's own `CARGO_BUILD_JOBS` passes through)
-/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `throttle`.
+/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `run`.
 pub struct Real {
     root: PathBuf,
     env: HashMap<String, String>,
     /// Build-folder roots tried when `PADDOCK_DEV_TARGET_DIR` is not set (`./dev disk`'s configured roots), first that exists.
     default_roots: Vec<PathBuf>,
-    /// The heavy built from the tree, held for this whole run (never the shared cache path: see `tool_cache::Held`).
-    built_throttle: OnceLock<Result<crate::tool_cache::Held, String>>,
     /// The local sccache wrapper (`None`: off, or a test; [`crate::local_sccache`]).
     wrapper: crate::local_sccache::Lazy,
 }
@@ -170,7 +168,6 @@ impl Real {
             root: root.to_path_buf(),
             env,
             default_roots,
-            built_throttle: OnceLock::new(),
             wrapper: crate::local_sccache::Lazy::off(),
         }
     }
@@ -224,7 +221,7 @@ impl Real {
     }
 }
 
-/// What a finished run means for the check: throttle's own refusals (status 75 or 78 with its message) are not the check's verdict. Kept apart
+/// What a finished run means for the check: `run`'s own refusals (its own status with its message) are not the check's verdict. Kept apart
 /// from the start of the program so that every outcome is tested on its output alone: a test that started a stand-in to time it out
 /// raced the stand-in's start against the limit (run 8546, job 44050: the line came after the 1 s limit on a loaded runner).
 pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
@@ -234,9 +231,9 @@ pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
             if heavy && status.code() == Some(paddock_run::exit::RUN_LIMIT) && text.contains("run limit: ") {
                 return Ran::TimedOut;
             }
-            if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("throttle ") {
+            if heavy && matches!(status.code(), Some(paddock_run::exit::REFUSED)) && text.contains("run: ") {
                 return Ran::Unavailable(format!(
-                    "throttle did not start it (status {}): {}",
+                    "`run` did not start it (status {}): {}",
                     status.code().unwrap_or(0),
                     tail(&text)
                 ));
@@ -262,25 +259,13 @@ impl Runner for Real {
         // The outer bound of the process.
         let mut outer = limit;
         if spec.heavy {
-            // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
-            let mut env = self.env.clone();
-            if let Ok(root) = self.build_root() {
-                env.entry(PADDOCK_DEV_TARGET_DIR.name.into())
-                    .or_insert_with(|| root.display().to_string());
-            }
-            match crate::heavy_tool::throttle_command_for(
-                &self.root,
-                &env,
-                &|p| crate::pathfind::on_path(&self.env, p),
-                &self.built_throttle,
-                limit,
-            ) {
-                // The guard is a hang detector for the run (ER-12): throttle's own limit, and the process bound is only its backstop.
-                Ok(prefix) => (full, outer) = crate::throttle::bounded(&prefix, limit),
-                Err(why) => return Ran::Unavailable(format!("no `throttle` to run it through: {why}")),
+            match crate::run_step::prefix(&self.root, &self.env) {
+                // The guard is a hang detector for the run (ER-12): `run`'s own limit, and the process bound is only its backstop.
+                Ok(prefix) => (full, outer) = crate::run_step::bounded(&prefix, limit),
+                Err(why) => return Ran::Unavailable(why),
             }
         }
-        // The target's own program is the first of `argv` (a heavy prefix before it is only the slot's wrapper). A cargo call whose
+        // The target's own program is the first of `argv` (`run` before it is not). A cargo call whose
         // subcommand takes `--config` gets the folder there; anything else (a script, `npm`, an external subcommand such as
         // `cargo nextest`) keeps the variable, as there is no argument to put it in, and is not compiled through the wrapper.
         let cargo = argv

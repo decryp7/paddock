@@ -1,13 +1,18 @@
 [package]
 name = "paddock-run"
 version = "0.1.0"
-description = "The throttle core: one heavy step (cargo, npm, playwright, ...) at a time per machine. Slots as kernel file locks, a FIFO queue, load rules, a priority lane, a built-in troubleshooting log and run log, and a stall detector. The `throttle` program is a thin binary over it."
+description = "Runs a command and says what became of it: its output goes on and into a log, a record keeps the programs it started, a limit ends it when it hangs. One program that answers to several names: `run`, and the front of cargo, git or another tool."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
 [lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[[bin]]
+name = "run"
+path = "src/bin/run.rs"
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
@@ -24,13 +29,18 @@ paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 [target.'cfg(unix)'.dependencies]
 # probe.rs: the signal-0 existence probe (EPERM counts as alive); fsinfo.rs and userdb.rs: statfs and the user database.
 libc = "0.2"
+# program.rs: a stop request sets a flag that ends the command and all it started.
+signal-hook = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # probe.rs: the real file index of a directory (GetFileInformationByHandle).
+# program.rs: Ctrl+C, as above.
+ctrlc = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 paddock-testkit = { workspace = true }
+paddock-testkit-start = { workspace = true }
 tempfile = "3"
 proptest = "1"
 

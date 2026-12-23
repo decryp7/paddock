@@ -1,4 +1,4 @@
-//! The run log of `throttle run`: the command's stdout and stderr, as they arrive, in `<runs>/<agent>/<start>-<short-name>.log`
+//! The run log of `run`: the command's stdout and stderr, as they arrive, in `<runs>/<agent>/<start>-<short-name>.log`
 //! (ADR 0090's captured tool output, its minimal part). `<runs>` is `<dev-targets>/runs` (docs/dev-setup.md, "Where things live").
 //!
 //! **Masked.** What the environment calls a secret and well-known token shapes are replaced before a byte is written
@@ -7,7 +7,7 @@
 //! for the disk, and the command with it, as with `tee`; the run's end says for how long. Only a disk that takes nothing for [`STUCK`], or a
 //! run that is being stopped, leaves output out of the file, and the place and the number of bytes are written there.
 //!
-//! A shared cache (ER-51): **owner** throttle (only it writes or removes these files, and only names of its own shape); **size** no limit
+//! A shared cache (ER-51): **owner** `run` (only it writes or removes these files, and only names of its own shape); **size** no limit
 //! (decision 1676 of 2026-12-23); **eviction** [`clean`], once a day: every log not written to for [`MAX_AGE`], whoever wrote it, and
 //! the folders left empty. A log whose run still lives is never touched ([`RunLog`] holds it).
 
@@ -17,7 +17,7 @@ use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,29 +32,7 @@ const STUCK: Duration = Duration::from_secs(10);
 const AFTER_STOP: Duration = Duration::from_secs(2);
 /// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
 /// reads it through [`read_end_of`], never a line of the log text (ER-42).
-pub const END_FILE_VAR: &str = "THROTTLE_END_FILE";
-/// The environment variable that names the dev-targets folder (docs/dev-setup.md).
-pub const DEV_TARGETS_ENV: &str = "PADDOCK_DEV_TARGETS";
-
-/// The dev-targets folder by the rule of `tools/paddock-dev/src/places.rs` (`dev_targets_of`, the canonical one; docs/known-copies.toml
-/// `dev-places`): the named folder, else the parent of the worktree root; it must be absolute, below the root and without `..`.
-/// `None` when neither gives such a folder.
-pub fn dev_targets_of(set: Option<&str>, worktree_root: Option<&str>) -> Option<PathBuf> {
-    let set = set.map(str::trim).filter(|v| !v.is_empty());
-    let path = match (set, worktree_root.map(str::trim).filter(|v| !v.is_empty())) {
-        (Some(v), _) => PathBuf::from(v.trim_end_matches('/')),
-        (None, Some(root)) => Path::new(root.trim_end_matches('/'))
-            .parent()
-            .filter(|p| p.parent().is_some())?
-            .to_path_buf(),
-        (None, None) => return None,
-    };
-    let ok = path.is_absolute()
-        && path.parent().is_some()
-        && !path.components().any(|c| matches!(c, Component::ParentDir));
-    ok.then_some(path)
-}
-
+pub const END_FILE_VAR: &str = "DEVKIT_RUN_END_FILE";
 /// A file or folder name made of `[A-Za-z0-9._-]` only (anything else becomes `-`), at most `max` characters, never empty or a dot name.
 pub fn clean_name(s: &str, max: usize) -> String {
     let t: String = s
@@ -72,7 +50,7 @@ pub fn clean_name(s: &str, max: usize) -> String {
     if t.is_empty() { "run".into() } else { t }
 }
 
-/// Whether `name` has the shape of a run log throttle wrote (`20261125T072833.123Z-<name>.log`, maybe with `-<n>` before `.log`).
+/// Whether `name` has the shape of a run log `run` wrote (`20261125T072833.123Z-<name>.log`, maybe with `-<n>` before `.log`).
 pub fn is_run_log(name: &str) -> bool {
     let b = name.as_bytes();
     name.len() > 25
@@ -143,6 +121,9 @@ pub struct Cleaned {
     pub failed: Vec<(PathBuf, String)>,
 }
 
+/// What stands before the day in the name of the troubleshooting log.
+pub const OWN_LOG: &str = "run.";
+
 /// The file whose time says when the last clean-up ended, and whose lock keeps a second one out.
 const LAST_CLEAN: &str = ".last-clean";
 /// How often the folder is cleaned.
@@ -179,27 +160,15 @@ pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
     else {
         return out;
     };
-    let unchanged_since = |path: &Path, then: SystemTime| {
-        std::fs::metadata(path)
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t < then)
-    };
     for folder in folders_in(runs) {
         // Somebody may have made it just now, to write into it. Read before anything is taken out of it.
         let mut ours = unchanged_since(&folder, yesterday);
-        for (name, path) in files(&folder) {
-            if !(is_run_log(&name) || is_day_log(&name)) || !unchanged_since(&path, before) {
-                continue;
-            }
-            match remove_unless_open(&path) {
-                Ok(gone) => {
-                    out.logs += u64::from(gone);
-                    ours |= gone;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => out.failed.push((path, e.to_string())),
-            }
-        }
+        ours |= clean_folder(
+            &folder,
+            |name| is_run_log(name) || is_day_log(name),
+            before,
+            &mut out,
+        );
         // The record of a run goes when its log is gone, also when an earlier clean-up was cut short between the two.
         for record in folders_in(&folder) {
             let log = record.with_extension("log");
@@ -220,6 +189,44 @@ pub fn clean(runs: &Path, now: SystemTime) -> Cleaned {
         out.folders += u64::from(ours && std::fs::remove_dir(&folder).is_ok());
     }
     out
+}
+
+fn unchanged_since(path: &Path, then: SystemTime) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t < then)
+}
+
+/// Removes the logs of one folder last written before `before`, those whose name is `ours`; whether one went.
+fn clean_folder(
+    folder: &Path,
+    ours: fn(&str) -> bool,
+    before: SystemTime,
+    out: &mut Cleaned,
+) -> bool {
+    let mut any = false;
+    for (name, path) in files(folder) {
+        if !ours(&name) || !unchanged_since(&path, before) {
+            continue;
+        }
+        match remove_unless_open(&path) {
+            Ok(gone) => {
+                out.logs += u64::from(gone);
+                any |= gone;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => out.failed.push((path, e.to_string())),
+        }
+    }
+    any
+}
+
+/// Removes the troubleshooting log's days ([`crate::config::Config::log_path`]) that are older than [`MAX_AGE`] from their folder.
+pub fn clean_own_logs(folder: &Path, now: SystemTime, out: &mut Cleaned) {
+    let day = |name: &str| name.strip_prefix(OWN_LOG).is_some_and(is_day_log);
+    if let Some(before) = now.checked_sub(MAX_AGE) {
+        clean_folder(folder, day, before, out);
+    }
 }
 
 /// Removes a log nobody writes; `false` for one whose run still lives.
@@ -245,12 +252,12 @@ fn remove_unless_open(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// The `throttle` key and value of the final record.
+/// The value of the final record's key.
 const END_KIND: &str = "run-end";
 /// The record's schema version.
 const END_VERSION: u64 = 1;
 /// The first line of every run log from this version on: it says the log ends with a [`RunEnd`] record, so a reader can tell such a log
-/// from one an older throttle wrote (which never gets one) at once, instead of waiting for a record that will not come.
+/// from one an older tree wrote (which never gets one) at once, instead of waiting for a record that will not come.
 pub const LOG_HEADER: &str = "throttle: run-log v1; the last line is the run's end record";
 
 /// What stands before the run's id in a log's second line.
@@ -356,7 +363,7 @@ const STAMP: usize = 20;
 /// More than a log's own two lines.
 const HEAD_BYTES: u64 = 1024;
 
-/// Whether the log whose first bytes are `head` was written by a throttle that writes the end record: `None` while the log is empty (it
+/// Whether the log whose first bytes are `head` was written by a `run` that writes the end record: `None` while the log is empty (it
 /// cannot be told yet), `Some(true)` with the header as its first line, `Some(false)` with anything else first.
 pub fn writes_end_record(head: &str) -> Option<bool> {
     let first = head.lines().next()?;
@@ -366,7 +373,7 @@ pub fn writes_end_record(head: &str) -> Option<bool> {
 /// How much of a log's end [`read_end`] needs: the record is one short line, the last of the file.
 pub const END_TAIL_BYTES: u64 = 4096;
 
-/// How a throttled command ended: the final record of its run log (user decision 422). One JSON line, written once, last, so a waiter
+/// How a command ended: the final record of its run log (user decision 422). One JSON line, written once, last, so a waiter
 /// reads it through [`read_end`] and never matches the queue lines above it (ER-42).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunEnd {
@@ -389,7 +396,9 @@ impl RunEnd {
     /// taken for that log's own end.
     pub fn record(&self, log: &Path) -> String {
         serde_json::json!({
+            // Both names of the tool: a reader of an older tree looks for the first.
             "throttle": END_KIND,
+            "run": END_KIND,
             "v": END_VERSION,
             "exit": self.exit,
             "seconds": self.seconds,
@@ -415,7 +424,7 @@ pub fn write_end_file(path: &Path, end: &RunEnd) {
 pub fn read_end(tail: &str, log: &Path) -> Option<RunEnd> {
     let last = tail.lines().rev().find(|l| !l.trim().is_empty())?;
     let v: serde_json::Value = serde_json::from_str(last.trim()).ok()?;
-    if v["throttle"] != END_KIND
+    if (v["run"] != END_KIND && v["throttle"] != END_KIND)
         || v["v"] != END_VERSION
         || v["log"].as_str() != Some(&log.to_string_lossy())
     {
@@ -463,7 +472,7 @@ pub fn read_end_of(path: &Path) -> Option<RunEnd> {
 pub enum Keep {
     /// All of it, with these values masked.
     Masked(Secrets),
-    /// None of it (`--no-copy`): the log says so and holds the run's id, throttle's own lines and the end.
+    /// None of it (`--no-copy`): the log says so and holds the run's id, `run`'s own lines and the end.
     Off,
 }
 
@@ -491,9 +500,9 @@ enum Piece {
     Output(Stream, Vec<u8>),
     /// That many bytes were left out here.
     Gap(Stream, u64),
-    /// A line of throttle's own.
+    /// A line of `run`'s own.
     Line(String),
-    /// The last piece, with throttle's last lines.
+    /// The last piece, with `run`'s last lines.
     End(String),
 }
 
@@ -721,7 +730,7 @@ impl RunLog {
         let (copy, secrets) = match keep {
             Keep::Masked(secrets) => (true, secrets),
             Keep::Off => {
-                writeln!(file, "[throttle: the output is not kept (--no-copy)]")?;
+                writeln!(file, "[run: the output is not kept (--no-copy)]")?;
                 (false, Secrets::default())
             }
         };
@@ -738,7 +747,7 @@ impl RunLog {
         let shared = Arc::new(Shared::default());
         let writer = Arc::clone(&shared);
         std::thread::Builder::new()
-            .name("throttle-log".into())
+            .name("run-log".into())
             .spawn(move || writer.write_all(file, &secrets))?;
         Ok(RunLog { path, copy, shared })
     }
@@ -777,7 +786,7 @@ impl RunLog {
         self.shared.moved.notify_all();
     }
 
-    /// Appends a line of throttle's own.
+    /// Appends a line of `run`'s own.
     pub fn note(&self, line: &Safe) {
         self.shared.add(Piece::Line(line.to_string()));
     }
@@ -916,7 +925,7 @@ mod tests {
             (end.class.as_deref(), end.quiet_max_secs),
             (Some("cargo-test"), Some(2.5))
         );
-        // A log with no record (an older throttle, or a run still going) has no end.
+        // A log with no record (of an older tree, or a run still going) has no end.
         std::fs::write(d.path().join("20261125T072833.123Z-x.log"), "just output\n").unwrap();
         assert_eq!(
             read_end_of(&d.path().join("20261125T072833.123Z-x.log")),
@@ -999,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_log_ends_with_its_record_after_throttles_own_notes() {
+    fn a_run_log_ends_with_its_record_after_its_own_notes() {
         let dir = tempfile::tempdir().unwrap();
         let log = RunLog::create(
             "r-1",
@@ -1030,49 +1039,6 @@ mod tests {
             read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),
             Some(end)
         );
-    }
-
-    /// An invented absolute folder of this OS as the text the function reads (`/srv/dt` is not absolute on Windows, so no literal).
-    fn abs_text(parts: &[&str]) -> String {
-        paddock_testkit::path::text(paddock_testkit::path::abs(parts))
-    }
-
-    #[test]
-    fn dev_targets_follow_the_places_rule() {
-        use paddock_testkit::assert_same_path;
-        let dt = paddock_testkit::path::abs(["srv", "dt"]);
-        let targets = paddock_testkit::path::abs(["srv", "dev-targets"]);
-        let slashed = |parts: &[&str]| format!("{}/", abs_text(parts));
-        assert_same_path!(
-            dev_targets_of(
-                Some(&slashed(&["srv", "dt"])),
-                Some(&abs_text(&["x", "wt"]))
-            )
-            .unwrap(),
-            dt
-        );
-        assert_same_path!(
-            dev_targets_of(None, Some(&abs_text(&["srv", "dev-targets", "wt"]))).unwrap(),
-            targets
-        );
-        assert_same_path!(
-            dev_targets_of(Some("  "), Some(&slashed(&["srv", "dev-targets", "wt"]))).unwrap(),
-            targets
-        );
-        let dotdot = format!("{}/../b", abs_text(&["a"]));
-        for bad in [
-            Some("rel/dt"),
-            Some(abs_text(&[]).as_str()),
-            Some(dotdot.as_str()),
-        ] {
-            assert_eq!(dev_targets_of(bad, None), None, "{bad:?}");
-        }
-        assert_eq!(
-            dev_targets_of(None, Some(&abs_text(&["wt"]))),
-            None,
-            "the parent would be the root"
-        );
-        assert_eq!(dev_targets_of(None, None), None);
     }
 
     /// A folder of somebody else that only ends like a run's record stays, with everything in it.
@@ -1170,7 +1136,7 @@ mod tests {
             log.write(Stream::Err, b"err\n");
             log.write(Stream::Out, format!("{b} two\nno line break").as_bytes());
             assert_eq!(
-                log.finish(&"throttle: the summary".into(), &end()),
+                log.finish(&"run: the summary".into(), &end()),
                 Lost::default()
             );
             // A helper that is left behind holds the pipe and goes on talking: the record stays the last line.
@@ -1182,14 +1148,14 @@ mod tests {
         assert_eq!(
             text(&log),
             format!(
-                "{LOG_HEADER}\n{RUN_LINE}r-1\nerr\none *** two\nno line break\nthrottle: the summary\n{}\n",
+                "{LOG_HEADER}\n{RUN_LINE}r-1\nerr\none *** two\nno line break\nrun: the summary\n{}\n",
                 record(&log)
             )
         );
         assert_eq!(
             text(&other),
             format!(
-                "{LOG_HEADER}\n{RUN_LINE}r-1\n[throttle: the output is not kept (--no-copy)]\nthrottle: the summary\n{}\n",
+                "{LOG_HEADER}\n{RUN_LINE}r-1\n[run: the output is not kept (--no-copy)]\nrun: the summary\n{}\n",
                 record(&other)
             )
         );
@@ -1321,7 +1287,7 @@ mod tests {
             let said: u64 = text
                 .lines()
                 .filter_map(|l| {
-                    let n = l.strip_prefix("[throttle: ")?.split(' ').next()?;
+                    let n = l.strip_prefix("[run: ")?.split(' ').next()?;
                     n.parse::<u64>().ok()
                 })
                 .sum();
@@ -1475,6 +1441,25 @@ mod tests {
             .unwrap();
         let next = clean_when_due(runs, now + CLEAN_EVERY).unwrap();
         assert_eq!((next.logs, quiet.exists()), (1, false));
+    }
+
+    #[test]
+    fn the_troubleshooting_logs_old_days_go_and_nothing_else_does() {
+        let d = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        for (name, age) in [
+            ("run.2026-11-01.log", MAX_AGE + Duration::from_secs(60)),
+            ("run.2026-12-23.log", MAX_AGE / 2),
+            ("other.2026-11-01.log", MAX_AGE * 2),
+            ("run.notes.log", MAX_AGE * 2),
+        ] {
+            std::fs::write(d.path().join(name), "x").unwrap();
+            set_modified(&d.path().join(name), now - age).unwrap();
+        }
+        let mut out = Cleaned::default();
+        clean_own_logs(d.path(), now, &mut out);
+        assert_eq!((out.logs, files(d.path()).len()), (1, 3));
+        assert!(!d.path().join("run.2026-11-01.log").exists());
     }
 
     /// A link leads out of the folder, and a folder that only looks like a record is somebody else's.

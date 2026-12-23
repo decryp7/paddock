@@ -1,5 +1,5 @@
 //! The tool cache: `<PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/` (and `bin-source/`), where `./dev` keeps paddock-dev
-//! (`<hash>/paddock-dev-<host>`) and paddock-dev keeps the tools it builds (`throttle-<hash>/heavy`, [`crate::heavy_tool`]).
+//! (`<hash>/paddock-dev-<host>`) .
 //! One mechanism for every cached tool, so a long run never loses the binary it resolved (ER-21; CI run 7773's job-isolation, and
 //! on 2026-11-14 six generators of one train-10 `gen check` found heavy gone):
 //!  - [`hold`]: a run that starts a cached tool more than once holds its own name for it under `<home>/held/<entry>/` (a copy on
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn a_held_tool_survives_another_run_removing_or_replacing_the_cache_and_the_run_completes() {
-        for tool in ["throttle", "paddock-dev"] {
+        for tool in ["a-tool", "paddock-dev"] {
             let home = tempfile::tempdir().unwrap();
             let env = env_for(home.path());
             let cached = fake_tool(home.path(), &format!("{tool}-abc"), tool);
@@ -505,7 +505,7 @@ mod tests {
     fn holds_made_at_once_in_one_process_get_their_own_names_and_a_drop_leaves_the_others() {
         let home = tempfile::tempdir().unwrap();
         let env = env_for(home.path());
-        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
+        let cached = fake_tool(home.path(), "a-tool-abc", "a-tool");
         let n = 16;
         let start = std::sync::Barrier::new(n);
         let holds: Vec<Held> = std::thread::scope(|s| {
@@ -513,7 +513,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         start.wait();
-                        link("throttle", &cached, &env)
+                        link("a-tool", &cached, &env)
                     })
                 })
                 .collect();
@@ -552,7 +552,7 @@ mod tests {
     #[test]
     fn a_hold_never_replaces_a_file_that_has_its_name() {
         let home = tempfile::tempdir().unwrap();
-        let bin = fake_tool(home.path(), "throttle-abc", "throttle");
+        let bin = fake_tool(home.path(), "a-tool-abc", "a-tool");
         let taken = home.path().join("taken");
         std::fs::write(&taken, b"another holder's copy").unwrap();
         let e = place_new(&bin, &taken).unwrap_err();
@@ -569,7 +569,7 @@ mod tests {
     fn a_fresh_hold_of_a_binary_built_weeks_ago_survives_another_runs_sweep() {
         let home = tempfile::tempdir().unwrap();
         let env = env_for(home.path());
-        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
+        let cached = fake_tool(home.path(), "a-tool-abc", "a-tool");
         // Built a month ago: a hard link shares the file's times, so the hold's file looks a month old too.
         let month = SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
         std::fs::File::options()
@@ -578,9 +578,9 @@ mod tests {
             .unwrap()
             .set_modified(month)
             .unwrap();
-        let first = hold("throttle", &cached, &env).unwrap();
+        let first = hold("a-tool", &cached, &env).unwrap();
         // Another run starts and holds the same binary; its sweep must not take the first run's hold away.
-        let second = hold("throttle", &cached, &env).unwrap();
+        let second = hold("a-tool", &cached, &env).unwrap();
         assert!(
             first.path().is_file(),
             "a hold made a moment ago is not stale, whatever the binary's age"
@@ -597,9 +597,9 @@ mod tests {
     fn a_hold_sits_in_its_entrys_folder_and_on_macos_shares_no_file_with_the_cache() {
         let home = tempfile::tempdir().unwrap();
         let env = env_for(home.path());
-        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
-        let held = hold("throttle", &cached, &env).unwrap();
-        let folder = home.path().join("held/throttle-abc");
+        let cached = fake_tool(home.path(), "a-tool-abc", "a-tool");
+        let held = hold("a-tool", &cached, &env).unwrap();
+        let folder = home.path().join("held/a-tool-abc");
         assert_eq!(held.path().parent(), Some(folder.as_path()));
         #[cfg(unix)]
         {
@@ -628,12 +628,12 @@ mod tests {
     #[test]
     fn the_sweep_reads_each_entrys_folder_and_counts_no_folder_as_a_hold() {
         let dir = tempfile::tempdir().unwrap();
-        let entry = dir.path().join("throttle-abc");
+        let entry = dir.path().join("a-tool-abc");
         std::fs::create_dir_all(&entry).unwrap();
         std::fs::create_dir_all(dir.path().join("0123456789abcdef0123456789abcdef01234567")).unwrap();
         let ns = Some(OWN);
-        let dead_in_entry = hold_name("throttle", dead_pid(), Duration::from_secs(60), ns);
-        let live_in_entry = hold_name("throttle", std::process::id(), Duration::ZERO, ns);
+        let dead_in_entry = hold_name("a-tool", dead_pid(), Duration::from_secs(60), ns);
+        let live_in_entry = hold_name("a-tool", std::process::id(), Duration::ZERO, ns);
         let dead_flat = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
         touch_all(&entry, &[&dead_in_entry, &live_in_entry]);
         touch_all(dir.path(), &[&dead_flat]);
@@ -722,9 +722,9 @@ mod tests {
         let ns = Some(OWN);
         let dead = hold_name("paddock-dev", dead_pid(), Duration::from_secs(60), ns);
         // Made after this process started, as a hold is.
-        let live = hold_name("throttle", std::process::id(), Duration::ZERO, ns);
+        let live = hold_name("a-tool", std::process::id(), Duration::ZERO, ns);
         // The pid of this process, but a hold made before this process started: the pid was handed on, so that run is gone.
-        let handed_on = hold_name("throttle", std::process::id(), 40 * 365 * DAY, ns);
+        let handed_on = hold_name("a-tool", std::process::id(), 40 * 365 * DAY, ns);
         let garbled = [
             "notes.txt",
             "x-1-zz",
@@ -768,11 +768,11 @@ mod tests {
         let pid = dead_pid();
         let young = [
             hold_name("paddock-dev", pid, 6 * DAY, Some(&other)),
-            hold_name("throttle", pid, 6 * DAY, None),
+            hold_name("a-tool", pid, 6 * DAY, None),
         ];
         let old = [
             hold_name("paddock-dev", pid, 8 * DAY, Some(&other)),
-            hold_name("throttle", pid, 8 * DAY, None),
+            hold_name("a-tool", pid, 8 * DAY, None),
         ];
         touch_all(dir.path(), &young.iter().chain(old.iter()).collect::<Vec<_>>());
         let r = sweep_as_own(dir.path());
@@ -907,7 +907,7 @@ mod tests {
     fn an_unreadable_own_id_never_judges_a_hold_by_pid_even_when_the_hold_names_the_same_zero() {
         let dir = tempfile::tempdir().unwrap();
         let young = hold_name("paddock-dev", dead_pid(), 2 * DAY, Some("0"));
-        let old = hold_name("throttle", dead_pid(), 8 * DAY, Some("0"));
+        let old = hold_name("a-tool", dead_pid(), 8 * DAY, Some("0"));
         touch_all(dir.path(), &[&young, &old]);
         // A presence that calls every pid gone: any judgement by pid would remove the young hold.
         let r = sweep_with(
@@ -935,8 +935,8 @@ mod tests {
     #[test]
     fn a_hold_names_its_own_namespace() {
         let home = tempfile::tempdir().unwrap();
-        let cached = fake_tool(home.path(), "throttle-abc", "throttle");
-        let held = hold("throttle", &cached, &env_for(home.path())).unwrap();
+        let cached = fake_tool(home.path(), "a-tool-abc", "a-tool");
+        let held = hold("a-tool", &cached, &env_for(home.path())).unwrap();
         let name = held.path().file_name().unwrap().to_string_lossy().into_owned();
         let (pid, _, ns) = parse_hold(&name).unwrap();
         let own = own_namespace();
@@ -946,10 +946,10 @@ mod tests {
     #[test]
     fn a_missing_cached_binary_cannot_be_held_and_says_why() {
         let home = tempfile::tempdir().unwrap();
-        let why = hold("throttle", &home.path().join("bin/throttle-x/throttle"), &env_for(home.path()))
+        let why = hold("a-tool", &home.path().join("bin/a-tool-x/a-tool"), &env_for(home.path()))
             .err()
             .unwrap();
-        assert!(why.contains("cannot hold throttle") && why.contains("Next:"), "{why}");
+        assert!(why.contains("cannot hold a-tool") && why.contains("Next:"), "{why}");
     }
 
     /// A program started from a hold (a detached run, user decision 323) is in the cache for [`hold_self`]: it holds itself again, in the

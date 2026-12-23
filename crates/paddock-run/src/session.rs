@@ -38,7 +38,7 @@ pub struct Request {
     pub cwd: Safe,
     /// The command line as it may be kept.
     pub cmdline: Safe,
-    /// The row's key in the history (`THROTTLE_ROW`: the caller's name for the row plus its workspace); `None`: no history is kept.
+    /// The row's key in the history (`DEVKIT_RUN_ROW`: the caller's name for the row plus its workspace); `None`: no history is kept.
     pub row: Option<Safe>,
 }
 
