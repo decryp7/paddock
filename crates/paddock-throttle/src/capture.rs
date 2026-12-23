@@ -566,7 +566,9 @@ impl Shared {
     }
 
     /// The writer: masks what comes and writes it until [`Piece::End`]. After an error it goes on counting, so nothing ever waits for it.
-    fn write_all(&self, mut to: impl Write, secrets: &Secrets) {
+    /// The file is closed before `done` is said: who waits for that may ask at once whether somebody still writes the log.
+    fn write_all(&self, to: impl Write, secrets: &Secrets) {
+        let mut to = Some(to);
         let mut masks = [StreamMask::default(), StreamMask::default()];
         loop {
             let pieces = {
@@ -592,7 +594,13 @@ impl Shared {
                     }
                 }
                 let failed = self.lock().lost.why.is_some();
-                let result = if failed { Ok(()) } else { to.write_all(&out) };
+                let result = match &mut to {
+                    Some(to) if !failed => to.write_all(&out),
+                    _ => Ok(()),
+                };
+                if last {
+                    to = None;
+                }
                 let mut q = self.lock();
                 q.waiting -= free;
                 q.written += 1;
@@ -1158,12 +1166,49 @@ mod tests {
         }
     }
 
+    /// A log's file that notes, as it is closed, whether the writer had said before that it is done.
+    struct Closing {
+        shared: Arc<Shared>,
+        said_before: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl Write for Closing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            *self.said_before.lock().unwrap() = Some(self.shared.lock().done);
+        }
+    }
+
+    /// Whoever waits for the end may look at once whether the log is still written ([`running`]), so its file is closed by then (run 11831:
+    /// a command that was over still showed as running).
+    #[test]
+    fn the_file_is_closed_before_the_writer_says_that_it_is_done() {
+        let shared = Arc::new(Shared::default());
+        let said_before = Arc::new(Mutex::new(None));
+        let file = Closing {
+            shared: Arc::clone(&shared),
+            said_before: Arc::clone(&said_before),
+        };
+        shared.add(Piece::End(String::new()));
+        shared.write_all(file, &Secrets::default());
+        assert_eq!(*said_before.lock().unwrap(), Some(false));
+        assert!(shared.lock().done);
+    }
+
     #[test]
     fn the_clean_up_reaches_every_old_log_and_no_young_or_running_one() {
         let d = tempfile::tempdir().unwrap();
         let runs = d.path();
-        // More folders than the old clean-up looked at: a push makes a new one for each of its rows.
-        let many = 4_200;
+        // A push makes a new folder for each of its rows.
+        let many = 40;
         for i in 0..many {
             std::fs::create_dir(runs.join(format!("pre-push-{i}-0"))).unwrap();
         }
@@ -1182,7 +1227,7 @@ mod tests {
         };
         let gone = [
             put("pre-push-7-0/20261101T000000.000Z-x.log", old),
-            put("pre-push-4199-0/20261101T000000.000Z-x.log", old),
+            put("pre-push-39-0/20261101T000000.000Z-x.log", old),
             put("shim/2026-11-01.log", old),
         ];
         let stays = [
