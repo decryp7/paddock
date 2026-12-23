@@ -646,16 +646,13 @@ pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
         .is_some_and(|t| t.takes_input("since_run"))
 }
 
-/// The apps of the checkout at `root` (`apps/<app>/paddock.ci.json`).
-pub fn apps_in(root: &std::path::Path) -> BTreeSet<String> {
-    std::fs::read_dir(root.join("apps"))
-        .map(|d| {
-            d.filter_map(Result::ok)
-                .filter(|e| e.path().join("paddock.ci.json").is_file())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+/// The apps of main (`apps/<app>/paddock.ci.json` at `origin/main`): a nightly ran on main, so the hold reads main's apps, whatever
+/// checkout asks. A commit that cannot be read is an error, never "no apps".
+pub fn apps_on_main(root: &std::path::Path) -> Result<BTreeSet<String>, String> {
+    crate::git::Git::new(root)
+        .paths(&["ls-tree", "-r", "-z", "--name-only", "origin/main", "--", "apps"])
+        .map(|files| crate::plan::apps_of(&files))
+        .map_err(|e| format!("the apps of origin/main cannot be read: {e}"))
 }
 
 #[cfg(test)]

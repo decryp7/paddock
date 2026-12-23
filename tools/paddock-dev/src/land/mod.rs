@@ -324,14 +324,12 @@ pub trait Ports {
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
     /// could not run or the worktree could not be left clean.
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
-    /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the merge check's generators
-    /// start in the tree, so that no check builds it under its own limit. The detail names the tool.
+    /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the push check's `goldens` row
+    /// starts in the tree, so that no check builds it under its own limit. The detail names the tool.
     fn tree_tool_ready(&mut self, head: &str) -> Result<String, String>;
     /// Makes the prerequisites (docs/prerequisites.toml: node_modules, ui/dist, ...) that the generators `head` makes due against `main`
-    /// `need`, through `worktree ready`, before the merge check. The detail names what was made.
+    /// `need`, through `worktree ready`, before any check. The detail names what was made.
     fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String>;
-    /// The merge check of `head` against both parents. `Err` with the finding.
-    fn merge_check(&mut self, head: &str) -> Result<(), String>;
     /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
     /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
     fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
@@ -349,9 +347,9 @@ pub trait Ports {
     /// Whether a recorded green pre-push of exactly `head` stands for the landing push check (`main` is its base; a record of the land set
     /// counts; a head that changes the tool itself never does): a line naming the record, or `None`.
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String>;
-    /// The merge check of these merges in one call (`./dev merge check <merge>... --no-generators`), whatever the checkout is: the
-    /// generator checks read the checkout, which is a merge result only on the merge path.
-    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String>;
+    /// The merge check of these merges in one call, each against both parents. Git alone: it opens no register of the tree. The
+    /// generators are the push check's `goldens` row, which runs with the tree's own tool and covers all that differs from main.
+    fn merge_check(&mut self, merges: &[String]) -> Result<(), String>;
     /// The push check of `head` with main's tool binary (the fast rows; the host tests and `conformance-tests` are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
@@ -915,7 +913,7 @@ fn land_inner(
             make_ready(ports, ev, branch, &main, &head)?;
             // No merge to make, but the branch's own merge of main is checked all the same (a bad resolution there reaches main as it
             // is), the NEW- rules are numbered, and the push check runs unless a recorded green pre-push covers exactly this commit.
-            check_added_merges(ports, ev, branch, &main, &head, None)?;
+            check_added_merges(ports, ev, branch, &main, &head)?;
             let numbered = number_rules(ports, ev, branch, &head)?.head;
             let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
@@ -947,7 +945,7 @@ fn land_inner(
                     branch,
                     &format!("merge check of the prepared merge {} with the tool as changed", short(&p.head)),
                     |q| {
-                        q.merge_check_only(std::slice::from_ref(&p.head)).map(|()| ((), "clean".into())).map_err(|e| {
+                        q.merge_check(std::slice::from_ref(&p.head)).map(|()| ((), "clean".into())).map_err(|e| {
                             stop(
                                 Step::MergeCheck,
                                 StopKind::Red,
@@ -1173,25 +1171,8 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
         },
     )?;
     make_ready(ports, ev, branch, main, &head)?;
-    traced(
-        ports,
-        ev,
-        Step::MergeCheck,
-        branch,
-        &format!("merge check {} against both parents", short(&head)),
-        |p| {
-            p.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
-                stop(
-                    Step::MergeCheck,
-                    StopKind::Red,
-                    e,
-                    "the merge check found a dropped hunk, test or revert: the branch's author answers it; nothing was pushed",
-                )
-            })
-        },
-    )?;
-    // The branch's older merges (a merge of main it made earlier, a merged sub-branch) are read as the push row reads them.
-    check_added_merges(ports, ev, branch, main, &head, Some(&head))?;
+    // The new merge and the branch's older ones (a merge of main it made earlier, a merged sub-branch), as the push row reads them.
+    check_added_merges(ports, ev, branch, main, &head)?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
     let numbering = number_rules(ports, ev, branch, &head)?;
     let head = release_growth(ports, ev, branch, main, &numbering.head)?;
@@ -1296,22 +1277,13 @@ fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> 
 }
 
 /// The merge check of every merge the branch adds that main does not hold (the push row's own selection), read against both parents in one
-/// call, without the generator checks, which need the checkout to be the merge. `except` is a merge already checked on its own (the one
-/// `land` just made, with generators). A branch with none has no merge to read. Run on both paths: a branch that holds main, and one that
-/// main was merged into, whose older merges would otherwise turn red only at the push to main, after the full CI run.
-fn check_added_merges(
-    ports: &mut dyn Ports,
-    ev: &mut Events,
-    branch: &str,
-    main: &str,
-    head: &str,
-    except: Option<&str>,
-) -> Result<(), Stop> {
-    let mut merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
-    merges.retain(|m| Some(m.as_str()) != except);
+/// call; a branch with none has no merge to read. Run on both paths: a branch that holds main, and one that main was merged into, whose
+/// older merges would otherwise turn red only at the push to main, after the full CI run.
+fn check_added_merges(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
+    let merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
     if merges.is_empty() {
         ev.note(&format!(
-            "{branch} adds no merge that main {} lacks besides the one checked on its own: no older merge to check",
+            "{branch} adds no merge that main {} lacks: no merge to check",
             short(main)
         ));
         return Ok(());
@@ -1323,7 +1295,7 @@ fn check_added_merges(
         branch,
         &format!("merge check of {} merge(s) the branch adds (against both parents)", merges.len()),
         |p| {
-            p.merge_check_only(&merges).map(|()| ((), "clean".into())).map_err(|e| {
+            p.merge_check(&merges).map(|()| ((), "clean".into())).map_err(|e| {
                 stop(
                     Step::MergeCheck,
                     StopKind::Red,

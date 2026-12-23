@@ -7,7 +7,9 @@
 //! worktree, dispatch, wait, fix-item and clean-up commands with this tool itself (the integrator starts `./dev land` from a checkout of
 //! main). What reads the merged tree's own registers runs with the MERGED TREE's tool, built or fetched through that tree's own `./dev`
 //! wrapper (`./dev --print-binary`): the self-check rows of the push check (`--tree-tool`: the gate register and the goldens, the check
-//! lists among them), rule 54 (its plan and its run) and `landing-held`. Each step's end event names the tools it ran with their hashes
+//! lists among them), rule 54 (its plan and its run) and `landing-held`. Main's tool judges the CI run and opens no register of the tree for
+//! it (run 11771: the branch had deleted one, and a green run was "not measured"); main's shared state is read from `origin/main`, by
+//! commit. Both must say yes: the tree's tool can only add a no. Each step's end event names the tools it ran with their hashes
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
@@ -782,37 +784,13 @@ impl Ports for Real {
         let own_files = git
             .changed_paths(main, head)
             .map_err(|e| format!("the paths {head} changes against {main} could not be listed: {e}"))?;
-        // The merge check makes generators due by what the merge changed against its FIRST parent (the branch before main came in), so
-        // what main brought in counts too: a branch that touches no UI still has `i18n-paddock-ui` due when main moved the UI (landing
-        // 20261220084451: ui/dist was missing in the merge check). A head that is no merge (the branch already holds main) has one parent.
-        let parents = self.git_ok("parents", &wt, &["rev-list", "--parents", "-n", "1", head])?;
-        let first_files = match parents.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [_, first, _second] => git
-                .changed_paths(first, head)
-                .map_err(|e| format!("the paths the merge changed against its first parent {first} could not be listed: {e}"))?,
-            _ => Vec::new(),
-        };
         // What the generators the change makes due `need`, from the one register (docs/generators.toml `needs` naming ids of
-        // docs/prerequisites.toml). The branch's own change makes every generator due; the merge check defers a heavy one for what main
-        // brought in, so only the others count there. A register that cannot be read is no ready tree: not measured, never "ready".
+        // docs/prerequisites.toml): the generators of the push check's `goldens` row. A register that cannot be read is no ready tree: not measured, never "ready".
         let unreadable =
             |why: String| format!("what the checks need could not be read: {why}. Next step: run `./dev gen check` for the cause");
-        let (mut needs, why) = crate::generators::needs_of(&wt, &|| Ok(own_files.clone()));
+        let (needs, why) = crate::generators::needs_of(&wt, &|| Ok(own_files.clone()));
         if let Some(why) = why {
             return Err(unreadable(why));
-        }
-        if !first_files.is_empty() {
-            let keep =
-                |g: &crate::generators::registry::Generator| !(g.cost == crate::generators::registry::Cost::Heavy && g.manual.is_none());
-            let (more, why) = crate::generators::needs_where(&wt, &|| Ok(first_files.clone()), &keep);
-            if let Some(why) = why {
-                return Err(unreadable(why));
-            }
-            for n in more {
-                if !needs.contains(&n) {
-                    needs.push(n);
-                }
-            }
         }
         // The eager prerequisites go through main's tool, as `worktree add` makes them: the merged tree's own tool must not rewrite the
         // shared wt/.cargo/config.toml of every worktree for a branch that has not landed. Only the `--needs` of this tree go through its tool.
@@ -858,18 +836,12 @@ impl Ports for Real {
         Ok(Some(format!("record {}", reuse.id)))
     }
 
-    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
+    fn merge_check(&mut self, merges: &[String]) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         let mut args = vec!["merge", "check"];
         args.extend(merges.iter().map(String::as_str));
         args.push("--no-generators");
         let ran = self.own("merge-check", &wt, &args, self.max)?;
-        if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
-    }
-
-    fn merge_check(&mut self, head: &str) -> Result<(), String> {
-        let wt = self.wt()?.to_path_buf();
-        let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
@@ -1934,6 +1906,27 @@ mod tests {
         (d, origin)
     }
 
+    /// The nightly ran on main, so its red jobs are sorted with main's apps, not with those of the tree that is about to land.
+    #[test]
+    fn the_nightly_hold_reads_the_apps_of_main_not_of_the_tree_it_stands_in() {
+        use crate::ci_runs::dispatch_guards::apps_on_main;
+        let (d, _origin) = repo_with_origin();
+        let dir = d.path();
+        let contract = dir.join("apps/spare/paddock.ci.json");
+        std::fs::create_dir_all(contract.parent().unwrap()).unwrap();
+        std::fs::write(&contract, "{}").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "feat: an app"]);
+        git_in(dir, &["push", "-q", "origin", "main"]);
+        git_in(dir, &["checkout", "-q", "-b", "fix/no-app", "main"]);
+        git_in(dir, &["rm", "-q", "-r", "apps"]);
+        git_in(dir, &["commit", "-qm", "refactor: the app is gone"]);
+        assert_eq!(apps_on_main(dir), Ok(["spare".to_string()].into()));
+        // A commit that cannot be read is an error, never "no apps".
+        let bare = repo();
+        assert!(apps_on_main(bare.path()).unwrap_err().contains("origin/main"));
+    }
+
     /// Item 3 through the real path: the numbers another branch took are read live from the real remote with the existing bulk reader, so a
     /// preparation that numbered 130 is told it was taken; and the read and the landing thread's fetch take turns on one repository-wide
     /// lock, so while one holds it the other is not started (it stops naming the lock) and neither is refused with "cannot lock ref".
@@ -2123,72 +2116,6 @@ a7\trefs/heads/main
         ]});
         assert_eq!(rule54_targets(&plan).unwrap(), ["shell-demo"]);
         assert!(rule54_targets(&serde_json::json!({})).is_err());
-    }
-
-    /// Landing 20261220084451 (fix/dev-tool-publish-token): the branch touched nothing the UI generator marks, main had moved the UI, and the
-    /// merge check made `i18n-paddock-ui` due by what the merge changed against its first parent, so `ui/dist` was missing there. The
-    /// prerequisites are named from the same set: the branch against main AND the merge against its first parent. Control: a merge whose
-    /// main side touches nothing a generator marks needs nothing.
-    #[cfg(unix)]
-    #[test]
-    fn what_main_brought_into_the_merge_makes_its_generators_prerequisites_due() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = repo();
-        let logs = tempfile::tempdir().unwrap();
-        let dir = d.path();
-        let calls = dir.join("calls.log");
-        let tool = dir.join("stand-in-tool");
-        std::fs::write(
-            &tool,
-            format!(
-                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = self ]; then echo 'embedded abc123'; fi\nexit 0\n",
-                calls.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.join("dev"), format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display())).unwrap();
-        std::fs::set_permissions(dir.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let g = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n";
-        git_in(dir, &["checkout", "-q", "-b", "side", "main"]);
-        std::fs::create_dir_all(dir.join("docs")).unwrap();
-        std::fs::write(dir.join("docs/generators.toml"), g).unwrap();
-        std::fs::write(
-            dir.join("docs/prerequisites.toml"),
-            include_str!("../../../../docs/prerequisites.toml"),
-        )
-        .unwrap();
-        git_in(dir, &["add", "docs/generators.toml", "docs/prerequisites.toml"]);
-        git_in(dir, &["commit", "-q", "-m", "chore: registry"]);
-        for (what, main_file, wants_needs) in [
-            ("a marked file", "docs/g/new.txt", true),
-            ("an unmarked file", "elsewhere.txt", false),
-        ] {
-            git_in(dir, &["checkout", "-q", "-B", "work", "side"]);
-            std::fs::write(dir.join("branch-only.txt"), what).unwrap();
-            git_in(dir, &["add", "branch-only.txt"]);
-            git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
-            git_in(dir, &["checkout", "-q", "-B", "main-now", "main"]);
-            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
-            std::fs::write(dir.join(main_file), what).unwrap();
-            git_in(dir, &["add", main_file]);
-            git_in(dir, &["commit", "-q", "-m", "feat: main moves"]);
-            let main = git_in(dir, &["rev-parse", "HEAD"]);
-            git_in(dir, &["checkout", "-q", "work"]);
-            git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main-now"]);
-            let head = git_in(dir, &["rev-parse", "HEAD"]);
-            let _ = std::fs::remove_file(&calls);
-            let mut r = ports_at(dir, logs.path());
-            r.tool = tool.clone();
-            let said = r.prerequisites_ready(&main, &head).unwrap();
-            assert_eq!(said.contains("--needs ui-dist"), wants_needs, "{what}: {said}");
-            let log = std::fs::read_to_string(&calls).unwrap_or_default();
-            assert_eq!(
-                log.lines().any(|l| l.trim() == "worktree ready --needs ui-dist"),
-                wants_needs,
-                "{what}: {log}"
-            );
-        }
     }
 
     /// The merges of main in a branch, in a real scratch repository: two on its line, one in a merged sub-branch, a merge of
@@ -2443,39 +2370,6 @@ a7\trefs/heads/main
         assert!(!calls.exists(), "nothing was made: {:?}", std::fs::read_to_string(&calls));
     }
 
-    /// What main brought in counts only for the generators the merge check runs: a heavy one is deferred there, so its prerequisite is not
-    /// made for main's change, while the branch's own change makes every generator due (control).
-    #[cfg(unix)]
-    #[test]
-    fn a_heavy_generator_makes_its_prerequisite_due_for_the_branchs_own_change_not_for_what_main_brought() {
-        let logs = tempfile::tempdir().unwrap();
-        let heavy = GENERATOR_G.replace("cost = \"fast\"", "cost = \"heavy\"");
-        for (own_side, wants) in [(false, false), (true, true)] {
-            let d = repo();
-            let dir = d.path();
-            let (_calls, side) = prerequisites_fixture(dir, &heavy, &[]);
-            // main moves the marked folder; the branch touches it only when `own_side`
-            git_in(dir, &["checkout", "-q", "-B", "main-now", "main"]);
-            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
-            std::fs::write(dir.join("docs/g/main.txt"), "m").unwrap();
-            git_in(dir, &["add", "docs/g/main.txt"]);
-            git_in(dir, &["commit", "-q", "-m", "feat: main moves"]);
-            let main = git_in(dir, &["rev-parse", "HEAD"]);
-            git_in(dir, &["checkout", "-q", "-B", "work", &side]);
-            let file = if own_side { "docs/g/own.txt" } else { "other.txt" };
-            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
-            std::fs::write(dir.join(file), "b").unwrap();
-            git_in(dir, &["add", file]);
-            git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
-            git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main-now"]);
-            let head = git_in(dir, &["rev-parse", "HEAD"]);
-            let mut r = ports_at(dir, logs.path());
-            r.tool = dir.join("stand-in-tool");
-            let said = r.prerequisites_ready(&main, &head).unwrap();
-            assert_eq!(said.contains("--needs ui-dist"), wants, "own side {own_side}: {said}");
-        }
-    }
-
     /// The real path of the two new steps, with a stand-in `./dev` in the landing worktree (ER-14: nothing builds, nothing is installed):
     /// `--print-binary` names a stand-in tool, and that tool records every call it gets. The tool is asked before anything else, once, and
     /// `worktree ready` runs through it (the eager prerequisites); a wrapper that names no binary is the failure of the tool step, with
@@ -2540,26 +2434,19 @@ a7\trefs/heads/main
         );
     }
 
-    /// The arguments the two merge checks send to main's tool: the holds path reads a merge a commit may follow, so it passes
-    /// `--no-generators`; the merge path keeps the generator checks. A stand-in records what it is asked (ER-14: nothing builds).
+    /// The merge check reads git alone: the generators of the merged tree are judged by its own tool (the `goldens` row), never by
+    /// main's reader of a register the branch may have changed. A stand-in records what it is asked (ER-14: nothing builds).
     #[cfg(unix)]
     #[test]
-    fn the_holds_path_merge_check_passes_no_generators_and_the_merge_path_does_not() {
-        use std::os::unix::fs::PermissionsExt;
+    fn the_merge_check_leaves_the_generators_to_the_trees_own_tool() {
         let d = repo();
         let logs = tempfile::tempdir().unwrap();
-        let dir = d.path();
-        let calls = dir.join("merge-check-calls.log");
-        let tool = dir.join("stand-in-main-tool");
-        std::fs::write(&tool, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n", calls.display())).unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut r = ports_at(dir, logs.path());
-        r.tool = tool;
-        r.merge_check_only(&["abc123".to_string(), "fed987".to_string()]).unwrap();
-        r.merge_check("def456").unwrap();
+        let (calls, _) = prerequisites_fixture(d.path(), GENERATOR_G, &[]);
+        let mut r = ports_at(d.path(), logs.path());
+        r.tool = d.path().join("stand-in-tool");
+        r.merge_check(&["abc123".to_string(), "fed987".to_string()]).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
-        let lines: Vec<&str> = log.lines().map(str::trim).collect();
-        assert_eq!(lines, ["merge check abc123 fed987 --no-generators", "merge check def456"], "{log}");
+        assert_eq!(log.trim(), "merge check abc123 fed987 --no-generators");
     }
 
     /// Decision 618: a landing's folder is kept 14 days whatever their number, so 21 folders with the oldest one day old lose none.

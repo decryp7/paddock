@@ -177,10 +177,10 @@ pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::c
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
 /// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
 pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
-    let apps = dispatch_guards::apps_in(root);
-    let latest = match token() {
-        Err(_) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
-        Ok(token) => {
+    let latest = match (token(), dispatch_guards::apps_on_main(root)) {
+        (Err(_), _) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
+        (_, Err(why)) => Err(nightly_hold::Unread::of(&why)),
+        (Ok(token), Ok(apps)) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, server, repo, &token);
             nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)

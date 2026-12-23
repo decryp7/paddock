@@ -6052,3 +6052,21 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 The pipe-owner design expected 42 pipe instances after 40 rounds in which the server end dropped without `DisconnectNamedPipe` while the clients kept their handles, from the vendor text ("an instance exists as long as a server or client process has an open handle"). The control test of the first CI trial (run 9595, Windows) got 2: `GetNamedPipeHandleState` stops counting an instance when its server end is closed, whatever a client holds. The test with the disconnect was green, but would have been green without it. The earlier fake that freed the count on drop was the same mistake in the other direction: an author's assumption about the OS written into a test double. The disconnect's real job (fact 2) is to finish a pending write that holds the server handle (T4), and the old 33-handle stop (ratchet I26) is the instance cap of 33 with live server ends (probe `i26_...`), not kept client handles.
 Rule: a check's positive control (the case where the signal must show) is run once on the real OS before the check or its expected number goes into a design or an ADR; a design states which numbers are measured and which are read from vendor text. Also: the Windows condensed run logs of `./dev ci triage` and `record-fixture` drop assertion text; the raw job log needs the API.
 **Class: an expectation read from vendor text or a fake, never shown on the real OS (ER-33, ER-28).**
+
+## Main's reader looked for its register in the branch's tree (2026-12-23, landing of batch 2, run 11771; ER-21, ER-22)
+
+- **What happened:** the landing's verdict runs main's code in the landing worktree. The branch had deleted `docs/ci-scope-first-runs.toml`, which
+  main's code still read there, so a full green run was "not measured" and the landing stopped.
+- **Second sight:** on 2026-12-22 a new key (`nightly_demos`) in a file that main's tool reads strictly stopped a landing too (roadmap 1082).
+- **Rule:** a step's code and the registers it reads come from the same commit. Main's tool judges the run from what the server says and reads
+  main's state at `origin/main`; the merged tree's tool reads the tree's registers. The landing no longer runs the generator checks with main's
+  tool: the push check's `goldens` row does it with the tree's.
+- **Test:** `a_landing_verdict_needs_no_register_of_the_tree_it_judges`.
+
+## Any logged-on user could end a service through its pipe (2026-12-23, review of fix/finished-fixes-1; ER-21)
+
+- **What happened:** three accept loops ended or gave up on what one client can cause: the shared listener kept a dead instance (fixed before),
+  Dyno's helper counted clients that leave at once as its own failures, and Pitcrew's service took a 33rd client for which its pipe had no instance.
+- **Rule:** an accept loop takes a client only when it has a place for it, goes on after a failed accept, and gives up only when the endpoint itself
+  fails many times in a row.
+- **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.

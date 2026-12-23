@@ -325,16 +325,6 @@ fn changed_since(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
 /// order; `changed` gives the change's paths, or why they cannot be listed, and is called only when a registry exists. A registry or a change that cannot be read gives none, and says why; the rows then name
 /// what is missing (ER-33).
 pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) -> (Vec<String>, Option<String>) {
-    needs_where(root, changed, &|_| true)
-}
-
-/// [`needs_of`] for the generators `keep` accepts only. The merge check defers a heavy generator that has a check (it runs beside the
-/// member gate), so what the merge made due is judged with `|g| !(g.cost == Cost::Heavy && g.manual.is_none())`.
-pub fn needs_where(
-    root: &Path,
-    changed: &dyn Fn() -> Result<Vec<String>, String>,
-    keep: &dyn Fn(&registry::Generator) -> bool,
-) -> (Vec<String>, Option<String>) {
     // A tree with no generator registry has no generator to need anything.
     if !root.join(registry::PATH).exists() {
         return (Vec::new(), None);
@@ -351,7 +341,7 @@ pub fn needs_where(
         Err(e) => return (Vec::new(), Some(format!("the paths the change touches cannot be listed ({e})"))),
     };
     let mut needs: Vec<String> = Vec::new();
-    for n in reg.due(&changed).iter().filter(|g| keep(g)).flat_map(|g| g.needs.iter()) {
+    for n in reg.due(&changed).iter().flat_map(|g| g.needs.iter()) {
         if !needs.contains(n) {
             needs.push(n.clone());
         }

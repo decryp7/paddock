@@ -1620,6 +1620,23 @@ mod tests {
         assert!(matches!(ask_only(&mut server(runs(), &plans), Some(9)), Verdict::NotMeasured(_)));
     }
 
+    /// Run 11771 (2026-12-23): the branch deleted a register that main's reader opened in the tree it judged, and a full green run was
+    /// "not measured". The verdict rests on what the server says: a tree without one register changes no answer, neither way.
+    #[test]
+    fn a_landing_verdict_needs_no_register_of_the_tree_it_judges() {
+        let bare = tempfile::tempdir().unwrap();
+        let ask = |conclusion: &str, scope: &str| {
+            let mut f = server(vec![dispatch(9, conclusion)], &[(9, 90, Some(scope))]);
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
+            verdict_landing_at(&mut c, "ci.yml", SHA, bare.path())
+        };
+        assert_eq!(ask("success", run_scope::TEST_COMPLETE), Verdict::Green { run: 9 });
+        let red = ask("failure", run_scope::TEST_COMPLETE);
+        assert!(matches!(red, Verdict::Red { run: Some(9), .. }), "{red:?}");
+        let partial = ask("success", run_scope::TEST_PARTIAL);
+        assert!(matches!(partial, Verdict::Red { run: None, .. }), "{partial:?}");
+    }
+
     #[test]
     fn a_red_full_run_is_exit_5_and_the_newest_full_run_decides() {
         let v = ask(&mut server(vec![main_push(5, "failure")], &[]));

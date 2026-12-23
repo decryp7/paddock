@@ -44,10 +44,13 @@ struct Fake {
     /// The (head, main) pairs where the head holds main.
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
+    /// The one merge that the merge check refuses in the landing's own world (`None`: `merge_check` is the answer everywhere).
+    red_merge: Option<String>,
+    /// The answer of the merge check.
     merge_check: Result<(), String>,
-    /// The answer of the merge check of the branch's other merges (`merge_check_only`).
-    only_check: Result<(), String>,
-    /// The merges the head adds that main lacks (empty: there is none).
+    /// The merge commit `merge_main` made last.
+    made: Option<String>,
+    /// The merges the head adds that main lacks, beside the one made here (empty: there is none).
     main_merges: Vec<String>,
     /// The merges the merge check was asked about, in the order of its calls.
     checked: Vec<Vec<String>>,
@@ -126,8 +129,9 @@ impl Default for Fake {
                 (MERGED.into(), MAIN2.into()),
             ],
             merge: Ok(Merge::Made(MERGED.into())),
+            red_merge: None,
             merge_check: Ok(()),
-            only_check: Ok(()),
+            made: None,
             main_merges: Vec::new(),
             checked: Vec::new(),
             record: Some("records/head.json".into()),
@@ -226,10 +230,14 @@ impl Ports for Fake {
         if self.world == "prep" && self.prep_panics {
             panic!("the preparation's merge panicked (a test)");
         }
-        match self.merge_by_main.iter().find(|(m, _)| m == main) {
+        let merged = match self.merge_by_main.iter().find(|(m, _)| m == main) {
             Some((_, r)) => r.clone(),
             None => self.merge.clone(),
+        };
+        if let Ok(Merge::Made(head)) = &merged {
+            self.made = Some(head.clone());
         }
+        merged
     }
     fn tree_tool_ready(&mut self, _: &str) -> Result<String, String> {
         self.log("tree-tool");
@@ -239,22 +247,22 @@ impl Ports for Fake {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
-    fn merges_to_check(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, head: &str, _: &str) -> Result<Vec<String>, String> {
         self.log("main-merge");
-        Ok(self.main_merges.clone())
+        let new = self.made.iter().filter(|m| *m == head && !self.main_merges.contains(m));
+        Ok(self.main_merges.iter().chain(new).cloned().collect())
     }
-    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
+    fn merge_check(&mut self, merges: &[String]) -> Result<(), String> {
         self.log("merge-check");
         self.checked.push(merges.to_vec());
-        self.only_check.clone()
+        match &self.red_merge {
+            Some(red) if self.world == "main" && merges.contains(red) => Err("rule N: a hunk dropped".into()),
+            _ => self.merge_check.clone(),
+        }
     }
     fn pass_record(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
         self.log("pass-record");
         Ok(self.record.clone())
-    }
-    fn merge_check(&mut self, _: &str) -> Result<(), String> {
-        self.log("merge-check");
-        self.merge_check.clone()
     }
     fn number_rules(&mut self, _: &str, head: &str) -> Result<Numbering, String> {
         self.log(format!("number-rules {}", &head[..1]));
@@ -1430,7 +1438,7 @@ fn a_changed_tool_keeps_the_prepared_merge_and_runs_only_its_push_check_again() 
 fn a_changed_tool_that_turns_the_merge_check_red_stops_the_branch_before_its_push_check() {
     let mut f = two_branches();
     f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
-    f.only_check = Err("rule N: a hunk dropped".into());
+    f.red_merge = Some("f".repeat(40));
     let (out, _) = queue(&mut f);
     assert!(!matches!(&out[1], Ended::Landed { .. }), "{out:?}");
     let t = f.trace();
@@ -1889,7 +1897,7 @@ fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules
 fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_stops_it() {
     let mut f = Fake {
         main_merges: vec![MERGED.into()],
-        only_check: Err("Hunks dropped".into()),
+        merge_check: Err("Hunks dropped".into()),
         ..Fake::default()
     };
     let e = land(&mut f);
@@ -1921,15 +1929,15 @@ fn a_branch_behind_main_has_its_older_merges_checked_too_and_a_red_one_stops_bef
     let mut f = Fake {
         mains: VecDeque::from([MAIN2.to_string()]),
         main_merges: vec![OLDER.into(), MERGED.into()],
-        only_check: Err("[whole-file] docs/gates.toml".into()),
+        merge_check: Err("[whole-file] docs/gates.toml".into()),
         ..Fake::default()
     };
     let e = land(&mut f);
     assert_eq!(stopped_at(&e), Some((Step::MergeCheck, StopKind::Red)), "{e:?}");
     assert_eq!(
         f.checked,
-        [vec![OLDER.to_string()]],
-        "the new merge is checked on its own, only the older one here: {:?}",
+        [vec![OLDER.to_string(), MERGED.to_string()]],
+        "the new merge and the older one, in one call: {:?}",
         f.calls
     );
     assert!(
@@ -1946,7 +1954,7 @@ fn a_branch_behind_main_has_its_older_merges_checked_too_and_a_red_one_stops_bef
         ..Fake::default()
     };
     land(&mut f);
-    assert_eq!(f.checked, [vec![OLDER.to_string()]]);
+    assert_eq!(f.checked, [vec![OLDER.to_string(), MERGED.to_string()]]);
     assert!(has(&f, "push-check"), "{:?}", f.calls);
 }
 

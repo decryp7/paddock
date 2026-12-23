@@ -302,7 +302,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   end with its next step, and the queue goes on (decision 772 b; exit 4 when some were skipped and nothing was red). **Two tools (decision
   766 a):** what touches shared state runs with main's tool; what reads the merged tree's own registers (the push check's `gates-register`
   and `goldens` rows through `check --pre-push --tree-tool <bin>`, rule 54's plan and run, `landing-held`) runs with the merged tree's own
-  tool, built or fetched by that tree's `./dev --print-binary`. A landing never waits for the nightly, at any hour (decision 926 of 2026-12-23; `git config paddock.landQuietWindow` is no longer read). No failed-only round when the head differs from the red run's commit only by merges of main. Each step writes start
+  tool, built or fetched by that tree's `./dev --print-binary`. Main's tool judges the CI run and opens no register of the tree for it, and reads main's state at `origin/main`;
+  both must say yes, so the tree's tool can only add a no. A new key that main's tool refuses in a file it reads for the push check still needs two landings: the reader first, the key second. A landing never waits for the nightly, at any hour (decision 926 of 2026-12-23; `git config paddock.landQuietWindow` is no longer read). No failed-only round when the head differs from the red run's commit only by merges of main. Each step writes start
   and end events (CLEF, one id, UTC, the tools it ran with their hashes) and its own log under
   `<git common dir>/paddock-pre-push/land/<run id>/`.
 - **Failed-only first, on any branch (user decision 759).** After a red full run, the failed-first guard of `./dev ci dispatch` (it blocks, decision 932) asks for a green failed-only round before the next full run on that branch, not only on
