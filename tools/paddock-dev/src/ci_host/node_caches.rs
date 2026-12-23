@@ -110,7 +110,7 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
         let filled = |e: std::io::Result<std::fs::DirEntry>| e.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'));
         let held = std::fs::read_dir(folder).is_ok_and(|mut all| all.any(filled));
         if let Some(temp) = &kept {
-            crate::ci_runs::job_record::note_cache(temp, name, held);
+            note_cache(temp, name, held);
         }
     };
     note("npm", &npm_cache);
@@ -222,6 +222,21 @@ fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
 fn isolation_failed(step: &mut Step<'_>, text: &str) -> i32 {
     step.say(text);
     1
+}
+
+/// The lines the job's cache steps wrote (`conformance/ci/cache-report.sh` and [`note_cache`]), beside the record.
+pub const CACHES_FILE: &str = "cache-reports.txt";
+
+/// Notes what a kept folder of this machine held when a step came to it, for the job's record. `temp`: the job's temp folder. A note that
+/// cannot be written costs nothing but itself.
+pub fn note_cache(temp: &Path, name: &str, held: bool) {
+    use std::io::Write as _;
+    let dir = temp.join(super::sccache_stats::METRICS_DIR);
+    let outcome = if held { "exact" } else { "miss" };
+    let line = format!("cache-report: name={name} outcome={outcome} saved=n/a key=kept-folder\n");
+    let file =
+        std::fs::create_dir_all(&dir).and_then(|()| std::fs::OpenOptions::new().append(true).create(true).open(dir.join(CACHES_FILE)));
+    let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
 #[cfg(test)]
@@ -340,7 +355,7 @@ mod tests {
             .path()
             .join("temp")
             .join(crate::ci_host::sccache_stats::METRICS_DIR)
-            .join(crate::ci_runs::job_record::CACHES_FILE);
+            .join(CACHES_FILE);
         go(&env, false, "ui", &RecordingLinks::default());
         assert!(!notes.exists());
         env.insert(paddock_run::programs::RECORD_VAR.into(), "1".into());

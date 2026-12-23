@@ -3,11 +3,11 @@
 //! 2026-12-22, what is said when a neighbour, a log, the workflow or the landing file is missing, and how many requests it takes.
 
 use super::model::Micros;
-use super::settings::Settings;
 use super::why::{Landing, LandingFiles, Last, RunView, Trusted, Why, executions, landing_files, landings, last, trusted_time, why};
 use super::why_text::{last_json, last_text, why_json, why_text};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
+use crate::run_settings::Settings;
 use paddock_cli::outcome::Measured;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

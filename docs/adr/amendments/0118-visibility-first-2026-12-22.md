@@ -52,7 +52,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
 ## The contract of the record
 
 Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and reading a line), `programs/read.rs` (a whole record) and
-`tools/paddock-dev/src/runs/settings.rs`. `launch.rs` writes it.
+`tools/paddock-dev/src/run_settings.rs`. `launch.rs` writes it.
 
 | `Event` | Keys, beside `@t`, `V`, `TraceId`, `SpanId`, `ParentSpanId`, `Job`, `Step` |
 |---|---|

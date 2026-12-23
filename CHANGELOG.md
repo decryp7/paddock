@@ -25,7 +25,7 @@ Conventional Commits; one semver tag for the whole repo.
   Whatever goes wrong with the record, the step runs. `./dev ci step --name <n> --kind <k> -- <command>` and each line of `./dev ci run` use it;
   they record only with `DEVKIT_RECORD=1`. `job-record` uploads the record with the job's result.
 - `paddock_proc::Supervised`: `looker` (the whole tree with its processor time and memory), `peek`, `left_behind` and `let_go`.
-- `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
+- `docs/runs.toml` with its one reader `run_settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
   (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
 
 ### `paddock-dev`: no quiet window for landings

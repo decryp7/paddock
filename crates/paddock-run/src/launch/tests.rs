@@ -6,6 +6,7 @@ use crate::programs::{
 use paddock_env::lifeline;
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
 use paddock_testkit::HANG_GUARD;
+use paddock_testkit_start::recorded::{look_pid_file, read_pid_file};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -641,13 +642,7 @@ fn a_killed_test_leaves_no_program_behind() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let mut helper = None;
-    paddock_testkit::wait::wait_until("the helper runs", || {
-        let said = std::fs::read_to_string(&file).unwrap_or_default();
-        helper = said.strip_suffix('\n').map(|p| p.parse().unwrap());
-        helper.is_some()
-    });
-    let helper = ProcessId::of(helper.unwrap()).expect("the helper runs");
+    let helper = read_pid_file(&file, "the helper").expect_running("the helper");
     let above = ProcessId::of(killed.id()).unwrap();
     let mut all = paddock_proc::descendants_of(above);
     assert!(!all.is_empty());
@@ -843,10 +838,8 @@ fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
     // Asked for once, when the helper no longer hears it.
     let mut stop = || {
         if helper.is_none() {
-            let said = std::fs::read_to_string(&file).unwrap_or_default();
-            helper = said
-                .strip_suffix('\n')
-                .map(|pid| ProcessId::of(pid.parse().unwrap()).expect("the helper runs"));
+            let said = look_pid_file(&file).ok();
+            helper = said.map(|r| r.expect_running("the helper"));
             return helper.map(|_| 15);
         }
         None

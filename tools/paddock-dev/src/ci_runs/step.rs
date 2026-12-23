@@ -4,7 +4,7 @@
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
 use crate::ci_run::Records;
-use crate::runs::settings::Settings;
+use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
