@@ -220,7 +220,7 @@ fn sigterm_while_a_helper_still_prints_stops_the_run_at_once() {
     let shell = w.path("sh.pid");
     // The command is over at once; its helper prints on, so the output is waited for (10 s at most) until the stop ends that.
     let script = format!(
-        "echo $$ > {}; (while :; do echo on; sleep 0.1; done) & echo $! > {}",
+        "echo $$ > {}; (n=0; while [ $n -lt 1000 ]; do n=$((n+1)); echo on; sleep 0.1; done) & echo $! > {}",
         shell.display(),
         pidfile.display()
     );
@@ -387,7 +387,7 @@ fn run_with_open_stdin(
         c.env(k, v);
     }
     let mut g = Guard {
-        child: c.spawn().expect("spawn run"),
+        child: Held::start(c),
         label: "`run` with an open stdin".into(),
     };
     let ended = g.wait(limit)?;

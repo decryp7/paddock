@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn the_os_reads_the_cpu_time_of_a_busy_child_and_of_its_tree() {
         let mut cmd = crate::command("sh");
-        cmd.args(["-c", "while :; do :; done"]);
+        cmd.args(["-c", "n=0; while [ $n -lt 100000000 ]; do n=$((n+1)); done"]);
         let mut child = crate::Supervised::spawn(cmd).expect("a busy child");
         let id = child.process().expect("its identity");
         let os = OsSource::default();

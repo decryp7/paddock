@@ -3,6 +3,7 @@ use crate::programs::{
     About, Hundredths, MissReason, ReuseAnswer, Sign, Slug,
     read::{StepRecord, read_folder},
 };
+use paddock_env::lifeline;
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
 use paddock_testkit::HANG_GUARD;
 use std::collections::BTreeMap;
@@ -515,8 +516,7 @@ fn child() {
     };
     let code = match what.as_str() {
         "sleep" => {
-            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
-            std::thread::sleep(SLEEPER);
+            stay();
             0
         }
         // Its helper is in no group of the step and has no parent once this program has ended.
@@ -527,8 +527,7 @@ fn child() {
                 .stderr(std::process::Stdio::null());
             let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
             paddock_proc::spawn_detached(&mut helper, env).unwrap();
-            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
-            std::thread::sleep(SLEEPER);
+            stay();
             0
         }
         "deaf" => {
@@ -536,8 +535,7 @@ fn child() {
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::default()).unwrap();
             let file = PathBuf::from(std::env::var(DEAF).unwrap());
             std::fs::write(file, format!("{}\n", std::process::id())).unwrap();
-            // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
-            std::thread::sleep(SLEEPER);
+            stay();
             0
         }
         "facts" => {
@@ -584,8 +582,7 @@ fn child() {
                 eprintln!("{talk} err {n}");
             }
             if talk.ends_with("waits") {
-                // conformance: hang-guard — stands for a program that does not end; the launcher ends it, and SLEEPER bounds a broken run
-                std::thread::sleep(SLEEPER);
+                stay();
             }
             0
         }
@@ -598,8 +595,71 @@ fn child() {
 fn me(what: &str) -> Command {
     let mut c = paddock_proc::command(std::env::current_exe().unwrap());
     c.args(["--exact", "launch::tests::child", "--nocapture"])
-        .env(CHILD, what);
+        .env(CHILD, what)
+        .env(lifeline::VAR, test().to_string());
     c
+}
+
+/// The process of the test: this one, or the one that a program below it was given.
+fn test() -> u32 {
+    lifeline::from_env().unwrap_or_else(std::process::id)
+}
+
+/// Stands for a program that does not end. The launcher ends it; without that it ends when its test is gone, however that ended, or after
+/// [`SLEEPER`].
+fn stay() {
+    let test = ProcessId::of(test());
+    // Rests between two looks: it stands for a program that does nothing.
+    let gone = || test.is_none_or(|t| t.has_ended());
+    let _ = paddock_testkit::wait::retry_within(SLEEPER, SLEEPER / 120, gone);
+}
+
+/// Set for the test program that is killed: where a program of its step writes its pid.
+const KILLED: &str = "PADDOCK_RUN_KILLED";
+
+/// Not a test of its own: a step that goes on, in a test program that is killed.
+#[test]
+fn a_step_of_a_killed_test() {
+    let Some(file) = std::env::var_os(KILLED) else {
+        return;
+    };
+    let mut command = me("hides a deaf one");
+    command.env(DEAF, file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    assert!(run(step, None, &mut || None).is_ok());
+}
+
+/// A test run that is stopped from outside kills its tests, and no clean-up of theirs runs.
+#[test]
+fn a_killed_test_leaves_no_program_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut killed = paddock_proc::command(std::env::current_exe().unwrap())
+        .args(["--exact", "launch::tests::a_step_of_a_killed_test"])
+        .env(KILLED, &file)
+        .env_remove(lifeline::VAR)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut helper = None;
+    paddock_testkit::wait::wait_until("the helper runs", || {
+        let said = std::fs::read_to_string(&file).unwrap_or_default();
+        helper = said.strip_suffix('\n').map(|p| p.parse().unwrap());
+        helper.is_some()
+    });
+    let helper = ProcessId::of(helper.unwrap()).expect("the helper runs");
+    let above = ProcessId::of(killed.id()).unwrap();
+    let mut all = paddock_proc::descendants_of(above);
+    assert!(!all.is_empty());
+    all.push(helper);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    let left = || all.iter().any(|id| !id.has_ended());
+    let gone = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || !left());
+    for id in all {
+        kill_tree(id);
+    }
+    assert!(gone, "programs of a killed test still run");
 }
 
 /// How long a program lives that stands for one that does not end: longer than any wait for its end, or its natural end would pass for ours.

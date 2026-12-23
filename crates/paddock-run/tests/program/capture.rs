@@ -148,9 +148,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         .install()
         .expect("stand-in");
     let mut namesake = Guard {
-        child: paddock_testkit::TestCommand::new(other_kid.program())
-            .spawn()
-            .expect("namesake"),
+        child: Held::start(paddock_testkit::TestCommand::new(other_kid.program())),
         label: "namesake".into(),
     };
     let namesake_id = running_from(&other_pid);
@@ -175,10 +173,10 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         top_id.has_ended() && kid_id.has_ended()
     });
     assert!(
-        namesake.child.try_wait().ok().flatten().is_none() && namesake_id.confirmed_running(),
+        namesake.child.ended().is_none() && namesake_id.confirmed_running(),
         "a process of the same name that `run` did not start is never touched"
     );
-    let _ = namesake.child.kill();
+    namesake.child.kill();
 }
 
 #[test]
