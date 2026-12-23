@@ -356,7 +356,12 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         }
         let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
         let ended: Vec<String> = match programs {
-            Ok(p) => p.steps.iter().filter_map(ended_badly).collect(),
+            Ok(p) => p
+                .out_of_memory
+                .iter()
+                .cloned()
+                .chain(p.steps.iter().filter_map(ended_badly))
+                .collect(),
             Err(why) => vec![format!("its programs are not measured: {why}")],
         };
         text.extend(ended.iter().map(|l| format!("  {l}")));

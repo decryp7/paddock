@@ -74,7 +74,7 @@ fn red_run() -> Fake {
     f.log(2, "2026-12-23T10:01:10.0000000Z fine\n");
     let own = json!({
         "version": 1, "job": "crate (linux)", "run": RUN, "attempt": 1, "status": "failure", "steps": [], "ended": "2026-12-23T10:02:01Z",
-        "metrics": {"cache_hits": 3, "cache_misses": 1},
+        "metrics": {"cache_hits": 3, "cache_misses": 1, "oom_kill": 1},
     });
     let zip = zip_of_all(
         &[("record.json", own.to_string().as_bytes()), (&file_name(), record(None).as_bytes())],
@@ -160,7 +160,7 @@ fn record(cut: Option<usize>) -> String {
     let below = |pid: u32| place.program(process(pid), &place.span);
     for (pid, ms, cpu, left, outcome) in [
         (12, 4000, Ok(3000), Left::Code(0), Outcome::Ok),
-        (13, 60_000, Err(Unread::Gone), Left::Code(1), Outcome::Failed),
+        (13, 72_000, Err(Unread::Gone), Left::Code(1), Outcome::Failed),
     ] {
         events.push((below(pid), Event::ProgramStart(start("rustc", pid))));
         events.push((below(pid), Event::ProgramEnd(end(left, outcome, ms, cpu))));
@@ -215,6 +215,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
          \x20 SEEN BEFORE in 1 of 2 earlier failed jobs of its name: 4 crate (macos)\n\
+         \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
          \x20 all of it: ./dev runs log 7 --job \"crate (linux)\""
     );
@@ -249,6 +250,7 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
         \x20 flaky test: shop::it network::a_refused_connection\n\
         \x20   tests/it/network.rs:506:5:\n\
         \x20   127.0.0.1 did not answer in time. Check the server and port, then try again.\n\
+        \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 Build: failed";
     assert!(text.contains(want), "{text}");
     assert_eq!(value["failed"][0]["flakyTests"], json!(["shop::it network::a_refused_connection"]));
@@ -282,10 +284,11 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
     let mut f = red_run();
     let (value, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate"])).unwrap();
     let want = "crate (linux)\n\
+        \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
         \x20 compile cache: 3 of 4 compiler calls answered\n\
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
-        \x20   rustc x2, 1 failed: longest 1m00s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
+        \x20   rustc x2, 1 failed: longest 1m11s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";
     assert!(text.starts_with(want), "{text}");

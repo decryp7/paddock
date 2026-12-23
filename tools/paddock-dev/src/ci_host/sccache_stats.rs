@@ -11,7 +11,7 @@
 use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
-use paddock_ci_config::settings::{PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
+use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -262,7 +262,7 @@ fn keep_metrics(step: &Step, values: &[(&str, Option<u64>)]) {
 fn say_growth(step: &mut Step) {
     // The job waits for it: a folder that takes longer is "over" what was seen.
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
-    let Some(dir) = step.var("PADDOCK_BUILD_FOLDER").map(std::path::PathBuf::from) else {
+    let Some(dir) = step.var(PADDOCK_BUILD_FOLDER.name).map(std::path::PathBuf::from) else {
         return;
     };
     // A container's folder ends with it and has no owner record: nothing grows there.
@@ -983,7 +983,7 @@ Multi-level cache levels              2
         let vars = [
             ("SCCACHE_SERVER_PORT", "4501"),
             ("RUNNER_TEMP", temp.to_str().unwrap()),
-            ("PADDOCK_BUILD_FOLDER", folder.to_str().unwrap()),
+            (PADDOCK_BUILD_FOLDER.name, folder.to_str().unwrap()),
         ];
         let kept = || std::fs::read_to_string(temp.join(METRICS_DIR).join(METRICS_FILE)).unwrap_or_default();
         let (_, out, _) = go(d.path(), &vars);

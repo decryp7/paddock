@@ -132,6 +132,9 @@ That estimate gave the CI part only as a wide guess (3 to 5 days), so the new su
 | Where did the landing's time go, what is at stake, who held the slot? | `./dev runs why <run>`, `--last`, `--day` | `ci show` (WP-9) |
 | What runs now, here and in CI? | `./dev runs watch` | `ci watch` (WP-12) |
 | What was printed and logged, in time order? | `./dev runs log <run>` | the log in the run folder (section 4) |
+| Why is it red, and did it fail like this before? | `./dev runs log <run> --errors` | – |
+| What did its programs use, what was reused, what was done twice, what did it keep on disk? | `./dev runs log <run> --program` | – |
+| What did it warn of, a helper that was not live first? | `./dev runs log <run> --warnings`; a landing prints it when its run is over | – |
 | The picture | `./dev runs open` (built) | – |
 
 `runs why` goes back from the job that ended last: to the job it `needs`, read from the workflow at the run's commit through the job model of `paddock_ci_config`, or to the job, of any

@@ -77,6 +77,16 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
     })
 }
 
+/// How many programs of the job the system ended because its memory was full: what looks like a crash of a compiler or a test is none then.
+pub fn out_of_memory(metrics: &Value) -> Option<String> {
+    let n = metrics["oom_kill"].as_u64().filter(|n| *n > 0)?;
+    let peak = metrics["memory_peak_mb"].as_u64();
+    let peak = peak.map_or_else(String::new, |mb| {
+        format!(" (the most it held: {})", super::programs::size(mb << 20))
+    });
+    Some(format!("OUT OF MEMORY: the system ended {n} programs of this job{peak}"))
+}
+
 /// What the job's build folder held at its end, from the same numbers.
 pub fn build_folder(metrics: &Value) -> Option<String> {
     let now = metrics["build_folder_mb"].as_u64()?;
@@ -262,6 +272,11 @@ mod tests {
     fn a_compile_cache_nobody_measured_is_not_shown_as_one_without_hits() {
         assert_eq!(compile_cache(&json!({"memory_peak_mb": 5})), None);
         assert_eq!(build_folder(&json!({"memory_peak_mb": 5})), None);
+        assert_eq!(out_of_memory(&json!({"oom_kill": 0, "memory_peak_mb": 5})), None);
+        assert_eq!(
+            out_of_memory(&json!({"oom_kill": 2, "memory_peak_mb": 512})).unwrap(),
+            "OUT OF MEMORY: the system ended 2 programs of this job (the most it held: 512 MiB)"
+        );
         assert_eq!(
             build_folder(&json!({"build_folder_mb": 2048, "build_folder_before_mb": 1948})).unwrap(),
             "build folder at its end: 2.0 GiB, 100 MiB more than after the job before"

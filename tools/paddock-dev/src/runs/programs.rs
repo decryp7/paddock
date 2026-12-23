@@ -61,6 +61,8 @@ pub struct JobPrograms {
     pub refused: Vec<String>,
     /// What the job kept at its end: its compile cache's answers, its build folder.
     pub at_end: Vec<String>,
+    /// That the system ended programs of it because its memory was full.
+    pub out_of_memory: Option<String>,
 }
 
 /// The records in the zip of a job's artifact; the other files in it are left alone.
@@ -87,6 +89,7 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).ok();
     let record = record.and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)).ok());
     if let Some(m) = record.and_then(|r| r.metrics) {
+        out.out_of_memory = reused::out_of_memory(&m);
         out.at_end = [reused::compile_cache(&m), reused::build_folder(&m)]
             .into_iter()
             .flatten()
@@ -123,11 +126,14 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                 Event::StepStart(_, work) => Some((l.at, work.word())),
                 _ => None,
             })?;
-            let end = s.lines.iter().find_map(|l| match &l.event {
+            let end: Option<End> = s.lines.iter().find_map(|l| match &l.event {
                 Event::StepEnd(end) => Some(end.clone()),
                 _ => None,
             });
             let mut groups: Vec<Group> = of_step.remove(&place.span).unwrap_or_default().into_values().collect();
+            // On Linux a start is counted from a boot time in whole seconds, so a program can seem older than its step.
+            let whole = end.as_ref().map_or(u64::MAX, |e| e.duration_ms);
+            groups.iter_mut().for_each(|g| g.longest_ms = g.longest_ms.min(whole));
             groups.sort_by(|a, b| b.longest_ms.cmp(&a.longest_ms).then(a.program.cmp(&b.program)));
             Some(StepView {
                 title: place.step.as_str().into(),
@@ -158,6 +164,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         steps,
         refused,
         at_end: Vec::new(),
+        out_of_memory: None,
     }
 }
 
@@ -252,7 +259,7 @@ impl JobPrograms {
 
     /// The steps and their programs as lines, the programs indented.
     pub fn text(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.at_end.clone();
+        let mut out: Vec<String> = self.out_of_memory.iter().chain(&self.at_end).cloned().collect();
         // One reason for all of them stands once, above.
         let first = self.steps.first().and_then(|s| s.gap.as_ref());
         let common = first.filter(|g| self.steps.len() > 1 && self.steps.iter().all(|s| s.gap.as_ref() == Some(g)));
@@ -294,7 +301,7 @@ impl JobPrograms {
                     "cpuNotMeasured": g.cpu_unread, "peakBytes": g.peak_bytes,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "refused": self.refused, "atEnd": self.at_end,
+            "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
         })
     }
 }
