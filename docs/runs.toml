@@ -1,0 +1,31 @@
+# What `./dev` records of the programs a step runs, when one of them counts as hung, and what each is for (ADR 0118, amendment of
+# 2026-12-22; ADR 0131). Read only through tools/paddock-dev/src/runs/settings.rs, which refuses a missing or unknown key.
+# Nothing starts a program through the launcher yet: the values are the contract its parts are built against.
+
+[record]
+# false: the launcher only starts the command, everywhere, and judges nothing. While it is true, a job still records only with
+# DEVKIT_RECORD=1.
+enabled = true
+# How often the machine's state (cores, memory) is written.
+sample_ms = 5000
+
+[judge]
+# "report" writes what the judge found and lets the program go on; "end" also ends it with everything it started.
+mode = "report"
+# No output, processor time, reading or writing for this long: hung. A value comes down only with a measured longest silence here.
+# Measured 2026-12-23 on 4,355 local steps since 2026-12-15 that were not ended: 17 were silent for over 5 minutes, 15 of them ended
+# well; the longest 864 s, the longest that ended well 750 s.
+step_silence_min = 30
+# Tests: not measured yet. 15 is the limit the test runner has today (C114).
+test_silence_min = 15
+# Processor time (not time) without output, reading or writing: spinning. On macOS it is only reported.
+spin_cpu_min = 15
+
+# What a program is for, by its file name in lower case without `.exe`. The name of a program that is not listed here is not written
+# into a record. A step that starts one of the first four kinds goes through the launcher; `tool` is recorded by name only.
+[kinds]
+compile = ["cargo", "cargo-clippy", "cargo-xwin", "clippy-driver", "ng", "rustc", "sccache", "tsc"]
+setup = ["npm", "rustup"]
+test = ["cargo-nextest", "playwright", "vitest"]
+installer = ["dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
+tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "throttle"]
