@@ -6069,4 +6069,7 @@ Rule: a check's positive control (the case where the signal must show) is run on
   Dyno's helper counted clients that leave at once as its own failures, and Pitcrew's service took a 33rd client for which its pipe had no instance.
 - **Rule:** an accept loop takes a client only when it has a place for it, goes on after a failed accept, and gives up only when the endpoint itself
   fails many times in a row.
+- **And a place is free only when the OS has let the connection go.** tokio drops a pipe with its write still pending, and that write keeps the handle and
+  the instance while the client does not read; so Pitcrew's places limited nothing. `Pipe::end` ends such a write first. The shared listener of
+  `paddock-ipc` (Dyno's helper) cancels every operation before it returns and has no such write.
 - **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.

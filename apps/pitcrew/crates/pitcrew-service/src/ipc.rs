@@ -307,6 +307,12 @@ trait Endpoint: Send {
 
     /// Who is on the other end of the connection with the handle `raw`.
     fn caller(raw: RawConnection) -> Caller;
+
+    /// Lets a served connection go: when this returns, the OS holds nothing for it any more.
+    fn end(stream: Self::Stream) -> impl std::future::Future<Output = ()> + Send {
+        drop(stream);
+        std::future::ready(())
+    }
 }
 
 /// Accepts connections from `endpoint` until the runtime shuts down. A client is taken only when it has a place, so there are never
@@ -333,10 +339,13 @@ async fn accept_loop<E: Endpoint>(mut endpoint: E, tx: Sender<Msg>, permits: Arc
         failures = 0;
         let (tx, gate) = (tx.clone(), gate.clone());
         tokio::spawn(async move {
-            // The handle lives as long as `stream`, which `connection` owns until it returns.
+            let mut stream = stream;
+            // The handle lives as long as `stream`, which only `end` lets go.
             let raw = E::raw(&stream);
             gate.hold(raw).await;
-            connection(stream, tx, move || E::caller(raw)).await;
+            connection(&mut stream, tx, move || E::caller(raw)).await;
+            // The place is free only after this: places limit what the OS holds for this endpoint.
+            E::end(stream).await;
             drop(permit);
         });
     }
@@ -350,7 +359,7 @@ mod platform {
 
     use super::{accept_loop, Caller, Endpoint, Gate, Msg, RawConnection, PIPE_SDDL};
     use paddock_ipc::endpoint::{Access, PipeName};
-    use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle};
+    use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, RawHandle};
     use std::sync::mpsc::Sender;
     use std::sync::Arc;
     use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -364,6 +373,20 @@ mod platform {
     }
 
     impl Pipe {
+        /// Claims `name` with the service's access list and makes the instance that waits for the first client.
+        fn claim(name: &str) -> std::io::Result<Pipe> {
+            let access = Access {
+                sddl: PIPE_SDDL.into(),
+                ..Access::service_for_interactive_users()
+            };
+            let mut pipe = Pipe {
+                name: PipeName::claim(name, &access)?,
+                waiting: None,
+            };
+            pipe.waiting = Some(pipe.instance()?);
+            Ok(pipe)
+        }
+
         fn instance(&self) -> std::io::Result<NamedPipeServer> {
             let fresh = self.name.next()?;
             // SAFETY: a fresh overlapped pipe instance that nobody else owns; tokio takes it over.
@@ -393,21 +416,116 @@ mod platform {
         fn caller(raw: RawConnection) -> Caller {
             crate::caller::level_of_pipe(raw as RawHandle)
         }
+
+        /// Dropping a tokio pipe leaves a pending write running, and that write holds the handle and its instance for as long as
+        /// the client neither reads nor closes. So such a write gets [`LAST_WRITE_WAIT`] and is then ended by the disconnect.
+        /// Without a pending write there is no disconnect: it would lose a reply the client has not read yet.
+        async fn end(stream: NamedPipeServer) {
+            if tokio::time::timeout(LAST_WRITE_WAIT, last_write_done(&stream)).await.is_err() {
+                match PipeName::disconnect(stream.as_handle()) {
+                    Ok(()) => last_write_done(&stream).await,
+                    Err(e) => eprintln!("pitcrew-service: a client that does not read could not be disconnected: {e}"),
+                }
+            }
+        }
+    }
+
+    /// How long a client has to read the last reply when the pipe's buffer does not hold it.
+    const LAST_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Waits until no write is pending on `server` (a write that failed is over too). `writable()` alone does not tell: it stays
+    /// ready until a write is refused. An empty write is refused while another is pending, and sends no byte when none is.
+    async fn last_write_done(server: &NamedPipeServer) {
+        while server.writable().await.is_ok() {
+            match server.try_write(&[]) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                _ => return,
+            }
+        }
     }
 
     pub async fn serve(tx: Sender<Msg>, data_dir: std::path::PathBuf, permits: Arc<Semaphore>, gate: Gate) -> Result<(), String> {
         let name = super::pipe_name(&data_dir);
-        let access = Access {
-            sddl: PIPE_SDDL.into(),
-            ..Access::service_for_interactive_users()
-        };
-        let failed = |e: std::io::Error| format!("the pipe {name} could not be created ({e}); is another Pitcrew service running?");
-        let mut pipe = Pipe {
-            name: PipeName::claim(&name, &access).map_err(failed)?,
-            waiting: None,
-        };
-        pipe.waiting = Some(pipe.instance().map_err(failed)?);
+        let pipe =
+            Pipe::claim(&name).map_err(|e| format!("the pipe {name} could not be created ({e}); is another Pitcrew service running?"))?;
         accept_loop(pipe, tx, permits, gate).await
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::fs::File;
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+        use tokio::io::AsyncWriteExt;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::GetNamedPipeHandleStateW;
+
+        /// One served client of a pipe of its own (never the service's name): the endpoint, the server end, the client's end.
+        async fn served(tag: &str) -> (Pipe, NamedPipeServer, File) {
+            let name = format!(r"\\.\pipe\paddock-test-pitcrew-{tag}-{}", std::process::id());
+            let mut pipe = Pipe::claim(&name).unwrap();
+            // A plain file: tokio's client reads ahead by itself, and this one must not read.
+            let client = File::options().read(true).write(true).open(&name).unwrap();
+            let server = pipe.next().await.unwrap();
+            (pipe, server, client)
+        }
+
+        /// How many instances the pipe has now.
+        fn instances(pipe: &Pipe) -> u32 {
+            let raw = HANDLE(pipe.waiting.as_ref().unwrap().as_raw_handle());
+            let mut current = 0u32;
+            // SAFETY: a valid pipe handle; only the number of instances is asked for.
+            unsafe { GetNamedPipeHandleStateW(raw, None, Some(&mut current), None, None, None) }.unwrap();
+            current
+        }
+
+        /// A client that never reads must not keep the server's end once the service let the connection go: with a write that stays
+        /// pending (1 MiB), with a full buffer (64 KiB, the pipe's size) and with an empty one. Judged by the pipe's own count.
+        #[tokio::test]
+        async fn a_client_that_does_not_read_keeps_no_instance() {
+            for len in [1024 * 1024, 64 * 1024, 0] {
+                let (pipe, mut server, client) = served(&format!("unread-{len}")).await;
+                let connected = instances(&pipe);
+                server.write_all(&vec![7u8; len]).await.unwrap();
+                tokio::time::pause();
+                Pipe::end(server).await;
+                tokio::time::resume();
+                // The end of the read that tokio cancels arrives with a later turn of the runtime.
+                let hang = Instant::now() + Duration::from_secs(30); // conformance: hang-guard — the count falls at once, 30 s
+                while instances(&pipe) == connected {
+                    assert!(
+                        Instant::now() < hang,
+                        "{len} unread bytes keep the instance ({connected} instances)"
+                    );
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(instances(&pipe), connected - 1, "{len} unread bytes");
+                drop(client);
+            }
+        }
+
+        /// The control: a client that reads gets every byte, one that reads only after the end too.
+        #[tokio::test]
+        async fn a_client_that_reads_loses_nothing() {
+            for (len, late) in [(1024 * 1024, false), (64 * 1024, true), (100, true)] {
+                let (_pipe, mut server, mut client) = served(&format!("read-{len}")).await;
+                let read = move || {
+                    let mut got = Vec::new();
+                    client.read_to_end(&mut got).map(|_| got.len())
+                };
+                server.write_all(&vec![7u8; len]).await.unwrap();
+                let got = if late {
+                    Pipe::end(server).await;
+                    tokio::task::spawn_blocking(read).await.unwrap()
+                } else {
+                    let reader = tokio::task::spawn_blocking(read);
+                    Pipe::end(server).await;
+                    reader.await.unwrap()
+                };
+                assert_eq!(got.unwrap(), len);
+            }
+        }
     }
 }
 
@@ -890,9 +1008,19 @@ mod accept_tests {
         fn caller(_: RawConnection) -> Caller {
             Caller::local()
         }
+
+        /// The client sees its end at once; the endpoint is done with the connection when a test lets it.
+        async fn end(stream: DuplexStream) {
+            drop(stream);
+            drop(ENDS.acquire().await);
+        }
     }
 
+    /// Held by a test, no connection comes to its end.
+    static ENDS: Semaphore = Semaphore::const_new(1);
+
     struct Rig {
+        permits: Arc<Semaphore>,
         steps: tokio::sync::mpsc::UnboundedSender<Step>,
         asked: Arc<AtomicUsize>,
         served: tokio::task::JoinHandle<Result<(), String>>,
@@ -911,7 +1039,8 @@ mod accept_tests {
         Rig {
             steps,
             asked,
-            served: tokio::spawn(accept_loop(endpoint, tx, permits, Gate::default())),
+            served: tokio::spawn(accept_loop(endpoint, tx, permits.clone(), Gate::default())),
+            permits,
             _requests: requests,
         }
     }
@@ -964,6 +1093,21 @@ mod accept_tests {
         let why = rig.served.await.unwrap().unwrap_err();
         assert!(why.contains("no instance"), "{why}");
         assert_eq!(rig.asked.load(Ordering::SeqCst), MAX_ACCEPT_FAILURES as usize);
+    }
+
+    /// A place given back before the OS let the connection go limits nothing: a client that does not read kept a pipe instance for
+    /// every connection it made (`Pipe::end`).
+    #[tokio::test(start_paused = true)]
+    async fn a_place_is_free_only_when_the_connection_has_ended() {
+        let rig = rig();
+        let held = ENDS.acquire().await.unwrap();
+        let mut client = rig.greeted().await;
+        client.shutdown().await.unwrap();
+        assert_eq!(client.read(&mut [0u8; 1]).await.unwrap(), 0, "the service let the client go");
+        // One place is this connection's, one the loop's for the next client.
+        assert_eq!(rig.permits.available_permits(), MAX_CONNECTIONS - 2);
+        drop(held);
+        drop(rig.permits.acquire_many(MAX_CONNECTIONS as u32 - 1).await.unwrap());
     }
 
     /// Ratchet I26: with every place taken the loop took one client more, which needed an instance above the pipe's limit and
