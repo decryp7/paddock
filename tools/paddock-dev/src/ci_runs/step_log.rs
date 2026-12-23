@@ -81,7 +81,10 @@ fn rustc_error(line: &str) -> bool {
 }
 
 fn clip(s: &str) -> String {
-    s.trim().chars().take(CLIP).collect()
+    let s = s.trim();
+    s.char_indices()
+        .nth(CLIP)
+        .map_or_else(|| s.into(), |(at, _)| format!("{}...", &s[..at]))
 }
 
 /// The error of one step from its own lines, or `None` when they hold none.
@@ -147,6 +150,12 @@ mod tests {
         2026-12-09T03:46:21.9774860Z advisories FAILED, bans ok, licenses ok, sources ok\n\
         2026-12-09T03:46:22.0105115Z ##[error]Process completed with exit code 1.\n\
         2026-12-09T03:46:22.1800879Z Success - Post actions/checkout@11d5960a\n";
+
+    #[test]
+    fn a_long_error_shows_where_it_was_cut() {
+        assert_eq!(clip(&"é".repeat(CLIP)), "é".repeat(CLIP));
+        assert_eq!(clip(&"é".repeat(CLIP + 1)), format!("{}...", "é".repeat(CLIP)));
+    }
 
     #[test]
     fn the_error_comes_from_the_failed_step_not_from_a_passing_steps_negative_control() {

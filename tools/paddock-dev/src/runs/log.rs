@@ -1,11 +1,11 @@
 // ci-runs-reader: shows what a run printed, why its jobs are red and what they started; no pass/fail verdict on a commit
-//! `./dev runs log`: what a run said. All lines of its jobs in the order of time with the landing's own steps between them, or only why it is
-//! red, or the programs its steps started, or the new lines of a run that is still going.
+//! `./dev runs log`: what a run said. All lines of its jobs in the order of time with the landing's own steps and its commands on this
+//! machine between them, or only why it is red, or the programs its steps started, or the new lines of a run that is still going.
 //!
 //! It stores nothing and judges nothing: the red jobs are the server's, the reason is the one reader's ([`first_error`]), the failed tests too
 //! ([`logfind`]). What cannot be read stands in the answer as "not measured" (ER-33).
 
-use super::landing_events;
+use super::landing_events::{self, LandingSpan};
 use super::model::{Micros, human};
 use super::programs::{self, JobPrograms};
 use crate::ci_runs::client::{Client, JobTimes, TimedJob};
@@ -13,9 +13,11 @@ use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_n
 use crate::ci_runs::{logfind, step_log::first_error};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
-use paddock_throttle::timefmt::rfc3339_micros;
+use paddock_throttle::capture::logs_of;
+use paddock_throttle::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// How many failed tests of a job are named; the rest are counted.
 const TESTS: usize = 20;
@@ -69,8 +71,78 @@ fn jobs(c: &mut Client<'_>, run: u64) -> Result<Vec<TimedJob>, String> {
     c.timed_jobs(run)?.ok_or_else(|| "the server has no such run".into())
 }
 
-/// Every line the chosen jobs printed, by time, and what the landing in `events` did around the run.
-pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], events: Option<&str>) -> Result<Vec<String>, String> {
+/// A landing on this machine.
+pub struct Landing<'a> {
+    /// The text of its event file.
+    pub events: &'a str,
+    /// The folder of the local run logs.
+    pub runs: &'a Path,
+}
+
+impl Landing<'_> {
+    /// The lines of `spans`, and of the commands on this machine that ran under this landing's id between them.
+    fn lines(&self, spans: &[LandingSpan]) -> Vec<(Micros, String)> {
+        let mut out = Vec::new();
+        for s in spans {
+            out.push((s.start, format!("landing | {} begins", s.step)));
+            if let Some(end) = s.end {
+                let how = s.outcome.as_deref().unwrap_or("no result written");
+                out.push((end, format!("landing | {}: {how} after {}", s.step, human(end - s.start))));
+            }
+        }
+        let (Some(from), Some(to)) = (out.iter().map(|l| l.0).min(), out.iter().map(|l| l.0).max()) else {
+            return out;
+        };
+        let stamp = |at: Micros| stamp_text(u64::try_from(at).unwrap_or(0));
+        // A step that still runs starts more.
+        let to = if spans.iter().any(|s| s.end.is_none()) { Micros::MAX } else { to };
+        let id = landing_events::id(self.events).unwrap_or_default();
+        match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
+            Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
+            Ok(all) if all.is_empty() => out.push((from, format!("local | no log of this machine carries the id {id}"))),
+            Ok(all) => {
+                for l in all {
+                    let at = read_stamp(&l.stamp).unwrap_or(from);
+                    out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
+                    out.push(match l.end {
+                        Some(e) => {
+                            let ran = (e.seconds * 1e6) as Micros;
+                            let hung = if e.hung { ", ended because it hung" } else { "" };
+                            (at + ran, format!("local | {}: exit {} after {}{hung}", l.agent, e.exit, human(ran)))
+                        }
+                        None => (at, format!("local | {}: no end written (it still runs, or was killed)", l.agent)),
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The time in a log's name.
+fn read_stamp(s: &str) -> Option<Micros> {
+    let p = |r: std::ops::Range<usize>| s.get(r);
+    let iso = format!("{}-{}-{}T{}:{}:{}", p(0..4)?, p(4..6)?, p(6..8)?, p(9..11)?, p(11..13)?, p(13..20)?);
+    crate::rfc3339::parse_ms(&iso).map(|ms| (ms * 1000.0).round() as Micros)
+}
+
+/// By time. Lines of one time stay in the order they came in: a job's own order is never changed.
+fn in_order(mut lines: Vec<(Micros, String)>) -> Vec<String> {
+    lines.sort_by_key(|(at, _)| *at);
+    lines.into_iter().map(|(at, l)| format!("{} {l}", clock(at))).collect()
+}
+
+/// What a landing did, its local commands included. A CI run it waited for has its own view.
+pub fn landing(l: &Landing<'_>) -> Vec<String> {
+    let mut out = l.lines(&landing_events::parse(l.events).0);
+    for (run, _, at) in landing_events::runs(l.events) {
+        out.push((at, format!("landing | waits for CI run {run}: ./dev runs log {run}")));
+    }
+    in_order(out)
+}
+
+/// Every line the chosen jobs printed, by time, and what the landing that waited for the run did around it.
+pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], around: Option<&Landing<'_>>) -> Result<Vec<String>, String> {
     let all = jobs(c, run)?;
     let of: BTreeMap<u64, &TimedJob> = chosen(&all, |j| &j.name, wanted)?
         .into_iter()
@@ -79,15 +151,9 @@ pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], events: Option<&st
         .collect();
     let mut out: Vec<(Micros, String)> = Vec::new();
     if wanted.is_empty()
-        && let Some(text) = events
+        && let Some(l) = around
     {
-        for s in landing_events::for_run(text, run).0 {
-            out.push((s.start, format!("landing | {} begins", s.step)));
-            if let Some(end) = s.end {
-                let how = s.outcome.as_deref().unwrap_or("no result written");
-                out.push((end, format!("landing | {}: {how} after {}", s.step, human(end - s.start))));
-            }
-        }
+        out.extend(l.lines(&landing_events::for_run(l.events, run).0));
     }
     let ids: Vec<u64> = of.keys().copied().collect();
     c.each_log(&ids, |id, text| {
@@ -100,9 +166,7 @@ pub fn lines(c: &mut Client<'_>, run: u64, wanted: &[String], events: Option<&st
             Err(e) => out.push((start, format!("{} | not measured: its log cannot be read: {e}", job.name))),
         }
     });
-    // Lines of one time stay in the order they came in: a job's own order is never changed.
-    out.sort_by_key(|(at, _)| *at);
-    Ok(out.into_iter().map(|(at, l)| format!("{} {l}", clock(at))).collect())
+    Ok(in_order(out))
 }
 
 /// The programs of a job, or why there are none to show.
@@ -199,7 +263,11 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             Ok(None) => ("not measured: the server has no log of it".into(), logfind::Findings::default()),
             Err(e) => (format!("not measured: its log cannot be read: {e}"), logfind::Findings::default()),
         };
-        let tests: Vec<&String> = tests.failed.iter().chain(&tests.vitest_failed).collect();
+        let said = logs[&j.id].as_ref().ok().and_then(Option::as_deref).map(panics).unwrap_or_default();
+        let failed = tests.failed.iter().chain(&tests.vitest_failed).map(|t| (t, "failed test"));
+        // It makes the job red too, though a second try passed.
+        let flaky = tests.flaky.iter().map(|t| (t, "flaky test"));
+        let tests: Vec<(&String, &str)> = failed.chain(flaky).collect();
         text.push(String::new());
         text.push(format!(
             "{}: {}",
@@ -207,10 +275,15 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             step.map_or_else(|| "no failed step is listed".into(), |s| format!("step {:?} failed", s.name))
         ));
         text.push(format!("  {reason}"));
-        text.extend(tests.iter().take(TESTS).map(|t| format!("  failed test: {t}")));
-        if tests.len() > TESTS {
-            text.push(format!("  and {} more failed tests", tests.len() - TESTS));
+        for (t, how) in tests.iter().take(TESTS) {
+            text.push(format!("  {how}: {t}"));
+            let test = t.rsplit(' ').next().unwrap_or(t);
+            text.extend(said.get(test).into_iter().flatten().map(|l| format!("    {l}")));
         }
+        if tests.len() > TESTS {
+            text.push(format!("  and {} more tests", tests.len() - TESTS));
+        }
+        let named = |kind: &str| -> Vec<&String> { tests.iter().filter(|(_, how)| *how == kind).map(|(t, _)| *t).collect() };
         let ended: Vec<String> = match programs {
             Ok(p) => p.steps.iter().filter_map(ended_badly).collect(),
             Err(why) => vec![format!("its programs are not measured: {why}")],
@@ -218,11 +291,38 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.extend(ended.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         rows.push(json!({
-            "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "failedTests": tests, "programs": ended, "log": j.html_url,
+            "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "failedTests": named("failed test"),
+            "flakyTests": named("flaky test"), "programs": ended, "log": j.html_url,
         }));
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
+}
+
+/// What each test of a log said as it panicked, by the test's name: the place and the first lines of the message, of its first try.
+fn panics(log: &str) -> BTreeMap<String, Vec<String>> {
+    const MESSAGE: usize = 3;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut lines = log.lines().map(plain);
+    while let Some(l) = lines.next() {
+        // thread '<test>' (<number>) panicked at <file>:<line>:<column>:
+        let Some((test, at)) = l
+            .trim_start()
+            .strip_prefix("thread '")
+            .and_then(|r| r.split_once('\''))
+            .and_then(|(test, r)| Some((test, r.split_once(" panicked at ")?.1)))
+        else {
+            continue;
+        };
+        let message = lines
+            .by_ref()
+            .take(MESSAGE)
+            .map(|l| l.trim().to_string())
+            .take_while(|l| !l.is_empty() && !l.starts_with("note: run with"));
+        let said = std::iter::once(at.to_string()).chain(message).collect();
+        out.entry(test.into()).or_insert(said);
+    }
+    out
 }
 
 /// The line of a recorded step that did not end well, with its last sign of life.

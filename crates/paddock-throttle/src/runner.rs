@@ -829,6 +829,7 @@ fn open_run_log(h: &Throttle, name: &str, args: &[String]) -> Option<Arc<RunLog>
     }
     let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
     match RunLog::create(
+        h.log.run_id(),
         &runs,
         &agent,
         &stamp,
@@ -931,7 +932,7 @@ fn exec(
     let mut cmd = command(&args[0]);
     cmd.args(&args[1..]);
     // The correlation id travels to the command, so its own logs can be matched to this run.
-    cmd.env("DEVKIT_RUN_ID", h.log.run_id());
+    cmd.env(crate::programs::RUN_ID_VAR, h.log.run_id());
     // The end file is this run's: a throttle run the command starts never writes it.
     cmd.env_remove(crate::capture::END_FILE_VAR);
     // A heavy step of this command runs inside this slot (run_nested); a nested run passes on the marker it was given.

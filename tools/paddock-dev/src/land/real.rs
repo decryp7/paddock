@@ -379,6 +379,10 @@ impl Real {
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
+        // What it starts belongs to this landing: the local logs of the push check's rows carry the id, and `runs log` finds them by it.
+        if let Some(id) = self.logs.file_name() {
+            cmd.env(paddock_throttle::programs::RUN_ID_VAR, id);
+        }
         if !self.quiet {
             eprintln!(
                 "land: {} {} (in {}, at most {}; log {})",
@@ -1537,6 +1541,17 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").exists());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// `runs log` finds a landing's local logs by the id every command of it gets.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_landing_starts_carries_its_id() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), &d.path().join("land-20261223102424-1"));
+        let args = ["-c", "echo $DEVKIT_RUN_ID"];
+        let ran = p.child("id", Path::new("sh"), &args, d.path(), Duration::from_secs(60)).unwrap();
+        assert_eq!(ran.text().trim(), "land-20261223102424-1");
     }
 
     /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:
