@@ -146,6 +146,15 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
     (code, format!("cannot run `{program}`: {e}"))
 }
 
+/// Measurement only.
+pub fn mark(what: &str) {
+    if std::env::var_os("LAUNCH_MARKS").is_some() {
+        let now = SystemClock.now_micros();
+        let from = ProcessId::of(std::process::id()).map_or(0, |p| p.started().as_micros());
+        eprintln!("MARK {what} {}", now.saturating_sub(from) / 1000);
+    }
+}
+
 /// Runs `step` and writes it into `record`.
 pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
     let own = ProcessId::of(std::process::id());
@@ -174,6 +183,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     } = ready;
     let clock = SystemClock;
     ends.give(&mut command);
+    mark("prepared");
     command.env(RUN_ID_VAR, record.trace.as_str());
     if let Some(span) = &span {
         command.env(PARENT_ID_VAR, span.as_str());
@@ -221,6 +231,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         }
         .start()
     });
+    mark("started");
     let mut turn = Turn {
         child: &mut child,
         stop: &mut *stop,
@@ -232,8 +243,10 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     let mut by = turn.by;
     let peeked = looped.ok().flatten();
     let took = begun.elapsed();
+    mark("ended");
     let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
     let watched = eyes.as_ref().and_then(Watch::last_look);
+    mark("last-look");
     let mut left: Vec<ProcessId> = Vec::new();
     let mut names = None;
     let status = if peeked.is_none() {
@@ -261,10 +274,12 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         peeked
     };
     // Whatever fails here, the output still has to come through.
+    mark("let-go");
     let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         output.drain(&mut by, &mut *stop)
     }));
     let through = drained.unwrap_or_else(|_| output.drain(&mut by, &mut || None));
+    mark("drained");
     // While the step's own lines are stuck, one more would hold this process too.
     let tell = |what: &str| {
         if through {
@@ -291,6 +306,7 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
     } else {
         tell("this step is not recorded: its process could not be looked at");
     }
+    mark("finished");
     Ok(Ended { status, by })
 }
 
@@ -584,6 +600,7 @@ impl Watcher {
         if let Some(key) = key.and_then(|k| k.recv_timeout(LAST_LINES / 2).ok().flatten()) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
+        mark("key-there");
         self.take_facts();
         if let Some(build) = self.output.builds.fact(|p| (self.listed)(p)) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));

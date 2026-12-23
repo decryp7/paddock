@@ -140,6 +140,7 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 
 /// `dev ci step`: the exit code of the command, whatever became of its record.
 pub fn run(args: &StepArgs) -> i32 {
+    launch::mark("main");
     let get = |name: &str| std::env::var(name).ok();
     let dir = std::env::current_dir().unwrap_or_default();
     let command = command_of(&args.command);
@@ -155,6 +156,7 @@ pub fn run(args: &StepArgs) -> i32 {
         limit: None,
     };
     let told = Told::listen();
+    launch::mark("settings-read");
     match recorder.run(step, &args.command, &dir, &mut || told.next()) {
         Ok(ended) => {
             if let By::Stop(signal) = ended.by {

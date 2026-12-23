@@ -514,26 +514,51 @@ mod processes {
     }
 }
 
-/// Not a check: prints what recording costs a step that starts many short programs, then fails so that the numbers are shown.
+/// Not a check: prints when the launcher reaches each part, in milliseconds since its own start, then fails so that it is shown.
 #[test]
 fn measure_what_recording_costs() {
     let job = Job::new();
-    let one = |n: u32| format!("for i in $(seq {n}); do \"$DEV\" --version >/dev/null; done");
-    let many = (0..8).map(|_| format!("( {} ) &", one(60))).collect::<Vec<_>>().join(" ") + " wait";
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    ] {
+        assert!(
+            TestCommand::new("git")
+                .args(args)
+                .current_dir(job.repo())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let mut said = String::new();
-    for (name, script) in [("serial", one(150)), ("parallel", many)] {
-        for recorded in [
-            false, true, true, false, false, true, true, false, false, true, true, false, false, true, true, false,
-        ] {
-            let begun = std::time::Instant::now();
-            let mut c = job.step(recorded, &["--name", "measure", "--", "bash", "-c", &script]);
-            assert!(c.env("DEV", crate::dev_bin::PATH).output().unwrap().status.success());
-            said += &format!(
-                "MEASURE {name} record={} {:.2}\n",
-                u8::from(recorded),
-                begun.elapsed().as_secs_f64()
-            );
-        }
+    for round in 0..8 {
+        let begun = std::time::Instant::now();
+        let mut c = job.step(true, &["--name", "measure", "--", "git", "--version"]);
+        let out = c.env("LAUNCH_MARKS", "1").output().unwrap();
+        let marks: Vec<String> = text(&out.stderr)
+            .lines()
+            .filter_map(|l| l.strip_prefix("MARK "))
+            .map(|l| l.replace(' ', "="))
+            .collect();
+        said += &format!("MEASURE round {round}: {} all={}\n", marks.join(" "), begun.elapsed().as_millis());
+        let begun = std::time::Instant::now();
+        TestCommand::new("git")
+            .args(["rev-parse", "--verify", "HEAD^{tree}"])
+            .current_dir(job.repo())
+            .output()
+            .unwrap();
+        said += &format!("MEASURE git-alone {}\n", begun.elapsed().as_millis());
     }
     panic!("{said}");
 }
