@@ -21,7 +21,7 @@ fn rig_with(max: u32) -> (Rig, paddock_throttle::config::Config) {
     (rig, cfg)
 }
 
-fn req_cmd(name: &str, cmd: &str) -> Request {
+fn req_cmd(name: &str, cmd: &'static str) -> Request {
     Request {
         cmdline: cmd.into(),
         ..req(name)

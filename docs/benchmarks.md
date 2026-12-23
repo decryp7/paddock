@@ -5261,7 +5261,31 @@ of it its own processor time. A recorded step ends in 105 to 115 ms on Windows (
 side were 64.6 to 86.6 s (off) and 67.4 to 98.5 s (on) on Windows, so the spread is larger than the difference. In run 11820 (Windows, eight of each) 150 programs one after
 the other took 8.48 s off and 8.70 s on (+2.6 %), 480 in parallel about 4.29 s and 4.6 s (+7 %).
 
+Again on Windows with nothing else on the runner (run 11833, one warm-up, then six of each in the order on, off, off, on): median 65.86 s on and 65.58 s off (+0.4 %);
+on 61.7 to 67.7 s, off 63.4 to 68.7 s; the six pairs +6.8, -5.8, +0.7, -3.3, -5.7 and +3.2 %. The cost is smaller than what two runs differ by. Run 11832 ran beside a trial
+and is not counted.
+
 **What the launcher itself uses on Windows** (run 11829): 0.05 to 0.13 s of processor time for a short step, 0.14 to 0.20 s for the 150 programs in a row (about 2.5 % of
 the time), 0.17 to 0.22 s for the 480 in parallel, 0.30 to 0.36 s for 20 quiet seconds. This does not hold what Windows does on its behalf.
 
 **A folder's size** at the end of a push: 14 GiB of build folder in 0.5 s on the Mac (`du`, one run, the folder just used).
+
+## Masking and writing of the run log (2026-12-23, feat/ci-shim-2)
+
+Mac mini (14 cores, macOS 27.3), release build, load 7 to 16, three runs of each; eight known values, pieces of 8 and 64 KiB, before (7fba5a80e7) and after.
+
+| Text | Masking, before | Masking, after | Writing the same bytes |
+|---|---|---|---|
+| 50 MB of `y` lines | 397 to 461 MB/s | 1,353 to 1,892 MB/s | 2.1 to 6.2 GB/s |
+| 19 MB of cargo and test output | 314 to 318 MB/s | 787 to 804 MB/s | 2.3 to 7.8 GB/s |
+
+Masking was the slow part. It now looks for all values and all token shapes in one pass (`aho-corasick`), and the buffer between the command and the writer is 64 MiB instead of
+4 MiB. The whole way, `throttle run -- sh -c 'yes | head -c <n>'`:
+
+| Output | Before: kept, gaps | After: kept, gaps |
+|---|---|---|
+| 50 MB of `y` lines | 7.6 to 7.9 MB, 186 to 203 | all, 0 |
+| 19 MB of cargo and test output (`cat`) | 6.0 to 6.2 MB, 83 to 99 | all, 0 |
+| 200 MB of `y` lines | 17.6 MB, 795 | 105.6 MB, 1,202 |
+
+A command that writes more than about 100 MB in a tenth of a second still loses part of it, and the log says where and how much.

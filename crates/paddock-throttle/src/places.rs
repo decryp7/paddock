@@ -110,7 +110,7 @@ pub fn config_file(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Opt
     Some(base.join("throttle").join(CONFIG_FILE))
 }
 
-/// The `dir` key of a `config.toml`: the one key throttle reads, a top-level string (`dir = "/x"` or `dir = '/x'`); comments, blank lines
+/// The `dir` key of a `config.toml`: a top-level string (`dir = "/x"` or `dir = '/x'`); comments, blank lines
 /// and other keys are skipped, and the first table header ends the top level. `Err` says what is wrong with the value.
 pub fn dir_from_config(text: &str, os: Os) -> Result<Option<PathBuf>, String> {
     for line in text.lines() {
@@ -163,6 +163,16 @@ pub fn dir_from_config(text: &str, os: Os) -> Result<Option<PathBuf>, String> {
         };
     }
     Ok(None)
+}
+
+/// The `record` key of a `config.toml`: whether this machine keeps a record of its own commands. Off unless the line `record = true` stands
+/// before the first table.
+pub fn record_from_config(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .take_while(|l| !l.starts_with('['))
+        .filter_map(|l| l.split('#').next()?.split_once('='))
+        .any(|(key, value)| key.trim() == "record" && value.trim() == "true")
 }
 
 /// Which step of the precedence gave the folder.

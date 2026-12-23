@@ -2,9 +2,9 @@
 
 use crate::event::{RunEvent, Sink};
 use paddock_throttle::clock::Clock;
-use paddock_throttle::log::Logger;
+use paddock_throttle::log::{Field, Logger};
+use paddock_throttle::mask::Secrets;
 use paddock_throttle::timefmt::{day_text, rfc3339_micros};
-use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,15 +48,22 @@ pub struct RunLogSink {
     runs: PathBuf,
     clock: Arc<dyn Clock>,
     log: Arc<Logger>,
+    secrets: Secrets,
 }
 
 impl RunLogSink {
     /// A sink writing under `runs` (throttle's runs folder).
-    pub fn new(runs: &Path, clock: Arc<dyn Clock>, log: Arc<Logger>) -> RunLogSink {
+    pub fn new(
+        runs: &Path,
+        clock: Arc<dyn Clock>,
+        log: Arc<Logger>,
+        secrets: Secrets,
+    ) -> RunLogSink {
         RunLogSink {
             runs: runs.to_path_buf(),
             clock,
             log,
+            secrets,
         }
     }
 
@@ -83,12 +90,15 @@ impl Sink for RunLogSink {
                 "throttle.shim",
                 "could not write the run log line",
                 &[
-                    ("Error", json!(err.to_string())),
-                    ("Folder", json!(self.runs.join(AGENT).to_string_lossy())),
+                    ("Error", Field::from(self.secrets.own(&err.to_string()))),
+                    (
+                        "Folder",
+                        Field::from(self.secrets.own(&self.runs.join(AGENT).to_string_lossy())),
+                    ),
                 ],
             );
         }
-        self.log.info("throttle.shim", &line, &[]);
+        self.log.info("throttle.shim", self.secrets.own(&line), &[]);
     }
 }
 
@@ -96,12 +106,13 @@ impl Sink for RunLogSink {
 pub struct StallReport {
     say: Box<dyn Fn(&str)>,
     log: Arc<Logger>,
+    secrets: Secrets,
 }
 
 impl StallReport {
     /// A report that speaks through `say`.
-    pub fn new(say: Box<dyn Fn(&str)>, log: Arc<Logger>) -> StallReport {
-        StallReport { say, log }
+    pub fn new(say: Box<dyn Fn(&str)>, log: Arc<Logger>, secrets: Secrets) -> StallReport {
+        StallReport { say, log, secrets }
     }
 }
 
@@ -129,10 +140,10 @@ impl Sink for StallReport {
         (self.say)(&msg);
         self.log.warn(
             "throttle.shim",
-            &msg,
+            self.secrets.own(&msg),
             &[
-                ("QuietSeconds", json!(quiet.as_secs())),
-                ("Pid", json!(pid)),
+                ("QuietSeconds", Field::from(quiet.as_secs())),
+                ("Pid", Field::from(*pid)),
             ],
         );
     }

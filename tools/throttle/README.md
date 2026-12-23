@@ -51,16 +51,23 @@ terminal only. This is ADR 0090's captured tool output in its minimal form: a wh
 names this very log, so queue lines that look like an ending and a nested run's record copied into the log are never an end. `./dev wait
 --run <log>` waits for it.
 
+**A command is shown by what is known to be harmless.** In a log's name, in the records, in what throttle says and in its own log a command stands in its
+safe form (`paddock_throttle::safe`, the one way there, held by types: raw text does not compile). Of the programs listed there (cargo, npm, node, git and
+so on) the arguments stay, but for each value that a name calls secret; of every other program, a shell, `env` and the text of `-c` included, only the
+program and the names of its flags. A log's name holds the program and a subcommand from that list only.
+
 **Masked, and off when wanted.** Before a byte is written, the value of every variable whose name says secret (`paddock_env::secret_names`; a value
 under 6 characters or the path of something that exists is left alone) and every well-known token shape becomes `***`, also when two reads cut it;
 an unfinished line is held back for that until its end comes. A secret in another form (Base64, percent-encoded) gets through: for a command that
 prints one, `--no-copy` (or `THROTTLE_NO_COPY=1`, `./dev throttle --no-copy`) keeps no output; the log still says when it ran and how it ended.
 
 **Its record.** Beside `<log>.log` stands the folder `<log>.record`: the programs the command started with their time, processor use, memory and exit
-code, and in a file of its own the masked command line and the five busiest other programs, by name. It stays on this machine; in CI there is none,
-and `DEVKIT_RECORD=0` turns it off. `./dev runs watch` shows what runs now from it.
+code, and in a file of its own the safe form of the command line and the five busiest other programs, by name. It stays on this machine. **It is off until
+this machine's settings turn it on**: the line `record = true` in throttle's `config.toml` (the file that also names the lock folder). `DEVKIT_RECORD=1`
+or `=0` decides for one call, and in CI there is none. A program that leaves both the command's process group and its tree within about a second, before
+the first look, is not seen: "nothing left behind" does not speak of it. `./dev runs watch` shows what runs now from it.
 
-**It never holds up the command.** A thread of its own writes the log from a buffer of 4 MiB. When a slow or full disk lets it fill up, output is left out of
+**It never holds up the command.** A thread of its own writes the log from a buffer of up to 64 MiB. When masking and disk cannot keep up and it is full, output is left out of
 the log, never of the terminal; the log says where and how many bytes, and throttle says it at the end.
 
 The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** no limit (decision 1676

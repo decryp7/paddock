@@ -365,6 +365,36 @@ fn a_file_that_is_there_is_never_written_into() {
     assert!(steps.len() == 1 && steps[0].whole(), "{steps:?}");
 }
 
+/// Room comes back for every kind of line: a long step whose disk keeps up writes many times what may wait, and loses nothing.
+#[test]
+fn a_long_step_gets_back_the_room_of_each_line_that_is_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = a_file(dir.path());
+    let mut writer = Writer::start(record::make(&file).unwrap()).unwrap();
+    writer.line(&start_line("one"));
+    let sample = crate::programs::Sample {
+        cores_busy: Ok(Hundredths(1)),
+        free_bytes: Ok(1),
+        pressure: Err(Unread::NotOffered),
+        other_cores: Ok(Hundredths(1)),
+    };
+    let line = a_line("one", Event::Sample(sample));
+    let size = line.text().len() + 1;
+    // A quarter of a kind's share at a time, until twice of all that may wait went through.
+    let (round, rounds) = (crate::programs::WAITING / 40 / size, 80);
+    for n in 1..=rounds {
+        for _ in 0..round {
+            writer.line(&line);
+        }
+        let on_disk =
+            || std::fs::metadata(&file).is_ok_and(|m| m.len() >= (n * round * size) as u64);
+        paddock_testkit::wait::wait_until("the lines are on the disk", on_disk);
+    }
+    writer.end(end_line("one"), HANG_GUARD).unwrap();
+    let step = steps(dir.path(), "one").remove(0);
+    assert_eq!((step.dropped, step.lines.len()), (0, rounds * round + 2));
+}
+
 /// What a slow disk leaves no room for is counted in the last line, so a reader sees that the rest is not all. Facts wait for the disk.
 #[test]
 fn a_step_with_very_many_lines_keeps_its_end_and_counts_what_is_left_out() {

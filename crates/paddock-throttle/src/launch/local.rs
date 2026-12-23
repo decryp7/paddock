@@ -3,6 +3,7 @@
 //! CI and everything that goes to a server get no such file: [`super::Record::local`] is `None` there.
 
 use crate::programs::{Id, Span, file_of};
+use crate::safe::Safe;
 use crate::timefmt::rfc3339_micros;
 use paddock_proc::ProcessId;
 use serde_json::{Value, json};
@@ -38,7 +39,7 @@ type Named<T> = Vec<(String, T)>;
 
 impl Local {
     /// Makes the file and writes the command into it; `None` when it cannot.
-    pub fn start(path: &Path, command: &str, at: u64) -> Option<Local> {
+    pub fn start(path: &Path, command: &Safe, at: u64) -> Option<Local> {
         let mut new = File::options();
         let mut local = Local {
             file: new.write(true).create_new(true).open(path).ok()?,
@@ -46,7 +47,7 @@ impl Local {
             before: Table::new(),
             at: Instant::now(),
         };
-        local.line(at, json!({"Event": "command", "Command": command}));
+        local.line(at, json!({"Event": "command", "Command": command.as_str()}));
         local.before = local.table();
         Some(local)
     }
@@ -217,7 +218,7 @@ mod tests {
     fn the_file_reads_back_and_a_half_line_is_passed_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local-1-1-1.clef");
-        let mut local = Local::start(&path, "cargo test --token ***", 5).unwrap();
+        let mut local = Local::start(&path, &"cargo test --token ***".into(), 5).unwrap();
         assert!(
             !local.before.is_empty(),
             "this machine's processes can be listed"
@@ -235,7 +236,7 @@ mod tests {
         assert_eq!(read.command.as_deref(), Some("cargo test --token ***"));
         assert!(!read.bytes.is_empty() && read.bytes.len() <= MOST);
         assert!(
-            Local::start(&path, "x", 5).is_none(),
+            Local::start(&path, &"x".into(), 5).is_none(),
             "never into a file that is there"
         );
     }

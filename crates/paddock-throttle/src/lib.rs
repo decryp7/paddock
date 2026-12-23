@@ -32,6 +32,7 @@ pub mod quiet;
 pub mod record;
 pub mod replay;
 pub mod runner;
+pub mod safe;
 pub mod slotfile;
 pub mod status;
 pub mod store;

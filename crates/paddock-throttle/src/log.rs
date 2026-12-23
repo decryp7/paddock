@@ -1,9 +1,11 @@
 //! Built-in troubleshooting log (rule 56 / ER-27). One CLEF JSON line per event (the format of `paddock-log`, ADR 0036: `@t`,
 //! `@l` omitted for Information, `@m`, `SourceContext`, `Application`, `Process`, `Version`, `ProcessId`, `Os`, `SessionId`),
 //! written to `<lock folder>/throttle-logs/throttle.<day>.log` or `--log-file`. `SessionId` is the correlation id of one run.
+//! A field takes numbers, words that stand in the code and [`Safe`] text only, and the message too, so no raw text gets in.
 //! `paddock-log` itself (tracing, chrono, serde, the app environment) is too large for a lock CLI, so only the line format is shared.
 
 use crate::clock::Clock;
+use crate::safe::Safe;
 use serde_json::{Map, Value, json};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -21,6 +23,45 @@ pub enum Level {
     Warn,
     /// A failure.
     Error,
+}
+
+/// The value of an event's field.
+#[derive(Debug, Clone)]
+pub struct Field(Value);
+
+macro_rules! fields {
+    ($($t:ty),*) => {
+        $(impl From<$t> for Field {
+            fn from(v: $t) -> Field {
+                Field(json!(v))
+            }
+        })*
+    };
+}
+fields!(bool, i32, u32, u64, usize, f64, [f64; 3], &'static str);
+
+impl From<Safe> for Field {
+    fn from(v: Safe) -> Field {
+        Field(json!(v.as_str()))
+    }
+}
+
+impl From<&Safe> for Field {
+    fn from(v: &Safe) -> Field {
+        Field(json!(v.as_str()))
+    }
+}
+
+impl<T: Into<Field>> From<Option<T>> for Field {
+    fn from(v: Option<T>) -> Field {
+        Field(v.map_or(Value::Null, |v| v.into().0))
+    }
+}
+
+impl<T: Into<Field>> From<Vec<T>> for Field {
+    fn from(v: Vec<T>) -> Field {
+        Field(v.into_iter().map(|v| v.into().0).collect())
+    }
 }
 
 /// Lines kept in memory (for tests and the failure summary); older ones are dropped.
@@ -66,7 +107,14 @@ impl Logger {
     }
 
     /// Records one event. Never fails and never panics: a log that cannot be written is skipped.
-    pub fn event(&self, level: Level, context: &str, msg: &str, props: &[(&str, Value)]) {
+    pub fn event(
+        &self,
+        level: Level,
+        context: &str,
+        msg: impl Into<Safe>,
+        props: &[(&str, Field)],
+    ) {
+        let msg: Safe = msg.into();
         let mut m = Map::new();
         m.insert(
             "@t".into(),
@@ -78,7 +126,7 @@ impl Logger {
             Level::Warn => m.insert("@l".into(), json!("Warning")),
             Level::Error => m.insert("@l".into(), json!("Error")),
         };
-        m.insert("@m".into(), json!(msg));
+        m.insert("@m".into(), json!(msg.as_str()));
         m.insert("SourceContext".into(), json!(context));
         m.insert("Application".into(), json!("throttle"));
         m.insert("Process".into(), json!("cli"));
@@ -92,7 +140,7 @@ impl Logger {
             } else {
                 (*k).to_string()
             };
-            m.insert(key, v.clone());
+            m.insert(key, v.0.clone());
         }
         let line = Value::Object(m).to_string();
         if let Some(path) = &self.file {
@@ -104,7 +152,7 @@ impl Logger {
             }
         }
         if self.verbose {
-            let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();
             eprintln!("throttle[{}] {msg} {}", self.run_id, extra.join(" "));
         }
         if let Ok(mut mem) = self.mem.lock() {
@@ -116,12 +164,12 @@ impl Logger {
     }
 
     /// Shorthand: an Info event.
-    pub fn info(&self, context: &str, msg: &str, props: &[(&str, Value)]) {
+    pub fn info(&self, context: &str, msg: impl Into<Safe>, props: &[(&str, Field)]) {
         self.event(Level::Info, context, msg, props);
     }
 
     /// Shorthand: a Warning event.
-    pub fn warn(&self, context: &str, msg: &str, props: &[(&str, Value)]) {
+    pub fn warn(&self, context: &str, msg: impl Into<Safe>, props: &[(&str, Field)]) {
         self.event(Level::Warn, context, msg, props);
     }
 

@@ -15,7 +15,6 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 paddock-throttle = { workspace = true }
 paddock-proc = { workspace = true }
 paddock-env = { workspace = true }
-serde_json = "1"
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]

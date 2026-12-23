@@ -32,7 +32,7 @@ fn a_run_writes_queued_then_admitted_then_done_to_the_status_file() {
     let mut cfg = rig.cfg();
     cfg.status_file = Some(file.clone());
     let n = rig.agent_with(12, cfg);
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     assert_eq!(run(&n.h, req("N"), &args, opts(), &|| None), 0);
     let got = events(&file);
     let kinds: Vec<&str> = got
@@ -60,7 +60,7 @@ fn a_run_that_never_gets_a_slot_ends_its_wait_with_done_and_its_exit_code() {
     let n = rig.agent_with(12, cfg);
     rig.procs.run(31, rig.now() - 50);
     let _holder = rig.plant_holder(&format!("31\nx\nholder\n{}\n/work\nsleep 9\n", rig.now()));
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     let code = run(
         &n.h,
         req("N"),
@@ -93,7 +93,7 @@ fn a_run_that_never_gets_a_slot_ends_its_wait_with_done_and_its_exit_code() {
 fn a_run_with_no_status_file_writes_none() {
     let rig = Rig::new();
     let n = rig.agent(12);
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     assert_eq!(run(&n.h, req("N"), &args, opts(), &|| None), 0);
     let stray: Vec<_> = std::fs::read_dir(rig.root())
         .expect("the lock folder")

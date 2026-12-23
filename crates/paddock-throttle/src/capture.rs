@@ -10,6 +10,7 @@
 //! the folders left empty. A log whose run still lives is never touched ([`RunLog`] holds it).
 
 use crate::mask::{Secrets, StreamMask};
+use crate::safe::LogName;
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
@@ -20,8 +21,9 @@ use std::time::{Duration, SystemTime};
 
 /// Logs not written to for this long are removed.
 pub const MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
-/// The most output that waits for the disk (memory, not a limit of the log).
-pub const BUFFER: usize = 4 << 20;
+/// The most output that waits for the writer (memory, not a limit of the log): a command that writes 50 MB at once loses none of it, however
+/// slow the disk is. Measured: docs/benchmarks.md, "Masking and writing of the run log".
+pub const BUFFER: usize = 64 << 20;
 /// How long the end of a run waits for a disk that takes nothing.
 const STUCK: Duration = Duration::from_secs(10);
 /// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
@@ -64,25 +66,6 @@ pub fn clean_name(s: &str, max: usize) -> String {
         .collect();
     let t = t.trim_matches(|c| c == '-' || c == '.').to_string();
     if t.is_empty() { "run".into() } else { t }
-}
-
-/// The short name of a command: the program's file name without its extension, and its first argument when that is a word
-/// (`cargo-test`, `npm-run`, `sh`).
-pub fn short_name(command: &[String]) -> String {
-    let prog = command
-        .first()
-        .map(|p| {
-            Path::new(p)
-                .file_stem()
-                .map_or_else(|| p.clone(), |s| s.to_string_lossy().into_owned())
-        })
-        .unwrap_or_default();
-    let sub = command.get(1).filter(|a| {
-        !a.starts_with('-')
-            && a.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    });
-    clean_name(&sub.map_or(prog.clone(), |s| format!("{prog}-{s}")), 40)
 }
 
 /// Whether `name` has the shape of a run log throttle wrote (`20261125T072833.123Z-<name>.log`, maybe with `-<n>` before `.log`).
@@ -654,12 +637,12 @@ impl RunLog {
     pub fn create(
         id: &str,
         runs: &Path,
-        agent: &str,
+        agent: &LogName,
         stamp: &str,
-        short: &str,
+        short: &LogName,
         keep: Keep,
     ) -> std::io::Result<RunLog> {
-        let (mut file, path) = open_new(&runs.join(agent), stamp, short)?;
+        let (mut file, path) = open_new(&runs.join(agent.as_str()), stamp, short.as_str())?;
         // The log's own first two lines, there before any output. An id is one line.
         let id = id.lines().next().unwrap_or("");
         writeln!(file, "{LOG_HEADER}\n{RUN_LINE}{id}")?;
@@ -812,9 +795,9 @@ mod tests {
         let log = RunLog::create(
             "r-1",
             d.path(),
-            "A",
+            &"A".into(),
             "20261125T072833.123Z",
-            "cargo",
+            &"cargo".into(),
             kept(),
         )
         .unwrap();
@@ -902,9 +885,9 @@ mod tests {
         let log = RunLog::create(
             "r-1",
             dir.path(),
-            "agent",
+            &"agent".into(),
             "20261215T000000.000Z",
-            "h",
+            &"h".into(),
             Keep::Masked(Secrets::default()),
         )
         .unwrap();
@@ -921,9 +904,9 @@ mod tests {
         let log = RunLog::create(
             "r-1",
             dir.path(),
-            "agent",
+            &"agent".into(),
             "20261215T000000.000Z",
-            "t",
+            &"t".into(),
             Keep::Masked(Secrets::default()),
         )
         .unwrap();
@@ -991,12 +974,27 @@ mod tests {
         assert_eq!(dev_targets_of(None, None), None);
     }
 
+    /// A folder of somebody else that only ends like a run's record stays, with everything in it.
+    #[test]
+    fn a_folder_of_another_name_is_never_taken_for_a_record() {
+        let d = tempfile::tempdir().unwrap();
+        let ours = d.path().join("agent/20261125T072821.000Z-sh.record");
+        let theirs = d.path().join("agent/notes.record");
+        for folder in [&ours, &theirs] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("a.txt"), "x").unwrap();
+        }
+        let cleaned = clean(d.path(), SystemTime::now());
+        assert!(cleaned.failed.is_empty(), "{:?}", cleaned.failed);
+        assert!(!ours.exists() && theirs.join("a.txt").exists());
+    }
+
     #[test]
     fn the_logs_of_a_run_are_found_by_its_id_and_time_in_every_folder() {
         let d = tempfile::tempdir().unwrap();
-        let log = |id: &str, agent: &str, second: u32| {
+        let log = |id: &str, agent: &'static str, second: u32| {
             let stamp = format!("20261125T0728{second:02}.000Z");
-            RunLog::create(id, d.path(), agent, &stamp, "sh", kept()).unwrap()
+            RunLog::create(id, d.path(), &agent.into(), &stamp, &"sh".into(), kept()).unwrap()
         };
         let (late, early) = (log("land-1", "A", 30), log("land-1", "B", 10));
         log("land-11", "A", 20);
@@ -1027,10 +1025,6 @@ mod tests {
 
     #[test]
     fn names() {
-        let c = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert_eq!(short_name(&c("cargo test -p x")), "cargo-test");
-        assert_eq!(short_name(&c("/usr/bin/sh -c x")), "sh");
-        assert_eq!(short_name(&c("node.exe ./a.mjs")), "node");
         assert_eq!(
             clean_name("implementer:RT 3/../x", 64),
             "implementer-RT-3-..-x"
@@ -1061,7 +1055,8 @@ mod tests {
         let value = ["quiet", "Harbour", "72"].concat();
         let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
         let stamp = "20261125T072833.123Z";
-        let make = |copy| RunLog::create("r-1", d.path(), "A", stamp, "sh", copy).unwrap();
+        let make =
+            |copy| RunLog::create("r-1", d.path(), &"A".into(), stamp, &"sh".into(), copy).unwrap();
         let log = make(Keep::Masked(secrets));
         let other = make(Keep::Off);
         assert!(other.path().to_string_lossy().ends_with("-sh-2.log"));
@@ -1113,6 +1108,17 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// 50 MB in the pieces a pipe gives, while the disk takes nothing at all.
+    #[test]
+    fn fifty_megabytes_at_once_wait_for_the_disk_and_none_is_left_out() {
+        let shared = Shared::default();
+        let piece = vec![b'y'; 8 * 1024];
+        for _ in 0..50_000_000 / piece.len() + 1 {
+            shared.add(Piece::Output(Stream::Out, piece.clone()));
+        }
+        assert_eq!(shared.lock().lost, Lost::default());
     }
 
     #[test]
@@ -1235,8 +1241,15 @@ mod tests {
             put("shim/2026-12-23.log", now),
             put("notes/mine.log", old),
         ];
-        let running =
-            RunLog::create("r-1", runs, "quiet", "20261101T000000.000Z", "sh", kept()).unwrap();
+        let running = RunLog::create(
+            "r-1",
+            runs,
+            &"quiet".into(),
+            "20261101T000000.000Z",
+            &"sh".into(),
+            kept(),
+        )
+        .unwrap();
         let f = File::options().append(true).open(running.path()).unwrap();
         f.set_modified(old).unwrap();
         for log in gone.iter().chain(&stays) {

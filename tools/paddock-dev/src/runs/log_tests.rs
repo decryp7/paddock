@@ -364,7 +364,15 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
     ]
     .join("\n");
     let runs = tempfile::tempdir().unwrap();
-    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T095910.000Z", "sh", Keep::Off).unwrap();
+    let log = RunLog::create(
+        "land-1",
+        runs.path(),
+        &"pre-push-5".into(),
+        "20261223T095910.000Z",
+        &"sh".into(),
+        Keep::Off,
+    )
+    .unwrap();
     log.finish(
         "",
         &RunEnd {
@@ -412,7 +420,15 @@ fn a_landing_alone_shows_its_steps_and_what_runs_on_this_machine() {
         of(runs.path()),
         [first, "09:59:00 local | no log of this machine carries the id land-1"]
     );
-    let log = RunLog::create("land-1", runs.path(), "pre-push-5", "20261223T100000.000Z", "sh", Keep::Off).unwrap();
+    let log = RunLog::create(
+        "land-1",
+        runs.path(),
+        &"pre-push-5".into(),
+        "20261223T100000.000Z",
+        &"sh".into(),
+        Keep::Off,
+    )
+    .unwrap();
     let going = "10:00:00 local | pre-push-5: no end written (it still runs, or was killed)";
     let begins = format!("10:00:00 local | pre-push-5 begins: {}", log.path().display());
     assert_eq!(of(runs.path()), [first, &begins, going]);
@@ -509,4 +525,16 @@ fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost()
          \x20 not measured: crate (windows): the server has no log of it"
     );
     assert_eq!(value["warnings"][0]["helper"], true);
+}
+
+/// Two lists speak of the same programs: `[kinds]` of docs/runs.toml, whose starts are recorded, and throttle's list of those whose arguments
+/// may be kept. A program that is recorded by name shows its command too, but for a shell, whose arguments are a program of their own.
+#[test]
+fn the_arguments_of_every_recorded_tool_but_a_shell_may_be_kept() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runs.toml");
+    let file: toml::Table = std::fs::read_to_string(file).unwrap().parse().unwrap();
+    let known: Vec<&str> = paddock_throttle::safe::known_tools().collect();
+    let kinds = file["kinds"].as_table().unwrap().values().flat_map(|l| l.as_array().unwrap());
+    let missing: Vec<&str> = kinds.map(|p| p.as_str().unwrap()).filter(|p| !known.contains(p)).collect();
+    assert_eq!(missing, ["bash", "pwsh"]);
 }
