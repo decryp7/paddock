@@ -25,7 +25,7 @@ use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
-use paddock_run::launch::{By, Ended, NotRun, Step, Stop};
+use paddock_run::launch::{By, Ended, NotRun, Own, Step, Stop};
 use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
 use std::io::Write;
@@ -433,6 +433,7 @@ impl Shell<'_> {
                 let step = Step {
                     program: cmd.get_program().to_string_lossy().into_owned(),
                     command: cmd,
+                    target: Arc::new(Own),
                     title,
                     work,
                     limit: Some(limit),

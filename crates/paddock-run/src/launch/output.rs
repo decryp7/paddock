@@ -1,14 +1,15 @@
-//! What a step prints: passed on to this process's own output, counted, and waited for at the end.
+//! What a step prints: passed on to where it belongs ([`Target`]), counted, and waited for at the end.
 //!
 //! The rule for the end: **a time limit runs only while nothing is left to read or to write.** While this process still writes, its own
 //! reader is slow, and the step waits for it as the command itself would.
 
 use super::builds::{Builds, Watched};
 use super::{By, Stop, TURN};
+use std::fs::File;
 use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Output that may still come after the command's end is waited for this long at a time, and [`LAST_OUTPUT`] in all: a helper that keeps
@@ -24,22 +25,99 @@ const LAST_OUTPUT: Duration = Duration::from_secs(10);
 /// without a pause can push the command's last lines behind this many bytes.
 const MOST_HELD: u64 = 2 << 20;
 
-/// One line of the launcher's own, beside the step's output. Where nobody reads it any more it is dropped.
-pub fn say(what: &str) {
-    let _ = writeln!(std::io::stderr(), "launcher: {what}");
+/// Where a step's output goes. Steps that run at the same time each have their own.
+pub trait Target: Send + Sync {
+    /// A piece of the step's output. An error: nobody reads it any more, so the step's pipe closes.
+    ///
+    /// # Errors
+    ///
+    /// When the output is closed.
+    fn out(&self, piece: &[u8]) -> std::io::Result<()>;
+    /// The same for its errors.
+    ///
+    /// # Errors
+    ///
+    /// When they are closed.
+    fn err(&self, piece: &[u8]) -> std::io::Result<()>;
+    /// Whether both end in one place: then they share a pipe, so that their order stays.
+    fn one_place(&self) -> bool;
 }
 
-/// The pipes between the step and this process's output: one when both streams go to the same place, so that their order stays.
+/// One line of the launcher's own in this process's errors. Where nobody reads it any more it is dropped.
+pub fn say(what: &str) {
+    say_to(&Own, what);
+}
+
+/// [`say`], beside a step's output.
+pub(super) fn say_to(target: &dyn Target, what: &str) {
+    let _ = target.err(format!("launcher: {what}\n").as_bytes());
+}
+
+/// This process's own output and errors.
+pub struct Own;
+
+impl Target for Own {
+    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+        let mut out = std::io::stdout().lock();
+        out.write_all(piece)?;
+        out.flush()
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        std::io::stderr().lock().write_all(piece)
+    }
+    fn one_place(&self) -> bool {
+        one_place()
+    }
+}
+
+/// A file of the step's own. A write that fails costs the log and not the step, and the first fault is kept ([`LogFile::fault`]).
+pub struct LogFile(Mutex<(File, Option<std::io::Error>)>);
+
+impl LogFile {
+    /// Writes to `file` from where it stands.
+    pub fn new(file: File) -> LogFile {
+        LogFile(Mutex::new((file, None)))
+    }
+
+    fn write(&self, piece: &[u8]) -> std::io::Result<()> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (file, fault) = &mut *held;
+        if fault.is_none() {
+            *fault = file.write_all(piece).err();
+        }
+        Ok(())
+    }
+
+    /// Why the log ends before the step did.
+    pub fn fault(&self) -> Option<String> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.1.as_ref().map(ToString::to_string)
+    }
+}
+
+impl Target for LogFile {
+    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.write(piece)
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.write(piece)
+    }
+    fn one_place(&self) -> bool {
+        true
+    }
+}
+
+/// The pipes between the step and its target: one when both streams go to the same place, so that their order stays.
 struct Pipes {
     out: (PipeReader, PipeWriter),
     err: Option<(PipeReader, PipeWriter)>,
 }
 
 impl Pipes {
-    fn make() -> std::io::Result<Pipes> {
+    fn make(one_place: bool) -> std::io::Result<Pipes> {
         Ok(Pipes {
             out: std::io::pipe()?,
-            err: if one_place() {
+            err: if one_place {
                 None
             } else {
                 Some(std::io::pipe()?)
@@ -100,12 +178,12 @@ struct Stream {
     bytes: AtomicU64,
     /// A piece has been read and is not written yet.
     writing: AtomicBool,
-    /// No more comes: the pipe is closed, or nobody reads what this process prints.
+    /// No more comes: the pipe is closed, or nobody reads what is passed on.
     over: AtomicBool,
 }
 
 impl Stream {
-    /// Passes on what `from` gives. When this process's own output is closed, `from` closes with it, and the command learns of it at its next
+    /// Passes on what `from` gives. When the target is closed, `from` closes with it, and the command learns of it at its next
     /// line, as if it wrote there itself.
     fn pump(&self, mut from: impl Read, mut write: impl FnMut(&[u8]) -> std::io::Result<()>) {
         let mut buf = [0u8; 8192];
@@ -130,16 +208,6 @@ impl Stream {
     }
 }
 
-fn to_out(piece: &[u8]) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    out.write_all(piece)?;
-    out.flush()
-}
-
-fn to_err(piece: &[u8]) -> std::io::Result<()> {
-    std::io::stderr().lock().write_all(piece)
-}
-
 /// What the step printed.
 pub(super) struct Output {
     streams: Vec<Arc<Stream>>,
@@ -149,8 +217,8 @@ pub(super) struct Output {
 impl Output {
     /// Makes the pipes and the threads that pass them on: before the command starts, so that a machine without room for them costs the
     /// record and not the step.
-    pub fn start() -> std::io::Result<(Output, Ends)> {
-        Output::start_on(&mut |job| {
+    pub fn start(target: &Arc<dyn Target>) -> std::io::Result<(Output, Ends)> {
+        Output::start_on(target, &mut |job| {
             let thread = std::thread::Builder::new().name("launch-output".into());
             // Not waited for: a helper may hold the pipe for longer than the step lives ([`Output::drain`]).
             thread.spawn(job).map(drop)
@@ -158,21 +226,25 @@ impl Output {
     }
 
     fn start_on(
+        target: &Arc<dyn Target>,
         thread: &mut dyn FnMut(Job) -> std::io::Result<()>,
     ) -> std::io::Result<(Output, Ends)> {
-        let Pipes { out, err } = Pipes::make()?;
+        let Pipes { out, err } = Pipes::make(target.one_place())?;
         let builds = Arc::<Builds>::default();
         let mut streams = Vec::new();
-        let mut pump = |from, write: fn(&[u8]) -> std::io::Result<()>| {
+        let mut pump = |from, write: fn(&dyn Target, &[u8]) -> std::io::Result<()>| {
             let stream = Arc::<Stream>::default();
             streams.push(Arc::clone(&stream));
             let from = Watched::new(from, &builds);
-            thread(Box::new(move || stream.pump(from, write)))
+            let target = Arc::clone(target);
+            thread(Box::new(move || {
+                stream.pump(from, |piece| write(&*target, piece));
+            }))
         };
-        pump(out.0, to_out)?;
+        pump(out.0, |t, piece| t.out(piece))?;
         let err = match err {
             Some((from, to)) => {
-                pump(from, to_err)?;
+                pump(from, |t, piece| t.err(piece))?;
                 Some(to)
             }
             None => None,
@@ -321,7 +393,8 @@ mod tests {
     fn a_thread_that_cannot_be_made_is_an_error_before_the_command_starts() {
         for room in [0, 1] {
             let mut threads = Vec::new();
-            let made = Output::start_on(&mut |job| {
+            let own: Arc<dyn Target> = Arc::new(Own);
+            let made = Output::start_on(&own, &mut |job| {
                 if threads.len() == room {
                     return Err(ErrorKind::OutOfMemory.into());
                 }
