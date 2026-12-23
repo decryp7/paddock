@@ -1,5 +1,5 @@
 diff --git a/apps/shell-demo/src-tauri/Cargo.toml b/apps/shell-demo/src-tauri/Cargo.toml
-index 1cacd74862..f69a45acab 100644
+index 1cacd74..f69a45a 100644
 --- a/apps/shell-demo/src-tauri/Cargo.toml
 +++ b/apps/shell-demo/src-tauri/Cargo.toml
 @@ -49,7 +49,9 @@ shell-demo-agent = { path = "agent" }
@@ -14,7 +14,7 @@ index 1cacd74862..f69a45acab 100644
  # Report a problem asks where to save through the native save dialog (the shell's `native-dialogs` feature).
  tauri-plugin-dialog = "2.8"
 diff --git a/apps/shell-demo/src-tauri/src/lib.rs b/apps/shell-demo/src-tauri/src/lib.rs
-index 1549f9d842..e29fedda86 100644
+index 1549f9d..ffec05e 100644
 --- a/apps/shell-demo/src-tauri/src/lib.rs
 +++ b/apps/shell-demo/src-tauri/src/lib.rs
 @@ -268,7 +268,13 @@ pub fn shell_with_log<R: Runtime>(place: Place, log: Option<LogHandle>) -> Build
@@ -143,7 +143,7 @@ index 1549f9d842..e29fedda86 100644
      // A web content process termination hook exists on macOS and iOS only (Tauri 2 has none for WebView2 or WebKitGTK).
      #[cfg(any(target_os = "macos", target_os = "ios"))]
 diff --git a/apps/shell-demo/src-tauri/tauri.conf.json b/apps/shell-demo/src-tauri/tauri.conf.json
-index d389db4e96..1c14596aed 100644
+index d389db4..1c14596 100644
 --- a/apps/shell-demo/src-tauri/tauri.conf.json
 +++ b/apps/shell-demo/src-tauri/tauri.conf.json
 @@ -28,8 +28,17 @@
@@ -165,7 +165,7 @@ index d389db4e96..1c14596aed 100644
      "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
      "externalBin": ["binaries/shell-demo-agent"],
 diff --git a/crates/paddock-updater/src/manifest.rs b/crates/paddock-updater/src/manifest.rs
-index d854f13e15..b2a90f65a1 100644
+index d854f13..b2a90f6 100644
 --- a/crates/paddock-updater/src/manifest.rs
 +++ b/crates/paddock-updater/src/manifest.rs
 @@ -169,9 +169,11 @@ fn platform(key: &str, value: &Value) -> Result<Platform, String> {
@@ -183,3 +183,15 @@ index d854f13e15..b2a90f65a1 100644
      {
          return Err("\"url\" must use https".into());
      }
+diff --git a/crates/paddock-updater/src/updater.rs b/crates/paddock-updater/src/updater.rs
+index f6bdd1b..4ee5368 100644
+--- a/crates/paddock-updater/src/updater.rs
++++ b/crates/paddock-updater/src/updater.rs
+@@ -945,6 +945,7 @@ impl Updater {
+                     && self.config.scope != InstallScope::PerMachine,
+             },
+             Err(e) => {
++                eprintln!("update-now: THROWAWAY install_at_exit failed: {e:?}");
+                 let _ = self
+                     .records
+                     .update(|r| r.failed_install = Some(FailedInstall::of(&version, &e)));
