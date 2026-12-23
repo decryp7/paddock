@@ -13,7 +13,7 @@ say() { echo "$1"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1" >> "$GITHUB_
 
 # A dispatch with only_update=true runs the steps update proof 2 needs and ends the others at once, as skipped (never as a pass).
 case "${1:-}" in
-  tests|start|program)
+  tests|seeds|start|program)
     if [ "${ONLY_UPDATE:-}" = true ]; then
       echo "::notice::$1 is skipped: this run is only update proof 2"
       [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $1: skipped (run limited to update proof 2)" >> "$GITHUB_STEP_SUMMARY"
@@ -92,6 +92,20 @@ case "${1:-}" in
     echo "::warning::NOT MEASURED: pictures and frame times. GPUI 0.3.0 draws without a window only on macOS and Linux."
     say "pictures and frame times: NOT MEASURED, GPUI 0.3.0 draws without a window only on macOS and Linux"
     exit $failed
+    ;;
+
+  seeds)
+    # The window tests 200 times, each with another seed (the way T/runs.sh does it on the Mac).
+    bin=$(cargo test --locked --offline --manifest-path app/Cargo.toml --features test-support --test ui --no-run --message-format=json 2> /dev/null \
+      | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{for(const l of t.split("\n")){try{const m=JSON.parse(l);if(m.executable&&m.target?.name==="ui")console.log(m.executable)}catch{}}})' | tail -1)
+    bin=$(cygpath -u "$bin" 2> /dev/null || echo "$bin")
+    [ -x "$bin" ] || not_measured "the window tests' program was not found"
+    red=0; began=$SECONDS
+    for s in $(seq 1 200); do
+      SEED=$s ITERATIONS=1 "$bin" --test-threads 4 > "$RUNNER_TEMP/seed-$s.txt" 2>&1 || { red=$((red + 1)); echo "red at seed $s"; tail -20 "$RUNNER_TEMP/seed-$s.txt"; }
+    done
+    say "window tests, 200 runs with seeds 1 to 200: red $red, $((SECONDS - began)) s"
+    [ $red -eq 0 ]
     ;;
 
   start)

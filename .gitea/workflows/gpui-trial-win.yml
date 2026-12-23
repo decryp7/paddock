@@ -112,6 +112,11 @@ jobs:
         timeout-minutes: 45
         run: bash spikes/gpui-trial/windows/ci.sh tests
 
+      - name: Window tests with 200 seeds
+        if: ${{ !cancelled() && steps.shaders.outcome == 'success' }}
+        timeout-minutes: 90
+        run: bash spikes/gpui-trial/windows/ci.sh seeds
+
       - name: First start of the program
         if: ${{ !cancelled() && steps.program.outcome == 'success' }}
         timeout-minutes: 5
