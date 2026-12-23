@@ -14,9 +14,10 @@ pub struct Adapter {
 pub fn adapter(window: &Window) -> Adapter {
     match window.gpu_specs() {
         Some(g) => Adapter {
-            name: g.device_name,
             driver: format!("{} {}", g.driver_name, g.driver_info).trim().to_string(),
-            software: Some(g.is_software_emulated),
+            // Windows' own stand-in for a graphics card does not call itself software.
+            software: Some(g.is_software_emulated || g.device_name == "Microsoft Basic Render Driver"),
+            name: g.device_name,
         },
         // GPUI's macOS part answers nothing here.
         None => Adapter {

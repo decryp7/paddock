@@ -193,9 +193,9 @@ fn keys_and_the_menu_arrange_and_say_why_not(cx: &mut TestAppContext) {
     assert_eq!(place(&app, &d, &id).x, 0);
     page.press("shift-down");
     assert_eq!(place(&app, &d, &id).h, 13);
-    page.press("cmd-z");
+    page.press("secondary-z");
     assert_eq!(place(&app, &d, &id).h, 12, "undo");
-    page.press("shift-cmd-z");
+    page.press("secondary-shift-z");
     assert_eq!(place(&app, &d, &id).h, 13, "redo");
     page.press("home");
     assert_eq!((place(&app, &d, &id).x, place(&app, &d, &id).y), (0, 0));

@@ -2,20 +2,18 @@
 //! the clicks come in where the system's would: tray events on the tray's channel, Close through `performClose:`.
 
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Context, IntoElement, Keystroke, Render, Styled, Window, WindowOptions, div, point, px, rgb,
-};
+use gpui::{AnyWindowHandle, App, AsyncApp, Keystroke, Window, point, px};
 use gpui_trial::commands::{ABOUT, Command};
 use gpui_trial::dialogs::{blocking, ns_window};
 use gpui_trial::events::Events;
 use gpui_trial::pages;
-use gpui_trial::screen::open_window;
 use gpui_trial::shell::{Shell, run as command, save_now};
 use gpui_trial::timeline::Timeline;
 use gpui_trial::tray::{NativeTray, Tray, TrayEvent};
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSWindow, NSWindowOcclusionState};
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowOcclusionState, NSWindowStyleMask};
+use objc2_foundation::{NSRect, NSSize};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -61,12 +59,9 @@ pub fn run(name: String, tray: Rc<NativeTray>, events: UnboundedSender<TrayEvent
     .detach();
 }
 
-struct Cover;
-
-impl Render for Cover {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0x808080))
-    }
+/// How long one state is measured, in seconds; `TRIAL_SECONDS` makes a short try.
+fn seconds() -> u64 {
+    std::env::var("TRIAL_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60)
 }
 
 /// Moves a page a little in every frame, and notes when the frame came.
@@ -373,7 +368,10 @@ impl Test {
     async fn page_alone(&mut self, id: &'static str) -> Result<(AnyWindowHandle, Retained<NSWindow>), String> {
         let main = self.main_open().await?;
         self.cx.update(|cx| {
-            command(&Command::new("view.auto-hide:live"), cx);
+            // Once: with a second page the main window is off the screen already.
+            if main.isVisible() {
+                command(&Command::new("view.auto-hide:live"), cx);
+            }
             command(&Command::new(format!("page.open:{id}")), cx);
         });
         self.until("the page opens", move |cx| pages::window(id, cx).is_some()).await?;
@@ -386,77 +384,91 @@ impl Test {
         Ok((window, native))
     }
 
-    /// The CPU of the dashboard at one update a second: seen, covered by another window, and minimised.
+    /// Waits until macOS sees the window, or does not; the facts when that does not come.
+    async fn seen(&mut self, window: &NSWindow, visible: bool, state: &str) -> Result<(), String> {
+        let now = |w: &NSWindow| w.occlusionState().contains(NSWindowOcclusionState::Visible);
+        if self.until(state, |_| now(window) == visible).await.is_ok() {
+            return Ok(());
+        }
+        Err(format!(
+            "NOT MEASURED: macOS does not see the window as {state}: frame {:?}, on screen {}, on the Space in front {}, its display {:?}",
+            window.frame(),
+            window.isVisible(),
+            window.isOnActiveSpace(),
+            window.screen().map(|s| s.frame())
+        ))
+    }
+
+    /// The CPU of the dashboard at one update a second: seen, covered by another window, and minimised. Each number is printed at once.
     async fn cost(&mut self) -> Outcome {
         let (_, page) = self.page_alone("dyno").await?;
-        let mut seen = vec![];
+        let mut missing = 0;
         for (state, visible) in [("visible", true), ("covered", false), ("minimised", false)] {
-            let cover = if state == "covered" { Some(self.cover(&page).await?) } else { None };
+            let cover = if state == "covered" { Some(cover(&page)?) } else { None };
             if state == "minimised" {
                 page.miniaturize(None);
             }
-            self.cx.background_executor().timer(Duration::from_secs(5)).await;
-            if page.occlusionState().contains(NSWindowOcclusionState::Visible) != visible {
-                return Err(format!(
-                    "NOT MEASURED: macOS does not see the window as {state}; is the screen on and unlocked?"
-                ));
+            if let Err(why) = self.seen(&page, visible, state).await {
+                println!("cost {state}: {why}");
+                missing += 1;
+            } else {
+                self.cx.background_executor().timer(Duration::from_secs(5)).await;
+                let (from, start) = (cpu_seconds(), Instant::now());
+                self.cx.background_executor().timer(Duration::from_secs(seconds())).await;
+                let part = (cpu_seconds() - from) / start.elapsed().as_secs_f64() * 100.0;
+                // The state held to the end: otherwise the number is of something else.
+                match self.seen(&page, visible, state).await {
+                    Ok(()) => println!("cost {state}: {part:.2}% of a core, {} MB", memory_mb()),
+                    Err(why) => {
+                        println!("cost {state}: {why}");
+                        missing += 1;
+                    }
+                }
             }
-            let (from, start) = (cpu_seconds(), Instant::now());
-            self.cx.background_executor().timer(Duration::from_secs(60)).await;
-            let part = (cpu_seconds() - from) / start.elapsed().as_secs_f64() * 100.0;
-            seen.push(format!("{state} {part:.2}% of a core, {} MB", memory_mb()));
             if let Some(c) = cover {
-                self.cx
-                    .update(|cx| c.update(cx, |_, w, _| w.remove_window()))
-                    .map_err(|e| e.to_string())?;
+                c.orderOut(None);
             }
         }
-        Ok(seen.join("; "))
-    }
-
-    /// An empty window of ours right over another one.
-    async fn cover(&mut self, over: &NSWindow) -> Result<AnyWindowHandle, String> {
-        let options = WindowOptions {
-            focus: false,
-            ..Default::default()
-        };
-        let opened = self.cx.update(|cx| open_window(options, cx, |_, cx| cx.new(|_| Cover)));
-        let window = opened.await.map_err(|e| e.to_string())?.0;
-        let native = self.native(window).ok_or("no system window")?;
-        native.setLevel(4);
-        native.setFrame_display(over.frame(), true);
-        Ok(window)
+        if missing > 0 {
+            return Err(format!("{missing} of 3 states NOT MEASURED"));
+        }
+        Ok("3 states".into())
     }
 
     /// The time between the frames the display shows, while the table and the timeline move in every one.
     async fn frames(&mut self) -> Outcome {
-        let mut seen = vec![];
         for id in ["events", "timeline"] {
             let (window, page) = self.page_alone(id).await?;
-            if !page.occlusionState().contains(NSWindowOcclusionState::Visible) {
-                return Err("NOT MEASURED: macOS does not see the window; is the screen on and unlocked?".into());
-            }
+            self.seen(&page, true, "visible").await?;
             let times = Rc::new(RefCell::new(vec![]));
             let t = times.clone();
             self.cx
                 .update(|cx| window.update(cx, |_, w, cx| move_on(id, t, w, cx)))
                 .map_err(|e| e.to_string())?;
-            self.cx.background_executor().timer(Duration::from_secs(20)).await;
-            let times = times.borrow();
-            let mut gaps: Vec<_> = times.windows(2).map(|w: &[Instant]| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
+            let time = Duration::from_secs(seconds() / 3);
+            self.cx.background_executor().timer(time).await;
+            self.seen(&page, true, "visible").await?;
+            let mut gaps: Vec<_> = times
+                .borrow()
+                .windows(2)
+                .map(|w: &[Instant]| (w[1] - w[0]).as_secs_f64() * 1000.0)
+                .collect();
             gaps.sort_by(f64::total_cmp);
             let at = |p: f64| gaps.get((gaps.len() as f64 * p) as usize).copied().unwrap_or(f64::NAN);
-            let late = gaps.iter().filter(|g| **g > 17.5).count();
-            seen.push(format!(
-                "{id}: {} frames in 20 s, ms between two: median {:.1}, p95 {:.1}, p99 {:.1}; {late} over 17.5",
+            println!(
+                "frames {id}: {} in {time:?}, ms between two: median {:.1}, p95 {:.1}, p99 {:.1}; {} over 17.5",
                 gaps.len(),
                 at(0.5),
                 at(0.95),
-                at(0.99)
-            ));
-            page.orderOut(None);
+                at(0.99),
+                gaps.iter().filter(|g| **g > 17.5).count()
+            );
+            // The next page starts as this one did: with the main window only.
+            self.cx
+                .update(|cx| window.update(cx, |_, w, _| w.remove_window()))
+                .map_err(|e| e.to_string())?;
         }
-        Ok(seen.join("; "))
+        Ok("2 pages".into())
     }
 
     /// Puts views everywhere a view can be, for the restarts.
@@ -493,6 +505,33 @@ impl Test {
         println!("LAYOUT {}", saved.ok_or("no layout")?);
         Ok("saved".into())
     }
+}
+
+/// An empty system window over another one. It is larger and has square corners: through the round corners of a window of the same
+/// size macOS still sees the one below, and never calls it covered.
+fn cover(over: &NSWindow) -> Result<Retained<NSWindow>, String> {
+    let main = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let (f, more) = (over.frame(), 40.0);
+    let frame = NSRect::new(
+        at(f.origin.x - more, f.origin.y - more),
+        NSSize::new(f.size.width + 2.0 * more, f.size.height + 2.0 * more),
+    );
+    // SAFETY: a plain window that Rust owns: it is not released when it closes.
+    let window = unsafe {
+        let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(main),
+            frame,
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        w
+    };
+    window.setLevel(over.level() + 1);
+    window.setIgnoresMouseEvents(true);
+    window.orderFrontRegardless();
+    Ok(window)
 }
 
 fn at(x: f64, y: f64) -> objc2_foundation::NSPoint {

@@ -103,7 +103,7 @@ fn the_live_view_keeps_its_state_out_back_and_over_a_restart(cx: &mut TestAppCon
     assert_eq!((before.selected, before.top.round() as u64), (Some(62), 60));
     let layout = app.layout();
 
-    app.main().press("cmd-shift-l");
+    app.main().press("secondary-shift-l");
     assert_eq!(app.where_is("live"), "popped-out");
     let out = app.popped("live");
     assert!(out.shows("live-row-62") && !out.shows("live-row-59"));

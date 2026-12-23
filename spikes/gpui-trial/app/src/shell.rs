@@ -75,6 +75,8 @@ pub struct Shell {
     /// The menu bar in the window, one for the life of the app: the Kit's bar and its menus hold each other, so each new one
     /// would stay in memory.
     menu: Option<Entity<AppMenuBar>>,
+    /// What that menu bar shows as checked.
+    menus_of: Option<Checks>,
     popover: Option<AnyWindowHandle>,
     popover_closed: Option<Instant>,
     save_later: Option<Task<()>>,
@@ -171,6 +173,7 @@ pub fn start(config: Config, cx: &mut App) -> anyhow::Result<()> {
         main: None,
         opening: false,
         menu: None,
+        menus_of: None,
         popover: None,
         popover_closed: None,
         save_later: None,
@@ -614,7 +617,6 @@ fn reset(window: AnyWindowHandle, bench: Entity<Workbench>, cx: &mut App) {
 /// The main window's content.
 pub struct MainView {
     bench: Entity<Workbench>,
-    menus_of: Option<Checks>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -622,7 +624,6 @@ impl MainView {
     fn new(bench: Entity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         note_bounds(window, cx);
         Self {
-            menus_of: None,
             _subscriptions: [
                 cx.subscribe(&bench, |_, _, _: &Changed, cx| {
                     cx.defer(save_soon);
@@ -666,7 +667,7 @@ impl Render for MainView {
             }
         });
         if let Some(m) = &menu
-            && self.menus_of.replace(checks) != Some(checks)
+            && cx.global_mut::<Shell>().menus_of.replace(checks) != Some(checks)
         {
             m.update(cx, |m, cx| m.reload(cx));
         }

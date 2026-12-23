@@ -84,3 +84,18 @@ fn a_kept_entity_is_found(cx: &mut TestAppContext) {
     cx.update(|cx| cx.assert_no_new_leaks(&before));
     drop(kept);
 }
+
+/// The menu bar in the window, which Windows always has.
+#[gpui::test]
+fn closing_a_window_with_its_own_menu_bar_leaves_nothing_behind(cx: &mut TestAppContext) {
+    let data = Folder::new();
+    let app = TestApp::start(cx, &data.0);
+    app.command("view.in-window-menu");
+    app.main().click("File").press("escape").click_close();
+    let round = || {
+        app.click_tray_menu("Show Paddock trial");
+        app.main().shows("panel-overview");
+        app.main().click_close();
+    };
+    leaves_nothing(&app, 5, round);
+}
