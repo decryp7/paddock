@@ -5299,7 +5299,8 @@ A command that writes more than about 100 MB in a tenth of a second still loses 
 
 **A folder's size at the end of a CI job** (2026-12-24, feat/run; the same Mac, reading only): the kept folder of the crates, 64.6 GiB: 14.1 s before for the first
 reading and 3.0 s for the second; after, with the same warm cache, 3.7 s with one thread, 1.3 s with 4, 1.4 s with 8 and 1.7 s with 16. The first reading after a cold start
-is not measured for the new way, nor is Windows, where the old way read 18.1 GiB in 5.6 s and gave up on over 156 GiB after 20 s (run 11838).
+is not measured for the new way. On the runners, at the end of a job that had just used the folder: Windows 27.3 GiB in 0.1 s (run 11844), macOS 12.6 GiB in 0.8 s (run
+11845). The old way on Windows read 18.1 GiB in 5.6 s and gave up on over 156 GiB after 20 s (run 11838); a folder of that size is not measured for the new way.
 
 ## The start of `./dev`'s program by the name it is called (2026-12-24, feat/run)
 
@@ -5313,4 +5314,21 @@ changes that became 0421d4ab90; each program started with nothing to do. "By its
 | the small one, `crates/paddock-run/src/bin/run.rs` (2.2 MB) | 2.78 ms | | 1.38 s |
 | `/usr/bin/true` | 1.27 ms | | 1.20 s |
 
-The small program would save 0.6 ms per start. The cold start, Linux and Windows are not measured yet.
+The small program would save 0.6 ms per start.
+
+**On the runners** (2026-12-24, one test run of a branch that never lands, 04:30 to 04:40, before the nightly; the virus scanner as it is there). The tool is the one the
+job itself uses, the small program a release build of the same commit; 150 starts of each in turn, then 700 starts with 14 at once, three times.
+
+| | Windows, run 11844 | macOS, run 11845 |
+|---|---|---|
+| Size, `./dev`'s and the small one | 40.5 and 2.0 MB | 37.1 and 2.2 MB |
+| First start of a new copy, five copies of each, median | 99.9 and 51.3 ms | 239.0 and 51.2 ms |
+| One start, by its name, median and 90 % within | 44.6 and 51.1 ms | 5.29 and 5.56 ms |
+| One start of the small one | 42.2 and 47.8 ms | 4.30 and 4.61 ms |
+| One start of a system program (`whoami`, `true`) | 49.1 and 54.2 ms | 3.54 and 3.92 ms |
+| 700 starts, 14 at once, by its name | 6.7, 7.6, 7.6 s | 0.74, 0.82, 0.82 s |
+| the same, the small one | 6.2, 6.5, 7.0 s | 0.76, 0.79, 0.79 s |
+
+On Windows `./dev`'s program costs 2.5 ms more than the small one per start, and about 1 ms per start with 14 at once; a program that is new on the disk costs 49 ms more,
+once. Starting any program there costs over 40 ms. A start after a reboot is not measured: a job cannot empty the system's file cache. Linux is not measured: the test
+did not find the tool in the container (runs 11843, 11846, 11847).
