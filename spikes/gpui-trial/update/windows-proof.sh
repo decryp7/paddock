@@ -49,7 +49,7 @@ build)
   ( cd "$dir" && "$tools/NSIS/makensis.exe" -INPUTCHARSET UTF8 -V3 installer.new.nsi ) > "$work/makensis.log" 2>&1 || { tail -15 "$work/makensis.log"; not_measured "makensis did not build the new installer"; }
   set -- "$dir"/*.exe; new_setup=$1
   cp "$new_setup" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe"
-  ( cd apps/shell-demo && TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$work/key/k" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe" > /dev/null ) || not_measured "signing failed"
+  ( cd apps/shell-demo && env -u TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$work/key/k" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe" > /dev/null ) || not_measured "signing failed"
   echo "Paddock trial 0.2.0 (throwaway proof)" > "$work/new/NOTES.md"
   bash "$u/make-latest.sh" "$work/new" 0.2.0 8099 || not_measured "latest.json was not written"
   mkdir -p "$work/srv/files"; cp "$work/new/"*.exe "$work/new/"*.sig "$work/srv/files/"; cp "$work/new/latest.json" "$work/srv/latest.json"

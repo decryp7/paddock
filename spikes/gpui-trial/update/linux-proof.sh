@@ -46,7 +46,7 @@ build)
   DEPENDS="libc6, libxkbcommon-x11-0, libvulkan1" bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new-depends.deb"
   DEPENDS="libc6" RECOMMENDS="libxkbcommon-x11-0, libvulkan1" bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new-recommends.deb"
   mkdir -p "$out/appimage-work"
-  TOOLS="$target/.tauri" bash "$u/new-appimage.sh" "$program" "$out/appimage-work" > "$work/new-appimage.log" 2>&1 || { tail -8 "$work/new-appimage.log"; say "NOT MEASURED: the new AppImage was not built"; }
+  tools=""; for d in "$target/.tauri" "$root/apps/shell-demo/src-tauri/target/.tauri" "$HOME/.cache/tauri"; do [ -f "$d/linuxdeploy-x86_64.AppImage" ] && tools=$d && break; done; [ -n "$tools" ] || { f=$(find "$work" "$root/apps/shell-demo" "$HOME" -name 'linuxdeploy*' -type f -print -quit 2> /dev/null); [ -z "$f" ] || tools=$(dirname "$f"); }; say "bundler tools folder: ${tools:-NOT FOUND}; $(ls "$target/.tauri" 2> /dev/null | tr '\n' ' ')"; TOOLS="$tools" bash "$u/new-appimage.sh" "$program" "$out/appimage-work" > "$work/new-appimage.log" 2>&1 || { tail -8 "$work/new-appimage.log"; say "NOT MEASURED: the new AppImage was not built"; }
   for f in "$out/appimage-work"/*.AppImage; do [ -f "$f" ] && cp "$f" "$out/new/Paddock Shell Demo_0.2.0_amd64.AppImage"; done
   for f in "$out/new"/*; do bash "$u/sign.sh" "$f" "$out/key/k" > /dev/null || not_measured "signing $f failed"; done
   echo "Paddock trial 0.2.0 (throwaway proof)" > "$out/new/NOTES.md"

@@ -3,4 +3,4 @@
 set -euo pipefail
 file=$1 key=$2
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-( cd "$root/apps/shell-demo" && TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$key" "$file" )
+( cd "$root/apps/shell-demo" && env -u TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$key" "$file" )
