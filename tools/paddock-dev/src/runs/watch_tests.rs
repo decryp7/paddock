@@ -38,7 +38,7 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         class: None,
         quiet_max_secs: None,
     };
-    make("over").finish("", &end);
+    make("over").finish(&Default::default(), &end);
     let log = make("pre-push-5");
     let record = Record {
         folder: record_of(log.path()),
@@ -69,7 +69,7 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         "a line is shown when it is whole"
     );
     step.finish(None, By::Itself).unwrap();
-    log.finish("", &end);
+    log.finish(&Default::default(), &end);
     drop(log);
     assert_eq!(watcher.look(runs).unwrap(), []);
     assert!(watcher.look(&runs.join("none")).unwrap_err().contains("cannot be read"));

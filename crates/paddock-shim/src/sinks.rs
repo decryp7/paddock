@@ -4,6 +4,7 @@ use crate::event::{RunEvent, Sink};
 use paddock_throttle::clock::Clock;
 use paddock_throttle::log::{Field, Logger};
 use paddock_throttle::mask::Secrets;
+use paddock_throttle::safe::Safe;
 use paddock_throttle::timefmt::{day_text, rfc3339_micros};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -67,7 +68,7 @@ impl RunLogSink {
         }
     }
 
-    fn append(&self, line: &str) -> std::io::Result<()> {
+    fn append(&self, line: &Safe) -> std::io::Result<()> {
         let dir = self.runs.join(AGENT);
         std::fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{}.log", day_text(self.clock.now_secs())));
@@ -84,6 +85,7 @@ impl Sink for RunLogSink {
         let Some(line) = run_log_line(e, self.clock.now_micros()) else {
             return;
         };
+        let line = self.secrets.own(&line);
         // The run is never failed by its record: a write error is logged and the run goes on.
         if let Err(err) = self.append(&line) {
             self.log.warn(
@@ -98,7 +100,7 @@ impl Sink for RunLogSink {
                 ],
             );
         }
-        self.log.info("throttle.shim", self.secrets.own(&line), &[]);
+        self.log.info("throttle.shim", line, &[]);
     }
 }
 

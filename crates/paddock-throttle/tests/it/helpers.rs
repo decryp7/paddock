@@ -88,7 +88,7 @@ impl Rig {
     }
 }
 
-pub fn req(name: &str) -> Request {
+pub fn req(name: &'static str) -> Request {
     Request {
         name: name.into(),
         cwd: "/work".into(),

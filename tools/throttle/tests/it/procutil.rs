@@ -3,8 +3,6 @@
 
 use paddock_proc::command;
 use paddock_testkit::{TestChild, TestCommand};
-use paddock_throttle::lock::TICKET_PREFIX;
-use paddock_throttle::record::{Ticket, parse_ticket};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -48,7 +46,7 @@ impl Drop for Guard {
 #[cfg(unix)]
 pub use paddock_testkit::wait_until;
 
-/// A scratch world: the lock folder, a flag file, an output file, a home folder.
+/// A scratch world: the state folder, a flag file, an output file, a home folder.
 pub struct World {
     pub dir: tempfile::TempDir,
 }
@@ -83,15 +81,12 @@ impl World {
         }
     }
     pub fn root(&self) -> PathBuf {
-        let p = self.dir.path().join("locks");
+        let p = self.dir.path().join("state");
         let _ = std::fs::create_dir_all(&p);
         p
     }
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
-    }
-    pub fn lock_dir(&self) -> PathBuf {
-        self.root().join("throttle-slot1.info")
     }
     pub fn out(&self) -> String {
         std::fs::read_to_string(self.path("out")).unwrap_or_default()
@@ -105,51 +100,9 @@ impl World {
     pub fn release(&self) {
         let _ = std::fs::write(self.flag(), "");
     }
-    pub fn count(&self, prefix: &str) -> usize {
-        std::fs::read_dir(self.root())
-            .map(|r| {
-                r.filter_map(Result::ok)
-                    .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
-                    .count()
-            })
-            .unwrap_or(0)
-    }
-    pub fn owner_line(&self, n: usize) -> String {
-        std::fs::read_to_string(self.lock_dir())
-            .unwrap_or_default()
-            .lines()
-            .nth(n)
-            .unwrap_or("")
-            .to_string()
-    }
-    /// The queue tickets in the folder, whole ones only (never a `.tmp` that is still being written). A ticket that vanished between the
-    /// listing and the read is no ticket; any other error ends the test, or a wait would read "cannot look" as "not there".
-    fn tickets(&self) -> Vec<Ticket> {
-        let there = |what: &Path, e: std::io::Error| {
-            assert!(e.kind() == std::io::ErrorKind::NotFound, "cannot read {}: {e}", what.display());
-        };
-        let root = self.root();
-        let entries = std::fs::read_dir(&root).unwrap_or_else(|e| panic!("cannot list {}: {e}", root.display()));
-        entries
-            .filter_map(|e| e.map_err(|e| there(&root, e)).ok())
-            .filter(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                n.starts_with(TICKET_PREFIX) && !n.ends_with(".tmp")
-            })
-            .filter_map(|e| std::fs::read(e.path()).map_err(|err| there(&e.path(), err)).ok())
-            .map(|b| parse_ticket(&b))
-            .collect()
-    }
-    /// The run `name` has its place in the queue. Waits ask for the run by name, never for a number of tickets: a run that was just
-    /// admitted keeps its ticket for a moment beside its lock record (lock.rs removes it after the take), so a count takes the
-    /// holder's ticket for the next run's (CI run 11053: C was started before B had queued, and was rightly served first).
-    pub fn queued(&self, name: &str) -> bool {
-        self.tickets().iter().any(|t| t.name == name)
-    }
-    /// Some run holds the slot and has left the queue: its record is written and its own ticket is gone.
-    pub fn locked(&self) -> bool {
-        let holder = self.owner_line(0);
-        !holder.is_empty() && !self.tickets().iter().any(|t| t.pid_text == holder)
+    /// How many runs of this world go on now, by their entries in the folder of running steps.
+    pub fn running(&self) -> usize {
+        std::fs::read_dir(self.root().join("running")).map_or(0, |r| r.filter_map(Result::ok).count())
     }
     pub fn read(&self, p: impl AsRef<Path>) -> String {
         std::fs::read_to_string(p).unwrap_or_default()
@@ -183,17 +136,10 @@ pub fn leaked_in(dir: &Path) -> Vec<paddock_proc::ProcessId> {
     paddock_proc::processes_mentioning(&dir.to_string_lossy())
 }
 
-/// Base environment of a test run of throttle or the shell plock: fast polling, a private lock folder, a private home. `TestCommand`
+/// Base environment of a test run of throttle: a private state folder, a private home. `TestCommand`
 /// starts from an empty environment, so no `THROTTLE_*`, `CI` or `CARGO_TARGET_DIR` of the machine reaches the child (no deny-list).
 pub fn base_env(c: &mut TestCommand, w: &World) {
-    c.env("PLOCK_DIR", w.root())
-        .env("PLOCK_POLL", "0.2")
-        .env("PLOCK_WAIT_LOG", "1")
-        .env("PLOCK_UNREADABLE_LIMIT", "3")
-        // One at a time: the tests of the queue need it whatever the load of the machine they run on (slots.rs covers the rest).
-        .env("THROTTLE_SLOTS", "1")
-        // The queue is off by default (user decision 584); the tests of the queue turn it on, no_queue.rs turns it off again.
-        .env("THROTTLE_QUEUE", "1")
+    c.env("THROTTLE_DIR", w.root())
         // The world's home and every per-user folder derived from it, set together: testkit's command sandbox names its own (XDG_*,
         // APPDATA, ...), and throttle reads XDG_STATE_HOME and XDG_CONFIG_HOME before HOME on Linux, so a HOME alone left the
         // sandbox's folders in force there (run 9143, places tests on the Linux runner).
@@ -265,14 +211,14 @@ pub fn heavy_out_in(w: &World, cwd: Option<&Path>, args: &[&str], env: &[(&str, 
     (st.code().unwrap_or(-1), o, e)
 }
 
-/// `throttle run --no-gate NAME -- sh -c HOLD FLAG OUT NAME`
+/// `throttle run NAME -- sh -c HOLD FLAG OUT NAME`
 pub fn hold_args<'a>(name: &'a str, flag: &'a str, out: &'a str) -> Vec<&'a str> {
-    vec!["run", "--no-gate", name, "--", "sh", "-c", HOLD, flag, out, name]
+    vec!["run", name, "--", "sh", "-c", HOLD, flag, out, name]
 }
 
-/// `throttle run --no-gate NAME -- sh -c 'echo NAME >> OUT' OUT`
+/// `throttle run NAME -- sh -c 'echo NAME >> OUT' OUT`
 pub fn echo_args<'a>(name: &'a str, out: &'a str) -> Vec<&'a str> {
-    vec!["run", "--no-gate", name, "--", "sh", "-c", r#"echo "$1" >> "$0""#, out, name]
+    vec!["run", name, "--", "sh", "-c", r#"echo "$1" >> "$0""#, out, name]
 }
 
 /// A process that has already ended: its (now free) pid.

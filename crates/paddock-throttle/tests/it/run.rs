@@ -158,7 +158,7 @@ fn a_nested_run_logs_its_command_without_the_values_this_machine_knows() {
     let args = paddock_throttle::safe::Argv::new(["git", "no-such-command", &value]);
     let code = paddock_throttle::runner::run_nested(
         &n.h,
-        "N",
+        &"N".into(),
         &args,
         RunOpts::default(),
         &|| None,

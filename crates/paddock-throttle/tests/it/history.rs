@@ -8,7 +8,8 @@ fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
     let h = History::new(rig.root());
     // Control: under the limits everything is kept and the expectation is the slowest of the last three.
     for (i, secs) in [30.0, 1.0, 2.0, 3.0].into_iter().enumerate() {
-        h.record("clippy apps/dyno", secs, 1000 + i as u64).unwrap();
+        h.record(&"clippy apps/dyno".into(), secs, 1000 + i as u64)
+            .unwrap();
     }
     assert_eq!(
         h.expected_secs("clippy apps/dyno"),
@@ -19,7 +20,7 @@ fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
     assert_eq!(h.len(), 4);
     // One row recorded more often than it keeps holds only its newest lines.
     for i in 0..(KEEP_PER_ROW as u64 + 2) {
-        h.record("busy", 1.0, 2000 + i).unwrap();
+        h.record(&"busy".into(), 1.0, 2000 + i).unwrap();
     }
     let kept = std::fs::read_to_string(h.path())
         .unwrap()
@@ -38,7 +39,7 @@ fn the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out() {
         .map(|i| format!("{}\t2000\trow-{i}\n", 3000 + i))
         .collect();
     std::fs::write(h.path(), seed).unwrap();
-    h.record("last", 2.0, 9000).unwrap();
+    h.record(&"last".into(), 2.0, 9000).unwrap();
     assert_eq!(h.len(), MAX_LINES);
     assert_eq!(h.expected_secs("row-0"), None, "the oldest went first");
     assert_eq!(h.expected_secs("row-20"), None, "21 lines had to go");
@@ -95,7 +96,7 @@ fn the_history_reads_damage_as_no_history_and_never_as_quick() {
         "a file over the read limit is not ours"
     );
     // A key with a tab or a line break cannot forge a line.
-    h.record("a\tb\nc", 5.0, 1).unwrap();
+    h.record(&"a\tb\nc".into(), 5.0, 1).unwrap();
     assert_eq!(h.len(), 1);
 }
 
@@ -109,7 +110,7 @@ fn the_history_reads_damage_as_no_history_and_never_as_quick() {
 fn the_history_moves_with_the_lock_folder_and_reads_the_old_file_once() {
     let rig = Rig::new();
     let old = History::new(rig.root());
-    old.record("lockfile crates", 0.4, 1000).unwrap();
+    old.record(&"lockfile crates".into(), 0.4, 1000).unwrap();
     let new_dir = rig.root().join("kept");
     let h = History::moved(&new_dir, rig.root());
     assert_eq!(
@@ -121,14 +122,15 @@ fn the_history_moves_with_the_lock_folder_and_reads_the_old_file_once() {
         Some(0.4),
         "the old file is read while the new one does not exist"
     );
-    h.record("clippy crates", 90.0, 1001).unwrap();
+    h.record(&"clippy crates".into(), 90.0, 1001).unwrap();
     let text = std::fs::read_to_string(h.path()).unwrap();
     assert!(
         text.contains("\tlockfile crates") && text.contains("\tclippy crates"),
         "the old lines came over once: {text}"
     );
     // From now on the old file is not read: a line added there later is not seen.
-    old.record("only in the old file", 1.0, 1002).unwrap();
+    old.record(&"only in the old file".into(), 1.0, 1002)
+        .unwrap();
     assert_eq!(h.expected_secs("only in the old file"), None);
     // Control: a folder that did not move reads only its own file.
     assert_eq!(

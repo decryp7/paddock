@@ -1,4 +1,4 @@
-//! The shim through the real binary: `throttle` called as `cargo` finds a stand-in tool further along PATH, takes a slot, runs it with
+//! The shim through the real binary: `throttle` called as `cargo` finds a stand-in tool further along PATH, runs it with
 //! the same arguments, streams and exit code, and records the run (user decision 77). Unix only: the links are symlinks and the
 //! stand-in tools are shell scripts.
 #![cfg(unix)]
@@ -58,8 +58,6 @@ impl Rig {
         base_env(&mut c, &self.w);
         c.current_dir(&self.proj)
             .env("PATH", self.path_var())
-            // The load of the machine the test runs on never holds the shim at the gate.
-            .env("THROTTLE_GATE_LOAD", "100000")
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -97,10 +95,6 @@ impl Rig {
             all.push_str(&std::fs::read_to_string(f.path()).unwrap_or_default());
         }
         all
-    }
-
-    fn slot_lock(&self) -> PathBuf {
-        self.w.root().join("throttle-slot1.lock")
     }
 }
 
@@ -151,54 +145,32 @@ fn no_real_tool_on_the_path_is_said_with_the_next_step_and_exit_127() {
 }
 
 #[test]
-fn the_shim_holds_a_slot_while_the_tool_runs_and_hands_the_tool_the_held_marker() {
+fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
     let r = rig();
     let flag = r.w.flag();
     let mut g = r.start(&["build"], &[("WAIT_FLAG", flag.to_str().unwrap())]);
-    wait_until("the shim holds the slot", || r.w.locked());
+    wait_until("the shim runs", || r.w.running() == 1);
     r.w.release();
     assert!(g.finish().success());
     let mut o = String::new();
     g.child.stdout.take().unwrap().read_to_string(&mut o).unwrap();
     let held = o.lines().find_map(|l| l.strip_prefix("held=")).unwrap_or("");
     assert!(held.ends_with(&format!(":{}", g.pid())), "THROTTLE_HELD names the shim's pid: {o}");
-    paddock_testkit::lock::await_free("the slot is free when the tool ended", || {
-        paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap()
-    });
+    assert_eq!(r.w.running(), 0);
 }
 
 #[test]
-fn a_nested_shim_runs_at_once_in_the_slot_its_holder_has_and_records_nothing() {
+fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
     let r = rig();
-    // Another run holds the only slot.
     let (flag, out) = (r.w.flag(), r.w.path("out"));
     let hold = heavy_env(&r.w, &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()), &[]);
-    wait_until("H holds the slot", || r.w.locked());
+    wait_until("H runs", || r.w.running() == 1);
     let marker = format!("run-1:{}", hold.pid());
     let (code, o, err) = r.run(&["check"], &[("THROTTLE_HELD", &marker)]);
     assert_eq!(code, 0, "{err}");
     assert!(o.contains("real-cargo check"), "{o}");
     assert!(o.contains(&format!("held={marker}")), "the marker passes through unchanged: {o}");
     assert_eq!(r.run_log(), "", "a nested run is part of its holder's run");
-    r.w.release();
-}
-
-#[test]
-fn a_shim_killed_with_sigkill_frees_its_slot_at_once_while_the_tool_still_runs() {
-    let r = rig();
-    let flag = r.w.flag();
-    let mut g = r.start(&["build"], &[("WAIT_FLAG", flag.to_str().unwrap())]);
-    paddock_testkit::lock::await_held("the shim holds the slot", || {
-        paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap_or(false)
-    });
-    g.child.kill().expect("SIGKILL");
-    g.wait(HANG_GUARD).expect("the shim is gone");
-    paddock_testkit::lock::await_free("the kernel freed the lock, the tool did not keep it", || {
-        paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap()
-    });
-    // The next run does not wait for the orphaned tool.
-    let (code, _, err) = r.run(&["next"], &[]);
-    assert_eq!(code, 0, "{err}");
     r.w.release();
 }
 
@@ -247,12 +219,8 @@ fn a_stalled_tool_is_ended_only_when_the_action_says_so() {
 }
 
 #[test]
-fn a_project_marker_or_the_switch_runs_the_tool_with_no_slot_and_no_record() {
+fn a_project_marker_or_the_switch_runs_the_tool_with_no_record() {
     let r = rig();
-    let (flag, out) = (r.w.flag(), r.w.path("out"));
-    let hold = heavy_env(&r.w, &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()), &[]);
-    wait_until("H holds the slot", || r.w.locked());
-    // The switch: the tool runs although the only slot is taken.
     let (code, o, err) = r.run(&["a"], &[("PADDOCK_SHIM", "off")]);
     assert_eq!((code, o.contains("held=none")), (0, true), "{err}\n{o}");
     // The marker in the project folder.
@@ -260,8 +228,6 @@ fn a_project_marker_or_the_switch_runs_the_tool_with_no_slot_and_no_record() {
     let (code, _, err) = r.run(&["b"], &[]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(r.run_log(), "");
-    r.w.release();
-    drop(hold);
 }
 
 #[test]
@@ -291,35 +257,7 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
     );
 }
 
-// ER-42: the shim says a wait in its own words, built from the typed note. If throttle's wording changes the shim still speaks; if the
-// typed path breaks (the filter that read the text broke the same way) this fails.
-#[test]
-fn a_shim_that_waits_for_a_slot_says_so_in_its_own_words() {
-    use std::io::{BufRead, BufReader};
-    let r = rig();
-    let (flag, out) = (r.w.flag(), r.w.path("out"));
-    let hold = heavy_env(&r.w, &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()), &[]);
-    // The note this test reads is "held by H", which needs H out of the queue: `locked` waits for both. Before that the shim truly is
-    // "queued, position 2 of 2, behind H" (a local pre-push run on 2026-12-18 failed with that line).
-    wait_until("H holds the slot", || r.w.locked());
-    let mut g = r.start(&["build"], &[]);
-    let stderr = g.child.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for l in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = tx.send(l);
-        }
-    });
-    let line = rx.recv_timeout(HANG_GUARD).expect("the shim says that it waits");
-    assert!(line.starts_with("paddock-shim: cargo is waiting for a slot ("), "{line}");
-    assert!(line.contains("held by H"), "the cause comes from the note: {line}");
-    r.w.release();
-    assert!(g.finish().success());
-    drop(hold);
-}
-
-// ER-33 positive controls. The stall test and the SIGKILL test each assert something that could be blind; these show the same rigs can
-// see the opposite, so a green result means something.
+// ER-33: the control of the stall test above. The same rig sees the opposite, so its green result means something.
 #[test]
 fn control_with_the_detector_off_the_same_quiet_tool_is_not_reported() {
     let r = rig();
@@ -329,35 +267,19 @@ fn control_with_the_detector_off_the_same_quiet_tool_is_not_reported() {
     assert!(!r.run_log().contains("shim-stall"), "{}", r.run_log());
 }
 
+/// The shim sets no thread number and gives the held marker.
 #[test]
-fn control_the_slot_probe_sees_a_slot_that_is_held_and_one_that_is_not() {
-    let r = rig();
-    let lock = r.slot_lock();
-    let held = paddock_throttle::slotfile::take(&lock).unwrap().expect("free");
-    paddock_testkit::lock::await_held("a held lock reads as held", || paddock_throttle::slotfile::is_held(&lock).unwrap());
-    drop(held);
-    paddock_testkit::lock::await_free("a released lock reads as free", || {
-        paddock_throttle::slotfile::is_held(&lock).unwrap()
-    });
-}
-
-/// Without a queue (user decision 584) the shim starts the tool at once, sets no thread number and gives the held marker; it takes no slot.
-#[test]
-fn without_a_queue_the_shim_starts_the_tool_at_once_with_no_thread_number_and_no_slot() {
+fn the_shim_sets_no_thread_number() {
     let r = rig();
     exe(
         &r.w.path("real").join("cargo"),
         "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${THROTTLE_HELD:+set}\"\n",
     );
-    let mut c = r.command(&[], &[("THROTTLE_CPUS", "14"), ("THROTTLE_QUEUE", "0")]);
+    let mut c = r.command(&[], &[]);
     c.env_remove("CARGO_BUILD_JOBS")
         .env_remove("NEXTEST_TEST_THREADS")
         .env_remove("RUST_TEST_THREADS");
     let out = c.output().expect("run the shim");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("jobs=unset nextest=unset rust=unset held=set"), "{text}");
-    assert!(
-        !r.slot_lock().exists() || std::fs::metadata(r.slot_lock()).map_or(true, |m| m.len() == 0),
-        "no slot is taken"
-    );
 }

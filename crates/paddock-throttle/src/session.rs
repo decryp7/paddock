@@ -6,7 +6,9 @@ use crate::config::Config;
 use crate::log::Logger;
 use crate::machine::LoadSource;
 use crate::procs::Procs;
-use crate::safe::Safe;
+use crate::safe::{Argv, Safe};
+use crate::timefmt::oneline;
+use std::path::Path;
 use std::sync::Arc;
 
 /// One run.
@@ -30,14 +32,29 @@ pub struct Session {
 /// What a request to run is.
 #[derive(Debug, Clone)]
 pub struct Request {
-    /// The agent name (one line).
-    pub name: String,
-    /// The working folder (one line).
-    pub cwd: String,
+    /// The agent name.
+    pub name: Safe,
+    /// The working folder.
+    pub cwd: Safe,
     /// The command line as it may be kept.
     pub cmdline: Safe,
     /// The row's key in the history (`THROTTLE_ROW`: the caller's name for the row plus its workspace); `None`: no history is kept.
-    pub row: Option<String>,
+    pub row: Option<Safe>,
+}
+
+impl Request {
+    /// The request of `name` to run `args` in the folder `cwd`. Here, once, everything in it becomes a text that may be kept.
+    pub fn new(cfg: &Config, name: &str, cwd: &Path, args: &Argv, row: Option<&str>) -> Request {
+        let line = |s: &str| cfg.secrets.own(&oneline(s));
+        Request {
+            name: line(name),
+            cwd: line(&cwd.to_string_lossy()),
+            cmdline: cfg.secrets.command(args),
+            row: row
+                .map(|r| line(&crate::history::clean_key(r)))
+                .filter(|r| !r.as_str().is_empty()),
+        }
+    }
 }
 
 impl Session {

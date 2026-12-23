@@ -3,9 +3,11 @@
 use paddock_throttle::boot::{self, env_get};
 use paddock_throttle::cli::{self, Cli, USAGE};
 use paddock_throttle::clock::{Clock, SystemClock};
+use paddock_throttle::config::ended_names;
 use paddock_throttle::exit::{self, process_exit};
-use paddock_throttle::lock::{Request, Throttle};
+use paddock_throttle::mask::Secrets;
 use paddock_throttle::runner::{RunOpts, announce, run};
+use paddock_throttle::session::{Request, Session};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +40,7 @@ fn main() {
     std::process::exit(process_exit(code, cfg!(windows)));
 }
 
-/// Called by the name of a heavy tool (a link written by `throttle shims install`): the shim, not the lock program.
+/// Called by the name of a heavy tool (a link written by `throttle shims install`): the shim, not this program.
 fn shim_main(tool: &'static str, argv: &[std::ffi::OsString]) -> i32 {
     let (int, term, hup) = stop_flags();
     let stop = move || exit::stop_code(int.load(Ordering::SeqCst), term.load(Ordering::SeqCst), hup.load(Ordering::SeqCst));
@@ -78,8 +80,9 @@ fn real_main() -> i32 {
     let parsed = match cli::parse(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("throttle: {e}\n{USAGE}");
-            announce(&run_id, None, exit::USAGE, &e, "fix the command line (throttle --help)");
+            let secrets = Secrets::of(paddock_env::vars());
+            eprintln!("throttle: {}\n{USAGE}", secrets.own(&e));
+            announce(&secrets, &run_id, None, exit::USAGE, &e, "fix the command line (throttle --help)");
             return exit::USAGE;
         }
     };
@@ -95,20 +98,27 @@ fn real_main() -> i32 {
         Cli::ShimsInstall { dir } => return shims_install(dir),
         _ => {}
     }
-    // The dev-targets folder is derived once: the run logs go under it, and `<dev-targets>/throttle` is an old lock folder.
+    // The dev-targets folder is derived once: the run logs go under it, and `<dev-targets>/throttle` is an older state folder.
     let (mut cfg, warnings, dev_targets) = boot::config(!matches!(parsed, Cli::Dir));
     if let Cli::Run(r) = &parsed {
-        if let Some(g) = r.gate_load {
-            cfg.gate_load = g;
-        }
-        if let Some(s) = r.slots {
-            cfg.slots = s;
-        }
         cfg.verbose |= r.verbose;
         cfg.copy &= !r.no_copy;
         if let Some(f) = &r.log_file {
             cfg.log_file = Some(f.into());
         }
+    }
+    if matches!(parsed, Cli::Run(_))
+        && let Some(why) = ended_names(paddock_env::vars().map(|(name, _)| name))
+    {
+        announce(
+            &cfg.secrets,
+            &run_id,
+            None,
+            exit::USAGE,
+            &why,
+            "unset them, or give them their new name (throttle --help)",
+        );
+        return exit::USAGE;
     }
     if matches!(parsed, Cli::Dir) {
         // Only the folder on stdout (a caller reads it); what is wrong with a settings file goes to stderr.
@@ -121,38 +131,13 @@ fn real_main() -> i32 {
     if matches!(parsed, Cli::Run(_) | Cli::QuietReport) && cfg.runs.is_none() {
         cfg.runs = dev_targets.map(|d| d.join("runs"));
     }
-    let h: Throttle = boot::throttle(cfg, &warnings, &run_id, "throttle");
+    let h: Session = boot::session(cfg, &warnings, &run_id, "throttle");
     match parsed {
-        Cli::Status => {
-            print!("{}", h.status());
-            0
-        }
         Cli::QuietReport => {
             for line in paddock_throttle::quiet::read_report(&h.cfg.runs_dir()).lines() {
                 println!("{line}");
             }
             0
-        }
-        Cli::Mark { name, pid, remove } => {
-            if remove {
-                h.unmark(&name, pid);
-                0
-            } else {
-                match h.mark(&name, pid) {
-                    Ok(_) => 0,
-                    Err(e) => {
-                        eprintln!("throttle: {e}");
-                        announce(
-                            &run_id,
-                            h.log.file().map(PathBuf::as_path),
-                            exit::LOCK_NOT_TAKEN,
-                            &e,
-                            "free space or fix the folder's rights, then run it again",
-                        );
-                        exit::LOCK_NOT_TAKEN
-                    }
-                }
-            }
         }
         Cli::Run(r) => {
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -177,6 +162,7 @@ fn real_main() -> i32 {
                         &[("Dir", paddock_throttle::log::Field::from(h.own(&v)))],
                     );
                     announce(
+                        &h.cfg.secrets,
                         &run_id,
                         h.log.file().map(PathBuf::as_path),
                         exit::REFUSED,
@@ -186,29 +172,18 @@ fn real_main() -> i32 {
                     return exit::REFUSED;
                 }
             }
-            let cwd_text = cwd.to_string_lossy().into_owned();
-            let row = env_get("THROTTLE_ROW")
-                .map(|k| paddock_throttle::history::clean_key(&k))
-                .filter(|k| !k.is_empty());
             let command = paddock_throttle::safe::Argv::new(r.command.iter().cloned());
-            let req = Request {
-                name: paddock_throttle::timefmt::oneline(&r.name),
-                cwd: paddock_throttle::timefmt::oneline(&cwd_text),
-                cmdline: h.cfg.secrets.command(&command),
-                high: r.high,
-                expected_secs: row
-                    .as_deref()
-                    .and_then(|k| paddock_throttle::history::History::of(&h.cfg).expected_secs(k)),
-                row,
-                light: r.light,
-            };
+            let req = Request::new(&h.cfg, &r.name, &cwd, &command, env_get("THROTTLE_ROW").as_deref());
+            if !r.without_effect.is_empty() {
+                (h.say)(&format!(
+                    "{}: no effect any more, every step starts at once; leave it out",
+                    r.without_effect.join(", ")
+                ));
+            }
             let (int, term, hup) = stop_flags();
             let stop = move || exit::stop_code(int.load(Ordering::SeqCst), term.load(Ordering::SeqCst), hup.load(Ordering::SeqCst));
             let opts = RunOpts {
-                gate: !r.no_gate,
                 low: r.low,
-                queue_max: r.queue_max.map(std::time::Duration::from_secs_f64),
-                queue_stall: r.queue_stall.map(std::time::Duration::from_secs_f64),
                 run_max: r.run_max.map(std::time::Duration::from_secs_f64),
                 // The flag wins over THROTTLE_STALL; with neither, the class default of the command applies (decision 411).
                 stall: paddock_throttle::quiet::resolve(
@@ -220,7 +195,7 @@ fn real_main() -> i32 {
                     paddock_throttle::quiet::classify(command.raw()),
                 ),
             };
-            // Inside a run that holds a slot (THROTTLE_HELD from a live holder): run in that slot, never queue for it (ER-43).
+            // Inside another run (THROTTLE_HELD from a live one): a part of that step.
             if let Some(outer) = paddock_throttle::runner::held_by(&h, env_get(paddock_throttle::runner::HELD_VAR).as_deref()) {
                 return paddock_throttle::runner::run_nested(&h, &req.name, &command, opts, &stop, &outer);
             }
