@@ -112,6 +112,13 @@ fn a_library_without_a_server_goes_the_whole_way() {
     ok(&at, &["roadmap", "init"]);
     ok(&at, &["roadmap", "add", "Tables for 2027", "--next", "--hours", "3"]);
     ok(&at, &["roadmap", "add", "Neap tides are an hour late", "--next"]);
+    // A due date is a day; words never reach the file, from neither command.
+    for command in [["add", "New tide"], ["edit", "1"]] {
+        for due in ["after the spring tide", "2026-02-31"] {
+            let no = dev(&at, &["roadmap", command[0], command[1], "--due", due]);
+            assert!(no.code == 2 && no.out.contains("not a day: write it like"), "{}", no.out);
+        }
+    }
     ok(&at, &["roadmap", "start", "1", "--branch", "tables-2027"]);
     let no = dev(&at, &["roadmap", "start", "2", "--branch", "neap"]);
     assert_eq!(no.code, 4, "{}", no.out);

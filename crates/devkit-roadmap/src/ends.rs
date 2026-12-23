@@ -226,6 +226,7 @@ mod tests {
             "a preview date 2026-03-10",
             "review date moved; 2026-03-10",
             "review date 2026-13-40",
+            "review date ........... 2026-03-10",
             "review date 12026-03-10",
             "a five-day trial",
             "after the trial of 2026-03-02",

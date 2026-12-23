@@ -61,8 +61,8 @@ impl Machine {
                 let main = REMOTE_MAIN.rsplit('/').next();
                 let mut by_name: BTreeMap<String, (Listed, bool)> = BTreeMap::new();
                 for b in all.into_iter().filter(|b| !b.of_a_tool() && Some(b.name.as_str()) != main) {
-                    let there = b.full.starts_with(branches::SERVER);
-                    let pushed = there || by_name.get(&b.name).is_some_and(|(_, pushed)| *pushed);
+                    // The listing names the local branches first, so the server's copy meets the local one here.
+                    let pushed = b.full.starts_with(branches::SERVER);
                     match by_name.get_mut(&b.name) {
                         Some(known) if known.0.date > b.date => known.1 = pushed,
                         _ => {

@@ -674,3 +674,17 @@ fn a_clearance_outside_landing_is_a_fault() {
     std::fs::write(place.file(OPEN_FILE), good).unwrap();
     add(&store, "second").expect("the control");
 }
+
+/// One huge file in a folder of notes must not fill the memory; it is named instead.
+#[test]
+fn a_note_that_is_too_long_to_read_is_named() {
+    let (place, store) = Place::with_roadmap();
+    std::fs::create_dir(place.file("more")).unwrap();
+    std::fs::write(place.file("more/small.md"), "the lamp is green\n").unwrap();
+    let huge = std::fs::File::create(place.file("more/huge.md")).unwrap();
+    huge.set_len((8 << 20) + 1).unwrap();
+    let (texts, unread) = store.notes(&["more".into()]);
+    let files: Vec<&str> = texts.iter().map(|t| t.file.as_str()).collect();
+    assert_eq!(files, ["more/small.md"]);
+    assert_eq!(unread, ["more/huge.md (over 8 MB)"]);
+}

@@ -190,7 +190,7 @@ fn the_warnings_stand_on_the_page_folded() {
     let (_, folded) = html.split_once("<details><summary>").unwrap();
     let folded = folded.split_once("</details>").unwrap().0;
     assert!(
-        folded.contains("<li>date: 1 was due 2026-02-01"),
+        folded.contains("<li>date: 1 was due 2026-02-01") && folded.contains("--due &lt;day&gt;"),
         "{folded}"
     );
     assert!(
@@ -378,9 +378,13 @@ fn a_browser_shows_it_readable_in_light_and_dark_and_loads_nothing() {
         }
         assert!(browser.close_gracefully(paddock_testkit::HANG_GUARD));
     }
-    assert_ne!(
-        backgrounds[0], backgrounds[1],
-        "light and dark are two looks"
+    let red = |rgb: &str| -> u32 {
+        let first = rgb.split(['(', ',']).nth(1).unwrap();
+        first.trim().parse().unwrap()
+    };
+    assert!(
+        red(&backgrounds[0]) > 200 && red(&backgrounds[1]) < 50,
+        "light, then dark: {backgrounds:?}"
     );
 }
 
