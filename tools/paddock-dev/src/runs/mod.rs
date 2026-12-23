@@ -22,6 +22,7 @@ pub mod model;
 pub mod programs;
 pub mod reused;
 pub mod schedule;
+pub mod seen;
 pub mod settings;
 pub mod trace;
 pub mod warnings;

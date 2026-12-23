@@ -9,10 +9,14 @@ use super::landing_events::{self, LandingSpan};
 use super::model::{Micros, human};
 use super::programs::{self, JobPrograms};
 use super::reused;
+use super::seen;
 use super::warnings;
-use crate::ci_runs::client::{Client, JobTimes, TimedJob};
+use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, slug, steps_in_log};
-use crate::ci_runs::{logfind, step_log::first_error};
+use crate::ci_runs::{
+    logfind,
+    step_log::{StepSpan, first_error},
+};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use paddock_throttle::capture::logs_of;
@@ -320,8 +324,9 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     let ids: Vec<u64> = red.iter().map(|j| j.id).collect();
     c.each_log(&ids, |id, log| drop(logs.insert(id, log)));
     let records = if red.is_empty() { Vec::new() } else { records(c, run, &red)? };
+    let before = seen_before(c, run, &red, &logs);
     let mut rows = Vec::new();
-    for (j, programs) in red.iter().zip(&records) {
+    for ((j, programs), before) in red.iter().zip(&records).zip(before) {
         let step = j.failed_spans.first();
         let (reason, tests) = match &logs[&j.id] {
             Ok(Some(log)) => (first_error(Some(log), step), logfind::read(log)),
@@ -340,6 +345,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             step.map_or_else(|| "no failed step is listed".into(), |s| format!("step {:?} failed", s.name))
         ));
         text.push(format!("  {reason}"));
+        text.push(format!("  {before}"));
         for (t, how) in tests.iter().take(TESTS) {
             text.push(format!("  {how}: {t}"));
             let test = t.rsplit(' ').next().unwrap_or(t);
@@ -356,12 +362,62 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
         text.extend(ended.iter().map(|l| format!("  {l}")));
         text.push(format!("  all of it: ./dev runs log {run} --job {:?}", j.name));
         rows.push(json!({
-            "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "failedTests": named("failed test"),
+            "job": j.name, "step": step.map(|s| s.name.clone()), "reason": reason, "seenBefore": before, "failedTests": named("failed test"),
             "flakyTests": named("flaky test"), "programs": ended, "log": j.html_url,
         }));
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
+}
+
+/// Of each red job whether an earlier run failed the same way, in one line.
+fn seen_before(c: &mut Client<'_>, run: u64, red: &[&TimedJob], logs: &BTreeMap<u64, Result<Option<String>, String>>) -> Vec<String> {
+    let not = |why: &str| format!("whether it was seen before is not measured: {why}");
+    let Some(until) = red.iter().filter_map(|j| j.start).reduce(f64::max) else {
+        return red.iter().map(|_| not("the server gives no start of it")).collect();
+    };
+    let until = (until * 1000.0) as Micros;
+    let all = match c.failed_jobs_between(until - seen::DAYS * 86_400_000_000, until) {
+        Ok(all) => all,
+        Err(e) => return red.iter().map(|_| not(&e)).collect(),
+    };
+    let of: Vec<Vec<&ListedJob>> = red.iter().map(|j| seen::candidates(&all, run, &j.name)).collect();
+    let wanted: BTreeMap<u64, &ListedJob> = of.iter().flatten().map(|j| (j.times.id, *j)).collect();
+    let ids: Vec<u64> = wanted.keys().copied().collect();
+    let mut failures: BTreeMap<u64, seen::Failure> = BTreeMap::new();
+    c.each_log(&ids, |id, log| {
+        if let Ok(Some(log)) = log {
+            failures.insert(id, seen::Failure::of(&log, failed_step(&wanted[&id].times).as_ref()));
+        }
+    });
+    red.iter()
+        .zip(&of)
+        .map(|(j, of)| {
+            let Ok(Some(log)) = &logs[&j.id] else {
+                return not("the server has no log of it");
+            };
+            let own = seen::Failure::of(log, j.failed_spans.first());
+            if own == seen::Failure::default() {
+                return not("its log names neither a failed test nor an error that says why");
+            }
+            let read: Vec<(&&ListedJob, &seen::Failure)> = of.iter().filter_map(|b| Some((b, failures.get(&b.times.id)?))).collect();
+            let same = read.iter().filter(|(_, f)| own.same(f));
+            let places: Vec<String> = same.map(|(b, _)| format!("{} {}", b.run, b.times.name)).collect();
+            seen::text(&places, read.len())
+        })
+        .collect()
+}
+
+/// The first failed step of a listed job, as the first-error reader takes it.
+fn failed_step(j: &JobTimes) -> Option<StepSpan> {
+    // The server counts in whole seconds.
+    let second = |at: Option<Micros>| Some(format!("{}Z", rfc3339_micros(u64::try_from(at?).ok()?).get(..19)?));
+    let s = j.steps.iter().find(|s| s.conclusion == "failure")?;
+    Some(StepSpan {
+        name: s.name.clone(),
+        started: second(s.started),
+        completed: second(s.completed),
+    })
 }
 
 /// What each test of a log said as it panicked, by the test's name: the place and the first lines of the message, of its first try.

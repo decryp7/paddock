@@ -62,10 +62,7 @@ pub fn collect<'a>(logs: impl IntoIterator<Item = (&'a str, Vec<String>)>, helpe
                 }
                 continue;
             }
-            let mut same: String = text.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
-            while same.contains("##") {
-                same = same.replace("##", "#");
-            }
+            let same = super::seen::without_numbers(text);
             let low = text.to_lowercase();
             let w = of.entry(same).or_insert_with(|| Warning {
                 text: text.into(),

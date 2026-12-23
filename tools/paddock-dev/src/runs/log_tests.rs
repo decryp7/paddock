@@ -88,6 +88,23 @@ fn red_run() -> Fake {
     f
 }
 
+/// The server's list of failed jobs, of earlier runs: the run, the job's name and its log.
+fn earlier(f: &mut Fake, of: &[(u64, &str, &str)]) {
+    let steps = json!([step("Build", "failure", "10:00:50", "10:02:01")]);
+    let mut jobs = Vec::new();
+    for (run, name, log) in of {
+        let mut j = job(100 + run, name, "failure", steps.clone());
+        j["run_id"] = json!(run);
+        j["created_at"] = json!("2026-12-22T10:00:00Z");
+        jobs.push(j);
+        f.log(100 + run, log);
+    }
+    f.json(
+        &format!("{API}/jobs?status=failure&limit=50&page=1"),
+        json!({"total_count": jobs.len(), "jobs": jobs}),
+    );
+}
+
 fn process(pid: u32) -> ProcessId {
     ProcessId::new(pid, StartTime::from_micros(START + u64::from(pid)))
 }
@@ -182,6 +199,14 @@ fn wanted(names: &[&str]) -> Vec<String> {
 #[test]
 fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let mut f = red_run();
+    earlier(
+        &mut f,
+        &[
+            (4, "crate (macos)", RED_LOG),
+            (5, "crate (linux)", "2026-12-23T10:01:30.0000000Z error[E0001]: another\n"),
+            (6, "docs", RED_LOG),
+        ],
+    );
     let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
     assert_eq!(
         text,
@@ -189,6 +214,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
+         \x20 SEEN BEFORE in 1 of 2 earlier failed jobs of its name: 4 crate (macos)\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
          \x20 all of it: ./dev runs log 7 --job \"crate (linux)\""
     );
