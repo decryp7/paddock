@@ -31,7 +31,7 @@ pub const VERSION: u64 = 1;
 /// The largest record the reader takes: a record is a few KiB; this bounds a wrong or hostile artifact.
 pub const MAX_RECORD_BYTES: u64 = 1 << 20;
 /// The largest artifact it takes: beside the record lie the program records of the job's steps (`ci_run::step`), text that packs well.
-const MAX_ARTIFACT_BYTES: u64 = 16 << 20;
+pub(crate) const MAX_ARTIFACT_BYTES: u64 = 16 << 20;
 /// How long the server keeps a record (`retention-days` of the action's upload step; a test ties them).
 pub const RETENTION_DAYS: u32 = 14;
 

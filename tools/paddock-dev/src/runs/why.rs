@@ -6,12 +6,12 @@
 //! one list, so the neighbours that held a slot are there too. What cannot be read is "not measured" with its reason, never 0.
 
 use super::landing_events::{self, LandingSpan};
+use super::log::stamped;
 use super::model::Micros;
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
 use super::settings::Settings;
 use super::worklog::{self, Kinds};
 use crate::ci_runs::client::{Client, ListedJob, RunInfo};
-use crate::log_text::plain;
 use paddock_ci_config::jobs::runner_jobs;
 use paddock_cli::outcome::Measured;
 use regex::Regex;
@@ -338,18 +338,6 @@ impl World {
             .collect();
         (jobs, kept)
     }
-}
-
-/// A log's lines with their times; a line without one belongs to the line before it.
-fn stamped(log: &str) -> Vec<(Micros, String)> {
-    let mut at = 0;
-    log.lines()
-        .map(|l| {
-            let stamp = l.split_once(' ').and_then(|(t, _)| crate::rfc3339::parse_ms(t));
-            at = stamp.map_or(at, |ms| (ms * 1000.0).round() as Micros);
-            (at, plain(l))
-        })
-        .collect()
 }
 
 /// The lines with each step's beginning put in, by time.

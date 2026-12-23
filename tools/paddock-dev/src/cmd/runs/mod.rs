@@ -12,6 +12,7 @@ pub(crate) struct Args {
 
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+mod log;
 mod open;
 mod why;
 // generated-mods:end
