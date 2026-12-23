@@ -372,7 +372,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 ## Testing and quality gates
 
 - **One way to run long commands (user, 2026-11-25).** Builds, tests and gates go through `./dev run [--name N] [--stall S] -- <command>`
-  (`./dev throttle` is its earlier name and still works), never wrapped in `timeout` or piped through `| tail`: an outer timeout ends `run` and
+  (its earlier name, `throttle`, still works), never wrapped in `timeout` or piped through `| tail`: an outer timeout ends `run` and
   orphans the command it started, and a tail throws away the output you then need. `run` writes the whole output to
   `<dev-targets>/runs/<name>/<start>-<command>.log`, prints that path first and a summary line (exit code, seconds, ran or hung) last;
   read the log instead of re-running. `--stall S` ends a command whose whole process tree wrote no output, used no CPU and read or

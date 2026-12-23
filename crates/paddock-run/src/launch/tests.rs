@@ -528,8 +528,8 @@ fn me(what: &str) -> Command {
     c
 }
 
-/// How long a program lives that stands for one that does not end.
-const SLEEPER: Duration = Duration::from_secs(120);
+/// How long a program lives that stands for one that does not end: longer than any wait for its end, or its natural end would pass for ours.
+const SLEEPER: Duration = paddock_testkit::HANG_GUARD.saturating_mul(2);
 
 /// Runs the child in `what`, told to stop after `stop`, and gives its record.
 fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (Ended, StepRecord) {
@@ -663,13 +663,10 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
         panic!("{r:?}")
     };
     assert_eq!(end.outcome, Outcome::SteppedDown);
-    // The launcher has sent the end and does not wait for it; the system takes a moment. Half the helper's own life at most, or its
-    // natural end would pass for ours.
-    paddock_testkit::wait::wait_until_within(
-        "the helper of a failed step has ended",
-        SLEEPER / 2,
-        || helper.has_ended(),
-    );
+    // The launcher has sent the end and does not wait for it; the system takes a moment.
+    paddock_testkit::wait::wait_until("the helper of a failed step has ended", || {
+        helper.has_ended()
+    });
 }
 
 #[test]
