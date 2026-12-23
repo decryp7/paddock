@@ -1318,4 +1318,45 @@ mod tests {
         (h.say)(&format!("cannot open /x/{value}"));
         assert_eq!(*said.lock().unwrap(), ["cannot open /x/***"]);
     }
+
+    /// The record that stays on this machine shows a command line; a value the machine knows is not in it, whatever word it stands in.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_on_this_machine_holds_no_value_this_machine_knows() {
+        let value = ["quiet", "Harbour", "73"].concat();
+        let Held {
+            dir, mut h, log, ..
+        } = held_run();
+        h.cfg.secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        h.cfg.record = true;
+        // The program's own path is always shown, so the value would be seen there.
+        let program = dir.path().join(&value).join("say");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "#!/bin/sh\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, mode).unwrap();
+        let args = Argv::new([program.display().to_string(), "x".into()]);
+        let code = run_into(
+            &h,
+            &request(),
+            &args,
+            RunOpts::default(),
+            &|| None,
+            Some(Arc::clone(&log)),
+        );
+        assert_eq!(code, 0);
+        let (mut folders, mut text) = (vec![capture::record_of(log.path())], String::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    text.push_str(&std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        assert!(text.contains("***/say"), "{text}");
+        assert!(!text.contains(&value), "{text}");
+    }
 }
