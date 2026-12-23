@@ -70,7 +70,11 @@ run)
   wv=$(reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' //v pv 2> /dev/null | tr -s ' ' | tr '\n' ' ' | cut -c1-200)
   say "WebView2 runtime on this runner (HKLM): ${wv:-not found}"
   say "installing the old program silently with /S /UPDATE (no WebView2 download)"
-  "$work/old-setup.exe" /S /UPDATE > "$work/install-old.log" 2>&1 < /dev/null & setup=$!
+  # Git bash turns an argument that starts with a slash into a path (/S became a drive, /UPDATE a path under Git): the setup then ran with
+  # neither flag, as a window installer. MSYS2_ARG_CONV_EXCL='*' passes every argument as it is; the process's own command line is printed.
+  MSYS2_ARG_CONV_EXCL='*' "$work/old-setup.exe" /S /UPDATE > "$work/install-old.log" 2>&1 < /dev/null & setup=$!
+  sleep 3
+  say "command line of the setup process: $(powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -eq 'old-setup.exe' } | ForEach-Object { \$_.CommandLine }" 2>&1 | tr -d '\r' | tr '\n' '|' | cut -c1-300)"
   for _ in $(seq 120); do [ -d "$(site)" ] && break; kill -0 $setup 2> /dev/null || break; sleep 1; done
   if kill -0 $setup 2> /dev/null; then
     say "the old installer is still running after waiting: folder $([ -d "$(site)" ] && echo present || echo absent)"
@@ -105,7 +109,7 @@ clean)
   # Whatever the run left: the program started from the folder, the uninstaller, the folder and the entry; then show that they are gone.
   taskkill //F //IM paddock-trial.exe > /dev/null 2>&1 || true
   taskkill //F //IM shell-demo.exe > /dev/null 2>&1 || true
-  [ -f "$(site)/uninstall.exe" ] && "$(site)/uninstall.exe" /S > /dev/null 2>&1
+  [ -f "$(site)/uninstall.exe" ] && MSYS2_ARG_CONV_EXCL='*' "$(site)/uninstall.exe" /S > /dev/null 2>&1
   sleep 5
   say "after uninstall: folder $([ -d "$(site)" ] && echo "STILL THERE" || echo gone), uninstall entries: $(entries)"
   folder=$(site); [ -d "$folder" ] && rm -rf "${folder:?}"
