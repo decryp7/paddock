@@ -69,7 +69,19 @@ fn measure_starts() {
     assert!(built.success());
     let exe = std::env::consts::EXE_SUFFIX;
     let small = target.join("release").join(format!("run{exe}"));
-    let dev = PathBuf::from(std::env::var_os("PADDOCK_DEV").expect("PADDOCK_DEV"));
+    // In a container the tool is only in the cache of the job's user.
+    let cached = || {
+        let bin = PathBuf::from(std::env::var_os("HOME")?).join(".paddock-dev/bin");
+        let mut all = std::fs::read_dir(bin)
+            .ok()?
+            .flatten()
+            .map(|e| e.path().join("paddock-dev"));
+        all.find(|p| p.is_file())
+    };
+    let dev = std::env::var_os("PADDOCK_DEV")
+        .map(PathBuf::from)
+        .or_else(cached)
+        .expect("the tool");
     let place = |from: &Path, sub: &str, name: &str| {
         let d = dir.path().join(sub);
         std::fs::create_dir_all(&d).unwrap();
