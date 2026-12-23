@@ -135,7 +135,10 @@ pub fn red(
             .into_iter()
             .filter_map(|j| match fault(r, j) {
                 Fault::Infra => None,
-                Fault::Real(error) => Some(RedJob { job: j.name.clone(), error }),
+                Fault::Real(error) => Some(RedJob {
+                    job: j.name.clone(),
+                    error,
+                }),
             })
             .collect();
         if jobs.is_empty() {
@@ -239,7 +242,10 @@ fn answer(runs: &[Run], f: &Facts<'_>, repo: &mut dyn Repo, fault: &mut dyn FnMu
             "the installers are red: run {id} ({}), {}, {}; {landings} landing(s) since the last settled commit ({since}). While the line is red only the fix lands (rule 63). Next: fix it and record it with `./dev ci nightly-ack --installers \"<job>\" --fix-branch <branch>` (or `--commit <sha>` for a landed fix or a revert), or open the line by hand with `{OPEN_BY_HAND}` once it is fixed",
             short(&sha),
             (f.run_url)(id),
-            open.iter().map(|j| format!("{} ({})", j.job, j.error)).collect::<Vec<_>>().join("; ")
+            open.iter()
+                .map(|j| format!("{} ({})", j.job, j.error))
+                .collect::<Vec<_>>()
+                .join("; ")
         )));
     }
     // The newest finished daily run on main: still owed after it means something went wrong a day long (the mac runner down, faults every time).
@@ -336,7 +342,9 @@ impl Repo for GitRepo<'_> {
         let out = crate::git::Git::new(self.root)
             .text(&["rev-list", "--count", &format!("{from}..{to}")])
             .map_err(|e| format!("git rev-list --count {from}..{to} failed: {e}"))?;
-        out.trim().parse().map_err(|_| format!("git rev-list --count printed {out:?}, not a number"))
+        out.trim()
+            .parse()
+            .map_err(|_| format!("git rev-list --count printed {out:?}, not a number"))
     }
 }
 
@@ -429,13 +437,15 @@ pub fn current_red(client: &mut Client, root: &std::path::Path) -> Result<Option
     let tip = "origin/main";
     let base = base(&runs, tip, &mut repo)?;
     let mut faults = Faults::new(client);
-    Ok(red(&runs, base, tip, &mut repo, &mut |r, j| faults.of(r, j))?.map(|(run, sha, red)| super::nightly_hold::Nightly {
-        workflow: WORKFLOW.to_string(),
-        run,
-        sha,
-        red,
-        not_tested: Vec::new(),
-    }))
+    Ok(
+        red(&runs, base, tip, &mut repo, &mut |r, j| faults.of(r, j))?.map(|(run, sha, red)| super::nightly_hold::Nightly {
+            workflow: WORKFLOW.to_string(),
+            run,
+            sha,
+            red,
+            not_tested: Vec::new(),
+        }),
+    )
 }
 
 /// The fixes recorded for the red jobs of the installers (`./dev ci nightly-ack --installers`), by job.

@@ -83,8 +83,10 @@ fn installers_red(a: &Args, root: &std::path::Path) -> Result<nightly_hold::Nigh
     let mut client = crate::ci_runs::client::Client::new(&mut http, &a.server, &a.repo, &token);
     match installers::current_red(&mut client, root) {
         Ok(Some(n)) => Ok(n),
-        Ok(None) => Err(CliError::failure("no installer job is red on main now (nothing counts against the base), so there is nothing to record a fix for.")
-            .with_hint("`./dev land` prints the installers' state at every landing.")),
+        Ok(None) => Err(CliError::failure(
+            "no installer job is red on main now (nothing counts against the base), so there is nothing to record a fix for.",
+        )
+        .with_hint("`./dev land` prints the installers' state at every landing.")),
         Err(why) => Err(CliError::failure(format!("the runs of installers.yml cannot be read: {why}."))
             .with_hint("Run `git fetch origin` and try again.")),
     }

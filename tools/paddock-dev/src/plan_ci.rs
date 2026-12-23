@@ -1730,13 +1730,19 @@ mod tests {
             .collect();
         assert_eq!(
             named,
-            [("ubuntu-latest", "alpha", "gamma", "deb,appimage"), ("windows-latest", "alpha", "gamma", "nsis")],
+            [
+                ("ubuntu-latest", "alpha", "gamma", "deb,appimage"),
+                ("windows-latest", "alpha", "gamma", "nsis")
+            ],
             "one leg per runner, its apps one after the other in app order"
         );
         assert!(legs.iter().all(|l| l["sidecars1"] == "the-agent" && l["sidecars2"] == "the-agent"));
         // One due app leaves the second slot empty, never missing (the workflow reads `matrix.app2`).
         let one = bundle_legs(&graph, &apps_of(&["alpha"])).unwrap();
-        assert!(one.iter().all(|l| l["app2"] == "" && l["bundles2"] == "" && l["sidecars2"] == ""), "{one:?}");
+        assert!(
+            one.iter().all(|l| l["app2"] == "" && l["bundles2"] == "" && l["sidecars2"] == ""),
+            "{one:?}"
+        );
         // A Linux leg never has an empty image and a leg of another system never has one (the job takes `container:` from it).
         assert!(
             legs.iter()
@@ -1779,7 +1785,10 @@ mod tests {
         let names = ["a1", "a2", "a3"];
         let graph = graph_with(names.iter().map(|n| (*n, bundle_block())).collect(), Graph::default());
         let err = bundle_legs(&graph, &apps_of(&names)).unwrap_err();
-        assert!(err.contains("3 apps") && err.contains("2 slots") && err.contains("installers.yml"), "{err}");
+        assert!(
+            err.contains("3 apps") && err.contains("2 slots") && err.contains("installers.yml"),
+            "{err}"
+        );
         assert_eq!(SLOTS, 2);
         assert!(bundle_legs(&graph, &apps_of(&names[..2])).is_ok());
     }
@@ -2040,7 +2049,10 @@ mod partition_tests {
                 "ci.yml runs a matrix from plan output {list}: add it to MATRIX_OUTPUTS"
             );
         }
-        assert!(!ci.contains("bundle_legs"), "ci.yml plans no installer leg: installers.yml does (decision 930 of 2026-12-23)");
+        assert!(
+            !ci.contains("bundle_legs"),
+            "ci.yml plans no installer leg: installers.yml does (decision 930 of 2026-12-23)"
+        );
     }
 
     /// The matrix of installers.yml is the one list `./dev ci installers-owed` writes, and the job runs only when that command says there is
@@ -2052,6 +2064,9 @@ mod partition_tests {
         let used: Vec<&str> = re.captures_iter(wf).map(|c| c.get(1).unwrap().as_str()).collect();
         assert_eq!(used, ["bundle_legs"], "positive control: the matrix was found");
         let cmd = include_str!("cmd/ci/installers_owed.rs");
-        assert!(cmd.contains("any_bundle={any}\\nbundle_legs={legs}"), "the command writes both outputs together");
+        assert!(
+            cmd.contains("any_bundle={any}\\nbundle_legs={legs}"),
+            "the command writes both outputs together"
+        );
     }
 }

@@ -2079,10 +2079,9 @@ mod tests {
         };
         let mut warned = Vec::new();
         let out: BTreeMap<String, String> = plan
-            .ci_outputs(
-                &[leg("dyno", "ubuntu-latest", ""), leg("spotter", "ubuntu-latest", "")],
-                &mut |w| warned.push(w),
-            )
+            .ci_outputs(&[leg("dyno", "ubuntu-latest", ""), leg("spotter", "ubuntu-latest", "")], &mut |w| {
+                warned.push(w)
+            })
             .into_iter()
             .collect();
         assert_eq!(warned.len(), 1);

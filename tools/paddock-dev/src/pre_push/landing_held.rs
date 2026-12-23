@@ -178,7 +178,10 @@ mod tests {
         assert_eq!(with_installers(Landing::Landable, &clear), Landing::Landable);
         assert!(matches!(with_installers(Landing::Landable, &refused), Landing::Refused(w) if w.contains("run 5")));
         // A red installer refuses even a landing that is only not held yet: the refusal is the stronger answer.
-        assert!(matches!(with_installers(Landing::NotHeld("slow rows".into()), &refused), Landing::Refused(_)));
+        assert!(matches!(
+            with_installers(Landing::NotHeld("slow rows".into()), &refused),
+            Landing::Refused(_)
+        ));
         assert!(matches!(with_installers(Landing::Landable, &unread), Landing::NotHeld(w) if w.contains("cannot be read")));
         // Another refusal stays, and another not-held reason stays.
         let red_ci = Landing::Refused("CI is red".into());

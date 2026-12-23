@@ -892,10 +892,17 @@ fn a_red_installer_stops_the_landing_before_any_work_and_no_dispatch_is_made() {
         (Hold::Refused("run 5 red".into()), StopKind::Refused),
         (Hold::NotHeld("still owed after the daily run".into()), StopKind::NotMeasured),
     ] {
-        let mut f = Fake { installers, ..Fake::default() };
+        let mut f = Fake {
+            installers,
+            ..Fake::default()
+        };
         assert_eq!(stopped_at(&land(&mut f)), Some((Step::Installers, kind)));
         for later in ["prepare", "dispatch", "push-main b"] {
-            assert!(!f.calls.iter().any(|c| c.starts_with(later)), "{later} ran after the hold: {:?}", f.calls);
+            assert!(
+                !f.calls.iter().any(|c| c.starts_with(later)),
+                "{later} ran after the hold: {:?}",
+                f.calls
+            );
         }
         assert!(has(&f, "installers b"), "{:?}", f.calls);
     }

@@ -288,7 +288,11 @@ fn the_real_tree_declares_the_publisher_as_an_input_of_uis_publish_dry_run() {
 fn the_plan_job_of_ci_yml_plans_no_installer_whatever_the_change() {
     let edit: &[(&str, &str)] = &[("docs/readme.md", "# readme, edited\n")];
     for (name, change, vars) in [
-        ("everything marked", vec![("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")], vec![]),
+        (
+            "everything marked",
+            vec![("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.0\"\n")],
+            vec![],
+        ),
         ("a landing shape", edit.to_vec(), vec![]),
         ("an app's own gates", edit.to_vec(), vec![("PLAN_APP", "x")]),
     ] {
@@ -297,6 +301,9 @@ fn the_plan_job_of_ci_yml_plans_no_installer_whatever_the_change() {
         for key in ["any_bundle", "bundle_legs"] {
             assert!(out["outputs"].get(key).is_none(), "{name}: the plan wrote {key}: {out}");
         }
-        assert!(!log.contains("\"bundles\""), "{name}: the scope line holds an installer record: {log}");
+        assert!(
+            !log.contains("\"bundles\""),
+            "{name}: the scope line holds an installer record: {log}"
+        );
     }
 }

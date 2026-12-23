@@ -847,7 +847,7 @@ mod tests {
         // A line that expects no jobs although the run ran some is not measured, never a pass (ER-33).
         let blind = Declared {
             expected: ExpectedMap::new(),
-                ..d
+            ..d
         };
         assert!(matches!(check_ran(&blind, &jobs), Err(RanProblem::Missing(m)) if m.contains("not measured")));
     }
@@ -1039,7 +1039,7 @@ mod tests {
             inactive: BTreeSet::new(),
             reused: BTreeMap::new(),
             expected: ExpectedMap::new(),
-            };
+        };
         assert!(nothing.complete().unwrap_err().contains("empty"));
     }
 

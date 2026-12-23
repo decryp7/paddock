@@ -221,7 +221,11 @@ fn the_bundle_job_asks_for_the_caches_and_bundle_setup_keeps_its_own_npm_key() {
         .iter()
         .find(|s| s["uses"].as_str() == Some("./.gitea/actions/bundle-setup"))
         .expect("bundle-app uses bundle-setup");
-    assert!(setup["with"]["node-caches"].as_str().is_some_and(|v| v.contains("inputs.node-caches")));
+    assert!(
+        setup["with"]["node-caches"]
+            .as_str()
+            .is_some_and(|v| v.contains("inputs.node-caches"))
+    );
 }
 
 /// The real command, on a tag and on a branch, over a workspace whose Angular cache is a link a branch run left.

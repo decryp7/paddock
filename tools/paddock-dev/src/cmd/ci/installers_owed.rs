@@ -49,7 +49,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Err(why) => Err(why.clone()),
     };
     let base = base.unwrap_or_else(|why| {
-        log(&format!("::notice::installers: the settled base cannot be found ({why}); every installer is due"));
+        log(&format!(
+            "::notice::installers: the settled base cannot be found ({why}); every installer is due"
+        ));
         None
     });
     let owed = crate::plan_cmd::installers_owed(&root, base.as_ref().map(|(sha, _)| sha.as_str()), &log)?;
@@ -80,5 +82,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         f.write_all(format!("any_bundle={any}\nbundle_legs={legs}\n").as_bytes())
             .map_err(|e| CliError::failure(format!("{path} cannot be written: {e}.")))?;
     }
-    Ok(Report::new(json!({"any_bundle": any, "bundle_legs": owed.legs, "scope": scope}), line))
+    Ok(Report::new(
+        json!({"any_bundle": any, "bundle_legs": owed.legs, "scope": scope}),
+        line,
+    ))
 }

@@ -888,24 +888,31 @@ fn land_inner(
         )?;
         // The installers' hold, before prepare, the push check and the dispatch: a red installer stops the line here, so no CI run is lost on a
         // landing that cannot go on (decision 930 of 2026-12-23). The line is printed at every landing and recorded as the step's event.
-        traced(ports, ev, Step::Installers, branch, "the demo installers' hold (installers.yml on main)", |p| {
-            use crate::ci_runs::installers::Hold;
-            match p.installers_hold(&head) {
-                Hold::Clear(line) => Ok(((), line)),
-                Hold::Refused(why) => Err(stop(
-                    Step::Installers,
-                    StopKind::Refused,
-                    why,
-                    "an installer is red on main: only its recorded fix lands (rule 63); nothing was prepared or pushed",
-                )),
-                Hold::NotHeld(why) => Err(stop(
-                    Step::Installers,
-                    StopKind::NotMeasured,
-                    why,
-                    "the installers are not held yet: read why (the next step is in it), then run `./dev land` again",
-                )),
-            }
-        })?;
+        traced(
+            ports,
+            ev,
+            Step::Installers,
+            branch,
+            "the demo installers' hold (installers.yml on main)",
+            |p| {
+                use crate::ci_runs::installers::Hold;
+                match p.installers_hold(&head) {
+                    Hold::Clear(line) => Ok(((), line)),
+                    Hold::Refused(why) => Err(stop(
+                        Step::Installers,
+                        StopKind::Refused,
+                        why,
+                        "an installer is red on main: only its recorded fix lands (rule 63); nothing was prepared or pushed",
+                    )),
+                    Hold::NotHeld(why) => Err(stop(
+                        Step::Installers,
+                        StopKind::NotMeasured,
+                        why,
+                        "the installers are not held yet: read why (the next step is in it), then run `./dev land` again",
+                    )),
+                }
+            },
+        )?;
         let ready = match prepared.take() {
             Some(p) if holds => {
                 ev.note(&format!(

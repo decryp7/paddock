@@ -10,7 +10,14 @@ struct History {
 impl History {
     fn line() -> History {
         let mut parents = BTreeMap::new();
-        for (c, p) in [("c1", vec![]), ("c2", vec!["c1"]), ("c3", vec!["c2"]), ("c4", vec!["c3"]), ("c5", vec!["c4"]), ("f", vec!["c2"])] {
+        for (c, p) in [
+            ("c1", vec![]),
+            ("c2", vec!["c1"]),
+            ("c3", vec!["c2"]),
+            ("c4", vec!["c3"]),
+            ("c5", vec!["c4"]),
+            ("f", vec!["c2"]),
+        ] {
             parents.insert(c, p);
         }
         History { parents }
@@ -43,20 +50,37 @@ impl Repo for History {
 }
 
 fn job(name: &str, outcome: crate::job_outcome::JobOutcome) -> Job {
-    Job { name: name.into(), outcome }
+    Job {
+        name: name.into(),
+        outcome,
+    }
 }
 
 /// A finished run of `sha` with these jobs.
 fn run(id: u64, sha: &str, jobs: Vec<Job>) -> Run {
-    Run { id, sha: sha.into(), finished: true, daily: false, jobs }
+    Run {
+        id,
+        sha: sha.into(),
+        finished: true,
+        daily: false,
+        jobs,
+    }
 }
 
 fn settled_run(id: u64, sha: &str) -> Run {
-    run(id, sha, vec![job("plan", Passed), job("bundle (ubuntu-latest)", Passed), job(SETTLED, Passed)])
+    run(
+        id,
+        sha,
+        vec![job("plan", Passed), job("bundle (ubuntu-latest)", Passed), job(SETTLED, Passed)],
+    )
 }
 
 fn red_run(id: u64, sha: &str) -> Run {
-    run(id, sha, vec![job("plan", Passed), job("bundle (ubuntu-latest)", Failed), job(SETTLED, Failed)])
+    run(
+        id,
+        sha,
+        vec![job("plan", Passed), job("bundle (ubuntu-latest)", Failed), job(SETTLED, Failed)],
+    )
 }
 
 fn real(_: &Run, j: &Job) -> Fault {
@@ -72,13 +96,23 @@ fn url(id: u64) -> String {
 }
 
 fn facts<'a>(runs: Vec<Run>, tip: &'a str, head: &'a str, acks: Result<BTreeMap<String, Ack>, String>) -> Facts<'a> {
-    Facts { workflow_on_main: true, runs: Ok(runs), tip, head, acks, run_url: &url }
+    Facts {
+        workflow_on_main: true,
+        runs: Ok(runs),
+        tip,
+        head,
+        acks,
+        run_url: &url,
+    }
 }
 
 fn ack(commit: &str) -> BTreeMap<String, Ack> {
     BTreeMap::from([(
         "bundle (ubuntu-latest)".to_string(),
-        Ack { branch: None, commit: Some(commit.into()) },
+        Ack {
+            branch: None,
+            commit: Some(commit.into()),
+        },
     )])
 }
 
@@ -87,11 +121,21 @@ fn ack(commit: &str) -> BTreeMap<String, Ack> {
 fn only_a_passed_settled_job_settles() {
     assert!(settled_run(1, "c1").settled());
     // a yielded run is green in the server's eyes, its jobs skipped: not settled
-    assert!(!run(1, "c1", vec![job("plan", Passed), job("bundle (ubuntu-latest)", Skipped), job(SETTLED, Skipped)]).settled());
+    assert!(
+        !run(
+            1,
+            "c1",
+            vec![job("plan", Passed), job("bundle (ubuntu-latest)", Skipped), job(SETTLED, Skipped)]
+        )
+        .settled()
+    );
     for outcome in [Skipped, Cancelled, Failed, Unfinished] {
         assert!(!run(1, "c1", vec![job("plan", Passed), job(SETTLED, outcome)]).settled());
     }
-    assert!(!run(1, "c1", vec![job("plan", Passed)]).settled(), "a missing settled job is not settled");
+    assert!(
+        !run(1, "c1", vec![job("plan", Passed)]).settled(),
+        "a missing settled job is not settled"
+    );
     let mut running = settled_run(1, "c1");
     running.finished = false;
     assert!(!running.settled());
@@ -135,7 +179,12 @@ fn the_base_is_the_nearest_settled_ancestor_never_the_newest_run() {
     let cancelled = run(4, "c3", vec![job("plan", Passed), job(SETTLED, Cancelled)]);
     assert!(base(&[yielded, cancelled, red_run(3, "c2")], "c5", &mut h).unwrap().is_none());
     // two runs of one commit: the newest
-    assert_eq!(base(&[settled_run(2, "c4"), settled_run(6, "c4")], "c5", &mut h).unwrap().map(|r| r.id), Some(6));
+    assert_eq!(
+        base(&[settled_run(2, "c4"), settled_run(6, "c4")], "c5", &mut h)
+            .unwrap()
+            .map(|r| r.id),
+        Some(6)
+    );
     // an unreadable history is an error, never a base
     assert!(base(&[settled_run(2, "zz")], "c5", &mut h).is_err());
 }
@@ -151,17 +200,45 @@ fn red_is_a_real_failure_not_in_the_base_and_the_nearest_one_counts() {
     assert_eq!(jobs[0].job, "bundle (ubuntu-latest)");
     assert!(jobs.iter().all(|j| j.job != SETTLED), "settled only restates the others");
     // the red run inside the base is over: a revert or a later settle ends it
-    assert!(red(&[red_run(3, "c3")], Some(&base_run), "c5", &mut h, &mut real).unwrap().is_none());
+    assert!(
+        red(&[red_run(3, "c3")], Some(&base_run), "c5", &mut h, &mut real)
+            .unwrap()
+            .is_none()
+    );
     // an infrastructure fault is no red; a mixed run is red by its real job
-    let mixed = run(6, "c4", vec![job("bundle (macos-latest)", Failed), job("bundle (windows-latest)", Failed), job(SETTLED, Failed)]);
-    let mut infra_mac = |_: &Run, j: &Job| if j.name.contains("macos") { Fault::Infra } else { Fault::Real("x".into()) };
+    let mixed = run(
+        6,
+        "c4",
+        vec![
+            job("bundle (macos-latest)", Failed),
+            job("bundle (windows-latest)", Failed),
+            job(SETTLED, Failed),
+        ],
+    );
+    let mut infra_mac = |_: &Run, j: &Job| {
+        if j.name.contains("macos") {
+            Fault::Infra
+        } else {
+            Fault::Real("x".into())
+        }
+    };
     let (_, _, jobs) = red(&[mixed.clone()], None, "c5", &mut h, &mut infra_mac).unwrap().unwrap();
     assert_eq!(jobs.iter().map(|j| j.job.as_str()).collect::<Vec<_>>(), ["bundle (windows-latest)"]);
     assert!(red(&[mixed], None, "c5", &mut h, &mut |_, _| Fault::Infra).unwrap().is_none());
     // a red run of a commit main does not have is nothing
     assert!(red(&[red_run(2, "f")], None, "c5", &mut h, &mut real).unwrap().is_none());
     // a cancelled job is not a failure
-    assert!(red(&[run(2, "c4", vec![job("bundle (ubuntu-latest)", Cancelled)])], None, "c5", &mut h, &mut real).unwrap().is_none());
+    assert!(
+        red(
+            &[run(2, "c4", vec![job("bundle (ubuntu-latest)", Cancelled)])],
+            None,
+            "c5",
+            &mut h,
+            &mut real
+        )
+        .unwrap()
+        .is_none()
+    );
 }
 
 // Test 8: red without a record refuses; a record lets only a head with that commit through; a spent record holds again.
@@ -170,8 +247,17 @@ fn a_red_installer_stops_the_line_until_its_fix_lands() {
     let runs = || vec![red_run(5, "c4"), settled_run(2, "c2")];
     let mut h = History::line();
     let held = hold(facts(runs(), "c5", "c5", no_acks()), &mut h, &mut real);
-    let Hold::Refused(text) = held else { panic!("a red without a fix must refuse, got {held:?}") };
-    for needle in ["run 5", "https://ci.example/runs/5", "bundle (ubuntu-latest) (bundle (ubuntu-latest) broke)", "rule 63", "nightly-ack --installers", "2 landing"] {
+    let Hold::Refused(text) = held else {
+        panic!("a red without a fix must refuse, got {held:?}")
+    };
+    for needle in [
+        "run 5",
+        "https://ci.example/runs/5",
+        "bundle (ubuntu-latest) (bundle (ubuntu-latest) broke)",
+        "rule 63",
+        "nightly-ack --installers",
+        "2 landing",
+    ] {
         assert!(text.contains(needle), "{needle:?} missing from {text}");
     }
     // a recorded fix commit "f" (a side branch): only a head that contains it lands
@@ -185,7 +271,16 @@ fn a_red_installer_stops_the_line_until_its_fix_lands() {
     let spent = hold(facts(vec![red_run(9, "c5")], "c5", "c5", Ok(ack("c4"))), &mut h, &mut real);
     assert!(matches!(spent, Hold::Refused(_)), "a fix that did not work holds again: {spent:?}");
     // a new red run on the same base keeps the record (it is keyed by job, not by run)
-    let again = hold(facts(vec![red_run(11, "c4"), red_run(5, "c4"), settled_run(2, "c2")], "c5", "fix", Ok(ack("fix"))), &mut h, &mut real);
+    let again = hold(
+        facts(
+            vec![red_run(11, "c4"), red_run(5, "c4"), settled_run(2, "c2")],
+            "c5",
+            "fix",
+            Ok(ack("fix")),
+        ),
+        &mut h,
+        &mut real,
+    );
     assert!(matches!(again, Hold::Clear(_)), "{again:?}");
     // the records cannot be read: not held, never a pass
     let unread = hold(facts(runs(), "c5", "fix", Err("disk".into())), &mut h, &mut real);
@@ -208,14 +303,28 @@ fn the_other_answers_of_the_hold() {
     let unknown = hold(facts(vec![settled_run(1, "zz")], "c5", "c5", no_acks()), &mut h, &mut real);
     assert!(matches!(unknown, Hold::NotHeld(_)), "{unknown:?}");
     // 10: the daily run finished and the base does not contain its commit: not held; settled: clear
-    let mut daily_infra = run(7, "c5", vec![job("plan", Passed), job("bundle (macos-latest)", Failed), job(SETTLED, Failed)]);
+    let mut daily_infra = run(
+        7,
+        "c5",
+        vec![job("plan", Passed), job("bundle (macos-latest)", Failed), job(SETTLED, Failed)],
+    );
     daily_infra.daily = true;
-    let owed = hold(facts(vec![daily_infra, settled_run(2, "c3")], "c5", "c5", no_acks()), &mut h, &mut |_, _| Fault::Infra);
-    let Hold::NotHeld(text) = owed else { panic!("owed after the daily run must not be held: {owed:?}") };
+    let owed = hold(
+        facts(vec![daily_infra, settled_run(2, "c3")], "c5", "c5", no_acks()),
+        &mut h,
+        &mut |_, _| Fault::Infra,
+    );
+    let Hold::NotHeld(text) = owed else {
+        panic!("owed after the daily run must not be held: {owed:?}")
+    };
     assert!(text.contains("dispatch installers.yml"), "{text}");
     let mut daily_ok = settled_run(8, "c5");
     daily_ok.daily = true;
-    let clear = hold(facts(vec![daily_ok, settled_run(2, "c3")], "c5", "c5", no_acks()), &mut h, &mut real);
+    let clear = hold(
+        facts(vec![daily_ok, settled_run(2, "c3")], "c5", "c5", no_acks()),
+        &mut h,
+        &mut real,
+    );
     assert_eq!(clear, Hold::Clear("the installers are built at c5".into()));
     // owed but before any daily run: clear, with the state printed
     let owing = hold(facts(vec![settled_run(2, "c3")], "c5", "c5", no_acks()), &mut h, &mut real);
@@ -225,6 +334,10 @@ fn the_other_answers_of_the_hold() {
     // 13: a revert after a red run: the settled run of the reverting commit contains the red commit, so nothing counts
     let mut h = History::line();
     h.parents.insert("rev", vec!["c5"]);
-    let reverted = hold(facts(vec![settled_run(9, "rev"), red_run(5, "c4")], "rev", "rev", no_acks()), &mut h, &mut real);
+    let reverted = hold(
+        facts(vec![settled_run(9, "rev"), red_run(5, "c4")], "rev", "rev", no_acks()),
+        &mut h,
+        &mut real,
+    );
     assert!(matches!(reverted, Hold::Clear(_)), "{reverted:?}");
 }
