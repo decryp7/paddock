@@ -326,8 +326,15 @@ fn every_registered_check_has_a_reservation_file() {
         .map(|c| c.id())
         // Reservation files exist from C121 on (the older ids were taken before `check new-id --reserve`).
         .filter(|id| id.trim_start_matches('C').parse::<u32>().is_ok_and(|n| n >= 121))
-        .filter(|id| !names.iter().any(|n| n.starts_with(&format!("{id}-")) || n.starts_with(&format!("{id}."))))
+        .filter(|id| {
+            !names
+                .iter()
+                .any(|n| n.starts_with(&format!("{id}-")) || n.starts_with(&format!("{id}.")))
+        })
         .collect();
     assert!(missing.is_empty(), "no reservation file in conformance/reserved for: {missing:?}");
-    assert!(!names.iter().any(|n| n.starts_with("C9999-")), "the control: an id nobody reserved has no file");
+    assert!(
+        !names.iter().any(|n| n.starts_with("C9999-")),
+        "the control: an id nobody reserved has no file"
+    );
 }

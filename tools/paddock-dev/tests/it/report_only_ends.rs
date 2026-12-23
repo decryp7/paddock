@@ -62,9 +62,16 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
                     bad.push(format!("{}:{}: {why}", f.display(), i + 1));
                 }
             }
-            let reports_only = l.contains("const MODE: Mode = Mode::ReportOnly;") || l.trim() == "Mode::ReportOnly" || l.starts_with("pub const ENFORCED_PROFILES: &[&str] = &[];") || l.contains("Some(\"report\") => Ok(Mode::ReportOnly)");
+            let reports_only = l.contains("const MODE: Mode = Mode::ReportOnly;")
+                || l.trim() == "Mode::ReportOnly"
+                || l.starts_with("pub const ENFORCED_PROFILES: &[&str] = &[];")
+                || l.contains("Some(\"report\") => Ok(Mode::ReportOnly)");
             if reports_only && !lines[i.saturating_sub(1)].trim_start().starts_with(MARKER) {
-                bad.push(format!("{}:{}: a report-only mode with no `{MARKER}` marker on the line above", f.display(), i + 1));
+                bad.push(format!(
+                    "{}:{}: a report-only mode with no `{MARKER}` marker on the line above",
+                    f.display(),
+                    i + 1
+                ));
             }
         }
     }
@@ -77,9 +84,21 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
 fn the_marker_check_refuses_a_long_span_a_missing_reason_and_a_bad_day() {
     assert!(problem("// report-only: by design -- x").is_none());
     assert!(problem("// report-only: since 2026-12-23 until 2027-01-06 -- x").is_none());
-    assert!(problem("// report-only: since 2026-12-23 until 2027-01-07 -- x").unwrap().contains("must be 1 to 14"));
+    assert!(
+        problem("// report-only: since 2026-12-23 until 2027-01-07 -- x")
+            .unwrap()
+            .contains("must be 1 to 14")
+    );
     assert!(problem("// report-only: by design --").unwrap().contains("no reason"));
-    assert!(problem("// report-only: since 2026-12-23 until soon -- x").unwrap().contains("YYYY-MM-DD"));
+    assert!(
+        problem("// report-only: since 2026-12-23 until soon -- x")
+            .unwrap()
+            .contains("YYYY-MM-DD")
+    );
     assert!(problem("// report-only: soon").unwrap().contains("neither"));
-    assert!(problem("// report-only: since 2026-12-23 until 2027-01-06").unwrap().contains("no reason"));
+    assert!(
+        problem("// report-only: since 2026-12-23 until 2027-01-06")
+            .unwrap()
+            .contains("no reason")
+    );
 }

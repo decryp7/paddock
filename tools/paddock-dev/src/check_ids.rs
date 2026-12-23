@@ -41,7 +41,10 @@ pub fn reserved_file_names(root: &Path) -> Result<Vec<String>, String> {
     let dir = root.join(RESERVED_DIR);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{} cannot be read: {e}", dir.display()))?
-        .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()).map_err(|e| format!("{}: {e}", dir.display())))
+        .map(|e| {
+            e.map(|e| e.file_name().to_string_lossy().into_owned())
+                .map_err(|e| format!("{}: {e}", dir.display()))
+        })
         .collect::<Result<_, _>>()?;
     names.sort();
     Ok(names)
