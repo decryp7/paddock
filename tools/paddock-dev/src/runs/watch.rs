@@ -88,6 +88,30 @@ impl Watcher {
     }
 }
 
+/// The files of a command's record: `<log>.record/<run>/`, one record, of this command.
+fn files_of(log: &Path) -> impl Iterator<Item = PathBuf> {
+    let inside = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+    };
+    inside(record_of(log)).flat_map(inside)
+}
+
+fn is_local(file: &Path) -> bool {
+    file.file_name().is_some_and(|n| n.to_string_lossy().starts_with("local-"))
+}
+
+/// The line that does the command of the log at `log` again: its folder and its command, with what is secret taken out. `None` when it was not
+/// recorded.
+pub fn again(log: &Path) -> Option<String> {
+    let file = files_of(log).find(|f| is_local(f))?;
+    let facts = read_local(&std::fs::read_to_string(file).ok()?);
+    Some(format!("(cd '{}' && {})", facts.folder?.replace('\'', r"'\''"), facts.command?))
+}
+
 /// A running command from its files, and its process.
 fn of(f: &Found) -> (Local, Option<ProcessId>) {
     let (said, run) = tail(&f.path);
@@ -100,18 +124,10 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
         ..Local::default()
     };
     let mut root = None;
-    // `<log>.record/<run>/`: one record, of this command.
-    let inside = |dir: PathBuf| {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-    };
-    for file in inside(record_of(&f.path)).flat_map(inside) {
+    for file in files_of(&f.path) {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let text = || std::fs::read_to_string(&file).unwrap_or_default();
-        if name.starts_with("local-") {
+        if is_local(&file) {
             out.facts = read_local(&text());
         } else if name.starts_with("programs-") {
             (root, out.programs) = alive(&text());
@@ -126,7 +142,7 @@ fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>) {
     // The last line can be half written.
     for line in record.lines().filter_map(|l| Line::parse(l.as_bytes()).ok()) {
         match line.event {
-            Event::StepStart(s, _) => root = Some(s.process),
+            Event::StepStart(s, ..) => root = Some(s.process),
             Event::ProgramStart(s) => {
                 open.insert(line.place.span, s.program.as_str().to_string());
             }

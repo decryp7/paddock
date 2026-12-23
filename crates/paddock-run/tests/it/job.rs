@@ -4,6 +4,7 @@
 use paddock_run::capture::read_end_of;
 use paddock_run::launch::{By, LogFile, Own, Target};
 use paddock_run::program::{Around, Job, job};
+use paddock_run::programs::{Event, Id};
 use paddock_run::runner::{Given, Over, RunOpts};
 use std::path::Path;
 use std::sync::Arc;
@@ -245,4 +246,44 @@ fn a_step_of_a_program_does_not_read_the_programs_input() {
     let out = child.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("read=[]"), "{said}");
+}
+
+/// The program around names the variable; the test runner sets this one in every test.
+#[test]
+fn a_recorded_step_says_the_session_it_belongs_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let around = Around {
+        state: Some(dir.path().join("state")),
+        runs: Some(dir.path().join("runs")),
+        session_var: Some("CARGO_PKG_NAME".into()),
+        ..Around::default()
+    };
+    let mut command = paddock_proc::command("sh");
+    command.args(["-c", "exit 0"]).current_dir(dir.path());
+    let text = std::fs::File::create(dir.path().join("out.txt")).unwrap();
+    let given = Given {
+        command,
+        target: Arc::new(LogFile::new(text)),
+        started: None,
+    };
+    let over = job(
+        Job {
+            name: "one",
+            given,
+            opts: RunOpts::default(),
+            row: None,
+        },
+        &around,
+        &|k| (k == "DEVKIT_RECORD").then(|| "1".into()),
+        &|| None,
+    );
+    let record = paddock_run::capture::record_of(&over.log.unwrap());
+    let run = std::fs::read_dir(&record).unwrap().next().unwrap().unwrap();
+    let trace = run.file_name().to_string_lossy().into_owned();
+    let read =
+        paddock_run::programs::read::read_folder(&record, &Id::new(&trace).unwrap()).unwrap();
+    let Event::StepStart(_, _, about) = &read.steps[0].lines[0].event else {
+        panic!("not a start")
+    };
+    assert_eq!(about.session, Id::new(env!("CARGO_PKG_NAME")));
 }

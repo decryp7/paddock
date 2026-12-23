@@ -36,7 +36,7 @@ impl StepRecord {
     /// The process its command ran as.
     fn command(&self) -> Option<ProcessId> {
         match &self.lines.first()?.event {
-            Event::StepStart(s, _) => Some(s.process),
+            Event::StepStart(s, ..) => Some(s.process),
             _ => None,
         }
     }

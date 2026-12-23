@@ -199,7 +199,7 @@ impl Events {
             &format!("{step} start: {what}"),
             &[
                 ("Event", json!("start")),
-                ("EventId", json!(id)),
+                ("SpanId", json!(id)),
                 ("Step", json!(step.name())),
                 ("Branch", json!(branch)),
                 ("What", json!(cut(what))),
@@ -252,7 +252,7 @@ impl Events {
             &format!("{step} end: {}", outcome.word()),
             &[
                 ("Event", json!("end")),
-                ("EventId", json!(id)),
+                ("SpanId", json!(id)),
                 ("Step", json!(step.name())),
                 ("Branch", json!(branch)),
                 ("Outcome", json!(outcome.word())),

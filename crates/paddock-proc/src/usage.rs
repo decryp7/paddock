@@ -27,6 +27,8 @@ pub struct CpuSample {
     /// The bytes the process has read and written so far (files, and on Linux and Windows pipes and devices too), read right after
     /// the CPU time; `None` when the OS did not say. They never fall while the process lives.
     pub io: Option<IoBytes>,
+    /// Its threads, waiting ones too; `None` where another call lists them (Windows) or the OS did not say.
+    pub threads: Option<u32>,
 }
 
 /// The bytes a process moved.
@@ -346,6 +348,13 @@ pub(crate) fn cpu_micros_from_stat(stat: &str, hz: u64) -> Option<u64> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn waited_micros_from_stat(stat: &str, hz: u64) -> Option<u64> {
     ticks_from_stat(stat, 13, hz)
+}
+
+/// The number of threads from the same text (field 20).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn threads_from_stat(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_ascii_whitespace().nth(17)?.parse().ok()
 }
 
 /// Two tick counts next to each other, `skip` fields after the state, in microseconds.
@@ -906,6 +915,7 @@ mod tests {
                     read: u64::from(pid),
                     ..IoBytes::default()
                 }),
+                threads: None,
             })
         }
         fn table(&self) -> Table {

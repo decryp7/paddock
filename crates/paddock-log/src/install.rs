@@ -120,6 +120,15 @@ impl LogConfig {
     }
 }
 
+/// The variable that names the run a process was started by (paddock-run sets it for every command).
+const RUN_ID: &str = "DEVKIT_RUN_ID";
+
+/// A run's id is short and plain; anything else was not set by our tools.
+fn run_id(set: Option<String>) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    set.filter(|id| (1..=100).contains(&id.len()) && id.chars().all(plain))
+}
+
 fn new_session_id() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -192,6 +201,7 @@ impl Logging {
             os: std::env::consts::OS,
             commit: config.commit,
             session_id: config.session_id,
+            run_id: run_id(std::env::var(RUN_ID).ok()),
             process_id: std::process::id(),
         };
         let files = config.log_dir.as_ref().map(|dir| {
@@ -279,5 +289,19 @@ struct SharedFiles(Arc<DailyFiles>);
 impl LineSink for SharedFiles {
     fn write_line(&self, level: log::Level, line: &str) {
         self.0.write_line(level, line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_named_by_a_plain_id_only() {
+        let of = |id: &str| run_id(Some(id.into()));
+        assert_eq!(of("ci-7-1-crate").as_deref(), Some("ci-7-1-crate"));
+        for bad in [of(""), of("a b"), of(&"a".repeat(101)), run_id(None)] {
+            assert_eq!(bad, None);
+        }
     }
 }

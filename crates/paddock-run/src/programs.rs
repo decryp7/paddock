@@ -10,12 +10,12 @@
 //!   steps inside one another are never added up.
 //! - **Every start has its end.** A program's end is written exactly when its start was ([`Room`]); one that is left to run ends as
 //!   `released`. A step with a start or an end alone is not whole.
-//! - **The reader is strict** ([`Line::parse`], [`read::read_step`]). Every line carries the format version [`V`]. A file of another version
-//!   is refused as a whole, naming both versions. An unknown event, an unknown key, a missing key or a value of the wrong kind
+//! - **The reader is strict** ([`Line::parse`], [`read::read_step`]). Every line carries the format version [`V`]. A file of a version
+//!   that is not in [`READ`] is refused as a whole, naming its version; what version 1 did not have yet reads as nothing said. An unknown event, an unknown key, a missing key or a value of the wrong kind
 //!   refuses that line, and its step is then not whole. So a misspelled key is an error on the first run, not a view that says "not
 //!   measured" for ever. A new event or key raises [`V`].
 //! - **A value that could not be read is `null` with its reason** in `<Key>Why`, one of [`Unread`]; never 0 (ER-33). `null` without a reason
-//!   is itself an answer and stands only in `Job`, `ParentSpanId`, `Signal`, `EndedBy`, `ReusedFrom` and `Reason`.
+//!   is itself an answer and stands only in `Job`, `ParentSpanId`, `Signal`, `EndedBy`, `ReusedFrom`, `Reason` and the keys of [`About`].
 //! - **Never in a line:** arguments, paths, variables. A program is written only through [`Program::of`], which knows the settings' list and
 //!   writes [`OTHER`] for the rest; a [`Slug`] holds no dot, so no address; a [`Key`] is a hash; a reason comes from a closed list. `Job` and
 //!   `Step` are text a person wrote: in a [`Title`] a word with the marks of a command, a path or an address is replaced by `?`, but it cannot
@@ -34,11 +34,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// The format version, the key `V` of every line.
-pub const V: u64 = 1;
+pub const V: u64 = 2;
+/// The versions a reader takes. Version 1 (until December 2026) is read as long as a record of it can be there: 14 days after the tool that
+/// writes 2 has landed.
+pub const READ: std::ops::RangeInclusive<u64> = 1..=V;
 /// The most a reader takes into memory of one file: a guard against a broken file, far above any record.
 pub const MAX_BYTES: usize = 256 << 20;
 /// The most a writer keeps in memory for a slow disk ([`Room`]).
-pub const WAITING: usize = 2 << 20;
+pub const WAITING: usize = 3 << 20;
 /// The longest line, its line break not counted.
 pub const MAX_LINE: usize = 4096;
 /// The program name written for a program the settings do not list.
@@ -52,6 +55,10 @@ pub const RECORD_VAR: &str = "DEVKIT_RECORD";
 pub const RUN_ID_VAR: &str = "DEVKIT_RUN_ID";
 /// The span that started this program, `ParentSpanId`.
 pub const PARENT_ID_VAR: &str = "DEVKIT_PARENT_ID";
+/// What the run is for, in words: `Purpose`.
+pub const PURPOSE_VAR: &str = "DEVKIT_PURPOSE";
+/// The id of the run this one repeats or goes on with: `Repeats`.
+pub const REPEATS_VAR: &str = "DEVKIT_REPEATS";
 /// The file a tool appends its [`FactLine`]s to. The launcher makes one for each step. Unset: the tool writes nothing.
 pub const FACTS_FILE_VAR: &str = "DEVKIT_FACTS_FILE";
 
@@ -115,12 +122,13 @@ impl fmt::Display for Refusal {
         match self {
             Refusal::Version(v) => write!(
                 f,
-                "the line has format version {v}, this reader knows version {V}: read it with the tool of the commit that wrote it"
+                "the line has format version {v}, this reader knows {} to {V}: read it with the tool of the commit that wrote it",
+                READ.start()
             ),
             Refusal::NotAnObject => write!(f, "the line is not one JSON object (cut off?)"),
             Refusal::TooLong(n) => write!(f, "the line has {n} bytes, more than {MAX_LINE}"),
-            Refusal::Event(e) => write!(f, "unknown event {e:?} in version {V}"),
-            Refusal::UnknownKey(k) => write!(f, "unknown key {k:?} for this event in version {V}"),
+            Refusal::Event(e) => write!(f, "unknown event {e:?}"),
+            Refusal::UnknownKey(k) => write!(f, "unknown key {k:?} for this event"),
             Refusal::Missing(k) => write!(f, "`{k}` is missing"),
             Refusal::Value(k) => write!(f, "`{k}` holds a value it cannot hold"),
         }
@@ -460,6 +468,17 @@ text! {
     Key, 128, |t| t.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
+text! {
+    /// A version as a tool names it (`1.100.0`), or a commit's hash.
+    Version, 48, |t| t.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+}
+text! {
+    /// The name of a file without its folder.
+    FileName, 200, |t| !t.starts_with(['.', '-', ' ']) && !t.ends_with(['.', ' '])
+        && t.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | ' ' | '(' | ')'))
+}
+
 /// Whether a word may stand in a [`Title`]. A dot or a colon only ends a word (`172.16.1.1`, `host.net` and `http://` do not pass), and a
 /// slash stands only between digits (`2/3`). `?` stands for a word that was refused.
 fn title_word(word: &str) -> bool {
@@ -621,6 +640,82 @@ impl Place {
     }
 }
 
+/// What the caller of a step says of the run it belongs to, and the machine it runs on. All of it stands in `step.start`, so a step's
+/// file can be read alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    /// The session of the agent program that started it (`SessionId`): the value of the one variable the settings name.
+    pub session: Option<Id>,
+    /// What the run is for, in the caller's words ([`PURPOSE_VAR`]).
+    pub purpose: Option<Title>,
+    /// The run this one repeats or goes on with ([`REPEATS_VAR`]).
+    pub repeats: Option<Id>,
+    /// The commit it works on.
+    pub commit: Option<Version>,
+    /// The machine; `None` in version 1.
+    pub host: Option<Host>,
+}
+
+/// The machine a step runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    /// The system and its version (`macos-27.3`).
+    pub os: Option<Version>,
+    /// Its processors.
+    pub cores: Reading<u64>,
+    /// All of its memory.
+    pub memory_bytes: Reading<u64>,
+}
+
+impl About {
+    /// What the environment says of the run, with the values of `secrets` taken out of the words. `session_var`: the variable that holds the
+    /// session's id.
+    pub fn of(
+        get: impl Fn(&str) -> Option<String>,
+        session_var: Option<&str>,
+        secrets: &crate::mask::Secrets,
+    ) -> About {
+        let id = |name: &str| Id::new(&get(name)?);
+        About {
+            session: session_var.and_then(id),
+            purpose: get(PURPOSE_VAR)
+                .map(|p| Title::given(Some(secrets.own(&p).as_str())))
+                .filter(|p| p.as_str() != UNNAMED),
+            repeats: id(REPEATS_VAR),
+            ..About::default()
+        }
+    }
+
+    fn write(&self, o: &mut Out) {
+        o.opt_text("SessionId", self.session.as_ref().map(Id::as_str));
+        o.opt_text("Purpose", self.purpose.as_ref().map(Title::as_str));
+        o.opt_text("Repeats", self.repeats.as_ref().map(Id::as_str));
+        o.opt_text("Commit", self.commit.as_ref().map(Version::as_str));
+        let host = self.host.as_ref();
+        let unread = Err(Unread::Failed);
+        o.opt_text("Os", host.and_then(|h| h.os.as_ref()).map(Version::as_str));
+        o.reading("Cores", host.map_or(unread, |h| h.cores));
+        o.reading("MemoryBytes", host.map_or(unread, |h| h.memory_bytes));
+    }
+
+    fn read(k: &mut Keys) -> Result<About, Refusal> {
+        if k.version() < 2 {
+            return Ok(About::default());
+        }
+        Ok(About {
+            session: k.opt_typed("SessionId", Id::new)?,
+            purpose: k.opt_typed("Purpose", Title::new)?,
+            repeats: k.opt_typed("Repeats", Id::new)?,
+            commit: k.opt_typed("Commit", Version::new)?,
+            host: Some(Host {
+                os: k.opt_typed("Os", Version::new)?,
+                cores: k.reading("Cores")?,
+                memory_bytes: k.reading("MemoryBytes")?,
+            }),
+        })
+    }
+}
+
 /// The start of a step or a program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
@@ -713,6 +808,16 @@ pub struct Sample {
     pub pressure: Reading<Hundredths>,
     /// Cores in use by programs outside this step.
     pub other_cores: Reading<Hundredths>,
+    /// Room on the disk of the step's folder.
+    pub disk_free_bytes: Reading<u64>,
+    /// The step's programs and their threads, waiting ones too.
+    pub step_programs: Reading<u64>,
+    /// See `step_programs`.
+    pub step_threads: Reading<u64>,
+    /// All programs of the machine and their threads.
+    pub all_programs: Reading<u64>,
+    /// See `all_programs`.
+    pub all_threads: Reading<u64>,
 }
 
 /// One result that was asked for by its key.
@@ -782,6 +887,19 @@ pub enum Fact {
     Service(Service),
     /// `build`.
     Build(Build),
+    /// `output`.
+    Output(Made),
+}
+
+/// A file the step made for others: an installer, a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// Its name.
+    pub file: FileName,
+    /// Its size.
+    pub bytes: u64,
+    /// The SHA-256 of its content.
+    pub sha256: Key,
 }
 
 /// What one build did, as its program told it. With the samples it says why the same build takes longer another time: more packages were
@@ -843,7 +961,7 @@ pub struct FactLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// `step.start`: the first line of a step's record, with what the step is for.
-    StepStart(Start, Work),
+    StepStart(Start, Work, About),
     /// `step.end`: the last line before `record.end`.
     StepEnd(End),
     /// `program.start`.
@@ -852,7 +970,7 @@ pub enum Event {
     ProgramEnd(End),
     /// `sample`.
     Sample(Sample),
-    /// `reuse`, `service` or `build`.
+    /// `reuse`, `service`, `build` or `output`.
     Fact(Fact),
     /// `record.end`: the last line of a file ([`Room::end`]).
     RecordEnd {
@@ -884,10 +1002,11 @@ impl Line {
         o.opt_text("Job", self.place.job.as_ref().map(Title::as_str));
         o.text("Step", self.place.step.as_str());
         match &self.event {
-            Event::StepStart(s, work) => {
+            Event::StepStart(s, work, about) => {
                 s.write(&mut o);
                 o.text("CommandSpan", Span::program(s.process).as_str());
                 o.text("Kind", work.word());
+                about.write(&mut o);
             }
             Event::ProgramStart(s) => s.write(&mut o),
             Event::StepEnd(e) | Event::ProgramEnd(e) => e.write(&mut o),
@@ -896,6 +1015,11 @@ impl Line {
                 o.reading("FreeBytes", s.free_bytes);
                 o.hundredths("Pressure", s.pressure);
                 o.hundredths("OtherCores", s.other_cores);
+                o.reading("DiskFreeBytes", s.disk_free_bytes);
+                o.reading("StepPrograms", s.step_programs);
+                o.reading("StepThreads", s.step_threads);
+                o.reading("AllPrograms", s.all_programs);
+                o.reading("AllThreads", s.all_threads);
             }
             Event::Fact(f) => f.write(&mut o),
             Event::RecordEnd { lines, dropped } => {
@@ -920,7 +1044,9 @@ impl Line {
         let event = match word.as_str() {
             "step.start" => {
                 let command = k.typed("CommandSpan", |s| Span::read(s)?.process())?;
-                Event::StepStart(Start::read(&mut k, command)?, k.typed("Kind", Work::of)?)
+                let start = Start::read(&mut k, command)?;
+                let work = k.typed("Kind", Work::of)?;
+                Event::StepStart(start, work, About::read(&mut k)?)
             }
             "program.start" => {
                 let process = place.span.process().ok_or(Refusal::Value("SpanId"))?;
@@ -937,6 +1063,11 @@ impl Line {
                 free_bytes: k.reading("FreeBytes")?,
                 pressure: k.hundredths("Pressure")?,
                 other_cores: k.hundredths("OtherCores")?,
+                disk_free_bytes: k.reading_since(2, "DiskFreeBytes")?,
+                step_programs: k.reading_since(2, "StepPrograms")?,
+                step_threads: k.reading_since(2, "StepThreads")?,
+                all_programs: k.reading_since(2, "AllPrograms")?,
+                all_threads: k.reading_since(2, "AllThreads")?,
             }),
             "record.end" => Event::RecordEnd {
                 lines: k.num("Lines")?,
@@ -1085,6 +1216,7 @@ impl Fact {
             Fact::Reuse(_) => "reuse",
             Fact::Service(_) => "service",
             Fact::Build(_) => "build",
+            Fact::Output(_) => "output",
         }
     }
 
@@ -1116,6 +1248,11 @@ impl Fact {
                 o.reading("Fresh", b.fresh);
                 o.reading("FromCache", b.from_cache);
                 o.word_reading("Stale", b.stale.map(Stale::word));
+            }
+            Fact::Output(made) => {
+                o.text("File", made.file.as_str());
+                o.num("Bytes", made.bytes);
+                o.text("Sha256", made.sha256.as_str());
             }
         }
     }
@@ -1153,6 +1290,11 @@ impl Fact {
                     .then_some(Fact::Build(build))
                     .ok_or(Refusal::Value("Stale"))
             }
+            "output" => Ok(Fact::Output(Made {
+                file: k.typed("File", FileName::new)?,
+                bytes: k.num("Bytes")?,
+                sha256: k.typed("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
+            })),
             other => Err(Refusal::Event(keys::shown(other))),
         }
     }

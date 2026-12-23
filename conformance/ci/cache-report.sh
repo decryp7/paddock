@@ -37,7 +37,12 @@ case "${1:-}" in
       *) sv="saved: not by this job" ;;
     esac
     echo "- $name cache \`$key\`: $what; $sv" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-    echo "cache-report: name=$name outcome=$o saved=$saved key=$key"
+    line="cache-report: name=$name outcome=$o saved=$saved key=$key"
+    echo "$line"
+    # For the job's record, which `./dev runs log --program` shows; a record without it is still right.
+    if [ "${DEVKIT_RECORD:-}" = 1 ] && [ -n "${RUNNER_TEMP:-}" ]; then
+      { mkdir -p "$RUNNER_TEMP/job-record" && echo "$line" >> "$RUNNER_TEMP/job-record/cache-reports.txt"; } || echo "cache-report: not kept for the job's record"
+    fi
     ;;
   save)
     shift

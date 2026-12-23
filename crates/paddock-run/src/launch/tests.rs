@@ -1,6 +1,6 @@
 use super::*;
 use crate::programs::{
-    Hundredths, MissReason, ReuseAnswer, Sign, Slug,
+    About, Hundredths, MissReason, ReuseAnswer, Sign, Slug,
     read::{StepRecord, read_folder},
 };
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
@@ -44,8 +44,10 @@ fn row(
                 read,
                 ..IoBytes::default()
             }),
+            threads: None,
         }),
         memory: Some(MIB),
+        threads: Some(3),
     }
 }
 
@@ -333,7 +335,10 @@ fn start_line(trace: &str) -> Line {
         program: Program::of("cc", |_| true),
         process: id(1, 10),
     };
-    a_line(trace, Event::StepStart(start, Work::Compile))
+    a_line(
+        trace,
+        Event::StepStart(start, Work::Compile, About::default()),
+    )
 }
 
 fn end_line(trace: &str) -> Line {
@@ -377,6 +382,11 @@ fn a_long_step_gets_back_the_room_of_each_line_that_is_on_the_disk() {
         free_bytes: Ok(1),
         pressure: Err(Unread::NotOffered),
         other_cores: Ok(Hundredths(1)),
+        disk_free_bytes: Ok(1),
+        step_programs: Ok(1),
+        step_threads: Ok(1),
+        all_programs: Err(Unread::NotOffered),
+        all_threads: Ok(1),
     };
     let line = a_line("one", Event::Sample(sample));
     let size = line.text().len() + 1;
@@ -406,6 +416,11 @@ fn a_step_with_very_many_lines_keeps_its_end_and_counts_what_is_left_out() {
         free_bytes: Ok(1),
         pressure: Err(Unread::NotOffered),
         other_cores: Ok(Hundredths(1)),
+        disk_free_bytes: Ok(1),
+        step_programs: Ok(1),
+        step_threads: Ok(1),
+        all_programs: Err(Unread::NotOffered),
+        all_threads: Ok(1),
     };
     for _ in 0..20_000 {
         writer.line(&a_line("one", Event::Sample(sample)));
@@ -564,6 +579,8 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
         listed: Arc::new(|p| p == "cc"),
         key: Some(Box::new(move || Some(key))),
         local: None,
+        about: About::default(),
+        made: None,
     };
     let begun = Instant::now();
     let mut due = stop;
@@ -592,7 +609,7 @@ fn step_end(r: &StepRecord) -> &End {
 
 fn step_pid(r: &StepRecord) -> u32 {
     match &r.lines[0].event {
-        Event::StepStart(s, _) => s.process.pid(),
+        Event::StepStart(s, ..) => s.process.pid(),
         other => panic!("{other:?}"),
     }
 }
@@ -624,7 +641,9 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
         (Some(0), By::Itself)
     );
     let first = &r.lines[0];
-    assert!(matches!(&first.event, Event::StepStart(s, Work::Test) if s.program.as_str() == "cc"));
+    assert!(
+        matches!(&first.event, Event::StepStart(s, Work::Test, _) if s.program.as_str() == "cc")
+    );
     assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "7-70-3");
     let facts = r
         .lines
@@ -666,6 +685,16 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
         r.lines.iter().any(|l| matches!(l.event, Event::Sample(_))),
         "the machine was looked at"
     );
+    let sampled = |s: &crate::programs::Sample| {
+        s.disk_free_bytes.is_ok_and(|b| b > 0)
+            && s.step_programs.is_ok_and(|n| n > 1)
+            && s.step_threads.is_ok_and(|n| n > 1)
+    };
+    let seen = r
+        .lines
+        .iter()
+        .any(|l| matches!(&l.event, Event::Sample(s) if sampled(s)));
+    assert!(seen, "{r:?}");
     assert!(step_end(&r).used.idle_ms.is_ok());
     let (_, r) = launched("leaves and fails", None, None);
     let [(helper, end)] = programs_of(&r)[..] else {
@@ -799,6 +828,8 @@ fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<Log
         listed: Arc::new(|_| true),
         key: None,
         local: None,
+        about: About::default(),
+        made: None,
     };
     (step, record, target)
 }
@@ -889,6 +920,8 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
         listed: Arc::new(|p| p == "cc" || panic!("a name")),
         key: Some(Box::new(|| panic!("a key"))),
         local: None,
+        about: About::default(),
+        made: None,
     };
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(step, Some(record), &mut || panic!("a stop"))
@@ -915,6 +948,8 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         listed: Arc::new(|_| true),
         key: None,
         local: None,
+        about: About::default(),
+        made: None,
     };
     let gone = paddock_proc::command(dir.path().join("gone"));
     match run(step(gone), Some(record(dir.path().join("a"))), &mut || None) {

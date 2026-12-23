@@ -6,8 +6,12 @@
 # false: the launcher only starts the command, everywhere, and judges nothing. While it is true, a job still records only with
 # DEVKIT_RECORD=1.
 enabled = true
-# How often the machine's state (cores, memory) is written.
+# How often the machine's state (cores, memory, disk, threads) is written.
 sample_ms = 5000
+# The variable that holds the id of the session a command on a developer's machine belongs to; "" when there is none.
+session = "CLAUDE_CODE_SESSION_ID"
+# The programs that are asked for their `--version` once, at the end of a CI job. One a job does not have is left out.
+tools = ["cargo", "cargo-nextest", "node", "rustc"]
 
 [judge]
 # "report" writes what the judge found and lets the program go on; "end" also ends it with everything it started.

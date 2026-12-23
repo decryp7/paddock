@@ -55,6 +55,13 @@ fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
                 .starts_with("demo.")
     );
     let text = std::fs::read_to_string(&file).unwrap();
+    // The run this test belongs to, when it is started by a tool that names one.
+    let run = std::env::var("DEVKIT_RUN_ID").ok();
+    assert_eq!(
+        text.contains("\"RunId\":"),
+        run.is_some(),
+        "{run:?}: {text}"
+    );
     assert!(
         text.contains("hello from the log facade")
             && text.contains("shown at Debug")

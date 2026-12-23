@@ -31,6 +31,8 @@ pub struct Around {
     pub runs: Option<PathBuf>,
     /// Folders an earlier version kept its state in, newest first: the history of the first that has one goes on.
     pub earlier: Vec<PathBuf>,
+    /// The variable in which the program that starts the commands (an agent, an editor) keeps the id of its session.
+    pub session_var: Option<String>,
     /// Variables the command gets on top of the caller's own.
     pub set: Vec<(String, OsString)>,
 }
@@ -42,6 +44,7 @@ impl Default for Around {
             state: None,
             runs: None,
             earlier: Vec::new(),
+            session_var: None,
             set: Vec::new(),
         }
     }

@@ -2,6 +2,8 @@
 // (node-caches called a partial restore "miss"), and the `cache-report:` line is the format `ci cache-audit` reads.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PADDOCK } from './helpers.mjs';
@@ -38,4 +40,19 @@ test('a save step is reported from its own outcome: success is saved, anything e
   assert.match(bad, /outcome=save saved=no key=bench-k/);
   assert.match(bad, /::warning::cache-report: the save of cache `bench-k` did not succeed/);
   assert.match(sh('save', 'bench', 'bench-k', '').text, /saved: NO \(the save step ended 'not run'\)/);
+});
+
+test("a job that is recorded keeps the line for its record, any other keeps nothing", () => {
+  const temp = mkdtempSync(join(tmpdir(), 'cache-report-'));
+  try {
+    const kept = join(temp, 'job-record', 'cache-reports.txt');
+    const line = (env) => spawnSync('bash', [SCRIPT, 'line', 'npm', 'k', 'true', 'k', 'pending'], { env: { PATH: '/usr/bin:/bin', RUNNER_TEMP: temp, ...env }, encoding: 'utf8' });
+    assert.equal(line({}).status, 0);
+    assert.equal(existsSync(kept), false);
+    assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
+    assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
+    assert.equal(readFileSync(kept, 'utf8'), 'cache-report: name=npm outcome=exact saved=pending key=k\n'.repeat(2));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });

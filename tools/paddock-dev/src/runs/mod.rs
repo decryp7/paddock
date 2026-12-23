@@ -21,6 +21,8 @@ mod log_tests;
 pub mod model;
 pub mod programs;
 pub mod reused;
+#[cfg(test)]
+mod sample_tests;
 pub mod schedule;
 pub mod seen;
 pub mod settings;

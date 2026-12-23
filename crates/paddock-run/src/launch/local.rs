@@ -39,7 +39,7 @@ type Named<T> = Vec<(String, T)>;
 
 impl Local {
     /// Makes the file and writes the command into it; `None` when it cannot.
-    pub fn start(path: &Path, command: &Safe, at: u64) -> Option<Local> {
+    pub fn start(path: &Path, command: &Safe, folder: &Path, at: u64) -> Option<Local> {
         let mut new = File::options();
         let mut local = Local {
             file: new.write(true).create_new(true).open(path).ok()?,
@@ -47,7 +47,7 @@ impl Local {
             before: Table::new(),
             at: Instant::now(),
         };
-        local.line(at, json!({"Event": "command", "Command": command.as_str()}));
+        local.line(at, json!({"Event": "command", "Command": command.as_str(), "Folder": folder.to_string_lossy()}));
         local.before = local.table();
         Some(local)
     }
@@ -139,6 +139,8 @@ fn busiest(
 pub struct LocalFacts {
     /// The command, masked.
     pub command: Option<String>,
+    /// The folder it ran in: with the command it repeats the step.
+    pub folder: Option<String>,
     /// The programs that used the most cores.
     pub cores: Vec<(String, f64)>,
     /// The programs that held the most bytes.
@@ -159,7 +161,10 @@ pub fn read_local(text: &str) -> LocalFacts {
                 .collect::<Vec<_>>()
         };
         match line["Event"].as_str() {
-            Some("command") => out.command = line["Command"].as_str().map(String::from),
+            Some("command") => {
+                out.command = line["Command"].as_str().map(String::from);
+                out.folder = line["Folder"].as_str().map(String::from);
+            }
             Some("busiest") => {
                 out.cores = pairs("Cores")
                     .into_iter()
@@ -218,7 +223,8 @@ mod tests {
     fn the_file_reads_back_and_a_half_line_is_passed_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local-1-1-1.clef");
-        let mut local = Local::start(&path, &"cargo test --token ***".into(), 5).unwrap();
+        let mut local =
+            Local::start(&path, &"cargo test --token ***".into(), dir.path(), 5).unwrap();
         assert!(
             !local.before.is_empty(),
             "this machine's processes can be listed"
@@ -234,9 +240,10 @@ mod tests {
         );
         let read = read_local(&text);
         assert_eq!(read.command.as_deref(), Some("cargo test --token ***"));
+        assert_eq!(read.folder.as_deref(), dir.path().to_str());
         assert!(!read.bytes.is_empty() && read.bytes.len() <= MOST);
         assert!(
-            Local::start(&path, &"x".into(), 5).is_none(),
+            Local::start(&path, &"x".into(), dir.path(), 5).is_none(),
             "never into a file that is there"
         );
     }

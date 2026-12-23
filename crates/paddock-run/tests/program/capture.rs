@@ -312,8 +312,18 @@ fn say_secret(w: &World, more: &[&str], set: &[(&str, &str)]) -> (String, Vec<(P
 #[test]
 fn a_run_leaves_its_record_and_no_secret_on_the_disk() {
     let w = World::new();
-    let (err, files) = say_secret(&w, &[], &[("CI", UNSET), ("DEVKIT_RECORD", "1")]);
     let value = secret().1;
+    let purpose = format!("try {value} again");
+    let (err, files) = say_secret(
+        &w,
+        &[],
+        &[
+            ("CI", UNSET),
+            ("DEVKIT_RECORD", "1"),
+            ("DEVKIT_PURPOSE", &purpose),
+            ("DEVKIT_REPEATS", "run-1"),
+        ],
+    );
     for (path, text) in &files {
         assert!(!text.contains(&value), "{}: {text}", path.display());
     }
@@ -327,6 +337,18 @@ fn a_run_leaves_its_record_and_no_secret_on_the_disk() {
     };
     let (local, programs) = (of("local-"), of("programs-"));
     assert_eq!((local.len(), programs.len()), (1, 1), "{files:?}\n{err}");
+    let folder = std::env::current_dir().unwrap();
+    let folder = serde_json::Value::from(folder.to_string_lossy().into_owned());
+    assert!(
+        local[0].contains(&format!("\"Folder\":{folder}")),
+        "{}",
+        local[0]
+    );
+    assert!(
+        programs[0].contains("\"Purpose\":\"try ") && programs[0].contains("\"Repeats\":\"run-1\""),
+        "{}",
+        programs[0]
+    );
     assert!(
         local[0].contains("talker *** ***"),
         "nobody knows this program: {}",
