@@ -1,0 +1,248 @@
+//! Steps that a program runs in its own process ([`paddock_run::program::job`]): several at once, each with its own log, limits and end.
+#![cfg(unix)]
+
+use paddock_run::capture::read_end_of;
+use paddock_run::launch::{By, LogFile, Own, Target};
+use paddock_run::program::{Around, Job, job};
+use paddock_run::runner::{Given, Over, RunOpts};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Runs `script` as the step `name` with its state below `dir`; its output is in `<dir>/<name>.txt` too.
+fn shell(
+    dir: &Path,
+    name: &str,
+    script: &str,
+    opts: RunOpts,
+    stop: &(dyn Fn() -> Option<i32> + Sync),
+) -> (Over, String) {
+    let around = Around {
+        state: Some(dir.join("state")),
+        runs: Some(dir.join("runs")),
+        ..Around::default()
+    };
+    let mut command = paddock_proc::command("sh");
+    command.args(["-c", script]).current_dir(dir);
+    let kept = dir.join(format!("{name}.txt"));
+    let target: Arc<dyn Target> = Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap()));
+    let given = Given {
+        command,
+        target,
+        started: None,
+    };
+    let over = job(
+        Job {
+            name,
+            given,
+            opts,
+            row: Some(name),
+        },
+        &around,
+        &|_| None,
+        stop,
+    );
+    (over, std::fs::read_to_string(kept).unwrap())
+}
+
+#[test]
+fn two_steps_of_one_process_keep_their_own_log_end_and_place_and_a_stop_reaches_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let stopped = AtomicBool::new(false);
+    let (red, cut) = std::thread::scope(|s| {
+        let cut = s.spawn(|| {
+            let stop = || stopped.load(Ordering::SeqCst).then_some(143);
+            shell(
+                dir.path(),
+                "cut",
+                "echo it is on; exec sleep 600",
+                RunOpts::default(),
+                &stop,
+            )
+        });
+        paddock_testkit::wait::wait_until("the other one runs", || {
+            std::fs::read_to_string(dir.path().join("cut.txt"))
+                .is_ok_and(|t| t.contains("it is on"))
+        });
+        let red = shell(
+            dir.path(),
+            "red",
+            "echo a finding >&2; exit 3",
+            RunOpts::default(),
+            &|| None,
+        );
+        stopped.store(true, Ordering::SeqCst);
+        (red, cut.join().unwrap())
+    });
+    let ends = [&red, &cut].map(|(o, _)| (o.end.exit, o.by));
+    assert_eq!(ends, [(3, Some(By::Itself)), (143, Some(By::Stop(15)))]);
+    for ((over, text), (own, other)) in [
+        (&red, ("a finding", "it is on")),
+        (&cut, ("it is on", "a finding")),
+    ] {
+        let log = over.log.as_ref().expect("a run log");
+        let kept = std::fs::read_to_string(log).unwrap();
+        assert!(kept.contains(own) && !kept.contains(other), "{kept}");
+        // The lines about the step stand where its output stands.
+        assert!(text.contains(own) && !text.contains(other), "{text}");
+        assert!(
+            text.contains(&format!("run log {}", log.display())),
+            "{text}"
+        );
+        assert_eq!(read_end_of(log).as_ref(), Some(&over.end));
+    }
+    let running = std::fs::read_dir(dir.path().join("state/running")).unwrap();
+    assert_eq!(
+        running.count(),
+        0,
+        "neither is left among the running steps"
+    );
+}
+
+#[test]
+fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let brief = Some(Duration::from_millis(500));
+    let limit = RunOpts {
+        run_max: brief,
+        ..RunOpts::default()
+    };
+    let still = RunOpts {
+        stall: brief,
+        ..RunOpts::default()
+    };
+    let run = |name: &str, opts| shell(dir.path(), name, "exec sleep 600", opts, &|| None).0;
+    let (long, quiet) = (run("long", limit), run("quiet", still));
+    assert_eq!((long.end.exit, long.by), (80, Some(By::Limit)));
+    assert_eq!((quiet.end.exit, quiet.by), (81, Some(By::Still)));
+    assert!(quiet.end.hung && !long.end.hung);
+    let none = job(
+        Job {
+            name: "none",
+            given: Given::of(&paddock_run::safe::Argv::new([dir
+                .path()
+                .join("none")
+                .display()
+                .to_string()])),
+            opts: RunOpts::default(),
+            row: None,
+        },
+        &Around {
+            state: Some(dir.path().join("state")),
+            ..Around::default()
+        },
+        &|_| None,
+        &|| None,
+    );
+    assert_eq!((none.end.exit, none.by), (127, None), "{}", none.why);
+}
+
+/// Runs the shell's `script` below `dir` with no limit of the caller's own and `env` as the environment of the settings.
+fn plain(
+    dir: &Path,
+    script: &str,
+    target: Arc<dyn Target>,
+    env: &[(&str, &str)],
+    stop: &(dyn Fn() -> Option<i32> + Sync),
+) -> Over {
+    let mut command = paddock_proc::command("sh");
+    command.args(["-c", script]).current_dir(dir);
+    let given = Given {
+        command,
+        target,
+        started: None,
+    };
+    let opts = RunOpts::default();
+    let around = Around {
+        state: Some(dir.join("state")),
+        ..Around::default()
+    };
+    let get = |k: &str| {
+        let set = env.iter().find(|(name, _)| *name == k);
+        set.map(|(_, v)| (*v).to_string())
+    };
+    let step = Job {
+        name: "plain",
+        given,
+        opts,
+        row: None,
+    };
+    job(step, &around, &get, stop)
+}
+
+/// A caller that gives no limit for a still command gets the one of its kind or of the settings.
+#[test]
+fn a_still_step_is_ended_without_a_limit_of_the_callers() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("DEVKIT_RUN_STALL", "0.5")];
+    let over = plain(dir.path(), "exec sleep 60", Arc::new(Own), &env, &|| None);
+    assert_eq!((over.end.exit, over.by), (81, Some(By::Still)));
+}
+
+/// The command has ended, and what it said is still being written for longer than a pipe may stay quiet: it is not lost.
+#[test]
+fn the_last_words_reach_a_slow_reader() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU32;
+    /// Writes a piece when the launcher has asked for a stop two hundred times, which it does once in each of its turns.
+    #[derive(Default)]
+    struct Late(AtomicU32, Mutex<Vec<u8>>);
+    impl Target for Late {
+        fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+            paddock_testkit::wait::wait_until("the launcher still waits", || {
+                self.0.load(Ordering::SeqCst) >= 200
+            });
+            self.1.lock().unwrap().extend_from_slice(piece);
+            Ok(())
+        }
+        fn err(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let late = Arc::new(Late::default());
+    let turn = || {
+        late.0.fetch_add(1, Ordering::SeqCst);
+        None
+    };
+    let target = Arc::clone(&late) as Arc<dyn Target>;
+    let over = plain(dir.path(), "echo the end", target, &[], &turn);
+    assert_eq!(over.end.exit, 0);
+    assert_eq!(*late.1.lock().unwrap(), b"the end\n");
+}
+
+const INNER: &str = "JOB_TEST_INNER";
+
+/// The caller has one standard input and may run several steps: none takes it, whatever the settings say.
+#[test]
+fn a_step_of_a_program_does_not_read_the_programs_input() {
+    use std::io::Write;
+    if let Ok(dir) = std::env::var(INNER) {
+        let env = [("DEVKIT_RUN_STDIN", "inherit")];
+        plain(
+            Path::new(&dir),
+            "echo \"read=[$(cat)]\"",
+            Arc::new(Own),
+            &env,
+            &|| None,
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture"])
+        .arg("job::a_step_of_a_program_does_not_read_the_programs_input")
+        .env(INNER, dir.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(b"typed");
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("read=[]"), "{said}");
+}

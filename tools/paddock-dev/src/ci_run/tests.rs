@@ -281,6 +281,35 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     assert!(!r.root().join("one").exists());
 }
 
+/// A stop while a line runs ends it, long before its limit.
+#[test]
+fn a_stop_ends_the_line_that_runs() {
+    let r = Repo::new("ui", &json(&["touch one && exec sleep 100", "touch two"]));
+    let args = RunArgs {
+        project: "ui".into(),
+        phase: "checks".into(),
+        keep_going: true,
+        kind: paddock_run::programs::Work::Other,
+        list: false,
+        max_secs: 90,
+        root: Some(r.root().to_path_buf()),
+    };
+    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (code, out) = std::thread::scope(|s| {
+        let ran = s.spawn(|| {
+            let mut out = Vec::new();
+            let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
+            (code, String::from_utf8(out).unwrap())
+        });
+        paddock_testkit::wait::wait_until("the line runs", || r.root().join("one").exists());
+        stop.store(true, Ordering::SeqCst);
+        ran.join().unwrap()
+    });
+    assert_eq!(code, 130, "{out}");
+    assert!(out.contains("(cancelled,") && !r.root().join("two").exists(), "{out}");
+}
+
 // ---- parity with what CI ran before the executor (golden from the YAML and scripts at 11c365fc4) ----
 
 /// The root jobs of ci.yml the golden covers.

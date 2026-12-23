@@ -27,11 +27,6 @@ fn fake_bin(dir: &Path, answer: Actions) -> String {
     format!("{}:/usr/bin:/bin", dir.display())
 }
 
-/// The fake cargo runs by itself, without `run` before it.
-fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
-    dev_with(path, args, Some("off"))
-}
-
 /// The state folder of a run whose `PATH` starts with the test's own folder `path`.
 fn state_of(path: &str) -> String {
     path.split(':').next().unwrap_or("/nonexistent").to_string() + "/state"
@@ -43,7 +38,7 @@ fn dev_targets_of(path: &str) -> String {
 }
 
 #[allow(clippy::disallowed_methods)]
-fn dev_with(path: &str, args: &[&str], before: Option<&str>) -> (i32, String, String) {
+fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = crate::dev_bin::command()
         .args(["check", "--pre-push", "--base", "HEAD", "--files", CHANGE])
@@ -55,7 +50,6 @@ fn dev_with(path: &str, args: &[&str], before: Option<&str>) -> (i32, String, St
         // must not depend on the build folder the agent that runs it exports.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
-        .envs(before.map(|b| ("PADDOCK_STAND_IN_RUN", b)))
         // What `run` keeps goes into the test's own folder.
         .env("PADDOCK_DEV_TARGETS", dev_targets_of(path))
         // Its own state folder (logs, history, build-folder locks): the repository's is shared by every worktree and held by real gates,
@@ -175,7 +169,7 @@ fn tree_a_run_takes_its_build_folder_lock_in_the_state_folder_it_was_given() {
 fn tree_a_compile_row_goes_through_the_programs_own_run_and_leaves_a_run_log() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new().stdout("compiled by the fake\n"));
-    let (code, out, err) = dev_with(&path, &["--only", "clippy"], None);
+    let (code, out, err) = dev(&path, &["--only", "clippy"]);
     assert_eq!(code, 0, "{err}{out}");
     let runs = std::path::PathBuf::from(dev_targets_of(&path)).join("runs");
     let mut logs = Vec::new();
@@ -207,8 +201,6 @@ fn listed(name: &str) -> bool {
         "__CF_USER_TEXT_ENCODING",
         "DEVKIT_RUN_ID",
         "DEVKIT_RUN_HELD",
-        "DEVKIT_RUN_ROW",
-        "DEVKIT_RUN_END_FILE",
         "ENGINEERING_RULES",
         "CARGO_BUILD_JOBS",
         "PWD",
@@ -240,7 +232,7 @@ fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
     env.set("PADDOCK_ENV_CANARY", "1");
     let envlog = d.path().join("envlog");
     let path = fake_bin(d.path(), Actions::new().appends_with(&envlog.display().to_string(), "{environ}\n"));
-    let (code, out, err) = dev_with(&path, &["--only", "fmt,clippy"], None);
+    let (code, out, err) = dev(&path, &["--only", "fmt,clippy"]);
     // Not vacuous: fmt and clippy ran (the fake cargo logged their environment), and the compile went through this program's own `run`.
     assert_eq!(code, 0, "{err}{out}");
     assert!(out.contains("ok            clippy crates"), "{out}");

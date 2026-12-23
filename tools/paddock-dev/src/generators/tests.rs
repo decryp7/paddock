@@ -361,7 +361,7 @@ fn the_limit_follows_the_cost_class() {
 mod real {
     use super::super::registry::Cost;
     use super::super::run::{Ran, Real, Runner, Spec, ran_from};
-    use paddock_testkit::{Actions, Exec, StandIn};
+    use paddock_testkit::{Actions, StandIn};
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -372,7 +372,13 @@ mod real {
         builds: PathBuf,
     }
 
-    fn fixture(heavy: Actions) -> Fixture {
+    /// The runner of the checkout `repo`; what its steps keep stands in the test's own folder.
+    fn runner(f: &Fixture, repo: &std::path::Path, env: HashMap<String, String>, roots: Vec<PathBuf>) -> Real {
+        Real::with(repo, env, roots, Some(crate::run_step::around_in(f.dir.path())))
+    }
+
+    /// A checkout, a folder for its builds, and a `cargo` that writes each call down and then does what `then` says.
+    fn fixture(then: Actions) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         let builds = dir.path().join("builds");
@@ -382,23 +388,18 @@ mod real {
         }
         let calls = dir.path().join("calls");
         StandIn::new(&bin, "cargo")
-            .answers(Actions::new().appends_with(
+            .answers(then.appends_with(
                 &calls.display().to_string(),
                 "cargo jobs={env:CARGO_BUILD_JOBS|} env_target=[{env:CARGO_TARGET_DIR|}] args={args} cwd={cwd}\n",
             ))
             .install()
             .unwrap();
-        StandIn::new(&bin, "fake-run").answers(heavy).install().unwrap();
         Fixture { dir, repo, builds }
     }
 
     fn env(f: &Fixture) -> HashMap<String, String> {
         HashMap::from([
             ("PATH".to_string(), format!("{}:/usr/bin:/bin", f.dir.path().join("bin").display())),
-            (
-                "PADDOCK_STAND_IN_RUN".to_string(),
-                f.dir.path().join("bin/fake-run").display().to_string(),
-            ),
             ("PADDOCK_DEV_TARGET_DIR".to_string(), f.builds.display().to_string()),
         ])
     }
@@ -407,11 +408,9 @@ mod real {
         std::fs::read_to_string(f.dir.path().join("calls")).unwrap_or_default()
     }
 
-    /// The slot tool that takes the slot (a file `slot` beside `bin`) and runs the command it was given.
-    fn pass_through() -> Actions {
-        Actions::new()
-            .appends_with("{dir}/../slot", "slot taken\n")
-            .execs(&Exec::call_arguments())
+    /// How often a step has written a run log here.
+    fn logs(f: &Fixture) -> usize {
+        std::fs::read_dir(f.dir.path().join("run-logs/gen-x")).map_or(0, |d| d.count())
     }
 
     fn argv() -> Vec<String> {
@@ -419,20 +418,20 @@ mod real {
     }
 
     #[test]
-    fn a_heavy_entry_takes_the_slot_and_builds_in_its_workspaces_kept_folder_with_no_job_number_of_ours() {
-        let f = fixture(pass_through());
-        let real = Real::with(&f.repo, env(&f), Vec::new());
+    fn a_check_is_a_step_with_a_run_log_and_builds_in_its_workspaces_kept_folder_with_no_job_number_of_ours() {
+        let f = fixture(Actions::new());
+        let real = runner(&f, &f.repo, env(&f), Vec::new());
         let ran = real.run(
             &f.repo,
             &argv(),
             Duration::from_secs(20),
             &Spec {
-                heavy: true,
+                id: "x",
                 workspace: "apps/dyno/app/src-tauri",
             },
         );
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
-        assert!(f.dir.path().join("slot").is_file(), "the fake heavy ran first");
+        assert_eq!(logs(&f), 1, "its run log");
         let c = calls(&f);
         let want = real.target_dir("apps/dyno/app/src-tauri").unwrap();
         assert!(
@@ -457,14 +456,14 @@ mod real {
     /// worktree always gets the same folder (so its builds stay warm).
     #[test]
     fn the_build_folder_is_per_worktree_and_stable_for_one_worktree() {
-        let f = fixture(pass_through());
+        let f = fixture(Actions::new());
         let a = f.dir.path().join("wt/alpha");
         let b = f.dir.path().join("wt/beta");
         let c = f.dir.path().join("other/alpha");
         for d in [&a, &b, &c] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let dir = |root: &std::path::Path| Real::with(root, env(&f), Vec::new()).target_dir("crates").unwrap();
+        let dir = |root: &std::path::Path| runner(&f, root, env(&f), Vec::new()).target_dir("crates").unwrap();
         assert_eq!(dir(&a), dir(&a), "the same worktree, the same folder");
         assert_ne!(dir(&a), dir(&b), "two worktrees, two folders");
         assert_ne!(dir(&a), dir(&c), "the same folder name in another place is another worktree");
@@ -475,8 +474,8 @@ mod real {
     /// finds it once the worktree is gone (ER-51; `docs/kept-folders.toml`, entry `gen-check`).
     #[test]
     fn the_worktrees_build_folder_has_an_owner_record_that_names_the_worktree() {
-        let f = fixture(pass_through());
-        let real = Real::with(&f.repo, env(&f), Vec::new());
+        let f = fixture(Actions::new());
+        let real = runner(&f, &f.repo, env(&f), Vec::new());
         let dir = real.target_dir("crates").unwrap();
         let folder = dir.parent().unwrap();
         let rec = crate::disk::record::read(folder)
@@ -496,122 +495,86 @@ mod real {
         );
     }
 
-    /// The fake takes `run gen -- <command>` and records what it was given before the command.
-    fn recording_slot(f: &Fixture) -> HashMap<String, String> {
-        let mut e = env(f);
-        let t = f.dir.path().join("bin/fake-run").display().to_string();
-        e.insert("PADDOCK_STAND_IN_RUN".into(), format!("{t} run gen --"));
-        e
-    }
-
     fn spec() -> Spec<'static> {
         Spec {
-            heavy: true,
+            id: "x",
             workspace: "crates",
         }
     }
 
+    /// One that prints without end is stopped, and nothing is read out of the part that is kept.
+    #[cfg(unix)]
     #[test]
-    fn a_fast_entry_skips_the_slot_but_gets_the_same_bounds_and_the_callers_job_count_wins() {
-        let f = fixture(pass_through());
+    fn a_check_that_prints_more_than_is_kept_is_ended() {
+        let f = fixture(Actions::new());
+        let real = runner(&f, &f.repo, env(&f), Vec::new());
+        let talks = ["/bin/sh", "-c", "exec yes"].map(String::from);
+        assert_eq!(real.run(&f.repo, &talks, Duration::from_secs(100), &spec()), Ran::OutputCap);
+    }
+
+    #[test]
+    fn the_callers_job_count_wins() {
+        let f = fixture(Actions::new());
         let mut e = env(&f);
         e.insert("CARGO_BUILD_JOBS".into(), "3".into());
-        let real = Real::with(&f.repo, e, Vec::new());
-        let ran = real.run(
-            &f.repo,
-            &argv(),
-            Duration::from_secs(20),
-            &Spec {
-                heavy: false,
-                workspace: ".",
-            },
-        );
+        let real = runner(&f, &f.repo, e, Vec::new());
+        let ran = real.run(&f.repo, &argv(), Duration::from_secs(20), &Spec { id: "x", workspace: "." });
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
-        assert!(!f.dir.path().join("slot").exists(), "a fast entry does not queue");
         let c = calls(&f);
         assert!(c.contains("jobs=3") && c.contains("gen-check/") && c.contains("/root"), "{c}");
         assert_eq!(Cost::Fast.name(), "fast");
     }
 
+    /// A check that runs longer than its guard is ended with everything it started, and is a timeout: never drift and never a pass.
     #[test]
-    fn a_heavy_that_ran_the_command_and_timed_out_later_is_a_plain_timeout() {
-        let f = fixture(
-            Actions::new()
-                .stderr("throttle: pre-push holds the lock (pid 9) at 10:00:00Z, waited 0s")
-                .sleeps(Duration::from_secs(30)),
-        );
-        let real = Real::with(&f.repo, env(&f), Vec::new());
-        let ran = real.run(
-            &f.repo,
-            &argv(),
-            Duration::from_secs(1),
-            &Spec {
-                heavy: true,
-                workspace: "crates",
+    fn a_check_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
+        let f = fixture(Actions::new().sleeps(Duration::from_secs(100)));
+        let real = runner(&f, &f.repo, env(&f), Vec::new());
+        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
+        assert!(!calls(&f).contains("metadata"), "it was ended in the middle");
+    }
+
+    /// What a check says is its verdict, also a code that `run` itself uses (80, 78); one that never started has none, and neither has one
+    /// that printed more than is kept.
+    #[test]
+    fn a_checks_own_end_is_its_verdict_and_a_missing_program_or_a_part_of_its_output_is_none() {
+        for own in [0, 3, 78, 80] {
+            let f = fixture(Actions::new().stdout("says").stderr("run limit: ").exit(own));
+            let ran = runner(&f, &f.repo, env(&f), Vec::new()).run(&f.repo, &argv(), Duration::from_secs(60), &spec());
+            let Ran::Exited { code, text, .. } = &ran else { panic!("{ran:?}") };
+            assert_eq!(*code, Some(own));
+            assert!(text.contains("says") && text.contains("run limit: "), "{text}");
+        }
+        let f = fixture(Actions::new());
+        let real = Real::with(&f.repo, env(&f), Vec::new(), Some(crate::run_step::around_in(f.dir.path())));
+        let gone = [f.dir.path().join("gone").display().to_string()];
+        let ran = real.run(&f.repo, &gone, Duration::from_secs(60), &spec());
+        assert!(matches!(&ran, Ran::Unavailable(why) if why.contains("gone")), "{ran:?}");
+        let over = paddock_run::runner::Over {
+            end: paddock_run::capture::RunEnd {
+                exit: 0,
+                seconds: 1.0,
+                hung: false,
+                class: None,
+                quiet_max_secs: None,
+                held_secs: None,
             },
-        );
-        assert_eq!(ran, Ran::TimedOut);
-    }
-
-    /// The guard is `run`'s to keep; the process bound is only its backstop, so a `run` that is slow to end does not make a timeout.
-    #[test]
-    fn the_guard_of_a_heavy_entry_is_the_limit_of_run() {
-        let f = fixture(
-            Actions::new()
-                .appends_with("{dir}/../run-args", "{args}\n")
-                .sleeps(Duration::from_secs(3))
-                .execs(&Exec::call_arguments().after("--")),
-        );
-        let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
-        let ran = real.run(&f.repo, &argv(), Duration::from_secs(1), &spec());
-        assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
-        let given = std::fs::read_to_string(f.dir.path().join("run-args")).unwrap();
-        assert!(given.contains("run --run-max 1 gen --"), "{given}");
-    }
-
-    /// The other side: a heavy generator that runs longer than its guard is ended by `run`'s run limit (exit 80) and is a timeout,
-    /// never drift and never a pass.
-    #[test]
-    fn a_heavy_entry_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
-        let f = fixture(
-            Actions::new()
-                .stderr("run: run limit: the command ran 1 s; ending it and everything it started")
-                .exit(80),
-        );
-        let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
-        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
-        // Positive control: the same status from a fast entry (no `run` in front of it) is the check's own exit.
-        let out = paddock_proc::Output {
-            outcome: paddock_proc::Outcome::Exited(exit_status(80)),
-            stdout: Vec::new(),
-            stderr: b"run: run limit: the command ran 1 s; ending it and everything it started\n".to_vec(),
-            truncated: false,
+            by: Some(paddock_run::launch::By::Itself),
+            why: "exit code 0".into(),
+            status: None,
+            log: None,
         };
-        assert!(matches!(ran_from(&out, false), Ran::Exited { code: Some(80), .. }));
-        assert_eq!(ran_from(&out, true), Ran::TimedOut);
-    }
-
-    /// A wrapper that is not our `run` cannot tell its wait from its run, so the guard bounds it from its start (as before).
-    #[test]
-    fn a_foreign_slot_wrapper_is_still_bounded_from_its_start() {
-        let f = fixture(Actions::new().sleeps(Duration::from_secs(30)).execs(&Exec::call_arguments()));
-        let real = Real::with(&f.repo, env(&f), Vec::new());
-        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
-    }
-
-    fn exit_status(code: i32) -> std::process::ExitStatus {
-        use std::os::unix::process::ExitStatusExt;
-        std::process::ExitStatus::from_raw(code << 8)
+        assert_eq!(ran_from(&over, "a part".into(), true), Ran::OutputCap);
     }
 
     #[test]
     fn no_build_root_or_one_inside_the_checkout_is_not_measured_rather_than_a_build_in_the_worktree() {
-        let f = fixture(pass_through());
+        let f = fixture(Actions::new());
         let mut e = env(&f);
         e.remove("PADDOCK_DEV_TARGET_DIR");
-        let real = Real::with(&f.repo, e.clone(), Vec::new());
+        let real = runner(&f, &f.repo, e.clone(), Vec::new());
         let spec = Spec {
-            heavy: false,
+            id: "x",
             workspace: "crates",
         };
         match real.run(&f.repo, &argv(), Duration::from_secs(5), &spec) {
@@ -624,7 +587,7 @@ mod real {
         // A default root that exists is used (the d7 root); one that does not is skipped.
         let d7 = f.dir.path().join("d7");
         std::fs::create_dir_all(&d7).unwrap();
-        let real = Real::with(&f.repo, e.clone(), vec![f.dir.path().join("missing"), d7.clone()]);
+        let real = runner(&f, &f.repo, e.clone(), vec![f.dir.path().join("missing"), d7.clone()]);
         let got = real.target_dir("crates").unwrap();
         assert!(got.starts_with(d7.join("gen-check")) && got.ends_with("crates"), "{got:?}");
         // A root under $HOME is refused, whether configured or one of the default roots.
@@ -633,19 +596,19 @@ mod real {
         let mut under = e.clone();
         under.insert("HOME".into(), home.display().to_string());
         under.insert("PADDOCK_DEV_TARGET_DIR".into(), home.join("builds").display().to_string());
-        let why = Real::with(&f.repo, under.clone(), Vec::new()).target_dir("crates").unwrap_err();
+        let why = runner(&f, &f.repo, under.clone(), Vec::new()).target_dir("crates").unwrap_err();
         assert!(
             why.contains("under your home folder") && why.contains("PADDOCK_DEV_TARGET_DIR"),
             "{why}"
         );
         under.remove("PADDOCK_DEV_TARGET_DIR");
-        let why = Real::with(&f.repo, under, vec![home.join("builds")])
+        let why = runner(&f, &f.repo, under, vec![home.join("builds")])
             .target_dir("crates")
             .unwrap_err();
         assert!(why.contains("under your home folder"), "{why}");
         // Configured inside the checkout: refused.
         e.insert("PADDOCK_DEV_TARGET_DIR".into(), f.repo.join("target").display().to_string());
-        let real = Real::with(&f.repo, e, Vec::new());
+        let real = runner(&f, &f.repo, e, Vec::new());
         assert!(real.target_dir("crates").unwrap_err().contains("inside the checkout"));
         assert!(calls(&f).is_empty());
     }
@@ -654,7 +617,7 @@ mod real {
     #[test]
     fn a_build_root_reached_through_a_link_into_the_home_is_refused_too() {
         // The one home guard (paddock_env::home_guard, shared with heavy) resolves links; a plain prefix test did not.
-        let f = fixture(pass_through());
+        let f = fixture(Actions::new());
         let home = f.dir.path().join("home");
         std::fs::create_dir_all(home.join("builds")).unwrap();
         let link = f.dir.path().join("looks-external");
@@ -662,31 +625,8 @@ mod real {
         let mut e = env(&f);
         e.insert("HOME".into(), home.display().to_string());
         e.insert("PADDOCK_DEV_TARGET_DIR".into(), link.display().to_string());
-        let why = Real::with(&f.repo, e, Vec::new()).target_dir("crates").unwrap_err();
+        let why = runner(&f, &f.repo, e, Vec::new()).target_dir("crates").unwrap_err();
         assert!(why.contains("under your home folder"), "{why}");
-    }
-
-    #[test]
-    fn run_refusing_to_start_is_not_the_checks_verdict() {
-        let f = fixture(
-            Actions::new()
-                .stderr("run: run 0.1.0 (macos) exit 0x0000004E: refused: the build folder is inside the home folder. Next: x")
-                .exit(78),
-        );
-        let real = Real::with(&f.repo, env(&f), Vec::new());
-        let ran = real.run(
-            &f.repo,
-            &argv(),
-            Duration::from_secs(5),
-            &Spec {
-                heavy: true,
-                workspace: "crates",
-            },
-        );
-        assert!(
-            matches!(ran, Ran::Unavailable(ref w) if w.contains("`run` did not start it")),
-            "{ran:?}"
-        );
     }
 }
 
@@ -763,8 +703,8 @@ struct Timed {
 impl Runner for Timed {
     fn run(&self, _dir: &Path, argv: &[String], limit: std::time::Duration, spec: &super::run::Spec) -> Ran {
         assert!(
-            spec.heavy && spec.workspace == "crates",
-            "both phases queue for the slot in the workspace's folder"
+            spec.id == "wire" && spec.workspace == "crates",
+            "both phases are steps of this entry in the workspace's folder"
         );
         self.started.lock().unwrap().push((argv.join(" "), limit));
         self.answers.get(&argv[2]).cloned().unwrap_or(Ran::exit(0, ""))

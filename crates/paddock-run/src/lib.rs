@@ -28,6 +28,5 @@ pub mod quiet;
 pub mod runner;
 pub mod safe;
 pub mod session;
-pub mod status;
 pub mod timefmt;
 pub mod userdb;

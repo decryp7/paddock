@@ -3,10 +3,10 @@
 mod clean;
 mod helpers;
 mod history;
+mod job;
 mod logging;
 mod machine;
 mod masking;
 mod programs;
 mod props;
 mod run;
-mod status;

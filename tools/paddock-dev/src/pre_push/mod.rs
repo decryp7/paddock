@@ -572,10 +572,7 @@ fn command_in(
         row_cap: ROW_CAP,
         state: state.clone(),
         // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
-        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
-            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
-            None
-        }),
+        around: crate::run_step::around(&root, &env),
     };
     let queue_stall = crate::run_step::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
@@ -827,8 +824,6 @@ fn command_in(
     }
     if let Some(table) = row_timings::table(&row_lines) {
         eprint!("pre-push: {table}");
-        // The record beside the gate logs (ER-27): best effort, a failed write never changes a verdict.
-        let _ = std::fs::write(real.logs.join("row-timings.tsv"), row_timings::tsv(&row_lines));
     }
     if let Some(r) = &reuse {
         let gone = r.evict();

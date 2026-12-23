@@ -30,9 +30,6 @@ pub const BUFFER: usize = 64 << 20;
 const STUCK: Duration = Duration::from_secs(10);
 /// How long the end of a run that was stopped waits for the disk at all.
 const AFTER_STOP: Duration = Duration::from_secs(2);
-/// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
-/// reads it through [`read_end_of`], never a line of the log text (ER-42).
-pub const END_FILE_VAR: &str = "DEVKIT_RUN_END_FILE";
 /// A file or folder name made of `[A-Za-z0-9._-]` only (anything else becomes `-`), at most `max` characters, never empty or a dot name.
 pub fn clean_name(s: &str, max: usize) -> String {
     let t: String = s
@@ -410,12 +407,6 @@ impl RunEnd {
         })
         .to_string()
     }
-}
-
-/// Writes the end record to the caller's own file `path` (it names that file as its log, so [`read_end_of`] reads it back). Best
-/// effort: a file that cannot be written leaves the caller with "not measured", never a failed run.
-pub fn write_end_file(path: &Path, end: &RunEnd) {
-    let _ = std::fs::write(path, format!("{}\n", end.record(path)));
 }
 
 /// The end of the run whose log is `log`, read from `tail` (the last [`END_TAIL_BYTES`] of its text, or all of it). Only the last
@@ -948,6 +939,11 @@ mod tests {
             read_end(&format!("{CHATTER}{line}\n"), &log_path()),
             Some(end.clone())
         );
+        // A reader of an older tree looks for the tool's former name, and an older log has only that.
+        let mut old: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(old["throttle"], END_KIND);
+        assert!(old.as_object_mut().unwrap().remove("run").is_some());
+        assert_eq!(read_end(&old.to_string(), &log_path()), Some(end.clone()));
         // Positive control: the same record with the hung state.
         let hung = RunEnd {
             hung: true,

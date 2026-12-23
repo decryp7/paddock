@@ -1,15 +1,38 @@
 //! Finding the real tool: the first match for the name along `PATH` that is not the shim itself (the rustup way).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// What identifies the running shim, so it is never found as the "real" tool.
+/// Names the fronts a call has come through already (their files, as a list like `PATH`). Two builds of the front are two files, and neither
+/// knows the other as itself: without this they start each other for ever.
+pub const PASSED_VAR: &str = "DEVKIT_FRONT_PASSED";
+
+/// What identifies the running shim and the ones before it, so none is found as the "real" tool.
 #[derive(Debug, Clone)]
 pub struct Own {
-    /// The running program's file ([`std::env::current_exe`]).
-    pub exe: PathBuf,
+    /// The program files of the fronts of this call: the running one ([`std::env::current_exe`]) first.
+    pub exes: Vec<PathBuf>,
     /// The folder the shim was started from when its path was explicit (`<dir>/cargo` and not a bare `cargo`).
     pub invoked_dir: Option<PathBuf>,
+}
+
+impl Own {
+    /// The running front `exe`, behind the ones that `passed` ([`PASSED_VAR`]) names.
+    pub fn new(exe: &Path, invoked_dir: Option<PathBuf>, passed: Option<&OsStr>) -> Own {
+        let mut exes = vec![paddock_env::winpath::real_or_given(exe)];
+        for p in passed.map(std::env::split_paths).into_iter().flatten() {
+            if !p.as_os_str().is_empty() && !exes.contains(&p) {
+                exes.push(p);
+            }
+        }
+        Own { exes, invoked_dir }
+    }
+
+    /// What the next front of this call is told in [`PASSED_VAR`].
+    pub fn passed(&self) -> OsString {
+        // A folder whose name holds the separator cannot stand on PATH, so none was found there.
+        std::env::join_paths(&self.exes).unwrap_or_default()
+    }
 }
 
 /// The file names a tool may have in a folder on this OS.
@@ -60,7 +83,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The real `tool`: the first runnable file with its name in a `path` folder that is neither the shim's own folder nor the shim itself.
+/// The real `tool`: the first runnable file with its name in a `path` folder that is neither the shim's own folder nor a shim of this call.
 /// `None` when there is none, which the caller says with the next step.
 pub fn find_real(tool: &str, path: &OsStr, own: &Own) -> Option<PathBuf> {
     let skip = own
@@ -79,7 +102,7 @@ pub fn find_real(tool: &str, path: &OsStr, own: &Own) -> Option<PathBuf> {
         }
         for n in names(tool) {
             let cand = dir.join(n);
-            if is_runnable(&cand) && !same_file(&cand, &own.exe) {
+            if is_runnable(&cand) && !own.exes.iter().any(|e| same_file(&cand, e)) {
                 return Some(cand);
             }
         }
@@ -112,10 +135,7 @@ mod tests {
         let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let want = exe_in(&real, "cargo");
-        let own = Own {
-            exe: me,
-            invoked_dir: Some(shims.clone()),
-        };
+        let own = Own::new(&me, Some(shims.clone()), None);
         assert_eq!(
             find_real("cargo", &joined(&[&shims, &real]), &own),
             Some(want)
@@ -131,10 +151,7 @@ mod tests {
         let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
         let want = exe_in(&real, "cargo");
-        let own = Own {
-            exe: me,
-            invoked_dir: None,
-        };
+        let own = Own::new(&me, None, None);
         assert_eq!(
             find_real("cargo", &joined(&[&shims, &real]), &own),
             Some(want)
@@ -148,10 +165,7 @@ mod tests {
         std::fs::create_dir_all(&shims).unwrap();
         let me = exe_in(t.path(), "run");
         symlink(&me, shims.join("cargo")).unwrap();
-        let own = Own {
-            exe: me,
-            invoked_dir: None,
-        };
+        let own = Own::new(&me, None, None);
         assert_eq!(find_real("cargo", &joined(&[&shims]), &own), None);
         // A file that is not executable is not a tool either.
         let plain = t.path().join("plain");

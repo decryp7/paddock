@@ -25,10 +25,8 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 pub(super) fn line(typed: &[String]) -> Flow {
     let env = crate::process_env::vars().collect();
     let cwd = std::env::current_dir().unwrap_or_default();
-    // A step that this tool started itself has asked already (`run_step::prefix`).
-    let asked = ["DEVKIT_RUN_ROW", paddock_run::runner::HELD_VAR]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some());
+    // A step that this tool started itself has asked already (`run_step::run`).
+    let asked = paddock_run::runner::held_value().is_some();
     if let Some(root) = (!asked).then(|| crate::run_step::top(&cwd)).flatten() {
         let _ = crate::disk::self_clean::on_heavy_step(&root, &env);
         let _ = crate::env_health::on_heavy_step(&root, &env);

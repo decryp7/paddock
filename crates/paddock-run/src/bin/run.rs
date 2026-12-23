@@ -5,12 +5,10 @@ fn main() {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Under a name nobody knows it is `run` too.
     let code = paddock_run::program::named(&argv).unwrap_or_else(|| {
-        let args: Vec<String> = argv
-            .iter()
-            .skip(1)
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        paddock_run::program::command_line(&args, &paddock_run::program::Around::default())
+        match paddock_run::program::words(&argv[1..]) {
+            Ok(args) => paddock_run::program::command_line(&args, &Default::default()),
+            Err(code) => code,
+        }
     });
     paddock_run::program::leave(code)
 }

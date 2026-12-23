@@ -165,6 +165,39 @@ fn no_real_tool_on_the_path_is_said_with_the_next_step_and_exit_127() {
     );
 }
 
+/// Two builds of the front in two folders, as an update leaves them: neither is the other's file, so each took the other for the real tool
+/// and they started each other for ever.
+#[test]
+fn two_builds_of_the_front_find_the_real_tool_past_each_other() {
+    let r = rig();
+    let older = r.w.path("older/cargo");
+    std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &older).unwrap();
+    let mut bytes = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&older)
+        .unwrap();
+    bytes.write_all(b"1").unwrap();
+    drop(bytes);
+    let fronts = format!("{}:{}", r.shims.display(), r.w.path("older").display());
+    let with_tool = format!("{fronts}:{}", r.w.path("real").display());
+    for env in [
+        &[("STAND_EXIT", "7")][..],
+        &[("STAND_EXIT", "7"), ("DEVKIT_FRONT", "off")],
+    ] {
+        let on = |path| [&[("PATH", path)], env].concat();
+        let (code, out, err) = r.run(&["build"], &on(&with_tool));
+        assert_eq!(code, 7, "{env:?}: {out}{err}");
+        assert_eq!(out.matches("real-cargo build").count(), 1, "{out}");
+        // Nothing but fronts: it ends, and says where it looked.
+        let (code, _, err) = r.run(&["build"], &on(&fronts));
+        assert_eq!(code, 127, "{env:?}: {err}");
+        for folder in fronts.split(':') {
+            assert!(err.contains(folder), "{folder}: {err}");
+        }
+    }
+}
+
 #[test]
 fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
     let r = rig();

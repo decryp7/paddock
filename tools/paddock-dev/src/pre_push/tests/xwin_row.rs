@@ -36,7 +36,7 @@ fn stand_in(d: &Path, env_ok: bool) -> (RealExec, paddock_testkit::Installed) {
         watchdog: Arc::new(crate::pre_push::watchdog::Never),
         row_cap: crate::run_step::ROW_CAP,
         state: d.join("state"),
-        test_tmp: None,
+        around: crate::run_step::around_in(d),
     };
     (ex, cargo)
 }

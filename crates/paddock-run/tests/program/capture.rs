@@ -372,3 +372,32 @@ fn without_a_copy_the_log_says_so_and_holds_none() {
     assert!(!logs[0].contains("the value is"), "{}", logs[0]);
     assert!(logs[0].contains("--no-copy"), "{}", logs[0]);
 }
+
+/// A run cleans the old days of the troubleshooting log beside its command, and only them.
+#[test]
+fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
+    let w = World::new();
+    let logs = w.root().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let (old, new, other) = (
+        logs.join("run.2020-01-01.log"),
+        logs.join("run.2020-01-02.log"),
+        logs.join("notes.txt"),
+    );
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(15 * 86_400);
+    for (file, is_old) in [(&old, true), (&new, false), (&other, true)] {
+        let f = std::fs::File::create(file).unwrap();
+        if is_old {
+            f.set_modified(long_ago).unwrap();
+        }
+    }
+    let (flag, out) = (w.flag(), w.path("out"));
+    let hold = run_with(
+        &w,
+        &hold_args("H", flag.to_str().unwrap(), out.to_str().unwrap()),
+    );
+    wait_until("the old day is gone", || !old.exists());
+    w.release();
+    assert_eq!(finish(hold).0, 0);
+    assert!(new.exists() && other.exists());
+}
