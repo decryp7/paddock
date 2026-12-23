@@ -42,10 +42,6 @@ id = "ui"
 folder = "ui"
 
 [[project]]
-id = "eslint"
-folder = "eslint"
-
-[[project]]
 id = "conformance"
 folder = "conformance"
 
@@ -147,10 +143,10 @@ files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
-# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular and Playwright config of the
+# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular config of the
 # tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
 name = "test-results-producer-configs"
-files = ["ui/angular.json", "ui/playwright.config.ts"]
+files = ["ui/angular.json"]
 reaches = ["project:paddock-dev"]
 adds = true
 
@@ -251,11 +247,6 @@ files = ["apps/shell-demo/README.md", "apps/workbench-demo/README.md"]
 reaches = ["project:tools"]
 
 [[input]]
-name = "lint-wiring"
-files = ["apps/*/app/eslint*.js", "apps/*/app/eslint*.cjs", "apps/*/app/eslint*.mjs", "apps/*/app/eslint-suppressions.json", "apps/*/app/angular.json", "apps/*/app/package.json", "apps/*/paddock.ci.json", "ui/eslint*.js", "ui/eslint*.cjs", "ui/eslint*.mjs", "ui/eslint-suppressions.json", "ui/angular.json", "ui/package.json", "ui/paddock.ci.json"]
-reaches = ["owner", "project:eslint"]
-
-[[input]]
 name = "conformance-config"
 files = ["/paddock.conformance.json", "/paddock.waivers.toml", "/.gitleaks.toml"]
 reaches = ["project:conformance"]
@@ -305,6 +296,14 @@ reaches = ["project:tools"]
 name = "c99-reads"
 files = ["apps/**/Cargo.toml", "apps/**/Cargo.lock", "crates/**/Cargo.toml", "crates/**/Cargo.lock", "apps/**/*.rs", "crates/**/*.rs", "apps/**/*.c", "crates/**/*.c", "apps/**/*.cc", "crates/**/*.cc", "apps/**/*.cpp", "crates/**/*.cpp", "apps/**/*.m", "crates/**/*.m", "apps/**/*.mm", "crates/**/*.mm", "apps/**/*.h", "crates/**/*.h", "apps/**/*.swift", "crates/**/*.swift", "**/app/src/**/*.ts", "**/ui/projects/**/*.ts", "**/src-tauri/capabilities/*.json", "paddock.ci.json", "conformance/src/**", "conformance/bin/**", ".cargo/config.toml", "/paddock.waivers.toml"]
 reaches = ["project:c99"]
+adds = true
+
+# A data file in an app's Cargo package that a kept spec of the page reads: a change to it (a renamed command) runs both halves of
+# the app, so the spec that compares the page with it runs (decision 938 of 2026-12-23).
+[[input]]
+name = "page-spec-reads"
+files = ["apps/*/app/src-tauri/dialog-contracts.json"]
+reaches = ["app:{1}"]
 adds = true
 
 [[input]]
@@ -421,12 +420,6 @@ reaches = ["apps"]
 adds = true
 
 [[input]]
-name = "e2e-guards"
-files = ["ui/projects/paddock-e2e/src/env.ts", "ui/projects/paddock-e2e/src/build-guard.ts"]
-reaches = ["apps"]
-adds = true
-
-[[input]]
 name = "notices"
 files = ["scripts/notices.sh", "templates/repo/about.toml", "conformance/src/notices/**"]
 reaches = ["apps"]
@@ -461,7 +454,7 @@ node = "none"
 
 [ci]
 setup_only = ["setup-rust", "build-jobs", "node-caches", "dev-tool-cache", "sccache-stats", "cache-report"]
-release_actions = ["tauri-bundle", "bundle-app", "publish-release", "macos-verify", "keychain", "strip-signing-keys"]
+release_actions = ["tauri-bundle", "publish-release", "macos-verify", "keychain", "strip-signing-keys"]
 # A check a release job runs (a `run:` step: the release preflight, a conformance check) is a gate of the release: the app's smoke
 # set and these contract phases, never the installers; the steps that use a release action build them (rule 54 narrowed, user
 # decision 2026-11-23).

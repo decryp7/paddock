@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: ./.gitea/actions/setup-rust
-      - if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true'
+      - if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
         run: npm ci
       - if: needs.plan.outputs.icons == 'true'
         run: ./dev ci run icons tests
@@ -98,14 +98,13 @@ fn leg(pairs: &[(&str, &str)]) -> Leg {
 }
 
 #[test]
-fn the_project_output_table_is_the_planners_eight() {
+fn the_project_output_table_is_the_planners_seven() {
     let names: Vec<&str> = PROJECT_OUTPUTS.iter().map(|(n, _, _)| *n).collect();
     assert_eq!(
         names,
         [
             "crates",
             "ui",
-            "eslint",
             "conformance",
             "c99",
             "tools",
@@ -114,7 +113,7 @@ fn the_project_output_table_is_the_planners_eight() {
         ]
     );
     assert_eq!(
-        PROJECT_OUTPUTS[7],
+        PROJECT_OUTPUTS[6],
         ("paddock_dev", "paddock-dev", "paddockDev")
     );
 }
@@ -145,10 +144,7 @@ fn a_job_without_a_name_is_named_by_its_id() {
 #[test]
 fn projects_are_the_plan_outputs_the_job_and_its_step_conditions_read() {
     let m = built();
-    assert_eq!(
-        m.job("ui").unwrap().projects,
-        set(&["ui", "eslint", "icons"])
-    );
+    assert_eq!(m.job("ui").unwrap().projects, set(&["ui", "icons"]));
     assert_eq!(m.job("e2e").unwrap().projects, set(&["ui"]));
     assert_eq!(m.job("crate").unwrap().projects, set(&["crates"]));
     assert_eq!(m.job("app").unwrap().projects, set(&[APPS_PROJECT]));

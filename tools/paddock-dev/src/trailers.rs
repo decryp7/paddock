@@ -231,6 +231,26 @@ pub fn path_reason<'m>(message: &'m str, key: &str, path: &str) -> Option<&'m st
         })
 }
 
+/// Branches used only for a measurement. [`measurement_refusal`] keeps them out of `land` and `merge`; the push hook gives them the fast rows only
+/// (`pre_push::push_shape::SCRATCH_PREFIXES`).
+pub const MEASURE_PREFIX: &str = "refs/heads/measure/";
+
+/// Why `name` cannot land or join a train, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
+/// branch or ref as a person or a merge writes it: `measure/x`, `origin/measure/x`, `refs/heads/measure/x` or `sync/measure/x/<sha>`.
+pub fn measurement_refusal(name: &str) -> Option<String> {
+    let mut rest = name;
+    for lead in ["refs/heads/", "refs/remotes/", "origin/", "trial/", "sync/"] {
+        rest = rest.strip_prefix(lead).unwrap_or(rest);
+    }
+    let measure = MEASURE_PREFIX.trim_start_matches("refs/heads/");
+    rest.starts_with(measure).then(|| {
+        format!(
+            "{name} is a measurement branch ({measure}*): it was pushed with the quick checks only and never lands. \
+             Next step: put the work on a branch of another name and push that, which runs its checks."
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

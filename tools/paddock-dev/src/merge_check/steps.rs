@@ -119,6 +119,11 @@ pub(super) fn check(req: &Request) -> Result<Checked, CliError> {
                     }),
                 );
             }
+            if let [_, member] = merge.parents.as_slice()
+                && let Some(why) = crate::trailers::measurement_refusal(&member_branch(&root, &merge, member))
+            {
+                return Err(CliError::new(Exit::Findings, format!("::error::merge check: {why}")));
+            }
             if let (Some(file), false) = (&req.write_reverted, found.is_empty()) {
                 steps.push("write-reverted", Some(write_reverted_step(&git, &merge, &found, file)));
             }

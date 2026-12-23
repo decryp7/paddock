@@ -473,7 +473,7 @@ test('acquire sweeps the socket folders of jobs that were killed before their re
   assert.ok(existsSync(a.exported().PADDOCK_SOCKET_BASE), 'this job\'s own is made');
 });
 
-test('the declared port blocks never overlap each other or an end-to-end port, for every slot up to the default PADDOCK_CI_SLOTS', () => {
+test('the declared port blocks never overlap each other, for every slot up to the default PADDOCK_CI_SLOTS', () => {
   // The default number of slots: from the shell script's text, and for the Rust port from `slots` itself (no PADDOCK_CI_SLOTS set).
   const slots = RUST
     ? Number(isolation(['slots'], { PATH: '/usr/bin:/bin' }).stdout.trim())
@@ -487,22 +487,7 @@ test('the declared port blocks never overlap each other or an end-to-end port, f
   for (const [name, base, width, stride] of blocks) {
     for (let n = 1; n <= slots; n += 1) for (let i = 0; i < Number(width); i += 1) take(Number(base) + (n - 1) * Number(stride) + i, `${name} s${n}`);
   }
-  // Every app's end-to-end ports (paddock.ci.json) and the workflows' fixed ports.
-  for (const app of spawnSync('git', ['ls-files', 'apps/*/paddock.ci.json'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
-    const c = JSON.parse(read(join(PADDOCK, app)));
-    for (const line of [...(c.e2e ?? []), ...(c.e2eWebkit ?? [])]) {
-      const range = /PORT=\$\(\((\d+) \+ E2E_INDEX\)\)/.exec(line);
-      if (range) for (let i = 1; i <= (c.e2eShards ?? 1); i += 1) take(Number(range[1]) + i, `${app} shard ${i}`);
-      for (const m of line.matchAll(/PORT=(\d+)/g)) take(Number(m[1]), app);
-    }
-  }
-  for (const f of ['ci.yml', 'debrief.yml']) {
-    for (const m of read(join(WORKFLOWS, f)).matchAll(/^\s*\w*PORT: (.+)$/gm)) {
-      for (const n of m[1].matchAll(/['"](\d{4})['"]/g)) take(Number(n[1]), `${f} ${m[0].trim()}`);
-      for (const n of m[1].matchAll(/"(\d{3})\$\{\{ matrix\.shard \}\}"/g)) for (const sh of [1, 2]) take(Number(`${n[1]}${sh}`), `${f} shard ${sh}`);
-    }
-  }
-  assert.ok(used.size > slots * 4, `counted the ports (${used.size})`);
+  assert.ok(blocks.length > 0 && used.size >= slots * blocks.length, `counted the ports (${used.size})`);
 });
 
 // ---- The contract over every workflow: a host job takes a slot before any kept folder and gives it back last. ----

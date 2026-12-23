@@ -11,7 +11,6 @@ app/dist/
 app/.angular/
 app/coverage/
 app/test-results/
-app/playwright-report/
 *.tsbuildinfo
 .npm
 .eslintcache

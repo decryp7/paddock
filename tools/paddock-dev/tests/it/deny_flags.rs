@@ -13,14 +13,7 @@ const EXPRESSION: &str = "${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPA
 const WARN_ALL: &str = "--hide-inclusion-graph --warn vulnerability --warn unmaintained --warn unsound --warn notice --warn yanked";
 
 /// Workflows that run only on a release or tag, where a yanked crate must stay an error, and so keep the plain command.
-const RELEASE_ONLY: &[(&str, &str)] = &[
-    (".gitea/workflows/publish.yml", "publishes the shared packages from a `v*` tag"),
-    (".gitea/workflows/shell-demo-release.yml", "releases the Shell demo from its tag"),
-    (
-        ".gitea/workflows/workbench-demo-release.yml",
-        "releases the Workbench demo from its tag",
-    ),
-];
+const RELEASE_ONLY: &[(&str, &str)] = &[(".gitea/workflows/publish.yml", "publishes the shared packages from a `v*` tag")];
 
 fn root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())

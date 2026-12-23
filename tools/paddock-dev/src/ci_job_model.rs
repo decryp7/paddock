@@ -99,8 +99,6 @@ pub struct Shape {
     pub paddock_dev_legs: Vec<Value>,
     /// `apps`.
     pub apps: Vec<Value>,
-    /// `bundle_legs`.
-    pub bundles: Vec<Value>,
 }
 
 fn packages() -> Vec<String> {
@@ -112,11 +110,6 @@ fn packages() -> Vec<String> {
 
 fn app_leg(app: &str, os: &str, e2e_leg: &str) -> Value {
     json!({ "app": app, "os": os, "e2e_leg": e2e_leg })
-}
-
-/// A leg of the installer job (`plan_ci::bundle_legs`): the keys the job's name and the rerun read are `app` and `os`.
-fn bundle_leg(app: &str, os: &str) -> Value {
-    json!({ "app": app, "os": os, "bundles": "x", "sidecars": "" })
 }
 
 /// The legs the planner can emit, made by the planner's own functions where it has them ([`plan_ci::workspace_legs`],
@@ -142,25 +135,18 @@ pub fn shapes() -> Vec<Shape> {
             crate_legs: whole(),
             paddock_dev_legs: whole(),
             apps: apps_full(),
-            bundles: vec![
-                bundle_leg("x", "ubuntu-latest"),
-                bundle_leg("x", "windows-latest"),
-                bundle_leg("z", "macos-latest"),
-            ],
         },
         Shape {
             name: "Linux split into partitions",
             crate_legs: partitioned(),
             paddock_dev_legs: partitioned(),
             apps: apps_full(),
-            bundles: vec![bundle_leg("x", "ubuntu-latest")],
         },
         Shape {
             name: "no planned leg",
             crate_legs: Vec::new(),
             paddock_dev_legs: Vec::new(),
             apps: Vec::new(),
-            bundles: Vec::new(),
         },
     ];
     for os in plan_ci::OS_LEGS {
@@ -174,7 +160,6 @@ pub fn shapes() -> Vec<Shape> {
             crate_legs: one(),
             paddock_dev_legs: one(),
             apps: vec![app_leg("x", os, "")],
-            bundles: vec![bundle_leg("x", os)],
         });
     }
     out
@@ -186,7 +171,7 @@ fn all_outputs() -> Vec<(String, String)> {
         .iter()
         .map(|(output, _, _)| (output.to_string(), "true".to_string()))
         .collect();
-    for o in ["webkit", "any_app", "apps", "any_bundle"] {
+    for o in ["webkit", "any_app", "apps"] {
         out.push((o.to_string(), "true".to_string()));
     }
     out
@@ -269,7 +254,6 @@ fn names(model: &JobModel, out: &mut Vec<Finding>) {
             crate_legs: &shape.crate_legs,
             paddock_dev_legs: &shape.paddock_dev_legs,
             apps: &shape.apps,
-            bundles: &shape.bundles,
         };
         if let Err(e) = expected_of(model, &all_outputs(), &planned) {
             out.push(finding(

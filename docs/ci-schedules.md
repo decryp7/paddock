@@ -17,7 +17,7 @@ most one skipped night. When the Actions API cannot be read the run proceeds (fa
 `PLAN_LANDING_BASE`, each inactive app the diff reaches, so the counting `ci.yml` run tests it; rule 54 then needs only the installers
 (`gates=false`) for it, and `landing-held` holds that record because the run's declared scope names the app's legs (rule 54 (a4)).
 **While the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch), it switches on only the
-phase's apps (the demos); a product the train reaches is named `landing run: <app> is not switched on` and its legs run in the weekly
+phase's apps (none since 23 December 2026, when the demos left CI with the move to GPUI); a product the train reaches is named `landing run: <app> is not switched on` and its legs run in the weekly
 run while it is inactive, in the nightly while it is active (user decision 508, 2026-12-17; decision 892 of 2026-12-22). Removing the phase brings back the switch for every reached app.
 
 **A push to main reuses a green train run (ER-49, user, 2026-11-21).** `ci.yml` and `debrief.yml` ask `./dev ci reuse` first for a push
@@ -110,13 +110,12 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
   `inactive=true` and says "Inactive" in the job summary; a manual run's release verdict says NOT MEASURED and fails (exit 6, ER-33: no app job ran); a push only says so.
 - **The nightly reads the set too (user decision 892 of 2026-12-22, replacing "the nightly runs every app" of 2026-11-24).** A full check (a `schedule`
   event, or the `os_full` input of the nightly's manual run; `active_apps::planned_beside_active`) plans the foundation, the apps `docs/ci-active-apps.toml`
-  names and, while its `nightly_demos` is true or missing, the demo (reference) apps (the apps whose `paddock.ci.json` declares installers in a `bundle` block, `plan_ci::bundle_capable`; the end of the phase in [ci-rule54.toml](ci-rule54.toml) changes nothing here).
-  **With `nightly_demos = false` (decision 907 of 2026-12-22)** the nightly plans no demo leg and builds no demo installer, so a red demo leg can neither make a night red nor hold a landing, and the green-main guard reads the same setting at the run's commit. `true`, or the line taken out, brings them back. The demos' legs run in the weekly run and in a landing that reaches them, their installers in that landing and in their release workflows (the weekly run builds none).
-  The jobs that use a demo as test material of the shared packages stay in the nightly: the `ui` job, the reference apps' browser jobs (Chromium and WebKit, the only browser tests of the shared windows), the dialog commands and the window probe; a red spec there does hold a landing. Every other app is inactive there: no job, a `::notice::inactive:` line, `"inactive"` in the declared scope, never green. **A nightly is therefore
+  names. The demos left CI on 23 December 2026 (the move to GPUI): no night, week or landing builds or tests them. The `ui` job (tokens, contrast,
+  kept specs, library build, icons) and the window probe, which opens the shell demo's dialog frame in a real window, stay. Every other app is inactive there: no job, a `::notice::inactive:` line, `"inactive"` in the declared scope, never green. **A nightly is therefore
   complete for what it planned, never for an inactive app:** `./dev ci verdict --tag --app` says the run did not cover the app, and a landing base from a nightly is
   complete "for the rest, never for them" (the notice that exists). A release tag of an app still needs that app's own full run on the exact commit.
-  **The apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 20:30 UTC+8, `30 12 * * 0`; one call of ci.yml per app that is a leg of
-  ci.yml, the demos too, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
+  **The apps run once a week** in `.gitea/workflows/weekly-apps.yml` (Sunday 20:30 UTC+8, `30 12 * * 0`; one call of ci.yml per product app that is a leg of
+  ci.yml, which asks for the app by name with the nightly's scope; `contracts.rs` fails when an app is missing) and Debrief in debrief.yml's own
   weekly run (Sunday 08:03). Both give way to a landing as the other schedules do (`schedule-skip`; its 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks). A test failure that a shared change causes in an inactive app therefore shows up in the weekly run, at worst after two weeks. **The weekly workflow is a file of its
   own on purpose:** every reader of "the newest nightly" (the red-nightly guard and hold, the green-main guard, the base search, `ci fix-items --nightly`
   without `--run`) reads `nightly.yml` only (`nightly_hold::is_a_night`), so a weekly run, red or green, is never the newest nightly and never makes a night
@@ -217,7 +216,7 @@ tag's release job and the rehearsal download them, and a lost upload (cause 1 of
 night red (nightlies 9661, 9901, 10023). Decision 569: on a branch, a trial, a train, a push to main and in the nightly's workspace legs every
 `cargo deny` step runs with every advisory lint as a warning (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`); the `audit` job of nightly.yml
 (`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile (it fails the nightly only when the repository
-variable `PADDOCK_AUDIT_ENFORCE` is `1`, ER-41; the user sets it); a tag or release run (`publish.yml`, the demos' release workflows, a `PLAN_RELEASE` or tag
+variable `PADDOCK_AUDIT_ENFORCE` is `1`, ER-41; the user sets it); a tag or release run (`publish.yml`, a `PLAN_RELEASE` or tag
 ref) keeps every check strict, so an advisory blocks a tag; ci.yml's step for `tools/throttle` only warns, so a `throttle-v*` tag runs the strict
 `cargo deny check` for it in the `deny` job of throttle-release.yml, which `release` needs: a failed, skipped or cancelled check publishes nothing
 (tag.yml runs nothing of the tagged tree). A change that adds or updates a dependency with an advisory is red at once:

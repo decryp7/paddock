@@ -111,10 +111,6 @@ test('every app workflow of the tag gate declares its scope through `./dev ci sc
     const sinceRun = planCode(text(file)).some((l) => l.includes('PLAN_SINCE_RUN'));
     assert.equal(scopeProblem(planCode(text(file)), { file, app, sinceRun, }), null, file);
   }
-  assert.equal(scopeProblem(planCode(text('debrief.yml')), { file: 'debrief.yml', app: 'debrief', sinceRun: true, legs: 'e2e_shards' }), null);
-  // Positive control: without the --legs argument the same plan code is refused.
-  const noLegs = planCode(text('debrief.yml')).map((l) => l.replace(/ --legs .*$/, ''));
-  assert.match(scopeProblem(noLegs, { file: 'debrief.yml', app: 'debrief', sinceRun: true, legs: 'e2e_shards' }), /--legs/);
 });
 
 /**

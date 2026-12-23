@@ -51,7 +51,7 @@ const tracked = () => spawnSync('git', ['ls-files'], { cwd: PADDOCK, encoding: '
 
 test('every path and glob a lefthook command names exists, and node --test is given files, not folders', () => {
   const cmds = commands(readFileSync(join(PADDOCK, 'lefthook.yml'), 'utf8'));
-  assert.ok(cmds.length >= 10, `commands found (${cmds.length})`);
+  assert.ok(cmds.length >= 8, `commands found (${cmds.length})`);
   const files = tracked();
   assert.deepEqual(cmds.flatMap((c) => problems(c, files)), []);
 });
@@ -97,7 +97,7 @@ const preCommit = (text) => commands(/^pre-commit:\n((?: .*\n|\n)*)/m.exec(text)
 
 test('the pre-commit hook runs no cargo command: Clippy and builds belong to the pre-push gate', () => {
   const cmds = preCommit(readFileSync(join(PADDOCK, 'lefthook.yml'), 'utf8'));
-  assert.ok(cmds.length >= 10, `pre-commit commands found (${cmds.length})`);
+  assert.ok(cmds.length >= 7, `pre-commit commands found (${cmds.length})`);
   assert.deepEqual(cargoCommands(cmds), []);
 });
 

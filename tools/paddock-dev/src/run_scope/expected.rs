@@ -35,8 +35,6 @@ pub struct PlannedLegs<'a> {
     pub paddock_dev_legs: &'a [Value],
     /// `apps`.
     pub apps: &'a [Value],
-    /// `bundle_legs`: the installer legs of the apps the run owes them (rule 54, user decision 784 (e)).
-    pub bundles: &'a [Value],
 }
 
 /// The job model of a workflow text with the declared projects of the inputs file text.
@@ -200,7 +198,6 @@ fn legs_of(job: &Job, planned: &PlannedLegs) -> Result<Vec<Leg>, String> {
                 ("crate", "crate_legs") => planned.crate_legs,
                 ("paddock-dev", "paddock_dev_legs") => planned.paddock_dev_legs,
                 ("app", "apps") => planned.apps,
-                ("bundle", "bundle_legs") => planned.bundles,
                 _ => return Err(format!("job {} has planned legs `{output}` that the planner does not name", job.id)),
             };
             legs.iter().map(text_leg).collect()
@@ -274,7 +271,6 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
         .collect();
     out.push(("webkit".into(), webkit.to_string()));
     out.push(("any_app".into(), (!ran.apps.is_empty()).to_string()));
-    out.push(("any_bundle".into(), "false".to_string()));
     out
 }
 
@@ -338,39 +334,6 @@ mod tests {
 
     fn jobs_of(map: &ExpectedMap) -> BTreeSet<&str> {
         map.values().map(|e| e.job.as_str()).collect()
-    }
-
-    #[test]
-    fn a_ui_run_that_selected_no_reference_app_job_does_not_expect_one() {
-        // Run 9167's shape: the UI ran (a train's full run) but the plan emitted `webkit=false`, so the reference-app jobs are skipped.
-        let map = expected_of(
-            &model(),
-            &outs(&[
-                ("ui", "true"),
-                ("eslint", "true"),
-                ("icons", "true"),
-                ("conformance", "true"),
-                ("webkit", "false"),
-            ]),
-            &PlannedLegs::default(),
-        )
-        .unwrap();
-        let jobs = jobs_of(&map);
-        assert!(jobs.contains("ui") && jobs.contains("conformance"), "{jobs:?}");
-        assert!(!jobs.contains("e2e") && !jobs.contains("e2e-webkit"), "{jobs:?}");
-    }
-
-    #[test]
-    fn a_webkit_run_expects_the_reference_app_jobs_with_their_shards() {
-        let map = expected_of(&model(), &outs(&[("ui", "true"), ("webkit", "true")]), &PlannedLegs::default()).unwrap();
-        assert!(
-            map.contains_key("reference apps (shard 1/2)") && map.contains_key("reference apps (shard 2/2)"),
-            "{map:?}"
-        );
-        assert!(jobs_of(&map).contains("e2e-webkit"), "{map:?}");
-        // Positive control: without a UI the reference-app jobs are not expected even when WebKit is wanted.
-        let no_ui = expected_of(&model(), &outs(&[("ui", "false"), ("webkit", "true")]), &PlannedLegs::default()).unwrap();
-        assert!(!jobs_of(&no_ui).contains("e2e"), "{no_ui:?}");
     }
 
     #[test]
@@ -511,12 +474,19 @@ mod tests {
 
     #[test]
     fn a_job_with_a_static_matrix_is_expected_once_per_shard() {
-        let map = expected_of(&model(), &test_outputs(&ran(&["e2e"])), &PlannedLegs::default()).unwrap();
+        // ci.yml has no static matrix of its own (the reference-app shards went with decision 938): one is added to the real file.
+        let yaml = format!(
+            "{}{}",
+            include_str!("../../../../.gitea/workflows/ci.yml"),
+            "\n  sharded:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    name: sharded (shard ${{ matrix.shard }}/2)\n    strategy:\n      matrix:\n        shard: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+        );
+        let model = load_model_from(&yaml, include_str!("../../../../docs/repo-graph.toml")).unwrap();
+        let map = expected_of(&model, &test_outputs(&ran(&["sharded", "ui"])), &PlannedLegs::default()).unwrap();
         assert!(
-            map.contains_key("reference apps (shard 1/2)") && map.contains_key("reference apps (shard 2/2)"),
+            map.contains_key("sharded (shard 1/2)") && map.contains_key("sharded (shard 2/2)"),
             "{map:?}"
         );
-        assert_eq!(map["reference apps (shard 2/2)"].leg["shard"], "2");
+        assert_eq!(map["sharded (shard 2/2)"].leg["shard"], "2");
     }
 
     #[test]

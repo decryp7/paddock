@@ -115,21 +115,6 @@ fn a_guard_refuses_and_stops_the_dispatch_and_an_override_is_logged() {
     assert!(!String::from_utf8(log).unwrap().contains("::"));
 }
 
-#[test]
-fn the_demos_are_the_apps_whose_contract_declares_installers() {
-    let dir = tempfile::tempdir().unwrap();
-    for (app, contract) in [
-        ("a-demo", r#"{"cargo": ["x"], "bundle": {}}"#),
-        ("a-product", r#"{"cargo": ["x"]}"#),
-    ] {
-        std::fs::create_dir_all(dir.path().join("apps").join(app)).unwrap();
-        std::fs::write(dir.path().join("apps").join(app).join("paddock.ci.json"), contract).unwrap();
-    }
-    assert_eq!(demos_in(dir.path()), Ok(["a-demo".to_string()].into()));
-    std::fs::write(dir.path().join("apps/a-product/paddock.ci.json"), "{").unwrap();
-    assert!(demos_in(dir.path()).is_err(), "an unreadable contract is no answer");
-}
-
 fn job(id: u64, name: &str, conclusion: &str) -> Value {
     json!({"id": id, "name": name, "conclusion": conclusion, "status": "completed", "runner_id": 1,
            "started_at": "2026-11-24T01:00:00Z", "completed_at": "2026-11-24T01:10:00Z",
@@ -433,15 +418,6 @@ fn a_trial_after_a_red_trial_is_its_failed_only_round_until_a_round_is_green() {
     going.finished = false;
     assert_eq!(trial_round(&[going, run(20, member(), OLD, "failure")]), Some(20));
 }
-
-/// "Declares installers" stands for "is a demo" (`plan_ci::declares_bundle`): this names the set, so a product that gets a `bundle` block does
-/// not become a demo unseen (it would leave the nightly's and the guard's answers with the demos).
-#[test]
-fn the_live_demos_are_the_two_reference_apps() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(demos_in(&root), Ok(["shell-demo", "workbench-demo"].map(String::from).into()));
-}
-
 /// Decision 932 of 2026-12-23 (five landings of 22 December, red runs 11585, 11612, 11614, 11652, 11655, each printed "would refuse"):
 /// `./dev land` skips the failed-only round when the head differs from the red run's commit only by merges of main, so the guard must let
 /// that full run go, by the same function. Positive control: a commit of the branch's own after the red run is still refused.

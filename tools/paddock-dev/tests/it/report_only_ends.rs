@@ -19,40 +19,6 @@ fn is_report_only_line(l: &str) -> bool {
         || t == "Mode::Shadow"
 }
 
-/// Report-only things that leave with `chore/remove-browser-tests` (the browser tests and ESLint go; user, 23 December 2026), named here so
-/// the scan above does not pretend they are covered: each is a file the scan does not read (`eslint/`, `.gitea/workflows/debrief.yml`).
-/// The list only shrinks: a path that is gone from the tree must be deleted from it (the test below fails on it), and nothing is added.
-const LEAVES_WITH_REMOVE_BROWSER_TESTS: &[(&str, &str)] = &[
-    (
-        "eslint/src/bulk.cjs",
-        "the `paddock/no-backend-call-in-loop` switch (PADDOCK_BULK_LINT)",
-    ),
-    (
-        "eslint/src/rules/no-navigator-platform.cjs",
-        "`paddock/no-navigator-platform`, report-only like it",
-    ),
-    (
-        "eslint/src/rules/e2e-transient-wait.cjs",
-        "`paddock/e2e-transient-wait` (PADDOCK_E2E_TRANSIENT_LINT)",
-    ),
-    ("eslint/bin/lint-report.cjs", "the report step of those rules"),
-    (
-        ".gitea/workflows/debrief.yml",
-        "Debrief's `npm run lint:report` step (DEBRIEF_LINT_REPORT=1)",
-    ),
-];
-
-#[test]
-fn the_report_only_things_that_leave_with_the_browser_tests_are_still_there_or_off_the_list() {
-    let root = repo_root();
-    let gone: Vec<String> = LEAVES_WITH_REMOVE_BROWSER_TESTS
-        .iter()
-        .filter(|(p, _)| !root.join(p).exists())
-        .map(|(p, what)| format!("{p} ({what}) is gone: delete its line from LEAVES_WITH_REMOVE_BROWSER_TESTS"))
-        .collect();
-    assert!(gone.is_empty(), "{}", gone.join("\n"));
-}
-
 /// Every marker is acceptable, every report-only line has one above it, and the scan sees markers at all.
 #[test]
 fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by_design() {

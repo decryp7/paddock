@@ -256,7 +256,7 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
     }
     assert_eq!(
         with.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
     );
 }
 
@@ -954,6 +954,8 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
     let want: BTreeSet<String> = configs()
         .into_iter()
         .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("cargo").is_some())
+        // The demos left CI with the move to GPUI (23 December 2026): their source and contract stay, no schedule tests them.
+        .filter(|(name, _)| !["shell-demo", "workbench-demo"].contains(&name.as_str()))
         .map(|(name, _)| name)
         .collect();
     assert_eq!(

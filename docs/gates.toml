@@ -147,14 +147,6 @@ owner = "ADR 0060 WP-7"
 since = 2026-11-08
 approved = "coordinator"
 
-[[level]]
-id = "ui:check:dialog-commands"
-level = "nightly"
-reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
 [[not_gated]]
 id = "action:conformance"
 reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
@@ -472,6 +464,26 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C137"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: no e2e spec or e2e kit is left to import"
+
+[[retired]]
+id = "C139"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: no e2e spec and no e2e lint block is left, so there is no exception list to hold"
+
+[[retired]]
+id = "C140"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: the ESLint rule whose opt-outs it counted is removed"
+
+[[retired]]
+id = "C156"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: no axe scan is left to hold still"
+
+[[retired]]
 id = "C28"
 commit = "4c18ea5c1"
 moved_to = "nothing: no CI line ran it for any app; the baseline files stay a review rule and `paddock-conformance sync` still shows and repairs them until WP-16 ports it"
@@ -484,7 +496,7 @@ moved_to = "nothing: no CI line ran it; `paddock-i18n build --check --no-extract
 [[retired]]
 id = "C33"
 commit = "4c18ea5c1"
-moved_to = "nothing: no CI line ran it; the axe and keyboard specs themselves are the gate in each app's e2e job"
+moved_to = "nothing: no CI line ran it; the axe and keyboard specs were the gate in each app's e2e job until decision 938 of 2026-12-23 removed them"
 
 [[retired]]
 id = "C51"
@@ -579,7 +591,7 @@ moved_to = "nothing: rule 79 (read declared data through its accessor) stays a r
 [[retired]]
 id = "C133"
 commit = "036ae3a44"
-moved_to = "the ESLint rule paddock/e2e-pinned-clock (eslint/src/rules/e2e-pinned-clock.cjs) keeps the pinned-clock imports and pages; a reason on an opt-out and waits over an empty set stay review rules (its report-only phase found two opt-outs without a reason beside them, no defect)"
+moved_to = "an ESLint rule of the e2e files; ESLint and the browser tests were removed (decision 938), so nothing keeps it now"
 
 [[retired]]
 id = "C144"
@@ -598,3 +610,18 @@ owner = "ER-21 class: a fixture builds its git repository once per test (trial::
 since = 2026-11-26
 approved = "user"
 
+[[not_gated]]
+id = "C07"
+apps = ["shell-demo", "workbench-demo"]
+reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
+owner = "ADR 0060 WP-6"
+since = 2026-12-23
+approved = "user"
+
+[[not_gated]]
+id = "C08"
+apps = ["shell-demo", "workbench-demo"]
+reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
+owner = "ADR 0060 WP-6"
+since = 2026-12-23
+approved = "user"

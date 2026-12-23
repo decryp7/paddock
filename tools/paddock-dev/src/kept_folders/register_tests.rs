@@ -21,12 +21,7 @@ pub const RUST_MARKERS: &[&str] = &[
 ];
 
 /// Words that name a kept folder's root in scripts and the `dev` wrapper (comment lines are skipped).
-pub const TEXT_MARKERS: &[&str] = &[
-    "PADDOCK_DEV_TARGET_DIR",
-    "SCCACHE_DIR",
-    "PADDOCK_DEV_HOME",
-    "PADDOCK_PLAYWRIGHT_BROWSERS",
-];
+pub const TEXT_MARKERS: &[&str] = &["PADDOCK_DEV_TARGET_DIR", "SCCACHE_DIR", "PADDOCK_DEV_HOME"];
 
 /// One declared kept folder.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -259,17 +259,6 @@ eviction = "the whole folder is cleared at the start of a job that finds it over
 sites = []
 
 [[entry]]
-id = "playwright-browsers"
-path = "<PADDOCK_PLAYWRIGHT_BROWSERS or ~/Library/Caches/paddock-ci/ms-playwright> (macOS CI runners only; the boot disk, never the work volume)"
-shared_by = "every CI job of the Mac runner (conformance/ci/playwright-browsers.sh, the one place that installs Playwright's browsers)"
-key = "Playwright's own revision folders (one build per browser and revision), so jobs of different Playwright versions never meet each other's build"
-lock = "Playwright's own directory lock for an install (it holds it for the whole install); a build is immutable once installed, and the job then signs it and runs it from the same folder"
-owner = "conformance/ci/playwright-browsers.sh (Playwright installs, tools/mac-ci-signing.sh signs)"
-cap = "one build per browser revision in use (a few hundred MiB each); the volume check of the runner (ci isolation) refuses a job when the boot disk is full"
-eviction = "Playwright's own: `playwright install` removes the builds no installed Playwright uses"
-sites = ["conformance/ci/playwright-browsers.sh"]
-
-[[entry]]
 id = "trial-clone"
 path = "<dev-targets>/trials/{merge,trusted,clone.lock}"
 shared_by = "every agent's `ci dispatch --trial`, `merge sync-member` and `ci trial-prune`, and the parked queue"
@@ -359,7 +348,7 @@ sites = []
 
 [[entry]]
 id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh)"
+path = "apps/<app>/src-tauri/target, <repo>/target (tools/bootstrap.sh)"
 shared_by = "the one checkout the script runs in"
 key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
 lock = "cargo's own lock; one script run at a time per checkout"

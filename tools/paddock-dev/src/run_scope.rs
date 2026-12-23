@@ -7,10 +7,8 @@
 //! Producers: `./dev plan --ci` for ci.yml ([`ci_scope`]), `./dev ci scope` for the app workflows ([`app_scope`]).
 //! The reader: [`read`] and [`Declared::complete`].
 
-mod bundles;
 mod expected;
 
-pub use bundles::{Bundles, Entry as BundleEntry};
 pub use expected::{
     Expected, ExpectedMap, Found, LEG_KEYS, PlannedLegs, app_expected, expected_of, load_model, load_model_from, lookup, lookup_entry,
     strip_caller,
@@ -141,10 +139,6 @@ pub struct Declared {
     pub reused: BTreeMap<String, Vec<String>>,
     /// The jobs the run should have, by display name, each with its workflow job and leg (empty for a run that ran nothing).
     pub expected: ExpectedMap,
-    /// The installers the run owes (rule 54, user decision 784 (e)): one entry per app the register wants built, due or not due, for the
-    /// commit the plan ran for. Written by the ci.yml plan only; a line without the key (an older producer, an app workflow's) has none,
-    /// and a landing then rests on no record of installers.
-    pub bundles: Option<Bundles>,
 }
 
 impl Declared {
@@ -177,9 +171,6 @@ impl Declared {
         }
         if !self.reused.is_empty() {
             v["reused"] = json!(self.reused);
-        }
-        if let Some(b) = &self.bundles {
-            v["bundles"] = b.json();
         }
         format!("{SCOPE_LINE}{v}")
     }
@@ -286,11 +277,6 @@ impl Declared {
             .iter()
             .flat_map(|(job, ts)| ts.iter().map(move |t| format!("{job}: reused {t}")))
             .collect()
-    }
-
-    /// This declaration with the record of the installers the run owes.
-    pub fn with_bundles(self, bundles: Option<Bundles>) -> Declared {
-        Declared { bundles, ..self }
     }
 
     /// This declaration with the apps its tree's active set left out.
@@ -401,10 +387,6 @@ fn parse(text: &str) -> Result<Declared, String> {
             other => return Err(format!("the scope line's inactive is {other}, not a list of apps")),
         },
         expected: parse_expected(&v["expected"])?,
-        bundles: match &v["bundles"] {
-            Value::Null => None,
-            other => Some(Bundles::parse(other)?),
-        },
         reused: match &v["reused"] {
             Value::Null => BTreeMap::new(),
             Value::Object(o) => o
@@ -461,8 +443,10 @@ pub fn scope_of(model: &JobModel, plan: &Value, legs: &[Value], webkit: bool, os
         .iter()
         .any(|l| l["ui"].as_bool() == Some(true) || l["e2e_leg"].as_str().is_some_and(|e| e.starts_with("e2e")));
     let ui = plan["ui"].as_bool() == Some(true) || ui_leg;
+    // A workflow with no job that reads the plan's `webkit` output has no browser tests, so there is no engine to declare.
+    let browsers = model.jobs.iter().any(|job| job.reads_webkit);
     let mut engines = BTreeSet::new();
-    if ui {
+    if ui && browsers {
         engines.insert("chromium".to_string());
         if webkit {
             engines.insert("webkit".to_string());
@@ -535,7 +519,6 @@ pub fn ci_scope(ran: Scope, rerun: bool, need: Scope, need_whole: bool) -> Decla
         inactive: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
-        bundles: None,
     }
 }
 
@@ -579,7 +562,6 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
         inactive: BTreeSet::new(),
         reused: BTreeMap::new(),
         expected: ExpectedMap::new(),
-        bundles: None,
     }
 }
 
@@ -703,10 +685,9 @@ mod tests {
     fn a_run_that_covers_every_job_engine_app_and_test_is_complete() {
         let d = declared(true, &["", ""]);
         assert_eq!(d.complete(), Ok(()), "{}", d.line());
-        // The scope has what it should: the crate jobs on each runner, both engines, the e2e WebKit leg.
+        // The scope has what it should: the crate jobs on each runner and no browser engine (decision 938: no browser job is left).
         assert!(d.need.jobs.contains("crate@macos-latest") && d.need.jobs.contains("ui"));
-        assert_eq!(d.need.engines, ["chromium", "webkit"].map(String::from).into());
-        assert!(d.need.apps.contains("dyno@ubuntu-latest:e2e-webkit"));
+        assert!(d.need.engines.is_empty(), "{:?}", d.need.engines);
     }
 
     #[test]
@@ -723,7 +704,7 @@ mod tests {
         assert_eq!(d.lands(), Ok(()));
         // Positive control: dropping a leg the need has still breaks it.
         let mut short = d.clone();
-        short.ran.apps.remove("dyno@ubuntu-latest:e2e-webkit");
+        short.ran.apps.remove("dyno@macos-latest");
         assert!(short.complete().is_err());
     }
 
@@ -805,43 +786,9 @@ mod tests {
         // A line that expects no jobs although the run ran some is not measured, never a pass (ER-33).
         let blind = Declared {
             expected: ExpectedMap::new(),
-            bundles: None,
             ..d
         };
         assert!(matches!(check_ran(&blind, &jobs), Err(RanProblem::Missing(m)) if m.contains("not measured")));
-    }
-
-    /// Rule 54, user decision 784 (e): the plan writes the installers it owes into the line, for the exact commit; a line without the
-    /// record (an older producer, a reused run, an app workflow) reads as none, and a malformed record is refused, never read as none.
-    #[test]
-    fn the_bundles_record_is_written_to_the_line_and_read_back_and_a_malformed_one_is_refused() {
-        let head = "0123456789abcdef0123456789abcdef01234567";
-        let record = Bundles {
-            head: head.into(),
-            apps: BTreeMap::from([("shell-demo".to_string(), BundleEntry::Due("its tauri.conf.json changed".into()))]),
-            note: String::new(),
-            none: String::new(),
-        };
-        let line = declared(true, &[]).with_bundles(Some(record.clone())).line();
-        assert!(
-            line.contains(r#""shell-demo":{"due":true,"why":"its tauri.conf.json changed"}"#),
-            "{line}"
-        );
-        assert!(line.contains(&format!(r#""head":"{head}""#)), "{line}");
-        assert_eq!(read(&line).unwrap().unwrap().bundles, Some(record));
-        let plain = declared(true, &[]).line();
-        assert!(!plain.contains("bundles"), "{plain}");
-        assert_eq!(
-            read(&plain).unwrap().unwrap().bundles,
-            None,
-            "a line without the key holds no record"
-        );
-        assert!(
-            read_err(&line.replace(head, "main")).contains("head commit"),
-            "{}",
-            read_err(&line.replace(head, "main"))
-        );
-        assert!(read_err(&line.replace(r#""due":true"#, r#""due":"yes""#)).contains("bundles.apps.shell-demo"));
     }
 
     fn read_err(line: &str) -> String {
@@ -923,12 +870,13 @@ mod tests {
 
     #[test]
     fn a_run_missing_one_engine_is_not_complete_and_the_positive_control_with_it_is() {
-        // The D4 hole: a full run without WebKit. Without the engine the same run, in the same scope function, is incomplete.
-        let without = declared(false, &[]);
+        // The reader still holds an older declaration to its engines (the D4 hole: a full run without WebKit).
+        let mut without = declared(true, &[]);
+        without.need.engines.insert("webkit".into());
         let why = without.complete().unwrap_err();
         assert!(why.contains("engines webkit"), "{why}");
-        assert!(why.contains("dyno@ubuntu-latest:e2e-webkit"), "the missing leg is named too: {why}");
-        assert_eq!(declared(true, &[]).complete(), Ok(()));
+        without.ran.engines.insert("webkit".into());
+        assert_eq!(without.complete(), Ok(()));
     }
 
     #[test]
@@ -1016,7 +964,6 @@ mod tests {
             inactive: BTreeSet::new(),
             reused: BTreeMap::new(),
             expected: ExpectedMap::new(),
-            bundles: None,
         };
         assert!(nothing.complete().unwrap_err().contains("empty"));
     }
@@ -1088,12 +1035,12 @@ mod tests {
         let all = run_jobs(&d, "success");
         assert!(all.len() > 8, "a positive control: the declaration has jobs ({})", all.len());
         assert_eq!(check_ran(&d, &all), Ok(()));
-        // The WebKit job skipped (the plan's webkit output dropped): the run declared WebKit and did not run it.
+        // A declared job skipped: the run declared it and did not run it.
         let mut skipped = all.clone();
-        let webkit = skipped.iter_mut().find(|(n, _)| n.starts_with("reference apps in WebKit")).unwrap();
-        webkit.1 = JobOutcome::Skipped;
+        let conformance = skipped.iter_mut().find(|(n, _)| n.starts_with("conformance")).unwrap();
+        conformance.1 = JobOutcome::Skipped;
         assert!(
-            matches!(check_ran(&d, &skipped), Err(RanProblem::NotRun(m)) if m.contains("e2e-webkit")),
+            matches!(check_ran(&d, &skipped), Err(RanProblem::NotRun(m)) if m.contains("conformance")),
             "{:?}",
             check_ran(&d, &skipped)
         );
@@ -1105,12 +1052,8 @@ mod tests {
         going.iter_mut().find(|(n, _)| n == "crate (windows-latest)").unwrap().1 = JobOutcome::Unfinished;
         assert!(matches!(check_ran(&d, &going), Err(RanProblem::NotRun(m)) if m.contains("not finished")));
         // A declared job with no job of that name: the declaration cannot be checked.
-        let gone: Vec<_> = all
-            .iter()
-            .filter(|(n, _)| !n.starts_with("reference apps in WebKit"))
-            .cloned()
-            .collect();
-        assert!(matches!(check_ran(&d, &gone), Err(RanProblem::Missing(m)) if m.contains("e2e-webkit")));
+        let gone: Vec<_> = all.iter().filter(|(n, _)| !n.starts_with("conformance")).cloned().collect();
+        assert!(matches!(check_ran(&d, &gone), Err(RanProblem::Missing(m)) if m.contains("conformance")));
         let no_leg: Vec<_> = all
             .iter()
             .filter(|(n, _)| n != "app dyno (ubuntu-latest, e2e-webkit)")
@@ -1226,23 +1169,19 @@ mod tests {
     #[test]
     fn the_jobs_of_a_scope_come_from_the_job_model() {
         let plan = json!({"crates": true, "paddockDev": true, "ui": true});
-        let on = |webkit: bool| scope_of(&model(), &plan, &[], webkit, &os(), &[]).jobs;
-        let with = on(true);
+        let jobs = scope_of(&model(), &plan, &[], true, &os(), &[]).jobs;
         for os in os() {
             assert!(
-                with.contains(&format!("crate@{os}")) && with.contains(&format!("paddock-dev@{os}")),
-                "{with:?}"
+                jobs.contains(&format!("crate@{os}")) && jobs.contains(&format!("paddock-dev@{os}")),
+                "{jobs:?}"
             );
         }
-        // The reference-app jobs are the model's jobs that read the plan's `webkit` output; WebKit not wanted leaves them out.
-        assert!(with.contains("e2e") && with.contains("e2e-webkit"), "{with:?}");
-        let without = on(false);
         assert!(
-            !without.contains("e2e") && !without.contains("e2e-webkit") && without.contains("crate@macos-latest"),
-            "{without:?}"
+            jobs.contains("ui") && !jobs.contains("e2e") && !jobs.contains("e2e-webkit"),
+            "{jobs:?}"
         );
-        // Positive control: no UI reached, no reference-app jobs even when WebKit is wanted.
+        // Positive control: no UI reached, no ui job.
         let no_ui = scope_of(&model(), &json!({"crates": true}), &[], true, &os(), &[]).jobs;
-        assert!(!no_ui.contains("e2e") && no_ui.contains("crate@ubuntu-latest"), "{no_ui:?}");
+        assert!(!no_ui.contains("ui") && no_ui.contains("crate@ubuntu-latest"), "{no_ui:?}");
     }
 }

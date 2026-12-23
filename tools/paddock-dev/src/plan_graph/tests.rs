@@ -490,7 +490,6 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     for id in [
         "crates",
         "ui",
-        "eslint",
         "conformance",
         "c99",
         "tools",
@@ -507,7 +506,6 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
         "all",
         "crates",
         "ui",
-        "eslint",
         "conformance",
         "c99",
         "tools",

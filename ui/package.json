@@ -12,19 +12,14 @@
     "test:tokens": "vitest run --config vitest.tokens.config.ts",
     "gallery": "npm run build:css && ng serve gallery --port 4300",
     "gallery:build": "npm run build:css && ng build gallery",
-    "screenshots": "SCREENSHOTS=1 playwright test --project=screenshots",
-    "build:e2e": "node scripts/build-e2e.mjs",
     "shell-demo": "npm run build:css && ng serve shell-demo --port 4301",
     "shell-demo:build": "npm run build:css && ng build shell-demo",
     "workbench-demo": "npm run build:css && ng serve workbench-demo --port 4302",
     "workbench-demo:build": "npm run build:css && ng build workbench-demo",
-    "test:scripts": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test ../scripts/*.test.mjs scripts/*.test.mjs projects/paddock-ui/bin/*.test.mjs projects/paddock-e2e/src/*.test.ts",
+    "test:scripts": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test ../scripts/*.test.mjs scripts/*.test.mjs projects/paddock-ui/bin/*.test.mjs",
     "i18n": "node projects/paddock-ui/bin/paddock-i18n.mjs build",
     "i18n:check": "node projects/paddock-ui/bin/paddock-i18n.mjs build --check",
-    "release": "../dev packages publish",
-    "lint": "eslint projects e2e --max-warnings 0",
-    "lint:report": "node ../eslint/bin/lint-report.cjs projects",
-    "check:dialog-commands": "node ../scripts/dialog-commands.mjs --contracts projects/shell-demo/src/app/generated/dialog-contracts.ts projects/paddock-ui/shell/about/generated/dialog-contracts.ts projects/paddock-ui/shell/channels/generated/dialog-contracts.ts projects/paddock-ui/shell/confirm/generated/dialog-contracts.ts projects/paddock-ui/shell/diagnostics/generated/dialog-contracts.ts projects/paddock-ui/shell/mcp/generated/dialog-contracts.ts projects/paddock-ui/shell/setup/generated/dialog-contracts.ts projects/paddock-ui/shell/storage/generated/dialog-contracts.ts --seen dialog-check/dialog-commands-seen.json --unexercised projects/shell-demo/dialog-commands-unexercised.json --baseline projects/shell-demo/dialog-commands-unexercised.count --visited dialog-check/dialogs-visited.json"
+    "release": "../dev packages publish"
   },
   "dependencies": {
     "@angular/cdk": "^22.2.4",
@@ -45,19 +40,12 @@
     "@angular/build": "^22.2.3",
     "@angular/cli": "^22.2.3",
     "@angular/compiler-cli": "^22.2.0",
-    "@axe-core/playwright": "^4.14.0",
-    "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.64.1",
     "@types/node": "^24.19.2",
-    "@vitest/coverage-v8": "^5.0.5",
-    "angular-eslint": "^22.6.0",
     "dockview": "8.6.0",
-    "eslint": "^10.13.0",
     "jsdom": "^30.1.3",
     "ng-packagr": "^22.2.4",
     "sass": "^1.106.0",
     "typescript": "~6.0.2",
-    "typescript-eslint": "^8.72.0",
     "vitest": "^5.0.5"
   }
 }

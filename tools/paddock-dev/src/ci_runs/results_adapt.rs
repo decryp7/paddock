@@ -1146,59 +1146,6 @@ mod tests {
         );
     }
 
-    /// The reporter writes below the runner's temp folder and the writer reads the same folder (`--runner-reports`): the folder name is the
-    /// one definition, and the TypeScript reporter, the action and `job-tmpdir` agree with it.
-    #[test]
-    fn the_playwright_reporters_folder_is_the_runner_temp_one_in_the_reporter_the_writer_and_the_action() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let folder = crate::ci_build_jobs::test_results_folder(std::path::Path::new("rt"));
-        let name = folder.file_name().unwrap().to_str().unwrap();
-        let reporter = std::fs::read_to_string(root.join("ui/projects/paddock-e2e/src/env.ts")).unwrap();
-        assert!(
-            reporter.contains("env['RUNNER_TEMP']") && reporter.contains(&format!("'{name}'")),
-            "the reporter writes to <RUNNER_TEMP>/{name}"
-        );
-        assert!(
-            !reporter.contains("env['PADDOCK_JOB_TEMP']"),
-            "no job temp folder is read by the reporter"
-        );
-        let action = std::fs::read_to_string(root.join(".gitea/actions/job-record/action.yml")).unwrap();
-        assert!(
-            action.contains("--runner-reports") && !action.contains("PADDOCK_JOB_TEMP"),
-            "the action asks the writer, with no path of its own"
-        );
-        let tmpdir = std::fs::read_to_string(root.join("conformance/ci/job-tmpdir.sh")).unwrap();
-        assert!(
-            !tmpdir.contains(".job-start\" ||"),
-            "job-tmpdir makes no marker of its own: the one is ci build-jobs'"
-        );
-        // The behaviour: a report in the folder is read, one elsewhere is not.
-        let tmp = tempfile::tempdir().unwrap();
-        let runner = tmp.path().join("runner-temp");
-        std::fs::create_dir_all(crate::ci_build_jobs::test_results_folder(&runner)).unwrap();
-        crate::ci_build_jobs::mark_job_start(runner.to_str()).unwrap();
-        let report = include_str!("../../tests/ci-runs/playwright-json-list.json");
-        std::fs::write(crate::ci_build_jobs::test_results_folder(&runner).join("playwright-7.json"), report).unwrap();
-        let args = |out: &str, on: bool| WriteArgs {
-            nextest: vec![],
-            playwright: vec![],
-            vitest: vec![],
-            dir: tmp.path().join(out),
-            job_name: None,
-            attempt: None,
-            newer_than: None,
-            since_job_start: true,
-            runner_reports: on,
-            discover: None,
-            build_folder: None,
-            output: None,
-        };
-        write_with(&args("on", true), Some(&runner)).unwrap();
-        assert!(tmp.path().join("on").join(RESULTS_FILE).exists(), "the reporter's file is read");
-        write_with(&args("off", false), Some(&runner)).unwrap();
-        assert!(!tmp.path().join("off").exists());
-    }
-
     /// Run 11391 (Windows, `tools/paddock-dev`): the build folder held no report, because nextest wrote `junit.xml` under the workspace's
     /// own `target/nextest/ci` (its log is `tests/ci-runs/run-11391-windows-collect.log`). The artifact must still get it, but only a report
     /// newer than the job's start, and never a guess between two.

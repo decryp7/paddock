@@ -39,14 +39,16 @@ fn credential_problems(doc: &Yaml) -> Vec<String> {
             "the job token's permissions are {allowed:?}; the job only reads the code (contents: read)"
         ));
     }
-    let found = crate::job_credentials::problems(doc, &crate::job_credentials::Shared::of_the_tree());
-    if found.jobs.len() != 1 {
-        p.push(format!(
-            "the credential check judged the jobs {:?}, not the one of this workflow",
-            found.jobs
-        ));
+    p.extend(crate::job_credentials::problems(doc, &crate::job_credentials::Shared::of_the_tree()).problems);
+    // The job runs no npm (the shared check no longer judges it), so the download credential is held to its own steps here.
+    let mut wide = Vec::new();
+    strings(&doc["env"], &mut wide);
+    for (_, job) in doc["jobs"].as_hash().cloned().unwrap_or_default() {
+        strings(&job["env"], &mut wide);
     }
-    p.extend(found.problems);
+    if wide.iter().any(|s| s.contains("BUILD_INPUTS_TOKEN")) {
+        p.push("every step sees BUILD_INPUTS_TOKEN".into());
+    }
     p
 }
 
@@ -76,14 +78,7 @@ fn problems(text: &str) -> Vec<String> {
         let mut all = Vec::new();
         strings(&job, &mut all);
         let env = &job["env"];
-        for (input, var) in [
-            ("workspace", "WORKSPACE"),
-            ("filter", "FILTER"),
-            ("stress", "STRESS"),
-            ("app", "APP"),
-            ("spec", "SPEC"),
-            ("project", "PROJECT"),
-        ] {
+        for (input, var) in [("workspace", "WORKSPACE"), ("filter", "FILTER"), ("stress", "STRESS")] {
             if env[var].as_str() != Some(&format!("${{{{ inputs.{input} }}}}")) {
                 p.push(format!("job env {var} is not the input {input}"));
             }
@@ -100,14 +95,6 @@ fn problems(text: &str) -> Vec<String> {
                     "step {:?} splices an expression into its script; pass it through env:",
                     s["name"].as_str().unwrap_or("?")
                 ));
-            }
-        }
-        for s in steps.iter().filter(|s| s["uses"].as_str() == Some("./.gitea/actions/setup-rust")) {
-            let browser = s["if"].as_str() != Some("inputs.app == ''");
-            let mut with = Vec::new();
-            strings(&s["with"], &mut with);
-            if browser && (s["with"]["sccache-backend"].as_str() != Some("local") || with.iter().any(|w| w.contains("s3"))) {
-                p.push("a browser run sets up the shared compile cache: use sccache-backend: local and pass no key of the store".into());
             }
         }
         let nextest: Vec<&str> = steps
@@ -135,30 +122,6 @@ fn problems(text: &str) -> Vec<String> {
                 }
             }
             other => p.push(format!("{} nextest lines; one runs the stress", other.len())),
-        }
-        let browser: Vec<(&str, &str)> = steps
-            .iter()
-            .filter_map(|s| Some((s["if"].as_str().unwrap_or_default(), s["run"].as_str()?)))
-            .flat_map(|(cond, run)| run.lines().map(move |l| (cond, l)))
-            .filter(|(_, l)| l.contains("ci browser-repeat"))
-            .collect();
-        match browser.as_slice() {
-            [(cond, line)] => {
-                for want in [
-                    "--app \"$APP\"",
-                    "--spec \"$SPEC\"",
-                    "--project \"$PROJECT\"",
-                    "--repeats \"$STRESS\"",
-                ] {
-                    if !line.contains(want) {
-                        p.push(format!("the browser-repeat line lacks {want}"));
-                    }
-                }
-                if !cond.contains("success()") || !cond.contains("inputs.app != ''") {
-                    p.push(format!("the browser step's condition {cond:?} is not a checked browser request"));
-                }
-            }
-            other => p.push(format!("{} browser-repeat lines; one repeats the browser test", other.len())),
         }
         let uploads: Vec<&Yaml> = steps
             .iter()
@@ -191,11 +154,6 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             real.replacen("-E \"$FILTER\"", "-E \"${{ inputs.filter }}\"", 1),
             "splices an expression",
         ),
-        (real.replacen("SPEC: ${{ inputs.spec }}", "SPEC: x", 1), "job env SPEC"),
-        (
-            real.replacen("--repeats \"$STRESS\"", "--repeats 1", 1),
-            "the browser-repeat line lacks",
-        ),
         (
             real.replacen(&format!("name: {ARTIFACT}"), "name: results", 1),
             "uploads the artifact",
@@ -215,43 +173,11 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
         ),
         (
             real.replacen(
-                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
-                "          ACTIONS_RUNTIME_TOKEN: ''\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n        run: npm ci",
+                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: |",
+                "          X: ''\n        run: |",
                 1,
             ),
-            "runs package code and gets BUILD_INPUTS_TOKEN",
-        ),
-        (
-            real.replacen(
-                "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci",
-                "          X: ''\n        run: npm ci",
-                1,
-            ),
-            "\"Install\" runs package code or comes after it and sees the runner's cache token",
-        ),
-        (
-            real.replacen("          ACTIONS_RUNTIME_TOKEN: ''\n        run: |", "          X: ''\n        run: |", 1),
             "the tests see the runner's cache token",
-        ),
-        (
-            real.replacen("          sccache-backend: local\n", "          sccache-backend: s3\n", 1),
-            "a browser run sets up the shared compile cache",
-        ),
-        (
-            real.replacen(
-                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
-                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app == ''\n",
-                1,
-            ),
-            "setup-rust makes ./dev without its download credential",
-        ),
-        (
-            real.replacen(
-                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n        env:\n          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n",
-                "      - uses: ./.gitea/actions/setup-rust\n        if: inputs.app != ''\n",
-                1,
-            ),
-            "setup-rust makes ./dev without its download credential",
         ),
     ];
     for (text, want) in cases {
@@ -515,90 +441,6 @@ fn the_results_step_reads_the_workspaces_nextest_folder_and_the_test_step_remove
     assert!(rm.is_some() && run.is_some() && rm < run, "{tests}");
 }
 
-/// The workflow's own check of its inputs (a run can be started by hand), run as the job runs it, against the tool's: both take and refuse
-/// the same browser requests.
-#[cfg(unix)]
-#[test]
-fn the_workflows_input_check_takes_and_refuses_the_browser_requests_the_tool_does() {
-    use paddock_dev::ci_runs::run_test::browser;
-    let script = step_script(&workflow(), Some("run-test"), "Check the inputs").unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    // per-item: each request is one start of the script under test
-    let taken = |os: &str, ws: &str, app: &str, spec: &str, project: &str, count: &str| {
-        let mut cmd = paddock_testkit::TestCommand::new("bash");
-        cmd.args(["-eo", "pipefail", "-c", &script]).current_dir(dir.path()).envs([
-            ("OS", os),
-            ("WORKSPACE", ws),
-            ("FILTER", ""),
-            ("APP", app),
-            ("SPEC", spec),
-            ("PROJECT", project),
-            ("STRESS", count),
-        ]);
-        let out = cmd.output().unwrap();
-        let said = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert_eq!(
-            out.status.success(),
-            !said.contains("::error::"),
-            "a refusal says why: {said} {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.status.success()
-    };
-    let good = ("dyno", "e2e/flows.spec.ts:743", "webkit");
-    assert!(taken("linux", "", good.0, good.1, good.2, "100"));
-    let requests = [
-        good,
-        ("shell-demo", "a.mjs:1", "gallery-webkit"),
-        ("", good.1, good.2),
-        ("../dyno", good.1, good.2),
-        ("-dyno", good.1, good.2),
-        ("dy/no", good.1, good.2),
-        ("dyno;id", good.1, good.2),
-        (good.0, "", good.2),
-        (good.0, "e2e/flows.spec.ts", good.2),
-        (good.0, "e2e/flows.spec.ts:", good.2),
-        (good.0, "e2e/flows.spec.ts:0", good.2),
-        (good.0, "e2e/flows.spec.ts:07", good.2),
-        (good.0, "e2e/flows.spec.ts:7x", good.2),
-        (good.0, "e2e/flows.spec.ts:7:8", good.2),
-        (good.0, "e2e/flows.md:7", good.2),
-        (good.0, "/e2e/flows.spec.ts:7", good.2),
-        (good.0, "e2e/../flows.spec.ts:7", good.2),
-        (good.0, "e2e//flows.spec.ts:7", good.2),
-        (good.0, "e2e/.x/flows.spec.ts:7", good.2),
-        (good.0, "e2e/-x.spec.ts:7", good.2),
-        (good.0, "--config=x.ts:7", good.2),
-        (good.0, "e2e/$(id).spec.ts:7", good.2),
-        (good.0, "e2e/a b.spec.ts:7", good.2),
-        (good.0, "e2e/a\nb.spec.ts:7", good.2),
-        (good.0, good.1, ""),
-        (good.0, good.1, "web kit"),
-        (good.0, good.1, "-x"),
-        (good.0, good.1, "*"),
-    ];
-    for (app, spec, project) in requests {
-        assert_eq!(
-            taken("linux", "", app, spec, project, "3"),
-            browser::parse(app, spec, project).is_ok(),
-            "{app:?} {spec:?} {project:?}"
-        );
-    }
-    let most = browser::MAX_REPEATS;
-    for (count, ok) in [
-        (most.to_string(), true),
-        ((most + 1).to_string(), false),
-        ("0".into(), false),
-        ("-1".into(), false),
-        ("3x".into(), false),
-        ("99999999999999999999".into(), false),
-    ] {
-        assert_eq!(taken("linux", "", good.0, good.1, good.2, &count), ok, "{count}");
-    }
-    assert!(!taken("macos", "", good.0, good.1, good.2, "3"), "no Playwright browser there");
-    assert!(!taken("linux", "crates", good.0, good.1, good.2, "3"), "both kinds at once");
-}
-
 /// What is wrong with the step that collects the nextest report for the artifact: it must go through `ci test-results collect --discover` (the one
 /// reader of where reports lie, `results_find`; nextest writes under the workspace's own `target/nextest` whatever the build folder is, run 11378),
 /// ask for a warning when the tests ran, and run only after the input check passed.
@@ -654,7 +496,7 @@ fn the_collect_step_goes_through_the_one_reader_after_the_input_check() {
             "cp \"$PADDOCK_BUILD_FOLDER/nextest/ci/junit.xml\" --discover",
         )
         .replace("--expect-report", "")
-        .replace("steps.inputs.outcome == 'success' && ", "");
+        .replace(" && steps.inputs.outcome == 'success'", "");
     let found = collect_problems(&old);
     assert_eq!(found.len(), 5, "{found:?}");
     // Each way the flag can silently never expand is found alone.
@@ -730,7 +572,7 @@ fn run_test_prepares_what_the_full_run_prepares_before_its_tests() {
     // job is healthy, never for an app's run, and for that one workspace (a changed folder or a dropped clause would be red here).
     assert_eq!(folder, "tools/paddock-dev", "the step prepares the tool's own workspace");
     assert_eq!(
-        guard, "${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' && inputs.workspace == 'tools/paddock-dev' }}",
+        guard, "${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.workspace == 'tools/paddock-dev' }}",
         "the whole condition of the step"
     );
     for action in PREPARATION {

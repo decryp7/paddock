@@ -27,8 +27,9 @@ pub(crate) struct Args {
     /// (`hostTests`), so a tag cannot rest on it (`ci verdict --tag`).
     #[arg(long, default_value = "false")]
     os_scoped: String,
-    /// The engines a full run tests, comma separated (a run that is not full tests the first only).
-    #[arg(long, default_value = "chromium")]
+    /// The browser engines a full run tests, comma separated (a run that is not full tests the first only). None since the browser
+    /// tests were removed (decision 938 of 2026-12-23).
+    #[arg(long, default_value = "")]
     full_engines: String,
     /// A matrix the plan job emits, `<plan output>=<JSON list of legs>` (`e2e_shards=[{"shard":1}]`), repeatable: the line's `expected`
     /// map renders the workflow's jobs over it. A planned matrix not given leaves its job out of the map (not measured).
@@ -56,9 +57,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         .filter(|e| !e.is_empty())
         .map(str::to_string)
         .collect();
-    if engines.is_empty() {
-        return Err(CliError::usage("--full-engines names no engine.").with_hint("Pass `chromium` or `chromium,webkit`."));
-    }
     let d = crate::run_scope::app_scope(
         &a.workflow,
         &a.app,

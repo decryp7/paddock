@@ -11,9 +11,51 @@ pub(super) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The repository's working tree as a [`Source`]: what the tests read (the command itself reads a commit, [`AtRev`]).
-pub(super) fn checkout() -> Checkout {
-    Checkout(repo_root())
+/// The demos' release workflows, contracts and the phase register as they were before the demos left CI (the move to GPUI,
+/// 23 December 2026). The recorded runs these tests replay are the demos', and rule 54's handling of an app with a release
+/// workflow and of a phase is tested on them; every other file is the repository's own.
+const DEMO_FILES: [&str; 5] = [
+    ".gitea/workflows/shell-demo-release.yml",
+    ".gitea/workflows/workbench-demo-release.yml",
+    "apps/shell-demo/paddock.ci.json",
+    "apps/workbench-demo/paddock.ci.json",
+    REGISTER,
+];
+
+/// Where a test reads `path`: the recorded demo file, or the repository's.
+pub(crate) fn source_path(path: &str) -> PathBuf {
+    if DEMO_FILES.contains(&path) {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path)
+    } else {
+        repo_root().join(path)
+    }
+}
+
+/// The repository's working tree with [`DEMO_FILES`] laid over it, as a [`Source`] (the command itself reads a commit, [`AtRev`]).
+pub(super) struct WithDemos;
+
+impl Source for WithDemos {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        if DEMO_FILES.contains(&path) {
+            std::fs::read_to_string(source_path(path))
+                .map(Some)
+                .map_err(|e| format!("{path}: {e}"))
+        } else {
+            Checkout(repo_root()).read(path)
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<String>, String> {
+        Checkout(repo_root()).apps()
+    }
+
+    fn describe(&self) -> String {
+        "the checkout with the recorded demo files".into()
+    }
+}
+
+pub(super) fn checkout() -> WithDemos {
+    WithDemos
 }
 
 pub(super) fn register() -> Register {
@@ -54,7 +96,7 @@ reason = "accepted for the test"
 
 #[test]
 fn the_repositorys_register_parses_and_starts_with_decision_226() {
-    let r = register();
+    let r = Register::read(&Checkout(repo_root())).expect("the repository's own register");
     assert_eq!(r.last, ["pitcrew"]);
     assert_eq!(r.accepted.len(), 1);
     assert_eq!((r.accepted[0].app.as_str(), r.accepted[0].decision), ("pitcrew", 226));
@@ -408,7 +450,6 @@ pub(super) fn target(app: &str, takes_gates: bool) -> (String, Target) {
             takes_bundles: false,
             proof: bundle_only(),
             own_workflow: false,
-            bundled: false,
         },
     )
 }
@@ -456,8 +497,8 @@ fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
 }
 
 #[test]
-fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gates_are_found() {
-    let release = release_workflows(&checkout()).unwrap();
+fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_found() {
+    let release = release_workflows(&Checkout(repo_root())).unwrap();
     for app in ["dyno", "pitcrew", "pitwall", "spotter"] {
         assert!(release[app].takes_gates, "{app} takes gates");
         assert_eq!(release[app].workflow, format!("{app}-release.yml"));
@@ -470,16 +511,9 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
         release["debrief"].takes_bundles && !release["debrief"].takes_gates,
         "debrief.yml takes bundles, not gates"
     );
-    // Decision 784 (e): the demos' installers are the counting run's `bundle` job, so their release workflows no longer take a `gates`
-    // input (a tag always runs the gates) and rule 54 asks nothing of them; read from the real workflows (ER-33).
-    for demo in ["shell-demo", "workbench-demo"] {
-        let t = &release[demo];
-        assert!(!t.takes_gates, "{demo} takes no gates input any more (decision 784 e)");
-        assert!(t.bundled, "{demo}: its contract declares a bundle block");
-    }
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
     );
     assert!(!release.contains_key("app"), "app-release.yml is the shared workflow, not an app");
     assert!(
@@ -847,7 +881,6 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         takes_bundles: false,
         proof: bundle_only(),
         own_workflow: false,
-        bundled: false,
     }];
     execute(&t, "throwaway/x", true, MAX, &mut s, &register(), &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
@@ -1081,22 +1114,20 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
 }
 
-/// At a real commit whose active-apps file names dyno: the demo is skipped (its installers are the counting run's bundle job, decision 784 e)
-/// and the active product is planned with its gates on (no counting run exists for this commit).
+/// At a real commit whose active-apps file names dyno: the active product is planned with its gates on (no counting run exists for
+/// this commit).
 #[test]
-fn at_a_tip_with_an_active_product_the_command_skips_the_demos_and_keeps_the_products_gates_on() {
+fn at_a_tip_with_an_active_product_the_command_keeps_its_gates_on() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
     for file in [
         "apps/dyno/paddock.ci.json",
-        "apps/shell-demo/paddock.ci.json",
         ".gitea/workflows/dyno-release.yml",
-        ".gitea/workflows/shell-demo-release.yml",
         "docs/ci-rule54.toml",
     ] {
         std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
-        std::fs::copy(repo_root().join(file), work.join(file)).unwrap();
+        std::fs::copy(source_path(file), work.join(file)).unwrap();
     }
     let active = active_text(crate::active_apps::TEST_FIXTURE, &["dyno".to_string()]).unwrap();
     std::fs::write(work.join(crate::active_apps::FILE), active).unwrap();
@@ -1119,11 +1150,6 @@ fn at_a_tip_with_an_active_product_the_command_skips_the_demos_and_keeps_the_pro
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
         String::from_utf8(out).unwrap()
     };
-    let demo = plan("shell-demo");
-    assert!(
-        demo.contains("shell-demo: skipped") && !demo.contains("shell-demo-release.yml"),
-        "{demo}"
-    );
     let product = plan("dyno");
     assert!(product.contains("dyno-release.yml gates=true"), "{product}");
 }
@@ -1139,7 +1165,6 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
         takes_bundles,
         proof: Proof::default(),
         own_workflow: false,
-        bundled: false,
     };
     let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
     assert_eq!(dispatch_inputs(&t(false, true), true), [pair("bundles", "true")]);
@@ -2001,19 +2026,23 @@ fn the_lost_disk_access_is_read_from_the_work_root_the_log_names_not_from_a_moun
 // ---- the foundation phase (user decision 431) ----
 
 #[test]
-fn the_repositorys_register_is_in_the_foundation_phase_with_the_two_demos() {
-    let p = register().phase.expect("decision 431 sets the phase");
+fn the_repositorys_register_is_in_the_foundation_phase_and_asks_no_app() {
+    let r = Register::read(&Checkout(repo_root())).expect("the repository's own register");
+    let p = r.phase.clone().expect("decision 431 sets the phase");
     assert_eq!((p.name.as_str(), p.decision, p.decided.as_str()), ("foundation", 431, "2026-12-16"));
-    assert_eq!(
-        p.apps.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["shell-demo", "workbench-demo"]
+    assert!(
+        p.apps.is_empty(),
+        "the demos left CI and the products stay the nightly's: {:?}",
+        p.apps
     );
+    let reached: BTreeSet<String> = ["debrief", "dyno"].iter().map(|a| a.to_string()).collect();
+    assert!(r.in_phase(&reached).0.is_empty());
 }
 
 #[test]
 fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_rule() {
     let bad = |extra: &str| {
-        let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+        let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
         let cut = base.find("phase = ").unwrap();
         Register::parse(&format!("{}{extra}", &base[..cut])).unwrap_err()
     };
@@ -2024,7 +2053,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
     assert!(bad("phase = \"foundation\"\nphase_apps = [\"a\"]\nphase_decided = \"2026-12-16\"\n").contains("phase_decision"));
     assert!(bad("phase_apps = [\"a\"]\n").contains("without `phase`"));
     // No phase at all asks the full rule 54.
-    let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+    let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
     let cut = base.find("# The foundation phase").unwrap();
     let end = base.find("\n[[accepted]]\n").unwrap();
     let full = Register::parse(&format!("{}{}", &base[..cut], &base[end..])).unwrap();
@@ -2150,7 +2179,7 @@ fn commit_register(dir: &Path, text: &str) -> String {
 #[test]
 fn no_member_trial_is_asked_only_while_the_phase_is_set_read_from_a_real_commit() {
     // User decision 432 (with the real git a sync-member and a member gate read the register through): the committed register decides.
-    let real = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
+    let real = std::fs::read_to_string(source_path(REGISTER)).unwrap();
     let on = tempfile::tempdir().unwrap();
     let tip = commit_register(on.path(), &real);
     let why = phase_trial_skip(on.path(), &tip).expect("the phase is set in the repository's register");

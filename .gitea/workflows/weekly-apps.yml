@@ -1,6 +1,6 @@
 # The weekly run of the apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
-# The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every app is tested here, the demos too (decision 907 of
-# 2026-12-22), once a week, with the nightly's scope (every package on every OS, WebKit): one call of ci.yml per app, which asks for the app by
+# The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every other app is tested here (the demos have no CI since 23 December 2026; decision 907 of
+# 2026-12-22), once a week, with the nightly's scope (every package on every OS): one call of ci.yml per app, which asks for the app by
 # name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (`ui` with its steps skipped,
 # the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief is not a leg of ci.yml: debrief.yml's own
 # schedule is its weekly full run.
@@ -13,7 +13,7 @@
 # A run of this workflow is not a complete run of anything a landing or a tag reads: it declares one app's legs and nothing of the foundation.
 #
 # Time: Sunday 20:30 UTC+8. The Windows legs are the ones the Proxmox backup (00:00-04:00) must not meet: they took 59 min one after another
-# in nightly 11599, so they end about 21:30 and have two more hours. The longest leg (Dyno's WebKit, Linux) took 53 min. It is clear of the
+# in nightly 11599, so they end about 21:30 and have two more hours. The longest leg of that run took 53 min. It is clear of the
 # nightly (05:30), debrief.yml's weekly run (08:03, up to 147 min) and Debrief's evening schedules (22:03 to
 # 23:13, which end at once while Debrief is inactive). It yields to a landing as the other schedules do (schedule-skip).
 
@@ -63,8 +63,7 @@ jobs:
         run: |
           if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
-  # One call per app that is a leg of ci.yml (a `cargo` contract), the demos too: they stay here while `nightly_demos` is on as well, so
-  # turning it on or off is one line and leaves none untested. Pacenotes and Sighter have no
+  # One call per app that is a leg of ci.yml (a `cargo` contract); the demos are left out (the move to GPUI, 23 December 2026). Pacenotes and Sighter have no
   # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/contracts.rs fails
   # when an app is missing here, so a new app cannot go unmeasured (ER-33).
   dyno:
@@ -74,7 +73,6 @@ jobs:
     uses: ./.gitea/workflows/ci.yml
     with:
       app: dyno
-      webkit: true
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -86,7 +84,6 @@ jobs:
     uses: ./.gitea/workflows/ci.yml
     with:
       app: pitcrew
-      webkit: true
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -98,7 +95,6 @@ jobs:
     uses: ./.gitea/workflows/ci.yml
     with:
       app: pitwall
-      webkit: true
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -110,31 +106,6 @@ jobs:
     uses: ./.gitea/workflows/ci.yml
     with:
       app: spotter
-      webkit: true
-      os_full: true
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-  shell-demo:
-    name: Shell demo
-    needs: [gate]
-    if: ${{ needs.gate.outputs.run == 'true' }}
-    uses: ./.gitea/workflows/ci.yml
-    with:
-      app: shell-demo
-      webkit: true
-      os_full: true
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-  workbench-demo:
-    name: Workbench demo
-    needs: [gate]
-    if: ${{ needs.gate.outputs.run == 'true' }}
-    uses: ./.gitea/workflows/ci.yml
-    with:
-      app: workbench-demo
-      webkit: true
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}

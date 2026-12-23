@@ -30,7 +30,7 @@
     },
     {
       "description": "Angular in every workspace in one PR: one Angular for the family (rule 39)",
-      "matchPackageNames": ["/^@angular/", "/^@angular-devkit/", "/^@schematics/angular$/", "ng-packagr", "angular-eslint", "/^@angular-eslint/", "/^@ngrx/"],
+      "matchPackageNames": ["/^@angular/", "/^@angular-devkit/", "/^@schematics/angular$/", "ng-packagr", "/^@ngrx/"],
       "groupName": "Angular",
       "groupSlug": "angular"
     },

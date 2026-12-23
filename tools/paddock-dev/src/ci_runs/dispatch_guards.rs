@@ -646,11 +646,6 @@ pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
         .is_some_and(|t| t.takes_input("since_run"))
 }
 
-/// The demos of the checkout at `root` ([`super::rule54::bundle_capable`], the one reader of the contracts for it).
-pub fn demos_in(root: &std::path::Path) -> Result<BTreeSet<String>, String> {
-    super::rule54::bundle_capable(&super::rule54::Checkout(root.to_path_buf()))
-}
-
 /// The apps of the checkout at `root` (`apps/<app>/paddock.ci.json`).
 pub fn apps_in(root: &std::path::Path) -> BTreeSet<String> {
     std::fs::read_dir(root.join("apps"))

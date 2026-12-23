@@ -61,7 +61,7 @@ pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, Stri
         if f.is_empty() {
             continue;
         }
-        let [_local_ref, local, remote_ref, remote] = f[..] else {
+        let [local_ref, local, remote_ref, remote] = f[..] else {
             return Some((
                 Exit::NotMeasured,
                 format!(
@@ -79,6 +79,9 @@ pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, Stri
                     "::error::pre-push: refused: this push deletes {MAIN_REF}; main changes only by a landing (a fast-forward of a landing-held commit). Next step: delete the branch you meant, not main."
                 ),
             ));
+        }
+        if let Some(why) = crate::trailers::measurement_refusal(local_ref) {
+            return Some((Exit::Findings, format!("::error::pre-push: refused: {why}")));
         }
         if !is_zero(remote) {
             match is_ancestor(root, remote, local) {
@@ -189,6 +192,19 @@ mod tests {
         let (_d, r, one, two, _) = repo();
         let got = check(&r, &line("refs/heads/main", &two, MAIN_REF, &one), &Fake(Landing::Landable));
         assert_eq!(got, None);
+    }
+
+    /// Decision 939: a measurement branch was pushed with the fast rows only and never lands, not even by `git push origin measure/x:main`.
+    #[test]
+    fn a_measurement_branch_is_not_pushed_to_main() {
+        let (_d, r, one, two, _) = repo();
+        let l = Fake(Landing::Landable);
+        let (exit, text) = check(&r, &line("refs/heads/measure/x", &two, MAIN_REF, &one), &l).expect("refused");
+        assert_eq!(exit, Exit::Findings);
+        assert!(text.contains("measurement branch") && text.contains("Next step"), "{text}");
+        assert!(text.starts_with("::error::pre-push: refused:") && !text.contains('\n'), "{text}");
+        // The control: the same commit from another ref may land.
+        assert_eq!(check(&r, &line("refs/heads/fix/x", &two, MAIN_REF, &one), &l), None);
     }
 
     #[test]

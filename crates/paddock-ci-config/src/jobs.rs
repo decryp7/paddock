@@ -13,10 +13,9 @@ pub type Leg = BTreeMap<String, String>;
 
 /// The ci.yml job outputs that say whether a project runs: (output name, project id, plan key). The one table: the planner writes
 /// them, and [`model`] reads a job's `if:` through it to know which project the job runs for.
-pub const PROJECT_OUTPUTS: [(&str, &str, &str); 8] = [
+pub const PROJECT_OUTPUTS: [(&str, &str, &str); 7] = [
     ("crates", "crates", "crates"),
     ("ui", "ui", "ui"),
-    ("eslint", "eslint", "eslint"),
     ("conformance", "conformance", "conformance"),
     ("c99", "c99", "c99"),
     ("tools", "tools", "tools"),

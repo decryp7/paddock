@@ -27,7 +27,7 @@
       "label": "UI: lint",
       "type": "shell",
       "command": "npm run lint",
-      "problemMatcher": ["$eslint-stylish"]
+      "problemMatcher": []
     }
   ]
 }

@@ -3,7 +3,7 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, repo_root, required, row, template};
+use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, required, row, source_path, template};
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use crate::queue::real::GitTrain;
@@ -112,7 +112,7 @@ fn registry_repo(active: &[&str]) -> tempfile::TempDir {
         ".gitea/workflows/dyno-release.yml",
         "docs/ci-rule54.toml",
     ] {
-        put(f, &std::fs::read_to_string(repo_root().join(f)).unwrap());
+        put(f, &std::fs::read_to_string(source_path(f)).unwrap());
     }
     let names: Vec<String> = active.iter().map(|a| a.to_string()).collect();
     put(
@@ -195,7 +195,6 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
             gates_legs: vec![],
         },
         own_workflow: false,
-        bundled: false,
     };
     let rows = execute(
         &[t(true), t(false)],
@@ -341,7 +340,7 @@ fn the_declaration_is_parsed_strictly() {
 fn every_release_apps_declared_jobs_exist_in_its_workflows() {
     let release = release_workflows(&checkout()).unwrap();
     assert!(!release.is_empty());
-    let read = |p: &str| std::fs::read_to_string(repo_root().join(".gitea/workflows").join(p)).unwrap();
+    let read = |p: &str| std::fs::read_to_string(source_path(&format!(".gitea/workflows/{p}"))).unwrap();
     for (app, t) in &release {
         let mut names: Vec<String> = Vec::new();
         for wf in [t.workflow.as_str(), "ci.yml", "app-release.yml"] {

@@ -56,21 +56,6 @@ test('a reused ci.yml run is declared by the planner: PLAN_REUSE reaches `./dev 
   }
 });
 
-// ADR 0113: the engines a run declares and the engines it runs are one value. The `e2e` and `e2e-webkit` jobs read the planner's `webkit` output,
-// which `./dev plan --ci` also uses for the declared engines, so a workflow expression cannot run WebKit when the scope says it did not,
-// or the reverse.
-test('the reference e2e jobs and the declared engines read the planner\'s one webkit value', () => {
-  const wf = loadWorkflow('ci.yml');
-  assert.match(String(wf.jobs.plan.outputs.webkit), /steps\.plan\.outputs\.webkit/, 'the plan job exposes the planner\'s webkit output');
-  for (const id of ['e2e-webkit', 'e2e']) {
-    const cond = String(wf.jobs[id].if);
-    assert.match(cond, /needs\.plan\.outputs\.webkit == 'true'/, id);
-    assert.doesNotMatch(cond, /inputs\.webkit|github\.ref/, `${id}: no second expression: the planner decides (plan_ci::wants_webkit)`);
-  }
-  // Positive control of the matcher: the old expression is refused.
-  assert.match("inputs.webkit == true || (github.event_name == 'push'", /inputs\.webkit|github\.ref/);
-});
-
 test('a reused debrief.yml run plans nothing: REUSE turns run off before it is written, and the scope call comes after', () => {
   const plan = jobText(text('debrief.yml'), 'plan');
   assert.match(plan, /if \[ "\$REUSE" = true \]; then\n\s+run=false/);

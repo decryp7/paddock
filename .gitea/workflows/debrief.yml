@@ -4,14 +4,14 @@
 # installers.
 #
 # Branch runs (a manual dispatch; there is no pull_request trigger: pull requests are the branch ledger, docs/plans/
-# merge-queue.md, and start no run) are the checks: Rust (Linux and macOS), plugin SDK, licences, frontend and the end-to-end tests in Chromium. A full run adds the real-app smoke tests on three OS, the installers and the end-to-end tests in WebKit
-# (Paddock rule 3: WebKit and the slow legs run on the combined result). Full runs are pushes to main, debrief-v* tags
+# merge-queue.md, and start no run) are the checks: Rust (Linux and macOS), plugin SDK, licences, frontend. A full run adds the real-app smoke tests on three OS and the installers (Paddock rule 3: the slow legs run on the
+# combined result). There are no browser tests (decision 938 of 2026-12-23; git keeps them at fec45d056d). Full runs are pushes to main, debrief-v* tags
 # (which also publish the Gitea release and the moving debrief-latest release the app's updater reads), the nightly run and
 # a manual run with `bundles: true` (the plan job's `full` output). A full run builds the installers only on a debrief-v* tag, a manual run
 # with `bundles: true`, or while Debrief is in release preparation (docs/ci-rule54.toml, user decisions 731 and 736; the plan's `installers`).
 #
 # Speed (Paddock lessons, "Test and build speed"): Linux jobs run in the paddock-ci image (Rust, nextest, Tauri's libraries,
-# Node, Playwright's browsers, Chrome for Testing and libduckdb baked in); every Rust job compiles through sccache on local
+# Node and libduckdb baked in); every Rust job compiles through sccache on local
 # disk (setup-rust: the job's lane or slot folder sccache-<slot>, below the /sccache mount in a container); host runners build from a
 # fixed checkout path (stable-workspace) into a kept build folder set as cargo configuration (the build-folder action),
 # never CARGO_TARGET_DIR, which sccache hashes; npm's and Angular's caches are kept (node-caches).
@@ -40,11 +40,11 @@ on:
   workflow_dispatch:
     inputs:
       bundles:
-        description: "Full run: also the installers, the real-app smoke tests and the end-to-end tests in WebKit"
+        description: "Full run: also the installers and the real-app smoke tests"
         type: boolean
         default: false
       since_run:
-        description: "Rerun only what failed in this finished debrief.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, the failed e2e shards, inside rust tests only the failed nextest tests and inside the frontend job only the failed vitest files (./dev plan --ci --app debrief; ER-10). A full run's failures need bundles: true too. A full run before landing catches the rest."
+        description: "Rerun only what failed in this finished debrief.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, inside rust tests only the failed nextest tests and inside the frontend job only the failed vitest files (./dev plan --ci --app debrief; ER-10). A full run's failures need bundles: true too. A full run before landing catches the rest."
         required: false
         default: ""
       dispatch_id:
@@ -98,7 +98,7 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       # A rerun of a run's failures (the since_run input; tools/paddock-dev/src/plan_since.rs): the jobs that rerun (empty
       # otherwise; each job's `if` reads an empty list as its own name), the nextest filter of a rust tests job narrowed to its
-      # failed tests, the failed vitest files of the frontend job, and the e2e shards (every shard unless a rerun names some).
+      # failed tests and the failed vitest files of the frontend job.
       rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}
       rust_test_filter: ${{ steps.plan.outputs.rust_test_filter }}
       rust_test_macos_filter: ${{ steps.plan.outputs.rust_test_macos_filter }}
@@ -107,10 +107,9 @@ jobs:
       host_packages_macos: ${{ steps.plan.outputs.host_packages_macos }}
       host_filter_macos: ${{ steps.plan.outputs.host_filter_macos }}
       frontend_include: ${{ steps.plan.outputs.frontend_include }}
-      e2e_shards: ${{ steps.plan.outputs.e2e_shards }}
       # Whether this run builds the installers (user decisions 731 and 736): a full run that is Debrief's release tag, a run while Debrief
       # is in release preparation (docs/ci-rule54.toml), or a manual run with `bundles: true`. A full run without them still runs the
-      # real-app smoke tests and WebKit.
+      # real-app smoke tests.
       installers: ${{ steps.installers.outputs.build }}
       full: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/debrief-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
     env:
@@ -198,7 +197,6 @@ jobs:
           if [ "$EVENT" = schedule ] && [ "$TRAIN_SKIP" = true ]; then
             run=false
           fi
-          grep -q '^e2e_shards=' "$GITHUB_OUTPUT" || echo 'e2e_shards=[{"shard":1},{"shard":2},{"shard":3},{"shard":4}]' >> "$GITHUB_OUTPUT"
           if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
             # Lightweight tags list the commit itself, annotated ones list the tag object and the peeled commit (^{}).
             tag=$(git ls-remote --tags origin 'refs/tags/debrief-v*' | awk -v sha="$SHA" '$1 == sha { sub("refs/tags/", "", $2); sub(/\^\{\}$/, "", $2); print $2; exit }')
@@ -219,7 +217,7 @@ jobs:
           # a tag then cannot rest on it (`ci verdict --tag`).
           os_scoped=false
           if [ -n "$(sed -n 's/^host_packages_macos=//p' "$GITHUB_OUTPUT")" ]; then os_scoped=true; fi
-          ./dev ci scope --workflow debrief.yml --app debrief --full "$PLAN_MODE_FULL" --run "$run" --since-run "$PLAN_SINCE_RUN" --os-scoped "$os_scoped" --full-engines chromium,webkit --legs "e2e_shards=$(sed -n 's/^e2e_shards=//p' "$GITHUB_OUTPUT" | tail -1)"
+          ./dev ci scope --workflow debrief.yml --app debrief --full "$PLAN_MODE_FULL" --run "$run" --since-run "$PLAN_SINCE_RUN" --os-scoped "$os_scoped"
 
       # The installers (user decisions 731 and 736): only on Debrief's release tag or while Debrief is in release preparation, read through
       # the register's one reader (`./dev ci installers-plan`), or when a manual run asks with `bundles: true`. A push to main or a
@@ -501,6 +499,13 @@ jobs:
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
 
       # A since_run rerun narrowed to the failed tests passes their nextest filter (the plan job's rust_test_macos_filter).
+      # The macOS smoke script's own tests: here, on every main run, since the smoke job runs for a fix release only.
+      - name: macOS smoke script tests
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: node --test scripts/ci/macos-smoke.test.mjs
+
       - name: Tests (workspace)
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
@@ -669,7 +674,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
@@ -792,14 +797,6 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: npm run lint
 
-      # The report-only ESLint rules (ER-41; eslint.config.js, DEBRIEF_LINT_REPORT=1): warnings in the log, until each rule's first
-      # green run makes it an error in `npm run lint`. C100 counts this line as the gate of `lint:report`.
-      - name: Lint (report-only rules)
-        if: needs.plan.outputs.frontend_include == ''
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm run lint:report
-
       # Needs the installed TypeScript (a type-checked call-graph walk), so it runs here and not with the other script tests.
       - name: Dialog command lint tests
         if: needs.plan.outputs.frontend_include == ''
@@ -841,17 +838,17 @@ jobs:
           if grep -qi 'duplicate' .i18n-check.log; then echo 'Duplicate i18n message ids (see above)'; exit 1; fi
           node scripts/i18n/build-locales.mjs --check .i18n-check/messages.xlf
 
-      # A since_run rerun narrowed to the failed spec files (frontend_include) runs only those, without coverage (the full
-      # run before landing measures it); the steps above passed in that run and are skipped.
+      # A since_run rerun narrowed to the failed spec files (frontend_include) runs only those; the steps above passed in that
+      # run and are skipped.
       - name: Frontend unit tests
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           RERUN_INCLUDE: ${{ needs.plan.outputs.frontend_include }}
         run: |
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks-ui.json"
-          args=(--coverage)
-          if [ -n "$RERUN_INCLUDE" ]; then args=(); for f in $RERUN_INCLUDE; do args+=(--include "$f"); done; fi
-          npx ng test --watch=false "${args[@]}"
+          args=()
+          if [ -n "$RERUN_INCLUDE" ]; then for f in $RERUN_INCLUDE; do args+=(--include "$f"); done; fi
+          npx ng test --watch=false ${args[@]+"${args[@]}"}
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --check "$RUNNER_TEMP/temp-leaks-ui.json"
 
       - uses: ./.gitea/actions/job-tmpdir
@@ -859,88 +856,18 @@ jobs:
         with:
           mode: remove
 
-  # Four shards that run at the same time, each with its own production build (Angular's cache kept per shard) and port.
-  # Playwright's Chromium and WebKit come with the image: nothing is downloaded. Branch and pull request runs test in
-  # Chromium only; full runs (main, tags, nightly, `bundles: true`) in Chromium and WebKit (Paddock rule 3).
-  e2e:
-    name: end-to-end (shard ${{ matrix.shard }}/4)
-    needs: [plan]
-    if: needs.plan.outputs.run == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e')
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every shard; a since_run rerun only the failed ones (the plan job writes all four otherwise). The `include` form of
-        # ci.yml's crate legs, proven on this Gitea.
-        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
-    env:
-      # Tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    defaults:
-      run:
-        working-directory: apps/debrief/app
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Playwright's workers are the config's own count (2 in Debrief's config); no share of the host is computed.
-      - uses: ./.gitea/actions/build-jobs
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-      - uses: ./.gitea/actions/node-caches
-        with:
-          angular-dir: apps/debrief/app
-          name: debrief-e2e-${{ matrix.shard }}
-
-      - name: Install
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: (cd ../../.. && npm ci)
-
-      # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
-      - name: Build the shared UI
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: (cd ../../.. && npm run build -w ui)
-
-      # One production build serves every project of this shard, under the Tauri CSP.
-      - name: Production build for the end-to-end tests
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npx ng build
-
-      - name: Frontend end-to-end tests
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-          CI: "true"
-          # Required by playwright.config.ts in CI (no default port, no reused server): one per shard, as jobs may share a host.
-          DEBRIEF_E2E_PORT: "435${{ matrix.shard }}"
-          DEBRIEF_E2E_PREBUILT: "1"
-        run: npx playwright test --shard=${{ matrix.shard }}/4 ${{ needs.plan.outputs.full != 'true' && '--project=chromium' || '' }}
-
-      - name: Upload Playwright report
-        if: failure()
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: playwright-report-${{ matrix.shard }}
-          path: apps/debrief/app/playwright-report
-          if-no-files-found: ignore
-
   # A few WebdriverIO smoke tests of the real app (engine + shell + production UI, no mock), through
   # tauri-driver: msedgedriver for WebView2 on Windows, WebKitWebDriver under Xvfb on Linux (both in place: the image's,
   # the host's). macOS has no WKWebView driver. Locally: see docs/testing-manual.md ("Smoke tests of the real app").
-  # Full runs only (main, debrief-v* tags, nightly, `bundles: true`), never on branch or pull request runs.
+  # For a Debrief fix release only (decision 938: Debrief is frozen): a debrief-v* tag or a manual run, never a push or the
+  # weekly run. It is the one test that starts the built app with its sidecars.
   tauri-smoke:
     name: real-app smoke (${{ matrix.os }})
     # After the bundle and the macOS Rust tests: the macOS leg's start-up benchmark is a timing gate and must not share the
     # runner with this run's heavy builds (debrief.yml 8007 measured 1.8x its budgets beside the LTO bundle job). A failed
     # bundle or test leg does not skip the smoke (!cancelled); a failed rust-lint still does.
     needs: [plan, rust-lint, bundle, rust-test-macos]
-    if: ${{ !cancelled() && needs.rust-lint.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["tauri-smoke"]'), 'tauri-smoke') }}
+    if: ${{ !cancelled() && needs.rust-lint.result == 'success' && needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["tauri-smoke"]'), 'tauri-smoke') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1137,7 +1064,6 @@ jobs:
         run: |
           app=$(find "$PADDOCK_BUILD_FOLDER/debug/bundle/macos" -maxdepth 1 -name '*.app'); app=${app%%$'\n'*}
           [ -d "$app" ] || { echo "::error::no debug .app was built"; exit 1; }
-          node --test scripts/ci/macos-smoke.test.mjs
           bash scripts/ci/macos-verify-bundle.sh "$app"
           bash scripts/ci/macos-smoke.sh "$app"
 
@@ -1591,7 +1517,7 @@ jobs:
   release:
     name: release
     if: needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/debrief-v')
-    needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, keychain]
+    needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, keychain]
     runs-on: ubuntu-latest
     # The release is written with RELEASE_TOKEN.
     permissions:
@@ -1602,6 +1528,10 @@ jobs:
       # A release job: ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
+      - name: Browser tests removed
+        working-directory: .
+        run: 'echo "::notice::debrief: browser tests removed 23 December (decision 938): this release is not tested in a browser"'
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -1656,8 +1586,8 @@ jobs:
   # while Debrief is not in release preparation, so each need is read by its own result, and the bundle only when the plan asked for it.
   nightly-mark:
     name: nightly-mark
-    needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, tauri-smoke, bundle]
-    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success' && needs.frontend.result == 'success' && needs.e2e.result == 'success' && needs.tauri-smoke.result == 'success' && (needs.bundle.result == 'success' || needs.plan.outputs.installers != 'true')
+    needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, bundle]
+    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success' && needs.frontend.result == 'success' && (needs.bundle.result == 'success' || needs.plan.outputs.installers != 'true')
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
