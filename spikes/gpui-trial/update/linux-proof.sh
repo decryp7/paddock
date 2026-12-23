@@ -40,7 +40,7 @@ build)
   TRIAL_DATA_ID=$id cargo build --locked --offline --manifest-path spikes/gpui-trial/app/Cargo.toml > "$work/new-build.log" 2>&1 || { tail -5 "$work/new-build.log"; not_measured "the new program did not build"; }
   program="$target/debug/paddock-trial"
   [ -x "$program" ] || not_measured "the new program's file was not found"
-  old_deb=$(ls "$out/old-refuse"/*.deb | head -n 1)
+  set -- "$out/old-refuse"/*.deb; old_deb=$1
   bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new/paddock-shell-demo_0.2.0_amd64.deb"
   DEPENDS="libc6, libxkbcommon-x11-0, libvulkan1" bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new-depends.deb"
   DEPENDS="libc6" RECOMMENDS="libxkbcommon-x11-0, libvulkan1" bash "$u/new-deb.sh" "$program" "$old_deb" "$out/new-recommends.deb"
@@ -52,15 +52,21 @@ build)
   bash "$u/make-latest.sh" "$out/new" 0.2.0 8099 || not_measured "latest.json was not written"
   mkdir -p "$out/srv/files"; cp "$out/new"/*.deb "$out/new"/*.sig "$out/srv/files/"; cp "$out/new"/*.AppImage "$out/srv/files/" 2> /dev/null || true
   cp "$out/new/latest.json" "$out/srv/latest.json"
+  # The same feed with a wrong signature on the deb (the AppImage's valid signature, which does not belong to the deb): must be refused.
+  mkdir -p "$out/srv-bad"; cp -r "$out/srv/files" "$out/srv-bad/files"
+  node -e 'const fs=require("fs"),f=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const p=f.platforms;const other=Object.values(p).find(e=>!e.url.endsWith(".deb"));if(!other){process.exit(3)}for(const e of Object.values(p))if(e.url.endsWith(".deb"))e.signature=other.signature;fs.writeFileSync(process.argv[2],JSON.stringify(f))' \
+    "$out/new/latest.json" "$out/srv-bad/latest.json" || say "NOT MEASURED: no second signature to plant a wrong one with"
   say "new side: $(ls "$out/new" | tr '\n' ' ')"
   ;;
 run)
-  for mode in "deb refuse" "deb pass" "appimage pass"; do
+  for mode in "deb refuse" "deb pass" "deb badsig" "appimage pass"; do
     set -- $mode
     export work out kind="$1"
-    case "$mode" in "deb refuse") from=old-refuse ;; "deb pass") from=old-pass ;; *) from=old-refuse ;; esac
+    case "$mode" in "deb refuse") from=old-refuse ;; "deb pass"|"deb badsig") from=old-pass ;; *) from=old-refuse ;; esac
+    feed=srv; [ "$2" = badsig ] && feed=srv-bad
+    [ -f "$out/$feed/latest.json" ] || { say "NOT MEASURED: $mode (no feed)"; continue; }
     rm -rf "$work/old"; mkdir -p "$work/old"; cp "$out/$from"/*."$([ "$1" = deb ] && echo deb || echo AppImage)" "$work/old/"
-    rm -rf "$work/srv"; cp -r "$out/srv" "$work/srv"
+    rm -rf "$work/srv"; cp -r "$out/$feed" "$work/srv"
     say "== $mode"
     bash "$u/run-linux.sh" "$1" "$2" || say "FAIL: $mode"
     [ "$1" = deb ] && { dpkg -r paddock-shell-demo > /dev/null 2>&1 || true; }

@@ -35,11 +35,12 @@ mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 APPIMAGE_EXTRACT_AND_RUN=1
 setsid dbus-run-session -- xvfb-run -a "$program" --update-now > "$work/old-run.log" 2>&1 & old=$!
 # The new program's first line: it makes trial.log in the data folder, which the old program never does. A real signal, with a limit.
-limit=240; [ "$mode" = refuse ] && limit=60
+limit=240; [ "$mode" != pass ] && limit=60
 for _ in $(seq $limit); do [ -s "$data/trial.log" ] && break; sleep 1; done
 sleep 2
-if [ "$mode" = refuse ]; then
+if [ "$mode" = refuse ] || [ "$mode" = badsig ]; then
   check "the old program refused the update (no new first line)" '[ ! -s "$data/trial.log" ]'
+  [ "$mode" != badsig ] || check "the old version is still installed (a wrong signature installed nothing)" 'dpkg -s paddock-shell-demo | grep -q "^Version: 0.1.0"'
   say "the refusal's message: $(grep -m1 -E 'update-now: FAILED|signature|Signature' "$work/old-run.log" "$data"/*.log 2> /dev/null | cut -c1-300)"
 else
   check "the new program wrote its first line" '[ -s "$data/trial.log" ]'

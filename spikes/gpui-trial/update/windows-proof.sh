@@ -28,16 +28,15 @@ build)
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$work/key/k")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
   node conformance/ci/tauri-tools.mjs install --bundles nsis --src-tauri apps/shell-demo/src-tauri > "$work/tools.log" 2>&1 || { tail -5 "$work/tools.log"; not_measured "the pinned NSIS tools were not installed"; }
   ( cd apps/shell-demo && npx tauri build --bundles nsis --config '{"bundle":{"useLocalToolsDir":true}}' ) > "$work/tauri.log" 2>&1 || { tail -20 "$work/tauri.log"; not_measured "the old program did not build"; }
-  old=$(ls "$target"/release/bundle/nsis/*-setup.exe | head -n 1)
+  set -- "$target"/release/bundle/nsis/*-setup.exe; old=$1
   cp "$old" "$work/old-setup.exe"
-  nsi=$(find "$target/release/nsis" -name installer.nsi | head -n 1)
+  nsi=$(find "$target/release/nsis" -name installer.nsi -print -quit)
   [ -f "$nsi" ] || not_measured "Tauri left no installer.nsi"
   cp "$nsi" "$work/installer.old.nsi"
   say "old installer: $(basename "$old"), $(du -k "$old" | cut -f1) KB; installer.nsi lines: $(wc -l < "$nsi")"
   # The lines of the script that name files and the version, for the log (what is changed is only these).
-  grep -nE '^!define (VERSION|MAINBINARYSRCPATH|MAINBINARYNAME|OUTFILE|INSTALLMODE|PRODUCTNAME|BUNDLEID)|^ *File ' "$nsi" | cut -c1-200 | head -40
+  grep -m40 -nE '^!define (VERSION|MAINBINARYSRCPATH|MAINBINARYNAME|OUTFILE|INSTALLMODE|PRODUCTNAME|BUNDLEID)|^ *File ' "$nsi" | cut -c1-200
   # The new program in that script: the main binary is the trial's, no sidecar and no resource of the old program is listed.
-  new_exe=$(ls "$target"/release/paddock-trial.exe 2> /dev/null | head -n 1)
   TRIAL_DATA_ID=$id cargo build --release --locked --offline --manifest-path spikes/gpui-trial/app/Cargo.toml > "$work/new-build.log" 2>&1 || { tail -5 "$work/new-build.log"; not_measured "the new program did not build"; }
   new_exe=$(cygpath -w "$target/release/paddock-trial.exe")
   dir=$(dirname "$nsi")
@@ -48,7 +47,7 @@ build)
   diff -u "$nsi" "$dir/installer.new.nsi" > "$work/installer.diff" || true
   say "installer.nsi changed: $(grep -c '^[-+][^-+]' "$work/installer.diff") lines (diff kept in the artifact)"
   ( cd "$dir" && "$tools/NSIS/makensis.exe" -INPUTCHARSET UTF8 -V3 installer.new.nsi ) > "$work/makensis.log" 2>&1 || { tail -15 "$work/makensis.log"; not_measured "makensis did not build the new installer"; }
-  new_setup=$(ls "$dir"/*.exe | head -n 1)
+  set -- "$dir"/*.exe; new_setup=$1
   cp "$new_setup" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe"
   ( cd apps/shell-demo && TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" npx --no-install tauri signer sign --private-key-path "$work/key/k" "$work/new/Paddock Shell Demo_0.2.0_x64-setup.exe" > /dev/null ) || not_measured "signing failed"
   echo "Paddock trial 0.2.0 (throwaway proof)" > "$work/new/NOTES.md"
@@ -62,12 +61,12 @@ run)
   fail=0
   check() { if eval "$2"; then say "ok: $1"; else say "FAIL: $1"; fail=1; fi; }
   node "$u/server.mjs" "$work/srv" 8099 "$work/server.log" & server=$!
-  data="$APPDATA/$id"; rm -rf "$data"
+  data="${APPDATA:?}/$id"; rm -rf "${data:?}"
   "$work/old-setup.exe" /S > "$work/install-old.log" 2>&1
   check "the old program is installed for this user" '[ -d "$(site)" ]'
   say "uninstall entries after the old install: $(entries)"
   mkdir -p "$data"; echo "changed on the old version" > "$data/canary.txt"
-  main=$(ls "$(site)"/*.exe | grep -vi 'uninstall' | head -n 1)
+  main=""; for f in "$(site)"/*.exe; do case "$f" in *ninstall*) ;; *) main=$f; break ;; esac; done
   "$main" --update-now > "$work/old-run.log" 2>&1 &
   for _ in $(seq 240); do [ -s "$data/trial.log" ] && break; sleep 1; done
   sleep 3
@@ -87,8 +86,8 @@ clean)
   [ -f "$(site)/uninstall.exe" ] && "$(site)/uninstall.exe" /S > /dev/null 2>&1
   sleep 5
   say "after uninstall: folder $([ -d "$(site)" ] && echo "STILL THERE" || echo gone), uninstall entries: $(entries)"
-  [ -d "$(site)" ] && rm -rf "$(site)"
-  rm -rf "$APPDATA/$id"
+  folder=$(site); [ -d "$folder" ] && rm -rf "${folder:?}"
+  rm -rf "${APPDATA:?}/$id"
   [ "$(entries)" = 0 ] || say "FAIL: an uninstall entry is left"
   ;;
 esac

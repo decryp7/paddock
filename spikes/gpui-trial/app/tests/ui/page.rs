@@ -371,6 +371,13 @@ impl Page {
         closes
     }
 
+    /// The window goes without the app's own close path (a compositor or the system ending it): nothing asks the app first.
+    pub fn vanish(&self) {
+        let mut cx = self.visual();
+        cx.update(|w, _| w.remove_window());
+        self.cx.run_until_parked();
+    }
+
     pub fn frame(&self) -> Bounds<Pixels> {
         self.drawn().update(|w, _| w.bounds())
     }

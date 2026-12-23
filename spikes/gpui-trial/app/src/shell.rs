@@ -261,12 +261,18 @@ pub fn show_main(cx: &mut App) {
     let foreground = s.foreground;
     if let Some((main, _)) = &s.main {
         let main = *main;
-        if foreground {
-            cx.activate(true);
-            let _ = main.update(cx, |_, w, _| w.activate_window());
+        // A window can go without our close path (the system or a compositor ends it): a handle that no longer answers is no window.
+        if main.update(cx, |_, _, _| {}).is_ok() {
+            if foreground {
+                cx.activate(true);
+                let _ = main.update(cx, |_, w, _| w.activate_window());
+            }
+            return;
         }
-        return;
+        log::warn!("the main window was gone without the app's close path; opening a new one");
+        cx.global_mut::<Shell>().main = None;
     }
+    let s = cx.global_mut::<Shell>();
     if std::mem::replace(&mut s.opening, true) {
         return;
     }

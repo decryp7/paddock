@@ -14,6 +14,19 @@ fn closing_the_window_keeps_the_app_in_the_tray_which_opens_it_again(cx: &mut Te
     assert!(app.main().shows("panel-notes"), "the view in front comes back");
 }
 
+/// A window can always go without our close path (found by the Linux tray self-test, run 11759): Show must open a new one, never do
+/// nothing because the app still believes the old one is there.
+#[gpui::test]
+fn a_window_that_vanished_behind_the_apps_back_is_opened_again_by_show(cx: &mut TestAppContext) {
+    let data = Folder::new();
+    let app = TestApp::start(cx, &data.0);
+    app.main().vanish();
+    assert_eq!(app.windows(), 0, "the window is gone");
+    app.click_tray_menu("Show Paddock trial");
+    assert_eq!(app.windows(), 1, "Show opens a new window");
+    assert!(app.has_main());
+}
+
 #[gpui::test]
 fn quit_in_the_tray_menu_takes_the_icon_away(cx: &mut TestAppContext) {
     let data = Folder::new();
