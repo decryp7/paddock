@@ -51,7 +51,9 @@ accepted, named as without effect, and will go.
 `--run-max`, 81 hung, 126/127 the command could not be started, 129/130/143 stopped by SIGHUP/SIGINT/SIGTERM. A command can return these too:
 the failure line on standard error and the end record tell them apart. A
 stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
-ended. What a command leaves running in its group after a failure is ended too. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
+ended. So is a program that hid from the step (a session of its own) and does not hear the stop, with all below it, if it ran when the stop came.
+One limit on macOS and Linux: a program first started after the stop that hides and whose parents end before it is not found, since nothing leads
+to it any more; on Windows the step's job ends it too. What a command leaves running in its group after a failure is ended too. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
 elsewhere it is the low byte, and a non-zero code whose low byte is 0 becomes 1. An argument that is not valid text is refused with 64, because it could not be passed on unchanged.
 
 ## The run log
