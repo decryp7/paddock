@@ -258,6 +258,33 @@ fn keep_metrics(step: &Step, values: &[(&str, Option<u64>)]) {
         .and_then(|()| std::fs::write(&file, serde_json::Value::Object(kept).to_string()));
 }
 
+/// What the job's own build folder holds at its end and what it held after the job before: as a line and as numbers of the job's record.
+fn say_growth(step: &mut Step) {
+    // The job waits for it: a folder that takes longer is "over" what was seen.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+    let Some(dir) = step.var("PADDOCK_BUILD_FOLDER").map(std::path::PathBuf::from) else {
+        return;
+    };
+    // A container's folder ends with it and has no owner record: nothing grows there.
+    if !matches!(crate::disk::record::read(&dir), Ok(Some(_))) {
+        return;
+    }
+    let Some(f) = crate::disk::grown::measure(&[dir], LIMIT).pop() else {
+        return;
+    };
+    step.say(format!("sccache-stats: {}", f.text()));
+    let mb = |bytes: u64| Some(bytes / 1_048_576);
+    if !f.now.partial {
+        keep_metrics(
+            step,
+            &[
+                ("build_folder_mb", mb(f.now.bytes)),
+                ("build_folder_before_mb", f.before.and_then(|b| mb(b.bytes))),
+            ],
+        );
+    }
+}
+
 /// The job's cgroup readings: peak and current use in MB, and the `oom_kill` count.
 fn memory_readings(cgroup: &Path) -> (Option<u64>, Option<u64>, Option<u64>) {
     let number = |file: &str| {
@@ -321,6 +348,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         "sccache-stats: host at the end of the job: {}",
         crate::ci_build_jobs::host_reading()
     ));
+    say_growth(step);
     if cgroup.is_dir() {
         for line in memory_end_lines(&cgroup) {
             step.say(line);
@@ -940,5 +968,39 @@ Multi-level cache levels              2
             !kept.exists() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
             "no hits are invented"
         );
+    }
+
+    #[test]
+    fn a_kept_build_folder_says_what_it_grew_by_and_a_containers_own_is_left_alone() {
+        use crate::disk::record::{Kind, Measured, Record, write};
+        let d = crate::ci_host::canonical_tempdir();
+        let answers = Actions::new().stdout("Cache hits  1");
+        StandIn::new(d.path(), "sccache").answers(answers).install().unwrap();
+        let folder = d.path().join("target-crates-0");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("out"), vec![7u8; 5 << 20]).unwrap();
+        let temp = d.path().join("runner-temp");
+        let vars = [
+            ("SCCACHE_SERVER_PORT", "4501"),
+            ("RUNNER_TEMP", temp.to_str().unwrap()),
+            ("PADDOCK_BUILD_FOLDER", folder.to_str().unwrap()),
+        ];
+        let kept = || std::fs::read_to_string(temp.join(METRICS_DIR).join(METRICS_FILE)).unwrap_or_default();
+        let (_, out, _) = go(d.path(), &vars);
+        assert!(!out.contains("target-crates-0") && !kept().contains("build_folder"), "{out}");
+        let mut own = Record::new(Kind::Slot, "ci:7/crate");
+        own.measured = Some(Measured {
+            bytes: 2 << 20,
+            at: 86_400,
+        });
+        write(&folder, &own).unwrap();
+        let (code, out, _) = go(d.path(), &vars);
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("more than on 1970-01-02T00:00:00Z), kept folder target-crates-0, of ci:7/crate"),
+            "{out}"
+        );
+        let kept: serde_json::Value = serde_json::from_str(&kept()).unwrap();
+        assert_eq!((&kept["build_folder_mb"], &kept["build_folder_before_mb"]), (&5.into(), &2.into()));
     }
 }

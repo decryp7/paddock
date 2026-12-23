@@ -77,6 +77,18 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
     })
 }
 
+/// What the job's build folder held at its end, from the same numbers.
+pub fn build_folder(metrics: &Value) -> Option<String> {
+    let now = metrics["build_folder_mb"].as_u64()?;
+    let size = |mb: u64| super::programs::size(mb << 20);
+    let change = match metrics["build_folder_before_mb"].as_u64() {
+        None => String::new(),
+        Some(b) if now >= b => format!(", {} more than after the job before", size(now - b)),
+        Some(b) => format!(", {} less than after the job before", size(b - now)),
+    };
+    Some(format!("build folder at its end: {}{change}", size(now)))
+}
+
 /// One piece of work that was done more than once with the same input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Again {
@@ -249,6 +261,11 @@ mod tests {
     #[test]
     fn a_compile_cache_nobody_measured_is_not_shown_as_one_without_hits() {
         assert_eq!(compile_cache(&json!({"memory_peak_mb": 5})), None);
+        assert_eq!(build_folder(&json!({"memory_peak_mb": 5})), None);
+        assert_eq!(
+            build_folder(&json!({"build_folder_mb": 2048, "build_folder_before_mb": 1948})).unwrap(),
+            "build folder at its end: 2.0 GiB, 100 MiB more than after the job before"
+        );
         assert_eq!(
             compile_cache(&json!({"cache_hits": 3, "cache_misses": 1})).unwrap(),
             "compile cache: 3 of 4 compiler calls answered"

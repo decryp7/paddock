@@ -59,8 +59,8 @@ pub struct JobPrograms {
     pub steps: Vec<StepView>,
     /// Files nothing could be read from, and why.
     pub refused: Vec<String>,
-    /// What the job's own compile cache answered, when it was kept.
-    pub cache: Option<String>,
+    /// What the job kept at its end: its compile cache's answers, its build folder.
+    pub at_end: Vec<String>,
 }
 
 /// The records in the zip of a job's artifact; the other files in it are left alone.
@@ -86,7 +86,12 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let mut out = view(&run);
     let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).ok();
     let record = record.and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)).ok());
-    out.cache = record.and_then(|r| r.metrics).and_then(|m| reused::compile_cache(&m));
+    if let Some(m) = record.and_then(|r| r.metrics) {
+        out.at_end = [reused::compile_cache(&m), reused::build_folder(&m)]
+            .into_iter()
+            .flatten()
+            .collect();
+    }
     Ok(out)
 }
 
@@ -152,7 +157,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
     JobPrograms {
         steps,
         refused,
-        cache: None,
+        at_end: Vec::new(),
     }
 }
 
@@ -171,7 +176,7 @@ fn unread(why: Unread) -> String {
     format!("not measured ({})", why.word())
 }
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     let mib = bytes as f64 / f64::from(1 << 20);
     if mib < 1.0 {
         "under 1 MiB".into()
@@ -247,7 +252,7 @@ impl JobPrograms {
 
     /// The steps and their programs as lines, the programs indented.
     pub fn text(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.cache.iter().cloned().collect();
+        let mut out: Vec<String> = self.at_end.clone();
         // One reason for all of them stands once, above.
         let first = self.steps.first().and_then(|s| s.gap.as_ref());
         let common = first.filter(|g| self.steps.len() > 1 && self.steps.iter().all(|s| s.gap.as_ref() == Some(g)));
@@ -289,7 +294,7 @@ impl JobPrograms {
                     "cpuNotMeasured": g.cpu_unread, "peakBytes": g.peak_bytes,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "refused": self.refused, "compileCache": self.cache,
+            "refused": self.refused, "atEnd": self.at_end,
         })
     }
 }

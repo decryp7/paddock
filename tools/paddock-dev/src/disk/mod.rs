@@ -4,6 +4,7 @@
 //! - [`record`]: the `.paddock-owner.toml` in every folder the tooling makes (the source of truth);
 //! - [`index`]: the SQLite cache of folders and size history (rebuilt from the records when missing or corrupt);
 //! - [`scan`], [`measure`], [`state`]: find the folders, measure them in parallel, work out what state each is in;
+//! - [`grown`]: what the folders of a push or a CI job grew by, said at its end;
 //! - [`report`], [`clean`], [`adopt`]: the commands built on them;
 //! - [`temp`]: the OS temp folder entries our tests and tools leave, declared in `temp-prefixes.toml` and swept past their limits.
 //!
@@ -13,6 +14,7 @@ pub mod adopt;
 pub mod check;
 pub mod clean;
 pub mod config;
+pub mod grown;
 pub mod index;
 pub mod measure;
 pub mod orphan;
