@@ -540,3 +540,38 @@ mod processes {
         paddock_testkit::wait::wait_until("the end of the step's command", || !command.confirmed_running());
     }
 }
+
+/// MEASUREMENT ONLY (never lands): can `mount` set Git bash's /tmp for this program tree or the whole session?
+#[cfg(windows)]
+#[test]
+fn zz_probe_mount() {
+    let stable = std::env::temp_dir().join("stable-probe");
+    std::fs::create_dir_all(&stable).unwrap();
+    let st = stable.display().to_string().replace('\\', "/");
+    let run = |script: &str| {
+        let o = TestCommand::new("bash").args(["-c", script]).output().unwrap();
+        format!(
+            "[{script}]\n status={:?}\n out={}\n err={}",
+            o.status.code(),
+            text(&o.stdout),
+            text(&o.stderr)
+        )
+    };
+    let mut r = String::new();
+    r += &run(
+        "cygpath -w /tmp; mount | head -20; env | grep -i -E 'msys|cyg|^tmp|^temp'; which bash; bash --version | head -1; ls -d /etc/fstab* 2>&1",
+    );
+    let mut holder = TestCommand::new("bash").args(["-c", "sleep 60"]).spawn().unwrap();
+    r += &run(&format!(
+        "mount -f -o binary,noacl,posix=0 '{st}' /tmp; echo mount-exit=$?; cygpath -w /tmp; bash -c 'cygpath -w /tmp'"
+    ));
+    r += &run("cygpath -w /tmp");
+    r += &run(&format!(
+        "mount -o binary,noacl,posix=0 '{st}' /tmp 2>&1; echo mount2-exit=$?; cygpath -w /tmp"
+    ));
+    r += &run("cygpath -w /tmp; ls -d /tmp");
+    let _ = holder.kill();
+    let _ = holder.wait();
+    r += &run("cygpath -w /tmp");
+    panic!("PROBE3\n{r}");
+}
