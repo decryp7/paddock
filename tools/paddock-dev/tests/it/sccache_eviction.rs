@@ -94,8 +94,8 @@ impl Cache {
             if started.status.success() && ours {
                 return c;
             }
-            // Only a port another server holds is worth another try: sccache's own "Address in use", or a server that started
-            // here but answers with another folder. Any other failure (a panic, a refused port, a storage error) fails now.
+            // Only the port itself is worth another try: one that is taken or refused, or a server that started here but answers with
+            // another folder. Any other failure (a panic, a storage error) fails now.
             let taken = port_is_unusable(&String::from_utf8_lossy(&started.stderr)) || started.status.success();
             tries.push(format!(
                 "port {port}: --start-server {s1}, stdout {o1:?}, stderr {e1:?}; --show-stats {s2}, location {loc:?}, stderr {e2:?}; \
