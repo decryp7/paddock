@@ -15,13 +15,13 @@ use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
-    step_log::{StepSpan, first_error},
+    step_log::{StepSpan, first_error, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::looked::Looked;
-use paddock_throttle::capture::logs_of;
-use paddock_throttle::timefmt::{rfc3339_micros, stamp_text};
+use paddock_run::capture::logs_of;
+use paddock_run::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -108,13 +108,14 @@ impl Landing<'_> {
         match logs_of(self.runs, &id, &stamp(from), &stamp(to)) {
             Err(e) => out.push((from, format!("local | not measured: {} cannot be read: {e}", self.runs.display()))),
             Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs of this machine", "folders");
+                let folder = Looked::at(Some(&all), "folder of run logs of this machine", "folders");
                 out.push((from, format!("local | {}", folder.none(&format!("command with the id {id}")))));
             }
             Ok(all) => {
                 for l in all {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
+                    out.extend(super::watch::again(&l.path).map(|c| (at, format!("local | {} again: {c}", l.agent))));
                     out.push(match l.end {
                         Some(e) => {
                             let ran = (e.seconds * 1e6) as Micros;
@@ -276,7 +277,7 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         Ok(_) => Some(format!("{}: only its steps", j.name)),
         Err(_) => Some(j.name.clone()),
     });
-    let read = known.iter().filter(|(_, p)| whole(p)).count();
+    let read = known.iter().filter(|(_, p)| whole(p));
     let looked = Looked::at(read, "job record", "job records").without(without);
     text.extend(reused::again_lines(&again, &looked));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
@@ -303,7 +304,7 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
         Err(e) => unread.push(format!("{}: {e}", names[&id])),
     });
     logs.sort_by_key(|(name, _): &(&str, Vec<String>)| *name);
-    let read = logs.len();
+    let looked = Looked::at(&logs, "log", "logs").without(unread.iter().cloned());
     let (found, places) = warnings::collect(logs, helpers);
     let without: Vec<&TimedJob> = of
         .iter()
@@ -318,7 +319,6 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
             }
         }
     }
-    let looked = Looked::at(read, "log", "logs").without(unread.iter().cloned());
     let text = warnings::text(&found, &places, &compiled, &looked);
     Ok((
         json!({"run": run, "warnings": warnings::json(&found), "findingsInCode": places.count, "notMeasured": unread}),
@@ -371,6 +371,12 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             )
         ));
         text.push(format!("  {reason}"));
+        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
+        text.extend(
+            log.zip(step)
+                .and_then(|(log, s)| command_of(log, s))
+                .map(|c| format!("  its command: {c}")),
+        );
         text.push(format!("  {before}"));
         for (t, how) in tests.iter().take(TESTS) {
             text.push(format!("  {how}: {t}"));
@@ -399,6 +405,13 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
+}
+
+/// The command of a step as its job's log shows it: `::group::Run <the first line of its script>`.
+fn command_of(log: &str, step: &StepSpan) -> Option<String> {
+    let lines = step_lines(log, step)?;
+    let first = lines.iter().find_map(|l| l.trim_start().strip_prefix("::group::Run "))?;
+    Some(first.trim().to_string()).filter(|c| !c.is_empty())
 }
 
 /// Of each red job whether an earlier run failed the same way, in one line.
@@ -483,7 +496,7 @@ fn ended_badly(s: &programs::StepView) -> Option<String> {
     let Some(end) = &s.end else {
         return Some(format!("{}: its end is not in the record", s.title));
     };
-    if matches!(end.outcome, paddock_throttle::programs::Outcome::Ok) {
+    if matches!(end.outcome, paddock_run::programs::Outcome::Ok) {
         return None;
     }
     let quiet = end.used.longest_quiet_ms.ok().filter(|ms| *ms >= 60_000);

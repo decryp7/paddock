@@ -1,4 +1,4 @@
-//! What the programs of a job did, from the records the launcher wrote ([`paddock_throttle::programs`]): the view behind
+//! What the programs of a job did, from the records the launcher wrote ([`paddock_run::programs`]): the view behind
 //! `./dev runs log --program`. Pure: an artifact's bytes go in, steps come out. A step whose record is not whole keeps what was read and says
 //! what is missing; a number nobody could read is "not measured", never 0 (ER-33).
 
@@ -6,8 +6,8 @@ use super::model::{Micros, human};
 use super::reused;
 use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
-use paddock_throttle::programs::read::{RunRecord, read_step};
-use paddock_throttle::programs::{End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Span, Unread};
+use paddock_run::programs::read::{RunRecord, read_step};
+use paddock_run::programs::{About, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -50,6 +50,70 @@ pub struct StepView {
     pub gap: Option<String>,
     /// Lines the launcher left out on purpose.
     pub dropped: u64,
+    /// The machine while it ran; `None` when the step was over before the first reading.
+    pub machine: Option<Tight>,
+}
+
+/// The tightest a machine was while a step ran. A number that was read for no sample is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tight {
+    /// The least memory a new program could use.
+    pub memory: Option<u64>,
+    /// The least room on the disk of the step's folder.
+    pub disk: Option<u64>,
+    /// The most programs of the step at once.
+    pub programs: Option<u64>,
+    /// The most threads of the step at once.
+    pub threads: Option<u64>,
+    /// The most threads of the whole machine at once.
+    pub all_threads: Option<u64>,
+}
+
+impl Tight {
+    fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Option<Tight> {
+        let least = |a: Option<u64>, b: Reading<u64>| a.into_iter().chain(b.ok()).min();
+        let most = |a: Option<u64>, b: Reading<u64>| a.max(b.ok());
+        samples.fold(None, |t, s| {
+            let t = t.unwrap_or_default();
+            Some(Tight {
+                memory: least(t.memory, s.free_bytes),
+                disk: least(t.disk, s.disk_free_bytes),
+                programs: most(t.programs, s.step_programs),
+                threads: most(t.threads, s.step_threads),
+                all_threads: most(t.all_threads, s.all_threads),
+            })
+        })
+    }
+
+    fn text(&self) -> String {
+        let room = |b: Option<u64>| b.map_or_else(|| "not measured".into(), size);
+        let count = |n: Option<u64>| n.map_or_else(|| "not measured".into(), |n| n.to_string());
+        format!(
+            "least memory free {}, least disk free {}; at most: programs {}, their threads {}, threads of the machine {}",
+            room(self.memory),
+            room(self.disk),
+            count(self.programs),
+            count(self.threads),
+            count(self.all_threads)
+        )
+    }
+}
+
+/// What a step's start says of the run and the machine, in one line; `None` for a record of version 1.
+fn about_text(a: &About) -> Option<String> {
+    let host = a.host.as_ref()?;
+    let short = |c: &str| c.chars().take(10).collect::<String>();
+    let run = [
+        a.purpose.as_ref().map(|p| format!("for: {}", p.as_str())),
+        a.commit.as_ref().map(|c| format!("commit {}", short(c.as_str()))),
+        a.repeats.as_ref().map(|r| format!("repeats {}", r.as_str())),
+        a.session.as_ref().map(|s| format!("session {}", s.as_str())),
+    ];
+    let os = host.os.as_ref().map_or("system not measured", Version::as_str);
+    let cores = host.cores.map_or_else(unread, |n| n.to_string());
+    let memory = host.memory_bytes.map_or_else(unread, size);
+    let machine = format!("on {os}, processors {cores}, memory {memory}");
+    Some(run.into_iter().flatten().chain([machine]).collect::<Vec<_>>().join("; "))
 }
 
 /// The records of one job.
@@ -57,6 +121,8 @@ pub struct StepView {
 pub struct JobPrograms {
     /// Its steps, by their start.
     pub steps: Vec<StepView>,
+    /// The run and the machine, as its first step says.
+    pub about: Option<String>,
     /// Files nothing could be read from, and why.
     pub refused: Vec<String>,
     /// What the job kept at its end: its compile cache's answers, its build folder.
@@ -91,10 +157,15 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let record = record.and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)).ok());
     if let Some(m) = record.and_then(|r| r.metrics) {
         out.out_of_memory = reused::out_of_memory(&m);
-        out.at_end = [reused::compile_cache(&m), reused::build_folder(&m)]
-            .into_iter()
-            .flatten()
-            .collect();
+        out.at_end = [
+            reused::named(&m, "tools", "tools"),
+            reused::named(&m, "caches", "caches of the CI's server and of the machine"),
+            reused::compile_cache(&m),
+            reused::build_folder(&m),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
     }
     Ok(out)
 }
@@ -124,7 +195,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         .filter_map(|s| {
             let place = s.place()?;
             let (at, work) = s.lines.iter().find_map(|l| match &l.event {
-                Event::StepStart(_, work) => Some((l.at, work.word())),
+                Event::StepStart(_, work, _) => Some((l.at, work.word())),
                 _ => None,
             })?;
             let end: Option<End> = s.lines.iter().find_map(|l| match &l.event {
@@ -152,6 +223,10 @@ pub fn view(run: &RunRecord) -> JobPrograms {
                     .collect(),
                 gap: s.why.clone(),
                 dropped: s.dropped,
+                machine: Tight::of(s.lines.iter().filter_map(|l| match &l.event {
+                    Event::Sample(sample) => Some(sample),
+                    _ => None,
+                })),
             })
         })
         .collect();
@@ -161,8 +236,13 @@ pub fn view(run: &RunRecord) -> JobPrograms {
     if unplaced > 0 {
         refused.push(format!("{unplaced} records do not say which step they are"));
     }
+    let about = run.steps.iter().flat_map(|s| &s.lines).find_map(|l| match &l.event {
+        Event::StepStart(_, _, about) => about_text(about),
+        _ => None,
+    });
     JobPrograms {
         steps,
+        about,
         refused,
         at_end: Vec::new(),
         out_of_memory: None,
@@ -260,7 +340,7 @@ impl JobPrograms {
 
     /// The steps and their programs as lines, the programs indented.
     pub fn text(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.out_of_memory.iter().chain(&self.at_end).cloned().collect();
+        let mut out: Vec<String> = self.out_of_memory.iter().chain(&self.about).chain(&self.at_end).cloned().collect();
         // One reason for all of them stands once, above.
         let first = self.steps.first().and_then(|s| s.gap.as_ref());
         let common = first.filter(|g| self.steps.len() > 1 && self.steps.iter().all(|s| s.gap.as_ref() == Some(g)));
@@ -275,6 +355,7 @@ impl JobPrograms {
                 out.push(format!("  its programs are not measured, the record is not whole: {gap}"));
             }
             out.extend(reused::lines(&s.facts).into_iter().map(|l| format!("  {l}")));
+            out.extend(s.machine.iter().map(|m| format!("  {}", m.text())));
             out.extend(s.groups.iter().map(|g| format!("  {}", g.text())));
             if s.dropped > 0 {
                 out.push(format!(
@@ -292,6 +373,10 @@ impl JobPrograms {
         json!({
             "steps": self.steps.iter().map(|s| json!({
                 "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": s.gap, "dropped": s.dropped, "facts": reused::lines(&s.facts),
+                "machine": s.machine.map(|m| json!({
+                    "leastFreeBytes": m.memory, "leastDiskFreeBytes": m.disk, "mostPrograms": m.programs, "mostThreads": m.threads,
+                    "mostThreadsOfTheMachine": m.all_threads,
+                })),
                 "end": s.end.as_ref().map(|e| json!({
                     "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.ok(), "idleMs": e.used.idle_ms.ok(),
                     "peakBytes": e.used.peak_bytes.ok(),
@@ -302,7 +387,7 @@ impl JobPrograms {
                     "cpuNotMeasured": g.cpu_unread, "peakBytes": g.peak_bytes,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
+            "about": self.about, "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
         })
     }
 }

@@ -1,0 +1,94 @@
+//! What one run has at hand: its settings, the clock, the process table, the machine's figures, its log and its identity. The program and
+//! the shim make it in [`crate::boot`]; a test makes it by hand.
+
+use crate::clock::Clock;
+use crate::config::Config;
+use crate::log::Logger;
+use crate::machine::LoadSource;
+use crate::procs::Procs;
+use crate::safe::{Argv, Safe};
+use crate::timefmt::oneline;
+use std::path::Path;
+use std::sync::Arc;
+
+/// One run.
+pub struct Session {
+    /// Settings.
+    pub cfg: Config,
+    /// Wall clock.
+    pub clock: Arc<dyn Clock>,
+    /// The process table.
+    pub procs: Arc<dyn Procs>,
+    /// The machine's load and memory.
+    pub load: Arc<dyn LoadSource>,
+    /// The troubleshooting log of this run.
+    pub log: Arc<Logger>,
+    /// This run's pid (the real one, or a made-up one in tests).
+    pub pid: u32,
+    /// Where human-readable lines go (stderr in the program).
+    pub say: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+/// What a request to run is.
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// The agent name.
+    pub name: Safe,
+    /// The working folder.
+    pub cwd: Safe,
+    /// The command line as it may be kept.
+    pub cmdline: Safe,
+    /// The row's key in the history (`DEVKIT_RUN_ROW`: the caller's name for the row plus its workspace); `None`: no history is kept.
+    pub row: Option<Safe>,
+}
+
+impl Request {
+    /// The request of `name` to run `args` in the folder `cwd`. Here, once, everything in it becomes a text that may be kept.
+    pub fn new(cfg: &Config, name: &str, cwd: &Path, args: &Argv, row: Option<&str>) -> Request {
+        let line = |s: &str| cfg.secrets.own(&oneline(s));
+        Request {
+            name: line(name),
+            cwd: line(&cwd.to_string_lossy()),
+            cmdline: cfg.secrets.command(args),
+            row: row
+                .map(|r| line(&crate::history::clean_key(r)))
+                .filter(|r| !r.as_str().is_empty()),
+        }
+    }
+}
+
+impl Session {
+    /// A run over the given ports. `say` receives the human-readable lines.
+    pub fn new(
+        cfg: Config,
+        clock: Arc<dyn Clock>,
+        procs: Arc<dyn Procs>,
+        load: Arc<dyn LoadSource>,
+        log: Arc<Logger>,
+        pid: u32,
+        say: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Session {
+        // Every line goes through here, whoever words it.
+        let secrets = cfg.secrets.clone();
+        let say = Arc::new(move |line: &str| say(secrets.own(line).as_str()));
+        Session {
+            cfg,
+            clock,
+            procs,
+            load,
+            log,
+            pid,
+            say,
+        }
+    }
+
+    /// Now, in epoch seconds.
+    pub fn now(&self) -> u64 {
+        self.clock.now_secs()
+    }
+
+    /// A line or a path of our own as it may be kept.
+    pub fn own(&self, text: &str) -> Safe {
+        self.cfg.secrets.own(text)
+    }
+}

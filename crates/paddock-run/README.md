@@ -1,0 +1,119 @@
+# paddock-run
+
+Runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code and its
+signals. Beside it there are a run log, a hang detector, an optional time limit, a record of the programs it started, and a troubleshooting
+log. A step starts at once: nothing waits, nothing is throttled (decision 584 of 2026-12-17).
+
+The crate knows nothing of the project around it. Its names, its look at the name it was called by and what each name does are all here; what
+a project or a machine knows comes in through `program::Around`.
+
+## One program, several names
+
+A program that calls `paddock_run::program::named` first thing in `main` answers to several names:
+
+| Called as | It is |
+| --- | --- |
+| `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` | the front of that tool: it finds the real one further along `PATH` and runs it |
+| `run` | the program described here |
+| anything else | itself; a developer tool hands its subcommand `run` to `program::command_line` |
+
+This look comes before anything else the program does: no repository, no settings, no log. In Paddock the program is `./dev`; the
+smallest one is [src/bin/run.rs](src/bin/run.rs), a `main` of a few lines, which another project can use as it is:
+
+```rust
+fn main() {
+    let argv: Vec<_> = std::env::args_os().collect();
+    if let Some(code) = paddock_run::program::named(&argv) {
+        paddock_run::program::leave(code);
+    }
+    // what the program is under its own name
+}
+```
+
+`Around` says how a person calls it (`./dev run`), the state folder, the folder of the run logs, earlier state folders whose history goes on,
+and variables the command gets on top of the caller's own. Its default is a program that stands alone.
+
+## Command line
+
+```sh
+run [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
+run dir                      # the state folder
+run quiet-report             # the longest quiet gap per kind of command
+run front install <dir>      # links that run cargo, npm, ... through this program
+```
+
+The two dashes are required: what stands behind them belongs to the command and is never read as an option. `--name` names the folder of the
+run log (else the command's program does); `--low` lowers the command's priority; it sets no job or thread number, so every tool uses its own
+default and a variable the caller set reaches the command as it is. The options of the former queue (`--high`, `--queue-max`, ...) are
+accepted, named as without effect, and will go.
+
+**Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 78 refused (a build folder inside the home folder), 80 ended at
+`--run-max`, 81 hung, 126/127 the command could not be started, 129/130/143 stopped by SIGHUP/SIGINT/SIGTERM. A command can return these too:
+the failure line on standard error and the end record tell them apart. A
+stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
+ended. What a command leaves running in its group after a failure is ended too. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
+elsewhere it is the low byte, and a non-zero code whose low byte is 0 becomes 1. An argument that is not valid text is refused with 64, because it could not be passed on unchanged.
+
+## The run log
+
+`<runs>/<name>/<start>-<command>.log` holds the command's standard output and standard error as they came, with secrets masked. Its path is
+printed first and a summary (exit code, seconds, ran or hung) last. The last line is the end record, one JSON object that `capture::read_end`
+reads; a log without one was cut short. The command waits for the log's disk, so nothing of its output is lost. `--no-copy` keeps no
+output and still writes the end record. The logs have no size limit; once a
+day a run removes those that nobody has written to for 14 days, the troubleshooting log's days among them.
+
+**Secrets.** Everything written to disk is of the type `Safe`, which only the masker makes: values of variables whose names say secret,
+known token shapes, and passwords in addresses and options are `***`.
+
+## The hang detector
+
+A command whose whole process tree writes nothing, uses no CPU and does no I/O for the limit is ended, tree and all (exit 81). It detects a hang
+and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
+(`src/quiet.rs`, 30 minutes for each until `run quiet-report` has enough evidence for less). A paused program is not hung.
+
+## The front of a tool
+
+`run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`
+by itself: put it first to use the front, take it off to stop. The front passes arguments, streams and exit code through and says nothing of its
+own. It records tool, project, start, duration and exit code in `<runs>/front/<day>.log`, never the command line.
+
+- Below a running step the real tool runs at once, unrecorded: it is part of that step.
+- `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
+- After `DEVKIT_FRONT_STALL` seconds without CPU (600; 0 for never) it says so; it ends the tool only with
+  `DEVKIT_FRONT_STALL_ACTION=end`.
+
+## Where things are
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| settings, `config.toml` in | `~/Library/Application Support/devkit-run` | `$XDG_CONFIG_HOME/devkit-run`, else `~/.config/devkit-run` | `%APPDATA%\devkit-run` |
+| state folder, by default | `~/Library/Application Support/devkit-run` | `$XDG_STATE_HOME/devkit-run`, else `~/.local/state/devkit-run` | `%LOCALAPPDATA%\devkit-run` |
+
+`config.toml` knows two keys, both before the first table: `dir = "/absolute/folder"` is the state folder, and `record = true` keeps the
+record of this machine's own commands (off without it). A Windows path is easiest in single quotes: `dir = 'D:\state'`.
+
+The state folder is the first of `DEVKIT_RUN_DIR`, `dir` in `config.toml`, the one the program around the crate names, and the default above;
+`run dir` prints it. It holds the history of how long commands took, the marks of running steps and the troubleshooting log
+(`logs/run.<day>.log`, CLEF). The run logs are in `DEVKIT_RUN_LOGS`, else where the program around it says, else in `runs` below the state
+folder. A process without `HOME` finds its home through the user database.
+
+## Variables
+
+| Variable | Meaning |
+| --- | --- |
+| `DEVKIT_RUN_DIR`, `DEVKIT_RUN_LOGS`, `DEVKIT_RUN_LOG_FILE` | the state folder, the run logs, the troubleshooting log |
+| `DEVKIT_RUN_STALL` | the hang detector's limit in seconds, 0 for none |
+| `DEVKIT_RUN_NO_COPY=1`, `DEVKIT_RUN_VERBOSE=1`, `DEVKIT_RUN_STDERR_TAIL=0` | as `--no-copy`; log events on standard error; no tail of standard error in the failure report |
+| `DEVKIT_RUN_STDIN=inherit` | the command reads the caller's standard input instead of nothing |
+| `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
+| `DEVKIT_RUN_ROW` | the name under which the history keeps how long this command takes |
+| `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
+| `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
+
+`DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,
+`PLOCK_*`) is named as without effect.
+
+## Tests
+
+`tests/it` tests the library with a clock, process table and machine of its own; `tests/program` tests the smallest program with real
+processes. `cargo nextest run -p paddock-run` in `crates/`.

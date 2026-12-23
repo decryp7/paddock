@@ -26,10 +26,9 @@ impl Repo {
             project: project.into(),
             phase: phase.into(),
             keep_going: false,
-            kind: paddock_throttle::programs::Work::Other,
+            kind: paddock_run::programs::Work::Other,
             list: false,
             max_secs: 60,
-            heavy: false,
             root: Some(self.root().to_path_buf()),
         };
         extra(&mut args);
@@ -43,12 +42,33 @@ impl Repo {
             &args,
             &e,
             &Arc::new(AtomicBool::new(false)),
-            &|_, _| None,
+            &|get, _| get(NO_ROOM).map(|_| Box::new(NoRoom) as Box<dyn Records>),
             &mut out,
             &mut Vec::new(),
         );
         (code, String::from_utf8(out).unwrap())
     }
+}
+
+/// Set: the recorder of these lines is [`NoRoom`].
+const NO_ROOM: &str = "TEST_NO_ROOM";
+
+/// A recorder whose disk takes no record.
+struct NoRoom;
+
+impl Records for NoRoom {
+    fn run(&self, step: Step, _: &[String], _: &Path, _: Stop<'_>) -> Result<Ended, NotRun> {
+        Err(NotRun::Unrecorded(Box::new(step), "no room".into()))
+    }
+}
+
+/// A record is about a line and never decides whether it runs.
+#[test]
+fn a_line_that_cannot_be_recorded_still_runs() {
+    let r = Repo::new("ui", &json(&["echo ran > here", "exit 7"]));
+    let (code, log) = r.run("ui", "checks", |_| {}, &[(NO_ROOM, "1")]);
+    assert_eq!(code, 7, "{log}");
+    assert!(r.root().join("here").exists(), "{log}");
 }
 
 fn json(lines: &[&str]) -> String {
@@ -268,10 +288,9 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
         project: "ui".into(),
         phase: "checks".into(),
         keep_going: false,
-        kind: paddock_throttle::programs::Work::Other,
+        kind: paddock_run::programs::Work::Other,
         list: false,
         max_secs: 60,
-        heavy: false,
         root: Some(r.root().to_path_buf()),
     };
     args.max_secs = 5;
@@ -281,6 +300,35 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
     assert_eq!(code, 130);
     assert!(!r.root().join("one").exists());
+}
+
+/// A stop while a line runs ends it, long before its limit.
+#[test]
+fn a_stop_ends_the_line_that_runs() {
+    let r = Repo::new("ui", &json(&["touch one && exec sleep 100", "touch two"]));
+    let args = RunArgs {
+        project: "ui".into(),
+        phase: "checks".into(),
+        keep_going: true,
+        kind: paddock_run::programs::Work::Other,
+        list: false,
+        max_secs: 90,
+        root: Some(r.root().to_path_buf()),
+    };
+    let env: HashMap<String, String> = crate::process_env::vars().collect();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (code, out) = std::thread::scope(|s| {
+        let ran = s.spawn(|| {
+            let mut out = Vec::new();
+            let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
+            (code, String::from_utf8(out).unwrap())
+        });
+        paddock_testkit::wait::wait_until("the line runs", || r.root().join("one").exists());
+        stop.store(true, Ordering::SeqCst);
+        ran.join().unwrap()
+    });
+    assert_eq!(code, 130, "{out}");
+    assert!(out.contains("(cancelled,") && !r.root().join("two").exists(), "{out}");
 }
 
 // ---- parity with what CI ran before the executor (golden from the YAML and scripts at 11c365fc4) ----
@@ -571,38 +619,6 @@ fn the_conformance_list_has_one_copy_the_contract() {
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
     assert!(!ci.contains("PADDOCK_CONFORMANCE_ARGS:"), "ci.yml sets no copy of the list");
-}
-
-#[cfg(unix)]
-#[test]
-fn heavy_puts_every_line_through_the_machine_wide_slot_and_refuses_without_one() {
-    let r = Repo::new("ui", &json(&["echo ran > out"]));
-    let slot_log = r.root().join("slot-log").display().to_string();
-    let wrap = paddock_testkit::StandIn::new(r.root(), "wrap")
-        .answers(
-            paddock_testkit::Actions::new()
-                .appends_with(&slot_log, "slot\n")
-                .execs(&paddock_testkit::Exec::call_arguments()),
-        )
-        .install()
-        .unwrap();
-    let wrap = wrap.program();
-    let (code, log) = r.run("ui", "checks", |a| a.heavy = true, &[("PADDOCK_THROTTLE", wrap.to_str().unwrap())]);
-    assert_eq!(code, 0, "{log}");
-    assert_eq!(
-        std::fs::read_to_string(r.root().join("slot-log")).unwrap().trim(),
-        "slot",
-        "the line went through the slot"
-    );
-    assert!(r.root().join("out").exists());
-    // No slot tool at all: refused with the next step, nothing runs (ER-33: not a silent pass without the slot).
-    let r = Repo::new("ui", &json(&["echo ran > out"]));
-    let (code, log) = r.run("ui", "checks", |a| a.heavy = true, &[("PATH", "/usr/bin:/bin")]);
-    assert_eq!(code, 1, "{log}");
-    assert!(
-        log.contains("::error::") && log.contains("Next step:") && !r.root().join("out").exists(),
-        "{log}"
-    );
 }
 
 #[test]

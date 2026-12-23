@@ -15,13 +15,15 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
+use crate::ci_host::node_caches::CACHES_FILE;
 use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
-use paddock_throttle::programs::{Event, Line, Span, read};
+use paddock_run::programs::{Event, Line, Span, read};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The artifact name's prefix.
 pub const ARTIFACT_PREFIX: &str = "job-record";
@@ -528,11 +530,62 @@ pub(crate) fn steps_for(a: &StepsArgs, get: &dyn Fn(&str) -> Option<String>) -> 
 
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
-    write_for(a, &|name| std::env::var(name).ok())
+    let get = |name: &str| std::env::var(name).ok();
+    let settings = paddock_run::launch::is_on(get).then(|| {
+        let root = crate::ci_run::find_root(&std::env::current_dir().ok()?)?;
+        crate::run_settings::Settings::read(&root).ok()
+    });
+    let tools = settings.flatten().and_then(|s| versions(&s.tools));
+    write_for(a, tools, &get)
+}
+
+/// How long the versions of the job's tools may take together.
+const VERSIONS: Duration = Duration::from_secs(10);
+
+/// What each of `tools` answers to `--version`, all asked at once. One that is not there is left out.
+fn versions(tools: &[String]) -> Option<Value> {
+    let asked: Vec<_> = tools
+        .iter()
+        .map(|tool| {
+            let tool = tool.clone();
+            std::thread::spawn(move || {
+                let mut c = paddock_proc::command(&tool);
+                // rustup would fetch a compiler that this job never needed.
+                c.arg("--version").env("RUSTUP_AUTO_INSTALL", "0");
+                let out = paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)).ok()?;
+                let text = out.success().then(|| out.stdout_text())?;
+                let line = text.lines().next()?.trim();
+                let version = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
+                Some((tool, Value::from(version.chars().take(80).collect::<String>())))
+            })
+        })
+        .collect();
+    let all: serde_json::Map<String, Value> = asked.into_iter().filter_map(|t| t.join().ok().flatten()).collect();
+    (!all.is_empty()).then_some(Value::Object(all))
+}
+
+/// What each cache step of the job found, by the cache's name.
+fn caches(dir: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(dir.join(CACHES_FILE)).ok()?;
+    let word = |r: super::cache_audit::Report| match r.outcome.as_str() {
+        "exact" if r.key == "kept-folder" => Some((r.name, "kept on this machine")),
+        "exact" => Some((r.name, "found")),
+        "partial" => Some((r.name, "found in part")),
+        "miss" => Some((r.name, "not found")),
+        // The result of a save.
+        _ => None,
+    };
+    let all: serde_json::Map<String, Value> = super::cache_audit::parse(&text)
+        .0
+        .into_iter()
+        .filter_map(word)
+        .map(|(n, w)| (n, w.into()))
+        .collect();
+    (!all.is_empty()).then_some(Value::Object(all))
 }
 
 /// [`write`] in the job that `get` describes.
-pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let fail = |what: String| {
         CliError::failure(format!("job-record write: {what}"))
             .with_hint("The job's result is unaffected; the readers will say not measured for this job if its report is lost.")
@@ -545,10 +598,11 @@ pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> 
         )));
     }
     // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
-    let metrics = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()));
+    let kept = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE)).ok();
+    let mut kept: serde_json::Map<String, Value> = kept.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    kept.extend(caches(&a.dir).map(|c| ("caches".to_string(), c)));
+    kept.extend(tools.map(|t| ("tools".to_string(), t)));
+    let metrics = (!kept.is_empty()).then_some(Value::Object(kept));
     let record = JobRecord {
         job: a.job_name.clone(),
         run: a.run,
@@ -947,7 +1001,7 @@ mod tests {
             "GITHUB_RUN_ATTEMPT" => Some("2".to_string()),
             _ => None,
         };
-        write_for(&a, &get).unwrap();
+        write_for(&a, None, &get).unwrap();
         let own = rec.join("ci-77-2-quick-checks");
         let want = format!(
             "path<<END-OF-PATHS\n{}\n{}\nEND-OF-PATHS\n",
@@ -978,11 +1032,30 @@ mod tests {
             r#"{"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12}"#,
         )
         .unwrap();
-        write(&args(d.path())).unwrap();
+        for (name, held) in [("npm", true), ("Angular", false)] {
+            crate::ci_host::node_caches::note_cache(d.path(), name, held);
+        }
+        // `note_cache` takes the job's temp folder, in which the record's own folder lies.
+        let mut said = std::fs::read_to_string(d.path().join(crate::ci_host::sccache_stats::METRICS_DIR).join(CACHES_FILE)).unwrap();
+        said += "cache-report: name=dev-tool outcome=partial saved=no key=k\ncache-report: name=dev-tool outcome=save saved=yes key=k\n";
+        std::fs::write(d.path().join(CACHES_FILE), said).unwrap();
+        let tools = serde_json::json!({"cargo": "1.100.0"});
+        write_for(&args(d.path()), Some(tools.clone()), &|_| None).unwrap();
         let with: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
         assert_eq!(
             with["metrics"],
-            serde_json::json!({"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12})
+            serde_json::json!({
+                "memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12, "tools": tools,
+                "caches": {"npm": "kept on this machine", "Angular": "not found", "dev-tool": "found in part"},
+            })
+        );
+        assert_eq!(
+            versions(&["git".into(), "no-such-program-here".into()])
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            1
         );
         // The reader still reads it (an unknown key is ignored).
         assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());

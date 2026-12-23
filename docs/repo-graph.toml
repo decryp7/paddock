@@ -202,7 +202,7 @@ files = ["docs/gate-rows.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
-# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/runs/settings.rs,
+# The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/run_settings.rs,
 # its one reader).
 name = "runs-settings"
 files = ["docs/runs.toml"]
@@ -472,7 +472,7 @@ release_gate_phases = ["checks"]
 # is declared; adding a glob needs the user (ER-46). An app's own workflows (`debrief*.yml`, `<app>-release.yml`, `dyno-screenshots.yml`)
 # are not listed: the rule tables never classified them as plumbing (the app's workflow marks the app), and listing them is a deliberate
 # later step, not part of making the graph answer what the rule tables did (decision 178 (a)).
-plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", ".gitea/workflows/throttle-release.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
+plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # [ci.jobs]: the projects a ci.yml job runs for by choice, which no `if:` shows (ADR 0123 §2; read by
 # tools/paddock-dev/src/repo_inputs.rs `ci_jobs`, ER-42). The job model (crates/paddock-ci-config) derives every other project from the
@@ -481,7 +481,7 @@ plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/
 [ci.jobs]
 plan = ["everything"]            # the plan job runs on every change
 gitleaks = ["conformance"]       # the secret scan runs for `conformance` by choice
-quick = ["conformance"]          # the short checks run on every change; their C99 and heavy tool steps are derived (c99, tools)
+quick = ["conformance"]          # the short checks run on every change; their C99 step is derived (c99)
 test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace's test cache
 dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 

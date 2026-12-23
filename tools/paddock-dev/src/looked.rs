@@ -15,12 +15,12 @@ pub struct Looked {
 }
 
 impl Looked {
-    /// `read` of the things called `one` and `many` were read.
-    pub fn at(read: usize, one: &'static str, many: &'static str) -> Looked {
+    /// What was read, itself and not a number somebody wrote: a list of things called `one` and `many`, or the `Result` or `Option` of one.
+    pub fn at(read: impl IntoIterator, one: &'static str, many: &'static str) -> Looked {
         Looked {
             one,
             many,
-            read,
+            read: read.into_iter().count(),
             unread: Vec::new(),
         }
     }
@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn none_is_said_only_of_what_was_read() {
-        let logs = |n| Looked::at(n, "log", "logs");
+        let logs = |n| Looked::at(0..n, "log", "logs");
         assert_eq!(logs(3).none("warning"), "no warning in the 3 logs that were read");
         assert_eq!(
             logs(1).without(["b: gone".to_string()]).none("warning"),
@@ -88,6 +88,8 @@ mod tests {
             nothing,
             "not measured whether there is any warning: no log was read; not read: 7 (0; 1; 2; 3; 4; and 2 more)"
         );
-        assert!(logs(0).none("warning").starts_with("not measured"));
+        let folder = |read: Result<(), &str>| Looked::at(read, "folder", "folders").none("file");
+        assert_eq!(folder(Ok(())), "no file in the 1 folder that was read");
+        assert!(folder(Err("gone")).starts_with("not measured"));
     }
 }

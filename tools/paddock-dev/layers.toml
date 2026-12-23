@@ -6,7 +6,7 @@
 # it, and what those use. A module refers (`crate::<module>`) to its own layer or a used one, never another: the check reads this file and
 # reports each production reference that breaks it, each module of src/ not listed here and each entry with no module in src/.
 #
-# The plan's splits are done (batches B1 to B5 and the moves of WP-4's last branch): git, repo_root, registers, subject, throttle, http (the
+# The plan's splits are done (batches B1 to B5 and the moves of WP-4's last branch): git, repo_root, registers, subject, http (the
 # `Http` port; its curl adapter stays in `wait`), git_diff and trailers (from merge_check), the error-line and exit-status wording in
 # log_text, escape's CI edges as escape_ci, `landing_held` in pre_push. The remaining open items of the plan are B6, its optional diamond.
 
@@ -33,23 +33,21 @@ modules = [
     "input_hash",
     "js_value",
     "job_outcome",
-    "light",
     "log_text",
     "looked",
     "nextest_log",
     "npm_allow",
     "pathfind",
     "plan_cargo_lock",
-    "priority",
     "process_env",
     "repo_inputs",
     "repo_root",
     "rfc3339",
+    "run_settings",
     "stop_signals",
     "test_cost",
     "test_sleeper",
     "fan_out",
-    "throttle",
     "tool_cache",
     "trailers",
     "wait_lock",
@@ -83,9 +81,6 @@ modules = [
     "disk",
     "env_health",
     "health",
-    "heavy_cmd",
-    "heavy_install",
-    "heavy_tool",
     "hook",
     "kept_folders",
     "local_sccache",
@@ -95,6 +90,7 @@ modules = [
     "prerequisites",
     "release_isolation",
     "roadmap",
+    "run_step",
     "safe_remove",
     "sccache_endpoint",
     "slots",

@@ -5,11 +5,14 @@
 use super::registry::{Cost, Generator};
 use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
-use paddock_proc::{Limits, command, run_bounded};
+use paddock_proc::command;
+use paddock_run::launch::{By, Target};
+use paddock_run::program::{Around, Job};
+use paddock_run::runner::{Given, Over, RunOpts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The longest a check may run, by its cost class. These are hang guards, not measurements: a fast check is a script over files
@@ -48,8 +51,6 @@ pub enum Ran {
     Unavailable(String),
     /// It did not finish within the limit and its tree was ended.
     TimedOut,
-    /// It never got the machine-wide heavy slot within the limit (the text says who held it).
-    SlotWait(String),
     /// It wrote more than the output cap and its tree was ended.
     OutputCap,
 }
@@ -65,20 +66,18 @@ impl Ran {
     }
 }
 
-/// How one check is to be started beyond its command: through the machine-wide heavy slot or not, and for which workspace (its
-/// folder), whose kept build folder it gets.
+/// How one check is to be started beyond its command.
 #[derive(Debug, Clone, Copy)]
 pub struct Spec<'a> {
-    /// A heavy entry queues for the slot the push gate uses (ER-24), so it never builds beside another heavy step.
-    pub heavy: bool,
+    /// The generator's id: the name of the step.
+    pub id: &'a str,
     /// The entry's `cwd`: one kept build folder per workspace.
     pub workspace: &'a str,
 }
 
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
-    /// Runs `argv` in `dir`, ending it after `limit` of run time: a heavy one's wait for the slot does not count (it is bounded by the
-    /// queue's own stall limit), except through a slot wrapper that is not our `throttle`, which cannot tell its wait from its run.
+    /// Runs `argv` in `dir`, ending it after `limit`.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry).
     fn exists(&self, path: &Path) -> bool;
@@ -141,18 +140,16 @@ mod command_tests {
 }
 
 /// The real runner: bounded and started through `paddock-proc`. Every check runs with no job number of ours (the caller's own `CARGO_BUILD_JOBS` passes through)
-/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `throttle`.
+/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root, as a step of `run` ([`crate::run_step::run`]).
 pub struct Real {
     root: PathBuf,
     env: HashMap<String, String>,
     /// Build-folder roots tried when `PADDOCK_DEV_TARGET_DIR` is not set (`./dev disk`'s configured roots), first that exists.
     default_roots: Vec<PathBuf>,
-    /// The heavy built from the tree, held for this whole run (never the shared cache path: see `tool_cache::Held`).
-    built_throttle: OnceLock<Result<crate::tool_cache::Held, String>>,
     /// The local sccache wrapper (`None`: off, or a test; [`crate::local_sccache`]).
     wrapper: crate::local_sccache::Lazy,
-    /// Who the heavy builds are for: train work takes `throttle`'s priority lane ([`crate::priority`]).
-    priority: crate::priority::Priority,
+    /// What `run` is told of this repository; looked up by the first check that runs.
+    around: std::sync::OnceLock<Around>,
 }
 
 impl Real {
@@ -164,26 +161,19 @@ impl Real {
         let wrapper = crate::local_sccache::Lazy::on_demand(env.clone());
         Real {
             wrapper,
-            ..Real::with(root, env, roots)
+            ..Real::with(root, env, roots, None)
         }
     }
 
     /// The same with an explicit environment and default roots (tests).
-    pub fn with(root: &Path, env: HashMap<String, String>, default_roots: Vec<PathBuf>) -> Real {
+    pub fn with(root: &Path, env: HashMap<String, String>, default_roots: Vec<PathBuf>, around: Option<Around>) -> Real {
         Real {
             root: root.to_path_buf(),
             env,
             default_roots,
-            built_throttle: OnceLock::new(),
             wrapper: crate::local_sccache::Lazy::off(),
-            priority: crate::priority::Priority::Normal,
+            around: around.map(Into::into).unwrap_or_default(),
         }
-    }
-
-    /// The same, with its heavy builds for `priority` (train work goes before normal waiters in `throttle`).
-    pub fn with_priority(mut self, priority: crate::priority::Priority) -> Real {
-        self.priority = priority;
-        self
     }
 
     /// The kept build folder of a workspace: `<root>/gen-check/<worktree>/<workspace>`, one per worktree (ER-51, AGENTS.md "Build
@@ -235,41 +225,59 @@ impl Real {
     }
 }
 
-/// What a finished run means for the check: heavy's own refusals (status 75 or 78 with its message) and a run that timed out while
-/// heavy still waited for the slot (its log names the holder and never says it took the lock) are not the check's verdict. Kept apart
-/// from the start of the program so that every outcome is tested on its output alone: a test that started a stand-in to time it out
-/// raced the stand-in's start against the limit (run 8546, job 44050: the line came after the 1 s limit on a loaded runner).
-pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
-    let text = format!("{}\n{}", o.stderr_text(), o.stdout_text());
-    match o.outcome {
-        paddock_proc::Outcome::Exited(status) => {
-            if heavy && status.code() == Some(paddock_throttle::exit::RUN_LIMIT) && text.contains("run limit: ") {
-                return Ran::TimedOut;
-            }
-            if heavy
-                && status.code() == Some(paddock_throttle::exit::QUEUE_LIMIT)
-                && let Some(who) = crate::throttle::stall_line_holder(&text)
-            {
-                return Ran::SlotWait(format!("the queue made no progress, held by {who}"));
-            }
-            if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("throttle ") {
-                return Ran::Unavailable(format!(
-                    "throttle gave no slot (status {}): {}",
-                    status.code().unwrap_or(0),
-                    tail(&text)
-                ));
-            }
-            Ran::Exited {
-                code: status.code(),
-                tail: tail(&text),
-                text,
+/// The most a check may print, of its output and of its errors: one that prints more is ended, and nothing is read out of a part.
+const MOST: usize = 1 << 22;
+
+/// What a check prints, kept in memory.
+#[derive(Default)]
+struct Kept {
+    out: Mutex<Vec<u8>>,
+    err: Mutex<Vec<u8>>,
+    full: AtomicBool,
+}
+
+impl Kept {
+    fn keep(&self, at: &Mutex<Vec<u8>>, piece: &[u8]) -> std::io::Result<()> {
+        if let Ok(mut kept) = at.lock() {
+            if kept.len() + piece.len() > MOST {
+                self.full.store(true, Ordering::SeqCst);
+            } else {
+                kept.extend_from_slice(piece);
             }
         }
-        paddock_proc::Outcome::TimedOut => match crate::throttle::slot_wait(&text).filter(|_| heavy) {
-            Some(w) => Ran::SlotWait(w),
-            None => Ran::TimedOut,
+        Ok(())
+    }
+
+    /// The errors, then the output.
+    fn text(&self) -> String {
+        let of = |at: &Mutex<Vec<u8>>| at.lock().map_or(String::new(), |b| String::from_utf8_lossy(&b).into_owned());
+        format!("{}\n{}", of(&self.err), of(&self.out))
+    }
+}
+
+impl Target for Kept {
+    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.keep(&self.out, piece)
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.keep(&self.err, piece)
+    }
+    fn one_place(&self) -> bool {
+        false
+    }
+}
+
+/// What a step that is over means for the check. Kept apart from the start of the program so that every outcome is tested on its own.
+pub(super) fn ran_from(over: &Over, text: String, full: bool) -> Ran {
+    match over.by {
+        None => Ran::Unavailable(over.why.clone()),
+        Some(_) if full => Ran::OutputCap,
+        Some(By::Limit | By::Still) => Ran::TimedOut,
+        Some(By::Itself | By::Stop(_)) => Ran::Exited {
+            code: over.status.and_then(|s| s.code()),
+            tail: tail(&text),
+            text,
         },
-        paddock_proc::Outcome::OutputCap => Ran::OutputCap,
     }
 }
 
@@ -280,44 +288,7 @@ impl Runner for Real {
             Err(why) => return Ran::Unavailable(why),
         };
         let mut full: Vec<String> = Vec::new();
-        // The outer bound of the process: the run's guard, plus the wait for the slot when our `throttle` bounds the two apart.
-        let mut outer = limit;
-        if spec.heavy {
-            // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
-            let mut env = self.env.clone();
-            if let Ok(root) = self.build_root() {
-                env.entry(PADDOCK_DEV_TARGET_DIR.name.into())
-                    .or_insert_with(|| root.display().to_string());
-            }
-            match crate::heavy_tool::throttle_command_for(
-                &self.root,
-                &env,
-                &|p| crate::pathfind::on_path(&self.env, p),
-                &self.built_throttle,
-                limit,
-            ) {
-                // Our `throttle` gets the guard as its run limit (`--run-max`, counted from the slot taken) and bounds the wait apart
-                // (`--queue-stall`: a queue that makes no progress), as the push gate does: the guard is a hang detector for run time
-                // only (ER-12, ER-43). Counted from the start of the wait, it ended generators that queued past it and never ran
-                // (feat/charts-round-10: publish-dry-run waited 1850 s for the slot, then ran in 9 s). The process bound is then only
-                // the backstop of the wait ([`crate::throttle::WAIT_BACKSTOP`]). Another wrapper takes none of these flags: the guard
-                // bounds it from its start, as before.
-                Ok(prefix) if crate::throttle::is_ours(&prefix) => {
-                    full.extend(crate::throttle::with_throttle_flags(
-                        &prefix,
-                        self.priority.is_train(),
-                        crate::throttle::queue_stall(&self.env),
-                        limit,
-                        None,
-                    ));
-                    outer = limit + crate::throttle::WAIT_BACKSTOP + Duration::from_secs(60);
-                }
-                Ok(prefix) => full.extend(crate::throttle::with_priority(&prefix, self.priority.is_train())),
-                Err(why) => return Ran::Unavailable(format!("no machine-wide heavy slot: {why}")),
-            }
-        }
-        // The target's own program is the first of `argv` (a heavy prefix before it is only the slot's wrapper). A cargo call whose
-        // subcommand takes `--config` gets the folder there; anything else (a script, `npm`, an external subcommand such as
+        // A cargo call whose subcommand takes `--config` gets the folder there; anything else (a script, `npm`, an external subcommand such as
         // `cargo nextest`) keeps the variable, as there is no argument to put it in, and is not compiled through the wrapper.
         let cargo = argv
             .split_first()
@@ -345,10 +316,28 @@ impl Runner for Real {
         } else {
             cmd.env("CARGO_TARGET_DIR", &target);
         }
-        match run_bounded(cmd, Limits::new(outer).max_output(1 << 22).stop_on_cap()) {
-            Ok(o) => ran_from(&o, spec.heavy),
-            Err(e) => Ran::Unavailable(e.to_string()),
-        }
+        let kept = Arc::new(Kept::default());
+        let job = Job {
+            name: &format!("gen-{}", spec.id),
+            given: Given {
+                command: cmd,
+                target: Arc::clone(&kept) as Arc<dyn Target>,
+                started: None,
+            },
+            opts: RunOpts {
+                run_max: Some(limit),
+                ..RunOpts::default()
+            },
+            row: None,
+        };
+        let over = crate::run_step::run(
+            &self.root,
+            &self.env,
+            self.around.get_or_init(|| crate::run_step::around(&self.root, &self.env)),
+            job,
+            &kept.full,
+        );
+        ran_from(&over, kept.text(), kept.full.load(Ordering::SeqCst))
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -515,7 +504,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, None);
     }
     let spec = Spec {
-        heavy: g.cost == Cost::Heavy,
+        id: &g.id,
         workspace: &g.cwd,
     };
     // Phase 1, the build: its own bound and its own logged duration (ER-27), so a cold build never eats the run's guard (ER-12).
@@ -570,9 +559,6 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
                 Ran::Exited { code: Some(0), .. } => Ok(Vec::new()),
                 Ran::Exited { code, tail, text } => classify_failure(g, code, &tail, &text),
                 Ran::Unavailable(why) => not(why),
-                Ran::SlotWait(who) => not(format!(
-                    "it never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
-                )),
                 Ran::TimedOut => not(format!("it did not finish within {} s and was ended", limit(g.cost).as_secs())),
                 Ran::OutputCap => not("it wrote more output than the cap (4 MiB) and was ended".into()),
             }
@@ -597,9 +583,6 @@ fn build_failed(ran: Ran) -> Option<String> {
             broken_tool(&text).map(|w| format!(" ({w})")).unwrap_or_default()
         )),
         Ran::Unavailable(why) => Some(format!("the build phase could not start: {why}")),
-        Ran::SlotWait(who) => Some(format!(
-            "the build phase never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
-        )),
         Ran::TimedOut => Some(format!(
             "the build phase did not finish within {} s, its own bound, and was ended. Next: build it once by hand to see why",
             build_limit().as_secs()

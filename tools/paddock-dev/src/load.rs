@@ -238,7 +238,7 @@ pub fn count_queue(runs: &[RunInfo]) -> (u64, u64, u64) {
 /// queue older than that is not seen, and the documentation says so.
 pub const QUEUE_PAGES: u32 = 4;
 
-/// The 1- and 5-minute load of this machine: the one reader, [`crate::env_health::read::load_average`] (throttle's own).
+/// The 1- and 5-minute load of this machine: the one reader, [`crate::env_health::read::load_average`] (`run`'s own).
 pub fn read_load() -> Result<(f64, f64), String> {
     crate::env_health::read::load_average()
 }

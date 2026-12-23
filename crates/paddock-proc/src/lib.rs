@@ -147,10 +147,10 @@ pub use start::{
     StartWatch, Watched, liveness_of, tail_of, tree_cpu,
 };
 pub use supervised::{MemoryCap, Registry, Sampler, Supervised, end_all, global_registry};
-pub use sys::machine_cpu;
+pub use sys::{machine_cpu, machine_programs};
 pub use tree::{
-    Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of, end, end_unreaped_group,
-    kill_tree, pass_on, presence, processes_inside, processes_mentioning,
+    PassedOn, Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of, end,
+    end_unreaped_group, kill_tree, pass_on, presence, processes_inside, processes_mentioning,
     processes_with_command_lines, terminate,
 };
 pub use usage::{

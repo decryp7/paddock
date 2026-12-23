@@ -1,6 +1,6 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{SkipReason, Untouched};
-use super::{Facts, Gate, Planned, dev_run, gate, slot_child, strs};
+use super::{Facts, Gate, Planned, dev_run, gate, strs};
 
 /// The golden row, widened (ER-21: three times in two days a change altered what a generated golden records and only a CI trial went red;
 /// decision 228, 2026-12-03: the yank train regenerated 20 Cargo.lock files, THIRD_PARTY_NOTICES went stale and neither the push nor the
@@ -23,10 +23,9 @@ pub(super) fn goldens(facts: &Facts) -> Planned {
         },
         Ok(ids) => dev_run(
             facts,
-            slot_child(
-                facts,
-                Gate {
-                    args: strs(&["gen", "check", "--only", &ids.join(",")]),
+            Gate {
+                    child_builds: true,
+                args: strs(&["gen", "check", "--only", &ids.join(",")]),
                     ..gate(
                         "goldens".into(),
                         "",
@@ -38,8 +37,7 @@ pub(super) fn goldens(facts: &Facts) -> Planned {
                             ids.join(", ")
                         ),
                     )
-                },
-            ),
+            },
         ),
     }
 }

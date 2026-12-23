@@ -2,9 +2,9 @@
 //! person, and the work that was done more than once in one run with the same input. Pure. It judges nothing: that a step was repeated is
 //! named with its cost, whether it could be spared is for a person (ER-37).
 
-use super::programs::{JobPrograms, StepView, time};
+use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
-use paddock_throttle::programs::{Answer, Fact, ReuseAnswer};
+use paddock_run::programs::{Answer, Fact, ReuseAnswer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -38,7 +38,9 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 };
                 *answers.entry(answer).or_default() += 1;
             }
+            Fact::Output(m) => out.push(format!("made {}, {}, sha256 {}", m.file.as_str(), size(m.bytes), m.sha256.as_str())),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
+                // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
                 (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
                 (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
@@ -97,9 +99,10 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
             format!("compile cache: {hits} of {} compiler calls answered{more}", hits + misses)
         }
         Some(0) => {
-            let numbers = Looked::at(1, "set of the job's cache numbers", "sets");
+            let numbers = Looked::at(metrics.get("cache_requests"), "set of the job's cache numbers", "sets");
             format!("compile cache: {}", numbers.none("request"))
         }
+        // says-none: the server's own counters
         Some(n) => format!("compile cache: asked {n} times, 0 answered; {passed} could not be cached{why}"),
         None => "compile cache: 0 hits and 0 misses; how often it was asked is not measured".into(),
     })
@@ -115,10 +118,20 @@ pub fn out_of_memory(metrics: &Value) -> Option<String> {
     Some(format!("OUT OF MEMORY: the system ended {n} programs of this job{peak}"))
 }
 
+/// What the job kept in lists of names: the versions of its tools, and what each cache step found.
+pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
+    let all = metrics[key].as_object().filter(|o| !o.is_empty())?;
+    let all: Vec<String> = all
+        .iter()
+        .map(|(n, v)| format!("{n} {}", v.as_str().unwrap_or("not measured")))
+        .collect();
+    Some(format!("{what}: {}", all.join(", ")))
+}
+
 /// What the job's build folder held at its end, from the same numbers.
 pub fn build_folder(metrics: &Value) -> Option<String> {
     let now = metrics["build_folder_mb"].as_u64()?;
-    let size = |mb: u64| super::programs::size(mb << 20);
+    let size = |mb: u64| size(mb << 20);
     let change = match metrics["build_folder_before_mb"].as_u64() {
         None => String::new(),
         Some(b) if now >= b => format!(", {} more than after the job before", size(now - b)),
@@ -219,7 +232,7 @@ pub fn json(all: &[Again]) -> Value {
 mod tests {
     use super::*;
     use crate::facts;
-    use paddock_throttle::programs::{Build, MissReason, Program, Unread};
+    use paddock_run::programs::{Build, MissReason, Program, Unread};
     use std::time::Duration;
 
     fn step(title: &str, key: &str) -> StepView {
@@ -232,6 +245,7 @@ mod tests {
             facts: vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
             gap: None,
             dropped: 0,
+            machine: None,
         }
     }
 
@@ -243,7 +257,7 @@ mod tests {
     }
 
     fn records(n: usize) -> Looked {
-        Looked::at(n, "job record", "job records")
+        Looked::at(0..n, "job record", "job records")
     }
 
     #[test]

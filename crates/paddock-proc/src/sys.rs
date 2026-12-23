@@ -947,6 +947,7 @@ pub fn process_list() -> Option<Vec<crate::look::Listed>> {
             list.push(crate::look::Listed {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
+                threads: entry.cntThreads,
                 console_host: name.is_some_and(crate::look::is_console_host),
             });
             ok = Process32NextW(snap, &raw mut entry);
@@ -1090,6 +1091,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             .ok()
             .as_deref()
             .and_then(io_from_proc),
+        threads: crate::usage::threads_from_stat(&stat),
     })
 }
 
@@ -1166,13 +1168,16 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             return None;
         }
         // SAFETY: filled by the call, which returned its whole size.
-        let micros = task_micros(unsafe { info.assume_init() }, numer, denom);
+        let info = unsafe { info.assume_init() };
+        let threads = u32::try_from(info.pti_threadnum).ok();
+        let micros = task_micros(info, numer, denom);
         return (start_time(raw)? == before).then_some(crate::usage::CpuSample {
             micros,
             started: Some(before),
             stopped: None,
             waited_micros: usage.map(|u| waited_micros(&u, numer, denom)),
             io: usage.map(|u| disk_io(&u)),
+            threads,
         });
     };
     Some(crate::usage::CpuSample {
@@ -1181,6 +1186,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         stopped,
         waited_micros: usage.map(|u| waited_micros(&u, numer, denom)),
         io: usage.map(|u| disk_io(&u)),
+        threads: u32::try_from(task.pti_threadnum).ok(),
     })
 }
 
@@ -1287,6 +1293,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
                 written: io.WriteTransferCount,
                 other: io.OtherTransferCount,
             }),
+            threads: None,
         })
     }
 }
@@ -1364,6 +1371,96 @@ pub fn machine_cpu() -> Option<(u64, u64)> {
 #[cfg(not(windows))]
 pub fn machine_cpu() -> Option<(u64, u64)> {
     None
+}
+
+/// The programs that run on the machine and their threads, each `None` when the system does not tell. Linux keeps no count of programs, and
+/// a container's `/proc` holds only its own.
+#[cfg(target_os = "linux")]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    let text = std::fs::read_to_string("/proc/loadavg");
+    (None, text.ok().and_then(|t| threads_of_loadavg(&t)))
+}
+
+/// The threads in `/proc/loadavg`: `0.20 0.18 0.12 1/80 11206` has 80.
+#[cfg(any(target_os = "linux", test))]
+fn threads_of_loadavg(text: &str) -> Option<u64> {
+    let (_, all) = text.split_whitespace().nth(3)?.split_once('/')?;
+    all.parse().ok()
+}
+
+/// See the Linux version (`processor_set_statistics`).
+#[cfg(target_os = "macos")]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    /// `processor_set_load_info` of `<mach/processor_info.h>`.
+    #[repr(C)]
+    struct Load {
+        tasks: libc::c_int,
+        threads: libc::c_int,
+        load_average: libc::c_int,
+        mach_factor: libc::c_int,
+    }
+    const LOAD_INFO: libc::c_int = 4;
+    unsafe extern "C" {
+        fn mach_host_self() -> libc::c_uint;
+        fn processor_set_default(host: libc::c_uint, set: *mut libc::c_uint) -> libc::c_int;
+        fn processor_set_statistics(
+            set: libc::c_uint,
+            flavor: libc::c_int,
+            info: *mut Load,
+            count: *mut libc::c_uint,
+        ) -> libc::c_int;
+    }
+    // The port is asked for once: each time would add a right to it.
+    static SET: std::sync::OnceLock<Option<libc::c_uint>> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        let mut set = 0;
+        // SAFETY: the call fills the port it is given.
+        let rc = unsafe { processor_set_default(mach_host_self(), &raw mut set) };
+        (rc == 0).then_some(set)
+    });
+    let Some(set) = set else { return (None, None) };
+    let mut load = Load {
+        tasks: 0,
+        threads: 0,
+        load_average: 0,
+        mach_factor: 0,
+    };
+    let mut count = 4;
+    // SAFETY: the struct is as long as the count says, in integers; it is read only when the call filled it.
+    let rc = unsafe { processor_set_statistics(set, LOAD_INFO, &raw mut load, &raw mut count) };
+    if rc != 0 {
+        return (None, None);
+    }
+    (
+        u64::try_from(load.tasks).ok(),
+        u64::try_from(load.threads).ok(),
+    )
+}
+
+/// See the Linux version (`GetPerformanceInfo`).
+#[cfg(windows)]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // SAFETY: the struct is plain numbers, writable, and its size is given.
+    let (ok, info) = unsafe {
+        let mut info: PERFORMANCE_INFORMATION = std::mem::zeroed();
+        info.cb = size;
+        (GetPerformanceInfo(&raw mut info, size), info)
+    };
+    if ok == 0 {
+        return (None, None);
+    }
+    (
+        Some(info.ProcessCount.into()),
+        Some(info.ThreadCount.into()),
+    )
+}
+
+/// Elsewhere: not read.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    (None, None)
 }
 
 /// What `pid`, ended or not, and the children it waited for have used, from the system's own count: CPU microseconds and bytes. On Unix
@@ -1448,5 +1545,48 @@ mod io_tests {
             Some((1200, 34, 1234))
         );
         assert_eq!(super::io_from_proc("read_bytes: 9\nwrite_bytes: 9\n"), None);
+    }
+
+    #[test]
+    fn the_threads_of_the_machine_are_the_second_number_of_the_fourth_word() {
+        assert_eq!(
+            super::threads_of_loadavg("0.20 0.18 0.12 1/80 11206\n"),
+            Some(80)
+        );
+        assert_eq!(super::threads_of_loadavg("0.20 0.18 0.12"), None);
+    }
+
+    /// Three threads that wait more than before, in this process and on the machine.
+    #[test]
+    fn threads_that_wait_are_counted() {
+        let own = || {
+            let me = crate::ProcessId::of(std::process::id()).unwrap();
+            let rows = crate::Looker::of(me).look(&[]);
+            rows.iter().find(|r| r.id == me).unwrap().threads
+        };
+        let before = own();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let all: Vec<_> = (0..3)
+            .map(|_| {
+                let wait = std::sync::Arc::clone(&wait);
+                std::thread::spawn(move || wait.lock().map(|w| w.recv().is_ok()).is_ok())
+            })
+            .collect();
+        let now = own();
+        if cfg!(windows) {
+            // Without a job there is no listing.
+            assert_eq!((before, now), (None, None));
+        } else {
+            assert!(now.unwrap() >= 4 && now > before, "{before:?} {now:?}");
+        }
+        let (programs, threads) = crate::machine_programs();
+        assert!(threads.unwrap() >= 4, "{threads:?}");
+        assert_eq!(programs.is_none(), cfg!(target_os = "linux"));
+        assert!(programs.is_none_or(|p| p > 1 && p <= threads.unwrap()));
+        drop(go);
+        for t in all {
+            t.join().unwrap();
+        }
     }
 }

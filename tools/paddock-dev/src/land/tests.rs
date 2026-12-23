@@ -1039,12 +1039,12 @@ fn every_step_has_a_start_and_an_end_event_with_one_id_and_utc_times() {
     let starts: Vec<&str> = parsed
         .iter()
         .filter(|v| v["Event"] == "start")
-        .map(|v| v["EventId"].as_str().unwrap())
+        .map(|v| v["SpanId"].as_str().unwrap())
         .collect();
     let ends: Vec<&str> = parsed
         .iter()
         .filter(|v| v["Event"] == "end")
-        .map(|v| v["EventId"].as_str().unwrap())
+        .map(|v| v["SpanId"].as_str().unwrap())
         .collect();
     assert!(starts.len() >= 12, "{starts:?}");
     assert_eq!(starts, ends, "each start ends, in order, with the same id");
@@ -1580,11 +1580,11 @@ fn the_overlap_is_logged_with_a_start_and_an_end_that_say_what_was_decided() {
     assert_eq!(ov.len(), 2, "one start and one end: {ov:?}");
     assert_eq!(ov[0]["Event"], "start");
     assert_eq!(ov[1]["Event"], "end");
-    assert_eq!(ov[0]["EventId"], ov[1]["EventId"]);
+    assert_eq!(ov[0]["SpanId"], ov[1]["SpanId"]);
     assert!(ov[1]["Detail"].as_str().unwrap().starts_with("ready: "), "{:?}", ov[1]);
     // Every event of the preparation names its branch.
     assert!(parsed.iter().any(|v| v["Step"] == "push-check" && v["Branch"] == "b"));
-    let mut ids: Vec<&str> = parsed.iter().filter_map(|v| v["EventId"].as_str()).collect();
+    let mut ids: Vec<&str> = parsed.iter().filter_map(|v| v["SpanId"].as_str()).collect();
     let n = ids.len();
     ids.sort_unstable();
     ids.dedup();
@@ -2305,7 +2305,7 @@ fn the_preflight_is_a_traced_step_that_ends_not_measured_when_it_fails() {
     let events: Vec<serde_json::Value> = ev.lines().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
     let of = |kind: &str| events.iter().find(|e| e["Step"] == "preflight" && e["Event"] == kind);
     let (start, end) = (of("start").expect("a start event"), of("end").expect("an end event"));
-    assert_eq!(start["EventId"], end["EventId"], "one id for both");
+    assert_eq!(start["SpanId"], end["SpanId"], "one id for both");
     assert_eq!(end["Outcome"], "not measured", "{end}");
     assert_eq!(end["DurationMs"], 2000, "{end}");
     assert!(end["Detail"].as_str().unwrap().contains("git merge-tree did not run"), "{end}");

@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 pub struct NoPgrepWait;
 
 const REASON: &str = "Blocked: don't wait with pgrep -f (it matches its own command line). Wait on the job's own completion \
-notification, plock's '<name> done' line in that job's output, or `./dev wait --pid/--plock/--file/--ci-run ... --max <duration>`.";
+notification, the log of its run (`./dev wait --run <log>`), or `./dev wait --pid/--file/--ci-run ... --max <duration>`.";
 
 impl NoPgrepWait {
     fn denial(&self) -> Denial {

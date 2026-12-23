@@ -1,13 +1,17 @@
 # What `./dev` records of the programs a step runs, when one of them counts as hung, and what each is for (ADR 0118, amendment of
-# 2026-12-22; ADR 0131). Read only through tools/paddock-dev/src/runs/settings.rs, which refuses a missing or unknown key.
-# The launcher (`./dev ci step`, and throttle for a command on a developer's machine) reads what it records from here.
+# 2026-12-22; ADR 0131). Read only through tools/paddock-dev/src/run_settings.rs, which refuses a missing or unknown key.
+# The launcher (`./dev ci step`, and `run` for a command on a developer's machine) reads what it records from here.
 
 [record]
 # false: the launcher only starts the command, everywhere, and judges nothing. While it is true, a job still records only with
 # DEVKIT_RECORD=1.
 enabled = true
-# How often the machine's state (cores, memory) is written.
+# How often the machine's state (cores, memory, disk, threads) is written.
 sample_ms = 5000
+# The variable that holds the id of the session a command on a developer's machine belongs to; "" when there is none.
+session = "CLAUDE_CODE_SESSION_ID"
+# The programs that are asked for their `--version` once, at the end of a CI job. One a job does not have is left out.
+tools = ["cargo", "cargo-nextest", "node", "rustc"]
 
 [judge]
 # "report" writes what the judge found and lets the program go on; "end" also ends it with everything it started.
@@ -16,7 +20,7 @@ mode = "report"
 # Measured 2026-12-23 on 4,355 local steps since 2026-12-15 (docs/benchmarks.md, "Longest silence of a heavy step"): 17 were silent for
 # over 5 minutes and 15 of them ended well, the longest after 750 s. The limit was 15 minutes then, and two steps that only waited for
 # cargo's lock were ended at 901 s: the longest silence is not known.
-# Until the judge runs, throttle's own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-throttle/src/quiet.rs.
+# Until the judge runs, `run`'s own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-run/src/quiet.rs.
 step_silence_min = 30
 # Tests: not measured yet. 15 is the limit the test runner has today (C114).
 test_silence_min = 15
@@ -32,7 +36,7 @@ compile = ["cargo", "cargo-clippy", "cargo-xwin", "clippy-driver", "ng", "rustc"
 setup = ["npm", "rustup"]
 test = ["cargo-nextest", "playwright", "vitest"]
 installer = ["dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
-tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "throttle"]
+tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "run"]
 
 # What `./dev runs why` needs to know of the CI.
 [why]

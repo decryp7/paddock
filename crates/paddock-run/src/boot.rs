@@ -1,0 +1,156 @@
+//! Starting a run from the real environment: the one place the program wiring lives, so a command of `run` and the front of a
+//! tool ([`crate::front`]) start the same way (ER-22). Real clock, process table, load and the environment.
+
+use crate::clock::{Clock, SystemClock};
+use crate::config::Config;
+use crate::log::Logger;
+use crate::machine::SysLoad;
+use crate::places::{self, Host};
+use crate::procs::OsProcs;
+use crate::program::Around;
+use crate::session::Session;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// One variable of the environment; an empty one is not set.
+pub fn env_get(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+/// The settings of this run from the environment and the machine's settings file, with what the program around it knows, and what is wrong
+/// with them.
+pub fn config(around: &Around) -> (Config, Vec<String>) {
+    config_of(around, &env_get)
+}
+
+/// [`config`] of the environment `get`.
+pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Config, Vec<String>) {
+    let host = Host::real(around);
+    let (mut cfg, warnings) = Config::from_env(get, &host);
+    cfg.record = records_here(get, &host);
+    cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
+    cfg.set.clone_from(&around.set);
+    cfg.session_var.clone_from(&around.session_var);
+    (cfg, warnings)
+}
+
+/// Whether a command's programs are recorded beside its run log: only where this machine's own settings say so ([`places::record_from_config`]),
+/// and for one call where [`crate::programs::RECORD_VAR`] is `1`, or not where it is `0`. In CI the launcher of the step records them, without
+/// the command line and without the names of other programs.
+fn records_here(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> bool {
+    if get("CI").is_some() {
+        return false;
+    }
+    match get(crate::programs::RECORD_VAR).as_deref() {
+        Some("1") => true,
+        Some(v) if !v.is_empty() => false,
+        _ => places::config_file(get, host)
+            .and_then(|file| (host.read_file)(&file))
+            .is_some_and(|text| places::record_from_config(&text)),
+    }
+}
+
+/// A correlation id for this run: the caller's `DEVKIT_RUN_ID` when one was handed in, else a fresh one, which no other run of this process
+/// has.
+pub fn run_id(get: &dyn Fn(&str) -> Option<String>, clock: &dyn Clock, pid: u32) -> String {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    get(crate::programs::RUN_ID_VAR).unwrap_or_else(|| {
+        let now = clock.now_micros();
+        let next = |last: u64| now.max(last + 1);
+        let last = LAST.try_update(Ordering::SeqCst, Ordering::SeqCst, |l| Some(next(l)));
+        format!("{:x}-{pid:x}", next(last.unwrap_or_default()))
+    })
+}
+
+/// A line of `who`; an annotation of a CI system stands at the beginning of its line.
+pub fn lines_of(who: &str, line: &str) -> String {
+    if line.starts_with("::") {
+        line.into()
+    } else {
+        format!("{who}: {line}")
+    }
+}
+
+/// A run over the real ports: its troubleshooting log under the state folder, `warnings` said and logged, and its lines on stderr
+/// prefixed `who`.
+pub fn session(cfg: Config, warnings: &[String], run_id: &str, who: &'static str) -> Session {
+    session_with(
+        cfg,
+        warnings,
+        run_id,
+        Arc::new(move |m: &str| eprintln!("{}", lines_of(who, m))),
+    )
+}
+
+/// [`session`] with the human-readable lines handed to `say` (a run that stays quiet unless something is worth saying).
+pub fn session_with(
+    cfg: Config,
+    warnings: &[String],
+    run_id: &str,
+    say: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Session {
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let pid = std::process::id();
+    let log = Arc::new(Logger::new(
+        run_id.to_string(),
+        pid,
+        Arc::clone(&clock),
+        Some(cfg.log_path(&crate::timefmt::day_text(clock.now_secs()))),
+        cfg.verbose,
+    ));
+    for w in warnings {
+        say(w);
+        log.warn("run.config", cfg.secrets.own(w), &[]);
+    }
+    Session::new(
+        cfg,
+        clock,
+        Arc::new(OsProcs),
+        Arc::new(SysLoad::default()),
+        log,
+        pid,
+        say,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Off by default (decision 1677 of 2026-12-23): the machine's own settings turn it on, one call can say otherwise, and CI never keeps one.
+    #[test]
+    fn a_command_is_recorded_only_where_the_machine_says_so_and_never_in_ci() {
+        let on = |settings: &'static str, vars: &[(&str, &str)]| {
+            let get = |k: &str| {
+                let of = |v: &&(&str, &str)| v.0 == k;
+                let home = (k == "HOME").then(|| "/h".to_string());
+                vars.iter().find(of).map(|v| v.1.to_string()).or(home)
+            };
+            let read = move |p: &std::path::Path| {
+                // conformance: abs-path — the settings file of a modelled host whose HOME is /h, compared as path text
+                (p == std::path::Path::new("/h/.config/devkit-run/config.toml"))
+                    .then(|| settings.to_string())
+            };
+            let host = Host {
+                read_file: &read,
+                ..Host::none()
+            };
+            records_here(&get, &host)
+        };
+        let yes = "dir = '/x'\nrecord = true # mine\n";
+        assert!(on(yes, &[]) && on("", &[("DEVKIT_RECORD", "1")]));
+        for no in [
+            "",
+            "record = false",
+            "# record = true",
+            "[other]\nrecord = true",
+            "record",
+        ] {
+            assert!(!on(no, &[]), "{no:?}");
+        }
+        assert!(
+            !on(yes, &[("DEVKIT_RECORD", "0")])
+                && !on(yes, &[("CI", "true"), ("DEVKIT_RECORD", "1")])
+        );
+    }
+}

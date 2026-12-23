@@ -30,6 +30,7 @@ pub const PROTECTED: &[&str] = &[
     "runs",
     "trials",
     "throttle",
+    "run",
     "pre-push",
     "wt",
     "gen-check",

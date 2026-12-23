@@ -102,8 +102,8 @@ pub fn facts<'a>(
     class: &RunnerClass,
     filter: &str,
     used: bool,
-) -> Vec<paddock_throttle::programs::Fact> {
-    use paddock_throttle::programs::MissReason;
+) -> Vec<paddock_run::programs::Fact> {
+    use paddock_run::programs::MissReason;
     of.into_iter()
         .filter_map(|(c, d)| {
             let answer = match d {

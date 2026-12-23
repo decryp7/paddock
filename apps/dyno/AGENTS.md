@@ -14,7 +14,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 1. **One release at a time.** Release-critical work comes first. Other apps may progress in parallel only while load and
    CI capacity allow, and only if they don't change shared code (`crates/`, `ui/`) the release depends on; tags stay
    serialized (amended twice on 2026-10-28; ER-1).
-2. **Every agent works in its own git worktree** with its own `CARGO_TARGET_DIR` and its own e2e port; the main checkout
+2. **Every agent works in its own git worktree** with its own build folder and its own e2e port; the main checkout
    stays on `main` for the coordinator.
 3. **Tests in a branch: only the affected ones** (touched crates, touched specs, related Playwright files), with
    Playwright in Chromium only. The full suite, Chromium and WebKit, runs once on the combined result before a local
@@ -243,8 +243,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     `./dev check --warm-linux [workspace...]` warms a workspace's build folder once, so the push only sees warm runs). A gate that cannot run (no Docker, no
     cargo-xwin) is "not measured", exit 6, never a pass; an agent never starts Docker (ER-14). It checks every commit the remote
     lacks (`git rev-list <tip> --not --remotes`), measured from the nearest commit of the remote the push contains (the header says
-    which and why; never a local branch), and its 15 minutes count run time only; time queued for the heavy slot behind other
-    agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
+    which and why; never a local branch); no total limits it, each row has its own cap (ADR 0102, amendment of 2026-11-21). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected tests on the dev OS, the same tests in the
     `train3-linux-dev:1` container (CI limits, `ulimit -n 1024`) and timing-sensitive tests under load. Set no job or thread numbers: tools use their own defaults (user decision 652). If a local check fails, cancel that run at once through the Gitea
@@ -487,7 +486,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 
 ### Waiting, fixes, checks, lists and environments (user, 2026-11-15 and 2026-11-16; ER-43 to ER-47)
 Status is as of train 14 planning: "planned" is not built, "in progress" is on a branch. Rules 80 to 84 map the engineering rules to Paddock's mechanisms.
-80. **A waiter never holds the capacity the work it waits for needs** (ER-43). Paddock: `./dev wait` and the heavy-slot queue take no slot for the wait; the waiter guard (duplicate waits, grep polling) and the scheduled-runs-yield rule follow. Status: planned, train 14.
+80. **A waiter never holds the capacity the work it waits for needs** (ER-43). Paddock: `./dev wait` takes no slot for the wait; the waiter guard (duplicate waits, grep polling) and the scheduled-runs-yield rule follow. Status: planned, train 14.
 81. **A complete fix, not a quick one** (ER-44). A review's or incident's cause, its fix and its copies in `docs/known-copies.toml` (rule 55) land in one round; ask the user only above 1 agent-day beyond common practice (rule 76). Status: in force.
 82. **Checks have no side effects** (ER-45). Paddock: launcher probes and `setup-rust` set `RUSTUP_AUTO_INSTALL=0`, shell checks print the cause before exiting under `set -e`, and a check's positive control runs on in-memory data (planned: the check that reads the exceptions list). Container runs go through `tools/linux-container.sh` only (ER-14); tests use `StandIn` programs, never installed apps or `~/.rustup`. Status: in progress, train 14.
 83. **Lists only shrink; goldens hold no machine** (ER-46). Paddock: planned growth checks compare each list with the merge base and fail on growth without the user's approval (one each for the exceptions list, the allow list and the baselines; the ids are reserved with `./dev check new-id`); goldens are normalised (uid, names, paths, sizes) and the e2e suites use the fixed clock. Status: the three checks are planned (report-only first, ER-41); fixed e2e clock in progress.
@@ -501,7 +500,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
 ### Monorepo (ADR 0014 §10; effective for an app from its import into `paddock/apps/<app>`, for Paddock from the first import)
 Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as written. From its import, these replace them:
 - **Rule 2:** every agent works in its own git worktree of `paddock` (a full checkout: `./dev worktree add --profile gates`,
-  the default; sparse only for a `--detach` review copy), with its own `CARGO_TARGET_DIR` per app and its own e2e port; the
+  the default; sparse only for a `--detach` review copy), with its own build folder per app and its own e2e port; the
   main checkout stays on `main` for the coordinator.
 - **Rule 3:** the affected tests are what `./dev plan` selects, plus the touched specs; otherwise unchanged
   (Playwright in Chromium only in a branch; the full suite, Chromium and WebKit, once on the combined result before a

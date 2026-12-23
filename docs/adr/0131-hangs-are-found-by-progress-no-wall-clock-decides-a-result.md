@@ -18,7 +18,7 @@
     our code started after 5 quiet minutes (`paddock_proc::STALL`) or 15 minutes of spin;
   - on main with this text: `docs/runs.toml` holds the limits, and its one reader refuses a missing or unknown key;
   - on main, older owners of the same numbers, which stay in force until the judge replaces them: `DEFAULT_SECS` in
-    `crates/paddock-throttle/src/quiet.rs` (30 minutes for each class of command, decision 411, with `classify`, its own table of what a
+    `crates/paddock-run/src/quiet.rs` (30 minutes for each class of command, decision 411, with `classify`, its own table of what a
     command is for) and `paddock_proc::SPIN` (15 minutes). Three callers in the developer tools still take the 5 minutes of
     `Limits::hang_guarded`: `release_isolation/config.rs`, `repo_model/code.rs` and `worktree/procs.rs`. The branch of the judge moves all
     of them to the settings; no check compares the numbers until then;

@@ -21,6 +21,8 @@ pub struct Enrichment {
     pub commit: String,
     /// An id of this run (`SessionId`).
     pub session_id: String,
+    /// The run of a developer's tool or a CI job that started the process (`RunId`); left out when there is none.
+    pub run_id: Option<String>,
     /// The process id (`ProcessId`).
     pub process_id: u32,
 }
@@ -55,6 +57,9 @@ pub fn format_event(
     event.insert("Commit".into(), Value::from(enrich.commit.as_str()));
     event.insert("Os".into(), Value::from(enrich.os));
     event.insert("SessionId".into(), Value::from(enrich.session_id.as_str()));
+    if let Some(run) = &enrich.run_id {
+        event.insert("RunId".into(), Value::from(run.as_str()));
+    }
 
     for (k, v) in props {
         if k == "Severity" && v.as_str() == Some("Fatal") {
@@ -119,6 +124,7 @@ pub(crate) fn test_enrichment() -> Enrichment {
         os: "macos",
         commit: "abc1234".into(),
         session_id: "0123456789abcdef".into(),
+        run_id: None,
         process_id: 42,
     }
 }
@@ -133,6 +139,27 @@ mod tests {
             .as_object()
             .unwrap()
             .clone()
+    }
+
+    #[test]
+    fn the_run_that_started_the_process_is_named_when_there_is_one() {
+        let line = |run: Option<&str>| {
+            let enrich = Enrichment {
+                run_id: run.map(str::to_string),
+                ..test_enrichment()
+            };
+            let at = Timestamp::UNIX_EPOCH;
+            parse(&format_event(
+                at,
+                log::Level::Info,
+                "t",
+                "m",
+                Map::new(),
+                &enrich,
+            ))
+        };
+        assert_eq!(line(Some("land-1"))["RunId"], "land-1");
+        assert!(!line(None).contains_key("RunId"));
     }
 
     #[test]

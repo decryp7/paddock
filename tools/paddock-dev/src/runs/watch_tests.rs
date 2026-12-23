@@ -4,11 +4,11 @@
 use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
-use paddock_proc::ProcessId;
-use paddock_throttle::capture::{Keep, RunEnd, RunLog, Stream, record_of};
-use paddock_throttle::launch::{By, LocalFacts, Observer, Record};
-use paddock_throttle::mask::Secrets;
-use paddock_throttle::programs::{Id, Title, Work};
+use paddock_run::capture::{Keep, RunEnd, RunLog, Stream, record_of};
+use paddock_run::launch::{self, By, LocalFacts, Record, Step};
+use paddock_run::mask::Secrets;
+use paddock_run::programs::About;
+use paddock_run::programs::{Id, Title, Work};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +37,9 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         hung: false,
         class: None,
         quiet_max_secs: None,
+        held_secs: None,
     };
-    make("over").finish("", &end);
+    make("over").finish(&Default::default(), &end);
     let log = make("pre-push-5");
     let record = Record {
         folder: record_of(log.path()),
@@ -48,11 +49,19 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         sample: Duration::from_secs(5),
         listed: Arc::new(|_| true),
         key: None,
+        about: About::default(),
+        made: None,
         local: Some("cargo test --token ***".into()),
     };
-    let me = ProcessId::of(std::process::id()).unwrap();
-    let step = Observer::new(record, "cargo").unwrap();
-    let step = step.start(me, Title::given(Some("pre-push-5")), Work::Test, Arc::default());
+    // It reads until the other end of its input is closed.
+    let (input, open) = std::io::pipe().unwrap();
+    let mut waits = crate::git_env::git();
+    waits.args(["hash-object", "--stdin"]).stdin(input);
+    let step = Step::new(waits, "cargo", Title::given(Some("pre-push-5")), Work::Test);
+    let step = std::thread::spawn(move || {
+        #[expect(clippy::disallowed_methods, reason = "the record of a run is made here without the run")]
+        launch::run(step, Some(record), &mut || None).map_err(|_| "it did not run")
+    });
     log.write(Stream::Out, b"building\nhalf a li");
     let mut watcher = Watcher::default();
     let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {
@@ -63,13 +72,15 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     let l = &found[0];
     assert_eq!((l.agent.as_str(), l.run.as_str(), l.start), ("pre-push-5", "land-1", START));
     assert_eq!(l.facts.command.as_deref(), Some("cargo test --token ***"));
+    assert!(super::watch::again(log.path()).unwrap().ends_with("' && cargo test --token ***)"));
     assert_eq!(
         l.said.as_ref().map(|s| s.1.as_str()),
         Some("building"),
         "a line is shown when it is whole"
     );
-    step.finish(None, By::Itself).unwrap();
-    log.finish("", &end);
+    drop(open);
+    assert_eq!(step.join().unwrap().unwrap().by, By::Itself);
+    log.finish(&Default::default(), &end);
     drop(log);
     assert_eq!(watcher.look(runs).unwrap(), []);
     assert!(watcher.look(&runs.join("none")).unwrap_err().contains("cannot be read"));
@@ -81,7 +92,7 @@ fn a_landing_is_shown_only_while_its_own_process_lives() {
     let put = |id: &str, at: &str| {
         let folder = dir.path().join(id);
         std::fs::create_dir_all(&folder).unwrap();
-        let line = json!({"@t": at, "SessionId": id, "Event": "start", "EventId": "a", "Step": "wait", "Branch": "x"});
+        let line = json!({"@t": at, "SessionId": id, "Event": "start", "SpanId": "a", "Step": "wait", "Branch": "x"});
         std::fs::write(folder.join("events.clef"), line.to_string()).unwrap();
     };
     assert_eq!(landing(dir.path()), Ok(None));
@@ -167,6 +178,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         start: START,
         facts: LocalFacts {
             command: Some("cargo nextest run".into()),
+            folder: Some("/w".into()),
             cores: vec![("browser".into(), 1.3)],
             bytes: vec![("browser".into(), 3 << 30)],
         },

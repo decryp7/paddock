@@ -99,22 +99,12 @@ impl Ran {
 }
 
 /// The arguments of `./dev land`'s push check: the fast rows (`--set land`, decision 788 b) with the merged tree's own tool for the
-/// self-check rows (decision 766 a), in `throttle`'s train lane: it goes before builders' queued heavy steps, though it still waits for a
-/// running step's slot to free (a landing's push check took 525 s at load 228 behind builders' heavy steps, 2026-12-21). A pure function so
+/// self-check rows (decision 766 a). A pure function so
 /// a test sees the row set.
 pub fn push_check_args(tree_tool: &str) -> Vec<String> {
-    [
-        "check",
-        "--pre-push",
-        "--set",
-        "land",
-        "--tree-tool",
-        tree_tool,
-        "--priority",
-        "train",
-    ]
-    .map(String::from)
-    .into()
+    ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
+        .map(String::from)
+        .into()
 }
 
 /// The two parents of `head` in the one line `git rev-list --parents -n 1 <head>` prints (`<head> <parent> <parent>`); `None` for a commit
@@ -381,7 +371,7 @@ impl Real {
             .env("GCM_INTERACTIVE", "never");
         // What it starts belongs to this landing: the local logs of the push check's rows carry the id, and `runs log` finds them by it.
         if let Some(id) = self.logs.file_name() {
-            cmd.env(paddock_throttle::programs::RUN_ID_VAR, id);
+            cmd.env(paddock_run::programs::RUN_ID_VAR, id);
         }
         if !self.quiet {
             eprintln!(
@@ -2090,10 +2080,9 @@ a7\trefs/heads/main
         );
     }
 
-    /// A landing's push check takes `throttle`'s train lane (it took 525 s at load 228 behind builders' heavy steps, 2026-12-21): the command line
-    /// `./dev land` builds is read by the tool's own parser (`Cli`), which must accept it and see `--priority train` and the land set.
+    /// The command line `./dev land` builds is read by the tool's own parser, which must see the land set.
     #[test]
-    fn the_land_push_check_asks_for_the_train_lane_and_the_tools_own_parser_reads_it_so() {
+    fn the_land_push_check_is_read_by_the_tools_own_parser() {
         use clap::CommandFactory;
         let argv = std::iter::once("dev".to_string()).chain(push_check_args("/t/bin"));
         let m = crate::cli::Cli::command()
@@ -2103,33 +2092,20 @@ a7\trefs/heads/main
         assert_eq!(check, "check");
         let (pre_push, m) = m.subcommand().expect("the pre-push command");
         assert_eq!(pre_push, "pre-push");
-        let priority = m.get_one::<crate::priority::Priority>("priority").copied();
-        assert_eq!(
-            priority,
-            Some(crate::priority::Priority::Train),
-            "the push check must take the train lane"
-        );
         let set = m.get_one::<crate::pre_push::train_split::RowSet>("set").copied();
         assert_eq!(set, Some(crate::pre_push::train_split::RowSet::Land));
+        // An older `./dev land` gives the lane of the queue to the tool of the tree it lands, for its own rows and the `goldens` child.
+        for old in ["dev check --pre-push --set land --priority train", "dev gen check --priority train"] {
+            let read = crate::cli::Cli::command().try_get_matches_from(old.split(' '));
+            assert!(read.is_ok(), "{old}: {read:?}");
+        }
     }
 
     /// Decision 788 b: the push check runs the fast rows only, and what it left to the landing run is said as skipped, never as passed.
     #[test]
     fn the_land_push_check_runs_the_fast_set_and_names_the_rows_it_skipped_never_as_passed() {
         let args = push_check_args("/t/bin");
-        assert_eq!(
-            args,
-            [
-                "check",
-                "--pre-push",
-                "--set",
-                "land",
-                "--tree-tool",
-                "/t/bin",
-                "--priority",
-                "train"
-            ]
-        );
+        assert_eq!(args, ["check", "--pre-push", "--set", "land", "--tree-tool", "/t/bin"]);
         let reason = crate::pre_push::skip::SkipReason::NotHere(crate::pre_push::skip::NotHere::LandingCi).text();
         let log = format!(
             "ok            fmt crates                         1.0 s run\n\

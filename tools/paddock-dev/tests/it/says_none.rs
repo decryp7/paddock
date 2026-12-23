@@ -28,7 +28,7 @@ const NO_VIEW: [(&str, &str); 2] = [
 
 /// The words that say that something is not there.
 fn claims() -> Regex {
-    Regex::new(r"(?i)\b(no|none|nothing|never|not asked|not seen|first measured|did not)\b").unwrap()
+    Regex::new(r"(?i)\b(no|none|nothing|never|empty|quiet|not asked|not seen|first measured|did not)\b|(^|[^\d.,:])0 [a-z]").unwrap()
 }
 
 /// The lines of the literals below `tokens` that say so and are not excused.
@@ -39,12 +39,15 @@ fn found(tokens: TokenStream, claims: &Regex, out: &mut Vec<usize>) {
         Some(TokenTree::Punct(p)) => p.as_char().to_string(),
         _ => String::new(),
     };
+    let placeholder = Regex::new(r"\{[^{}]*\}").unwrap();
     let mut test = false;
     for (i, t) in all.iter().enumerate() {
         match t {
             TokenTree::Literal(l) => {
                 let text = l.to_string();
-                if text.contains('"') && claims.is_match(&text) && !text.contains("not measured") {
+                // The name of a value that is put in is no word of the sentence.
+                let said = placeholder.replace_all(&text, "{}");
+                if text.contains('"') && claims.is_match(&said) && !text.contains("not measured") {
                     out.push(l.span().start().line);
                 }
             }
@@ -116,12 +119,16 @@ fn the_guard_sees_a_sentence_written_beside_looked_and_not_a_reason_or_a_test() 
         r#"fn f() { match x { None => "first measured now".into(), _ => a } }"#,
         r#"fn f() { say("compile cache: not asked") }"#,
         r#"fn f() { say(r"nothing twice") }"#,
+        r#"fn f() { say("CI: all quiet") }"#,
+        r#"fn f() { say("CI: 0 runs") }"#,
+        r#"fn f() { say("the list is empty") }"#,
     ];
     for s in seen {
         assert_eq!(beside(s), [1], "{s}");
     }
     let right = [
         r#"fn f() { looked.none("warning, or no warning") }"#,
+        r#"fn f() { say("{took}{quiet}, 10 runs") }"#,
         r#"fn f() { Err(format!("the server has no log of it")) }"#,
         r#"fn f() { out.push("not measured: no log") }"#,
         "fn f() {\n    // says-none: the whole file was read\n    say(\"nothing yet\")\n}",

@@ -1,14 +1,15 @@
-//! A CI step through the launcher ([`paddock_throttle::launch`]): `dev ci step -- <command>`, and every line of `dev ci run`.
+//! A CI step through the launcher ([`paddock_run::launch`]): `dev ci step -- <command>`, and every line of `dev ci run`.
 //!
 //! [`Recorder::here`] is the one place that says where a step's record goes and under which run. Without the switch, without a CI job
 //! around it or with settings that cannot be read, a step runs exactly as a shell would run it.
 
 use crate::ci_run::Records;
-use crate::runs::settings::Settings;
+use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
-use paddock_throttle::launch::{self, By, Ended, NotRun, Record, Step, Stop};
-use paddock_throttle::programs::{Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Work};
+use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
+use paddock_run::mask::Secrets;
+use paddock_run::programs::{About, FileName, Id, Key, Made, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Version, Work};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,6 +24,10 @@ pub struct StepArgs {
     /// What the step is for: setup, compile, test, check, installer or other.
     #[arg(long, value_parser = crate::ci_run::work, default_value = "other")]
     pub kind: Work,
+    /// A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go
+    /// into the record once the command has ended well. May be given more than once.
+    #[arg(long)]
+    pub made: Vec<String>,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -36,6 +41,7 @@ struct Recorder {
     trace: Id,
     parent: Option<Span>,
     job: Option<Title>,
+    about: About,
 }
 
 impl Recorder {
@@ -67,6 +73,7 @@ impl Recorder {
             trace: trace(get)?,
             parent: launch::parent(get),
             job: Some(Title::given(Some(&var(get, "GITHUB_JOB")?))),
+            about: about(get),
         }))
     }
 
@@ -84,6 +91,8 @@ impl Recorder {
             key: Some(Box::new(move || tree_key(&root, &title, &argv, &dir))),
             // This record is sent to the server: it never has the command line (decision 1677 of 2026-12-23).
             local: None,
+            about: self.about.clone(),
+            made: None,
         }
     }
 }
@@ -91,13 +100,59 @@ impl Recorder {
 impl Records for Recorder {
     fn run(&self, step: Step, argv: &[String], dir: &Path, stop: Stop<'_>) -> Result<Ended, NotRun> {
         let record = self.record(&step.title, argv.to_vec(), dir);
-        launch::run(step, record, stop)
+        recorded(step, record, stop)
     }
+}
+
+fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a step of a CI job: its record is sent, and the job log is its log"
+    )]
+    launch::run(step, Some(record), stop)
+}
+
+/// The files below `root` that `patterns` name. One that cannot be read is said and left out, like a pattern that names none.
+fn made(root: &Path, patterns: &[String]) -> Vec<Made> {
+    let mut out = Vec::new();
+    for pattern in patterns {
+        let files = crate::ci_host::kept_clone::glob_expand(root, pattern);
+        if files.is_empty() {
+            launch::say(&format!("this step made no file {pattern}"));
+        }
+        // per-item: each file is read once for its checksum
+        for file in files {
+            let one = || {
+                let sha = crate::release_isolation::crates::sha256_file(&file).map_err(|e| e.to_string())?;
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                Ok::<_, String>(Made {
+                    file: FileName::new(&name).ok_or("its name cannot stand in a record")?,
+                    bytes: file.metadata().map_err(|e| e.to_string())?.len(),
+                    sha256: Key::new(&sha).ok_or("its checksum cannot stand in a record")?,
+                })
+            };
+            match one() {
+                Ok(m) => out.push(m),
+                Err(why) => launch::say(&format!("{} is not in the record: {why}", file.display())),
+            }
+        }
+    }
+    out
 }
 
 /// [`Recorder::here`] for `ci run`, which finds its checkout itself.
 pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<dyn Records>> {
     Some(Box::new(Recorder::here(get, Some(root))?))
+}
+
+/// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).
+fn about(get: &dyn Fn(&str) -> Option<String>) -> About {
+    let said = About::of(get, None, &Secrets::of(paddock_env::vars()));
+    About {
+        purpose: said.purpose.or_else(|| Title::new(super::role::of_env(get).name())),
+        commit: get("GITHUB_SHA").and_then(|sha| Version::new(&sha)),
+        ..said
+    }
 }
 
 fn var(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<String, String> {
@@ -149,15 +204,14 @@ pub fn run(args: &StepArgs) -> i32 {
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref()) else {
         return bare(command, &program);
     };
-    let step = Step {
-        command,
-        program: program.clone(),
-        title: Title::given(args.name.as_deref()),
-        work: args.kind,
-        limit: None,
-    };
+    let step = Step::new(command, program.clone(), Title::given(args.name.as_deref()), args.kind);
     let told = Told::listen();
-    match recorder.run(step, &args.command, &dir, &mut || told.next()) {
+    let mut record = recorder.record(&step.title, args.command.clone(), &dir);
+    if !args.made.is_empty() {
+        let (root, patterns) = (recorder.root.clone(), args.made.clone());
+        record.made = Some(Box::new(move || made(&root, &patterns)));
+    }
+    match recorded(step, record, &mut || told.next()) {
         Ok(ended) => {
             if let By::Stop(signal) = ended.by {
                 Told::end_by(signal);
@@ -182,7 +236,7 @@ fn code_of(ended: &Ended) -> i32 {
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     #[cfg(not(unix))]
     let signal = None;
-    paddock_throttle::exit::describe_exit(status.code(), signal).0
+    paddock_run::exit::describe_exit(status.code(), signal).0
 }
 
 /// The command of `argv`. On Windows a bare name is looked up as the shell does it: `npm` is `npm.cmd`, which the system alone does not find.

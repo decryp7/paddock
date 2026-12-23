@@ -1,0 +1,96 @@
+//! Parsing never panics, on any input; masking never leaks a following secret.
+
+use paddock_run::mask::Secrets;
+use paddock_run::safe::Argv;
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_text_is_masked_without_a_panic(s in ".{0,60}") {
+        let _ = paddock_env::secret_names::says_secret(&s);
+        let _ = Secrets::default().text(&s);
+    }
+
+    #[test]
+    fn a_command_is_masked_on_one_line_and_never_panics(args in proptest::collection::vec(".{0,80}", 0..12), known in 0usize..2) {
+        let args: Vec<String> = ["cargo".to_string()].into_iter().take(known).chain(args).collect();
+        let argv = Argv::new(args);
+        let m = Secrets::default().command(&argv).cut(500);
+        prop_assert!(!m.as_str().contains(['\n', '\r', '\t']));
+        prop_assert!(m.as_str().chars().count() <= 500);
+        let name = Secrets::default().log_name(&argv);
+        prop_assert!(name.as_str().bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
+    }
+
+    /// Of a program nobody knows, no value stays, wherever it stands. The one exception is written in `safe.rs`: a value that is itself the
+    /// name of a flag, dashes and small letters only.
+    #[test]
+    fn no_value_given_to_an_unknown_program_appears_anywhere(
+        v in "[!-~]{4,24}",
+        glue in proptest::sample::select(vec!["", "-u", "-H", "--as=", "--password=", "--to:", "NAME=", "Authorization: Bearer ", "https://h?t=", "bob:"]),
+        before in proptest::collection::vec("-{0,2}[a-z]{1,8}", 0..4),
+        program in proptest::sample::select(vec!["tool", "/opt/x/tool.exe", "bash", "env", "curl", "docker", "npx tool", "throttle run a -- tool"]),
+    ) {
+        prop_assume!(!v.trim_start_matches('-').bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+        // What is shown of the command anyway: its program and the marks of what was hidden.
+        prop_assume!(!program.contains(&v) && !"*** ".contains(&v));
+        let words = program.split(' ').map(String::from).chain(before.iter().cloned()).chain([format!("{glue}{v}"), "next".into()]);
+        let argv = Argv::new(words);
+        let secrets = Secrets::default();
+        let command = secrets.command(&argv);
+        prop_assert!(!command.as_str().contains(&v), "{command}");
+        prop_assert!(!secrets.log_name(&argv).as_str().contains(&v));
+    }
+
+    #[test]
+    fn the_value_after_a_name_that_says_secret_is_always_hidden(v in "[a-zA-Z0-9]{6,20}") {
+        for words in [vec!["cargo", "--token", &v], vec!["cargo", "x", "--token", &v, "y"]] {
+            prop_assert!(!Secrets::default().command(&Argv::new(words)).as_str().contains(&v));
+        }
+        let m = Secrets::default().command(&Argv::new(["git".to_string(), format!("password={v}")]));
+        prop_assert!(!m.as_str().contains(&v));
+    }
+
+    #[test]
+    fn liveness_judgements_never_panic(pid in any::<u32>(), start in any::<u64>()) {
+        let procs = paddock_run::procs::FakeProcs::new();
+        procs.run(pid, start / 1_000_000);
+        use paddock_run::procs::RecordedStart::{Os, Unknown};
+        prop_assert!(!paddock_run::procs::is_gone(&procs, pid, Unknown), "a live pid without a recorded start is never gone");
+        let _ = paddock_run::procs::is_gone(&procs, pid, Os(start));
+    }
+
+    #[test]
+    fn the_real_process_table_never_panics_on_any_pid(pid in any::<u32>()) {
+        let _ = paddock_run::procs::Procs::probe(&paddock_run::procs::OsProcs, pid);
+    }
+
+    #[test]
+    fn guard_paths_never_panic(dir in ".{0,80}") {
+        let cwd = std::path::Path::new("/");
+        let _ = paddock_run::guard::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
+        let _ = paddock_run::guard::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
+    }
+}
+
+#[test]
+fn pid_zero_and_huge_pids_are_gone_never_a_group_probe() {
+    for pid in [0u32, u32::MAX, i32::MAX as u32 + 1] {
+        assert_eq!(
+            paddock_run::procs::Procs::probe(&paddock_run::procs::OsProcs, pid),
+            paddock_run::procs::Presence::Gone,
+            "pid {pid}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_signal_probe_never_aims_at_a_group() {
+    // kill(0, 0) would probe this process's own group and succeed; kill(-1, 0) every process we may signal
+    assert!(!paddock_run::probe::exists(0));
+    assert!(!paddock_run::probe::exists(u32::MAX));
+    assert!(paddock_run::probe::exists(std::process::id()));
+}

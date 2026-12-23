@@ -54,8 +54,7 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
     let mut bare = Vec::new();
     for (rel, text) in all {
         let text = text.replace("\\\"", "\"");
-        // throttle-release.yml's `deny` job is the strict check of a throttle tag: its bare command is the point of it.
-        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel) || rel == ".gitea/workflows/throttle-release.yml";
+        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel);
         seen += text
             .lines()
             .filter(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"))
@@ -64,7 +63,7 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
             bare.extend(bare_deny_lines(&text).into_iter().map(|l| format!("{rel}: {l}")));
         }
     }
-    assert!(seen >= 7, "the scan found {seen} deny steps; it no longer sees them (ER-33)");
+    assert!(seen >= 5, "the scan found {seen} deny steps; it no longer sees them (ER-33)");
     assert!(
         bare.is_empty(),
         "a cargo deny step that can run on a branch lacks `{EXPRESSION}`, so an advisory stays an error there: {bare:#?}"
@@ -236,20 +235,9 @@ fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
         );
     }
     assert!(
-        tag_workflows >= 8,
+        tag_workflows >= 7,
         "the scan found {tag_workflows} tag workflows; it no longer sees them (ER-33)"
     );
-}
-
-/// The throttle release publishes only after its strict deny job: it needs it, and a failed, skipped or cancelled `deny` stops it.
-#[test]
-fn the_throttle_release_publishes_only_after_its_strict_deny() {
-    let text = crate::workflow_steps::workflows()
-        .into_iter()
-        .find(|(n, _)| n == "throttle-release.yml")
-        .unwrap()
-        .1;
-    assert!(publisher_waits_for_deny(&text));
 }
 
 const PUBLISHER: &str = "jobs:\n  deny:\n    steps:\n      - run: cargo deny check\n  other:\n    steps:\n      - run: ls\n  release:\n    needs: [NEEDS]\n    IF\n    steps:\n      - run: node conformance/release/publish.mjs\n";

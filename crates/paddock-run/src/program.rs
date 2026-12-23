@@ -1,0 +1,344 @@
+//! The program: a command line and what the program around this crate knows go in, an exit code comes out.
+//!
+//! One program answers to several names. A `main` that calls [`named`] first is `cargo`, `git` or another tool's front when it is called by
+//! that name ([`crate::front`]), and `run` when it is called `run`. What it is under any other name is its own business: a project's developer
+//! tool hands its subcommand `run` to [`command_line`]. The smallest such program is `src/bin/run.rs`.
+
+use crate::boot::{self, env_get};
+use crate::cli::{self, Cli};
+use crate::clock::{Clock, SystemClock};
+use crate::config::former_names;
+use crate::exit::{self, process_exit};
+use crate::mask::Secrets;
+use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
+use crate::session::{Request, Session};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The name under which the program is this crate's own.
+pub const NAME: &str = "run";
+
+/// What the program around this crate knows and the crate does not: every name and folder of a project or a machine comes in here.
+#[derive(Debug, Clone)]
+pub struct Around {
+    /// How a person calls it, for the help and the next steps: `run`, or `./dev run`.
+    pub called: String,
+    /// The state folder, when the environment and the machine's settings name none; else the platform's per-user state folder.
+    pub state: Option<PathBuf>,
+    /// The folder of the run logs, else `runs` in the state folder.
+    pub runs: Option<PathBuf>,
+    /// Folders an earlier version kept its state in, newest first: the history of the first that has one goes on.
+    pub earlier: Vec<PathBuf>,
+    /// The variable in which the program that starts the commands (an agent, an editor) keeps the id of its session.
+    pub session_var: Option<String>,
+    /// Variables the command gets on top of the caller's own.
+    pub set: Vec<(String, OsString)>,
+}
+
+impl Default for Around {
+    fn default() -> Around {
+        Around {
+            called: NAME.into(),
+            state: None,
+            runs: None,
+            earlier: Vec::new(),
+            session_var: None,
+            set: Vec::new(),
+        }
+    }
+}
+
+/// Stop flags: (interrupt, terminate, hangup).
+fn stop_flags() -> (Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>) {
+    let (int, term, hup) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        let _ = signal_hook::flag::register(SIGINT, Arc::clone(&int));
+        let _ = signal_hook::flag::register(SIGTERM, Arc::clone(&term));
+        let _ = signal_hook::flag::register(SIGHUP, Arc::clone(&hup));
+    }
+    #[cfg(windows)]
+    {
+        let i = Arc::clone(&int);
+        let _ = ctrlc::set_handler(move || i.store(true, Ordering::SeqCst));
+    }
+    (int, term, hup)
+}
+
+/// What this program is by the name it was called as, before anything else is looked at: no settings, no log, no repository. `None`: a name
+/// this crate does not answer to.
+pub fn named(argv: &[OsString]) -> Option<i32> {
+    let called = argv.first()?;
+    if let Some(tool) = crate::front::called_as(Some(called.as_os_str())) {
+        let stop = stop_requests();
+        return Some(crate::front::run(tool, called, &argv[1..], &stop));
+    }
+    let stem = Path::new(called).file_stem().and_then(OsStr::to_str)?;
+    stem.eq_ignore_ascii_case(NAME)
+        .then(|| match words(&argv[1..]) {
+            Ok(args) => command_line(&args, &Around::default()),
+            Err(code) => code,
+        })
+}
+
+/// The arguments as text.
+///
+/// # Errors
+///
+/// The exit code to leave with, once it is said which one is no valid text: changed into some, it would name another file.
+pub fn words(args: &[OsString]) -> Result<Vec<String>, i32> {
+    let text = |(n, a): (usize, &OsString)| {
+        a.to_str().map(String::from).ok_or_else(|| {
+            let a = Secrets::of(paddock_env::vars()).own(&a.to_string_lossy());
+            eprintln!(
+                "run: argument {} is not valid text (`{a}`), so it cannot be passed on unchanged. Next: give the file another name",
+                n + 1
+            );
+            exit::USAGE
+        })
+    };
+    args.iter().enumerate().map(text).collect()
+}
+
+/// Ends the process with `code`: the full 32 bits on Windows (NTSTATUS), the low byte (never a false success) elsewhere.
+pub fn leave(code: i32) -> ! {
+    std::process::exit(process_exit(code, cfg!(windows)))
+}
+
+/// Whether the caller was asked to stop, and the exit code of that.
+fn stop_requests() -> impl Fn() -> Option<i32> {
+    let (int, term, hup) = stop_flags();
+    move || {
+        exit::stop_code(
+            int.load(Ordering::SeqCst),
+            term.load(Ordering::SeqCst),
+            hup.load(Ordering::SeqCst),
+        )
+    }
+}
+
+/// `front install <dir>`: one line per tool, and a non-zero exit when one was refused.
+fn front_install(dir: &str) -> i32 {
+    use crate::front::install::{Installed, install};
+    let exe = std::env::current_exe()
+        .map(|e| paddock_env::winpath::real_or_given(&e))
+        .unwrap_or_default();
+    let mut refused = false;
+    for (name, r) in install(Path::new(dir), &exe, crate::front::FRONTED) {
+        match r {
+            Installed::Made(p) => println!("{name}: linked {}", p.display()),
+            Installed::Present(p) => println!("{name}: already {}", p.display()),
+            Installed::Refused(why) => {
+                refused = true;
+                eprintln!("run: {name}: {why}");
+            }
+        }
+    }
+    if refused { exit::REFUSED } else { 0 }
+}
+
+/// Runs the command line `args` (without the program's name): the exit code to leave with.
+pub fn command_line(args: &[String], around: &Around) -> i32 {
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let pid = std::process::id();
+    // One correlation id per run; an id handed in by a caller (a dev tool, CI) is reused and passed on to the command.
+    let run_id = boot::run_id(&env_get, clock.as_ref(), pid);
+    let usage = cli::usage(&around.called);
+    let help = format!("({} --help)", around.called);
+    let parsed = match cli::parse(args) {
+        Ok(c) => c,
+        Err(e) => {
+            let secrets = Secrets::of(paddock_env::vars());
+            eprintln!("run: {}\n{usage}", secrets.own(&e));
+            announce(
+                &secrets,
+                &run_id,
+                None,
+                exit::USAGE,
+                &e,
+                &format!("fix the command line {help}"),
+            );
+            return exit::USAGE;
+        }
+    };
+    match &parsed {
+        Cli::Help => {
+            print!("{usage}");
+            return 0;
+        }
+        Cli::Version => {
+            println!("run {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Cli::FrontInstall { dir } => return front_install(dir),
+        _ => {}
+    }
+    let (mut cfg, warnings) = boot::config(around);
+    if let Cli::Run(r) = &parsed {
+        cfg.verbose |= r.verbose;
+        cfg.copy &= !r.no_copy;
+        if let Some(f) = &r.log_file {
+            cfg.log_file = Some(f.into());
+        }
+    }
+    if matches!(parsed, Cli::Dir) {
+        // Only the folder on stdout (a caller reads it); what is wrong with a settings file goes to stderr.
+        println!("{}", cfg.root.display());
+        for w in &warnings {
+            eprintln!("run: {w}");
+        }
+        return 0;
+    }
+    let warnings: Vec<String> = warnings
+        .into_iter()
+        .chain(former_names(paddock_env::vars().map(|(name, _)| name)))
+        .collect();
+    let h: Session = boot::session(cfg, &warnings, &run_id, "run");
+    match parsed {
+        Cli::QuietReport => {
+            for line in crate::quiet::read_report(&h.cfg.runs_dir()).lines() {
+                println!("{line}");
+            }
+            0
+        }
+        Cli::Run(r) => start(&h, &r, &run_id),
+        _ => exit::USAGE,
+    }
+}
+
+/// A step that another program runs in its own process: what `run <name> -- <command>` does, without a program between the two.
+pub struct Job<'a> {
+    /// The step's name: the folder of its run log.
+    pub name: &'a str,
+    /// The command, with its environment, its folder, where its output goes and who is told that it runs. The lines `run` says about it go
+    /// to the same place, as errors.
+    pub given: Given,
+    /// Its limits. No [`RunOpts::stall`] is the one of its kind of command ([`crate::quiet`]).
+    pub opts: RunOpts,
+    /// The name under which the history keeps how long it takes.
+    pub row: Option<&'a str>,
+}
+
+/// Runs `job`. `env` is the environment its settings are read from, `stop` answers with an exit code once the caller was asked to stop.
+pub fn job(
+    job: Job<'_>,
+    around: &Around,
+    env: &dyn Fn(&str) -> Option<String>,
+    stop: Stop<'_>,
+) -> Over {
+    let Job {
+        name,
+        given,
+        mut opts,
+        row,
+    } = job;
+    let (mut cfg, warnings) = boot::config_of(around, env);
+    // A program that runs several at once has one standard input for all of them.
+    cfg.stdin_inherit = false;
+    let text = |s: &OsStr| s.to_string_lossy().into_owned();
+    let words = std::iter::once(given.command.get_program()).chain(given.command.get_args());
+    let args = crate::safe::Argv::new(words.map(text));
+    if opts.stall.is_none() {
+        opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
+    }
+    let run_id = boot::run_id(env, &SystemClock, std::process::id());
+    let target = Arc::clone(&given.target);
+    let say = move |m: &str| {
+        let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
+    };
+    let h = boot::session_with(cfg, &warnings, &run_id, Arc::new(say));
+    let cwd = given.command.get_current_dir().map(Path::to_path_buf);
+    let cwd = cwd.or_else(|| std::env::current_dir().ok());
+    let req = Request::new(&h.cfg, name, &cwd.unwrap_or_default(), &args, row);
+    step(&h, &req, &args, given, opts, stop)
+}
+
+/// Runs the command of `r`, or refuses it.
+fn start(h: &Session, r: &cli::RunArgs, run_id: &str) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let home = env_get("HOME")
+        .or_else(|| env_get("USERPROFILE"))
+        .map(PathBuf::from);
+    if !h.cfg.allow_home_target {
+        let mut dirs = crate::guard::build_dirs(
+            env_get("CARGO_TARGET_DIR").as_deref(),
+            env_get("CARGO_BUILD_TARGET_DIR").as_deref(),
+            &r.command,
+        );
+        let cargo_home = env_get("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|p| p.join(".cargo")));
+        dirs.extend(crate::guard::config_target_dirs(
+            &cwd,
+            cargo_home.as_deref(),
+        ));
+        if let Some(v) = crate::guard::violation(&dirs, home.as_deref(), &cwd) {
+            let hint = env_get("DEVKIT_RUN_BUILD_ROOT_HINT")
+                .unwrap_or_else(|| "a folder outside your home, e.g. on a work disk".into());
+            eprintln!(
+                "ER-14: build dir inside ~ ({v}); use {hint} (DEVKIT_RUN_ALLOW_HOME_TARGET=1 overrides)"
+            );
+            h.log.warn(
+                "run.guard",
+                "refused: build dir inside the home folder",
+                &[("Dir", crate::log::Field::from(h.own(&v)))],
+            );
+            announce(
+                &h.cfg.secrets,
+                run_id,
+                h.log.file().map(PathBuf::as_path),
+                exit::REFUSED,
+                &format!("refused: the build folder {v} is inside the home folder (ER-14)"),
+                &format!("use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"),
+            );
+            return exit::REFUSED;
+        }
+    }
+    let command = crate::safe::Argv::new(r.command.iter().cloned());
+    let req = Request::new(
+        &h.cfg,
+        &r.name_or_program(),
+        &cwd,
+        &command,
+        env_get("DEVKIT_RUN_ROW").as_deref(),
+    );
+    if !r.without_effect.is_empty() {
+        (h.say)(&format!(
+            "{}: no effect any more, every step starts at once; leave it out",
+            r.without_effect.join(", ")
+        ));
+    }
+    let (int, term, hup) = stop_flags();
+    let stop = move || {
+        exit::stop_code(
+            int.load(Ordering::SeqCst),
+            term.load(Ordering::SeqCst),
+            hup.load(Ordering::SeqCst),
+        )
+    };
+    let opts = RunOpts {
+        low: r.low,
+        run_max: r.run_max.map(std::time::Duration::from_secs_f64),
+        // The flag wins over DEVKIT_RUN_STALL; with neither, the class default of the command applies (decision 411).
+        stall: crate::quiet::resolve(
+            match r.stall {
+                Some(0.0) => crate::quiet::Stall::Off,
+                Some(s) => crate::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
+                None => h.cfg.stall,
+            },
+            crate::quiet::classify(command.raw()),
+        ),
+    };
+    // Inside another run (DEVKIT_RUN_HELD from a live one): a part of that step.
+    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value().as_deref()) {
+        return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
+    }
+    run(h, req, &command, opts, &stop)
+}

@@ -66,7 +66,7 @@ and links here.
 
 | Name | What is there | How the tools find it |
 | --- | --- | --- |
-| `<dev-targets>` | worktrees (`wt/`), build folders, agent scratch (`scratch/<agent id>`), `sccache`, `paddock-dev-home`, the disk index `.paddock-disk.sqlite`, the throttle's run logs (`runs/<agent>/`), the shared npm cache `cache/npm` | `PADDOCK_DEV_TARGETS`, else the parent of `paddock.worktreeRoot`, else of `PADDOCK_WORKTREE_ROOT` |
+| `<dev-targets>` | worktrees (`wt/`), build folders, agent scratch (`scratch/<agent id>`), `sccache`, `paddock-dev-home`, the disk index `.paddock-disk.sqlite`, the run logs of `./dev run` (`runs/<name>/`) and its state (`run/`), the shared npm cache `cache/npm` | `PADDOCK_DEV_TARGETS`, else the parent of `paddock.worktreeRoot`, else of `PADDOCK_WORKTREE_ROOT` |
 | `<dev disk>` | the folder that holds `<dev-targets>` | the parent of `<dev-targets>` |
 | `<trial folder>` | the tool's own clone and askpass program for `trial/*` and `sync/*` refs (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
 | `<dev disk>/vm-data` | the Tart images `tart-from-home` of the service smoke | `PADDOCK_VM_DATA`, else derived |
@@ -100,7 +100,7 @@ update the shell profile's `SCCACHE_DIR` and `PADDOCK_DEV_HOME`, and change the 
 ### The disk cleans itself (user decision 2026-11-29, ER-62)
 
 No CI job and no CI variable cleans a developer's disk: the machine does it. The first heavy `./dev` step of a process (every gate row,
-build and test run goes through `heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
+build and test run goes through `run_step::run`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`,
 table `meta`). When no clean has finished or the last one is 7+ days old, or the dev disk is above 70% used (ER-24), it starts
 `./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the clean and never fails the step. One lock
 (`<dev-targets>/disk-clean-lock`) keeps one clean per machine; a clean that started in the last 6 hours is not started again whatever its
@@ -406,7 +406,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
 - **The sccache shim (ER-47).** cc-rs puts `RUSTC_WRAPPER` in front of the C compiler when its file name is `sccache`, cargo hands that
   variable to every build script, and sccache 0.19 cannot probe `clang-cl` (it reads `/Users/...` as `/U` options), so every
   `cargo xwin` lint that compiles C (ring) failed. cc-rs 1.8 to 1.11 has no switch for one target, so `./dev sccache env` (and the
-  gates, `./dev gen check`, the throttle's build) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/shim/sccache`, a shell
+  gates, `./dev gen check`) set `RUSTC_WRAPPER` to `<tool cache>/tools/sccache/<version>/shim/sccache`, a shell
   program named `sccache` that runs `clang-cl`/`cl` (or a compiler with `--target=...-windows-msvc`) directly and everything else
   through the real sccache. Native C stays cached on macOS and Linux; only the cross C compiles are not. Written by `./dev sccache env`
   only (a gate with no shim turns the wrapper off and says so). Policy: `local_sccache::shim_text`; measured: docs/benchmarks.md.
@@ -418,30 +418,19 @@ owner record, `./dev disk record <dir> --kind <build|scratch|...> --link <worktr
 lands), so a cleanup knows whose it is. Callers: engineering-playbook `scripts/heavy.sh` records `CARGO_TARGET_DIR` (so every
 `cargo`, `cargo xwin` and `llvm-cov` run through it is covered; the xwin target folder is whatever `CARGO_TARGET_DIR` names,
 no script here makes one). The scratch folder an agent's brief names is made by the brief's
-author: that call belongs there. The Rust `throttle` tool (`tools/throttle`) makes no folder.
+author: that call belongs there.
 
-### Cutover from `heavy` to `throttle` (user decision 2026-11-26; no dual-lock shim before v1)
+### `./dev run` (part of `./dev` since 2026-12-23)
 
-The slot locks are kernel file locks now and the tool is `throttle` (`tools/throttle/README.md`). A `heavy` and a `throttle` do not exclude each
-other (different lock files), so the move is made once, at a quiet moment, as its own train:
+Every build and test step goes through `./dev run -- <command...>`; nothing is installed for it. Its state (`<dev-targets>/run`: the history of
+how long steps took, the marks of running steps, a troubleshooting log) and its run logs (`<dev-targets>/runs`) follow `paddock.worktreeRoot`;
+`./dev run dir` prints the state folder. A machine that wants another one says so with `dir` in its `config.toml`
+([where it is on each system](../crates/paddock-run/README.md#where-things-are)). The history of `<dev-targets>/throttle` goes on by itself; that
+folder and a `throttle` settings folder are read by older worktrees only and can go once none is left.
 
-1. The coordinator pauses every builder and lands the train.
-2. The first `./dev` call of each agent rebuilds `./dev` and the throttle on the new hash (the cached `heavy-<hash>` binaries are no longer
-   used); builders resume after that.
-3. CI jobs build the throttle from their own tree, so only jobs already running at the landing use the old lock: a window of minutes.
-4. The throttle decides its own lock folder (user decision 2026-11-26): `./dev` and `tools/mac-runner-move.sh` no longer pass one.
-   Precedence: `THROTTLE_DIR` (aliases `HEAVY_DIR`, `PLOCK_DIR`, `PLOCK_ROOT`), then `dir` in `<user config folder>/throttle/config.toml`, then
-   the per-user state folder (macOS `~/Library/Application Support/throttle`, Linux `$XDG_STATE_HOME/throttle` or `~/.local/state/throttle`,
-   Windows `%LOCALAPPDATA%\throttle`); `throttle dir` prints it, and a process with no `HOME` finds it through the user database. The
-   Mac daemon runs as the CI user, so its folder is that user's: the same one the agents' `./dev` resolves when they run as that user.
-   The user re-runs the runner install (`tools/mac-runner-move.sh`) whenever convenient: a reinstall drops the `THROTTLE_DIR` or `HEAVY_DIR`
-   the old plist sets (an old plist keeps working: the variable still wins until then, so keep it equal to the new default or reinstall
-   before the first run on the new binary, else the daemon and the agents queue in two folders).
-5. What carries over: the history. The first run that finds the new folder without a `heavy-history.tsv` reads the old folder's
-   (`<dev-targets>/throttle`, else `/private/tmp/claude-501`, else `THROTTLE_MOVED_FROM`) and copies it over once, so quick rows stay quick.
-   The `pitcrew-*` ticket and marker files and `pitcrew-lock-activity.log` (which `./dev wait --plock` reads through `throttle dir`) start fresh in the
-   new folder, so no run is queued across the move: do it at the quiet moment of step 1. The old `<dev-targets>/throttle` and the
-   `pitcrew-heavy-v2.lock*` folders are ignored and safe to delete after the first run. `./dev heavy` and `./dev heavy-install` still work and print a deprecation line.
+**How many at a time.** `run` starts every step at once and does not look at the machine yet. Until it does, at most two heavy builds run on
+this Mac at a time, and each starts behind `<dev-targets>/review/ok-to-build.sh --wait 900 && <command>`: exit code 1 means no, 2 means that it
+could not look. Two callers that ask in the same second both hear yes, so the limit of two is the caller's to keep.
 
 ## Tests
 
@@ -454,9 +443,9 @@ other (different lock files), so the move is made once, at a quiet moment, as it
   - libduckdb: the version `crates/debrief-store-duck/scripts/fetch-libduckdb.sh` pins (the script CI runs, with its pinned SHA-256 per
     platform), into `<build folder>/libduckdb/<version>/<asset>/`; a verified copy whose header says the pinned version is used as it
     is (no network), another version or an unfinished fetch is fetched again;
-  - `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `./dev throttle`'s heavy slot, into the
+  - `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `run`, into the
     worktree's recorded build folder (`./dev worktree build-dir debrief`, so `worktree drop` removes it with the worktree; no new kept
-    folder). A build that cannot have anything to do is not queued for the heavy slot (a queue measured 1293 s for a no-op build): a
+    folder). A build that cannot have anything to do is not started: a
     stamp in the build folder, dated just before the last good build started, lets it be skipped only while both binaries exist, the
     stamp names the same library and packages, and no file of `apps/debrief`, `crates/`, `Cargo.lock` or `rust-toolchain.toml` is newer
     (cargo's own mtime test); no stamp, an unreadable input or any doubt builds;
@@ -493,8 +482,8 @@ other (different lock files), so the move is made once, at a quiet moment, as it
 
 - One git worktree per task (`git worktree add -b <branch> ~/.<app>-wt-<task> origin/<base>`); the main checkout stays on
   `main`. Never `git stash` (it is shared by all worktrees).
-- Own `CARGO_TARGET_DIR` per worktree (`~/.<app>-target-<task>`). Seed a new one as a copy-on-write clone of a recent one
-  to skip the first build: `cp -c -R ~/.<app>-target-<old> ~/.<app>-target-<new>` (APFS; no extra disk until it changes).
+- Own build folder per worktree (`./dev worktree build-dir <workspace>` names it). Seed a new one as a copy-on-write clone of a recent one
+  to skip the first build: `cp -c -R <old folder> <new folder>` (APFS; no extra disk until it changes).
 - Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
   browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example

@@ -128,7 +128,7 @@ pub fn is_held(file: File, mode: Mode) -> io::Result<bool> {
 }
 
 /// The behaviour of a held lock (exclusion, shared probes, release and drop) is tested through its users with the shared lock waits
-/// (C181): paddock-throttle's slotfile, paddock-slots and paddock-proc's instance lock. Here: what only this type guarantees, on
+/// (C181): paddock-run's slotfile, paddock-slots and paddock-proc's instance lock. Here: what only this type guarantees, on
 /// Unix, where a spawned program holds copies of the descriptors (Windows makes std's handles non-inheritable).
 #[cfg(all(test, unix))]
 mod tests {

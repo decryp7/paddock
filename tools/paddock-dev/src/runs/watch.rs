@@ -8,10 +8,10 @@ use crate::ci_runs::client::{Client, JobTimes, RunInfo};
 use crate::log_text::plain;
 use crate::looked::Looked;
 use paddock_proc::ProcessId;
-use paddock_throttle::capture::{Found, record_of, running};
-use paddock_throttle::launch::{LocalFacts, read_local};
-use paddock_throttle::programs::{Event, Line};
-use paddock_throttle::timefmt::parse_rfc3339_micros;
+use paddock_run::capture::{Found, record_of, running};
+use paddock_run::launch::{LocalFacts, read_local};
+use paddock_run::programs::{Event, Line};
+use paddock_run::timefmt::parse_rfc3339_micros;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -88,6 +88,30 @@ impl Watcher {
     }
 }
 
+/// The files of a command's record: `<log>.record/<run>/`, one record, of this command.
+fn files_of(log: &Path) -> impl Iterator<Item = PathBuf> {
+    let inside = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+    };
+    inside(record_of(log)).flat_map(inside)
+}
+
+fn is_local(file: &Path) -> bool {
+    file.file_name().is_some_and(|n| n.to_string_lossy().starts_with("local-"))
+}
+
+/// The line that does the command of the log at `log` again: its folder and its command, with what is secret taken out. `None` when it was not
+/// recorded.
+pub fn again(log: &Path) -> Option<String> {
+    let file = files_of(log).find(|f| is_local(f))?;
+    let facts = read_local(&std::fs::read_to_string(file).ok()?);
+    Some(format!("(cd '{}' && {})", facts.folder?.replace('\'', r"'\''"), facts.command?))
+}
+
 /// A running command from its files, and its process.
 fn of(f: &Found) -> (Local, Option<ProcessId>) {
     let (said, run) = tail(&f.path);
@@ -100,18 +124,10 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
         ..Local::default()
     };
     let mut root = None;
-    // `<log>.record/<run>/`: one record, of this command.
-    let inside = |dir: PathBuf| {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-    };
-    for file in inside(record_of(&f.path)).flat_map(inside) {
+    for file in files_of(&f.path) {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let text = || std::fs::read_to_string(&file).unwrap_or_default();
-        if name.starts_with("local-") {
+        if is_local(&file) {
             out.facts = read_local(&text());
         } else if name.starts_with("programs-") {
             (root, out.programs) = alive(&text());
@@ -126,7 +142,7 @@ fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>) {
     // The last line can be half written.
     for line in record.lines().filter_map(|l| Line::parse(l.as_bytes()).ok()) {
         match line.event {
-            Event::StepStart(s, _) => root = Some(s.process),
+            Event::StepStart(s, ..) => root = Some(s.process),
             Event::ProgramStart(s) => {
                 open.insert(line.place.span, s.program.as_str().to_string());
             }
@@ -160,9 +176,9 @@ fn tail(log: &Path) -> (Option<(Micros, String)>, String) {
     let Ok((at, head, end)) = read() else {
         return (None, String::new());
     };
-    let run = paddock_throttle::capture::run_of(&head).unwrap_or("").to_string();
+    let run = paddock_run::capture::run_of(&head).unwrap_or("").to_string();
     // The log's own first two lines are nothing the command said.
-    let own = |l: &&str| l.starts_with("throttle: run");
+    let own = |l: &&str| ["throttle: run", "run: "].iter().any(|own| l.starts_with(own));
     let last = end.lines().rev().find(|l| !l.trim().is_empty() && !own(l));
     (last.map(|l| (at, plain(l).trim().to_string())), run)
 }
@@ -281,7 +297,7 @@ impl View {
         match &self.local {
             Err(why) => out.push(format!("this machine: not measured: {why}")),
             Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs", "folders");
+                let folder = Looked::at(&self.local, "folder of run logs", "folders");
                 out.push(format!("this machine: {}", folder.none("running command of ours")));
             }
             Ok(all) => {
@@ -297,7 +313,7 @@ impl View {
                     }
                     out.push(match &l.said {
                         Some((at, line)) => format!("    said {} ago: {}", since(*at), cut(line)),
-                        // says-none: its log was read and is empty but for the two lines throttle writes
+                        // says-none: its log was read and is empty but for the two lines `run` writes
                         None => "    said nothing yet".into(),
                     });
                 }
@@ -322,7 +338,7 @@ impl View {
             None => {}
             Some((_, Err(why))) => out.push(format!("CI: not measured: {why}")),
             Some((_, Ok(runs))) if runs.is_empty() => {
-                let lists = Looked::at(NOT_OVER.len(), "list of the server", "lists of the server");
+                let lists = Looked::at(NOT_OVER, "list of the server", "lists of the server");
                 let states = NOT_OVER.join(", ");
                 out.push(format!("CI: {} ({states})", lists.none("run")));
             }

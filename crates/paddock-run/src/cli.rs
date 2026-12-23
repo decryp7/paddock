@@ -1,0 +1,284 @@
+//! The command line: `[options] [name] -- <command...>`. Hand parsed: options first, a name for the logs if one is given, the two dashes,
+//! the command. What stands behind the dashes is never read as an option.
+
+/// What was asked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cli {
+    /// `quiet-report`: the longest quiet gap per command class from the end records of the run logs ([`crate::quiet`]).
+    QuietReport,
+    /// `dir`: print the state folder this environment resolves to ([`crate::places`]), the one definition `./dev` asks.
+    Dir,
+    /// A command to run.
+    Run(RunArgs),
+    /// `front install <dir>`: write the links of the front (`cargo`, `npm`, ... as this program) into `<dir>` ([`crate::front::install`]).
+    FrontInstall {
+        /// The folder to write the links into.
+        dir: String,
+    },
+    /// `--help`.
+    Help,
+    /// `--version`.
+    Version,
+}
+
+/// How a command is to be run.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RunArgs {
+    /// Run the command at lower priority.
+    pub low: bool,
+    /// End the command (exit 80) when it has run this many seconds.
+    pub run_max: Option<f64>,
+    /// End the command (exit 81) when it has written nothing and its process tree used no CPU for this many seconds (a hang detector).
+    pub stall: Option<f64>,
+    /// Options of the queue that is gone, as they were given: accepted, and without effect.
+    pub without_effect: Vec<String>,
+    /// Keep none of the command's output in the run log.
+    pub no_copy: bool,
+    /// Echo log events to stderr.
+    pub verbose: bool,
+    /// Log file override.
+    pub log_file: Option<String>,
+    /// The name in the logs, when one was given; else the command's own ([`RunArgs::name_or_program`]).
+    pub name: Option<String>,
+    /// The command and its arguments.
+    pub command: Vec<String>,
+}
+
+/// The help, for a program that is called as `called`.
+pub fn usage(called: &str) -> String {
+    format!(
+        "usage: {called} [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
+       \
+         {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
+       \
+         {called} quiet-report   (the longest quiet gap per command class, from the end records of the run logs)
+       \
+         {called} front install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through this program; put <dir> first on PATH)
+\
+         A step starts at once. Its output goes on to you and into a log, whose path is printed first.
+\
+         Exit codes: the command's own; 64 usage, 78 refused (home guard), 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.
+"
+    )
+}
+
+impl RunArgs {
+    /// The name in the logs: the one that was given, else the command's program.
+    pub fn name_or_program(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            let program = self
+                .command
+                .first()
+                .map(|c| std::path::Path::new(c).file_stem().unwrap_or(c.as_ref()));
+            program.map_or_else(|| "run".into(), |p| p.to_string_lossy().into_owned())
+        })
+    }
+}
+
+/// The options of the queue, with whether each takes a value. The one list of them.
+const OF_THE_QUEUE: &[(&str, bool)] = &[
+    ("--high", false),
+    ("--light", false),
+    ("--no-gate", false),
+    ("--gate-load", true),
+    ("--slots", true),
+    ("--queue-max", true),
+    ("--queue-stall", true),
+    ("--priority", true),
+];
+
+/// Whether the option of `run` is followed by its value.
+pub(crate) fn takes_a_value(option: &str) -> bool {
+    matches!(option, "--name" | "--run-max" | "--stall" | "--log-file")
+        || OF_THE_QUEUE.iter().any(|o| o.1 && o.0 == option)
+}
+
+/// Parses the arguments after the program's name. Err is the message to print (exit 64).
+pub fn parse(args: &[String]) -> Result<Cli, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words[..] {
+        ["quiet-report"] => return Ok(Cli::QuietReport),
+        ["dir"] => return Ok(Cli::Dir),
+        ["--help" | "-h"] => return Ok(Cli::Help),
+        ["--version" | "-V"] => return Ok(Cli::Version),
+        ["front", "install", dir] if !dir.starts_with('-') => {
+            return Ok(Cli::FrontInstall { dir: dir.into() });
+        }
+        ["front", ..] if !words.contains(&"--") => return Err("usage: front install <dir>".into()),
+        _ => {}
+    }
+    let mut it = args.iter();
+    let mut r = RunArgs::default();
+    loop {
+        let a = it.next().ok_or("put `--` before the command")?;
+        let mut value = |what: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{a} needs {what}"))
+        };
+        if let Some((_, takes)) = OF_THE_QUEUE.iter().find(|o| o.0 == a) {
+            let given = if *takes {
+                format!("{a} {}", value("a value")?)
+            } else {
+                a.clone()
+            };
+            r.without_effect.push(given);
+            continue;
+        }
+        match a.as_str() {
+            "--" => break,
+            "--low" => r.low = true,
+            "--no-copy" => r.no_copy = true,
+            "--verbose" => r.verbose = true,
+            // `--stall 0` turns the hang detector off (decision 411); the other limit stays > 0.
+            "--stall" => r.stall = Some(seconds(a, &value("a number of seconds")?, true)?),
+            "--run-max" => r.run_max = Some(seconds(a, &value("a number of seconds")?, false)?),
+            "--log-file" => r.log_file = Some(value("a file")?),
+            "--name" => r.name = Some(value("a name")?),
+            // What stands behind a `=`, and any other word, may be a secret: it is not repeated.
+            _ if a.starts_with('-') => {
+                return Err(format!(
+                    "unknown option {}",
+                    a.split('=').next().unwrap_or_default()
+                ));
+            }
+            // `<name> -- <command>`: the name as the word before the dashes.
+            _ if it.as_slice().first().is_some_and(|w| w == "--") => r.name = Some(a.clone()),
+            _ => return Err("put `--` before the command".into()),
+        }
+    }
+    r.command = it.cloned().collect();
+    if r.command.is_empty() {
+        return Err("no command behind `--`".into());
+    }
+    if r.name.as_ref().is_some_and(String::is_empty) {
+        return Err("the name is empty".into());
+    }
+    Ok(Cli::Run(r))
+}
+
+fn seconds(option: &str, text: &str, zero: bool) -> Result<f64, String> {
+    let number = text.parse::<f64>().ok();
+    let fits = number.filter(|x| x.is_finite() && (*x > 0.0 || (zero && *x == 0.0)));
+    fits.ok_or_else(|| format!("{option} {text:?} is not a number of seconds > 0"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Result<Cli, String> {
+        parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn front_install_takes_exactly_one_folder() {
+        let made = Cli::FrontInstall {
+            dir: "/x/shims".into(),
+        };
+        assert_eq!(p("front install /x/shims"), Ok(made));
+        for bad in [
+            "front install",
+            "front install a b",
+            "front remove a",
+            "front",
+            "front install --x",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            run("front -- x").name.as_deref(),
+            Some("front"),
+            "behind it stands a command: a name like any other"
+        );
+    }
+
+    fn run(s: &str) -> RunArgs {
+        match p(s) {
+            Ok(Cli::Run(r)) => r,
+            other => panic!("not a run: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_shapes_of_a_command_line() {
+        assert_eq!(p("quiet-report"), Ok(Cli::QuietReport));
+        assert_eq!(p("dir"), Ok(Cli::Dir));
+        for named in ["A -- cargo test -p x", "--name A -- cargo test -p x"] {
+            let r = run(named);
+            assert_eq!(
+                (r.name.as_deref(), r.command.join(" ")),
+                (Some("A"), "cargo test -p x".into())
+            );
+            assert!(r.without_effect.is_empty());
+        }
+        // Without a name the program names it, and the command keeps its own dashes.
+        let r = run("-- /usr/bin/git checkout -- file");
+        assert_eq!((r.name_or_program().as_str(), r.command.len()), ("git", 4));
+        assert_eq!(run("A -- x").name_or_program(), "A");
+        // A command without the dashes is refused with the way to write it, not read as a name.
+        for bare in ["cargo build", "cargo", "git checkout -- file"] {
+            assert!(
+                p(bare).unwrap_err().contains("put `--` before the command"),
+                "{bare}"
+            );
+        }
+    }
+
+    /// Commands of older branches and texts keep working; what they asked of the queue is named, and an option of the command itself is not.
+    #[test]
+    fn the_options_of_the_queue_are_accepted_and_named() {
+        let r = run(
+            "--high --no-gate --light --gate-load 12.5 --slots 3 --queue-max 300 --queue-stall 1800 --priority train --run-max 9 A -- c --high",
+        );
+        assert_eq!(
+            r.without_effect,
+            [
+                "--high",
+                "--no-gate",
+                "--light",
+                "--gate-load 12.5",
+                "--slots 3",
+                "--queue-max 300",
+                "--queue-stall 1800",
+                "--priority train"
+            ]
+        );
+        assert_eq!(
+            (r.run_max, r.command),
+            (Some(9.0), vec!["c".into(), "--high".into()])
+        );
+        assert!(p("--slots").is_err(), "a value is still asked for");
+    }
+
+    #[test]
+    fn errors() {
+        for bad in [
+            "A",
+            "A --",
+            "--",
+            "--bogus A -- x",
+            "",
+            "--log-file",
+            "--run-max nope A -- c",
+            "--run-max 0 A -- c",
+            "--stall -1 A -- c",
+            "--stall x A -- c",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        for secret in ["--pass=Quiet72 -- c", "Quiet72 c"] {
+            assert!(!p(secret).unwrap_err().contains("Quiet72"), "{secret}");
+        }
+    }
+
+    #[test]
+    fn limits_and_the_other_options() {
+        let r = run("--run-max 900.5 --stall 600 --low --no-copy --verbose --log-file /x/y A -- c");
+        assert_eq!((r.run_max, r.stall), (Some(900.5), Some(600.0)));
+        assert!(r.low && r.no_copy && r.verbose);
+        assert_eq!(r.log_file.as_deref(), Some("/x/y"));
+        // `--stall 0` turns the detector off.
+        assert_eq!(run("--stall 0 A -- c").stall, Some(0.0));
+    }
+}

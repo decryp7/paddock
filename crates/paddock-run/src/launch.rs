@@ -1,0 +1,896 @@
+//! The launcher: it runs one step and writes down what the step and every program below it did ([`crate::programs`]).
+//!
+//! **It never decides about the step.** The step's exit code, its signal, its output and its time are those it has without the launcher.
+//! Whatever the launcher itself cannot do costs the record and nothing else:
+//!
+//! | what goes wrong | what happens |
+//! |---|---|
+//! | the record cannot be opened | the step runs as if nobody recorded it; one line says why |
+//! | the command cannot start | 126 or 127, as from a shell |
+//! | a look, a sample or the record's thread fails | the step goes on; the record is not whole, and its reader sees that |
+//! | there is no room for a pipe or a thread | the step runs as if nobody recorded it; this is known before it starts |
+//! | who reads the output is slow | the step waits for it, as the command itself would |
+//! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
+//! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
+//! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
+//! | the launcher's own loop fails | it waits for the command and passes its result on |
+//! | the launcher is told to stop | it passes the signal on, waits, ends each program below the step that did not hear it, by identity and wherever it went, and gives the step's result |
+//! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
+//!
+//! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
+//! step it is ended. Both are written down. One that is let go and still holds the step's output has no reader there any more: on Unix it
+//! ends by its next line (`SIGPIPE`) unless it handles that, so what is meant to stay writes to a file or to nothing.
+//!
+//! **Its own cost.** One look at the step's processes a second, and never more than a hundredth of the time; a look is as long as the
+//! tree is large. The record is written on a thread of its own.
+
+mod builds;
+mod local;
+mod machine;
+mod output;
+mod record;
+mod tree;
+
+use crate::clock::{Clock, SystemClock};
+use crate::exit;
+use crate::hang::{HangWatch, Verdict};
+use crate::programs::{
+    About, Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
+    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
+    Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
+};
+use crate::safe::Safe;
+use local::Local;
+pub use local::{LocalFacts, local_file_of, read_local};
+use machine::Machine;
+use output::{Ends, Output, say_to};
+pub use output::{LogFile, Own, Target, say};
+use paddock_proc::{
+    Looker, ProcessId, RunState, Supervised, TreeTotals, kill_tree, pass_on, program_name,
+    run_state, tree_progress,
+};
+use record::Writer;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tree::{Look, Rest, Said, Tree};
+
+/// Between two looks, unless a look takes so long that it needs more time between.
+const LOOK: Duration = Duration::from_secs(1);
+/// A look takes at most this part of the time.
+const LOOK_PART: u32 = 100;
+/// How often the end of the command is looked for.
+pub const TURN: Duration = Duration::from_millis(5);
+/// The time a command has after a stop before its programs are ended.
+const GRACE: Duration = Duration::from_secs(10);
+/// What the end of a step may wait for its record.
+const LAST_LINES: Duration = Duration::from_secs(5);
+
+/// A step to run.
+pub struct Step {
+    /// The command with its arguments, folder and environment.
+    pub command: Command,
+    /// Where its output goes, and the launcher's lines about it.
+    pub target: Arc<dyn Target>,
+    /// The command's name as it was typed.
+    pub program: String,
+    /// The step's title.
+    pub title: Title,
+    /// What it is for.
+    pub work: Work,
+    /// Its programs are ended after this long, not counted what its target made it wait ([`Target::held`]).
+    pub limit: Option<Duration>,
+    /// What a time without any sign of life means.
+    pub still: Still,
+    /// It runs at a lower priority. On Windows the command itself asks for it ([`paddock_proc::lower_priority`]).
+    pub low: bool,
+    /// It reads from this process's terminal ([`Supervised::spawn_at_terminal`]).
+    pub at_terminal: bool,
+    /// Told who the command is as soon as it has started.
+    pub started: Option<Started>,
+}
+
+/// Who is told the command's identity; `None` when the system does not give it.
+pub type Started = Box<dyn FnOnce(Option<ProcessId>) + Send>;
+
+/// What is made of a time in which the step prints nothing and its programs use no processor and read and write nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Still {
+    /// Nobody asks.
+    NotRead,
+    /// The longest one is told ([`Ended::quiet`]).
+    Measured,
+    /// One of this length ends the step.
+    Ends(Duration),
+}
+
+impl Step {
+    /// A step whose output is this process's own, without limits.
+    pub fn new(command: Command, program: impl Into<String>, title: Title, work: Work) -> Step {
+        Step {
+            command,
+            target: Arc::new(Own),
+            program: program.into(),
+            title,
+            work,
+            limit: None,
+            still: Still::NotRead,
+            low: false,
+            at_terminal: false,
+            started: None,
+        }
+    }
+}
+
+/// Works out the key of a step's result, on a thread of its own.
+pub type KeyOf = Box<dyn FnOnce() -> Option<Reuse> + Send>;
+
+/// Where and as what a step is written down.
+pub struct Record {
+    /// The folder of all records; each launcher has a file of its own in it.
+    pub folder: PathBuf,
+    /// The run.
+    pub trace: Id,
+    /// The span that started this launcher.
+    pub parent: Option<Span>,
+    /// The CI job.
+    pub job: Option<Title>,
+    /// How often the machine is looked at.
+    pub sample: Duration,
+    /// Whether a program may be named.
+    pub listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The key of the step's result.
+    pub key: Option<KeyOf>,
+    /// The command line, masked, for the file that stays on this machine ([`local_file_of`]). `None` in CI, and for every record that is sent.
+    pub local: Option<Safe>,
+    /// What the caller says of the run. The machine is added here.
+    pub about: About,
+    /// Asked once, after the command has ended well: the files it made.
+    pub made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
+}
+
+/// How a step ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    /// The command's own status; `None` when the system did not say.
+    pub status: Option<ExitStatus>,
+    /// Why it did not end by itself.
+    pub by: By,
+    /// The longest time without a sign of life; `None` when nobody asked or it could not be read.
+    pub quiet: Option<Duration>,
+}
+
+/// Who ended a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// The command itself.
+    Itself,
+    /// This signal, passed on.
+    Stop(i32),
+    /// [`Step::limit`].
+    Limit,
+    /// [`Still::Ends`].
+    Still,
+}
+
+/// Why a step did not run through the launcher.
+pub enum NotRun {
+    /// It cannot be recorded, and why. The step is given back to be run without.
+    Unrecorded(Box<Step>, String),
+    /// The command could not be started: the code a shell gives, and why.
+    NoStart(i32, String),
+}
+
+/// The next stop request, each once: the number of its signal.
+pub type Stop<'a> = &'a mut dyn FnMut() -> Option<i32>;
+
+/// Whether steps are recorded here: the one reader of the switch.
+pub fn is_on(get: impl Fn(&str) -> Option<String>) -> bool {
+    get(RECORD_VAR).as_deref() == Some("1")
+}
+
+/// The step this program runs in ([`PARENT_ID_VAR`]); `None` when there is none, or something that is no step.
+pub fn parent(get: impl Fn(&str) -> Option<String>) -> Option<Span> {
+    Span::read(&get(PARENT_ID_VAR)?).filter(|s| !s.is_program())
+}
+
+/// The code a shell gives for a command that could not be started, and why.
+pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
+    let code = match e.kind() {
+        std::io::ErrorKind::NotFound => exit::NOT_FOUND,
+        _ => exit::NOT_RUNNABLE,
+    };
+    (code, format!("cannot run `{program}`: {e}"))
+}
+
+/// Runs `step` and writes it into `record`, when there is one.
+pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, NotRun> {
+    let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(record, &step)));
+    let ready = match ready.unwrap_or_else(|_| Err("the launcher failed before it began".into())) {
+        Ok(ready) => ready,
+        Err(why) => return Err(NotRun::Unrecorded(Box::new(step), why)),
+    };
+    let Step {
+        mut command,
+        target,
+        program,
+        title,
+        work,
+        limit,
+        still,
+        low,
+        at_terminal,
+        started,
+    } = step;
+    let Ready {
+        output,
+        ends,
+        record,
+    } = ready;
+    ends.give(&mut command);
+    let folder = command.get_current_dir().map(PathBuf::from);
+    let folder = folder
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    if let Some((record, files)) = &record {
+        command.env(RUN_ID_VAR, record.trace.as_str());
+        command.env(PARENT_ID_VAR, files.span.as_str());
+        command.env(FACTS_FILE_VAR, &files.facts);
+    }
+    let begun = Instant::now();
+    let spawned = if at_terminal {
+        Supervised::spawn_at_terminal(command)
+    } else {
+        Supervised::spawn(command)
+    };
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            let (code, why) = no_start(&program, &e);
+            if let Some((_, files)) = record {
+                files.writer.discard(&files.path);
+            }
+            return Err(NotRun::NoStart(code, why));
+        }
+    };
+    if low {
+        child.lower_priority();
+    }
+    if let Some(started) = started {
+        started(child.process());
+    }
+    let recorded = record.is_some();
+    let facts = record.as_ref().map(|(_, files)| files.facts.clone());
+    let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
+        let printed = Arc::clone(&output);
+        Watcher::of(looker, record, files, title, work, printed, folder).start()
+    });
+    let mut turn = Turn {
+        child: &mut child,
+        stop: &mut *stop,
+        output: &output,
+        target: &*target,
+        begun,
+        limit,
+        still: match still {
+            Still::NotRead => None,
+            Still::Measured => Some(HangWatch::measuring(0)),
+            Still::Ends(after) => Some(HangWatch::new(after, 0)),
+        },
+        told: still == Still::Measured,
+        by: By::Itself,
+        kill_at: None,
+        below: Vec::new(),
+    };
+    let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn.wait()));
+    let mut by = turn.by;
+    let below = std::mem::take(&mut turn.below);
+    let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
+    let peeked = looped.ok().flatten();
+    let took = begun.elapsed();
+    let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
+    let watched = eyes.as_ref().and_then(Watch::last_look);
+    let mut left: Vec<ProcessId> = Vec::new();
+    let mut names = None;
+    let status = if peeked.is_none() {
+        // The launcher's own part failed; the step did not. Wait for it as a shell would.
+        child.wait()
+    } else {
+        left = child.left_behind();
+        let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
+        let root = child.process();
+        for id in seen.iter().chain(&below) {
+            if Some(*id) != root && !left.contains(id) && id.confirmed_running() {
+                left.push(*id);
+            }
+        }
+        names = names_of(&left, well);
+        if well {
+            child.let_go();
+        } else {
+            child.kill();
+            // One that left the step's group is ended by itself.
+            for id in left.iter().filter(|id| id.confirmed_running()) {
+                kill_tree(*id);
+            }
+        }
+        peeked
+    };
+    // Whatever fails here, the output still has to come through.
+    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        output.drain(&mut by, &mut *stop)
+    }));
+    let through = drained.unwrap_or_else(|_| output.drain(&mut by, &mut || None));
+    // While the step's own lines are stuck, one more would hold this process too.
+    let tell = |what: &str| {
+        if through {
+            say_to(&*target, what);
+        }
+    };
+    if let Some(names) = names {
+        tell(&names);
+    }
+    if let Some(eyes) = eyes {
+        if let Some(facts) = facts {
+            tell_held(&facts, target.held());
+        }
+        let end = Finish {
+            end: end_of(status, by, took),
+            left,
+            left_as: match (well, by) {
+                (true, _) => Outcome::Released,
+                (false, By::Itself) => Outcome::SteppedDown,
+                (false, _) => Outcome::Cancelled,
+            },
+            totals: watched.and_then(|w| w.totals),
+        };
+        if let Err(why) = eyes.finish(end) {
+            tell(&format!("the record of this step is not whole: {why}"));
+        }
+    } else if recorded {
+        tell("this step is not recorded: its process could not be looked at");
+    }
+    Ok(Ended { status, by, quiet })
+}
+
+/// The service a step waited for while its log's disk was behind.
+const LOG: &str = "run-log";
+
+/// The step stood still for `held` because of its own log.
+fn tell_held(facts: &Path, held: Duration) {
+    let duration_ms = ms(held);
+    if let Some(service) = Slug::new(LOG).filter(|_| duration_ms > 0) {
+        let fact = Fact::Service(Service {
+            service,
+            tries: 1,
+            duration_ms,
+            answer: Answer::Word(AnswerWord::Ok),
+        });
+        // A record without it is still right about everything it says.
+        let _ = tell_to(facts, [fact]);
+    }
+}
+
+/// What a step left running, for one line of the log: a reader sees why a program is there, or is gone.
+fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
+    if left.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = left
+        .iter()
+        .map(|id| {
+            let name = program_name(*id).unwrap_or_else(|| "?".into());
+            format!("{name} ({})", id.pid())
+        })
+        .collect();
+    let what = if well {
+        "goes on, but can no longer print into this log"
+    } else {
+        "is ended"
+    };
+    Some(format!(
+        "the step left {} that {what}: {}",
+        left.len(),
+        names.join(", ")
+    ))
+}
+
+fn file_name(program: &str) -> &str {
+    program.rsplit(['/', '\\']).next().unwrap_or(program)
+}
+
+/// The step's first line.
+fn first(place: Place, program: Program, process: ProcessId, work: Work, about: About) -> Line {
+    let event = Event::StepStart(Start { program, process }, work, about);
+    Line {
+        at: SystemClock.now_micros(),
+        place,
+        event,
+    }
+}
+
+/// What a step needs of the disk to be recorded.
+struct Files {
+    span: Span,
+    writer: Writer,
+    /// The command's name as the record may write it.
+    named: Program,
+    /// The step's record.
+    path: PathBuf,
+    /// The file the step's tools write their facts to: beside the record.
+    facts: PathBuf,
+    /// The file that stays on this machine.
+    local: PathBuf,
+}
+
+fn files(record: &Record, program: &str) -> Result<Files, String> {
+    let own = ProcessId::of(std::process::id()).ok_or("this process cannot read its own start")?;
+    let span = next_span(own);
+    let path = file_of(&record.folder, &record.trace, &span);
+    Ok(Files {
+        writer: Writer::start(record::make(&path)?)
+            .map_err(|e| format!("no thread for its record: {e}"))?,
+        named: Program::of(file_name(program), |p| (record.listed)(p)),
+        facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
+        local: local_file_of(&record.folder, &record.trace, &span),
+        path,
+        span,
+    })
+}
+
+/// What a step needs before anything of it is touched.
+struct Ready {
+    output: Arc<Output>,
+    ends: Ends,
+    record: Option<(Record, Files)>,
+}
+
+fn prepare(record: Option<Record>, step: &Step) -> Result<Ready, String> {
+    let (output, ends) = Output::start(&step.target)
+        .map_err(|e| format!("no pipe or thread for its output: {e}"))?;
+    // Last, so that a step that is not recorded leaves no file behind.
+    let with_files = |record: Record| Ok::<_, String>((files(&record, &step.program)?, record));
+    let record = record.map(with_files).transpose()?;
+    Ok(Ready {
+        output: Arc::new(output),
+        ends,
+        record: record.map(|(files, record)| (record, files)),
+    })
+}
+
+/// The span of this launcher's next step.
+fn next_span(own: ProcessId) -> Span {
+    static STEPS: AtomicU32 = AtomicU32::new(0);
+    Span::step(own, STEPS.fetch_add(1, Ordering::SeqCst) + 1)
+}
+
+/// The wait for the command.
+struct Turn<'a, 'b> {
+    child: &'a mut Supervised,
+    stop: Stop<'b>,
+    output: &'a Output,
+    target: &'a dyn Target,
+    begun: Instant,
+    limit: Option<Duration>,
+    /// The watch over the times without a sign of life.
+    still: Option<HangWatch>,
+    /// It was said that they cannot be read, or nobody waits for it.
+    told: bool,
+    by: By,
+    /// When the step's programs are ended after a stop.
+    kill_at: Option<Instant>,
+    /// The programs below the command when it was stopped.
+    below: Vec<ProcessId>,
+}
+
+impl Turn<'_, '_> {
+    /// The command's status once it has ended, before it is reaped; `None` when the system does not say.
+    fn wait(&mut self) -> Option<ExitStatus> {
+        loop {
+            if let Some(status) = self.child.peek().ok()? {
+                return Some(status);
+            }
+            if let Some(signal) = (self.stop)() {
+                // A second one, or one that cannot be passed on, ends it at once.
+                let first = self.by == By::Itself;
+                self.by = By::Stop(signal);
+                let told = self.child.process().filter(|_| first);
+                let passed = told.is_some_and(|id| {
+                    let told = pass_on(id, signal);
+                    self.below = told.below;
+                    told.root
+                });
+                self.kill_at = Some(Instant::now() + if passed { GRACE } else { Duration::ZERO });
+                self.target.let_go();
+            }
+            let now = Instant::now();
+            let over = |l: Duration| self.begun.elapsed() >= l + self.target.held();
+            if self.by == By::Itself {
+                if self.limit.is_some_and(over) {
+                    self.by = By::Limit;
+                } else if self.is_still() {
+                    self.by = By::Still;
+                }
+                if self.by != By::Itself {
+                    self.kill_at = Some(now);
+                    self.target.let_go();
+                }
+            }
+            if self.kill_at.is_some_and(|k| now >= k) {
+                self.kill_at = None;
+                kill_tree(self.child.process()?);
+            }
+            std::thread::sleep(TURN);
+        }
+    }
+}
+
+impl Turn<'_, '_> {
+    /// Whether nothing of the step has moved for as long as it may.
+    fn is_still(&mut self) -> bool {
+        let now = since(self.begun);
+        let Some(watch) = &mut self.still else {
+            return false;
+        };
+        let Some(id) = self.child.process() else {
+            // Without an identity there is no processor time: not measured, and never idle.
+            self.still = None;
+            self.cannot_look("the command's start time cannot be read");
+            return false;
+        };
+        if self.output.is_writing() {
+            // It may stand still because of us.
+            watch.touch(now);
+            return false;
+        }
+        match watch.observe(now, self.output.bytes(), || tree_progress(id)) {
+            // No spin is asked for here, so none is found.
+            Verdict::Alive | Verdict::Spinning(_) => false,
+            Verdict::NotMeasured => {
+                self.cannot_look("the processor time of the command's programs cannot be read now");
+                false
+            }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a read after the event that settles it: the whole window passed without a sign of life, and a pause lasts until the command is resumed; it only excuses a paused command and any other state ends it"
+            )]
+            Verdict::Hung(_) if run_state(id) == RunState::Stopped => {
+                // Paused by a signal or the system: not stuck, it goes on when resumed.
+                watch.touch(now);
+                false
+            }
+            Verdict::Hung(_) => true,
+        }
+    }
+
+    fn cannot_look(&mut self, why: &str) {
+        if !std::mem::replace(&mut self.told, true) {
+            let what = format!(
+                "{why}: until it can, a stuck command is not ended (unknown is never idle)"
+            );
+            say_to(self.target, &what);
+        }
+    }
+}
+
+/// Microseconds since `begun`.
+fn since(begun: Instant) -> u64 {
+    u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+fn end_of(status: Option<ExitStatus>, by: By, took: Duration) -> End {
+    let left = status.map_or(Left::Unread(Unread::Failed), left_of);
+    let outcome = match (by, left) {
+        (By::Stop(_) | By::Limit | By::Still, _) => Outcome::Cancelled,
+        (_, Left::Code(0)) => Outcome::Ok,
+        (_, Left::Unread(_)) => Outcome::NotKnown,
+        _ => Outcome::Failed,
+    };
+    let none = || Err(Unread::Gone);
+    End {
+        left,
+        outcome,
+        duration_ms: ms(took),
+        used: Used {
+            cpu_ms: none(),
+            idle_ms: none(),
+            peak_bytes: none(),
+            read_bytes: none(),
+            written_bytes: none(),
+            output_bytes: none(),
+            longest_quiet_ms: none(),
+            last_sign: Err(Unread::Gone),
+        },
+        looks: Looks {
+            taken: 0,
+            not_measured: 0,
+        },
+        judge: Judge {
+            found: Err(Unread::SwitchedOff),
+            due: 0,
+            looks: 0,
+            not_measured: 0,
+        },
+    }
+}
+
+fn left_of(status: ExitStatus) -> Left {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Left::Signal(signal);
+        }
+    }
+    status
+        .code()
+        .map_or(Left::Unread(Unread::Failed), Left::Code)
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The thread that looks at the step's processes.
+struct Watcher {
+    looker: Looker,
+    program: Program,
+    /// The step's own place.
+    place: Place,
+    sample: Duration,
+    listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    printed: Arc<Output>,
+    facts: PathBuf,
+    key: Option<KeyOf>,
+    writer: Writer,
+    local: Option<Local>,
+    /// Where the command runs.
+    folder: PathBuf,
+    made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
+}
+
+/// What the watcher is asked for.
+enum Ask {
+    /// The command has ended and is not reaped yet: look once more.
+    Last(Sender<Last>),
+    /// Write the end.
+    Finish(Box<Finish>, Sender<Result<(), String>>),
+}
+
+/// The last look at a step.
+struct Last {
+    known: Vec<ProcessId>,
+    totals: Option<TreeTotals>,
+}
+
+/// The end of a step.
+struct Finish {
+    end: End,
+    left: Vec<ProcessId>,
+    left_as: Outcome,
+    totals: Option<TreeTotals>,
+}
+
+/// The way to the watcher.
+struct Watch(Mutex<Sender<Ask>>);
+
+impl Watch {
+    fn ask<T>(&self, question: impl FnOnce(Sender<T>) -> Ask) -> Option<T> {
+        let (say, answer) = channel();
+        self.0.lock().ok()?.send(question(say)).ok()?;
+        // Longer than the writer's own limit, so that its reason arrives.
+        answer.recv_timeout(LAST_LINES * 2).ok()
+    }
+
+    fn last_look(&self) -> Option<Last> {
+        self.ask(Ask::Last)
+    }
+
+    fn finish(self, end: Finish) -> Result<(), String> {
+        self.ask(|say| Ask::Finish(Box::new(end), say))
+            .unwrap_or_else(|| Err("the part that writes it has stopped".into()))
+    }
+}
+
+impl Watcher {
+    /// The watcher of a step that has started; the record's first line is written.
+    fn of(
+        looker: Looker,
+        record: Record,
+        files: Files,
+        step: Title,
+        work: Work,
+        printed: Arc<Output>,
+        folder: PathBuf,
+    ) -> Watcher {
+        let place = Place {
+            trace: record.trace,
+            span: files.span,
+            parent: record.parent,
+            job: record.job,
+            step,
+        };
+        let mut writer = files.writer;
+        writer.line(&first(
+            place.clone(),
+            files.named.clone(),
+            looker.root(),
+            work,
+            About {
+                host: Some(machine::host()),
+                ..record.about
+            },
+        ));
+        let at = SystemClock.now_micros();
+        let local = record.local;
+        Watcher {
+            looker,
+            program: files.named,
+            place,
+            sample: record.sample,
+            listed: record.listed,
+            printed,
+            facts: files.facts,
+            key: record.key,
+            writer,
+            local: local.and_then(|c| Local::start(&files.local, &c, &folder, at)),
+            folder,
+            made: record.made,
+        }
+    }
+
+    fn start(self) -> Watch {
+        let (ask, asked) = channel();
+        // Without the thread nobody answers, and the end says so.
+        let thread = std::thread::Builder::new().name("launch-look".into());
+        drop(thread.spawn(move || self.watch(&asked)));
+        Watch(Mutex::new(ask))
+    }
+
+    fn line(&mut self, at: u64, event: Event) {
+        self.writer.line(&Line {
+            at,
+            place: self.place.clone(),
+            event,
+        });
+    }
+
+    fn write(&mut self, said: Vec<Said>) {
+        for s in said {
+            self.writer.line(&Line {
+                at: s.at,
+                place: self.place.program(s.id, &s.parent),
+                event: s.event,
+            });
+        }
+    }
+
+    fn watch(mut self, asked: &Receiver<Ask>) {
+        let key = self.key.take().map(|of| {
+            let (say, answer) = channel();
+            // Without the thread there is no key.
+            let thread = std::thread::Builder::new().name("launch-key".into());
+            drop(thread.spawn(move || say.send(of())));
+            answer
+        });
+        let listed = Arc::clone(&self.listed);
+        let listed = move |p: &str| listed(p);
+        let mut tree = Tree::new(
+            self.looker.root(),
+            self.place.span.clone(),
+            self.program.clone(),
+            &listed,
+            &program_name,
+        );
+        let mut machine = Machine::new(self.folder.clone());
+        let mut sampled = Instant::now();
+        let mut looked = Instant::now();
+        let mut wait = Duration::ZERO;
+        let finish = loop {
+            match asked.recv_timeout(wait) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Ask::Last(say)) => {
+                    self.look(&mut tree, &mut looked, wait);
+                    // The launcher that asked may have given up.
+                    let _ = say.send(Last {
+                        known: tree.known(),
+                        totals: self.looker.totals(),
+                    });
+                    continue;
+                }
+                Ok(Ask::Finish(end, say)) => break (end, say),
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let begun = Instant::now();
+            self.look(&mut tree, &mut looked, wait);
+            if sampled.elapsed() >= self.sample {
+                sampled = Instant::now();
+                let sample = machine.sample(tree.cpu_micros(), tree.counts());
+                self.line(SystemClock.now_micros(), Event::Sample(sample));
+            }
+            if let Some(local) = &mut self.local {
+                local.look(SystemClock.now_micros(), &tree.known());
+            }
+            wait = LOOK.max(begun.elapsed() * LOOK_PART);
+        };
+        let (end, say) = finish;
+        if let Some(key) = key.and_then(|k| k.recv_timeout(LAST_LINES / 2).ok().flatten()) {
+            self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
+        }
+        self.take_facts();
+        if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
+            for m in made() {
+                self.line(SystemClock.now_micros(), Event::Fact(Fact::Output(m)));
+            }
+        }
+        if let Some(build) = self.printed.builds.fact(&*self.listed) {
+            self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
+        }
+        let at = SystemClock.now_micros();
+        let output = self.printed.bytes();
+        let rest = Rest {
+            left: &end.left,
+            outcome: end.left_as,
+        };
+        let (step, said) = tree.finish(at, output, end.totals, &end.end, &rest);
+        self.write(said);
+        let last = Line {
+            at,
+            place: self.place,
+            event: Event::StepEnd(step),
+        };
+        // As above.
+        let _ = say.send(self.writer.end(last, LAST_LINES));
+    }
+
+    fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {
+        let rows = self.looker.look(&tree.known());
+        // A machine that slept, or was too busy to look, was not quiet for that long.
+        let passed = looked.elapsed().min(wait.max(LOOK) * 2);
+        *looked = Instant::now();
+        let said = tree.look(&Look {
+            at: SystemClock.now_micros(),
+            passed_ms: ms(passed),
+            rows: &rows,
+            output: self.printed.bytes(),
+        });
+        self.write(said);
+    }
+
+    /// The facts of the step's tools, and their file away.
+    fn take_facts(&mut self) {
+        let mut bytes = Vec::new();
+        let most = u64::try_from(MAX_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let Ok(file) = std::fs::File::open(&self.facts) else {
+            return;
+        };
+        if let Err(e) = file.take(most).read_to_end(&mut bytes) {
+            say(&format!(
+                "the facts of this step's tools cannot be read: {e}"
+            ));
+        }
+        if bytes.len() > MAX_BYTES {
+            say(&format!(
+                "a tool wrote more than {MAX_BYTES} bytes of facts; what comes after them is not in the record"
+            ));
+        }
+        let facts = read::read_facts(&bytes);
+        self.writer.lost(facts.lost);
+        let until = Instant::now() + LAST_LINES;
+        for f in facts.facts {
+            let line = f.at_place(self.place.clone());
+            self.writer.fact(&line, until);
+        }
+        // It lies beside the record in the job's own folder; one that stays is cleared with it.
+        let _ = std::fs::remove_file(&self.facts);
+    }
+}
+
+#[cfg(test)]
+mod tests;

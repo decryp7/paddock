@@ -1,8 +1,8 @@
 //! `ci step` with the real program: a recorded step has the exit code, the signal, the output and the end that it has without the launcher.
 #![allow(clippy::unwrap_used)]
 
+use paddock_run::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
 use paddock_testkit::TestCommand;
-use paddock_throttle::programs::{Event, Fact, Id, Left, Line, Outcome, ReuseAnswer, Work, read};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Output};
 
@@ -41,6 +41,8 @@ impl Job {
         let mut c = crate::dev_bin::command();
         c.arg("ci").current_dir(self.repo());
         c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+        c.env("GITHUB_REF", "refs/heads/trial/x")
+            .env("GITHUB_EVENT_NAME", "workflow_dispatch");
         c.env("RUNNER_TEMP", self.dir.path().join("temp"));
         if recorded {
             c.env("DEVKIT_RECORD", "1");
@@ -230,7 +232,10 @@ fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
     let mut keys = Vec::new();
     for step in job.steps() {
         let first = &step[0];
-        assert!(matches!(&first.event, Event::StepStart(s, Work::Compile) if s.program.as_str() == "bash"));
+        assert!(
+            matches!(&first.event, Event::StepStart(s, Work::Compile, about) if s.program.as_str() == "bash"
+            && about.purpose.as_ref().is_some_and(|p| p.as_str() == "trial"))
+        );
         assert_eq!(
             (first.place.step.as_str(), first.place.job.as_ref().unwrap().as_str()),
             ("Build it", "Quick checks")
@@ -401,7 +406,7 @@ mod processes {
         let job = Job::new();
         // Ends once both launchers have written the helper down.
         let script = format!(
-            "sleep 600 & p=$!; until [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
+            "sleep 600 & p=$!; n=0; until [ $((n+=1)) -gt 3000 ] || [ \"$(grep -l \"\\\"program.start\\\".*\\\"Pid\\\":$p[,}}]\" '{}'/*/programs-*.clef | wc -l)\" -eq 2 ]; do sleep 0.1; done; kill $p; echo $p",
             job.records().display()
         );
         let dev = crate::dev_bin::PATH;
@@ -467,7 +472,7 @@ mod processes {
         let job = Job::new();
         let (file, saw) = (job.dir.path().join("pid"), job.dir.path().join("saw"));
         let script = format!(
-            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; while :; do sleep 0.1; done",
+            "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
             saw.display(),
             file.display()
         );
@@ -528,7 +533,10 @@ mod processes {
         }
         let job = Job::new();
         let file = job.dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; while :; do sleep 0.1; done", file.display());
+        let script = format!(
+            "echo $$ > '{}'; n=0; while [ $n -lt 3000 ]; do n=$((n+1)); sleep 0.1; done",
+            file.display()
+        );
         let mut child = job
             .step(true, &["--", "bash", "-c", &script])
             .stdout(Stdio::null())
