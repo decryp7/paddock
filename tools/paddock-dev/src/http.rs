@@ -18,6 +18,11 @@ pub trait Http {
         let _ = (url, token);
         Err("this reader fetches JSON only".into())
     }
+    /// Fetches every url in `urls` as text, one result per url, in order; together or one after the other as
+    /// [`Http::get_json_many`] does.
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
+        urls.iter().map(|u| self.get_text(u, token)).collect()
+    }
     /// Fetches `url` as bytes, at most `max_bytes` (an artifact's zip); errors are texts without the token.
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         let _ = (url, token, max_bytes);

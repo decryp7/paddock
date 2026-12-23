@@ -1010,7 +1010,8 @@ new phase through. `Table` renders text, CSV or JSON with bounded cells and a tr
 uncovered `NotMeasured` 6 (report-only findings never mask it; an empty run, and `NotApplicable` in a whole-tree run, count as
 not measured), else 0. `Optional::parse` reads `docs/optional-measurements.toml`: an entry excuses a not-measured item only on
 its leg and OS, before it expires, and in a release run (`RunKind::detect`) only when a leg of its `measured_on` ran the same
-measurement green. `Verdict::exit`, `json` and `table` are the only ways out.
+measurement green. `Verdict::exit`, `json` and `table` are the only ways out. `Measured<T>` is the same rule for a number: a value, or the
+reason why there is none. A sum with a gap is the gap; `Measured::over` (a mean, a median) leaves the gaps out and says how many parts it covers.
 
 ## `cargo-paddock-plugin` (plan X51, ADR 0001)
 

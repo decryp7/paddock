@@ -3166,6 +3166,7 @@ Usage: dev runs [OPTIONS] <COMMAND>
 
 Commands:
   open  Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+  why   Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -3180,6 +3181,22 @@ Options:
       --ci <RUN>         The CI run to draw (the id `./dev ci dispatch` printed, `run <id>`)
       --json             Write exactly one JSON object to standard output (errors included)
       --out <FILE>       The trace file to write
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
+
+=== runs why
+Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
+
+Usage: dev runs why [OPTIONS] <RUN|--last <N>>
+
+Arguments:
+  [RUN]  The CI run to explain
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --last <N>         Instead of one run: what each change would have saved in the newest N landings, and over all of them
+      --without <JOB>    Leave this job (its id in the workflow file) out of every saving and its baseline, as if it did not exist. Repeatable
       --repo <REPO>      The repository [default: decryp7/paddock]
       --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
   -h, --help             Print help
