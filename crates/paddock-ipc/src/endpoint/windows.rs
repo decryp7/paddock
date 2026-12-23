@@ -221,6 +221,16 @@ impl Listener {
             // The client connected between creating the pipe and this call.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
             Err(e) => {
+                // THROWAWAY, never lands: the first half of a stress run goes without the fix, the second half with it.
+                let round =
+                    |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());
+                if let (Some(now), Some(all)) = (
+                    round("NEXTEST_STRESS_CURRENT"),
+                    round("NEXTEST_STRESS_TOTAL"),
+                ) && now < all / 2
+                {
+                    return Err(e);
+                }
                 if let Err(again) = self.replace_instance() {
                     paddock_proc::cleanup::report(
                         "making the next pipe instance after a failed connect (later accepts report it)",
