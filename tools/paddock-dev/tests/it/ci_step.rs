@@ -129,8 +129,12 @@ fn arguments_and_output_pass_unchanged() {
     args.extend(odd);
     let run = |recorded| job.step(recorded, &args).output().unwrap();
     let (plain, recorded): (Output, Output) = (run(false), run(true));
+    // Git's bash on Windows splits quotes and stars its own way, whoever starts it: what it prints without the tool is what counts.
+    let mut bare = TestCommand::new("bash");
+    let bare = bare.args(["-c", script, "x"]).args(odd).current_dir(job.repo()).output().unwrap();
+    assert_eq!((&plain.stdout, &plain.stderr), (&bare.stdout, &bare.stderr));
     let want: String = odd.iter().map(|a| format!("[{a}]")).collect();
-    assert!(text(&plain.stdout).starts_with(&want), "{}", text(&plain.stdout));
+    assert!(cfg!(windows) || text(&plain.stdout).starts_with(&want), "{}", text(&plain.stdout));
     assert_eq!((&plain.stdout, &plain.stderr), (&recorded.stdout, &recorded.stderr));
     assert_eq!((plain.status.code(), recorded.status.code()), (Some(4), Some(4)));
     let steps = job.steps();
@@ -177,13 +181,14 @@ fn read_one_line(job: &Job, recorded: bool, script: &str, to: &str) -> String {
     text(&c.args(["-c", &line]).output().unwrap().stdout)
 }
 
-/// The command ends by the closed pipe, as without the launcher.
+/// The command ends by the closed pipe, as without the launcher. On Windows a program of Git's bash that ends by SIGPIPE has the exit
+/// code 0x0d00, of which the shell shows the low byte, 0.
 #[test]
 fn a_closed_output_ends_the_command_as_without_the_launcher() {
     let job = Job::new();
     for (script, to) in [("exec yes", ""), ("exec yes >&2", "2>&1 >/dev/null")] {
         let (plain, recorded) = (read_one_line(&job, false, script, to), read_one_line(&job, true, script, to));
-        assert!(plain.starts_with("y\n") && !plain.ends_with("\n0\n"), "{plain}");
+        assert!(plain.starts_with("y\n") && (cfg!(windows) || !plain.ends_with("\n0\n")), "{plain}");
         assert_eq!(plain, recorded, "{script}");
     }
 }
@@ -424,7 +429,7 @@ mod processes {
         let plain = read_one_line(&job, false, &script, "2>&1");
         // Without the launcher nobody else ends it.
         paddock_proc::kill_tree(told(&file));
-        assert!(plain.starts_with("y\n") && !plain.ends_with("\n0\n"), "{plain}");
+        assert!(plain.starts_with("y\n") && (cfg!(windows) || !plain.ends_with("\n0\n")), "{plain}");
         assert_eq!(plain, read_one_line(&job, true, &script, "2>&1"));
     }
 
