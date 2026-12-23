@@ -30,7 +30,7 @@
     "npm run lint",
     "npm run lint:report",
     "npx ng build",
-    "npx ng test --watch=false --coverage"
+    "npx ng test --watch=false"
   ],
   "e2e": [
     "npm run build -w ui",

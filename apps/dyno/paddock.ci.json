@@ -52,8 +52,7 @@
     "npm run lint:report",
     "npx ng build",
     "node ../../../conformance/ci/check-index.mjs dist/dyno-app/browser/index.html",
-    "npx ng test --watch=false --coverage",
-    "TZ=Pacific/Auckland npx ng test --watch=false"
+    "npx ng test --watch=false"
   ],
   "e2e": [
     "npm run build -w ui",

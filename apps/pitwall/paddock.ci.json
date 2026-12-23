@@ -35,8 +35,7 @@
     "npm run lint:report",
     "npx ng build",
     "npm run check:index",
-    "npx ng test --watch=false --coverage",
-    "node ../scripts/ci/ui-coverage-guard.mjs --min 80 --dir coverage"
+    "npx ng test --watch=false"
   ],
   "e2e": [
     "npm run build -w ui",

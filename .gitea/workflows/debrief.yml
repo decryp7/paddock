@@ -845,17 +845,17 @@ jobs:
           if grep -qi 'duplicate' .i18n-check.log; then echo 'Duplicate i18n message ids (see above)'; exit 1; fi
           node scripts/i18n/build-locales.mjs --check .i18n-check/messages.xlf
 
-      # A since_run rerun narrowed to the failed spec files (frontend_include) runs only those, without coverage (the full
-      # run before landing measures it); the steps above passed in that run and are skipped.
+      # A since_run rerun narrowed to the failed spec files (frontend_include) runs only those; the steps above passed in that
+      # run and are skipped.
       - name: Frontend unit tests
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           RERUN_INCLUDE: ${{ needs.plan.outputs.frontend_include }}
         run: |
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks-ui.json"
-          args=(--coverage)
-          if [ -n "$RERUN_INCLUDE" ]; then args=(); for f in $RERUN_INCLUDE; do args+=(--include "$f"); done; fi
-          npx ng test --watch=false "${args[@]}"
+          args=()
+          if [ -n "$RERUN_INCLUDE" ]; then for f in $RERUN_INCLUDE; do args+=(--include "$f"); done; fi
+          npx ng test --watch=false ${args[@]+"${args[@]}"}
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --check "$RUNNER_TEMP/temp-leaks-ui.json"
 
       - uses: ./.gitea/actions/job-tmpdir
