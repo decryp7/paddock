@@ -206,24 +206,33 @@ fn answer(runs: &[Run], f: &Facts<'_>, repo: &mut dyn Repo, fault: &mut dyn FnMu
     let base = base(runs, f.tip, repo)?;
     if let Some((id, sha, jobs)) = red(runs, base, f.tip, repo, fault)? {
         let acks = f.acks.clone().map_err(|e| format!("the recorded fixes cannot be read: {e}"))?;
-        let mut open = Vec::new();
-        for j in &jobs {
-            // A fix covers its job while its commit is not in the red run's tree (a fix that is there and the job still red is spent) and
-            // it is in what lands (rule 63: while the line is red only the recorded fix lands).
-            let covered = match acks.get(&j.job).and_then(|a| a.commit.as_deref()) {
-                Some(c) => !repo.contains(&sha, c)? && repo.contains(f.head, c)?,
-                None => false,
-            };
-            if !covered {
-                open.push(j);
+        // The one judge of every source (nightly_hold::judge_red): a fix covers its job while its commit is not yet in the tree the red run
+        // tested; one that is there and the job still red is spent.
+        let judged = super::nightly_hold::judge_red(SOURCE, id, &sha, &jobs, &acks, &mut |commit, tree| repo.contains(tree, commit));
+        let open: Vec<RedJob> = match judged {
+            super::nightly_hold::Hold::Held { jobs, .. } => jobs,
+            super::nightly_hold::Hold::NotMeasured(why) => return Err(why),
+            super::nightly_hold::Hold::Clear(_) => {
+                // Rule 63: while the line is red only the recorded fix lands, so the landing must hold the fix commit of every red job.
+                let mut missing = Vec::new();
+                for j in &jobs {
+                    let commit = acks.get(&j.job).and_then(|a| a.commit.as_deref()).unwrap_or_default();
+                    if !repo.contains(f.head, commit)? {
+                        missing.push(RedJob {
+                            job: j.job.clone(),
+                            error: format!("{}; this landing does not hold its recorded fix {}", j.error, short(commit)),
+                        });
+                    }
+                }
+                if missing.is_empty() {
+                    return Ok(Hold::Clear(format!(
+                        "an installer job is red in run {id} ({}) and this landing brings its recorded fix",
+                        short(&sha)
+                    )));
+                }
+                missing
             }
-        }
-        if open.is_empty() {
-            return Ok(Hold::Clear(format!(
-                "an installer job is red in run {id} ({}) and this landing brings its recorded fix",
-                short(&sha)
-            )));
-        }
+        };
         let since = base.map_or_else(|| "the start".to_string(), |b| short(&b.sha).to_string());
         let landings = base.map_or(Ok(0), |b| repo.between(&b.sha, &sha))?;
         return Ok(Hold::Refused(format!(
@@ -412,12 +421,26 @@ pub fn landing_hold(server: &str, repo: &str, root: &std::path::Path, head: &str
     )
 }
 
+/// The red run that counts now, for `./dev ci nightly-ack --installers`: read for `origin/main` of the checkout at `root` ([`red`]), as a
+/// [`super::nightly_hold::Nightly`] a fix is recorded against. `Ok(None)`: nothing is red, so there is nothing to record a fix for.
+pub fn current_red(client: &mut Client, root: &std::path::Path) -> Result<Option<super::nightly_hold::Nightly>, String> {
+    let runs = read(client)?;
+    let mut repo = GitRepo { root };
+    let tip = "origin/main";
+    let base = base(&runs, tip, &mut repo)?;
+    let mut faults = Faults::new(client);
+    Ok(red(&runs, base, tip, &mut repo, &mut |r, j| faults.of(r, j))?.map(|(run, sha, red)| super::nightly_hold::Nightly {
+        workflow: WORKFLOW.to_string(),
+        run,
+        sha,
+        red,
+        not_tested: Vec::new(),
+    }))
+}
+
 /// The fixes recorded for the red jobs of the installers (`./dev ci nightly-ack --installers`), by job.
 fn fixes(state: &std::path::Path) -> Result<BTreeMap<String, Ack>, String> {
-    // SWAP-ON-MERGE: `super::nightly_hold::read_acks(state, SOURCE)` of fix/switches-turn-on (the shared hold); this branch's base has only the
-    // nightly's per-run reader.
-    let _ = state;
-    Ok(BTreeMap::new())
+    super::nightly_hold::read_acks(state, SOURCE)
 }
 
 #[cfg(test)]
