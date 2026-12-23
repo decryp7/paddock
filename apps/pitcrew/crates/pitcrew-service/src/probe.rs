@@ -205,7 +205,14 @@ impl Probe {
             candidates.into_iter().find_map(|pid| {
                 let p = processes.get(&pid)?;
                 let command: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-                is_runner_daemon(&command).then(|| RunningRunner {
+                // Asked after the command line was read, and only for one that could not be: an ended process stays listed, with no
+                // command line, while any handle to it is open (Windows; Microsoft Learn, "Terminating a process"; nightly 9578).
+                counts_as_runner(&command, || {
+                    let id = paddock_proc::ProcessId::of(pid.as_u32());
+                    // conformance: pid-liveness — an identity that cannot be read (no start time): only the table's own look says more
+                    id.map_or_else(|| paddock_proc::presence(pid.as_u32()), paddock_proc::ProcessId::presence)
+                })
+                .then(|| RunningRunner {
                     pid: pid.as_u32(),
                     command,
                 })
@@ -307,6 +314,13 @@ impl RunningRunner {
 /// [`pitcrew_core::layout::daemon_args`] gives), or a command line that could not be read (unknown counts as a runner).
 fn is_runner_daemon(cmd: &[String]) -> bool {
     cmd.is_empty() || cmd.iter().skip(1).any(|a| a == "daemon")
+}
+
+/// Whether a listed process is a runner: its command line says `daemon`, or could not be read and the process is not confirmed gone
+/// (`look` is asked only then, so a process whose command line was read costs no look). An `Unknown` look counts as a runner: a second
+/// copy is never started on a failed read.
+fn counts_as_runner(cmd: &[String], look: impl FnOnce() -> paddock_proc::Presence) -> bool {
+    is_runner_daemon(cmd) && !(cmd.is_empty() && look() == paddock_proc::Presence::Gone)
 }
 
 /// Whether one of the `listed` processes (pid and name, from the listing `table` was made of) is a child of `pid` through a
@@ -452,6 +466,24 @@ mod tests {
             is_runner_daemon(&[]),
             "unknown counts as a runner: never start a second copy on a failed read"
         );
+    }
+
+    /// An ended process stays listed, with no command line, while a handle to it is open (Windows, nightly 9578): with no command
+    /// line it counts as a runner unless it is confirmed gone (an unreadable look counts as a runner), and the look is asked only
+    /// when the command line could not be read.
+    #[test]
+    fn a_listed_process_with_no_command_line_is_a_runner_unless_it_is_confirmed_gone() {
+        use paddock_proc::Presence::{Gone, Running, Unknown};
+        let cmd = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let never = || -> paddock_proc::Presence { panic!("a command line that was read needs no look at the end") };
+        assert!(counts_as_runner(&[], || Running), "unreadable and running: a runner");
+        assert!(
+            counts_as_runner(&[], || Unknown),
+            "unreadable and not known: a runner, never a second copy on a failed read"
+        );
+        assert!(!counts_as_runner(&[], || Gone), "unreadable and ended: no runner");
+        assert!(counts_as_runner(&cmd(&["gitea-runner", "daemon"]), never));
+        assert!(!counts_as_runner(&cmd(&["gitea-runner", "--version"]), never));
     }
 
     /// Regression (Windows runs 9635 and 9708, train av job 59521; runs 9578, 9605 and 9661 before them): the service's own look at
