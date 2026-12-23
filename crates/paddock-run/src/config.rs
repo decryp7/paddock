@@ -23,14 +23,12 @@ pub struct Config {
     pub stdin_inherit: bool,
     /// Allow a build folder inside the home folder (ER-14 override).
     pub allow_home_target: bool,
-    /// How long to wait for the command's output pipes to close after the command exited (a background process may hold them).
-    pub drain: Duration,
     /// The folder of the run logs ([`crate::capture`]): `DEVKIT_RUN_LOGS`, else the one of the program around it; `None` is `<root>/runs`
     /// ([`Config::runs_dir`]).
     pub runs: Option<PathBuf>,
     /// Whether the run log keeps the command's output (`--no-copy` or `DEVKIT_RUN_NO_COPY=1` turns it off).
     pub copy: bool,
-    /// Whether the command's programs are recorded beside the run log ([`crate::launch::Observer`]). Off until the program turns it on at its
+    /// Whether the command's programs are recorded beside the run log ([`crate::launch::Record`]). Off until the program turns it on at its
     /// edge: on a developer's machine, never in CI ([`crate::boot::config`]).
     pub record: bool,
     /// The values the run log masks; the program reads them at its edge ([`crate::boot::config`]).
@@ -48,29 +46,6 @@ pub struct Config {
 
 /// Problems found while reading settings (shown once, then the default is used).
 pub type Warnings = Vec<String>;
-
-fn secs(
-    get: &dyn Fn(&str) -> Option<String>,
-    names: &[&str],
-    default: f64,
-    min: f64,
-    w: &mut Warnings,
-) -> f64 {
-    for n in names {
-        if let Some(v) = get(n) {
-            return match v.trim().parse::<f64>() {
-                Ok(x) if x.is_finite() && x >= min => x,
-                _ => {
-                    w.push(format!(
-                        "{n}={v:?} is not a number of seconds >= {min}; using {default}"
-                    ));
-                    default
-                }
-            };
-        }
-    }
-    default
-}
 
 /// Variables by which a run of an older tree speaks to what it starts: they are no settings of a person.
 const OF_AN_OLDER_RUN: &[&str] = &[
@@ -127,9 +102,6 @@ impl Config {
             stderr_tail: get("DEVKIT_RUN_STDERR_TAIL").is_none_or(|v| v != "0"),
             stdin_inherit: get("DEVKIT_RUN_STDIN").is_some_and(|v| v == "inherit"),
             allow_home_target: flag("DEVKIT_RUN_ALLOW_HOME_TARGET"),
-            drain: Duration::from_millis(
-                secs(get, &["DEVKIT_RUN_DRAIN_MS"], 500.0, 0.0, &mut w) as u64
-            ),
             runs: first(get, &["DEVKIT_RUN_LOGS"])
                 .map(PathBuf::from)
                 .or_else(|| host.runs.clone()),

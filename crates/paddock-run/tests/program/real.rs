@@ -213,26 +213,20 @@ fn a_background_process_holding_stderr_does_not_hold_the_run() {
 }
 
 #[test]
-fn sigterm_during_the_drain_still_stops_the_run_at_once() {
+fn sigterm_while_a_helper_still_prints_stops_the_run_at_once() {
     let w = World::new();
     let pidfile = w.path("bg.pid");
-    let log = w.path("drain.clef");
-    let script = format!("sleep 30 & echo $! > {}", pidfile.display());
-    let args = [
-        "--log-file",
-        log.to_str().unwrap(),
-        "D",
-        "--",
-        "sh",
-        "-c",
-        &script,
-    ];
-    // a long drain bound: only the stop request can end the wait
-    let mut g = run_env(&w, &args, &[("DEVKIT_RUN_DRAIN_MS", "25000")]);
+    let shell = w.path("sh.pid");
+    // The command is over at once; its helper prints on, so the output is waited for (10 s at most) until the stop ends that.
+    let script = format!(
+        "echo $$ > {}; (while :; do echo on; sleep 0.1; done) & echo $! > {}",
+        shell.display(),
+        pidfile.display()
+    );
+    let mut g = run(&w, &["D", "--", "sh", "-c", &script]);
     let bg = pid_from(&pidfile);
-    wait_until("the drain to start", || {
-        w.read(&log).contains("draining its output")
-    });
+    let shell = pid_from(&shell);
+    wait_until("the command's own end", || shell.running().is_none());
     let t0 = std::time::Instant::now();
     assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     let st = g.finish();

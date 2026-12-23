@@ -547,12 +547,8 @@ const SLEEPER: Duration = paddock_testkit::HANG_GUARD.saturating_mul(2);
 fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (Ended, StepRecord) {
     let dir = tempfile::tempdir().unwrap();
     let step = Step {
-        command: me(what),
-        target: Arc::new(Own),
-        program: "cc".into(),
-        title: title("build"),
-        work: Work::Test,
         limit,
+        ..Step::new(me(what), "cc", title("build"), Work::Test)
     };
     let key = Reuse {
         key: crate::programs::Key::new("0f").unwrap(),
@@ -572,7 +568,7 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
     let begun = Instant::now();
     let mut due = stop;
     let mut stop = || due.take_if(|d| begun.elapsed() >= *d).map(|_| 15);
-    let ended = run(step, record, &mut stop).unwrap_or_else(|e| match e {
+    let ended = run(step, Some(record), &mut stop).unwrap_or_else(|e| match e {
         NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
     });
     let left: Vec<PathBuf> = std::fs::read_dir(dir.path().join("ci-1-1-job"))
@@ -698,28 +694,47 @@ fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
     );
 }
 
-/// The time in which the run log's disk held the command up is in its record, as the service that the step waited for.
+/// A target that says it made the step wait, and ends no line of it.
+struct Slow(Duration);
+
+impl Target for Slow {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn err(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn one_place(&self) -> bool {
+        true
+    }
+    fn held(&self) -> Duration {
+        self.0
+    }
+}
+
+/// The time in which the step's own log held it up is in its record, as the service that the step waited for, and is no time of its limit.
 #[test]
-fn the_time_a_command_was_held_by_its_log_is_a_fact_of_its_record() {
+fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own() {
     let dir = tempfile::tempdir().unwrap();
     for (held, want) in [(Duration::from_secs(12), 1), (Duration::ZERO, 0)] {
         let trace = format!("held-{want}");
-        let record = Record {
-            folder: dir.path().to_path_buf(),
-            trace: Id::new(&trace).unwrap(),
-            parent: None,
-            job: None,
-            sample: Duration::from_secs(5),
-            listed: Arc::new(|_| true),
-            key: None,
-            local: None,
+        let (step, mut record, _) = talking(
+            dir.path(),
+            "alone",
+            std::fs::File::create(dir.path().join("x")).unwrap(),
+        );
+        record.trace = Id::new(&trace).unwrap();
+        // Over at once, but for the time that is not the step's.
+        let step = Step {
+            target: Arc::new(Slow(held)),
+            limit: Some(Duration::ZERO),
+            ..step
         };
-        let me = ProcessId::of(std::process::id()).unwrap();
-        let step = Observer::new(record, "cc").unwrap();
-        let step = step.start(me, title("a"), Work::Test, Arc::default());
-        step.held(held);
-        step.finish(None, By::Itself).unwrap();
-        let all = steps(dir.path(), &trace);
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("it did not run")
+        };
+        assert_eq!(ended.by, [By::Limit, By::Itself][want], "{held:?}");
+        let all = steps(&dir.path().join("records"), &trace);
         let waited: Vec<(&str, u64)> = all[0]
             .lines
             .iter()
@@ -732,19 +747,48 @@ fn the_time_a_command_was_held_by_its_log_is_a_fact_of_its_record() {
     }
 }
 
+/// Without a record a step has its output, its limits and its result all the same.
+#[test]
+fn a_step_without_a_record_has_its_limits_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (said, known) = channel();
+    let step = Step {
+        still: Still::Ends(Duration::from_millis(400)),
+        started: Some(Box::new(move |id| said.send(id).unwrap())),
+        ..Step::new(me("sleep"), "cc", title("a"), Work::Test)
+    };
+    let Ok(ended) = run(step, None, &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Still);
+    assert!(ended.quiet.is_some_and(|q| q >= Duration::from_millis(400)));
+    let id = known.recv().unwrap().expect("who it is");
+    assert!(id.has_ended());
+    // The control: the same limit, and a command that ends by itself.
+    let step = Step {
+        still: Still::Ends(HANG_GUARD),
+        ..Step::new(me("three"), "cc", title("a"), Work::Test)
+    };
+    let Ok(ended) = run(step, None, &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(3), By::Itself)
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 /// How many lines a step of the tests below prints to each stream.
 const TALK: usize = 2000;
 
 /// A step that talks into `log`, recorded below `dir`.
 fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<LogFile>) {
     let target = Arc::new(LogFile::new(log));
+    let command = me(&format!("talk {what}"));
     let step = Step {
-        command: me(&format!("talk {what}")),
         target: Arc::clone(&target) as Arc<dyn Target>,
-        program: "cc".into(),
-        title: title(what),
-        work: Work::Test,
-        limit: None,
+        ..Step::new(command, "cc", title(what), Work::Test)
     };
     let record = Record {
         folder: dir.join("records"),
@@ -770,7 +814,7 @@ fn two_steps_at_once_write_two_logs_and_a_stop_of_one_leaves_the_other_alone() {
         let file = std::fs::File::create(log(what)).unwrap();
         let (step, record, target) = talking(dir.path(), what, file);
         begin.wait();
-        let Ok(ended) = run(step, record, stop) else {
+        let Ok(ended) = run(step, Some(record), stop) else {
             panic!("{what} did not run")
         };
         assert_eq!(target.fault(), None);
@@ -819,7 +863,7 @@ fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
     // Opened to read: every write is refused.
     let file = std::fs::File::open(&path).unwrap();
     let (step, record, target) = talking(dir.path(), "alone", file);
-    let Ok(ended) = run(step, record, &mut || None) else {
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
         panic!("it did not run")
     };
     assert_eq!(
@@ -834,14 +878,7 @@ fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
 #[test]
 fn a_fault_of_the_launcher_does_not_change_the_result() {
     let dir = tempfile::tempdir().unwrap();
-    let step = Step {
-        command: me("three"),
-        target: Arc::new(Own),
-        program: "cc".into(),
-        title: title("build"),
-        work: Work::Test,
-        limit: None,
-    };
+    let step = Step::new(me("three"), "cc", title("build"), Work::Test);
     let record = Record {
         folder: dir.path().to_path_buf(),
         trace: Id::new("one").unwrap(),
@@ -854,7 +891,7 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
         local: None,
     };
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(step, record, &mut || panic!("a stop"))
+        run(step, Some(record), &mut || panic!("a stop"))
     }));
     let Ok(Ok(ended)) = ended else {
         panic!("the step was lost")
@@ -868,14 +905,7 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
 #[test]
 fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
     let dir = tempfile::tempdir().unwrap();
-    let step = |command: Command| Step {
-        command,
-        target: Arc::new(Own),
-        program: "gone".into(),
-        title: title("build"),
-        work: Work::Test,
-        limit: None,
-    };
+    let step = |command: Command| Step::new(command, "gone", title("build"), Work::Test);
     let record = |folder: PathBuf| Record {
         folder,
         trace: Id::new("one").unwrap(),
@@ -887,7 +917,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         local: None,
     };
     let gone = paddock_proc::command(dir.path().join("gone"));
-    match run(step(gone), record(dir.path().join("a")), &mut || None) {
+    match run(step(gone), Some(record(dir.path().join("a"))), &mut || None) {
         Err(NotRun::NoStart(127, why)) => assert!(why.contains("`gone`"), "{why}"),
         _ => panic!("it did not start"),
     }
@@ -896,7 +926,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
     std::fs::write(dir.path().join("file"), "").unwrap();
     match run(
         step(me("three")),
-        record(dir.path().join("file/a")),
+        Some(record(dir.path().join("file/a"))),
         &mut || None,
     ) {
         Err(NotRun::Unrecorded(step, why)) => {

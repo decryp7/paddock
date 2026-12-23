@@ -27,29 +27,31 @@
 mod builds;
 mod local;
 mod machine;
-mod observe;
 mod output;
 mod record;
 mod tree;
 
 use crate::clock::{Clock, SystemClock};
 use crate::exit;
+use crate::hang::{HangWatch, Verdict};
 use crate::programs::{
-    End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES, Outcome,
-    PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Span, Start, Title, Unread, Used,
-    Work, file_of, read,
+    Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
+    Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Slug, Span,
+    Start, Title, Unread, Used, Work, file_of, read, tell_to,
 };
 use crate::safe::Safe;
 use local::Local;
 pub use local::{LocalFacts, local_file_of, read_local};
 use machine::Machine;
-pub use observe::{Observer, Observing};
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
-use paddock_proc::{Looker, ProcessId, Supervised, TreeTotals, kill_tree, pass_on, program_name};
+use paddock_proc::{
+    Looker, ProcessId, RunState, Supervised, TreeTotals, kill_tree, pass_on, program_name,
+    run_state, tree_progress,
+};
 use record::Writer;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -80,8 +82,48 @@ pub struct Step {
     pub title: Title,
     /// What it is for.
     pub work: Work,
-    /// Its programs are ended after this long.
+    /// Its programs are ended after this long, not counted what its target made it wait ([`Target::held`]).
     pub limit: Option<Duration>,
+    /// What a time without any sign of life means.
+    pub still: Still,
+    /// It runs at a lower priority. On Windows the command itself asks for it ([`paddock_proc::lower_priority`]).
+    pub low: bool,
+    /// It reads from this process's terminal ([`Supervised::spawn_at_terminal`]).
+    pub at_terminal: bool,
+    /// Told who the command is as soon as it has started.
+    pub started: Option<Started>,
+}
+
+/// Who is told the command's identity; `None` when the system does not give it.
+pub type Started = Box<dyn FnOnce(Option<ProcessId>) + Send>;
+
+/// What is made of a time in which the step prints nothing and its programs use no processor and read and write nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Still {
+    /// Nobody asks.
+    NotRead,
+    /// The longest one is told ([`Ended::quiet`]).
+    Measured,
+    /// One of this length ends the step.
+    Ends(Duration),
+}
+
+impl Step {
+    /// A step whose output is this process's own, without limits.
+    pub fn new(command: Command, program: impl Into<String>, title: Title, work: Work) -> Step {
+        Step {
+            command,
+            target: Arc::new(Own),
+            program: program.into(),
+            title,
+            work,
+            limit: None,
+            still: Still::NotRead,
+            low: false,
+            at_terminal: false,
+            started: None,
+        }
+    }
 }
 
 /// Works out the key of a step's result, on a thread of its own.
@@ -114,6 +156,8 @@ pub struct Ended {
     pub status: Option<ExitStatus>,
     /// Why it did not end by itself.
     pub by: By,
+    /// The longest time without a sign of life; `None` when nobody asked or it could not be read.
+    pub quiet: Option<Duration>,
 }
 
 /// Who ended a step.
@@ -125,6 +169,8 @@ pub enum By {
     Stop(i32),
     /// [`Step::limit`].
     Limit,
+    /// [`Still::Ends`].
+    Still,
 }
 
 /// Why a step did not run through the launcher.
@@ -157,13 +203,9 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
     (code, format!("cannot run `{program}`: {e}"))
 }
 
-/// Runs `step` and writes it into `record`.
-pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
-    let own = ProcessId::of(std::process::id());
-    let span = own.map(next_span);
-    let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        prepare(&record, &step, span.as_ref())
-    }));
+/// Runs `step` and writes it into `record`, when there is one.
+pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, NotRun> {
+    let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(record, &step)));
     let ready = match ready.unwrap_or_else(|_| Err("the launcher failed before it began".into())) {
         Ok(ready) => ready,
         Err(why) => return Err(NotRun::Unrecorded(Box::new(step), why)),
@@ -175,67 +217,69 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         title,
         work,
         limit,
+        still,
+        low,
+        at_terminal,
+        started,
     } = step;
     let Ready {
-        mut writer,
         output,
         ends,
-        named,
-        path,
-        facts,
-        local,
+        record,
     } = ready;
-    let clock = SystemClock;
     ends.give(&mut command);
-    command.env(RUN_ID_VAR, record.trace.as_str());
-    if let Some(span) = &span {
-        command.env(PARENT_ID_VAR, span.as_str());
+    if let Some((record, files)) = &record {
+        command.env(RUN_ID_VAR, record.trace.as_str());
+        command.env(PARENT_ID_VAR, files.span.as_str());
+        command.env(FACTS_FILE_VAR, &files.facts);
     }
-    command.env(FACTS_FILE_VAR, &facts);
     let begun = Instant::now();
-    let mut child = match Supervised::spawn(command) {
+    let spawned = if at_terminal {
+        Supervised::spawn_at_terminal(command)
+    } else {
+        Supervised::spawn(command)
+    };
+    let mut child = match spawned {
         Ok(child) => child,
         Err(e) => {
             let (code, why) = no_start(&program, &e);
-            writer.discard(&path);
+            if let Some((_, files)) = record {
+                files.writer.discard(&files.path);
+            }
             return Err(NotRun::NoStart(code, why));
         }
     };
-    let place = |span: Span| Place {
-        trace: record.trace.clone(),
-        span,
-        parent: record.parent.clone(),
-        job: record.job.clone(),
-        step: title.clone(),
-    };
-    let eyes = child.looker().zip(span).map(|(looker, span)| {
-        let root = looker.root();
-        writer.line(&first(place(span.clone()), named.clone(), root, work));
-        Watcher {
-            looker,
-            program: named,
-            place: place(span),
-            sample: record.sample,
-            listed: Arc::clone(&record.listed),
-            printed: Arc::clone(&output) as Arc<dyn Printed>,
-            facts,
-            key: record.key,
-            writer,
-            local: record
-                .local
-                .and_then(|c| Local::start(&local, &c, clock.now_micros())),
-        }
-        .start()
+    if low {
+        child.lower_priority();
+    }
+    if let Some(started) = started {
+        started(child.process());
+    }
+    let recorded = record.is_some();
+    let facts = record.as_ref().map(|(_, files)| files.facts.clone());
+    let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
+        let printed = Arc::clone(&output);
+        Watcher::of(looker, record, files, title, work, printed).start()
     });
     let mut turn = Turn {
         child: &mut child,
         stop: &mut *stop,
-        limit: limit.map(|l| begun + l),
+        output: &output,
+        target: &*target,
+        begun,
+        limit,
+        still: match still {
+            Still::NotRead => None,
+            Still::Measured => Some(HangWatch::measuring(0)),
+            Still::Ends(after) => Some(HangWatch::new(after, 0)),
+        },
+        told: still == Still::Measured,
         by: By::Itself,
         kill_at: None,
     };
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn.wait()));
     let mut by = turn.by;
+    let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
     let peeked = looped.ok().flatten();
     let took = begun.elapsed();
     let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
@@ -281,6 +325,9 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         tell(&names);
     }
     if let Some(eyes) = eyes {
+        if let Some(facts) = facts {
+            tell_held(&facts, target.held());
+        }
         let end = Finish {
             end: end_of(status, by, took),
             left,
@@ -294,10 +341,28 @@ pub fn run(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> 
         if let Err(why) = eyes.finish(end) {
             tell(&format!("the record of this step is not whole: {why}"));
         }
-    } else {
+    } else if recorded {
         tell("this step is not recorded: its process could not be looked at");
     }
-    Ok(Ended { status, by })
+    Ok(Ended { status, by, quiet })
+}
+
+/// The service a step waited for while its log's disk was behind.
+const LOG: &str = "run-log";
+
+/// The step stood still for `held` because of its own log.
+fn tell_held(facts: &Path, held: Duration) {
+    let duration_ms = ms(held);
+    if let Some(service) = Slug::new(LOG).filter(|_| duration_ms > 0) {
+        let fact = Fact::Service(Service {
+            service,
+            tries: 1,
+            duration_ms,
+            answer: Answer::Word(AnswerWord::Ok),
+        });
+        // A record without it is still right about everything it says.
+        let _ = tell_to(facts, [fact]);
+    }
 }
 
 /// What a step left running, for one line of the log: a reader sees why a program is there, or is gone.
@@ -340,6 +405,7 @@ fn first(place: Place, program: Program, process: ProcessId, work: Work) -> Line
 
 /// What a step needs of the disk to be recorded.
 struct Files {
+    span: Span,
     writer: Writer,
     /// The command's name as the record may write it.
     named: Program,
@@ -351,43 +417,38 @@ struct Files {
     local: PathBuf,
 }
 
-fn files(record: &Record, program: &str, span: &Span) -> Result<Files, String> {
-    let path = file_of(&record.folder, &record.trace, span);
+fn files(record: &Record, program: &str) -> Result<Files, String> {
+    let own = ProcessId::of(std::process::id()).ok_or("this process cannot read its own start")?;
+    let span = next_span(own);
+    let path = file_of(&record.folder, &record.trace, &span);
     Ok(Files {
         writer: Writer::start(record::make(&path)?)
             .map_err(|e| format!("no thread for its record: {e}"))?,
         named: Program::of(file_name(program), |p| (record.listed)(p)),
         facts: path.with_file_name(format!("facts-{}.clef", span.as_str())),
-        local: local_file_of(&record.folder, &record.trace, span),
+        local: local_file_of(&record.folder, &record.trace, &span),
         path,
+        span,
     })
 }
 
-/// What a recorded step needs before anything of it is touched.
+/// What a step needs before anything of it is touched.
 struct Ready {
-    writer: Writer,
     output: Arc<Output>,
     ends: Ends,
-    named: Program,
-    path: PathBuf,
-    facts: PathBuf,
-    local: PathBuf,
+    record: Option<(Record, Files)>,
 }
 
-fn prepare(record: &Record, step: &Step, span: Option<&Span>) -> Result<Ready, String> {
-    let span = span.ok_or("this process cannot read its own start")?;
+fn prepare(record: Option<Record>, step: &Step) -> Result<Ready, String> {
     let (output, ends) = Output::start(&step.target)
         .map_err(|e| format!("no pipe or thread for its output: {e}"))?;
     // Last, so that a step that is not recorded leaves no file behind.
-    let f = files(record, &step.program, span)?;
+    let with_files = |record: Record| Ok::<_, String>((files(&record, &step.program)?, record));
+    let record = record.map(with_files).transpose()?;
     Ok(Ready {
-        writer: f.writer,
         output: Arc::new(output),
         ends,
-        named: f.named,
-        path: f.path,
-        facts: f.facts,
-        local: f.local,
+        record: record.map(|(files, record)| (record, files)),
     })
 }
 
@@ -401,7 +462,14 @@ fn next_span(own: ProcessId) -> Span {
 struct Turn<'a, 'b> {
     child: &'a mut Supervised,
     stop: Stop<'b>,
-    limit: Option<Instant>,
+    output: &'a Output,
+    target: &'a dyn Target,
+    begun: Instant,
+    limit: Option<Duration>,
+    /// The watch over the times without a sign of life.
+    still: Option<HangWatch>,
+    /// It was said that they cannot be read, or nobody waits for it.
+    told: bool,
     by: By,
     /// When the step's programs are ended after a stop.
     kill_at: Option<Instant>,
@@ -420,11 +488,20 @@ impl Turn<'_, '_> {
                 self.by = By::Stop(signal);
                 let passed = first && self.child.process().is_some_and(|id| pass_on(id, signal));
                 self.kill_at = Some(Instant::now() + if passed { GRACE } else { Duration::ZERO });
+                self.target.let_go();
             }
             let now = Instant::now();
-            if self.by == By::Itself && self.limit.is_some_and(|l| now >= l) {
-                self.by = By::Limit;
-                self.kill_at = Some(now);
+            let over = |l: Duration| self.begun.elapsed() >= l + self.target.held();
+            if self.by == By::Itself {
+                if self.limit.is_some_and(over) {
+                    self.by = By::Limit;
+                } else if self.is_still() {
+                    self.by = By::Still;
+                }
+                if self.by != By::Itself {
+                    self.kill_at = Some(now);
+                    self.target.let_go();
+                }
             }
             if self.kill_at.is_some_and(|k| now >= k) {
                 self.kill_at = None;
@@ -435,10 +512,63 @@ impl Turn<'_, '_> {
     }
 }
 
+impl Turn<'_, '_> {
+    /// Whether nothing of the step has moved for as long as it may.
+    fn is_still(&mut self) -> bool {
+        let now = since(self.begun);
+        let Some(watch) = &mut self.still else {
+            return false;
+        };
+        let Some(id) = self.child.process() else {
+            // Without an identity there is no processor time: not measured, and never idle.
+            self.still = None;
+            self.cannot_look("the command's start time cannot be read");
+            return false;
+        };
+        if self.output.is_writing() {
+            // It may stand still because of us.
+            watch.touch(now);
+            return false;
+        }
+        match watch.observe(now, self.output.bytes(), || tree_progress(id)) {
+            // No spin is asked for here, so none is found.
+            Verdict::Alive | Verdict::Spinning(_) => false,
+            Verdict::NotMeasured => {
+                self.cannot_look("the processor time of the command's programs cannot be read now");
+                false
+            }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a read after the event that settles it: the whole window passed without a sign of life, and a pause lasts until the command is resumed; it only excuses a paused command and any other state ends it"
+            )]
+            Verdict::Hung(_) if run_state(id) == RunState::Stopped => {
+                // Paused by a signal or the system: not stuck, it goes on when resumed.
+                watch.touch(now);
+                false
+            }
+            Verdict::Hung(_) => true,
+        }
+    }
+
+    fn cannot_look(&mut self, why: &str) {
+        if !std::mem::replace(&mut self.told, true) {
+            let what = format!(
+                "{why}: until it can, a stuck command is not ended (unknown is never idle)"
+            );
+            say_to(self.target, &what);
+        }
+    }
+}
+
+/// Microseconds since `begun`.
+fn since(begun: Instant) -> u64 {
+    u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
 fn end_of(status: Option<ExitStatus>, by: By, took: Duration) -> End {
     let left = status.map_or(Left::Unread(Unread::Failed), left_of);
     let outcome = match (by, left) {
-        (By::Stop(_) | By::Limit, _) => Outcome::Cancelled,
+        (By::Stop(_) | By::Limit | By::Still, _) => Outcome::Cancelled,
         (_, Left::Code(0)) => Outcome::Ok,
         (_, Left::Unread(_)) => Outcome::NotKnown,
         _ => Outcome::Failed,
@@ -488,23 +618,6 @@ fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// What a step has printed so far, as far as the looks need it.
-trait Printed: Send + Sync {
-    /// The bytes.
-    fn bytes(&self) -> u64;
-    /// What its lines say about a build.
-    fn build(&self, listed: &dyn Fn(&str) -> bool) -> Option<crate::programs::Build>;
-}
-
-impl Printed for Output {
-    fn bytes(&self) -> u64 {
-        Output::bytes(self)
-    }
-    fn build(&self, listed: &dyn Fn(&str) -> bool) -> Option<crate::programs::Build> {
-        self.builds.fact(listed)
-    }
-}
-
 /// The thread that looks at the step's processes.
 struct Watcher {
     looker: Looker,
@@ -513,7 +626,7 @@ struct Watcher {
     place: Place,
     sample: Duration,
     listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    printed: Arc<dyn Printed>,
+    printed: Arc<Output>,
     facts: PathBuf,
     key: Option<KeyOf>,
     writer: Writer,
@@ -564,6 +677,45 @@ impl Watch {
 }
 
 impl Watcher {
+    /// The watcher of a step that has started; the record's first line is written.
+    fn of(
+        looker: Looker,
+        record: Record,
+        files: Files,
+        step: Title,
+        work: Work,
+        printed: Arc<Output>,
+    ) -> Watcher {
+        let place = Place {
+            trace: record.trace,
+            span: files.span,
+            parent: record.parent,
+            job: record.job,
+            step,
+        };
+        let mut writer = files.writer;
+        writer.line(&first(
+            place.clone(),
+            files.named.clone(),
+            looker.root(),
+            work,
+        ));
+        let at = SystemClock.now_micros();
+        let local = record.local;
+        Watcher {
+            looker,
+            program: files.named,
+            place,
+            sample: record.sample,
+            listed: record.listed,
+            printed,
+            facts: files.facts,
+            key: record.key,
+            writer,
+            local: local.and_then(|c| Local::start(&files.local, &c, at)),
+        }
+    }
+
     fn start(self) -> Watch {
         let (ask, asked) = channel();
         // Without the thread nobody answers, and the end says so.
@@ -643,7 +795,7 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
-        if let Some(build) = self.printed.build(&*self.listed) {
+        if let Some(build) = self.printed.builds.fact(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }
         let at = SystemClock.now_micros();

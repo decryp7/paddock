@@ -4,9 +4,8 @@
 use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
-use paddock_proc::ProcessId;
 use paddock_run::capture::{Keep, RunEnd, RunLog, Stream, record_of};
-use paddock_run::launch::{By, LocalFacts, Observer, Record};
+use paddock_run::launch::{self, By, LocalFacts, Record, Step};
 use paddock_run::mask::Secrets;
 use paddock_run::programs::{Id, Title, Work};
 use serde_json::{Value, json};
@@ -51,9 +50,12 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         key: None,
         local: Some("cargo test --token ***".into()),
     };
-    let me = ProcessId::of(std::process::id()).unwrap();
-    let step = Observer::new(record, "cargo").unwrap();
-    let step = step.start(me, Title::given(Some("pre-push-5")), Work::Test, Arc::default());
+    // It reads until the other end of its input is closed.
+    let (input, open) = std::io::pipe().unwrap();
+    let mut waits = crate::git_env::git();
+    waits.args(["hash-object", "--stdin"]).stdin(input);
+    let step = Step::new(waits, "cargo", Title::given(Some("pre-push-5")), Work::Test);
+    let step = std::thread::spawn(move || launch::run(step, Some(record), &mut || None).map_err(|_| "it did not run"));
     log.write(Stream::Out, b"building\nhalf a li");
     let mut watcher = Watcher::default();
     let found = paddock_testkit::wait::wait_for("the command with its line and its record", || {
@@ -69,7 +71,8 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         Some("building"),
         "a line is shown when it is whole"
     );
-    step.finish(None, By::Itself).unwrap();
+    drop(open);
+    assert_eq!(step.join().unwrap().unwrap().by, By::Itself);
     log.finish(&Default::default(), &end);
     drop(log);
     assert_eq!(watcher.look(runs).unwrap(), []);

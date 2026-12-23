@@ -15,11 +15,13 @@ pub const NOT_RUNNABLE: i32 = 126;
 /// The command was not found.
 pub const NOT_FOUND: i32 = 127;
 /// Stopped by SIGHUP.
-pub const HUP: i32 = 129;
+pub const HUP: i32 = SIGNAL + 1;
 /// Stopped by SIGINT / Ctrl+C.
-pub const INT: i32 = 130;
+pub const INT: i32 = SIGNAL + 2;
 /// Stopped by SIGTERM.
-pub const TERM: i32 = 143;
+pub const TERM: i32 = SIGNAL + 15;
+/// What a shell adds to the number of the signal that ended a command.
+pub const SIGNAL: i32 = 128;
 
 /// The status the process exits with for `code`. Windows takes the full 32 bits (NTSTATUS crashes); Unix keeps the low byte,
 /// and a non-zero code whose low byte is 0 becomes 1: never a false success.

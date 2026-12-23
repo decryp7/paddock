@@ -83,7 +83,7 @@ fn files(dir: &Path) -> Vec<(String, PathBuf)> {
         .unwrap_or_default()
 }
 
-/// The folder of the programs' record of the run whose log is `log` ([`crate::launch::Observer`]): beside it, with the ending `record`.
+/// The folder of the programs' record of the run whose log is `log` ([`crate::launch::Record`]): beside it, with the ending `record`.
 pub fn record_of(log: &Path) -> PathBuf {
     log.with_extension("record")
 }
