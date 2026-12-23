@@ -8,6 +8,9 @@ use std::iter::Sum;
 ///
 /// There is no default, no conversion to a number, an `Option` or a `Result`: whoever wants the value matches on both. A sum with a gap is a
 /// gap that names all of them; a mean leaves the gaps out and carries them along ([`Measured::over`]).
+///
+/// It does not say where a value came from. A caller that must keep that with it, as the nightly hold keeps the id of the run it judged, needs
+/// more than this type gives and does not fit it yet.
 #[must_use = "a dropped measurement hides its gap"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Measured<T> {
@@ -148,6 +151,16 @@ impl<T> Over<T> {
             _ => text,
         }
     }
+
+    /// For a program: the value, how many parts it is made of, of how many, and why the others are missing.
+    pub fn json(&self, show: impl FnOnce(&T) -> Value) -> Value {
+        json!({
+            "value": self.value.json(show),
+            "measured": self.measured,
+            "of": self.measured + self.gaps.len(),
+            "gaps": self.gaps.iter().map(Reason::as_str).collect::<Vec<_>>(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +222,10 @@ mod tests {
             assert_eq!(over.measured + over.gaps.len(), parts.len(), "{name}");
         }
         assert_eq!(v(4).json(|n| json!(n)), json!(4));
+        assert_eq!(
+            Measured::over([v(2), not("no log"), v(4)], mean).json(|n| json!(n)),
+            json!({"value": 3, "measured": 2, "of": 3, "gaps": ["no log"]})
+        );
         assert_eq!(
             not("no log").json(|n| json!(n)),
             json!({"notMeasured": "no log"})

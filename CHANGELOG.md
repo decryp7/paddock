@@ -10,8 +10,8 @@ Conventional Commits; one semver tag for the whole repo.
   set the run's length, with the kind of work in each, how long the last job waited for a slot, what is at stake, and what the test cache and a
   stop at the first red job would have saved. What a log or a file does not hold is `not measured`, never 0.
 - `./dev runs why --last <n>` gives the same savings for the last landings, red runs counted, with mean, median and most; `--without <job>`
-  leaves jobs out, such as installers that no longer run in a landing. The jobs a stop cuts are put into the landing's next run and their
-  cost is taken off; a job that a later attempt only lists again counts once.
+  leaves jobs out, such as installers that no longer run in a landing. The jobs a stop cuts are put into the round after it and their
+  cost is taken off (where the next run was a full one, that round is rebuilt from the red run); a job that a later attempt only lists again counts once.
 - `paddock_cli::outcome::Measured`: a number, or the reason why there is none. It has no default and no conversion to a number; a sum with a gap
   is the gap, and a mean leaves the gaps out and says how many it covers.
 

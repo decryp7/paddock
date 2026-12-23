@@ -4,7 +4,7 @@
 
 use super::model::Micros;
 use super::settings::Settings;
-use super::why::{Landing, LandingFiles, Last, RunView, Save, Trusted, Why, executions, landing_files, landings, last, trusted_time, why};
+use super::why::{Landing, LandingFiles, Last, RunView, Trusted, Why, executions, landing_files, landings, last, trusted_time, why};
 use super::why_text::{last_json, last_text, why_json, why_text};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
@@ -247,8 +247,8 @@ fn the_savings_of_a_landing_count_its_red_run_and_its_logs() {
     let (red, green) = (&runs[0], &runs[2]);
     // Its red job was the last to end, so a stop there saves nothing and cuts nothing.
     assert_eq!(red.first_red.as_deref(), Some("crate (windows-latest)"));
-    assert_eq!((&red.stop_at_red, red.hidden_reds.len()), (&Measured::Value(Save::default()), 0));
-    assert_eq!(green.stop_at_red, Measured::Value(Save::default()));
+    assert_eq!((&red.stop_at_red, red.hidden_reds.len()), (&Measured::Value(0), 0));
+    assert_eq!(green.stop_at_red, Measured::Value(0));
     // What failed must run: no cache takes the red job away, and it set the run's length.
     assert_eq!(red.groups[2].whole.as_seen, 0);
     // The Windows leg's log has 47 trusted packages; the other legs' logs are not here.
@@ -309,6 +309,23 @@ fn what_was_not_measured_is_a_gap_in_every_number_and_never_a_zero() {
 }
 
 #[test]
+fn a_landing_without_a_run_of_the_workflow_is_no_zero() {
+    let mut l = ask_last(&mut server(&[]), 2, &[]);
+    let before = cell(&last_text(&l), "| fix/ipc-slow-start-timeout", "crates: whole job");
+    l.landings[0].runs.clear();
+    let text = last_text(&l);
+    for title in ["CI", "replay off", "crates: whole job", "stop at the first red"] {
+        assert_eq!(cell(&text, "| fix/slots-no-clock-bounds", title), "not measured", "{title}");
+    }
+    assert_eq!(
+        cell(&text, "| **mean**", "crates: whole job"),
+        format!("{before} (1 of 2 measured)")
+    );
+    let why = format!("so fix/slots-no-clock-bounds is in no mean: no run of {}", settings().workflow);
+    assert!(text.contains(&why), "{text}");
+}
+
+#[test]
 fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
     // Run 11672 again, but the dev tool on macOS is red after six minutes. A stop there cuts the crates on Windows, which were red too.
     let early = |jobs: &mut Vec<Value>| {
@@ -325,10 +342,7 @@ fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
         let ms = |j: &Value| crate::rfc3339::parse_ms(j["completed_at"].as_str()?);
         all.iter().filter(of).filter_map(ms).fold(0.0, f64::max)
     };
-    let (saved, went_on) = (
-        known(r.stop_at_red.clone()).as_seen,
-        ((ends(false) - ends(true)) * 1000.0) as Micros,
-    );
+    let (saved, went_on) = (known(r.stop_at_red.clone()), ((ends(false) - ends(true)) * 1000.0) as Micros);
     assert!(saved < went_on - 60 * S, "{} of {}", secs(saved), secs(went_on));
     let text = last_text(&ask_last(&mut server_with(&[], early), 2, &[]));
     assert!(
@@ -336,9 +350,29 @@ fn a_stop_at_the_first_red_pays_for_the_jobs_it_cuts_in_the_next_run() {
         "{text}"
     );
     assert!(
-        text.contains("saved at most, for crate (windows-latest) would have been found only in the next run"),
+        text.contains("saved at most, for crate (windows-latest) would have been found only in the next round"),
         "{text}"
     );
+
+    // Had 11692 been a full run, today's failed-only round would still come before it: it is rebuilt, and the stop does not count as free.
+    // Here the crates on Windows were green, so only a stop makes the round do them.
+    let full = |jobs: &mut Vec<Value>| {
+        early(jobs);
+        let of = |j: &&mut Value| j["run_id"] == 11672 && j["name"] == "crate (windows-latest)";
+        jobs.iter_mut().find(of).unwrap()["conclusion"] = json!("success");
+        let again: Vec<Value> = jobs.iter().filter(|j| j["run_id"] == 11672).cloned().collect();
+        jobs.retain(|j| j["run_id"] != 11692);
+        jobs.extend(again.into_iter().map(|mut j| {
+            j["id"] = json!(j["id"].as_u64().unwrap() + 1_000_000);
+            j["run_id"] = json!(11692);
+            j["conclusion"] = json!("success");
+            j
+        }));
+    };
+    let r2 = of_two(&mut server_with(&[], full), 11672, &[]);
+    assert!(r2.round_rebuilt && !r.round_rebuilt);
+    assert!(known(r2.stop_at_red.clone()) < went_on - 60 * S, "{r2:?}");
+    assert!(last_text(&ask_last(&mut server_with(&[], full), 2, &[])).contains(", round rebuilt)"));
 
     // Without that round nobody knows the cost.
     let lost = of_two(&mut server_with(&[11692], early), 11672, &[]);

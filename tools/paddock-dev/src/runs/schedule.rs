@@ -266,16 +266,26 @@ pub fn what_if(jobs: &[Job], slots: &BTreeMap<String, usize>, change: &Change, w
     Outcome { at, cut }
 }
 
-/// The schedule `to` after its run `next` also has to do the jobs `cut` of an earlier run, whose schedule is `from`. A job that `next` does
-/// anyway is not added. An added one needs the same jobs by name, waits for its slot as long as it did, and runs its whole time.
-pub fn carried(from: &[Job], cut: &[usize], to: &[Job], next: u64) -> Vec<Job> {
+/// The schedule `to` after its run `next` also has to do the `jobs` of an earlier run, whose schedule is `from`, and what they need. A job
+/// that `next` does anyway is not added. An added one runs its whole time; how long it waited for a slot in the earlier run says nothing about
+/// this one, so it stands where it is ready: give the slots out again ([`Waits::Replayed`]) to see when it starts. With an empty `to` this
+/// builds a round of nothing but these jobs.
+pub fn carried(from: &[Job], jobs: &[usize], to: &[Job], next: u64) -> Vec<Job> {
+    let mut all: BTreeSet<usize> = BTreeSet::new();
+    let mut open = jobs.to_vec();
+    while let Some(i) = open.pop() {
+        if all.insert(i) {
+            open.extend(&from[i].needs);
+        }
+    }
+    // A job stands after the ones it needs.
+    let mut all: Vec<usize> = all.into_iter().collect();
+    all.sort_by_key(|i| (from[*i].start, from[*i].id));
     let mut out = to.to_vec();
     let mut place: BTreeMap<&str, usize> = of_run(to, next).map(|i| (to[i].name.as_str(), i)).collect();
-    let Some(created) = of_run(to, next).map(|i| to[i].created).min() else {
-        return out;
-    };
-    for i in cut {
-        let job = &from[*i];
+    let created = of_run(to, next).map(|i| to[i].created).min().unwrap_or(0);
+    for i in all {
+        let job = &from[i];
         if place.contains_key(job.name.as_str()) {
             continue;
         }
@@ -291,11 +301,12 @@ pub fn carried(from: &[Job], cut: &[usize], to: &[Job], next: u64) -> Vec<Job> {
             needs,
             red: false,
             again: false,
+            past: false,
             ..job.clone()
         };
         out.push(added);
         let last = out.len() - 1;
-        let start = ready(&out, last) + (job.start - ready(from, *i)).max(0);
+        let start = ready(&out, last);
         (out[last].start, out[last].end) = (start, start + job.duration());
         place.insert(&job.name, last);
     }
@@ -431,7 +442,7 @@ mod tests {
         };
         let stopped = what_if(&jobs, &seen_at_once(&jobs), &change, Waits::AsSeen);
         assert_eq!(stopped.cut, [2, 3], "b was running and c was waiting when a went red at 350");
-        // The next round did only the plan and the failed a. With b and c it also waits: c 301 s for a slot as before.
+        // The next round did only the plan and the failed a. b and c start when the plan is done: that c waited 301 s for a slot before says nothing.
         let next = [job(2, "plan", "small", 1000, 1050, &[]), job(2, "a", "big", 1050, 1350, &[0])];
         let all = carried(&jobs, &stopped.cut, &next, 2);
         assert_eq!(all[..2], next);
@@ -439,7 +450,13 @@ mod tests {
             .iter()
             .map(|j| (j.name.as_str(), j.start / S, j.end / S, j.needs.as_slice()))
             .collect();
-        assert_eq!(added, [("b", 1052, 1452, &[0][..]), ("c", 1351, 1551, &[0][..])]);
+        assert_eq!(added, [("b", 1050, 1450, &[0][..]), ("c", 1050, 1250, &[0][..])]);
+        // The slots given out again: c takes the one that a leaves.
+        let end = |jobs: &[Job]| what_if(jobs, &seen_at_once(&run()), &Change::default(), Waits::Replayed).run_end(jobs, 2);
+        assert_eq!((end(&next), end(&all)), (Some(350 * S), Some(550 * S)));
+        // A round of nothing but the red job, with the plan it needs.
+        let round: Vec<String> = carried(&jobs, &[1], &[], 2).into_iter().map(|j| j.name).collect();
+        assert_eq!(round, ["plan", "a"]);
         // A full next round has them already.
         let full: Vec<Job> = run().into_iter().map(|j| Job { run: 2, ..j }).collect();
         assert_eq!(carried(&jobs, &stopped.cut, &full, 2), full);

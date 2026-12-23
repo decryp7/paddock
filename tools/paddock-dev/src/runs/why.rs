@@ -449,16 +449,6 @@ impl Sum for Save {
     }
 }
 
-impl std::ops::Sub for Save {
-    type Output = Save;
-    fn sub(self, o: Save) -> Save {
-        Save {
-            as_seen: self.as_seen - o.as_seen,
-            freed: self.freed - o.freed,
-        }
-    }
-}
-
 /// A saving known only to lie between two.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Range {
@@ -515,8 +505,11 @@ pub struct RunView {
     pub left_out: Save,
     /// What each group's cache would have saved, then all groups together.
     pub groups: Vec<GroupSave>,
-    /// What a stop at the first red job would have saved, less what the jobs it cuts cost in the landing's next run; 0 for a run without one.
-    pub stop_at_red: Measured<Save>,
+    /// What a stop at the first red job would have saved, less what the jobs it cuts cost in the round after it, with the slots given out
+    /// again; 0 for a run without one.
+    pub stop_at_red: Measured<Micros>,
+    /// The landing's next run was a full one: the cost is that of a failed-only round rebuilt from this run.
+    pub round_rebuilt: bool,
     /// Red jobs a stop would have cut: the next round would have found them later, so the saving is at most the one above.
     pub hidden_reds: Vec<String>,
 }
@@ -534,12 +527,23 @@ pub struct LandingView {
     pub runs: Vec<(u64, Measured<RunView>)>,
     /// Its runs of other workflows, which are in no number: (run, workflow).
     pub other: Vec<(u64, String)>,
+    /// The workflow whose runs count.
+    pub workflow: String,
 }
 
 impl LandingView {
-    /// The sum over its runs of what `read` finds in each; a run that cannot be judged is a gap of all of them.
+    /// What `read` finds in each of its runs. A run that cannot be judged is a gap of all of them, and a landing without a run has nothing
+    /// to read.
+    pub fn each<T>(&self, read: impl Fn(&RunView) -> Measured<T>) -> Measured<Vec<T>> {
+        if self.runs.is_empty() {
+            return Measured::not(format!("no run of {}", self.workflow));
+        }
+        Measured::all(self.runs.iter().map(|(_, r)| r.as_ref().and_then(&read)))
+    }
+
+    /// The sum over its runs of [`each`](Self::each).
     pub fn sum<T: Sum>(&self, read: impl Fn(&RunView) -> Measured<T>) -> Measured<T> {
-        self.runs.iter().map(|(_, r)| r.as_ref().and_then(&read)).sum()
+        self.each(read).map(|all| all.into_iter().sum())
     }
 }
 
@@ -620,24 +624,34 @@ fn tested(w: &World, s: &Settings, runs: &BTreeSet<u64>, without: &[String]) -> 
     jobs.filter(|i| !w.about[*i].unrecorded).collect()
 }
 
-/// What the jobs `cut` of a run, whose schedule is `from`, cost in the landing's next run `next`, which has to do them.
-fn cost_of(w: &World, from: &[Job], cut: &[usize], waits: Waits, next: u64, without: &[String]) -> Micros {
-    let (jobs, kept) = w.around(next);
+/// What the jobs `cut` of a run cost in the round after it, which has to do them, and whether that round had to be rebuilt. `from` is the
+/// schedule of the run and `reds` its red jobs. A next run that did every cut job anyway was a full one; today a failed-only round comes
+/// before it, so that round is built from the run itself: its red jobs, with and without the cut ones. No such round waited for a slot
+/// yet, so the slots are always given out again.
+fn cost_of(w: &World, from: &[Job], reds: &[usize], cut: &[usize], next: u64, without: &[String]) -> (Micros, bool) {
+    let (mut jobs, kept) = w.around(next);
+    let mut gone = Change {
+        gone: gone(w, &kept, without),
+        ..Change::default()
+    };
+    let did: BTreeSet<&str> = schedule::of_run(&jobs, next).map(|i| jobs[i].name.as_str()).collect();
+    let rebuilt = cut.iter().all(|i| did.contains(from[*i].name.as_str()));
+    if rebuilt {
+        jobs = schedule::carried(from, reds, &[], next);
+        gone = Change::default();
+    }
     // A failed-only round may use one slot of a machine that showed three in the run before it.
     let mut slots = schedule::seen_at_once(from);
     for (pool, n) in schedule::seen_at_once(&jobs) {
         let most = slots.entry(pool).or_default();
         *most = (*most).max(n);
     }
-    let gone = Change {
-        gone: gone(w, &kept, without),
-        ..Change::default()
-    };
-    let end = |jobs: &[Job]| what_if(jobs, &slots, &gone, waits).run_end(jobs, next);
-    match (end(&schedule::carried(from, cut, &jobs, next)), end(&jobs)) {
+    let end = |jobs: &[Job]| what_if(jobs, &slots, &gone, Waits::Replayed).run_end(jobs, next);
+    let cost = match (end(&schedule::carried(from, cut, &jobs, next)), end(&jobs)) {
         (Some(with), Some(real)) => with - real,
         _ => 0,
-    }
+    };
+    (cost, rebuilt)
 }
 
 /// The places of the jobs left out, in a list whose jobs stand at `kept` in the world.
@@ -726,20 +740,19 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, next: Option<u64>, w
         stop_at_red: BTreeSet::from([run]),
         ..base.clone()
     };
-    // The jobs a stop cuts are not saved: the landing's next run has to do them.
-    let cut = [Waits::AsSeen, Waits::Replayed].map(|waits| what_if(&jobs, &slots, &stop, waits).cut);
+    // The jobs a stop cuts are not saved: the round after this run has to do them.
+    let cut = what_if(&jobs, &slots, &stop, Waits::Replayed).cut;
+    let reds: Vec<usize> = schedule::of_run(&jobs, run).filter(|i| jobs[*i].red && !gone.contains(i)).collect();
     let cost = match next {
-        _ if cut.iter().all(Vec::is_empty) => Measured::Value(Save::default()),
+        _ if cut.is_empty() => Measured::Value((0, false)),
         None => Measured::not(format!("run {run}: the run after it, which does the cut jobs, is not known")),
         Some(n) => match w.unknown.get(&n) {
             Some(why) => Measured::not(format!("run {n}, which does the cut jobs: {why}")),
-            None => Measured::Value(Save {
-                as_seen: cost_of(w, &jobs, &cut[0], Waits::AsSeen, n, without),
-                freed: cost_of(w, &jobs, &cut[1], Waits::Replayed, n, without),
-            }),
+            None => Measured::Value(cost_of(w, &jobs, &reds, &cut, n, without)),
         },
     };
-    let hidden = cut[0].iter().filter(|i| jobs[**i].red).map(|i| jobs[*i].name.clone());
+    let round_rebuilt = matches!(cost, Measured::Value((_, true)));
+    let hidden = cut.iter().filter(|i| jobs[**i].red).map(|i| jobs[*i].name.clone());
     Ok(RunView {
         run,
         first_red: first_red.map(|i| w.jobs[i].name.clone()),
@@ -747,7 +760,8 @@ fn run_view(w: &World, s: &Settings, logs: &Logs, run: u64, next: Option<u64>, w
         replay_off: real(Waits::Replayed) - to,
         left_out,
         groups,
-        stop_at_red: cost.map(|cost| save(stop) - cost),
+        stop_at_red: cost.map(|(cost, _)| save(stop).freed - cost),
+        round_rebuilt,
         hidden_reds: hidden.collect(),
     })
 }
@@ -782,6 +796,7 @@ pub fn last(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, n: usize, wi
                 length: l.end() - l.start(),
                 other: l.all_runs().filter_map(|(r, _)| Some((*r, w.other.get(r)?.clone()))).collect(),
                 runs,
+                workflow: s.workflow.clone(),
             }
         })
         .collect();

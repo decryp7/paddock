@@ -13,8 +13,9 @@ const MEANING: &[&str] = &[
     "whole job: the group's green jobs do not run at all, their build included. That is an upper limit: a cache of test results saves no build.",
     "trusted today: only the tests of the packages the cache would skip today, between the least and the most, because the logs count these",
     "packages and do not name them.",
-    "stop at the first red: the jobs it cuts run in the landing's next run, and that cost is taken off. \"at most\": another red job was cut too,",
-    "which the next run would have found only then.",
+    "stop at the first red, freed only: the jobs it cuts run in the round after it, and that cost is taken off; less than 0 means the landing",
+    "takes longer. \"round rebuilt\": the landing's next run was a full one; today a failed-only round comes first, and it is built here from the red",
+    "run. \"at most\": another red job was cut too, which the next round would have found only then.",
 ];
 
 fn percent(part: Micros, all: Micros) -> i64 {
@@ -45,7 +46,7 @@ fn reasons_json(of: &[(String, String)]) -> Value {
 fn run_json(r: &RunView) -> Value {
     json!({
         "run": r.run, "firstRed": r.first_red, "lengthMicros": r.length, "replayOffMicros": r.replay_off, "leftOut": save_json(r.left_out),
-        "stopAtRed": r.stop_at_red.json(|s| save_json(*s)), "stopAtRedIsAtMost": r.hidden_reds,
+        "stopAtRedFreed": r.stop_at_red.json(|t| json!(t)), "roundRebuilt": r.round_rebuilt, "stopAtRedIsAtMost": r.hidden_reds,
         "groups": r.groups.iter().map(|g| json!({
             "group": g.group, "whole": save_json(g.whole), "trusted": g.trusted.json(range_json),
             "nothingToday": reasons_json(&g.nothing), "jobsNotMeasured": reasons_json(&g.gaps),
@@ -103,11 +104,16 @@ fn savings(r: &RunView) -> Vec<String> {
     };
     let at_most = if r.hidden_reds.is_empty() { "" } else { "at most " };
     out.push(format!(
-        "  stop at the first red job ({job}): {}",
-        r.stop_at_red.text(|s| format!("{at_most}{}", shown(*s)))
+        "  stop at the first red job ({job}): {}{}",
+        r.stop_at_red.text(|t| format!("{at_most}{}, freed", freed(*t, error))),
+        rebuilt(r)
     ));
-    out.extend(r.hidden_reds.iter().map(|j| format!("    found only in the next run: {j}")));
+    out.extend(r.hidden_reds.iter().map(|j| format!("    found only in the next round: {j}")));
     out
+}
+
+fn rebuilt(r: &RunView) -> &'static str {
+    if r.round_rebuilt { ", round rebuilt" } else { "" }
 }
 
 /// One run's answer for a person.
@@ -214,7 +220,12 @@ pub fn last_json(l: &Last) -> Value {
     })
 }
 
-/// A saving, or its least and its most, as seen and freed. A freed value inside the replay's `error` gets a `?`.
+/// A freed value; one inside the replay's `error` gets a `?`.
+fn freed(t: Micros, error: Micros) -> String {
+    format!("{}{}", signed(t), if t != 0 && t.abs() < error { "?" } else { "" })
+}
+
+/// A saving, or its least and its most, as seen and freed, marked like [`freed`].
 fn range(r: &Range, error: Micros) -> String {
     let one = |a: Micros, b: Micros| {
         if a == b {
@@ -244,6 +255,8 @@ struct Column {
     title: String,
     read: Box<Read>,
     at_most: fn(&RunView) -> bool,
+    /// Shows a saving with the replay's error.
+    show: fn(&Range, Micros) -> String,
 }
 
 impl Column {
@@ -266,6 +279,7 @@ fn columns(l: &Last) -> Vec<Column> {
             title: format!("without {}, alone", l.without.join(", ")),
             read: Box::new(|r| Measured::Value(r.left_out.into())),
             at_most: |_| false,
+            show: range,
         });
     }
     let names: Vec<(usize, String)> = names.unwrap_or_default().into_iter().enumerate().collect();
@@ -275,6 +289,7 @@ fn columns(l: &Last) -> Vec<Column> {
             title: format!("{name}: whole job, build included (upper limit)"),
             read: Box::new(move |r| Measured::Value(r.groups[n].whole.into())),
             at_most: |_| false,
+            show: range,
         }
     }));
     out.extend(names.iter().map(|(n, name)| {
@@ -283,12 +298,14 @@ fn columns(l: &Last) -> Vec<Column> {
             title: format!("{name}: trusted today"),
             read: Box::new(move |r| r.groups[n].trusted.clone()),
             at_most: |_| false,
+            show: range,
         }
     }));
     out.push(Column {
-        title: "stop at the first red, cut jobs run in the next run".into(),
-        read: Box::new(|r| r.stop_at_red.clone().map(Range::from)),
+        title: "stop at the first red, freed; the next round does the cut jobs".into(),
+        read: Box::new(|r| r.stop_at_red.clone().map(|freed| Range::from(Save { freed, ..Save::default() }))),
         at_most: |r| !r.hidden_reds.is_empty(),
+        show: |r, error| freed(r.most.freed, error),
     });
     out
 }
@@ -314,7 +331,10 @@ pub fn last_text(l: &Last) -> String {
         format!(", without the jobs {}", l.without.join(", "))
     };
     let mut out = vec![
-        format!("{} landings{left_out}; every saved time is \"as seen / freed\"", l.landings.len()),
+        format!(
+            "{} landings{left_out}; every saved time is \"as seen / freed\" where it has two",
+            l.landings.len()
+        ),
         String::new(),
     ];
     let columns = columns(l);
@@ -333,8 +353,9 @@ pub fn last_text(l: &Last) -> String {
             })
             .collect();
         // The worst of its runs: a sum would let two errors cancel each other.
-        let each: Measured<Vec<Micros>> = Measured::all(v.runs.iter().map(|(_, r)| r.as_ref().map(|r| r.replay_off)));
-        let worst = each.map(|t| t.into_iter().max_by_key(|t| t.abs()).unwrap_or(0));
+        let worst = v
+            .each(|r| Measured::Value(r.replay_off))
+            .map(|t| t.into_iter().max_by_key(|t| t.abs()).unwrap_or(0));
         let error = match &worst {
             Measured::Value(t) => t.abs(),
             Measured::Not(_) => 0,
@@ -350,7 +371,7 @@ pub fn last_text(l: &Last) -> String {
             short(&worst, signed),
         ];
         cells.extend(columns.iter().map(|c| match v.sum(&c.read) {
-            Measured::Value(r) => format!("{}{}", c.at_most(std::slice::from_ref(v)), range(&r, error)),
+            Measured::Value(r) => format!("{}{}", c.at_most(std::slice::from_ref(v)), (c.show)(&r, error)),
             gap => cell(&gap, 0),
         }));
         out.push(format!("| {} |", cells.join(" | ")));
@@ -372,7 +393,7 @@ pub fn last_text(l: &Last) -> String {
                 }
             });
             match over.value {
-                Measured::Value(_) => format!("{}{}", c.at_most(&l.landings), over.text(|r| range(r, 0))),
+                Measured::Value(_) => format!("{}{}", c.at_most(&l.landings), over.text(|r| (c.show)(r, 0))),
                 Measured::Not(_) => "not measured".into(),
             }
         }));
@@ -396,12 +417,17 @@ fn below(l: &Last) -> Vec<String> {
     };
     let red: Vec<String> = judged()
         .filter_map(|r| {
-            let saved = r.stop_at_red.text(|s| range(&(*s).into(), r.replay_off.abs()));
+            let saved = r.stop_at_red.text(|t| freed(*t, r.replay_off.abs()));
             let hidden = match r.hidden_reds.as_slice() {
                 [] => String::new(),
-                reds => format!(" at most, for {} would have been found only in the next run", reds.join(" and ")),
+                reds => format!(" at most, for {} would have been found only in the next round", reds.join(" and ")),
             };
-            Some(format!("{} ({}, {saved} saved{hidden})", r.run, r.first_red.as_ref()?))
+            Some(format!(
+                "{} ({}, {saved} saved{hidden}{})",
+                r.run,
+                r.first_red.as_ref()?,
+                rebuilt(r)
+            ))
         })
         .collect();
     out.push(format!(
@@ -411,6 +437,9 @@ fn below(l: &Last) -> Vec<String> {
         if red.is_empty() { "none".into() } else { red.join("; ") }
     ));
     for v in &l.landings {
+        if v.runs.is_empty() {
+            out.push(format!("not measured, so {} is in no mean: no run of {}", v.branch, v.workflow));
+        }
         out.extend(v.runs.iter().filter_map(|(_, r)| match r {
             Measured::Value(_) => None,
             Measured::Not(why) => Some(format!("not measured, so {} is in no mean: {}", v.branch, why.as_str())),
