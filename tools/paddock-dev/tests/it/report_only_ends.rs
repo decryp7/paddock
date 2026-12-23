@@ -1,6 +1,6 @@
 //! Decision 932 of 2026-12-23: a report-only thing has an end. Every `// report-only:` marker in the tool's source says either
 //! `by design -- <reason>` (a hint that is not waiting for anything) or `since <day> until <day> -- <reason>` with an end at most 14 days
-//! after its start, and every `const MODE: Mode = Mode::ReportOnly` carries one. The test reads no clock (a test that ages is ER-12's
+//! after its start, and every `const MODE: Mode = Mode::ReportOnly` and every `fn mode` that returns `Mode::ReportOnly` carries one. The test reads no clock (a test that ages is ER-12's
 //! class): the span is checked here, and whoever reads the end date (the review, `./dev gates check`) acts on it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::check::repo_root;
@@ -62,13 +62,14 @@ fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by
                     bad.push(format!("{}:{}: {why}", f.display(), i + 1));
                 }
             }
-            if l.contains("const MODE: Mode = Mode::ReportOnly;") && !lines[i.saturating_sub(1)].trim_start().starts_with(MARKER) {
-                bad.push(format!("{}:{}: a report-only MODE with no `{MARKER}` marker on the line above", f.display(), i + 1));
+            let reports_only = l.contains("const MODE: Mode = Mode::ReportOnly;") || l.trim() == "Mode::ReportOnly";
+            if reports_only && !lines[i.saturating_sub(1)].trim_start().starts_with(MARKER) {
+                bad.push(format!("{}:{}: a report-only mode with no `{MARKER}` marker on the line above", f.display(), i + 1));
             }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    assert!(markers >= 4, "the markers were not found ({markers}): the scan sees nothing");
+    assert!(markers >= 5, "the markers were not found ({markers}): the scan sees nothing");
 }
 
 /// The positive controls: a marker with a long span, no reason or a bad day is refused; the two good shapes pass.
