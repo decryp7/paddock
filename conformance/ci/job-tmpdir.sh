@@ -108,7 +108,8 @@ cmd_setup() {
     # "Operation not permitted"), so say what it is and the next step (tools/paddock-dev/src/ci_isolation/tmpdir.rs, bash_tmp_note).
     if command -v cygpath >/dev/null 2>&1; then
       local bt
-      bt="$(cygpath -w /tmp 2>/dev/null | head -n 1 | tr -d '\r')" || bt=""
+      bt="$(cygpath -w /tmp)" || bt=""
+      bt="${bt%$'\r'}"
       if [ -n "$bt" ] && [ "$(cygpath -u "$bt" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$mixed" | tr 'A-Z' 'a-z')" ] && [ "$(printf '%s' "$bt" | tr 'A-Z' 'a-z')" != "$(printf '%s' "$native" | tr 'A-Z' 'a-z')" ]; then
         if [ -d /tmp ]; then
           echo "job-tmpdir: Git bash's /tmp is $bt, the folder of another job, not $native; it goes with that job and every bash still running here then prints \"could not find /tmp\"" >&2
