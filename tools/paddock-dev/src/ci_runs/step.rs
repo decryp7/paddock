@@ -116,8 +116,7 @@ fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun>
 fn made(root: &Path, patterns: &[String]) -> Vec<Made> {
     let mut out = Vec::new();
     for pattern in patterns {
-        let mut files = crate::ci_host::kept_clone::glob_expand(root, pattern);
-        files.retain(|f| f.is_file());
+        let files = crate::ci_host::kept_clone::glob_expand(root, pattern);
         if files.is_empty() {
             launch::say(&format!("this step made no file {pattern}"));
         }

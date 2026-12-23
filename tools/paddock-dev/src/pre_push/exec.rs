@@ -11,7 +11,7 @@ use crate::ci_tool::{ToolCall, tail};
 use crate::pathfind::on_path;
 use crate::run_step::{CAP_GRACE, QUEUE_STALL, ROW_CAP};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
-use paddock_run::launch::{By, LogFile};
+use paddock_run::launch::{By, LogFile, Target};
 use paddock_run::program::{Around, Job};
 use paddock_run::runner::{Given, Over, RunOpts as StepOpts};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -962,6 +962,8 @@ pub struct RealExec {
     /// The state folder of this checkout (`<git common dir>/paddock-pre-push`): the history and the build-folder locks live in it. Given
     /// by the caller, never derived from the logs folder (review P2-2: a test's logs folder gave a lock file in `$TMPDIR`).
     pub state: PathBuf,
+    /// Makes a row's log; a test gives one that cannot be written.
+    pub open_log: fn(&Path) -> std::io::Result<std::fs::File>,
     /// What `run` is told of this repository ([`crate::run_step::around`]): its folders, and the `TMPDIR` of the rows.
     pub around: Around,
 }
@@ -1317,7 +1319,7 @@ impl Exec for RealExec {
             None => (BuildLock { held: None }, Duration::ZERO),
         };
         let call = self.call(gate, limits);
-        let file = std::fs::File::create(&log).map_err(|e| format!("the log of the row cannot be made ({}: {e})", log.display()))?;
+        let file = (self.open_log)(&log).map_err(|e| format!("the log of the row cannot be made ({}: {e})", log.display()))?;
         // Which build folder the row holds and how long it waited for it, beside its log (user decision 756b): a row that waits
         // inside cargo for a folder another row builds in shows here which folder it locked (best-effort, like the .id file).
         if let Some(dir) = gate.build_dir.as_deref().filter(|_| gate.heavy) {
@@ -1330,6 +1332,7 @@ impl Exec for RealExec {
                 ),
             );
         }
+        let kept = Arc::new(LogFile::new(file));
         let info = StepInfo {
             id: &gate.id,
             heavy: gate.heavy,
@@ -1341,7 +1344,7 @@ impl Exec for RealExec {
         let root: Arc<Mutex<Option<paddock_proc::ProcessId>>> = Arc::default();
         let given = Given {
             command: call.command(&self.env),
-            target: Arc::new(LogFile::new(file)),
+            target: Arc::clone(&kept) as Arc<dyn Target>,
             started: Some({
                 let root = Arc::clone(&root);
                 Box::new(move |id| {
@@ -1393,7 +1396,11 @@ impl Exec for RealExec {
         // The step's phases with their durations (ER-27): on the console and beside the gate logs.
         drop(build_lock);
         let note = watch.and_then(|mut w| w.finish(timing.ran, success));
-        let line = phase_line(
+        // A reader who finds the end missing must not look for it in the command (a full disk).
+        let cut = kept
+            .fault()
+            .map(|why| format!("the log of this row ends early, the rest could not be written: {why}"));
+        let mut line = phase_line(
             &gate.id,
             Some(timing.queued),
             timing.ran,
@@ -1401,6 +1408,9 @@ impl Exec for RealExec {
             ending.guard().as_deref(),
             note.as_deref(),
         );
+        if let Some(cut) = &cut {
+            line = format!("{line}; {cut}");
+        }
         eprintln!("{line}");
         {
             use std::io::Write;
@@ -1411,17 +1421,21 @@ impl Exec for RealExec {
                 .and_then(|mut f| writeln!(f, "{line}"));
         }
         let text = crate::ci_tool::read_tail(&log, crate::ci_tool::FILE_TAIL_BYTES);
+        let last = tail(
+            &if gate.progress == Progress::CargoJson {
+                without_json(&text)
+            } else {
+                text
+            },
+            12,
+        );
         Ok(Done {
             success,
             how,
-            tail: tail(
-                &if gate.progress == Progress::CargoJson {
-                    without_json(&text)
-                } else {
-                    text
-                },
-                12,
-            ),
+            tail: match cut {
+                Some(cut) => format!("{}\n{cut}", last.trim_end()),
+                None => last,
+            },
             log: Some(log.display().to_string()),
             timing: Some(timing),
             ending,
@@ -1835,6 +1849,7 @@ mod tests {
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
                 state: dir.join("state"),
+                open_log: |log| std::fs::File::create(log),
                 around: crate::run_step::around_in(dir),
             }
         }
@@ -1921,6 +1936,26 @@ mod tests {
             };
             let row = decide(&g, &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+        }
+
+        /// A log that a full disk cut says so where the row is read, and the row's result is still the command's.
+        #[test]
+        fn a_row_whose_log_was_cut_says_why() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path());
+            // Opened to read: every write is refused.
+            ex.open_log = |log| std::fs::write(log, "").and_then(|()| std::fs::File::open(log));
+            let run = |command: &str| {
+                let g = gate("tests crates", command);
+                decide(&g, &ex, &test_subject())
+            };
+            let red = run("echo a finding; exit 3");
+            assert_eq!(red.kind(), Kind::Failed, "{}", red.reason());
+            assert!(red.tail.contains("the log of this row ends early"), "{}", red.tail);
+            let green = run("echo well");
+            assert_eq!(green.kind(), Kind::Passed, "{}", green.reason());
+            let phases = std::fs::read_to_string(d.path().join("logs/phases.log")).unwrap();
+            assert_eq!(phases.matches("the log of this row ends early").count(), 2, "{phases}");
         }
 
         /// WP-1 (fseventsd churn): a row's child gets the worktree's test temp folder as `TMPDIR`; where there is none it keeps the caller's.

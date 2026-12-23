@@ -572,6 +572,7 @@ fn command_in(
         row_cap: ROW_CAP,
         state: state.clone(),
         // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
+        open_log: |log| std::fs::File::create(log),
         around: crate::run_step::around(&root, &env),
     };
     let queue_stall = crate::run_step::queue_stall(&env);

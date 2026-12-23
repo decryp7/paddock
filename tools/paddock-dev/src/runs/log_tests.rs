@@ -226,6 +226,16 @@ fn wanted(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_string()).collect()
 }
 
+/// A script that begins with an empty line has no command to show.
+#[test]
+fn a_step_without_a_first_line_shows_no_command() {
+    let mut f = red_run();
+    let shown = |f: &mut Fake| errors(&mut client(f), RUN, &[]).unwrap().1.contains("its command:");
+    assert!(shown(&mut f));
+    f.log(1, &RED_LOG.replace("cargo build --locked", ""));
+    assert!(!shown(&mut f));
+}
+
 #[test]
 fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let mut f = red_run();
