@@ -71,17 +71,25 @@ fn measure_starts() {
     let small = target.join("release").join(format!("run{exe}"));
     // In a container the tool is only in the cache of the job's user.
     let cached = || {
-        let bin = PathBuf::from(std::env::var_os("HOME")?).join(".paddock-dev/bin");
-        let mut all = std::fs::read_dir(bin)
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join("paddock-dev"));
-        all.find(|p| p.is_file())
+        let homes = [
+            std::env::var_os("HOME").map(PathBuf::from),
+            Some(PathBuf::from("/root")),
+        ];
+        homes.into_iter().flatten().find_map(|home| {
+            let all = std::fs::read_dir(home.join(".paddock-dev/bin")).ok()?;
+            all.flatten()
+                .flat_map(|e| [e.path().join("paddock-dev"), e.path()])
+                .find(|p| p.is_file())
+        })
     };
     let dev = std::env::var_os("PADDOCK_DEV")
         .map(PathBuf::from)
         .or_else(cached)
-        .expect("the tool");
+        .unwrap_or_else(|| {
+            let listed = std::fs::read_dir("/root/.paddock-dev/bin")
+                .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>());
+            panic!("no tool: {listed:?}")
+        });
     let place = |from: &Path, sub: &str, name: &str| {
         let d = dir.path().join(sub);
         std::fs::create_dir_all(&d).unwrap();
