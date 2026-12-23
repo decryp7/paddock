@@ -208,9 +208,9 @@ impl Probe {
                 // Asked after the command line was read, and only for one that could not be: an ended process stays listed, with no
                 // command line, while any handle to it is open (Windows; Microsoft Learn, "Terminating a process"; nightly 9578).
                 counts_as_runner(&command, || {
-                    // conformance: pid-liveness — a candidate the identity cannot be read of (no start time): only the table's own look says more
-                    paddock_proc::ProcessId::of(pid.as_u32())
-                        .map_or_else(|| paddock_proc::presence(pid.as_u32()), paddock_proc::ProcessId::presence)
+                    let id = paddock_proc::ProcessId::of(pid.as_u32());
+                    // conformance: pid-liveness — an identity that cannot be read (no start time): only the table's own look says more
+                    id.map_or_else(|| paddock_proc::presence(pid.as_u32()), paddock_proc::ProcessId::presence)
                 })
                 .then(|| RunningRunner {
                     pid: pid.as_u32(),
