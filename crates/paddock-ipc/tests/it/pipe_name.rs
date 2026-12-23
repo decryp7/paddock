@@ -131,22 +131,23 @@ fn a_client_asks_again_when_the_pipe_is_taken_and_for_a_moment_when_it_is_refuse
     use std::io::Error;
     use std::time::Duration;
     let (refused, taken, not_there) = (5, 231, 2);
-    let ms = Duration::from_millis;
-    for (code, waited, again) in [
-        (taken, ms(0), true),
-        (taken, ms(60_000), true),
-        (refused, ms(0), true),
-        (refused, ms(249), true),
-        (refused, ms(250), false),
-        (not_there, ms(0), false),
+    for (code, waited_ms, again) in [
+        (taken, 0, true),
+        (taken, 60_000, true),
+        (refused, 0, true),
+        (refused, 249, true),
+        (refused, 250, false),
+        (not_there, 0, false),
     ] {
+        // clock: data — an input of the pure decision, no time passes
+        let waited = Duration::from_millis(waited_ms);
         assert_eq!(
             ask_again(&Error::from_raw_os_error(code), waited),
             again,
             "error {code} after {waited:?}"
         );
     }
-    assert!(!ask_again(&Error::other("no OS error"), ms(0)));
+    assert!(!ask_again(&Error::other("no OS error"), Duration::ZERO));
 }
 
 #[cfg(windows)]
