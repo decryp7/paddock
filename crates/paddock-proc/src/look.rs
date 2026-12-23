@@ -32,8 +32,8 @@ pub struct TreeRow {
 pub struct TreeTotals {
     /// CPU time, microseconds.
     pub cpu_micros: u64,
-    /// Bytes moved.
-    pub io: IoBytes,
+    /// Bytes moved; `None` when the system did not say.
+    pub io: Option<IoBytes>,
 }
 
 /// The rows of `roots` that still run and of everything below them, each process once, at most [`MAX_TREE`]. By identity as every
@@ -99,11 +99,11 @@ impl Looker {
     }
 
     /// One look. `known` are processes of earlier looks: one whose parent has ended is found through its own identity. On Windows the
-    /// job names every process of the tree, whatever its parent.
+    /// job names every process of the tree, whatever its parent, but not Windows' own console hosts.
     pub fn look(&self, known: &[ProcessId]) -> Vec<TreeRow> {
         let source = OsSource::default();
         #[cfg(windows)]
-        if let Some(members) = self.job.as_ref().and_then(|j| j.members()) {
+        if let Some(members) = self.job.as_ref().and_then(|j| j.programs()) {
             return job_rows(&source, &members, crate::sys::process_parents());
         }
         let mut roots = vec![self.root];
@@ -149,6 +149,13 @@ fn job_rows(
             row(source, *m, parent)
         })
         .collect()
+}
+
+/// Whether the program `name` is Windows' console host. The system starts one beside a console program that gets no window, in the same job,
+/// and ends it with that program: no tool asked for it, so it is no program of a tree and no helper that was left behind.
+#[cfg(any(windows, test))]
+pub(crate) fn is_console_host(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.eq_ignore_ascii_case("conhost.exe"))
 }
 
 /// The file name of the program `id` runs now, `None` when it is gone. A program may become another one (`exec`): ask again.
@@ -249,6 +256,12 @@ mod tests {
             tree_rows(&src, &[id(2, 11)]).is_empty(),
             "the pid was handed on"
         );
+    }
+
+    #[test]
+    fn a_console_host_is_told_by_its_name_and_an_unread_name_is_no_console_host() {
+        assert!(is_console_host(Some("conhost.exe")) && is_console_host(Some("ConHost.EXE")));
+        assert!(!is_console_host(Some("cc.exe")) && !is_console_host(None));
     }
 
     #[test]

@@ -1319,23 +1319,24 @@ pub fn machine_cpu() -> Option<(u64, u64)> {
 }
 
 /// What `pid`, ended or not, and the children it waited for have used, from the system's own count: CPU microseconds and bytes. On Unix
-/// it can be read until the process is reaped, so also after its end.
+/// it can be read until the process is reaped, so also after its end. No bytes: Linux can refuse them for a process that has ended (seen
+/// in CI run 11781).
 #[cfg(target_os = "linux")]
-pub fn final_count(pid: u32) -> Option<(u64, crate::usage::IoBytes)> {
+pub fn final_count(pid: u32) -> Option<(u64, Option<crate::usage::IoBytes>)> {
     let s = cpu_sample(pid)?;
-    Some((s.micros.saturating_add(s.waited_micros?), s.io?))
+    Some((s.micros.saturating_add(s.waited_micros?), s.io))
 }
 
 /// See the Linux version. The bytes are those of the process alone.
 #[cfg(target_os = "macos")]
-pub fn final_count(pid: u32) -> Option<(u64, crate::usage::IoBytes)> {
+pub fn final_count(pid: u32) -> Option<(u64, Option<crate::usage::IoBytes>)> {
     let (numer, denom) = timebase()?;
     let used = rusage_of(libc::c_int::try_from(pid).ok()?)?;
     let own = used.ri_user_time.saturating_add(used.ri_system_time);
     let own = crate::usage::mach_to_micros(own, numer, denom);
     Some((
         own.saturating_add(waited_micros(&used, numer, denom)),
-        disk_io(&used),
+        Some(disk_io(&used)),
     ))
 }
 

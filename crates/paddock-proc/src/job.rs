@@ -97,6 +97,13 @@ impl Job {
         )
     }
 
+    /// [`Job::members`] without the console hosts Windows itself put there.
+    pub(crate) fn programs(&self) -> Option<Vec<crate::ProcessId>> {
+        let mut found = self.members()?;
+        found.retain(|m| !crate::look::is_console_host(crate::look::program_name(*m).as_deref()));
+        Some(found)
+    }
+
     /// Puts `child` into a new kill-on-close job. Processes it starts afterwards join the job too (nested jobs: Windows 8
     /// and later, also when the app itself runs in a job).
     pub(crate) fn assign(child: &Child, commit_limit: Option<u64>) -> io::Result<Job> {
@@ -141,11 +148,11 @@ impl Job {
         let hundreds = used.BasicInfo.TotalUserTime + used.BasicInfo.TotalKernelTime;
         Some(crate::look::TreeTotals {
             cpu_micros: u64::try_from(hundreds).ok()? / 10,
-            io: crate::usage::IoBytes {
+            io: Some(crate::usage::IoBytes {
                 read: used.IoInfo.ReadTransferCount,
                 written: used.IoInfo.WriteTransferCount,
                 other: used.IoInfo.OtherTransferCount,
-            },
+            }),
         })
     }
 

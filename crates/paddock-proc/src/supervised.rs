@@ -529,11 +529,11 @@ impl Supervised {
     }
 
     /// What still runs of the child's tree after the child itself has ended: its process group (Unix, without the group's keeper), its
-    /// job (Windows). A helper that left the group on purpose (`setsid`) is not found here.
+    /// job (Windows, without the console hosts of the system). A helper that left the group on purpose (`setsid`) is not found here.
     pub fn left_behind(&self) -> Vec<ProcessId> {
         let own = |id: &ProcessId| Some(*id) == self.process;
         #[cfg(windows)]
-        let found = self.job.as_ref().and_then(|j| j.members());
+        let found = self.job.as_ref().and_then(|j| j.programs());
         #[cfg(not(windows))]
         let found = self.group_leader().map(group_members);
         let mut found = found.unwrap_or_default();
@@ -773,7 +773,8 @@ mod tests {
         let status = paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(status.code(), Some(3));
         let used = looker.totals().expect("it can still be read");
-        assert!(used.cpu_micros > 0, "{used:?}");
+        // Linux counts in ticks of 10 ms: a child this short may have used none.
+        assert!(used.cpu_micros > 0 || cfg!(target_os = "linux"), "{used:?}");
         assert_eq!(s.wait(), Some(status));
         assert!(
             s.peek().is_err(),

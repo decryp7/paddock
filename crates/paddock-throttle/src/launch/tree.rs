@@ -295,10 +295,10 @@ impl<'a> Tree<'a> {
         if let Some(t) = totals {
             let work = Work {
                 cpu: t.cpu_micros,
-                io: t.io,
+                io: t.io.unwrap_or_default(),
             };
             self.step.read.0 = true;
-            self.step.read.1 = true;
+            self.step.read.1 |= t.io.is_some();
             self.step.sign = self.step.moves(Some(work), output).or(self.step.sign);
         } else {
             self.step.sign = self.step.moves(None, output).or(self.step.sign);

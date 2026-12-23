@@ -152,15 +152,39 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
     };
     let totals = TreeTotals {
         cpu_micros: 90_000,
-        io: IoBytes::default(),
+        // The system did not say: the bytes that were seen stay.
+        io: None,
     };
     let (step, said) = tree.finish(5_000_000, 9, Some(totals), &end, &rest);
     assert_eq!((step.used.cpu_ms, step.used.output_bytes), (Ok(90), Ok(9)));
+    assert!(step.used.read_bytes.is_ok_and(|b| b > 0), "{step:?}");
     assert_eq!(step.used.last_sign, Ok(Sign::Output));
     let last = ended(&said);
     assert_eq!(
         (last.len(), last[0].0.clone(), last[0].1.outcome),
         (1, "10-100".into(), Outcome::Ok)
+    );
+}
+
+/// A step too short for a look, of which the system names the time but not the bytes (Linux, once it has ended).
+#[test]
+fn bytes_nobody_read_are_not_a_zero() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| None;
+    let cc = Program::of("cc", listed);
+    let mut tree = Tree::new(id(1, 1), a_step(), cc, &listed, &name);
+    let totals = TreeTotals {
+        cpu_micros: 4_000,
+        io: None,
+    };
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+    };
+    let (step, _) = tree.finish(1, 0, Some(totals), &good(), &rest);
+    assert_eq!(
+        (step.used.cpu_ms, step.used.read_bytes),
+        (Ok(4), Err(Unread::Failed))
     );
 }
 
