@@ -41,6 +41,8 @@ impl Job {
         let mut c = crate::dev_bin::command();
         c.arg("ci").current_dir(self.repo());
         c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+        c.env("GITHUB_REF", "refs/heads/trial/x")
+            .env("GITHUB_EVENT_NAME", "workflow_dispatch");
         c.env("RUNNER_TEMP", self.dir.path().join("temp"));
         if recorded {
             c.env("DEVKIT_RECORD", "1");
@@ -230,7 +232,10 @@ fn a_record_says_the_job_the_step_its_kind_and_one_key_for_one_input() {
     let mut keys = Vec::new();
     for step in job.steps() {
         let first = &step[0];
-        assert!(matches!(&first.event, Event::StepStart(s, Work::Compile) if s.program.as_str() == "bash"));
+        assert!(
+            matches!(&first.event, Event::StepStart(s, Work::Compile, about) if s.program.as_str() == "bash"
+            && about.purpose.as_ref().is_some_and(|p| p.as_str() == "trial"))
+        );
         assert_eq!(
             (first.place.step.as_str(), first.place.job.as_ref().unwrap().as_str()),
             ("Build it", "Quick checks")

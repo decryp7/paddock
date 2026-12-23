@@ -107,6 +107,7 @@ folder. A process without `HOME` finds its home through the user database.
 | `DEVKIT_RUN_STDIN=inherit` | the command reads the caller's standard input instead of nothing |
 | `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
 | `DEVKIT_RUN_ROW` | the name under which the history keeps how long this command takes |
+| `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
 `DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,

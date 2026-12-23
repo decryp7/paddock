@@ -35,6 +35,8 @@ pub struct Config {
     pub secrets: crate::mask::Secrets,
     /// The hang detector's setting (`DEVKIT_RUN_STALL`, seconds; `--stall` wins): the class default unless set, 0 turns it off ([`crate::quiet`]).
     pub stall: crate::quiet::Stall,
+    /// The variable that holds the id of the agent program's session ([`crate::program::Around::session_var`]).
+    pub session_var: Option<String>,
     /// Variables the command gets on top of the caller's own ([`crate::program::Around::set`]).
     pub set: Vec<(String, std::ffi::OsString)>,
 }
@@ -96,6 +98,7 @@ impl Config {
             copy: !flag("DEVKIT_RUN_NO_COPY") && !flag("THROTTLE_NO_COPY"),
             record: false,
             secrets: crate::mask::Secrets::default(),
+            session_var: None,
             set: Vec::new(),
             stall: match first(get, &["DEVKIT_RUN_STALL"]) {
                 None => crate::quiet::Stall::Default,

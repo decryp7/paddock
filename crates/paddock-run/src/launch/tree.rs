@@ -185,6 +185,7 @@ pub(super) struct Tree<'a> {
     known: BTreeMap<ProcessId, Known>,
     /// The step's own process under the name of the program it became (`bash -c "cargo test"` runs as cargo).
     became: bool,
+    counts: (Reading<u64>, Reading<u64>),
     listed: &'a dyn Fn(&str) -> bool,
     name: &'a dyn Fn(ProcessId) -> Option<String>,
 }
@@ -205,6 +206,7 @@ impl<'a> Tree<'a> {
             step: Sums::default(),
             known: BTreeMap::new(),
             became: false,
+            counts: (Err(Unread::Gone), Err(Unread::Gone)),
             listed,
             name,
         }
@@ -220,8 +222,19 @@ impl<'a> Tree<'a> {
         self.step.work.cpu
     }
 
+    /// How many programs ran at the last look, and their threads.
+    pub fn counts(&self) -> (Reading<u64>, Reading<u64>) {
+        self.counts
+    }
+
     /// Takes one look and says which programs began and ended.
     pub fn look(&mut self, look: &Look<'_>) -> Vec<Said> {
+        // One that could not be read is no zero.
+        let threads: Option<u64> = look.rows.iter().map(|r| r.threads.map(u64::from)).sum();
+        self.counts = (
+            u64::try_from(look.rows.len()).map_err(|_| Unread::Failed),
+            threads.ok_or(Unread::Failed),
+        );
         let mut said = Vec::new();
         let here: BTreeSet<ProcessId> = look.rows.iter().map(|r| r.id).collect();
         for r in look.rows {

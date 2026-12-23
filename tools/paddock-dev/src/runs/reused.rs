@@ -2,7 +2,7 @@
 //! person, and the work that was done more than once in one run with the same input. Pure. It judges nothing: that a step was repeated is
 //! named with its cost, whether it could be spared is for a person (ER-37).
 
-use super::programs::{JobPrograms, StepView, time};
+use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
 use paddock_run::programs::{Answer, Fact, ReuseAnswer};
 use serde_json::{Value, json};
@@ -38,6 +38,7 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 };
                 *answers.entry(answer).or_default() += 1;
             }
+            Fact::Output(m) => out.push(format!("made {}, {}, sha256 {}", m.file.as_str(), size(m.bytes), m.sha256.as_str())),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
@@ -117,10 +118,20 @@ pub fn out_of_memory(metrics: &Value) -> Option<String> {
     Some(format!("OUT OF MEMORY: the system ended {n} programs of this job{peak}"))
 }
 
+/// What the job kept in lists of names: the versions of its tools, and what each cache step found.
+pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
+    let all = metrics[key].as_object().filter(|o| !o.is_empty())?;
+    let all: Vec<String> = all
+        .iter()
+        .map(|(n, v)| format!("{n} {}", v.as_str().unwrap_or("not measured")))
+        .collect();
+    Some(format!("{what}: {}", all.join(", ")))
+}
+
 /// What the job's build folder held at its end, from the same numbers.
 pub fn build_folder(metrics: &Value) -> Option<String> {
     let now = metrics["build_folder_mb"].as_u64()?;
-    let size = |mb: u64| super::programs::size(mb << 20);
+    let size = |mb: u64| size(mb << 20);
     let change = match metrics["build_folder_before_mb"].as_u64() {
         None => String::new(),
         Some(b) if now >= b => format!(", {} more than after the job before", size(now - b)),
@@ -234,6 +245,7 @@ mod tests {
             facts: vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
             gap: None,
             dropped: 0,
+            machine: None,
         }
     }
 

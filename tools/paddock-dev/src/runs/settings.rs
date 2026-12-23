@@ -67,6 +67,10 @@ pub struct Settings {
     pub test_silence: Duration,
     /// Processor time, not time, without output, reading or writing after which a program spins.
     pub spin_cpu: Duration,
+    /// The variable that holds the id of the session a command on this machine belongs to; `None`: there is none.
+    pub session: Option<String>,
+    /// The programs whose version is asked once at a job's end.
+    pub tools: Vec<String>,
     kinds: BTreeMap<String, Kind>,
     /// The workflow file whose runs decide a landing.
     pub workflow: String,
@@ -155,6 +159,17 @@ impl Settings {
                 .as_bool()
                 .ok_or("`enabled` in `[record]` must be true or false")?,
             sample: Duration::from_millis(record.number("sample_ms", 1000..=60_000)?),
+            session: match record.take("session")? {
+                Value::String(v) => Some(v).filter(|v| !v.is_empty()),
+                _ => return Err("`session` in `[record]` must be the name of a variable, or empty".into()),
+            },
+            tools: match record.take("tools")? {
+                Value::Array(all) => {
+                    let names: Option<Vec<String>> = all.iter().map(|t| t.as_str().map(str::to_string)).collect();
+                    names.ok_or("`tools` in `[record]` must be a list of programs")?
+                }
+                _ => return Err("`tools` in `[record]` must be a list of programs".into()),
+            },
             judge: match judge.take("mode")?.as_str() {
                 Some("report") => JudgeMode::Report,
                 Some("end") => JudgeMode::End,
@@ -249,12 +264,16 @@ fn programs(section: &mut Section<'_>) -> Result<BTreeMap<String, Kind>, String>
 mod tests {
     use super::*;
 
-    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[warnings]\nhelpers = [\"no cache\"]\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
+    const GOOD: &str = "[record]\nenabled = true\nsample_ms = 5000\nsession = \"AGENT_SESSION\"\ntools = [\"make\"]\n[judge]\nmode = \"report\"\nstep_silence_min = 30\ntest_silence_min = 15\nspin_cpu_min = 15\n[kinds]\ncompile = [\"make\"]\nsetup = [\"fetch\"]\ntest = []\ninstaller = [\"pack\"]\ntool = [\"sh\"]\n[why]\nworkflow = \"w.yml\"\nrecord_step = \"Record\"\n[warnings]\nhelpers = [\"no cache\"]\n[groups]\nlibs = [\"lib\"]\n[phases]\ntest = [\"^Starting\"]\n";
 
     #[test]
     fn the_file_gives_the_settings_and_a_programs_kind() {
         let s = Settings::parse(GOOD).unwrap();
         assert_eq!((s.enabled, s.sample, s.judge), (true, Duration::from_secs(5), JudgeMode::Report));
+        assert_eq!(
+            (s.session.as_deref(), s.tools.as_slice()),
+            (Some("AGENT_SESSION"), &["make".to_string()][..])
+        );
         assert_eq!(
             (s.step_silence.as_secs(), s.test_silence.as_secs(), s.spin_cpu.as_secs()),
             (1800, 900, 900)

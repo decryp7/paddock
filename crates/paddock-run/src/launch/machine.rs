@@ -1,7 +1,8 @@
 //! The machine at one moment, for a line `sample`.
 
 use crate::machine::{LoadSource, SysLoad};
-use crate::programs::{Hundredths, Reading, Sample, Unread};
+use crate::programs::{Host, Hundredths, Reading, Sample, Unread, Version};
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// Reads the machine again and again; each sample is about the time since the one before.
@@ -9,6 +10,26 @@ pub(super) struct Machine {
     load: SysLoad,
     cores: Option<u32>,
     before: Counts,
+    /// The step's folder.
+    folder: PathBuf,
+}
+
+/// The machine, as `step.start` names it.
+pub(super) fn host() -> Host {
+    let version = sysinfo::System::os_version().unwrap_or_default();
+    // Windows says `11 (26100)`.
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '.';
+    let version = version
+        .split(|c| !plain(c))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let mb = SysLoad::default().memory_totals_mb().map(|m| m.total_mb);
+    Host {
+        os: Version::new(format!("{}-{version}", std::env::consts::OS).trim_end_matches('-')),
+        cores: cores().map(u64::from).ok_or(Unread::Failed),
+        memory_bytes: mb.map(|mb| mb << 20).ok_or(Unread::Failed),
+    }
 }
 
 struct Counts {
@@ -33,16 +54,21 @@ impl Counts {
 }
 
 impl Machine {
-    pub fn new() -> Machine {
+    pub fn new(folder: PathBuf) -> Machine {
         Machine {
             load: SysLoad::default(),
             cores: cores(),
             before: Counts::now(0),
+            folder,
         }
     }
 
-    /// The sample since the last one; `step` is what the step's programs have used so far.
-    pub fn sample(&mut self, step: u64) -> Sample {
+    /// The sample since the last one; `step` is what the step's programs have used so far, `programs` and `threads` how many of them run now.
+    pub fn sample(
+        &mut self,
+        step: u64,
+        (programs, threads): (Reading<u64>, Reading<u64>),
+    ) -> Sample {
         let before = std::mem::replace(&mut self.before, Counts::now(step));
         let now = &self.before;
         let passed = now.at.duration_since(before.at).as_micros() as f64;
@@ -58,6 +84,7 @@ impl Machine {
             .ok_or(Unread::Failed);
         let own = step.saturating_sub(before.step) as f64 / passed.max(1.0);
         let free = self.load.available_memory_mb();
+        let all = paddock_proc::machine_programs();
         Sample {
             cores_busy: busy.map(hundredths),
             free_bytes: free.map(|mb| mb << 20).ok_or(Unread::Failed),
@@ -69,6 +96,13 @@ impl Machine {
                 (_, Err(why)) | (Err(why), _) => Err(why),
             },
             other_cores: busy.map(|b| hundredths(b - own)),
+            disk_free_bytes: crate::machine::disk_bytes(&self.folder)
+                .map(|(free, _)| free)
+                .map_err(|_| Unread::Failed),
+            step_programs: programs,
+            step_threads: threads,
+            all_programs: all.0.ok_or(Unread::NotOffered),
+            all_threads: all.1.ok_or(Unread::NotOffered),
         }
     }
 }
@@ -128,14 +162,26 @@ mod tests {
     /// Whatever this machine can say lies within what it has.
     #[test]
     fn a_sample_is_within_the_machine() {
-        let mut m = Machine::new();
+        let mut m = Machine::new(std::env::temp_dir());
         let s = paddock_testkit::wait::wait_for("the processors' first reading", || {
-            Some(m.sample(0)).filter(|s| s.cores_busy.is_ok())
+            Some(m.sample(0, (Ok(2), Err(Unread::Failed)))).filter(|s| s.cores_busy.is_ok())
         });
         let most = Hundredths(cores().unwrap() * 100);
         assert!(s.cores_busy.is_ok_and(|b| b <= most), "{s:?}");
         assert_eq!(s.other_cores, s.cores_busy, "the step used nothing");
         assert!(s.free_bytes.is_ok_and(|b| b > 0), "{s:?}");
+        assert!(s.disk_free_bytes.is_ok_and(|b| b > 0), "{s:?}");
+        assert_eq!(
+            (s.step_programs, s.step_threads),
+            (Ok(2), Err(Unread::Failed))
+        );
+        assert!(s.all_threads.is_ok_and(|n| n > 1), "{s:?}");
+        let host = host();
+        assert!(host.cores.is_ok_and(|n| n > 0) && host.memory_bytes.is_ok_and(|b| b > 1 << 30));
+        assert!(
+            host.os
+                .is_some_and(|os| os.as_str().starts_with(std::env::consts::OS))
+        );
         if !cfg!(target_os = "linux") {
             assert_eq!(s.pressure, Err(Unread::NotOffered));
         }

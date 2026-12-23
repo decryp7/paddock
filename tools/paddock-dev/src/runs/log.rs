@@ -15,7 +15,7 @@ use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
-    step_log::{StepSpan, first_error},
+    step_log::{StepSpan, first_error, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -115,6 +115,7 @@ impl Landing<'_> {
                 for l in all {
                     let at = super::watch::stamp(&l.stamp).unwrap_or(from);
                     out.push((at, format!("local | {} begins: {}", l.agent, l.path.display())));
+                    out.extend(super::watch::again(&l.path).map(|c| (at, format!("local | {} again: {c}", l.agent))));
                     out.push(match l.end {
                         Some(e) => {
                             let ran = (e.seconds * 1e6) as Micros;
@@ -370,6 +371,12 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
             )
         ));
         text.push(format!("  {reason}"));
+        let log = logs[&j.id].as_ref().ok().and_then(Option::as_deref);
+        text.extend(
+            log.zip(step)
+                .and_then(|(log, s)| command_of(log, s))
+                .map(|c| format!("  its command: {c}")),
+        );
         text.push(format!("  {before}"));
         for (t, how) in tests.iter().take(TESTS) {
             text.push(format!("  {how}: {t}"));
@@ -398,6 +405,13 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     }
     let value = json!({"run": run, "jobs": of.len(), "cancelled": cancelled, "notFinished": going, "failed": rows});
     Ok((value, text.join("\n")))
+}
+
+/// The command of a step as its job's log shows it: `::group::Run <the first line of its script>`.
+fn command_of(log: &str, step: &StepSpan) -> Option<String> {
+    let lines = step_lines(log, step)?;
+    let first = lines.iter().find_map(|l| l.trim_start().strip_prefix("::group::Run "))?;
+    Some(first.trim().to_string()).filter(|c| !c.is_empty())
 }
 
 /// Of each red job whether an earlier run failed the same way, in one line.

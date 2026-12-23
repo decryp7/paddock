@@ -81,22 +81,6 @@ pub fn free_gb(ctx: &Ctx, folder: &str) -> Result<u64, String> {
     crate::env_health::read::free_bytes(Path::new(folder), df).map(|b| b / (1024 * 1024 * 1024))
 }
 
-/// The bytes available to the caller and the size of the disk holding `folder` (what `./dev health` reads on Windows, where `df`
-/// does not exist).
-#[cfg(windows)]
-#[allow(unsafe_code)] // one Win32 call on a wide string this function owns
-pub(crate) fn windows_disk_space(folder: &str) -> Result<(u64, u64), String> {
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = folder.replace('/', "\\").encode_utf16().chain(std::iter::once(0)).collect();
-    let (mut available, mut total) = (0u64, 0u64);
-    // SAFETY: `wide` is NUL terminated and outlives the call; the free-bytes out-pointer is null, `available` and `total` are valid u64s.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, std::ptr::null_mut()) };
-    if ok == 0 {
-        return Err(format!("GetDiskFreeSpaceExW failed: {}", std::io::Error::last_os_error()));
-    }
-    Ok((available, total))
-}
-
 fn owner_field(home: &str, slot: &str, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(Path::new(home).join("slots").join(format!("{slot}.owner"))).ok()?;
     text.lines().find_map(|l| l.strip_prefix(&format!("{key}="))).map(str::to_string)

@@ -100,6 +100,20 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
         return step.fail(e, "run this step in a runner job.");
     }
     step.say(format!("node-caches: npm {npm_cache}"));
+    // A container's folder is new; the action's own cache steps say what filled it.
+    let kept = step
+        .var("RUNNER_TEMP")
+        .filter(|_| os != "Linux" && step.var(paddock_run::programs::RECORD_VAR) == Some("1"))
+        .map(PathBuf::from);
+    let note = |name: &str, folder: &str| {
+        // The isolation's own marks begin with a dot and are in every kept folder.
+        let filled = |e: std::io::Result<std::fs::DirEntry>| e.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'));
+        let held = std::fs::read_dir(folder).is_ok_and(|mut all| all.any(filled));
+        if let Some(temp) = &kept {
+            crate::ci_runs::job_record::note_cache(temp, name, held);
+        }
+    };
+    note("npm", &npm_cache);
     if !want_angular {
         return 0;
     }
@@ -130,6 +144,7 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
             "remove that folder by hand, then re-run the job.",
         );
     }
+    note("Angular", &ng_cache);
     if let Err(e) = links.link_dir(Path::new(&ng_cache), &link) {
         return step.fail(
             format!("cannot link {} to {ng_cache}: {e}.", link.display()),
@@ -314,6 +329,27 @@ mod tests {
             out.contains(&format!("node-caches: Angular {} -> {ng}", under(d.path(), "ws/ui/.angular/cache"))),
             "{out}"
         );
+    }
+
+    /// A job that is recorded keeps what its slot's folders held; any other keeps nothing.
+    #[test]
+    fn a_recorded_job_notes_what_the_slots_folders_held() {
+        let (d, mut env) = setup();
+        env.insert("RUNNER_TEMP".into(), d.path().join("temp").display().to_string());
+        let notes = d
+            .path()
+            .join("temp")
+            .join(crate::ci_host::sccache_stats::METRICS_DIR)
+            .join(crate::ci_runs::job_record::CACHES_FILE);
+        go(&env, false, "ui", &RecordingLinks::default());
+        assert!(!notes.exists());
+        env.insert(paddock_run::programs::RECORD_VAR.into(), "1".into());
+        std::fs::create_dir_all(d.path().join("home/.paddock-ci/npm-s1/_cacache")).unwrap();
+        go(&env, false, "ui", &RecordingLinks::default());
+        let said = std::fs::read_to_string(notes).unwrap();
+        let (reports, unread) = crate::ci_runs::cache_audit::parse(&said);
+        let of: Vec<_> = reports.iter().map(|r| (r.name.as_str(), r.outcome.as_str())).collect();
+        assert_eq!((of, unread.len()), (vec![("npm", "exact"), ("Angular", "miss")], 0));
     }
 
     #[test]

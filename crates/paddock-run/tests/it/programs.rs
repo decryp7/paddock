@@ -3,6 +3,7 @@
 //! text is edited by hand only to damage it.
 
 use paddock_proc::{ProcessId, StartTime};
+use paddock_run::mask::Secrets;
 use paddock_run::programs::read::*;
 use paddock_run::programs::*;
 use paddock_run::timefmt::{parse_rfc3339_micros, rfc3339_micros};
@@ -42,6 +43,7 @@ struct Writer {
     launcher: ProcessId,
     place: Place,
     room: Room,
+    about: About,
     file: String,
 }
 
@@ -93,6 +95,14 @@ impl Writer {
             launcher: process(launcher),
             place,
             room: Room::default(),
+            about: About {
+                host: Some(Host {
+                    os: Version::new("linux-24.04"),
+                    cores: Ok(16),
+                    memory_bytes: Ok(64 << 30),
+                }),
+                ..About::default()
+            },
             file: String::new(),
         }
     }
@@ -121,7 +131,10 @@ impl Writer {
     }
 
     fn begin_as(&mut self, secs: f64, program: &str, command: ProcessId, kind: Work) -> bool {
-        self.own(secs, Event::StepStart(named(program, command), kind))
+        self.own(
+            secs,
+            Event::StepStart(named(program, command), kind, self.about.clone()),
+        )
     }
 
     /// A program the step's command started, or its end.
@@ -208,7 +221,7 @@ fn fine() -> End {
     )
 }
 
-fn facts() -> [FactLine; 4] {
+fn facts() -> [FactLine; 5] {
     let reuse = |key, kind, answer| {
         Fact::Reuse(Reuse {
             key: Key::new(key).unwrap(),
@@ -240,6 +253,11 @@ fn facts() -> [FactLine; 4] {
             from_cache: Err(Unread::NotOffered),
             stale: Ok(Stale::Source),
         }),
+        Fact::Output(Made {
+            file: FileName::new("Demo App_1.0.0_x64-setup.exe").unwrap(),
+            bytes: 5_242_880,
+            sha256: Key::new(&"0f".repeat(32)).unwrap(),
+        }),
     ]
     .into_iter()
     .zip(6u8..)
@@ -254,8 +272,11 @@ fn facts() -> [FactLine; 4] {
 
 /// The samples: a step on Linux with every kind of line; one that failed; a landing's step on macOS that was silent; a crash on Windows.
 fn samples() -> [(&'static str, String); 5] {
-    let [hit, miss, service, build] = facts();
+    let [hit, miss, service, build, output] = facts();
     let mut linux = Writer::new("ci-12001-1-crates", Some("crates"), 4090, "Test", None);
+    linux.about.commit = Version::new(&"5a".repeat(20));
+    linux.about.purpose = Title::new("landing");
+    linux.about.repeats = Id::new("ci-11990");
     linux.begin(0.0, "cargo", 4100, Work::Test);
     linux.starts(0.0, "cargo-nextest", process(4107));
     linux.own(
@@ -265,6 +286,11 @@ fn samples() -> [(&'static str, String); 5] {
             free_bytes: Ok(9 << 30),
             pressure: Ok(Hundredths(1250)),
             other_cores: Ok(Hundredths(310)),
+            disk_free_bytes: Ok(120 << 30),
+            step_programs: Ok(9),
+            step_threads: Ok(41),
+            all_programs: Err(Unread::NotOffered),
+            all_threads: Ok(1_412),
         }),
     );
     for fact in [hit, miss, service] {
@@ -306,6 +332,15 @@ fn samples() -> [(&'static str, String); 5] {
 
     let push = Writer::new("landing-20261223-1", None, 490, "local checks", None);
     let mut macos = Writer::new("landing-20261223-1", None, 500, "ui tests", Some(&push));
+    macos.about = About {
+        session: Id::new("0b1c-22"),
+        host: Some(Host {
+            os: None,
+            cores: Err(Unread::Failed),
+            memory_bytes: Err(Unread::Failed),
+        }),
+        ..About::default()
+    };
     macos.begin(0.0, "npm", 501, Work::Test);
     for (secs, name, pid) in [
         (1.0, "sccache", 502),
@@ -383,8 +418,17 @@ fn samples() -> [(&'static str, String); 5] {
             free_bytes: Ok(4 << 30),
             pressure: Err(Unread::NotOffered),
             other_cores: Err(Unread::Failed),
+            disk_free_bytes: Ok(80 << 30),
+            step_programs: Ok(2),
+            step_threads: Err(Unread::Failed),
+            all_programs: Ok(170),
+            all_threads: Ok(2_900),
         }),
     );
+    windows.fact(FactLine {
+        at: at(5.5),
+        ..output
+    });
     let store = Service {
         service: Slug::new("artifact-store").unwrap(),
         tries: 3,
@@ -468,7 +512,7 @@ fn every_line_of_the_samples_reads_back_as_it_was_written() {
 fn a_step_is_read_from_its_file() {
     let of = |text| (step(text).lines.len(), step(text).dropped);
     assert_eq!((of(LINUX), of(SECOND)), ((8, 0), (3, 3)));
-    let Event::ProgramEnd(e) = &step(WINDOWS).lines[4].event else {
+    let Event::ProgramEnd(e) = &step(WINDOWS).lines[5].event else {
         panic!("not an end")
     };
     assert_eq!(
@@ -511,16 +555,16 @@ fn an_unknown_key_event_or_word_is_refused_by_name() {
 }
 
 #[test]
-fn another_version_refuses_the_whole_file_naming_both() {
+fn a_later_version_refuses_the_whole_file_naming_all() {
     let two = changed(LINUX, 7, |o| {
-        o.insert("V".into(), json!(2));
-        // Version 2 may hold anything: the version is judged first.
+        o.insert("V".into(), json!(3));
+        // Version 3 may hold anything: the version is judged first.
         o.insert("New".into(), json!(true));
     });
-    assert_eq!(refused(&two), Refusal::Version(2));
+    assert_eq!(refused(&two), Refusal::Version(3));
     let e = read(&LINUX.replacen(LINUX.lines().nth(7).unwrap(), &two, 1)).unwrap_err();
     assert!(
-        e.contains("line 8") && e.contains("version 2") && e.contains("version 1"),
+        e.contains("line 8") && e.contains("version 3") && e.contains("knows 1 to 2"),
         "{e}"
     );
     let none = changed(LINUX, 0, |o| drop(o.remove("V")));
@@ -1063,7 +1107,7 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
         .unwrap()
         .set_len(MAX_BYTES as u64 + 1)
         .unwrap();
-    std::fs::write(file(3), LINUX.replace("\"V\":1", "\"V\":2")).unwrap();
+    std::fs::write(file(3), LINUX.replace("\"V\":2", "\"V\":3")).unwrap();
     std::fs::create_dir(file(4)).unwrap();
     let folder = file(1).parent().unwrap().to_path_buf();
     for name in ["programs-..clef", "programs-5-5.clef", "facts-1-1-1.clef"] {
@@ -1076,7 +1120,7 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
     let says = [
         "the file is empty",
         "more than",
-        "version 2",
+        "version 3",
         "not a file",
         "no usable span",
         "no usable span",
@@ -1337,7 +1381,7 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
         refused,
         lost,
     } = read_facts(FACTS.as_bytes());
-    assert_eq!((facts.len(), refused.len(), lost), (4, 0, 0));
+    assert_eq!((facts.len(), refused.len(), lost), (5, 0, 0));
     let Ok(want) = Line::parse(LINUX.lines().nth(3).unwrap().as_bytes()) else {
         panic!("sample")
     };
@@ -1349,20 +1393,20 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
 
     let placed = LINUX.lines().nth(3).unwrap();
     let start = LINUX.lines().next().unwrap();
-    let two = changed(FACTS, 0, |o| drop(o.insert("V".into(), json!(2))));
+    let three = changed(FACTS, 0, |o| drop(o.insert("V".into(), json!(3))));
     let Facts {
         facts,
         refused,
         lost,
-    } = read_facts(format!("{placed}\n{start}\n{two}\n{FACTS}").as_bytes());
-    assert_eq!((facts.len(), lost), (4, 3));
+    } = read_facts(format!("{placed}\n{start}\n{three}\n{FACTS}").as_bytes());
+    assert_eq!((facts.len(), lost), (5, 3));
     assert!(refused[0].contains("line 1: unknown key"), "{refused:?}");
     assert!(
         refused[1].contains("line 2: unknown event \"step.start\""),
         "{refused:?}"
     );
     assert!(
-        refused[2].contains("version 2") && refused[2].contains("version 1"),
+        refused[2].contains("version 3") && refused[2].contains("knows 1 to 2"),
         "{refused:?}"
     );
 }
@@ -1449,4 +1493,62 @@ proptest! {
         let Event::Sample(s) = line.event else { return Err(TestCaseError::fail("not a sample")) };
         prop_assert_eq!(s.cores_busy, Ok(Hundredths(h)));
     }
+}
+
+/// What version 1 wrote (until December 2026) reads as it did, and what it did not have yet reads as nothing said. Goes with [`READ`]'s 1.
+#[test]
+fn a_file_of_version_1_still_reads() {
+    let files = [
+        include_str!("../fixtures/programs/v1/linux.clef"),
+        include_str!("../fixtures/programs/v1/linux-second.clef"),
+        include_str!("../fixtures/programs/v1/macos.clef"),
+        include_str!("../fixtures/programs/v1/windows.clef"),
+    ];
+    for text in files {
+        let s = step(text);
+        assert_eq!(
+            (s.why.as_ref(), s.lines.len()),
+            (None, text.lines().count() - 1)
+        );
+        let Event::StepStart(_, _, about) = &s.lines[0].event else {
+            panic!("not a start")
+        };
+        assert_eq!(*about, About::default());
+    }
+    let sample = |l: &Line| match &l.event {
+        Event::Sample(s) => Some((s.cores_busy, s.disk_free_bytes, s.all_threads)),
+        _ => None,
+    };
+    let none = Err(Unread::NotOffered);
+    assert_eq!(
+        step(files[0]).lines.iter().find_map(sample),
+        Some((Ok(Hundredths(725)), none, none))
+    );
+    // A key of version 2 has no place in a line of version 1.
+    let mixed = changed(files[0], 0, |o| {
+        drop(o.insert("Purpose".into(), Value::Null))
+    });
+    assert_eq!(refused(&mixed), Refusal::UnknownKey("Purpose".into()));
+}
+
+/// What the environment says of a run: a value that is no id is left out, and a secret in the words is hidden.
+#[test]
+fn a_run_says_what_it_is_for() {
+    let secret = ["un", "guess", "able", "-value"].concat();
+    let vars = [
+        ("AGENT_SESSION", "0b1c-22".to_string()),
+        ("DEVKIT_PURPOSE", format!("try {secret} again")),
+        ("DEVKIT_REPEATS", "not an id".into()),
+    ];
+    let get = |k: &str| vars.iter().find(|v| v.0 == k).map(|v| v.1.clone());
+    let secrets = Secrets::of([("MY_TOKEN".to_string(), secret.clone())]);
+    let about = About::of(get, Some("AGENT_SESSION"), &secrets);
+    assert_eq!(about.session, Id::new("0b1c-22"));
+    assert_eq!(about.repeats, None);
+    let purpose = about.purpose.unwrap();
+    assert!(
+        purpose.as_str().starts_with("try ") && !purpose.as_str().contains(&secret),
+        "{purpose:?}"
+    );
+    assert_eq!(About::of(|_| None, None, &secrets), About::default());
 }

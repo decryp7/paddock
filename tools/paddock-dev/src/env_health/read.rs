@@ -161,7 +161,8 @@ pub fn percent_used(free: u64, total: u64) -> Result<u8, String> {
 pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
     #[cfg(windows)]
     if df == "df" {
-        let (free, total) = crate::ci_isolation::slotflow::windows_disk_space(&path.to_string_lossy())?;
+        let (free, total) =
+            paddock_run::machine::disk_bytes(path).map_err(|e| format!("the disk of {} did not say: {e}", path.display()))?;
         let percent = percent_used(free, total)?;
         return Ok(DiskUse {
             path: path.to_path_buf(),

@@ -348,7 +348,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 | M3 with another reviewer | in part 13 |
 | 3: one switch, empty for release and secret jobs, test with control | done; new workflows in part 11 |
 | 3: `# before the launcher: <why>` | in part 11 |
-| 4: sample repository | in part 4 for `ci step`, `runs why` and `runs log`; parts 5 and 6 add the wait and the front |
+| 4: sample repository | in part 4 for `ci step` and `runs why`: `tools/paddock-dev/tests/fixtures/sample-repo`. The program of a few lines from the crate alone is `src/bin/run.rs`, tested by the crates job. Parts 5 and 6 add the wait and the front |
 | 4: other fixed limits | in part 8 |
 | 4: five named losses | stay, named: short steps show only the server's time; no week of real use; macOS spin only named; publish jobs and ready-made actions unrecorded. Typed commands are no loss any more |
 | 5: limits 30, 15, 15; three proofs; replay | in part 8; ADR 0131 has the text |

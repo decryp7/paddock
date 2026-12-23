@@ -30,6 +30,7 @@ pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Conf
     cfg.record = records_here(get, &host);
     cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
     cfg.set.clone_from(&around.set);
+    cfg.session_var.clone_from(&around.session_var);
     (cfg, warnings)
 }
 

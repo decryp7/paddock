@@ -4,7 +4,7 @@ use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
 use crate::launch::{self, By, NotRun, Own, Record, Started, Step, Still, Target};
 use crate::log::Field;
-use crate::programs::{Id, Title};
+use crate::programs::{About, Id, Title};
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
@@ -536,6 +536,12 @@ fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
         listed: Arc::new(|_| true),
         key: None,
         local: Some(h.cfg.secrets.command(args).cut(LOCAL_CMD)),
+        about: About::of(
+            crate::boot::env_get,
+            h.cfg.session_var.as_deref(),
+            &h.cfg.secrets,
+        ),
+        made: None,
     })
 }
 

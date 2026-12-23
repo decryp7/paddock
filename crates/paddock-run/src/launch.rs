@@ -35,9 +35,9 @@ use crate::clock::{Clock, SystemClock};
 use crate::exit;
 use crate::hang::{HangWatch, Verdict};
 use crate::programs::{
-    Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
-    Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Slug, Span,
-    Start, Title, Unread, Used, Work, file_of, read, tell_to,
+    About, Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
+    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
+    Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
 };
 use crate::safe::Safe;
 use local::Local;
@@ -147,6 +147,10 @@ pub struct Record {
     pub key: Option<KeyOf>,
     /// The command line, masked, for the file that stays on this machine ([`local_file_of`]). `None` in CI, and for every record that is sent.
     pub local: Option<Safe>,
+    /// What the caller says of the run. The machine is added here.
+    pub about: About,
+    /// Asked once, after the command has ended well: the files it made.
+    pub made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
 }
 
 /// How a step ended.
@@ -228,6 +232,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         record,
     } = ready;
     ends.give(&mut command);
+    let folder = command.get_current_dir().map(PathBuf::from);
+    let folder = folder
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
     if let Some((record, files)) = &record {
         command.env(RUN_ID_VAR, record.trace.as_str());
         command.env(PARENT_ID_VAR, files.span.as_str());
@@ -259,7 +267,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let facts = record.as_ref().map(|(_, files)| files.facts.clone());
     let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
         let printed = Arc::clone(&output);
-        Watcher::of(looker, record, files, title, work, printed).start()
+        Watcher::of(looker, record, files, title, work, printed, folder).start()
     });
     let mut turn = Turn {
         child: &mut child,
@@ -394,8 +402,8 @@ fn file_name(program: &str) -> &str {
 }
 
 /// The step's first line.
-fn first(place: Place, program: Program, process: ProcessId, work: Work) -> Line {
-    let event = Event::StepStart(Start { program, process }, work);
+fn first(place: Place, program: Program, process: ProcessId, work: Work, about: About) -> Line {
+    let event = Event::StepStart(Start { program, process }, work, about);
     Line {
         at: SystemClock.now_micros(),
         place,
@@ -631,6 +639,9 @@ struct Watcher {
     key: Option<KeyOf>,
     writer: Writer,
     local: Option<Local>,
+    /// Where the command runs.
+    folder: PathBuf,
+    made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
 }
 
 /// What the watcher is asked for.
@@ -685,6 +696,7 @@ impl Watcher {
         step: Title,
         work: Work,
         printed: Arc<Output>,
+        folder: PathBuf,
     ) -> Watcher {
         let place = Place {
             trace: record.trace,
@@ -699,6 +711,10 @@ impl Watcher {
             files.named.clone(),
             looker.root(),
             work,
+            About {
+                host: Some(machine::host()),
+                ..record.about
+            },
         ));
         let at = SystemClock.now_micros();
         let local = record.local;
@@ -712,7 +728,9 @@ impl Watcher {
             facts: files.facts,
             key: record.key,
             writer,
-            local: local.and_then(|c| Local::start(&files.local, &c, at)),
+            local: local.and_then(|c| Local::start(&files.local, &c, &folder, at)),
+            folder,
+            made: record.made,
         }
     }
 
@@ -759,7 +777,7 @@ impl Watcher {
             &listed,
             &program_name,
         );
-        let mut machine = Machine::new();
+        let mut machine = Machine::new(self.folder.clone());
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
         let mut wait = Duration::ZERO;
@@ -782,7 +800,7 @@ impl Watcher {
             self.look(&mut tree, &mut looked, wait);
             if sampled.elapsed() >= self.sample {
                 sampled = Instant::now();
-                let sample = machine.sample(tree.cpu_micros());
+                let sample = machine.sample(tree.cpu_micros(), tree.counts());
                 self.line(SystemClock.now_micros(), Event::Sample(sample));
             }
             if let Some(local) = &mut self.local {
@@ -795,6 +813,11 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
+        if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
+            for m in made() {
+                self.line(SystemClock.now_micros(), Event::Fact(Fact::Output(m)));
+            }
+        }
         if let Some(build) = self.printed.builds.fact(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }

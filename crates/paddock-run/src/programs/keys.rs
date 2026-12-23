@@ -1,6 +1,6 @@
 //! The keys of one line: written in a fixed order, and read by taking each expected key out, so that what is left over is unknown.
 
-use super::{Answer, AnswerWord, Hundredths, MAX_LINE, Reading, Refusal, Unread, V};
+use super::{Answer, AnswerWord, Hundredths, MAX_LINE, READ, Reading, Refusal, Unread, V};
 use serde_json::{Map, Value};
 
 /// The most characters of a foreign word a message repeats.
@@ -82,7 +82,7 @@ impl Out {
 }
 
 /// The keys of a line being read.
-pub(super) struct Keys(Map<String, Value>);
+pub(super) struct Keys(Map<String, Value>, u64);
 
 impl Keys {
     /// The object of a line, its version checked before anything else is looked at.
@@ -93,11 +93,18 @@ impl Keys {
         let Ok(Value::Object(map)) = serde_json::from_slice(bytes) else {
             return Err(Refusal::NotAnObject);
         };
-        let mut k = Keys(map);
-        match k.num("V")? {
-            V => Ok(k),
-            other => Err(Refusal::Version(other)),
+        let mut k = Keys(map, V);
+        k.1 = k.num("V")?;
+        if READ.contains(&k.1) {
+            Ok(k)
+        } else {
+            Err(Refusal::Version(k.1))
         }
+    }
+
+    /// The version the line was written in.
+    pub(super) fn version(&self) -> u64 {
+        self.1
     }
 
     /// Refuses what no reader took.
@@ -174,6 +181,17 @@ impl Keys {
     }
     pub(super) fn reading(&mut self, key: &'static str) -> Result<Reading<u64>, Refusal> {
         self.take_reading(key, Value::as_u64)
+    }
+    /// A reading that came with version `since`; a line from before did not have it.
+    pub(super) fn reading_since(
+        &mut self,
+        since: u64,
+        key: &'static str,
+    ) -> Result<Reading<u64>, Refusal> {
+        if self.1 < since {
+            return Ok(Err(Unread::NotOffered));
+        }
+        self.reading(key)
     }
     pub(super) fn word_reading<T>(
         &mut self,

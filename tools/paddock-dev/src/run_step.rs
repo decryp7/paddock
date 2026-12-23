@@ -52,8 +52,9 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     let get = |k: &str| env.get(k).cloned();
     let dev_targets = crate::places::dev_targets(cwd, &get).ok();
     let mut set = Vec::new();
-    if let Some(top) = top(cwd) {
-        match crate::kept_folders::test_tmp(&top, &get) {
+    let top = top(cwd);
+    if let Some(top) = &top {
+        match crate::kept_folders::test_tmp(top, &get) {
             Ok(tmp) => set.extend(tmp.map(|t| ("TMPDIR".to_string(), t.into_os_string()))),
             Err(why) => eprintln!(
                 "::warning::run: {why}. Next: the step keeps this shell's TMPDIR; set {} or `git config paddock.worktreeRoot`.",
@@ -64,12 +65,15 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     if let Some(d) = dev_targets.as_ref().filter(|_| !env.contains_key(crate::places::DEV_TARGETS_ENV)) {
         set.push((crate::places::DEV_TARGETS_ENV.to_string(), d.clone().into_os_string()));
     }
+    // Settings that cannot be read are reported where they are used; a run only misses its session's id.
+    let session_var = top.and_then(|t| crate::runs::settings::Settings::read(&t).ok()?.session);
     let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
     Around {
         called: "./dev run".into(),
         state: below("run"),
         runs: below("runs"),
         earlier: below("throttle").into_iter().collect(),
+        session_var,
         set,
     }
 }
@@ -101,6 +105,17 @@ pub(crate) fn around_in(dir: &Path) -> Around {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The variable of the session comes from the repository's own settings.
+    #[test]
+    fn run_is_told_which_variable_names_the_session() {
+        let named = |dir: &Path| around(dir, &HashMap::new()).session_var;
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(here.join("../..").join(crate::runs::settings::RUNS)).unwrap();
+        let want = crate::runs::settings::Settings::parse(&text).unwrap().session;
+        assert!(want.is_some() && named(here) == want);
+        assert_eq!(named(tempfile::tempdir().unwrap().path()), None);
+    }
 
     /// Everything `run` keeps stands in the dev-targets folder, and a step is told of it; the caller's own value is not set again.
     #[test]

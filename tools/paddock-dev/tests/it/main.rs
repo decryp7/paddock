@@ -125,6 +125,7 @@ mod rules_number;
 mod run;
 mod run_test_workflow;
 mod safe_remove_lint;
+mod sample_repo;
 mod says_none;
 mod sccache_eviction;
 mod setup;

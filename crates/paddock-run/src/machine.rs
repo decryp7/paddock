@@ -23,6 +23,57 @@ pub trait LoadSource: Send + Sync {
     }
 }
 
+/// The bytes the caller can still write on the disk that holds `folder`, and the size of that disk.
+///
+/// # Errors
+///
+/// Why the system did not say.
+#[cfg(unix)]
+pub fn disk_bytes(folder: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+    let mut s = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: the path ends with a zero byte and the struct is writable; it is read only when the call filled it.
+    let s = unsafe {
+        if libc::statvfs(path.as_ptr(), s.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        s.assume_init()
+    };
+    #[allow(clippy::unnecessary_cast)] // the width of a block count depends on the system
+    let bytes = |blocks: u64| blocks.saturating_mul(s.f_frsize as u64);
+    #[allow(clippy::unnecessary_cast)]
+    Ok((bytes(s.f_bavail as u64), bytes(s.f_blocks as u64)))
+}
+
+/// See the Unix version.
+///
+/// # Errors
+///
+/// Why the system did not say.
+#[cfg(windows)]
+pub fn disk_bytes(folder: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    // The call does not take every path with forward slashes.
+    let native: std::path::PathBuf = folder.components().collect();
+    let wide: Vec<u16> = native.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut all) = (0u64, 0u64);
+    // SAFETY: the path ends with a zero and outlives the call; both numbers are writable, the third is not asked for.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &raw mut free,
+            &raw mut all,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((free, all))
+}
+
 /// The memory totals of the machine, in MiB: what `./dev health` judges next to the available memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryTotals {
