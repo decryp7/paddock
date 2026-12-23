@@ -26,6 +26,7 @@ pub mod mask;
 pub mod places;
 pub mod probe;
 pub mod procs;
+pub mod programs;
 pub mod quiet;
 pub mod record;
 pub mod replay;
