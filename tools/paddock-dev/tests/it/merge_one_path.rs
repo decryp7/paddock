@@ -24,14 +24,7 @@ const IDENT: [&str; 6] = [
 ];
 
 fn git(cwd: &Path, args: &[&str]) -> Output {
-    TestCommand::new("git")
-        .args(IDENT)
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap()
+    TestCommand::new("git").args(IDENT).args(args).current_dir(cwd).output().unwrap()
 }
 
 fn ok(cwd: &Path, args: &[&str]) {

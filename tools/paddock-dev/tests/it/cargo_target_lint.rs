@@ -160,7 +160,7 @@ fn the_shared_comparison_finds_an_added_entry_and_not_a_removed_one() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let git = |args: &[&str]| {
-        let out = paddock_proc::command("git")
+        let out = paddock_testkit::TestCommand::new("git")
             .arg("-C")
             .arg(root)
             .args([
@@ -172,8 +172,6 @@ fn the_shared_comparison_finds_an_added_entry_and_not_a_removed_one() {
                 "commit.gpgsign=false",
             ])
             .args(args)
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));

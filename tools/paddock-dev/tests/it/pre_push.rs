@@ -4,7 +4,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, Case, Exec, StandIn};
+use paddock_testkit::{Actions, Case, Exec, StandIn, TestCommand};
 use std::path::Path;
 
 const CHANGE: &str = "crates/paddock-proc/src/lib.rs";
@@ -258,11 +258,10 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
     let d = tempfile::tempdir().unwrap();
     // A `fn`, so the template's builder (a plain function pointer) can call it.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = paddock_proc::command("git")
+        let out = TestCommand::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -342,12 +341,10 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
 fn worktree_list_reads_its_own_repository_when_git_dir_names_another_one() {
     let d = tempfile::tempdir().unwrap();
     let git = |dir: &Path, args: &[&str]| {
-        let out = paddock_proc::command("git")
+        let out = TestCommand::new("git")
             .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_DIR")
             .output()
             .unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));

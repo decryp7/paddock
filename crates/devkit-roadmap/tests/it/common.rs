@@ -102,6 +102,12 @@ impl Place {
         );
         let root = paddock_testkit::tempdir();
         paddock_testkit::git_fixture::copy_tree(&made, root.path());
+        // `quiet_git` reads it as the home's settings: no maintenance that outlives a commit.
+        std::fs::write(
+            root.path().join(".gitconfig"),
+            paddock_testkit::process::GITCONFIG,
+        )
+        .unwrap();
         Place { root }
     }
 
@@ -153,11 +159,13 @@ impl Place {
     }
 }
 
+/// A git that reads the settings in `home` and none of the machine.
 pub fn quiet_git(home: &Path) -> Command {
     let mut command = paddock_proc::command("git");
     command
         .env("HOME", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", home.join("no-global-config"));
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("XDG_CONFIG_HOME");
     command
 }

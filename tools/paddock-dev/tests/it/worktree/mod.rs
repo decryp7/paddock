@@ -104,6 +104,7 @@ impl Fixture {
         let mut c = Command::new("git");
         c.arg("-C")
             .arg(dir)
+            // conformance: test-env — the fixture's own file, which starts with the testkit's text (Fixture::new)
             .env("GIT_CONFIG_GLOBAL", &self.gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1");
         c
@@ -140,6 +141,7 @@ impl Fixture {
         let mut c = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dev"));
         c.args(args)
             .current_dir(cwd)
+            // conformance: test-env — the fixture's own file, which starts with the testkit's text (Fixture::new)
             .env("GIT_CONFIG_GLOBAL", &self.gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PADDOCK_WORKTREE_ROOT", &self.wt)

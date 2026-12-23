@@ -5,7 +5,7 @@ use paddock_testkit::HANG_GUARD;
 use std::path::Path;
 
 fn git(dir: &Path, args: &[&str]) {
-    let st = paddock_proc::command("git")
+    let st = paddock_testkit::TestCommand::new("git")
         .arg("-C")
         .arg(dir)
         .args([
@@ -17,14 +17,6 @@ fn git(dir: &Path, args: &[&str]) {
             "commit.gpgsign=false",
         ])
         .args(args)
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env(
-            "GIT_CONFIG_SYSTEM",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
         .status()
         .unwrap();
     assert!(st.success(), "git {args:?}");

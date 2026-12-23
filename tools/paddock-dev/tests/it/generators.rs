@@ -81,10 +81,7 @@ impl Repo {
         let mut c = TestCommand::new(program);
         // Whatever this starts may be the binary under test: never a compile-cache server on this machine (ER-45).
         crate::dev_bin::harden(&mut c);
-        let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
         c.current_dir(self.dir.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", empty)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")

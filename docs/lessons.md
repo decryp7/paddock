@@ -6036,3 +6036,14 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   clock decides it and it runs on the real drop: with the old order 53 of 200 runs went red on this Mac, with the fix 0 of 200.
 - **Rule for next time:** a guard that holds two locks lets go of the one that others wait on last; a wait bounded by a wall clock inside the product
   is a place a loaded machine can fail, so the test that races it takes the smallest grace and judges the order, not the time.
+
+## A test's own `GIT_CONFIG_GLOBAL` switched git's background maintenance on again (2026-12-20, landing run 11219; ER-21, ER-33)
+
+- **What happened:** `worktree::expiry` was red once: `worktree clean` kept a worktree because "a process has its current folder inside", not for its
+  unpushed commit. The process was git's own. `git commit` starts `git maintenance run --auto --detach`, which outlives it in the worktree. The
+  testkit's git config turns that off, but the fixture named its own file in `GIT_CONFIG_GLOBAL`, which hides it.
+- **Shown both ways:** with a due and slow gc planted, 7 of 10 runs were red with that reason; with the testkit's text in the fixture's file, 0 of 40.
+- **Class (second sight, after the kept-clone fixture of `host_steps.rs`):** 22 more Rust files gave git an empty global config. They start git
+  through `TestCommand` without the variable now; only the worktree fixture keeps a file of its own, which starts with `process::GITCONFIG`.
+- **Check:** C123 refuses `GIT_CONFIG_GLOBAL` given to a child in Rust test code, unless `conformance: test-env` and a reason stand beside it. Not
+  covered: JavaScript and shell tests, and a plain `command("git")` in a test, which reads the machine's own git config.

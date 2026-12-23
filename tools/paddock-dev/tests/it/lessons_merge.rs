@@ -10,9 +10,8 @@ use std::process::Output;
 
 const BASE: &str = "# Lessons\n\nIntro.\n\n## Old\n- x\n";
 
-#[allow(clippy::disallowed_methods, reason = "a test runs git in a throw-away repository")]
 fn git(cwd: &Path, args: &[&str]) -> Output {
-    std::process::Command::new("git")
+    paddock_testkit::TestCommand::new("git")
         .args([
             "-c",
             "user.name=t",
@@ -23,8 +22,6 @@ fn git(cwd: &Path, args: &[&str]) -> Output {
         ])
         .args(args)
         .current_dir(cwd)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap()
 }
