@@ -33,8 +33,8 @@ const START_SLACK_MS: i64 = 1_000;
 /// What a recorded pid names when the test looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
-    /// The process that wrote the record, still there: act on it by this identity. (Windows still answers for an exited process
-    /// whose handle someone holds open: ask [`Recorded::has_ended`], never read `Running` as "it runs".)
+    /// The process that wrote the record, still there: act on it by this identity. (Windows lists an exited process while a
+    /// handle to it is open; the look asks the process object, so such a process is `Ended`.)
     Running(ProcessId),
     /// No process that could have written the record holds the pid: it has ended (or the pid was handed on to another
     /// process), or its start time cannot be read. Never "not yet".

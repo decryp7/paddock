@@ -553,6 +553,94 @@ pub fn has_ended_by_handle(id: crate::ProcessId) -> bool {
     }
 }
 
+/// What the process object of one pid says, read through ONE opened handle, so the start time and the signal belong to the same
+/// process (rule 53): a pid handed on between two opens cannot make one answer for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Object {
+    /// The OS says no process holds the pid (Windows: `OpenProcess` fails with ERROR_INVALID_PARAMETER).
+    Absent,
+    /// The OS refused the look (access denied, another user's process): nothing is known, and never "gone".
+    Refused,
+    /// The process object opened. `started` is its start time (`None` when that cannot be read); `signalled` is true once the
+    /// process has ended (Windows: a zero-length wait on the handle, Microsoft "Terminating a process"; elsewhere never asked).
+    Open {
+        /// When it started.
+        started: Option<crate::StartTime>,
+        /// Whether the process object is signalled, that is, the process has ended.
+        signalled: bool,
+    },
+}
+
+impl Object {
+    /// The start time read from the same handle.
+    pub fn started(self) -> Option<crate::StartTime> {
+        match self {
+            Object::Open { started, .. } => started,
+            Object::Absent | Object::Refused => None,
+        }
+    }
+
+    /// Whether the object says the process has ended.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_signalled(self) -> bool {
+        matches!(
+            self,
+            Object::Open {
+                signalled: true,
+                ..
+            }
+        )
+    }
+}
+
+/// The process object of `pid`: one `OpenProcess`, then its creation time and a zero-length wait on the same handle.
+#[cfg(windows)]
+pub fn object(pid: u32) -> Object {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: OpenProcess takes plain values; the handle is used only while open and closed below. A zero timeout makes the wait a
+    // look at the signal.
+    unsafe {
+        let mut wait = true;
+        let mut h = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if h.is_null() && GetLastError() == ERROR_ACCESS_DENIED {
+            // Another user's process may grant the look at its times but not the wait: its start time is still read, and it is
+            // never taken for ended.
+            wait = false;
+            h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        }
+        if h.is_null() {
+            return if GetLastError() == ERROR_INVALID_PARAMETER {
+                Object::Absent
+            } else {
+                Object::Refused
+            };
+        }
+        let started = creation_time(h);
+        let signalled = wait && WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+        CloseHandle(h);
+        Object::Open { started, signalled }
+    }
+}
+
+/// Elsewhere there is no process object: the start time is all there is, and nothing is ever signalled.
+#[cfg(not(windows))]
+pub fn object(pid: u32) -> Object {
+    Object::Open {
+        started: start_time(pid),
+        signalled: false,
+    }
+}
+
 /// The creation time of the process behind `h`.
 #[cfg(windows)]
 pub(crate) fn creation_time(h: windows_sys::Win32::Foundation::HANDLE) -> Option<crate::StartTime> {

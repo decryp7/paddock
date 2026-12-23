@@ -106,8 +106,8 @@ mod tests {
         }
     }
 
-    /// `r` says the exited child is gone: `Ended` (Unix, where a collected child has no start time), or, where the OS still
-    /// answers for an exited process whose handle is open (Windows), its identity, which has ended.
+    /// `r` says the exited child is gone: `Ended` (a collected child has no start time on Unix; on Windows the look asks the
+    /// process object, signalled once the child has ended even while its handle is open), or an identity that has ended.
     #[track_caller]
     fn assert_gone(r: Recorded, gone: &Exited) {
         assert!(

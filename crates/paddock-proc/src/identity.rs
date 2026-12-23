@@ -148,10 +148,8 @@ fn ended_by(look: Presence) -> bool {
 impl ProcessId {
     /// The three-valued [`ProcessId::confirmed_running`]: `Unknown` when the process table or the holder's start time cannot be read.
     pub fn presence(self) -> Presence {
-        self.presence_given(
-            crate::tree::presence(self.pid),
-            crate::sys::start_time(self.pid),
-        )
+        let (table, now) = look(self.pid);
+        self.presence_given(table, now)
     }
 
     /// [`ProcessId::presence`] over what was read: the table's look at the pid and the start time of its holder.
@@ -171,10 +169,8 @@ impl ProcessId {
     /// pid's holder started within the clock's slack of this start. For decisions that err towards "still there"
     /// ([`ProcessId::may_be_alive`]); never for a kill.
     pub fn presence_near(self) -> Presence {
-        self.presence_near_given(
-            crate::tree::presence(self.pid),
-            crate::sys::start_time(self.pid),
-        )
+        let (table, now) = look(self.pid);
+        self.presence_near_given(table, now)
     }
 
     /// [`ProcessId::presence_near`] over what was read.
@@ -191,12 +187,17 @@ impl ProcessId {
     /// of `pid` must have started no later than the record ([`ProcessId::of_recorded`]). `Unknown` when the process table
     /// or the holder's start time cannot be read, so a discovery or lock file is never judged stale on a failed read.
     pub fn recorded_presence(pid: u32, written_ms: i64) -> Presence {
-        recorded_given(
-            crate::tree::presence(pid),
-            crate::sys::start_time(pid),
-            written_ms,
-        )
+        let (table, now) = look(pid);
+        recorded_given(table, now, written_ms)
     }
+}
+
+/// One look at `pid`: the process table corrected by the process object, and the start time of its holder read from the SAME
+/// opened handle as the signal, so a pid handed on between two reads cannot make one answer for the other (rule 53).
+fn look(pid: u32) -> (Presence, Option<StartTime>) {
+    let table = crate::tree::table_look(pid, sysinfo::System::new);
+    let object = crate::sys::object(pid);
+    (crate::tree::settle(table, || object), object.started())
 }
 
 /// [`ProcessId::recorded_presence`] over what was read.

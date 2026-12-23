@@ -527,13 +527,22 @@ impl Presence {
     }
 }
 
-/// The three-valued look at `pid` (see [`Presence`]).
+/// The three-valued look at `pid` (see [`Presence`]): the process table, corrected by the process object ([`settle`]).
 pub fn presence(pid: u32) -> Presence {
-    presence_with(pid, sysinfo::System::new)
+    presence_with(pid, sysinfo::System::new, || crate::sys::object(pid))
 }
 
-/// [`presence`] over a constructor of the sysinfo `System` (tests give one that fails).
+/// [`presence`] over a constructor of the sysinfo `System` and a look at the process object (tests give ones that fail).
 pub(crate) fn presence_with(
+    pid: u32,
+    make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
+    object: impl FnOnce() -> crate::sys::Object,
+) -> Presence {
+    settle(table_look(pid, make), object)
+}
+
+/// What the process table alone says of `pid`.
+pub(crate) fn table_look(
     pid: u32,
     make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
 ) -> Presence {
@@ -552,6 +561,25 @@ pub(crate) fn presence_with(
         || crate::sys::pid_exists(pid),
         || crate::sys::is_zombie(pid),
     )
+}
+
+/// The table's look, corrected by the process object where the OS has one (Windows). The table is a snapshot and can lag the
+/// process: it may still list a process whose object is already signalled, and a process that has ended stays listed and answers
+/// `OpenProcess` while any handle to it is open (Microsoft, "Terminating a process"; Raymond Chen, 2018-03-02). So the object's word
+/// wins over `Running` and `Unknown`: signalled or absent is `Gone`. A refused look (another user's process) says nothing and
+/// leaves the table's answer; a table that says `Gone` is not asked.
+pub(crate) fn settle(table: Presence, object: impl FnOnce() -> crate::sys::Object) -> Presence {
+    use crate::sys::Object;
+    if table == Presence::Gone {
+        return Presence::Gone;
+    }
+    match object() {
+        Object::Absent
+        | Object::Open {
+            signalled: true, ..
+        } => Presence::Gone,
+        Object::Refused | Object::Open { .. } => table,
+    }
 }
 
 /// What sysinfo's per-pid refresh means. A process it lists with start time 0 or status Unknown was one it could not read
@@ -1138,6 +1166,44 @@ mod presence_tests {
         assert_eq!(classify(None, || Exists::Refused, nor), Presence::Unknown);
     }
 
+    /// The table lists a process whose object says it has ended (Windows lags: CI run 11747, job 87215): the object's word wins,
+    /// over a table that says running and over one that cannot say. A refused look (another user's process) is no answer and is
+    /// never "gone"; a table that says gone is not asked again.
+    #[test]
+    fn a_process_the_table_lists_but_its_object_says_ended_is_gone() {
+        use crate::StartTime;
+        use crate::sys::Object;
+        let open = |signalled| Object::Open {
+            started: Some(StartTime::from_micros(5)),
+            signalled,
+        };
+        let never = || -> Object { panic!("a pid the table says is gone needs no second look") };
+        assert_eq!(settle(Presence::Running, || open(true)), Presence::Gone);
+        assert_eq!(settle(Presence::Unknown, || open(true)), Presence::Gone);
+        assert_eq!(settle(Presence::Running, || open(false)), Presence::Running);
+        assert_eq!(settle(Presence::Unknown, || open(false)), Presence::Unknown);
+        assert_eq!(settle(Presence::Running, || Object::Absent), Presence::Gone);
+        assert_eq!(
+            settle(Presence::Running, || Object::Refused),
+            Presence::Running
+        );
+        assert_eq!(
+            settle(Presence::Unknown, || Object::Refused),
+            Presence::Unknown
+        );
+        assert_eq!(settle(Presence::Gone, never), Presence::Gone);
+        // The same through the whole look at a pid the table lists (this process).
+        let me = std::process::id();
+        assert_eq!(
+            presence_with(me, sysinfo::System::new, || open(true)),
+            Presence::Gone
+        );
+        assert_eq!(
+            presence_with(me, sysinfo::System::new, || Object::Refused),
+            Presence::Running
+        );
+    }
+
     /// sysinfo can drop a live process (macOS): a pid it does not list that still answers is Gone only when its own state is
     /// a zombie, never because it answered.
     #[test]
@@ -1233,6 +1299,41 @@ mod presence_tests {
         child.wait().expect("reaped");
     }
 
+    /// Every look at a child that has just been collected says it ended, at once, in every one of many repeats: the process
+    /// table, the exit code and the process object (CI run 11747: the table of a Windows runner still listed such a child). Prints
+    /// the tally of what each look said side by side, so a run shows which of them lags.
+    #[test]
+    fn every_look_at_a_just_collected_child_says_it_ended() {
+        use std::collections::BTreeMap;
+        const REPEATS: usize = 300;
+        let mut tally: BTreeMap<String, usize> = BTreeMap::new();
+        let mut late = 0usize;
+        for _ in 0..REPEATS {
+            let mut child = exiting_child();
+            let pid = child.id();
+            wait_exited_keeping_it(&mut child);
+            let table = table_look(pid, sysinfo::System::new);
+            let exists = sys::pid_exists(pid);
+            let object = sys::object(pid);
+            let settled = presence(pid);
+            if settled != Presence::Gone {
+                late += 1;
+            }
+            *tally
+                .entry(format!(
+                    "table={table:?} exists={exists:?} object_signalled={} presence={settled:?}",
+                    object.is_signalled()
+                ))
+                .or_default() += 1;
+            child.wait().expect("reaped");
+        }
+        eprintln!("looks at {REPEATS} collected children: {tally:#?}");
+        assert_eq!(
+            late, 0,
+            "a look said the collected child still runs: {tally:#?}"
+        );
+    }
+
     /// After the child is reaped, the OS says no such process (ESRCH; Windows: invalid parameter).
     #[cfg(unix)]
     #[test]
@@ -1292,6 +1393,7 @@ mod presence_tests {
 mod tests {
     use super::*;
     use crate::Supervised;
+    use crate::sys;
 
     #[test]
     fn an_unreadable_process_table_is_not_a_process_that_was_gone() {
@@ -1397,10 +1499,18 @@ mod tests {
     #[test]
     fn an_unreadable_process_table_is_unknown_and_unknown_is_not_gone() {
         let me = std::process::id();
-        assert_eq!(presence_with(me, broken), Presence::Unknown);
-        assert_eq!(presence_with(me, sysinfo::System::new), Presence::Running);
         assert_eq!(
-            presence_with(u32::MAX - 1, sysinfo::System::new),
+            presence_with(me, broken, || sys::object(me)),
+            Presence::Unknown
+        );
+        assert_eq!(
+            presence_with(me, sysinfo::System::new, || sys::object(me)),
+            Presence::Running
+        );
+        assert_eq!(
+            presence_with(u32::MAX - 1, sysinfo::System::new, || sys::object(
+                u32::MAX - 1
+            )),
             Presence::Gone
         );
         assert!(
