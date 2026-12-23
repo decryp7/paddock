@@ -120,7 +120,7 @@ pub fn compared(jobs: &[(String, Option<&Failure>)]) -> Looked {
         Some(_) => format!("{name}: its log names neither a test nor an error"),
         None => format!("{name}: its log cannot be read"),
     };
-    Looked::at(read.len(), "earlier failed job of its name", "earlier failed jobs of its name").without(without.into_iter().map(why))
+    Looked::at(read, "earlier failed job of its name", "earlier failed jobs of its name").without(without.into_iter().map(why))
 }
 
 #[cfg(test)]
@@ -179,6 +179,30 @@ mod tests {
         assert!(one.same(&lint("redundant clone", "src\\a.rs:90:1")), "another line, another system");
         assert!(!one.same(&lint("this loop never loops", "src/a.rs:3:5")));
         assert!(!one.same(&lint("redundant clone", "src/b.rs:3:5")));
+    }
+
+    /// An error without a place: two builds that a linker ended are not the same failure because both "could not compile".
+    #[test]
+    fn two_errors_without_a_place_are_not_the_same_for_the_line_that_every_build_ends_with() {
+        let of = |error: &str| {
+            let step = StepSpan {
+                name: "Gates".into(),
+                started: Some("2026-12-09T01:00:00Z".into()),
+                completed: Some("2026-12-09T01:00:09Z".into()),
+            };
+            let at = "2026-12-09T01:00:02.0Z";
+            Failure::of(
+                &format!("{at} {error}\n{at} error: could not compile `x` (bin) due to 1 previous error\n{at} ##[error]Process completed with exit code 101.\n"),
+                Some(&step),
+            )
+        };
+        assert!(!of("  = note: ld: library 'duckdb' not found").same(&of("  = note: Undefined symbols for architecture arm64")));
+        // Not even with the same linker's line, which is the same whatever it missed.
+        let linker = "error: linking with `cc` failed: exit status: 1";
+        assert!(!of(linker).same(&of(linker)), "{:?}", of(linker));
+        // The control: an error that says what is wrong is recognised.
+        let what = "error[E0463]: can't find crate for `duckdb`";
+        assert!(of(what).same(&of(what)));
     }
 
     #[test]

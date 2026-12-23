@@ -39,6 +39,7 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 *answers.entry(answer).or_default() += 1;
             }
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
+                // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
                 (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
                 (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
@@ -97,9 +98,10 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
             format!("compile cache: {hits} of {} compiler calls answered{more}", hits + misses)
         }
         Some(0) => {
-            let numbers = Looked::at(1, "set of the job's cache numbers", "sets");
+            let numbers = Looked::at(metrics.get("cache_requests"), "set of the job's cache numbers", "sets");
             format!("compile cache: {}", numbers.none("request"))
         }
+        // says-none: the server's own counters
         Some(n) => format!("compile cache: asked {n} times, 0 answered; {passed} could not be cached{why}"),
         None => "compile cache: 0 hits and 0 misses; how often it was asked is not measured".into(),
     })
@@ -243,7 +245,7 @@ mod tests {
     }
 
     fn records(n: usize) -> Looked {
-        Looked::at(n, "job record", "job records")
+        Looked::at(0..n, "job record", "job records")
     }
 
     #[test]

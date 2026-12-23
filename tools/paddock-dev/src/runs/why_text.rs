@@ -15,7 +15,7 @@ const MEANING: &[&str] = &[
     "whole job: the group's green jobs do not run at all, their build included. That is an upper limit: a cache of test results saves no build.",
     "trusted today: only the tests of the packages the cache would skip today, between the least and the most, because the logs count these",
     "packages and do not name them.",
-    "stop at the first red, freed only: the jobs it cuts run in the round after it, and that cost is taken off; less than 0 means the landing",
+    "stop at the first red, freed only: the jobs it cuts run in the round after it, and that cost is taken off; a negative number means the landing",
     "takes longer. \"round rebuilt\": the landing's next run was a full one; today a failed-only round comes first, and it is built here from the red",
     "run. \"at most\": another red job was cut too, which the next round would have found only then.",
 ];
@@ -441,7 +441,7 @@ fn below(l: &Last) -> Vec<String> {
         judged().count(),
         if red.is_empty() {
             let unread = all().filter(|(_, r)| matches!(r, Measured::Not(_))).map(|(run, _)| run.to_string());
-            Looked::at(judged().count(), "run", "runs").without(unread).none("red run")
+            Looked::at(judged(), "run", "runs").without(unread).none("red run")
         } else {
             red.join("; ")
         }
