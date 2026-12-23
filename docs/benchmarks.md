@@ -5224,3 +5224,21 @@ receiving the file instead of building the tool. Run 11480 was cancelled by its 
 held the single Windows runner and a landing run (11481) queued behind them; the cancelled run proves nothing beyond those two legs (ER-33), and the
 Windows and macOS legs of this change are covered by the landing run. Design: [ADR 0022](adr/0022-rust-developer-and-ci-tool.md), the Linux hand-over
 paragraph.
+
+## What the record of a CI step costs (2026-12-23, feat/ci-shim-b2)
+
+`./dev ci step -- <command>` with the record (`DEVKIT_RECORD=1`) and without it, in turn, the release build on an Apple M4 Pro (14 cores,
+macOS 27.3, about 1,150 processes). Medians; "processor" is the launcher and the step together.
+
+| Step | Runs | Idle | Wall without, with | Processor without, with |
+|---|---|---|---|---|
+| start alone (`true`) | 20 each | 54 % | 0.014 s, 0.088 s | 0.012 s, 0.081 s |
+| 1 s (`sleep 1`) | 10 each | 54 % | 1.023 s, 1.101 s | 0.014 s, 0.085 s |
+| 11 s (`sleep 11`) | 3 each | not measured | 11.028 s, 11.076 s | 0.013 s, 0.090 s |
+| 41 s (`sleep 41`) | 3 each | not measured | 41.025 s, 41.081 s | 0.013 s, 0.179 s |
+| 4,000 programs, one after the other, the shortest run | 16 each | 85 % at the start, 6 % at the end | 5.826 s, 5.918 s | 4.281 s, 4.333 s |
+
+- A step costs 0.05 to 0.08 s once, and about 3 ms of processor time for each second it runs (0.3 % of one core). Above 8 s that is less than 1 %.
+- 4,000 programs cost no more than that: 0.09 s, the start included. Their row gives the shortest run of each side, because other work on the machine
+  moved the medians of four rounds by -15 % to +27 % in both directions.
+- **Linux and Windows: not measured.** They need a CI trial.

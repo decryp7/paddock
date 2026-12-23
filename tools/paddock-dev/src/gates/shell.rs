@@ -19,6 +19,40 @@ pub struct Cmd {
     pub conditional: bool,
 }
 
+/// The command a line starts through the launcher (`./dev ci step --name x -- cargo test` is `cargo test`, the variables before it kept);
+/// any other line as it is. What a check asks of a command it asks of this one: the launcher only stands around it.
+pub fn launched(text: &str) -> String {
+    let Some((before, options)) = text.split_once(" ci step ") else {
+        return text.to_string();
+    };
+    let (vars, tool) = before.rsplit_once(' ').unwrap_or(("", before));
+    let tool = tool.trim_matches('"');
+    let is_dev = matches!(tool, "dev" | "$dev" | "${dev}") || tool.ends_with("/dev");
+    let only_vars = vars.split_whitespace().all(|w| w.contains('='));
+    match after_dashes(options) {
+        Some(command) if is_dev && only_vars => format!("{vars} {}", command.trim_start()).trim_start().to_string(),
+        _ => text.to_string(),
+    }
+}
+
+/// What stands behind the first `--` that is a word of its own; one inside quotes is part of an option's value.
+fn after_dashes(options: &str) -> Option<&str> {
+    let (mut quote, mut escaped, mut before) = (None, false, ' ');
+    for (i, ch) in options.char_indices() {
+        match quote {
+            _ if escaped => escaped = false,
+            Some('\'') if ch != '\'' => {}
+            _ if ch == '\\' => escaped = true,
+            Some(q) => quote = (ch != q).then_some(q),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if before == ' ' && options[i..].starts_with("-- ") => return Some(&options[i + 3..]),
+            None => {}
+        }
+        before = ch;
+    }
+    None
+}
+
 /// Normalises a slash path (`a/b/../c` is `a/c`); `None` when it climbs out of the root.
 pub fn normalise(path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
@@ -425,7 +459,7 @@ pub fn commands_with_tools(script: &str, start: Option<String>, opts: Opts, tool
             }
             let conditional = guarded_line || (test_before && *sep == Sep::And) || (*sep == Sep::Or && !tail_true);
             out.push(Cmd {
-                text,
+                text: launched(&text),
                 line: idx,
                 cwd: cwd.clone(),
                 report_only: set_plus_e
@@ -452,6 +486,29 @@ mod tests {
         c.iter()
             .map(|c| (c.text.as_str(), c.cwd.as_deref(), c.report_only, c.conditional))
             .collect()
+    }
+
+    #[test]
+    fn a_command_behind_the_launcher_is_read_as_itself() {
+        let block = "../dev ci step --name \"Tests (all), two\" --kind test -- cargo nextest run --workspace -- -x | tee log\nA=1 \"$dev\" ci step -- npm ci || rc=1";
+        let c = commands(block, Some("crates".into()));
+        let text: Vec<&str> = c.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text[0], "cargo nextest run --workspace -- -x");
+        assert!(text.contains(&"A=1 npm ci"), "{text:?}");
+        for named in ["\"Tests -- x\"", "'Tests -- x'", "\"a \\\" -- x\"", "x--"] {
+            assert_eq!(
+                launched(&format!("./dev ci step --name {named} -- npm ci -- y")),
+                "npm ci -- y",
+                "{named}"
+            );
+        }
+        for other in [
+            "./dev ci step --name x",
+            "./dev ci run ui specs -- x",
+            "echo \"use ./dev ci step -- npm ci\"",
+        ] {
+            assert_eq!(launched(other), other);
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! `paddock-dev`, the developer and CI tool (ADR 0022). `./dev` builds or fetches this binary and runs it.
 fn main() {
+    // This program run again as the guard of a step's programs: it does that and nothing else.
+    paddock_proc::guardian::run_if_requested();
     // First of all, before any file, pipe or process of this one: `ci slot hold` later closes exactly the descriptors it inherited.
     paddock_proc::note_inherited();
     let args: Vec<String> = std::env::args().skip(1).collect();
