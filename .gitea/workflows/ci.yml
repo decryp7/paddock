@@ -1170,6 +1170,30 @@ jobs:
           fi
           ../dev ci step --name "Tests (workspace, every feature)" --kind test -- cargo nextest run "${sel[@]}" ${nextest_args[@]+"${nextest_args[@]}"} --profile ci ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-crates.log"
 
+      - name: Measure the launcher (this branch only)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        run: |
+          now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
+          # one <label> <record 1|empty> <pin 1|empty> <command...>
+          one() {
+            local label=$1 rec=$2 pin=$3 from to code=0; shift 3
+            from=$(now)
+            if [ -n "$pin" ]; then DEVKIT_RECORD=$rec ../dev ci step --name measure --kind check -- "$@" > "$RUNNER_TEMP/measure.out" 2>&1 || code=$?
+            else DEVKIT_RECORD=$rec PADDOCK_DEV= ../dev ci step --name measure --kind check -- "$@" > "$RUNNER_TEMP/measure.out" 2>&1 || code=$?; fi
+            to=$(now)
+            echo "MEASURE $RUNNER_OS $label record=${rec:-0} pin=${pin:-0} exit=$code $(perl -e 'printf "%.3f", $ARGV[1]-$ARGV[0]' "$from" "$to")"
+          }
+          for i in 1 2 3 4 5 6; do
+            one small 1 1 git --version; one small "" 1 git --version; one small "" "" git --version; one small 1 "" git --version
+          done
+          read -ra args <<< "$(../dev ci nextest-args --workspace crates)"
+          tests=(cargo nextest run --workspace ${args[@]+"${args[@]}"} --profile ci --no-fail-fast -E 'not package(paddock-chromium)')
+          one warm-up "" 1 "${tests[@]}"
+          for i in 1 2 3; do
+            one tests 1 1 "${tests[@]}"; one tests "" 1 "${tests[@]}"; one tests "" 1 "${tests[@]}"; one tests 1 1 "${tests[@]}"
+          done
+
       # ADR 0116 amendment (ER-33): the positive control of the record step below. One put, get, list and delete of a scratch object in the
       # shared store, from this runner, on every OS and every ref (it writes only its own scratch key and removes it). A store that cannot
       # answer here prints its cause and ends this step with the typed `held=false` outcome (exit 0, user decision 287); the record step then holds every record
