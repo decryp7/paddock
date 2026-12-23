@@ -1024,8 +1024,7 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
 /// The step whose log carries a job's shadow line.
 const RECORD_STEP: &str = "Record test results (test cache)";
 
-/// `shadow-run --run <id> [--write]`: is this CI run a clean shadow run (ADR 0116 §8, ER-41)? It must be a green run of ci.yml on a
-/// train branch, its record steps must have printed shadow lines, at least one target must have matched a record (a run that matched
+/// `shadow-run --run <id> [--write]`: is this CI run a clean shadow run (ADR 0116 §8, ER-41)? It must be a green landing run of ci.yml, its record steps must have printed shadow lines, at least one target must have matched a record (a run that matched
 /// nothing proved nothing) and no matched target may have failed. Exit 0 clean (the run's id is added to docs/test-cache.toml with
 /// `--write`), 5 a soundness finding, 6 not measured (never a pass). Two distinct clean runs switch reuse on.
 fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
@@ -1038,7 +1037,7 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
     };
     let Some(id) = a.run else {
         return Err(fail(
-            "::error::ci test-cache shadow-run: --run <id> is required. Next step: pass the train run's id.".into(),
+            "::error::ci test-cache shadow-run: --run <id> is required. Next step: pass the landing run's id.".into(),
         ));
     };
     let token = env_get("GITEA_TOKEN").or_else(|| env_get("PLAN_TOKEN")).unwrap_or_default();

@@ -116,6 +116,7 @@ mod pr;
 mod pre_push;
 mod queued_wait_lint;
 mod recorded;
+mod report_only_ends;
 mod release_isolation;
 mod repo_graph_net;
 mod role_single_reader;

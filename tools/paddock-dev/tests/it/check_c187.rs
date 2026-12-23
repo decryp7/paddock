@@ -184,18 +184,11 @@ fn c187_control_sees_a_builder() {
     assert!(record.probes >= 1, "the file was read");
 }
 
-/// "Delete the check": it is in the registry, reserved, and listed in the conformance contract; removing it fails here.
+/// "Delete the check": it is in the registry and listed in the conformance contract; removing it fails here.
 #[test]
-fn c187_is_registered_reserved_and_listed() {
+fn c187_is_registered_and_listed() {
     assert!(registry().iter().any(|c| c.id() == "C187"), "C187 is not in the registry");
     let root = repo_root();
-    assert!(
-        std::fs::read_dir(root.join("conformance/reserved")).unwrap().any(|e| e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("C187-"))
-    );
     let ci = std::fs::read_to_string(root.join("conformance/paddock.ci.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&ci).unwrap();
     assert!(

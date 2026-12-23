@@ -31,6 +31,7 @@ use std::time::Duration;
 
 /// Whether a finding fails the run: report-only by design (decision 932 of 2026-12-23). A MISSED mutant is a hint at a test that never
 /// reaches the code it claims to check; it stays a warning, while a run that measured nothing or a broken control still ends red.
+// report-only: by design -- a missed mutant is a hint at a test, never a defect that stops a landing
 pub const MODE: Mode = Mode::ReportOnly;
 
 /// The one cargo-mutants version the row runs (ER-26: an upgrade is one deliberate change plus a full run). It is not installed from
