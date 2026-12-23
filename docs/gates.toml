@@ -586,6 +586,11 @@ id = "C144"
 commit = "036ae3a44"
 moved_to = "nothing: expectStreamDone (@decryp7/paddock-e2e) stays the way to wait for a stream; its report-only phase found two sites, neither a stream-finished wait"
 
+[[retired]]
+id = "C192"
+commit = "this branch (fix/switches-turn-on, decision 932 of 2026-12-23)"
+moved_to = "nothing: rule 115 (a unit test reads only its own fixture) stays a review rule; its report-only phase found 350 sites, most of them a test that names a live file on purpose"
+
 [[report_only]]
 id = "C174"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c174.rs, then flip the mode to Gate. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
@@ -612,11 +617,4 @@ id = "C179"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
 owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
 since = 2026-11-27
-approved = "user"
-
-[[report_only]]
-id = "C192"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c192.rs, then flip the mode to Gate. A string literal in Rust test code (a tests folder, tests.rs, tests_*.rs, *_tests.rs, testutil*.rs, or a cfg(test)/test item) that names a repository config or register file by its real path (docs/*.toml or *.json, conformance/*.json, *paddock.ci.json), also inside macro tokens such as include_str!, is a test that passes or fails with the live tree and not with its code, unless its function name says `live`. Read with syn (ER-42), lexical by design: a path built from separate join segments is not seen. No baseline file (ER-46), the live-tree findings are counted and not mass-fixed. Positive control in the check and tests/it/check_c192.rs: reads in a test file and in a cfg(test) module go red, production code and a live-named test stay green"
-owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
-since = 2026-12-07
 approved = "user"

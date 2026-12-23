@@ -11,8 +11,8 @@
 //!   the line's leg, so such a key would rename the job);
 //! - while `plan_gitea::CI_JOBS` exists: a job whose derived projects differ from it (the bridge to ADR 0117 D12).
 //!
-//! **Report-only (ER-41).** [`BLOCKING`] is `false`: a finding is a `::warning::` and the exit is 0. It becomes `true` after the first
-//! green run on the real tree, recorded in [`BLOCKING_RECORD`]; it has no deadline (user decision 526). Two places run it: a step of ci.yml's
+//! **Blocking (decision 932 of 2026-12-23).** A finding is an `::error::` and the exit is 1: no mode waits for a first green run (the
+//! tree had two findings, fixed in the same change). Two places run it: a step of ci.yml's
 //! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
 
 use crate::plan_ci::{self, LINUX_PARTITIONS};
@@ -24,13 +24,6 @@ use paddock_cli::{CliError, Exit, Report};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
-/// Whether a finding fails the command. Report-only until the first green run on the real tree is recorded in [`BLOCKING_RECORD`].
-pub const BLOCKING: bool = false;
-
-/// Where the first green run that makes the check blocking is recorded: empty while it is report-only (set the constant above and this
-/// to the run id and date together; ER-41).
-pub const BLOCKING_RECORD: &str = "";
 
 /// The workflow and the inputs file the check reads.
 const WORKFLOW: &str = ".gitea/workflows/ci.yml";
@@ -57,9 +50,6 @@ pub struct CheckArgs {
     /// The repository root (default: this checkout's root).
     #[arg(long)]
     pub root: Option<PathBuf>,
-    /// Fail on a finding whatever [`BLOCKING`] says (the positive control and a local strict run).
-    #[arg(long)]
-    pub strict: bool,
 }
 
 /// Which part of the check a finding comes from: a typed marker, so a test counts or ignores a kind of finding without reading its message
@@ -575,33 +565,26 @@ pub fn command(a: &JobModelArgs) -> Result<Report, CliError> {
             format!("::error::job-model check NOT MEASURED: {why}. Next step: run it in a full checkout (`./dev worktree add` makes one)."),
         )
     })?;
-    let blocking = BLOCKING || c.strict;
-    let level = if blocking { "error" } else { "warning" };
     let text: String = found
         .iter()
         .map(|f| {
             format!(
-                "::{level}::job-model check: {} Next step: fix ci.yml, docs/repo-graph.toml [ci.jobs] or the planner (ADR 0123 §7).\n",
+                "::error::job-model check: {} Next step: fix ci.yml, docs/repo-graph.toml [ci.jobs] or the planner (ADR 0123 §7).\n",
                 f.message
             )
         })
         .collect();
     let data = json!({
         "findings": found.iter().map(|f| json!({"job": f.job, "message": f.message})).collect::<Vec<_>>(),
-        "blocking": blocking,
+        "blocking": true,
     });
     let text = if found.is_empty() {
         "job-model check: ci.yml models, every job keeps the conventions and every name is unique over the planner's legs\n".to_string()
-    } else if blocking {
-        text
     } else {
-        format!(
-            "{text}job-model check: report-only until its first green run is recorded; {} finding(s)\n",
-            found.len()
-        )
+        text
     };
     let report = Report::new(data, text);
-    Ok(if blocking && !found.is_empty() {
+    Ok(if !found.is_empty() {
         report.with_exit(Exit::Findings)
     } else {
         report

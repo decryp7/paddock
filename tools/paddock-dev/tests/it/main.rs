@@ -38,7 +38,6 @@ mod check_c188;
 mod check_c189;
 mod check_c190;
 mod check_c191;
-mod check_c192;
 mod check_c194;
 mod check_c195;
 mod check_c199;

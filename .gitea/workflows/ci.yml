@@ -323,9 +323,8 @@ jobs:
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
-      # row). Report-only (warnings, exit 0) until its first green run on the real tree is recorded in
-      # tools/paddock-dev/src/ci_job_model.rs (`BLOCKING`). Review by 2027-02-27. No `continue-on-error` (rule 113):
-      # the tool itself exits 0 on findings while report-only, and 6 when it cannot build the model, which must not read as green.
+      # row). It blocks (decision 932 of 2026-12-23): a finding exits 1, and 6 when it cannot build the model. No
+      # `continue-on-error` (rule 113): neither must read as green.
       - name: Job model check
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -1763,6 +1762,9 @@ jobs:
         with:
           persist-credentials: false
 
+      # The tool's cache restore comes before any ./dev (job-model check, decision 932 of 2026-12-23: the check blocks).
+      - uses: ./.gitea/actions/dev-tool-cache
+
       # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
       - name: Git bash on PATH (Windows)
         if: runner.os == 'Windows'
@@ -1882,6 +1884,9 @@ jobs:
             crates
             docs/benchmarks
           filter: blob:none
+
+      # The tool's cache restore comes before any ./dev (job-model check, decision 932 of 2026-12-23: the check blocks).
+      - uses: ./.gitea/actions/dev-tool-cache
 
       - name: Git bash on PATH (Windows)
         shell: cmd
