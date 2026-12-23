@@ -1,7 +1,8 @@
 //! Measuring only, never landed: does nextest start a program named in its settings around each test, on this system?
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_testkit::TestCommand;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::Instant;
 
 const WATCH: &str = r#"
@@ -24,13 +25,7 @@ const TESTS: &str = r#"
 "#;
 
 fn nextest(ws: &Path, filter: &str, extra: &[(&str, &Path)]) -> Output {
-    let mut c = Command::new("cargo");
-    for (k, _) in std::env::vars_os() {
-        let k = k.to_string_lossy().into_owned();
-        if k.starts_with("NEXTEST") || (k.starts_with("CARGO") && k != "CARGO_HOME") {
-            c.env_remove(k);
-        }
-    }
+    let mut c = TestCommand::new("cargo");
     c.current_dir(ws).envs(extra.iter().copied());
     c.args([
         "nextest",
@@ -67,7 +62,7 @@ fn wrapper_try() {
     std::fs::write(d.path().join("w.rs"), WATCH).unwrap();
     let exe = run.join(format!("test-watch{}", std::env::consts::EXE_SUFFIX));
     assert!(
-        Command::new("rustc")
+        TestCommand::new("rustc")
             .arg("-O")
             .arg(d.path().join("w.rs"))
             .arg("-o")
@@ -123,11 +118,11 @@ fn wrapper_try() {
         from.elapsed().as_secs_f64()
     );
     let list = if cfg!(windows) {
-        Command::new("tasklist")
+        TestCommand::new("tasklist")
             .args(["/FI", &format!("PID eq {id}"), "/NH"])
             .output()
     } else {
-        Command::new("ps").args(["-p", &id]).output()
+        TestCommand::new("ps").args(["-p", &id]).output()
     };
     println!(
         "   still there? {}",
@@ -149,7 +144,7 @@ fn wrapper_try() {
         let mut ms: Vec<f64> = (0..40)
             .map(|_| {
                 let from = Instant::now();
-                Command::new(exe).args(arg).output().unwrap();
+                TestCommand::new(exe).args(arg).output().unwrap();
                 from.elapsed().as_secs_f64() * 1000.0
             })
             .collect();
@@ -165,7 +160,7 @@ fn wrapper_try() {
     let through: Vec<&str> = std::iter::once(me.to_str().unwrap()).chain(list).collect();
     one("the small wrapper around it", &exe, &through);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dev = Command::new("bash")
+    let dev = TestCommand::new("bash")
         .arg("dev")
         .arg("--print-binary")
         .current_dir(&root)
