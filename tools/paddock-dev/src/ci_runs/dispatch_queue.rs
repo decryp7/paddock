@@ -15,7 +15,7 @@
 //! A trial under `trial/sync/` is an integrator's member trial (train work, decision 390 names builder trials): it is neither queued nor
 //! counted.
 //!
-//! **Max.** The wait for a turn is bounded by no `--max`: it ends only at [`crate::throttle::WAIT_BACKSTOP`] (ER-32, the shared
+//! **Max.** The wait for a turn is bounded by no `--max`: it ends only at [`TURN_BACKSTOP`] (ER-32, the shared
 //! backstop of the throttle queue, whose judgement is a queue that makes no progress, not its length) or when the CI server cannot be read.
 //! `--max` counts from the admission: the runner-busy wait, the health hold and the search for the run all start their clock when the
 //! turn is given, as `./dev gen check` counts a generator's hang guard from its slot and not from its queue (212f0d293).
@@ -449,10 +449,13 @@ pub fn wait_turn(
     }
 }
 
-/// The longest the wait for a turn runs, whatever `--max` says: the shared backstop of a queue wait ([`crate::throttle::WAIT_BACKSTOP`],
-/// ER-32). `--max` counts from the admission, never here.
+/// The longest the wait for a turn runs, whatever `--max` says (ER-32): the longest queue seen on this machine, 13 steps, times the slowest
+/// healthy one, 1,122 s, doubled (docs/benchmarks.md, "Pre-push heavy queue progress gaps"). `--max` counts from the admission, never here.
+pub const TURN_BACKSTOP: Duration = Duration::from_secs(2 * 13 * 1122);
+
+/// [`TURN_BACKSTOP`].
 pub fn turn_limit(_max: Duration) -> Duration {
-    crate::throttle::WAIT_BACKSTOP
+    TURN_BACKSTOP
 }
 
 #[cfg(test)]

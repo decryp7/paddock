@@ -9,7 +9,7 @@
 //!    (pinned SHA-256 per platform, checked before unpacking) into `<build folder>/libduckdb`, unless that folder already holds a verified
 //!    copy whose header says the pinned version (the check `libduckdb-env.sh`'s `header_version` makes). A copy of another version, or
 //!    none, is fetched again; nothing is trusted that cannot confirm itself (ER-33).
-//! 2. `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through the machine-wide heavy slot (ER-24), into the
+//! 2. `cargo build -p debrief-store-worker -p debrief-plugins` in `apps/debrief`, through `throttle` (ER-24), into the
 //!    worktree's recorded build folder (`./dev worktree build-dir debrief`, ER-51) handed to cargo as configuration, never as
 //!    `CARGO_TARGET_DIR` (sccache). A queue for the slot costs minutes on a busy machine (measured: 1293 s for a build that had nothing to
 //!    do), so a build that cannot have anything to do is not queued: after a good build a stamp in the build folder records the library
@@ -314,7 +314,7 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
     let (version, lib_dir, lib_present) = libduckdb(places, steps)?;
 
     // 2. The store worker and the plugins, into the recorded build folder: cargo's own up-to-date check decides what is rebuilt; a build
-    // that cannot have anything to do is not queued for the heavy slot (see the module comment).
+    // that cannot have anything to do is not started at all (see the module comment).
     let worker = places.debug_exe("debrief-store-worker");
     let plugins = places.debug_exe("debrief-plugins");
     let want = stamp_text(&lib_dir);
@@ -377,7 +377,7 @@ pub fn setup(places: &Places, steps: &dyn Steps, print_only: bool) -> Result<Out
     })
 }
 
-/// The real steps: the pin script through `sh`, and cargo through the machine-wide heavy slot.
+/// The real steps: the pin script through `sh`, and cargo through `throttle`.
 struct Real {
     root: PathBuf,
     env: HashMap<String, String>,

@@ -1,8 +1,7 @@
 //! Running the gates: each one decided by an [`Exec`] (real processes, or a fake in the tests), several at a time, cheapest first,
-//! each bounded by its own cap on its own run time and its wait for the heavy slot by the queue's progress (no total shared by the
-//! rows, 2026-11-21), and stopped when the person stops the push.
+//! each bounded by its own cap on its own run time (no total shared by the rows, 2026-11-21), and stopped when the person stops the push.
 
-use super::budget::{Slot, Timing, hang_limit, parse_throttle_timing, with_throttle_flags};
+use super::budget::{Timing, hang_limit};
 use super::gates::{Gate, Need, Planned};
 use super::progress::{Counter, Progress, with_cargo_json, without_json};
 use super::skip::{NotHere, SkipReason};
@@ -10,9 +9,7 @@ use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
 use crate::pathfind::on_path;
-use crate::throttle::{
-    CAP_GRACE, LOCK_TAKEN, QUEUE_STALL, ROW_CAP, WAIT_BACKSTOP, slot_wait, stall_line_holder, wait_status, with_agent_name,
-};
+use crate::throttle::{CAP_GRACE, QUEUE_STALL, ROW_CAP, with_agent_name, with_limits};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -26,16 +23,16 @@ pub const ROW_CAP_GUARD: &str = "row cap";
 /// The name the summary gives `throttle --stall` as the guard that ended a step.
 pub const HANG_GUARD: &str = "hang detector";
 
-/// What one step may wait: `stall` is how long the queue may show no progress (heavy's `--queue-stall`). Its run time has no limit
+/// What one step may wait for its build folder. Its run time has no limit
 /// here: that is [`ROW_CAP`], from the moment it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The most time the queue (heavy's slot, or the build folder) may go without progress.
+    /// How long after its holder's own cap the wait goes on ([`QUEUE_STALL`]).
     pub stall: Duration,
 }
 
 /// How a run ended, as a type (review P2-1): every decision about an ending (is it cut short, which guard ended it, must the container be
-/// stopped, did it ever get a slot) reads this and never a text, so a new ending cannot be forgotten by one of them.
+/// stopped, did it ever start) reads this and never a text, so a new ending cannot be forgotten by one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ending {
     /// It ended by itself, with any exit code.
@@ -49,8 +46,8 @@ pub enum Ending {
     RowCap,
     /// The person stopped the push.
     Cancelled,
-    /// The queue it waited in made no progress for the stall limit (or heavy's old `--queue-max`): the command never ran.
-    QueueLimit,
+    /// Another run of this checkout kept its build folder for too long: the command never ran.
+    FolderInUse,
     /// It wrote more output than the cap allows.
     OutputCap,
     /// `throttle --stall` ended it: no output and no CPU for the row's hang limit ([`super::budget::hang_limit`]).
@@ -61,7 +58,7 @@ impl Ending {
     /// It did not end by itself: a guard, the cap or the person stopped it. Nothing is proven either way, and anything it started
     /// (a container) must be stopped.
     pub fn cut_short(&self) -> bool {
-        !matches!(self, Ending::Exited | Ending::QueueLimit)
+        !matches!(self, Ending::Exited | Ending::FolderInUse)
     }
 
     /// The guard that ended it, as the summary names it.
@@ -81,8 +78,6 @@ impl Ending {
             Ending::RowCap
         } else if how == "cancelled" {
             Ending::Cancelled
-        } else if how.starts_with("queue limit") {
-            Ending::QueueLimit
         } else if how.starts_with("stopped at the output cap") {
             Ending::OutputCap
         } else {
@@ -119,9 +114,9 @@ impl Done {
         self.ending.guard()
     }
 
-    /// `throttle` gave up waiting for a slot (the queue stalled): the command never ran.
-    pub fn no_slot(&self) -> bool {
-        self.ending == Ending::QueueLimit
+    /// The command never ran: its build folder stayed in use.
+    pub fn never_ran(&self) -> bool {
+        self.ending == Ending::FolderInUse
     }
 }
 
@@ -129,15 +124,15 @@ impl Done {
 pub trait Exec: Sync {
     /// Is `program` on PATH?
     fn has_tool(&self, program: &str) -> bool;
-    /// Runs the gate within `limits` (a heavy step: at most `limits.run` of running and `limits.queue` of waiting for the slot).
+    /// Runs the gate; `limits` bounds its wait for a build folder.
     /// `Err`: it could not be started (the program is missing).
     fn run(&self, gate: &Gate, limits: Limits) -> Result<Done, String>;
-    /// The 1-minute load average now, for the reason of a row the queue stopped (None: unknown).
+    /// The 1-minute load average now, for the reason of a row that was stopped (None: unknown).
     fn load(&self) -> Option<f64> {
         None
     }
-    /// Why a heavy gate has no machine-wide slot to go through (no `throttle` on PATH and the build of tools/throttle failed), or
-    /// `None`: it would otherwise compete with every other push (ER-24), so it is not measured instead.
+    /// Why a heavy gate has no `throttle` to go through (none on PATH and the build of tools/throttle failed), or `None`: it would leave no
+    /// log and run without a hang detector, so it is not measured instead.
     fn throttle_unavailable(&self) -> Option<String> {
         None
     }
@@ -344,92 +339,10 @@ pub(crate) fn first_word(id: &str) -> &str {
     id.split(' ').next().unwrap_or(id)
 }
 
-/// What heavy prints when it holds the slot for the step named `name`: before it, that step is queued. The step's own name (not
-/// "pre-push") so a line of another step, in this log or a stale one, is not taken for it.
-fn lock_line(name: &str) -> String {
-    format!("{name}{LOCK_TAKEN}")
-}
-
-/// What heavy prints when the step named `name` starts without a queue: the same meaning as [`lock_line`].
-fn started_line(name: &str) -> String {
-    format!("{name}{}", paddock_throttle::runner::STARTED_AT_ONCE)
-}
-
-/// A step's log read from where it stopped: only the new bytes each time (a log can hold megabytes of compiler output), with the
-/// last bytes of the previous read carried over so a line cut between two reads is still found.
-struct LockSeen {
-    /// The step's line for "the slot is taken" and its line for "started without a queue": either one ends the wait.
-    needles: [String; 2],
-    pos: u64,
-    carry: String,
-}
-
-impl LockSeen {
-    fn new(name: &str) -> LockSeen {
-        LockSeen {
-            needles: [lock_line(name), started_line(name)],
-            pos: 0,
-            carry: String::new(),
-        }
-    }
-
-    /// Whether the needle is in what `path` holds now (new bytes since the last call and the carried tail).
-    fn seen(&mut self, path: &Path) -> bool {
-        use std::io::{Read, Seek, SeekFrom};
-        let Ok(mut f) = std::fs::File::open(path) else { return false };
-        if f.metadata().is_ok_and(|m| m.len() < self.pos) {
-            // The file was truncated under us: start again.
-            self.pos = 0;
-            self.carry.clear();
-        }
-        if f.seek(SeekFrom::Start(self.pos)).is_err() {
-            return false;
-        }
-        let mut buf = Vec::new();
-        // Bounded per read: heavy's lines are short; the rest comes at the next poll.
-        let Ok(n) = f.take(64 * 1024).read_to_end(&mut buf) else {
-            return false;
-        };
-        self.pos += n as u64;
-        self.carry.push_str(&String::from_utf8_lossy(&buf));
-        if self.needles.iter().any(|n| self.carry.contains(n.as_str())) {
-            return true;
-        }
-        let keep = self.needles.iter().map(String::len).max().unwrap_or(0).saturating_sub(1);
-        if self.carry.len() > keep {
-            let mut cut = self.carry.len() - keep;
-            while !self.carry.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.carry.drain(..cut);
-        }
-        false
-    }
-}
-
-/// How often the log of a heavy step is read for [`LOCK_TAKEN`]: the queue time is read to this precision, and a second is
-/// nothing next to the minutes a queue lasts.
-const SLOT_POLL: Duration = Duration::from_millis(250);
-
 /// The outer limit of one step (heavy's `--run-max`, the process timeout): [`ROW_CAP`] and [`CAP_GRACE`]. Nothing earlier rows used
 /// of the push's time shortens it (the old shared budget's failure: a step got what earlier rows left of it).
 fn own_run_limit(_gate: &Gate) -> Duration {
     ROW_CAP + CAP_GRACE
-}
-
-/// The outer process timeout of one step, a backstop (the row cap itself is the monitor's, from the run time it counts). A step through our
-/// `throttle` bounds its run apart from its wait, so the wait adds [`WAIT_BACKSTOP`]. A row whose `./dev` child queues for a slot of its own
-/// (`queues`, [`Gate::children_queue`]) is the same: the child's queue time is waiting for others and the child's own `throttle` ends a
-/// queue that makes no progress, so a timeout counted from the row's start would end a row as over its cap for the time it only queued
-/// (train ay: `goldens` queued about 60 min behind load, ran 63 s, ended on the row cap). Any other step is bounded by `own` from its start.
-fn process_timeout(own: Duration, run_max: Duration, limited: bool, queues: bool) -> Duration {
-    if limited {
-        run_max + WAIT_BACKSTOP + Duration::from_secs(60)
-    } else if queues {
-        own + WAIT_BACKSTOP
-    } else {
-        own
-    }
 }
 
 /// How a row `throttle --stall` ended reads: `hung (no output, no CPU for S s)`, S the hang limit of the row's kind.
@@ -468,7 +381,7 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
         && let Some(why) = exec.throttle_unavailable()
     {
         return Row::not_measured(
-            format!("no heavy slot tool, so a compile would run beside every other push's: {why}"),
+            format!("no `throttle`, so the step would leave no log and no hang detector would watch it: {why}"),
             "fix the build error above and re-run `./dev check --pre-push`; an agent reports this (ER-24, ER-33)",
         );
     }
@@ -482,21 +395,12 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
     let log = result.as_ref().ok().and_then(|d| d.log.clone());
     let mut row = match result {
         Err(e) => Row::not_measured(e, "install the program, then re-run `./dev check --pre-push`"),
-        // The queue stalled: the command never ran. Not measured, never a pass or a failure (ADR 0102 on ADR 0089's rows); the row
-        // names who held the slot and for how long nothing moved.
-        Ok(done) if done.no_slot() => Row::not_measured(
+        // The command never ran. Not measured, never a pass or a failure (ADR 0102 on ADR 0089's rows).
+        Ok(done) if done.never_ran() => Row::not_measured(
+            format!("{}: {}, so nothing was measured", gate.rerun(), done.how),
             format!(
-                "queue stalled, held by {}: {} never got a heavy slot ({}; queued {:.1} s, load {}), so nothing was measured",
-                stalled_holder(&done),
-                gate.rerun(),
-                done.how,
-                done.timing.map_or(0.0, |t| t.queued),
-                load_text(exec.load())
-            ),
-            format!(
-                "look at `throttle status` for who holds the slot, and re-run `./dev check --pre-push --only {}` when it moves (the wait goes on while the queue moves and ends after {} min without progress: PADDOCK_QUEUE_STALL, in seconds); an agent reports this (ER-24, ER-33)",
-                first_word(&gate.id),
-                limits.stall.as_secs() / 60
+                "look for another push of this checkout (`./dev load`), and re-run `./dev check --pre-push --only {}` when it has ended; an agent reports this (ER-33)",
+                first_word(&gate.id)
             ),
         ),
         // The watchdog ended it: the step made no progress. Not measured, never a finding or a pass; the row names the step, the last
@@ -538,14 +442,14 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
                 done.log.as_ref().map_or(String::new(), |l| format!("; output so far in {l}"))
             ),
             format!(
-                    "re-run it alone: {} (a row may run {} min from the moment it starts; waiting for the heavy slot is not run time)",
+                    "re-run it alone: {} (a row may run {} min from the moment it starts)",
                     gate.rerun(),
                     ROW_CAP.as_secs() / 60
                 )
         )
         .ended_by_guard(done.ended_by()),
         // A `./dev` child's own contract (paddock_cli::Exit): 6 is "did not look", never a finding (ER-33). The child's tail is the reason.
-        Ok(done) if !done.success && gate.children_queue && done.how == format!("exit {}", paddock_cli::Exit::NotMeasured as i32) => {
+        Ok(done) if !done.success && gate.child_builds && done.how == format!("exit {}", paddock_cli::Exit::NotMeasured as i32) => {
             Row::not_measured(
                 format!(
                     "{} ({}, not measured): {}{}",
@@ -730,7 +634,7 @@ const DEFAULT_NEXT: &str = "make the test's precondition true (its reason is abo
 
 /// How a run is bounded.
 pub struct RunOpts<'a> {
-    /// How long a step's wait for the heavy slot may go without progress ([`QUEUE_STALL`]). No total is shared by the rows.
+    /// How long a step's wait for its build folder may go without progress ([`QUEUE_STALL`]). No total is shared by the rows.
     pub queue_stall: Duration,
     /// Set by SIGINT or SIGTERM: nothing more starts.
     pub stop: &'a AtomicBool,
@@ -801,9 +705,9 @@ struct TurnState {
     static_red: Option<String>,
 }
 
-/// Whether a planned row takes a `throttle` slot, or starts a child that does: the rows a red static row keeps from starting.
+/// Whether a planned row builds, itself or in a child: the rows a red static row keeps from starting.
 fn is_heavy_work(p: &Planned) -> bool {
-    matches!(p, Planned::Run(g) if g.heavy || g.children_queue)
+    matches!(p, Planned::Run(g) if g.heavy || g.child_builds)
 }
 
 /// Whether a planned row is a cheap static row that decides before any heavy row starts.
@@ -904,19 +808,14 @@ impl Turns {
     }
 }
 
-/// `21.4`, or `unknown`.
-fn load_text(load: Option<f64>) -> String {
-    load.map_or_else(|| "unknown".to_string(), |l| format!("{l:.1}"))
-}
-
-/// [`run_all_with`], and the queue and run time of every row that went through `throttle`. A row's run time is its own: the rows share
+/// [`run_all_with`], and the waiting and run time of every row that went through `throttle`. A row's run time is its own: the rows share
 /// no total, and what a step queued for the slot is reported apart and never counted as run time.
 pub fn run_all_timed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> (Vec<(String, Row)>, BTreeMap<String, Timing>) {
     let d = run_all_detailed(planned, exec, opts);
     (d.rows, d.timings)
 }
 
-/// Everything one run measured: the rows, the queue and run time of the steps that went through `heavy`, how many heavy steps were in
+/// Everything one run measured: the rows, the waiting and run time of the steps that went through `throttle`, how many heavy steps were in
 /// flight when each row started (itself included), and the most heavy steps in flight at once (never above the limit).
 pub struct RunDetail {
     /// The verdict of every planned row, in the planned order.
@@ -1035,42 +934,6 @@ pub fn parse_load(uptime: &str) -> Option<f64> {
         .ok()
 }
 
-/// Who held the heavy slot while a step queued, from the step's log (`the lock is held by <who> (pid N) for ...`); `None` when the
-/// log is unreadable or never named one.
-fn queue_holder(log: Option<&str>) -> Option<String> {
-    let text = std::fs::read_to_string(log?).ok()?;
-    let held = text.lines().rev().find_map(|l| l.split("the lock is held by ").nth(1))?;
-    Some(held.split(" for ").next().unwrap_or(held).trim().to_string())
-}
-
-/// The holder a stalled queue's row names: heavy's own line, else the last "the lock is held by" it logged, else the build folder's
-/// other run (a file lock names no holder), else that nothing was named.
-fn stalled_holder(done: &Done) -> String {
-    if done.how.contains("another run of this checkout") {
-        return "another run of this checkout (the build folder is in use)".to_string();
-    }
-    let text = done.log.as_deref().and_then(|l| std::fs::read_to_string(l).ok());
-    text.as_deref()
-        .and_then(stall_line_holder)
-        .or_else(|| queue_holder(done.log.as_deref()))
-        .or_else(|| text.as_deref().and_then(wait_status))
-        .unwrap_or_else(|| "nobody named (heavy logged no holder)".to_string())
-}
-
-/// The line the push prints while a step waits for the heavy slot: the wait so far and heavy's own status (who holds the slot, or the
-/// place in the queue and who is ahead), and that none of it is run time (ER-27: the queue is a state of its own in the log).
-pub fn waiting_line(id: &str, waited: Duration, status: Option<&str>, stall: Duration) -> String {
-    format!(
-        "pre-push: {id}: waiting for a heavy slot, {} s so far; {} (queue time, not run time; the wait ends only after {} min without progress)",
-        waited.as_secs(),
-        status.unwrap_or("throttle has not said who holds it yet"),
-        stall.as_secs() / 60
-    )
-}
-
-/// How often the push says that a step still waits for the slot.
-const WAITING_SAY: Duration = Duration::from_secs(60);
-
 /// The real machine: processes through [`ToolCall`] (bounded, environment listed, output in a file per gate).
 pub struct RealExec {
     /// The repository root.
@@ -1083,10 +946,6 @@ pub struct RealExec {
     pub stop: Arc<AtomicBool>,
     /// The `throttle` built from tools/throttle when none is on PATH, built once per run (or the reason it could not be).
     pub built_throttle: std::sync::OnceLock<Result<crate::tool_cache::Held, String>>,
-    /// How far the heavy step in flight has got ([`Exec::slot`]): written while a step runs through our `throttle`.
-    pub live_slot: Mutex<Slot>,
-    /// The push is a landing (`train/*`, `main`, a release tag): its heavy steps take the priority lane (`throttle --high`, ADR 0102).
-    pub priority: bool,
     /// The local sccache wrapper for the gates that compile (`None`: off, or CI; [`crate::local_sccache`]).
     pub wrapper: crate::local_sccache::Lazy,
     /// What ends a step that has stopped making progress ([`super::watchdog`]); [`super::watchdog::Never`] leaves it to the row cap.
@@ -1138,32 +997,6 @@ impl RealExec {
         )
     }
 
-    /// How far the heavy step in flight has got, read live (the push has one in flight at most): [`Slot::Queued`] until `throttle`
-    /// holds the slot for it.
-    fn slot(&self) -> Slot {
-        self.live_slot.lock().map_or(Slot::Unknown, |g| *g)
-    }
-
-    fn set_slot(&self, to: Slot) {
-        if let Ok(mut g) = self.live_slot.lock() {
-            *g = to;
-        }
-    }
-
-    /// Whether this heavy gate goes through the `throttle` of tools/throttle (the one with `--queue-stall`, `--run-max` and its log lines).
-    fn runs_through_our_heavy(&self, limits: Limits) -> bool {
-        let prefix = self.heavy_command().unwrap_or_default();
-        with_throttle_flags(&prefix, false, limits.stall, ROW_CAP, None)
-            .iter()
-            .any(|a| a == "--run-max")
-    }
-
-    /// The queue status file of a row whose `./dev` child may queue for a `throttle` slot ([`Gate::children_queue`]): one per row in the
-    /// run's log folder. A heavy row has none: it holds the slot and its children run inside it (ER-43).
-    fn queue_file(&self, gate: &Gate) -> Option<PathBuf> {
-        (gate.children_queue && !gate.heavy).then(|| self.logs.join(format!("{}.queue.jsonl", log_name(&gate.id))))
-    }
-
     /// The file a heavy row's `throttle` writes its end record to (`THROTTLE_END_FILE`): the row's own, beside its log.
     fn end_file(&self, gate: &Gate) -> PathBuf {
         self.logs.join(format!("{}.end", log_name(&gate.id)))
@@ -1202,20 +1035,10 @@ impl RealExec {
 
     fn call(&self, gate: &Gate, limits: Limits, log: &Path, name: &str) -> ToolCall {
         let own = own_run_limit(gate);
-        // A heavy step: its run time is limited by heavy itself (`--run-max`), its wait for a slot separately (`--queue-stall`: no
-        // progress of the queue); the outer timeout is only a backstop for the run.
-        let run_max = own;
+        // Through our `throttle` the step's own limit is throttle's, and the outer timeout is only its backstop.
         let heavy = if gate.heavy {
-            with_agent_name(
-                &with_throttle_flags(
-                    &self.heavy_command().unwrap_or_default(),
-                    self.priority,
-                    limits.stall,
-                    run_max,
-                    hang_limit(first_word(&gate.id)),
-                ),
-                name,
-            )
+            let prefix = self.heavy_command().unwrap_or_default();
+            with_agent_name(&with_limits(&prefix, own, hang_limit(first_word(&gate.id))), name)
         } else {
             Vec::new()
         };
@@ -1245,10 +1068,7 @@ impl RealExec {
             ),
             None => (gate.program.clone(), gate_args),
         };
-        // Through our `throttle` the queue and the run are bounded apart (`--queue-stall`, `--run-max`). The wait for a slot has no total
-        // bound here: the queue ending it is heavy's stall judgement, so the outer timeout covers the run only; for a step through
-        // another `throttle` (whose queue cannot be told apart) the row cap from its start is the bound, and the monitor enforces it.
-        let timeout = process_timeout(own, run_max, limited, self.queue_file(gate).is_some());
+        let timeout = if limited { own + Duration::from_secs(60) } else { own };
         let call = ToolCall::new(program).args(args);
         let call = if gate.ci_env {
             call.pass(ci_test_env_names(&self.env))
@@ -1273,12 +1093,7 @@ impl RealExec {
         for (k, v) in &gate.env {
             call = call.env(k, v);
         }
-        // The row's children say when they queue for a slot and when they get it, in this file (`paddock_throttle::status`): the
-        // watch tells waiting from stuck by it, and the row's queue seconds are reported apart from its run seconds.
-        if let Some(queue) = self.queue_file(gate) {
-            call = call.env(paddock_throttle::status::STATUS_FILE_VAR, queue.to_string_lossy().to_string());
-        }
-        // How the run ended, typed: with no queue throttle prints no `timing` line, so hung and the run limit are read from this record.
+        // How the run ended, typed: hung and the run limit are read from this record.
         if gate.heavy {
             call = call.env(
                 paddock_throttle::capture::END_FILE_VAR,
@@ -1530,10 +1345,8 @@ impl Exec for RealExec {
         // Each step has a name of its own for heavy (`pre-push-<pid>-<n>`), and its log is new: nothing an earlier or another push
         // wrote can be read for this step's lines.
         let name = step_name();
-        // The cargo build folder is shared by the clippy and doctest rows of a workspace and by other pushes of this checkout: cargo
-        // would make the second wait for the first's lock while it already held a heavy slot (ER-43). The wait is here, before any slot
-        // is taken, counted as queue time and bounded by the same stall limit (a file lock names no holder, so the row says "another
-        // run of this checkout"); the lock is held until the step ends.
+        // The cargo build folder is shared by the clippy and doctest rows of a workspace and by other pushes of this checkout. The wait
+        // for it is here and not inside cargo, so it is counted as waiting and said; the lock is held until the step ends.
         let (build_lock, lock_wait) = match gate.build_dir.as_deref().filter(|_| gate.heavy) {
             Some(dir) => match self.lock_build_folder(dir, &gate.id, limits.stall) {
                 Ok(held) => held,
@@ -1541,7 +1354,7 @@ impl Exec for RealExec {
                     return Ok(Done {
                         success: false,
                         how: format!(
-                            "queue stalled: no progress for {} s; held by another run of this checkout (the build folder is in use, its holder is past its row cap or unknown)",
+                            "its build folder is in use by another run of this checkout, which is past its row cap or unknown; waited {} s",
                             waited.as_secs()
                         ),
                         tail: String::new(),
@@ -1550,7 +1363,7 @@ impl Exec for RealExec {
                             queued: waited.as_secs_f64(),
                             ran: 0.0,
                         }),
-                        ending: Ending::QueueLimit,
+                        ending: Ending::FolderInUse,
                     });
                 }
             },
@@ -1571,14 +1384,6 @@ impl Exec for RealExec {
             );
         }
         let _ = std::fs::remove_file(self.end_file(gate));
-        // Fresh for this row: no event of an earlier run of it is read.
-        let queue = self.queue_file(gate);
-        if let Some(q) = &queue {
-            let _ = std::fs::File::create(q);
-        }
-        // Our `throttle` writes "holds the lock" to the log when the slot is taken: until then every second is waiting for others,
-        // and the row cap counts only from then (`RealExec::slot`). Another heavy prints no such line: nothing is known then.
-        let ours = gate.heavy && self.runs_through_our_heavy(limits);
         let info = StepInfo {
             id: &gate.id,
             heavy: gate.heavy,
@@ -1597,50 +1402,18 @@ impl Exec for RealExec {
             }))
         };
         let stuck: Mutex<Option<Stuck>> = Mutex::new(None);
-        // When each queued child of this row was first seen gone: one map for the watcher and the timing read below, so both count the
-        // same wait.
-        let seen_gone: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
         let began = Instant::now();
-        if ours {
-            self.set_slot(Slot::Queued { since: began });
-        }
         let done = AtomicBool::new(false);
         let ran = std::thread::scope(|s| {
-            if ours {
-                s.spawn(|| {
-                    let mut seen = LockSeen::new(&name);
-                    let mut said = began + WAITING_SAY;
-                    while !done.load(Ordering::SeqCst) {
-                        if seen.seen(&log) {
-                            self.set_slot(Slot::Taken {
-                                since: began,
-                                at: Instant::now(),
-                            });
-                            build_lock.restamp(&gate.id, unix_now());
-                            return;
-                        }
-                        if Instant::now() >= said {
-                            said += WAITING_SAY;
-                            let status = std::fs::read_to_string(&log).ok().and_then(|t| wait_status(&t));
-                            eprintln!("{}", waiting_line(&gate.id, began.elapsed(), status.as_deref(), limits.stall));
-                        }
-                        std::thread::sleep(SLOT_POLL);
-                    }
-                });
-            }
             // Always watched: the row cap is enforced here (so the stacks are written before the tree is ended), and the
             // watchdog, when there is one, judges the step.
-            let (log, root, done, stuck, seen_gone, heavy, progress) = (&log, &root, &done, &stuck, &seen_gone, gate.heavy, gate.progress);
-            let queue = queue.as_deref();
-            let watcher = s.spawn(move || self.watch_step(watch, log, queue, seen_gone, root, done, stuck, began, ours, heavy, progress));
+            let (log, root, done, stuck, progress) = (&log, &root, &done, &stuck, gate.progress);
+            let watcher = s.spawn(move || self.watch_step(watch, log, root, done, stuck, began, progress));
             let ran = call.run(&self.env, &mut std::io::sink());
             done.store(true, Ordering::SeqCst);
             (ran, watcher.join().ok().flatten())
         });
         let (ran, watch) = ran;
-        if ours {
-            self.set_slot(Slot::Unknown);
-        }
         let mut ran = ran?;
         // The one place the tool's words become a typed ending; every later decision reads `ending`.
         let mut ending = Ending::from_how(&ran.how);
@@ -1658,46 +1431,23 @@ impl Exec for RealExec {
         }
         let mut timing = None;
         if gate.heavy {
-            let text = std::fs::read_to_string(&log).unwrap_or_default();
-            timing = match parse_throttle_timing(&text) {
-                Some(Ok(t)) => Some(t),
-                Some(Err(why)) => {
-                    eprintln!("::warning::pre-push: {}: timing not measured: {why}", gate.id);
-                    None
-                }
-                None => None,
-            };
-            // The typed end of the run (`THROTTLE_END_FILE`): there is none for a row that is not ours or that never ran.
+            // The typed end of the run (`THROTTLE_END_FILE`): there is none for a row that is not ours.
             let end = paddock_throttle::capture::read_end_of(&self.end_file(gate));
-            if timing.is_none()
-                && let Some(e) = &end
-            {
-                timing = Some(Timing {
-                    queued: 0.0,
-                    ran: e.seconds,
-                });
-            }
-            // heavy's own limits: 79 no slot in time (the command never ran), 80 the command was ended at its run limit.
+            timing = end.as_ref().map(|e| Timing {
+                queued: 0.0,
+                ran: e.seconds,
+            });
             let how = ran.how.clone();
             match how.as_str() {
-                "exit 79" if timing.is_some() => {
-                    ran.how = format!("no progress of the queue for {} s", limits.stall.as_secs());
-                    ending = Ending::QueueLimit;
-                }
                 // 81: `--stall` found the command silent and idle for its hang limit and ended it with everything it started.
                 "exit 81" if end.as_ref().is_some_and(|e| e.hung) && hang_limit(first_word(&gate.id)).is_some() => {
                     ran.how = hung_how(&gate.id);
                     ending = Ending::Hung;
                 }
+                // 80: it was ended at its run limit.
                 "exit 80" if end.as_ref().is_some_and(|e| e.exit == 80) => {
                     ran.how = format!("timed out after {} s of running", timing.map_or(0.0, |t| t.ran).round());
                     ending = Ending::RowCap;
-                }
-                // Cut short while queued for the heavy slot: say so, the gate itself never ran (ER-33).
-                _ if ending == Ending::RowCap && !ran.success => {
-                    if let Some(w) = slot_wait(&text) {
-                        ran.how = format!("{}: {w}", ran.how);
-                    }
                 }
                 _ => {}
             }
@@ -1706,23 +1456,12 @@ impl Exec for RealExec {
         let wall = began.elapsed().as_secs_f64();
         drop(build_lock);
         if !lock_wait.is_zero() {
-            // The wait for the folder was queue time (waiting for others), not run time.
+            // The wait for the folder was waiting for others, not run time.
             let t = timing.get_or_insert(Timing {
                 queued: 0.0,
                 ran: (began.elapsed().saturating_sub(lock_wait)).as_secs_f64(),
             });
             t.queued += lock_wait.as_secs_f64();
-        }
-        // A row whose children queued: its queue seconds are theirs, not run time (the row is not heavy, so no `throttle` timed it).
-        if timing.is_none()
-            && let Some(s) = queue.as_deref().and_then(|q| read_queue(q, &seen_gone))
-            && s.events > 0
-        {
-            let queued = s.queued_secs(unix_ms()).min(wall);
-            timing = Some(Timing {
-                queued,
-                ran: wall - queued,
-            });
         }
         let note = watch.and_then(|mut w| w.finish(timing.map_or(wall, |t| t.ran), ran.success));
         let line = phase_line(
@@ -1760,52 +1499,13 @@ impl Exec for RealExec {
     }
 }
 
-/// Since when a step counts as running, and whether the watchdog may judge it: `None` while it must not be watched at all, our `throttle`
-/// queueing (the wait for the slot is waiting for others, ER-43). A heavy step through another `throttle` has no lock line, so a queue cannot
-/// be told from a run: the row cap counts from its start (its bound is honest, a step that is only queued for an hour is cut) and the
-/// watchdog does not judge it. Every other step runs, and is judged, from its start.
-fn active_since(ours: bool, heavy: bool, slot: Slot, began: Instant) -> Option<(Instant, bool)> {
-    match (ours, heavy) {
-        (true, _) => match slot {
-            Slot::Taken { at, .. } => Some((at, true)),
-            _ => None,
-        },
-        (false, true) => Some((began, false)),
-        (false, false) => Some((began, true)),
-    }
-}
-
-/// The row cap's verdict: a row that has run for its whole cap, counted from the moment its command started (never from the start of
-/// its wait for the heavy slot: [`active_since`]), is ended. The one place the cap is decided, so a test reads it with plain durations.
+/// The row cap's verdict: a row that has run for its whole cap, counted from its start, is ended. The one place the cap is decided, so a test reads it with plain durations.
 fn row_cap_verdict(active_for: Duration, cap: Duration) -> Option<Stuck> {
     (active_for >= cap).then(|| Stuck {
         guard: ROW_CAP_GUARD.into(),
         reason: format!("the row ran its whole cap of {} s", cap.as_secs()),
         quiet: active_for,
     })
-}
-
-/// What the row's children say about their queue, with the wait of a child that is gone closed at the moment it was first seen gone
-/// (`seen_gone`, shared by every reader of the row): a child killed before it was admitted never writes `done`, so without this its
-/// `queued` line keeps the row waiting for ever. Only the OS saying "no such process" counts; unknown keeps waiting (ER-33).
-fn read_queue(path: &Path, seen_gone: &Mutex<BTreeMap<String, u64>>) -> Option<paddock_throttle::status::Summary> {
-    let mut s = paddock_throttle::status::read(path)?;
-    if let Ok(mut seen) = seen_gone.lock() {
-        s.close_gone(
-            // conformance: pid-liveness — only `Gone` closes a wait, so a reused pid (or an unreadable table) keeps the row waiting, the safe side
-            &|pid| paddock_proc::presence(pid) == paddock_proc::Presence::Gone,
-            &mut seen,
-            unix_ms(),
-        );
-    }
-    Some(s)
-}
-
-/// Milliseconds since the Unix epoch: the clock the status file's `at_ms` is on.
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Seconds since the Unix epoch.
@@ -1865,16 +1565,7 @@ pub struct BuildLock {
     held: Option<paddock_env::held_lock::HeldLock>,
 }
 
-impl BuildLock {
-    /// Writes the holder's record again with `now` as its start: called when the step's heavy slot is taken, so the cap a waiter
-    /// counts is the one the step runs under, from when it runs and not from when it took the folder (it may have queued for the
-    /// slot for longer than the cap).
-    fn restamp(&self, id: &str, now: u64) {
-        if let Some(lock) = &self.held {
-            write_holder_record_or_say(lock.file(), id, now);
-        }
-    }
-}
+impl BuildLock {}
 
 impl RealExec {
     /// The lock file of a build folder: in the state folder beside the gate logs, so every push of this checkout names the same file
@@ -1885,8 +1576,7 @@ impl RealExec {
             .join(format!("{}.lock", log_name(&self.root.join(dir).to_string_lossy())))
     }
 
-    /// Takes the lock of build folder `dir` for step `id`, waiting while another run holds it (the wait is queue time, never run
-    /// time: [`Slot::Queued`]). The holder writes who it is and when it took the lock into the file, and the waiter judges the wait
+    /// Takes the lock of build folder `dir` for step `id`, waiting while another run holds it (the wait is never run time). The holder writes who it is and when it took the lock into the file, and the waiter judges the wait
     /// like every other wait of the gate ([`paddock_proc::queue_stall`]): a holder inside its own row cap is progress, a new holder is
     /// progress, and the same holder past its cap for `stall` ends the wait. `Ok` carries the lock and how long it waited; `Err` how
     /// long it waited before giving up (a stall, or the person stopped the push).
@@ -1913,7 +1603,6 @@ impl RealExec {
                     let waited = began.elapsed();
                     if said {
                         eprintln!("pre-push: the build folder {dir} is free after {:.1} s", waited.as_secs_f64());
-                        self.set_slot(Slot::Unknown);
                     }
                     write_holder_record_or_say(lock.file(), id, unix_now());
                     return Ok((BuildLock { held: Some(lock) }, if said { waited } else { Duration::ZERO }));
@@ -1924,13 +1613,11 @@ impl RealExec {
             }
             if !said {
                 said = true;
-                eprintln!("pre-push: the build folder {dir} is in use by another run; waiting for it before taking a heavy slot (ER-43)");
-                self.set_slot(Slot::Queued { since: began });
+                eprintln!("pre-push: the build folder {dir} is in use by another run; waiting for it before the step starts");
             }
             let view = build_holder_view(&std::fs::read_to_string(&path).unwrap_or_default(), unix_now(), ROW_CAP + CAP_GRACE);
             let quiet = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
             if clock.observe(&view, quiet).is_some() || self.stop.load(Ordering::SeqCst) {
-                self.set_slot(Slot::Unknown);
                 return Err(began.elapsed());
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -1956,22 +1643,16 @@ impl RealExec {
     }
 
     /// Shows a running step to its watch once per [`WATCH_POLL`] until it ends; a `Some` verdict ends the step's whole process tree
-    /// through `paddock_proc` (by identity, rule 53) and is left in `stuck`. A step is shown only while it runs: not while it queues
-    /// for the slot (ER-43; our `throttle` is known to hold the slot from [`Slot::Taken`]), and a heavy step through another `throttle`
-    /// (no lock line, so no way to tell a queue from a run) is not watched, the row cap ends it.
+    /// through `paddock_proc` (by identity, rule 53) and is left in `stuck`.
     #[allow(clippy::too_many_arguments)]
     fn watch_step(
         &self,
         mut w: Option<Box<dyn StepWatch>>,
         log: &Path,
-        queue: Option<&Path>,
-        seen_gone: &Mutex<BTreeMap<String, u64>>,
         root: &Mutex<Option<paddock_proc::ProcessId>>,
         done: &AtomicBool,
         stuck: &Mutex<Option<Stuck>>,
         began: Instant,
-        ours: bool,
-        heavy: bool,
         progress: Progress,
     ) -> Option<Box<dyn StepWatch>> {
         let mut counter = Counter::new(progress);
@@ -1982,29 +1663,16 @@ impl RealExec {
                 continue;
             }
             last_check = Instant::now();
-            let active_since = active_since(ours, heavy, self.slot(), began);
-            let (Some((since, judged)), Some(id)) = (active_since, root.lock().ok().and_then(|r| *r)) else {
+            let Some(id) = root.lock().ok().and_then(|r| *r) else {
                 continue;
             };
-            if judged {
-                counter.read_new(log);
-            }
+            counter.read_new(log);
             let tail = crate::ci_tool::read_tail(log, 4096);
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
             let now = Instant::now();
-            // What the row's children say about their queue ([`paddock_throttle::status`]): time queued for a slot is waiting for others,
-            // never run time (the row cap does not count it) and never silence (the watch does not judge it). A file that cannot be
-            // read says nothing: no step is taken to wait (ER-33).
-            let queued = queue.and_then(|q| read_queue(q, seen_gone));
-            let queued_for = queued
-                .as_ref()
-                .map_or(Duration::ZERO, |s| Duration::from_secs_f64(s.queued_secs(unix_ms())));
-            let waiting_on_slot = queued.as_ref().is_some_and(|s| s.is_waiting());
-            let active_for = now.saturating_duration_since(since).saturating_sub(queued_for);
+            let active_for = now.saturating_duration_since(began);
             let verdict = if let Some(over) = row_cap_verdict(active_for, self.row_cap) {
                 Some(over)
-            } else if !judged {
-                None
             } else {
                 w.as_mut().and_then(|w| {
                     w.check(&Observation {
@@ -2016,11 +1684,7 @@ impl RealExec {
                         units: counter.units().0,
                         compiled: counter.units().1,
                         last_event: counter.last_event(),
-                        waiting_on: if waiting_on_slot {
-                            Some("a throttle slot")
-                        } else {
-                            counter.waiting_on()
-                        },
+                        waiting_on: counter.waiting_on(),
                         cpu: paddock_proc::tree_cpu_time(id),
                         root: id,
                     })
@@ -2168,61 +1832,6 @@ mod tests {
         );
     }
 
-    /// An executor whose heavy step got no slot: `throttle` exited 79 and its log says who held the slot.
-    struct NoSlot {
-        log: PathBuf,
-    }
-
-    impl Exec for NoSlot {
-        fn has_tool(&self, _: &str) -> bool {
-            true
-        }
-        fn run(&self, _: &Gate, _: Limits) -> Result<Done, String> {
-            Ok(Done {
-                success: false,
-                how: "queue limit: no slot taken in time".into(),
-                tail: String::new(),
-                log: Some(self.log.display().to_string()),
-                timing: Some(Timing { queued: 1800.0, ran: 0.0 }),
-                ending: Ending::QueueLimit,
-            })
-        }
-    }
-
-    #[test]
-    fn a_step_that_got_no_slot_says_who_it_queued_behind() {
-        let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("g.log");
-        std::fs::write(&log, "pre-push waiting: the lock is held by agent-7 (pid 41) for 31 min\n").unwrap();
-        let Planned::Run(g) = gate_row("clippy a", true) else {
-            unreachable!()
-        };
-        let limits = Limits {
-            stall: Duration::from_secs(1800),
-        };
-        let row = decide_with(&g, &NoSlot { log }, limits, &test_subject(), &mut |_| {});
-        assert!(
-            row.reason().starts_with("queue stalled, held by agent-7 (pid 41)") && row.reason().contains("queued 1800.0 s"),
-            "{}",
-            row.reason()
-        );
-        // Without a holder in the log the reason still says the queue time, and does not invent one.
-        let row = decide_with(
-            &g,
-            &NoSlot {
-                log: d.path().join("none.log"),
-            },
-            limits,
-            &test_subject(),
-            &mut |_| {},
-        );
-        assert!(
-            row.reason().contains("queued 1800.0 s") && row.reason().starts_with("queue stalled, held by nobody named"),
-            "{}",
-            row.reason()
-        );
-    }
-
     /// The build folder's holder is read from its record: live while inside the row cap, unknown (not live, no holder) for an empty or
     /// unreadable record, and not live past the cap.
     #[test]
@@ -2242,36 +1851,6 @@ mod tests {
             let v = build_holder_view(none, 5000, cap);
             assert!(!v.live && v.holders.is_empty(), "{none:?}: {v:?}");
         }
-    }
-
-    /// P2 of the re-review: the holder's stamp is when it started to RUN, not when it took the folder. A holder that waited 70 minutes in
-    /// heavy's queue after taking the build folder is not past its cap when its heavy slot is taken: the record is written again then.
-    #[test]
-    fn a_holder_that_waited_in_heavys_queue_is_stamped_again_when_its_slot_is_taken() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("f.lock");
-        let file = lock_file_options().open(&path).unwrap();
-        let t0 = 1_000_000u64;
-        write_holder_record(&file, "clippy a", t0).unwrap();
-        let cap = ROW_CAP + CAP_GRACE;
-        let later = t0 + 70 * 60;
-        // Read with no lock held: on Windows a lock (LockFileEx) also keeps other handles from reading the file (error 33).
-        let before = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later, cap);
-        assert!(
-            !before.live,
-            "stamped at the folder lock, 70 minutes old: past the cap, the bug: {before:?}"
-        );
-        let held = BuildLock {
-            held: Some(
-                paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive)
-                    .unwrap()
-                    .expect("free"),
-            ),
-        };
-        held.restamp("clippy a", later);
-        drop(held);
-        let after = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later + 60, cap);
-        assert!(after.live && after.holders.len() == 1, "stamped when its slot was taken: {after:?}");
     }
 
     /// The Windows cause of the restamp test's failure: an append-only handle may not shorten the file there, so the second record
@@ -2302,69 +1881,6 @@ mod tests {
         );
     }
 
-    /// The wait for the slot is a state of its own in the log: the time so far, the holder, and that it is not run time.
-    #[test]
-    fn the_waiting_line_names_the_time_waited_and_the_holder() {
-        let log = "throttle: pre-push-1-2 waiting 60s: queued, position 3 of 4, behind agent-7\nthrottle: pre-push-1-2 waiting 125s: queued, position 2 of 4, behind agent-7\n";
-        assert_eq!(wait_status(log).as_deref(), Some("queued, position 2 of 4, behind agent-7"));
-        assert_eq!(wait_status("compiling x\n"), None);
-        let line = waiting_line(
-            "clippy a",
-            Duration::from_secs(125),
-            wait_status(log).as_deref(),
-            Duration::from_secs(1800),
-        );
-        assert!(
-            line.contains("clippy a")
-                && line.contains("125 s so far")
-                && line.contains("position 2 of 4, behind agent-7")
-                && line.contains("not run time"),
-            "{line}"
-        );
-        assert!(waiting_line("x", Duration::ZERO, None, QUEUE_STALL).contains("has not said who holds it yet"));
-    }
-
-    /// The row cap counts only run time: a step that queued for hours and then ran 10 s is nowhere near it, a step still waiting is
-    /// not judged at all, and one that has run its whole cap is over it. No sleeps: the instants are made up.
-    #[test]
-    fn the_row_cap_counts_from_the_slot_taken_never_from_the_wait() {
-        let t0 = Instant::now();
-        let taken = t0 + Duration::from_secs(7200);
-        // Two hours queued, taken, 10 s later: far under the cap.
-        let (since, _) = active_since(true, true, Slot::Taken { since: t0, at: taken }, t0).unwrap();
-        assert_eq!(taken.saturating_duration_since(since), Duration::ZERO);
-        assert!(row_cap_verdict((taken + Duration::from_secs(10)).saturating_duration_since(since), ROW_CAP).is_none());
-        // Still queued: not judged by the cap at all, however long.
-        assert_eq!(active_since(true, true, Slot::Queued { since: t0 }, t0), None);
-        // A row that has run its whole cap is over it, and says so.
-        let over = row_cap_verdict(ROW_CAP, ROW_CAP).expect("a row at its cap is over it");
-        assert_eq!(over.guard, ROW_CAP_GUARD);
-        assert!(row_cap_verdict(ROW_CAP - Duration::from_secs(1), ROW_CAP).is_none());
-    }
-
-    fn gate_row(id: &str, heavy: bool) -> Planned {
-        Planned::Run(Gate {
-            id: id.into(),
-            cwd: String::new(),
-            program: "true".into(),
-            args: vec![],
-            env: Vec::new(),
-            heavy,
-            need: Need::Nothing,
-            rank: 1,
-            next: String::new(),
-            workspaces: Vec::new(),
-            notice: None,
-            progress: crate::pre_push::progress::Progress::Lines,
-            build_dir: None,
-            ci_env: false,
-            children_queue: false,
-            reads_not_measured: false,
-            flaky: None,
-            remote: None,
-        })
-    }
-
     #[test]
     fn load_comes_out_of_both_uptime_formats() {
         assert_eq!(parse_load("16:09  up 17:24, 1 user, load averages: 21.92 22.50 17.34"), Some(21.92));
@@ -2379,36 +1895,17 @@ mod tests {
         use super::*;
         use crate::pre_push::gates::Gate;
 
-        const FAKE_HEAVY: &str = r#"
-lock="$1"; shift
-while ! mkdir "$lock" 2>/dev/null; do
-  echo "throttle: the lock is held by $(cat "$lock/owner" 2>/dev/null || echo other) (pid 1) for 0m" >&2
-  sleep 0.1
-done
-echo "pre-push holds the lock (pid $$) at now, waited 0s" >&2
-echo "$$" > "$lock/owner"
-"$@"; rc=$?
-rm -rf "$lock"
-exit $rc
-"#;
-
-        fn real(dir: &Path, lock: &Path) -> RealExec {
-            let script = dir.join("fake-throttle.sh");
-            std::fs::write(&script, FAKE_HEAVY).unwrap();
+        /// `env` stands for another program that is put before the command.
+        fn real(dir: &Path) -> RealExec {
             RealExec {
                 root: dir.to_path_buf(),
                 env: HashMap::from([
-                    (
-                        "PADDOCK_THROTTLE".to_string(),
-                        format!("sh {} {}", script.display(), lock.display()),
-                    ),
+                    ("PADDOCK_THROTTLE".to_string(), "env".to_string()),
                     ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
                 ]),
                 logs: dir.join("logs"),
                 stop: Arc::new(AtomicBool::new(false)),
                 built_throttle: Default::default(),
-                live_slot: Default::default(),
-                priority: false,
                 wrapper: crate::local_sccache::Lazy::off(),
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
@@ -2432,8 +1929,8 @@ exit $rc
                 notice: None,
                 progress: crate::pre_push::progress::Progress::Lines,
                 build_dir: None,
+                child_builds: false,
                 ci_env: false,
-                children_queue: false,
                 reads_not_measured: false,
                 flaky: None,
                 remote: None,
@@ -2449,7 +1946,7 @@ exit $rc
             assert!(why.contains("its own test binary") && why.contains(&me), "{why}");
             assert_eq!(harness_as_gate("/bin/true"), None);
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let g = Gate {
                 program: me,
                 args: vec!["gates".into(), "check".into()],
@@ -2468,7 +1965,7 @@ exit $rc
         #[test]
         fn a_finding_printed_before_a_long_table_is_in_the_failed_rows_output() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let cmd = "echo '::error file=conformance/src/checks/C999.mjs,line=1::C100 conformance C999 is run by no reachable, resolved CI line'; \
                        i=0; while [ $i -lt 14 ]; do echo \"| table row $i |\"; i=$((i+1)); done; exit 5";
             let g = Gate {
@@ -2486,7 +1983,7 @@ exit $rc
         #[test]
         fn a_rows_child_keeps_the_callers_account_and_never_a_token() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("lock"));
+            let mut ex = real(d.path());
             ex.env.insert("USER".into(), "someone".into());
             ex.env.insert("LOGNAME".into(), "someone".into());
             ex.env.insert("GITEA_TOKEN".into(), "secret".into());
@@ -2506,7 +2003,7 @@ exit $rc
         #[test]
         fn a_heavy_rows_child_gets_the_worktrees_test_temp_folder_as_tmpdir() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("lock"));
+            let mut ex = real(d.path());
             let tmp = d.path().join("test-tmp/wt-1");
             ex.test_tmp = Some(tmp.clone());
             ex.env.insert("TMPDIR".into(), "/callers/tmp".into());
@@ -2527,7 +2024,7 @@ exit $rc
         #[test]
         fn a_ci_test_rows_child_has_cis_job_environment_and_never_a_credential() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("lock"));
+            let mut ex = real(d.path());
             ex.env.insert("RUST_BACKTRACE".into(), "1".into());
             ex.env.insert("CI_ONLY_SETTING".into(), "on".into());
             ex.env.insert("GITEA_TOKEN".into(), "secret".into());
@@ -2557,7 +2054,7 @@ exit $rc
         #[test]
         fn a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("lock"));
+            let mut ex = real(d.path());
             ex.env.insert("THROTTLE_HELD".into(), "run1:4242".into());
             ex.env.insert("THROTTLE_OTHER".into(), "x".into());
             let pass = Gate {
@@ -2620,7 +2117,7 @@ exit $rc
         #[test]
         fn a_failed_nextest_row_names_its_failed_tests_and_first_panic() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ci-runs/nextest-r0-fail.log");
             // Forty lines after the run push the panic out of the 12-line tail.
             let cmd = format!(
@@ -2707,7 +2204,7 @@ exit $rc
         #[test]
         fn a_tests_row_with_a_test_that_recorded_not_measured_is_not_measured_and_never_passed() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let row = decide(
                 &tests_row("tests crates", &records("it::real_browser::opens")),
                 &ex,
@@ -2725,7 +2222,7 @@ exit $rc
         /// `command` as the host-test row of `ws`, on a machine whose test browser is `browser` (`None`: none was given).
         fn browser_row(ws: &str, command: &str, browser: Option<&str>) -> Row {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("lock"));
+            let mut ex = real(d.path());
             ex.env.remove(TEST_BROWSER_VAR);
             if let Some(b) = browser {
                 ex.env.insert(TEST_BROWSER_VAR.into(), b.into());
@@ -2794,7 +2291,7 @@ exit $rc
         #[test]
         fn a_tests_row_whose_tests_all_measured_stays_passed() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let row = decide(&tests_row("tests crates", "exit 0"), &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
             let other = Gate {
@@ -2812,7 +2309,7 @@ exit $rc
         #[test]
         fn a_stale_not_measured_file_from_an_earlier_run_is_not_read() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let g = tests_row("tests crates", "exit 0");
             let stale = ex.not_measured_file(&g).expect("a tests row has a file");
             std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
@@ -2824,7 +2321,7 @@ exit $rc
         #[test]
         fn an_unreadable_not_measured_file_is_not_measured() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let cmd = format!("rm -f \"${v}\"; mkdir \"${v}\"", v = paddock_env::not_measured::VAR);
             let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
             assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
@@ -2835,7 +2332,7 @@ exit $rc
         #[test]
         fn a_failed_tests_row_stays_failed_when_a_test_also_recorded_not_measured() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let cmd = format!("{}; exit 100", records("a::b").replace("; exit 0", ""));
             let row = decide(&tests_row("tests crates", &cmd), &ex, &test_subject());
             assert_eq!(row.kind(), Kind::Failed, "{}", row.reason());
@@ -2845,7 +2342,7 @@ exit $rc
         fn flaky_row(dir: &Path, log: &str, reach: Result<crate::ci_runs::green::Touched, String>) -> Row {
             let file = dir.join("nextest.log");
             std::fs::write(&file, log).unwrap();
-            let ex = real(dir, &dir.join("lock"));
+            let ex = real(dir);
             let g = Gate {
                 flaky: Some(Box::new(crate::pre_push::flaky::Grading {
                     workspace: "crates".into(),
@@ -2888,7 +2385,7 @@ exit $rc
                 r.data
             );
             // The positive control (ER-33): the same output with no grading on the row is the failure it was.
-            let ex = real(d.path(), &d.path().join("lock"));
+            let ex = real(d.path());
             let plain = tests_row(
                 "tests crates",
                 &format!("cat '{}' >&2; exit 100", d.path().join("nextest.log").display()),
@@ -2926,7 +2423,7 @@ exit $rc
         #[test]
         fn a_gate_with_a_very_long_id_still_gets_a_log() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("slot.lock"));
+            let ex = real(d.path());
             let ws = |tail: &str| {
                 (0..40)
                     .map(|i| format!("apps/some-long-workspace-{i}"))
@@ -2956,49 +2453,6 @@ exit $rc
                 "clippy-a-8985c681c020",
                 "a pinned name: the hash is part of the contract"
             );
-        }
-
-        #[test]
-        fn two_pushes_at_once_take_the_slot_in_turn() {
-            let d = tempfile::tempdir().unwrap();
-            let lock = d.path().join("slot.lock");
-            let ex = real(d.path(), &lock);
-            let trace = d.path().join("trace");
-            let cmd = |n: &str| format!("echo start-{n} >> {t}; sleep 1; echo end-{n} >> {t}", t = trace.display());
-            std::thread::scope(|s| {
-                for n in ["a", "b"] {
-                    let (ex, g) = (&ex, gate(&format!("clippy {n}"), &cmd(n)));
-                    s.spawn(move || assert!(decide(&g, ex, &test_subject()).kind() == Kind::Passed));
-                }
-            });
-            let lines: Vec<String> = std::fs::read_to_string(&trace).unwrap().lines().map(String::from).collect();
-            assert_eq!(lines.len(), 4, "{lines:?}");
-            // Never two starts in a row: the second waited for the first to end.
-            assert!(lines[0].starts_with("start-") && lines[1].starts_with("end-"), "{lines:?}");
-            assert_eq!(
-                lines[0].trim_start_matches("start-"),
-                lines[1].trim_start_matches("end-"),
-                "{lines:?}"
-            );
-        }
-
-        #[test]
-        fn a_slot_held_past_the_budget_is_not_measured_and_says_who_holds_it() {
-            let d = tempfile::tempdir().unwrap();
-            let lock = d.path().join("slot.lock");
-            std::fs::create_dir(&lock).unwrap();
-            std::fs::write(lock.join("owner"), "Bob").unwrap();
-            // The fake heavy is not ours: its queue cannot be told from its run, so the row cap counts from the start (2 s here).
-            let mut ex = real(d.path(), &lock);
-            ex.row_cap = Duration::from_secs(2);
-            let g = gate("clippy a", "echo never runs");
-            let r = decide(&g, &ex, &test_subject());
-            assert_eq!(
-                r.kind(),
-                Kind::NotMeasured,
-                "a slot that was never taken is not a pass or a failure: {r:?}"
-            );
-            assert!(r.reason().contains("waiting for the heavy slot, held by Bob"), "{}", r.reason());
         }
 
         fn git_in(d: &Path, args: &[&str]) {
@@ -3051,8 +2505,6 @@ exit $rc
                 logs: d.join("logs"),
                 stop: Arc::new(AtomicBool::new(false)),
                 built_throttle: Default::default(),
-                live_slot: Default::default(),
-                priority: false,
                 wrapper: crate::local_sccache::Lazy::off(),
                 watchdog: Arc::new(crate::pre_push::watchdog::Never),
                 row_cap: ROW_CAP,
@@ -3134,60 +2586,6 @@ exit $rc
             assert!(l.iter().all(|(k, _)| k != "THROTTLE_ROW"), "{l:?}");
         }
 
-        /// The live queue state ([`Exec::slot`], ADR 0102 amendment 2026-11-18): queued from the start of a step through our
-        /// heavy, taken when the step's log says heavy holds the slot FOR THIS STEP (its own agent name), unknown again when the
-        /// step is over. The built heavy is the fake of `repo_with_fake_cargo`; the gate's own command writes the line heavy writes
-        /// (with the name it reads from the fake's record of its arguments), between two waits for the test (files, bounded).
-        /// The log held a line of an earlier run before the step began, and another push's line arrives in it meanwhile: neither
-        /// is this step's.
-        #[test]
-        fn the_slot_is_queued_until_the_log_says_heavy_holds_the_lock_for_this_step() {
-            let d = tempfile::tempdir().unwrap();
-            let dir = d.path().display().to_string();
-            let wait = |f: &str| format!("n=0; while [ ! -f {dir}/{f} ] && [ $n -lt 400 ]; do n=$((n+1)); sleep 0.05; done");
-            let mine = format!("sed -n 's/.* \\(pre-push-[0-9]*-[0-9]*\\) -- .*/\\1/p' {dir}/heavy-calls | tail -1");
-            let command = format!(
-                ": > {dir}/queued; echo 'pre-push-999999-1 holds the lock (pid 5) at 00:00:00, waited 1s, load 1'; : > {dir}/foreign; {}; \
-                 echo \"$({mine}) holds the lock (pid 2) at 00:00:00, waited 5s, load 1\"; : > {dir}/taken; {}",
-                wait("go"),
-                wait("finish"),
-            );
-            let ex = repo_with_fake_cargo(d.path(), true);
-            // An earlier run's log of this very gate, with heavy's line in it.
-            std::fs::create_dir_all(&ex.logs).unwrap();
-            std::fs::write(
-                ex.logs.join(format!("{}.log", log_name("clippy a"))),
-                "pre-push holds the lock (pid 1) at 00:00:00, waited 0s, load 1\n",
-            )
-            .unwrap();
-            let seen = |f: &str| d.path().join(f).is_file();
-            let until = |what: &dyn Fn() -> bool| {
-                let t = Instant::now();
-                while !what() && t.elapsed() < Duration::from_secs(20) {
-                    std::thread::yield_now();
-                }
-                assert!(what(), "the step never got there");
-            };
-            assert_eq!(ex.slot(), Slot::Unknown, "no step in flight");
-            // heavy's build (and the cleanup's process scan, empty in a test: worktree::procs) happens once, here, before anything is observed: the state below is driven
-            // by the step's own log lines, not by how long a build or a scan took on a loaded machine (ER-12, ER-28).
-            ex.heavy_command().expect("the fake heavy is built and held");
-            std::thread::scope(|sc| {
-                let step = sc.spawn(|| decide(&gate("clippy a", &command), &ex, &test_subject()).kind());
-                until(&|| seen("foreign"));
-                assert!(
-                    matches!(ex.slot(), Slot::Queued { .. }),
-                    "neither the earlier run's line nor another push's is this step's: {:?}",
-                    ex.slot()
-                );
-                std::fs::write(d.path().join("go"), "").unwrap();
-                until(&|| matches!(ex.slot(), Slot::Taken { .. }));
-                std::fs::write(d.path().join("finish"), "").unwrap();
-                assert_eq!(step.join().unwrap(), Kind::Passed);
-            });
-            assert_eq!(ex.slot(), Slot::Unknown, "the step is over");
-        }
-
         /// A long push's log folder is never pruned under it: a folder whose owner (the pid that made it, with the time of the record)
         /// still runs stays, whatever its age; one whose owner is gone, or that has no owner file, is pruned beyond the newest `keep`.
         #[test]
@@ -3263,49 +2661,6 @@ exit $rc
             );
         }
 
-        #[test]
-        fn a_log_is_read_from_where_it_stopped_and_only_the_steps_own_line_counts() {
-            let d = tempfile::tempdir().unwrap();
-            let f = d.path().join("g.log");
-            let append = |t: &str| {
-                use std::io::Write;
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&f)
-                    .unwrap()
-                    .write_all(t.as_bytes())
-                    .unwrap();
-            };
-            let mut seen = LockSeen::new("pre-push-7-3");
-            assert!(!seen.seen(&f), "no file yet");
-            append("pre-push holds the lock (pid 1)\npre-push-7-30 holds the lock (pid 2)\n");
-            assert!(
-                !seen.seen(&f),
-                "another step's line, and a name that only starts like ours, are not ours"
-            );
-            // A line cut between two reads is found.
-            append("pre-push-7-3 hol");
-            assert!(!seen.seen(&f));
-            append("ds the lock (pid 4) at x\n");
-            assert!(seen.seen(&f));
-            // A step that started without a queue (user decision 584) has left the queue too; another step's line has not.
-            append("pre-push-8-1 starts at once (no queue)\n");
-            assert!(LockSeen::new("pre-push-8-1").seen(&f));
-            assert!(!LockSeen::new("pre-push-8-2").seen(&f), "control: another step's name");
-            // Only new bytes are read: a megabyte of output is read once, not at every poll.
-            let mut seen = LockSeen::new("pre-push-7-9");
-            append(&"x".repeat(200 * 1024));
-            while seen.pos < std::fs::metadata(&f).unwrap().len() {
-                let before = seen.pos;
-                assert!(!seen.seen(&f));
-                assert!(seen.pos > before && seen.pos - before <= 64 * 1024, "{} -> {}", before, seen.pos);
-            }
-            let at = seen.pos;
-            assert!(!seen.seen(&f));
-            assert_eq!(seen.pos, at, "nothing new: nothing read");
-        }
-
         /// The executor (`ci run`) starts cargo for a gate that is not cargo itself: when the gate hands it a build folder it compiles
         /// through the local sccache like a cargo gate does, and never gets the folder as a variable.
         #[test]
@@ -3333,17 +2688,6 @@ exit $rc
             );
         }
 
-        #[test]
-        fn a_landing_pushs_heavy_step_takes_the_priority_lane() {
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = repo_with_fake_cargo(d.path(), true);
-            ex.priority = true;
-            let g = gate("clippy a", "echo ran >> out.txt");
-            assert!(decide(&g, &ex, &test_subject()).kind() == Kind::Passed);
-            let calls = std::fs::read_to_string(d.path().join("heavy-calls")).unwrap();
-            assert!(calls.contains("run --high --queue-stall 1800 --run-max "), "{calls}");
-        }
-
         /// A long row carries throttle's hang detector with its measured limit; a short row does not.
         #[test]
         fn a_long_row_carries_the_hang_detector_and_a_short_one_does_not() {
@@ -3363,11 +2707,11 @@ exit $rc
             assert!(!lines[5].contains("--stall"), "{}", lines[5]);
         }
 
-        /// Without a queue throttle prints no `timing queued ..` line (user decision 584): the end is read from the typed end record the row's
+        /// The end is read from the typed end record the row's
         /// `THROTTLE_END_FILE` names (`paddock_throttle::capture::RunEnd`, written by the real tool: `tools/throttle` tests/it/no_queue.rs).
         /// The gate here writes it with the same writer. Controls: the same exit codes without a record are the row's own failure.
         #[test]
-        fn a_hung_or_capped_row_of_a_run_without_a_queue_is_read_from_the_end_record() {
+        fn a_hung_or_capped_row_is_read_from_the_end_record() {
             use paddock_throttle::capture::RunEnd;
             let d = tempfile::tempdir().unwrap();
             let ex = repo_with_fake_cargo(d.path(), true);
@@ -3393,7 +2737,7 @@ exit $rc
             assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
             assert!(r.reason().contains("timed out after 910 s of running"), "{}", r.reason());
             // A row that ran busy to a normal end (or failed with another code) is judged by its own exit, never as hung.
-            let busy = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 910.0 s'; exit 0");
+            let busy = gate("tests a", "exit 0");
             assert_eq!(decide(&busy, &ex, &test_subject()).kind(), Kind::Passed);
             // Controls: the row itself exits 81 or 80 and throttle wrote no record.
             for code in [81, 80] {
@@ -3414,10 +2758,9 @@ exit $rc
             assert!(decide(&g, &ex, &test_subject()).kind() == Kind::Passed);
             let calls = std::fs::read_to_string(d.path().join("heavy-calls")).unwrap();
             assert!(
-                calls.contains("run --queue-stall 1800 --run-max ") && calls.contains(" pre-push-") && calls.contains(" -- "),
+                calls.contains("run --run-max ") && calls.contains(" pre-push-") && calls.contains(" -- "),
                 "{calls}"
             );
-            assert!(!calls.contains("--high"), "a normal push does not take the priority lane: {calls}");
             assert!(d.path().join("out.txt").is_file(), "the gate's command ran under the built heavy");
             let cached: Vec<_> = std::fs::read_dir(d.path().join("home/bin")).unwrap().flatten().collect();
             assert!(
@@ -3434,8 +2777,6 @@ exit $rc
             std::fs::remove_file(d.path().join("fakebin/cargo")).unwrap();
             let ex2 = RealExec {
                 built_throttle: Default::default(),
-                live_slot: Default::default(),
-                priority: false,
                 wrapper: crate::local_sccache::Lazy::off(),
                 env: ex.env.clone(),
                 root: ex.root.clone(),
@@ -3456,17 +2797,14 @@ exit $rc
             let r = decide(&gate("clippy a", "true"), &ex, &test_subject());
             assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
             let reason = r.reason();
-            assert!(
-                reason.contains("unresolved import") && reason.contains("no heavy slot tool"),
-                "{reason}"
-            );
+            assert!(reason.contains("unresolved import") && reason.contains("no `throttle`"), "{reason}");
             assert!(r.next.contains("re-run"), "{}", r.next);
         }
 
         #[test]
         fn heavy_off_without_the_test_variable_is_an_override_and_not_measured() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             ex.env.insert("PADDOCK_THROTTLE".into(), "off".into());
             let r = decide(&gate("clippy a", "true"), &ex, &test_subject());
             assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
@@ -3533,7 +2871,7 @@ exit $rc
         #[test]
         fn a_step_the_watchdog_ends_is_not_measured_stuck_and_the_guard_is_named() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             let seen = Arc::new(Mutex::new(Vec::new()));
             ex.watchdog = Arc::new(Fires {
                 after: 2,
@@ -3566,7 +2904,7 @@ exit $rc
         #[test]
         fn a_step_whose_watch_stays_silent_runs_to_its_end_and_passes() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             let g = quiet_step(d.path(), 2);
             let r = decide(&g, &ex, &test_subject());
             assert_eq!((r.kind(), r.ended_by.clone()), (Kind::Passed, None), "{r:?}");
@@ -3611,7 +2949,7 @@ exit $rc
         fn a_step_that_shows_no_progress_for_the_gap_is_stuck_when_enforced_and_only_reported_otherwise() {
             use crate::pre_push::stall::Mode;
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             ex.watchdog = stall_dog(Mode::Enforce, 3, None);
             let g = json_step(d.path(), &[UNIT_LINE], 60);
             // No wall-time assertion (ER-12): the 60 s step would pass, so "not measured: stuck" is the proof it was stopped.
@@ -3625,7 +2963,7 @@ exit $rc
             assert!(r.ended_by.as_deref().is_some_and(|g| g.starts_with("progress watchdog")));
             // the report-only control: the same silence, a step that ends by itself after 8 s
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             ex.watchdog = stall_dog(Mode::ReportOnly, 3, None);
             let g = json_step(d.path(), &[UNIT_LINE], 8);
             let r = decide(&g, &ex, &test_subject());
@@ -3640,79 +2978,11 @@ exit $rc
         fn a_step_waiting_for_a_file_lock_is_not_stuck() {
             use crate::pre_push::stall::Mode;
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             ex.watchdog = stall_dog(Mode::Enforce, 3, None);
             let g = json_step(d.path(), &[UNIT_LINE, "    Blocking waiting for file lock on build directory"], 8);
             let r = decide(&g, &ex, &test_subject());
             assert_eq!((r.kind(), r.ended_by.clone()), (Kind::Passed, None), "{r:?}");
-        }
-
-        /// The step of a row whose `./dev` child queues for a slot of its own, as the status channel tells it (`paddock_throttle::status`):
-        /// the child says queued at once, waits `queued` seconds, then says admitted and done. `queues` false leaves the channel unused (a
-        /// child that is silent for its whole run, the positive control).
-        fn queueing_row(queued: u64, queues: bool) -> Gate {
-            use paddock_throttle::status::Event;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let id = "1-gen".to_string();
-            let line = |e: Event| format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"", e.line());
-            let cmd = if queues {
-                format!(
-                    "{}; sleep {queued}; {}; {}",
-                    line(Event::Queued {
-                        id: id.clone(),
-                        agent: "gen".into(),
-                        at_ms: now
-                    }),
-                    line(Event::Admitted {
-                        id: id.clone(),
-                        queued_secs: queued as f64,
-                        at_ms: now + queued * 1000
-                    }),
-                    line(Event::Done {
-                        id,
-                        ran_secs: 0.1,
-                        code: 0,
-                        at_ms: now + queued * 1000 + 100
-                    }),
-                )
-            } else {
-                format!("sleep {queued}")
-            };
-            Gate {
-                heavy: false,
-                children_queue: true,
-                ..gate("goldens", &cmd)
-            }
-        }
-
-        /// The class (queue time counted as run time, ER-21): a row whose child is queued for a slot is waiting, never stuck, even when it
-        /// is silent for longer than the watchdog's gap, and its queue seconds are reported apart from its run seconds. The positive
-        /// control (ER-33) is the same silence with no queue event: stuck. Without the channel the first was stopped as stuck after 313 s
-        /// of "no unit finished", 0.1 s of CPU, while its build took 12 to 23 s.
-        #[test]
-        fn a_row_whose_child_is_queued_for_a_slot_is_waiting_not_stuck_and_its_queue_is_reported_apart() {
-            use crate::pre_push::stall::Mode;
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
-            ex.watchdog = stall_dog(Mode::Enforce, 3, None);
-            let limits = Limits {
-                stall: Duration::from_secs(60),
-            };
-            let done = ex.run(&queueing_row(7, true), limits).unwrap();
-            assert!(
-                done.success && !matches!(done.ending, Ending::Stuck { .. }),
-                "waiting for a slot is not a stall: {:?}",
-                done.how
-            );
-            let t = done.timing.expect("a row whose child queued has its queue and run time apart");
-            assert_eq!(t.queued, 7.0, "{t:?}");
-            assert!(t.ran >= 0.0 && t.ran < 60.0, "{t:?}");
-            // the positive control: the same silence with no queue event is a stall
-            let r = decide(&queueing_row(60, false), &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::NotMeasured, "a silent child is still caught: {r:?}");
-            assert!(r.reason().starts_with("stuck:"), "{}", r.reason());
         }
 
         /// ER-33: a `./dev` child (`gen check`) that exits 6 says it did not look (a generator NOT MEASURED), which is not a finding in
@@ -3721,11 +2991,11 @@ exit $rc
         #[test]
         fn a_dev_child_that_exits_6_is_not_measured_not_failed() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("l"));
+            let ex = real(d.path());
             let said = "echo '::error::gen wire: NOT MEASURED: the build phase failed (link)' >&2";
             let child = |code: u8, queues: bool| Gate {
                 heavy: false,
-                children_queue: queues,
+                child_builds: queues,
                 ..gate("goldens", &format!("{said}; exit {code}"))
             };
             let r = decide(&child(6, true), &ex, &test_subject());
@@ -3747,158 +3017,12 @@ exit $rc
             );
         }
 
-        /// The row cap counts run time: a child that queued for longer than the cap and then ran is not cut by it (the control, with no
-        /// queue event, is).
-        #[test]
-        fn the_row_cap_does_not_count_the_time_a_rows_child_queued() {
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
-            ex.row_cap = Duration::from_secs(3);
-            let r = decide(&queueing_row(6, true), &ex, &test_subject());
-            assert_eq!(r.kind(), Kind::Passed, "queue time is not run time: {r:?}");
-            let r = decide(&queueing_row(60, false), &ex, &test_subject());
-            assert_eq!(
-                r.kind(),
-                Kind::NotMeasured,
-                "the control: the same time with no queue is over the cap: {r:?}"
-            );
-        }
-
-        /// A row whose queued child was killed before it was admitted: the status file keeps its `queued` line for ever (the child could
-        /// not write `done`), the row's shell goes on with other silent work. Live-loss repro (case 4, reviewed ADR NEW-owned-records
-        /// rev. 2): `Summary` counts that wait up to now, so the row's run time (`elapsed - queued`) stays at zero and the row cap
-        /// never ends it. The id is `<pid>-<agent>` of a pid that is not running; the control above (`queued_for` really waiting)
-        /// is unchanged. No wall-time assertion (ER-12): the step ends by itself after 8 s, so "passed" is the proof it was not ended.
-        #[test]
-        fn a_row_cap_ends_a_row_whose_queued_child_was_killed_before_it_was_admitted() {
-            use paddock_throttle::status::Event;
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
-            ex.row_cap = Duration::from_secs(3);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |t| t.as_millis() as u64);
-            let queued = Event::Queued {
-                id: "4294967294-gen".into(),
-                agent: "gen".into(),
-                at_ms: now,
-            };
-            let cmd = format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"; sleep 8", queued.line());
-            let row = Gate {
-                heavy: false,
-                children_queue: true,
-                ..gate("goldens", &cmd)
-            };
-            let r = decide(&row, &ex, &test_subject());
-            assert_eq!(
-                r.kind(),
-                Kind::NotMeasured,
-                "the row cap never ended a row whose only queued child is dead: {r:?}"
-            );
-        }
-
-        /// The same dead queued child and the progress watchdog: the row is silent, but `is_waiting` says it waits for "a throttle
-        /// slot", so the stall guard never judges it. Repro of case 4's second half.
-        #[test]
-        fn the_stall_watch_judges_a_row_whose_queued_child_was_killed_before_it_was_admitted() {
-            use crate::pre_push::stall::Mode;
-            use paddock_throttle::status::Event;
-            let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
-            ex.watchdog = stall_dog(Mode::Enforce, 3, None);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |t| t.as_millis() as u64);
-            let queued = Event::Queued {
-                id: "4294967294-gen".into(),
-                agent: "gen".into(),
-                at_ms: now,
-            };
-            let cmd = format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"; sleep 8", queued.line());
-            let row = Gate {
-                heavy: false,
-                children_queue: true,
-                ..gate("goldens", &cmd)
-            };
-            let r = decide(&row, &ex, &test_subject());
-            assert_eq!(
-                r.kind(),
-                Kind::NotMeasured,
-                "the stall watch never judged a silent row whose queued child is dead: {r:?}"
-            );
-        }
-
-        /// The same dead queued child: its wait is queue time only up to the moment the watcher first saw it gone; the rest of the row is
-        /// run time. Before the fix the whole row counted as queued (`ran` stayed at 0). No wall-time assertion (ER-12): the row ends by
-        /// itself after 4 s, the watcher polls once a second, so the first sight falls inside it.
-        #[test]
-        fn the_reported_run_time_excludes_only_the_wait_up_to_first_sight() {
-            use paddock_throttle::status::Event;
-            let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("l"));
-            let queued = Event::Queued {
-                id: "4294967294-gen".into(),
-                agent: "gen".into(),
-                at_ms: unix_ms(),
-            };
-            let cmd = format!("printf '%s\\n' '{}' >> \"$THROTTLE_STATUS_FILE\"; sleep 4", queued.line());
-            let row = Gate {
-                heavy: false,
-                children_queue: true,
-                ..gate("goldens", &cmd)
-            };
-            let done = ex
-                .run(
-                    &row,
-                    Limits {
-                        stall: Duration::from_secs(60),
-                    },
-                )
-                .unwrap();
-            let t = done.timing.expect("a row whose child queued has its queue and run time apart");
-            assert!(t.queued > 0.0, "the wait up to first sight is queue time: {t:?}");
-            assert!(
-                t.ran > 0.0,
-                "the time after the child was seen gone is run time, not queue time: {t:?}"
-            );
-        }
-
-        /// Only a row whose child may queue is given the status file, and a heavy row never is (it holds the slot and its children run
-        /// inside it): the variable names a file in the run's log folder, fresh for the row.
-        #[test]
-        fn only_a_row_whose_child_may_queue_gets_a_status_file() {
-            let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("l"));
-            let limits = Limits {
-                stall: Duration::from_secs(60),
-            };
-            let log = d.path().join("g.log");
-            let var = |g: &Gate| {
-                ex.call(g, limits, &log, "pre-push-1-1")
-                    .child_env(&ex.env)
-                    .into_iter()
-                    .find(|(k, _)| k == paddock_throttle::status::STATUS_FILE_VAR)
-                    .map(|(_, v)| v)
-            };
-            let path = var(&queueing_row(1, true)).expect("a row whose child may queue gets the variable");
-            assert!(
-                path.starts_with(&*ex.logs.to_string_lossy()) && path.ends_with(".queue.jsonl"),
-                "{path}"
-            );
-            assert_eq!(var(&gate("fmt a", "true")), None, "a heavy row gets none");
-            let light = Gate {
-                heavy: false,
-                ..gate("gates-register", "true")
-            };
-            assert_eq!(var(&light), None, "a row with no queueing child gets none");
-        }
-
         /// A finished step is written to the history, cold or warm by its build folder.
         #[test]
         fn a_finished_step_is_recorded_in_the_history_cold_or_warm() {
             use crate::pre_push::stall::Mode;
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             let h = d.path().join("step-history.jsonl");
             ex.watchdog = stall_dog(Mode::ReportOnly, 900, Some(&h));
             // a step shorter than one look (a second) is never watched and so leaves no record: this one lasts two
@@ -3916,14 +3040,12 @@ exit $rc
             );
         }
 
-        /// The side finding of the research note (ER-43): a row waits for its build folder BEFORE it takes a heavy slot. With the folder
-        /// held by another run, the step is not measured at the queue allowance (it never started), the heavy slot was never taken
-        /// meanwhile, and once the folder is free the same step passes.
+        /// With the build folder held by another run the step is not measured at the allowance (it never started), and once the folder is
+        /// free the same step passes.
         #[test]
-        fn a_row_waits_for_its_build_folder_outside_the_heavy_slot() {
+        fn a_row_waits_for_its_build_folder_before_it_starts() {
             let d = tempfile::tempdir().unwrap();
-            let slot = d.path().join("l");
-            let ex = real(d.path(), &slot);
+            let ex = real(d.path());
             let mut g = gate("clippy a", "true");
             g.build_dir = Some("tgt/a".into());
             let lock_path = ex.build_lock_path("tgt/a");
@@ -3936,7 +3058,6 @@ exit $rc
             let r = decide_with(&g, &ex, limits, &test_subject(), &mut |_| {});
             assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
             assert!(r.reason().contains("build folder is in use"), "{}", r.reason());
-            assert!(!slot.exists(), "no heavy slot was taken while the folder was busy");
             drop(other);
             let r = decide_with(&g, &ex, limits, &test_subject(), &mut |_| {});
             assert_eq!(r.kind(), Kind::Passed, "the control: free folder, same step: {r:?}");
@@ -3949,7 +3070,7 @@ exit $rc
         #[test]
         fn two_rows_of_one_folder_take_turns_and_the_waiting_one_is_not_ended() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("l"));
+            let ex = real(d.path());
             // Each row works (prints) for about 3 s, longer than the 2 s stall window, so whichever goes second waits that long.
             let working = "i=0; while [ $i -lt 3 ]; do echo step $i; sleep 1; i=$((i+1)); done";
             let mut first = gate("clippy a", working);
@@ -3978,7 +3099,7 @@ exit $rc
         #[test]
         fn a_row_is_bounded_only_by_its_own_cap() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("l"));
+            let ex = real(d.path());
             let g = quiet_step(d.path(), 6);
             let r = decide(&g, &ex, &test_subject());
             assert_eq!(r.kind(), Kind::Passed, "{r:?}");
@@ -3999,7 +3120,7 @@ exit $rc
                 (stuck, true, Some("fake")),
                 (Ending::RowCap, true, Some("row cap")),
                 (Ending::Cancelled, true, None),
-                (Ending::QueueLimit, false, None),
+                (Ending::FolderInUse, false, None),
                 (Ending::OutputCap, true, None),
                 (Ending::Hung, true, Some("hang detector")),
             ];
@@ -4009,7 +3130,6 @@ exit $rc
             }
             assert_eq!(Ending::from_how("timed out after 5 s"), Ending::RowCap);
             assert_eq!(Ending::from_how("cancelled"), Ending::Cancelled);
-            assert_eq!(Ending::from_how("queue limit: no slot"), Ending::QueueLimit);
             assert_eq!(Ending::from_how("exit 101"), Ending::Exited);
         }
 
@@ -4017,7 +3137,7 @@ exit $rc
         #[test]
         fn the_build_folder_locks_live_under_the_given_state_folder() {
             let d = tempfile::tempdir().unwrap();
-            let ex = real(d.path(), &d.path().join("l"));
+            let ex = real(d.path());
             let p = ex.build_lock_path("tgt/a");
             assert!(p.starts_with(d.path().join("state").join("build-locks")), "{}", p.display());
             assert_ne!(p, ex.build_lock_path("tgt/b"), "one file per folder");
@@ -4029,7 +3149,7 @@ exit $rc
         #[test]
         fn a_step_still_running_at_the_row_cap_is_not_measured_and_names_it() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             ex.row_cap = Duration::from_secs(2);
             let g = quiet_step(d.path(), 60);
             // No wall-time assertion (ER-12): the 60 s step would pass, so "not measured, ended by the row cap" is the proof.
@@ -4042,36 +3162,6 @@ exit $rc
                 .flatten()
                 .any(|f| f.file_name().to_string_lossy().ends_with(".stacks.txt"));
             assert!(stacks, "the stacks were written before the tree was ended");
-        }
-
-        /// Queue time is never judged (ER-43): a step queued for our slot is not shown to its watch; a running one is, from the moment it
-        /// took the slot. A step through another `throttle` (no lock line to tell a queue from a run) has its row cap counted from its start
-        /// and is not judged.
-        #[test]
-        fn only_a_running_step_is_shown_to_its_watch() {
-            let t0 = Instant::now();
-            let at = t0 + Duration::from_secs(40);
-            assert_eq!(
-                active_since(true, true, Slot::Queued { since: t0 }, t0),
-                None,
-                "queued behind others"
-            );
-            assert_eq!(active_since(true, true, Slot::Unknown, t0), None);
-            assert_eq!(
-                active_since(true, true, Slot::Taken { since: t0, at }, t0),
-                Some((at, true)),
-                "the queue is not run time"
-            );
-            assert_eq!(
-                active_since(false, true, Slot::Unknown, t0),
-                Some((t0, false)),
-                "another throttle: capped from the start, never judged"
-            );
-            assert_eq!(
-                active_since(false, false, Slot::Unknown, t0),
-                Some((t0, true)),
-                "a step with no slot runs from its start"
-            );
         }
 
         #[test]
@@ -4123,29 +3213,6 @@ exit $rc
             assert!(one.is_err() && bad.built_throttle.get().is_some(), "{one:?}");
         }
 
-        /// Review (d): the outer limits of a step leave the monitor room to write the stacks (their own bound plus 15 s) before they
-        /// would end the tree themselves.
-        /// The class (queue time counted as run time, ER-21), the process-timeout half: the outer timeout of a row whose child queues
-        /// leaves room for the queue (the row cap is the monitor's, from the run time), and a row that cannot queue is still bounded
-        /// by its own limit from its start (the control).
-        #[test]
-        fn the_process_timeout_of_a_row_whose_child_queues_does_not_count_the_queue() {
-            let own = own_run_limit(&gate("x", "true"));
-            assert!(
-                process_timeout(own, own, false, true) >= own + WAIT_BACKSTOP,
-                "a row whose child queues for hours must not be ended by the process timeout at its cap"
-            );
-            assert_eq!(
-                process_timeout(own, own, false, false),
-                own,
-                "a row that cannot queue is bounded from its start"
-            );
-            assert_eq!(
-                process_timeout(own, own, true, false),
-                own + WAIT_BACKSTOP + Duration::from_secs(60)
-            );
-        }
-
         #[test]
         fn the_grace_beyond_the_row_cap_outlasts_the_stack_capture() {
             assert!(
@@ -4158,7 +3225,7 @@ exit $rc
         #[test]
         fn heavy_off_still_runs_without_the_slot_for_hermetic_tests() {
             let d = tempfile::tempdir().unwrap();
-            let mut ex = real(d.path(), &d.path().join("l"));
+            let mut ex = real(d.path());
             ex.env.insert("PADDOCK_THROTTLE".into(), "off".into());
             ex.env.insert(crate::throttle::TEST_THROTTLE_OFF.into(), "1".into());
             ex.env.insert("PATH".into(), "/usr/bin:/bin".into());

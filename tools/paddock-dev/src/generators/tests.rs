@@ -361,7 +361,6 @@ fn the_limit_follows_the_cost_class() {
 mod real {
     use super::super::registry::Cost;
     use super::super::run::{Ran, Real, Runner, Spec, ran_from};
-    use crate::priority::Priority;
     use paddock_testkit::{Actions, Exec, StandIn};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -513,23 +512,6 @@ mod real {
     }
 
     #[test]
-    fn train_work_asks_throttle_for_the_priority_lane_and_normal_work_does_not() {
-        for (priority, want) in [(Priority::Train, true), (Priority::Normal, false)] {
-            let f = fixture(
-                Actions::new()
-                    .appends_with("{dir}/../throttle-args", "{args}\n")
-                    .execs(&Exec::call_arguments().after("--")),
-            );
-            let real = Real::with(&f.repo, recording_slot(&f), Vec::new()).with_priority(priority);
-            let ran = real.run(&f.repo, &argv(), Duration::from_secs(20), &spec());
-            assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
-            let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
-            assert_eq!(given.starts_with("run --high "), want, "{priority:?}: {given}");
-            assert!(given.contains(" gen -- cargo metadata"), "{given}");
-        }
-    }
-
-    #[test]
     fn a_fast_entry_skips_the_slot_but_gets_the_same_bounds_and_the_callers_job_count_wins() {
         let f = fixture(pass_through());
         let mut e = env(&f);
@@ -549,36 +531,6 @@ mod real {
         let c = calls(&f);
         assert!(c.contains("jobs=3") && c.contains("gen-check/") && c.contains("/root"), "{c}");
         assert_eq!(Cost::Fast.name(), "fast");
-    }
-
-    /// A run that `paddock_proc` ended at its limit, with what it wrote until then.
-    fn timed_out(stderr: &str) -> paddock_proc::Output {
-        paddock_proc::Output {
-            outcome: paddock_proc::Outcome::TimedOut,
-            stdout: Vec::new(),
-            stderr: stderr.as_bytes().to_vec(),
-            truncated: false,
-        }
-    }
-
-    #[test]
-    fn a_wait_for_the_slot_past_the_hang_guard_is_not_measured_and_names_the_holder() {
-        // On the run's output alone, not on a stand-in timed out by the clock: that test raced the stand-in's start against a 1 s
-        // limit and failed on a loaded runner when the line came after it (run 8546, job 44050; a stand-in that waits 1.5 s before
-        // the line reproduces it every time). paddock_proc's own tests show a run ended at its limit keeps what was written.
-        let held = timed_out("throttle: the lock is held by Bob (pid 12) for 3m, running: cargo test\n");
-        match ran_from(&held, true) {
-            Ran::SlotWait(who) => assert!(who.contains("Bob"), "{who}"),
-            other => panic!("{other:?}"),
-        }
-        // Positive controls: the same log from a fast entry, which never queues, and from a heavy that took the lock and ran the
-        // command, are plain timeouts; so is a heavy that wrote nothing before the limit.
-        assert_eq!(ran_from(&held, false), Ran::TimedOut);
-        let took = timed_out(
-            "throttle: the lock is held by Bob (pid 12) for 3m, running: cargo test\nthrottle: pre-push holds the lock (pid 9) at 10:00:00Z, waited 4s\n",
-        );
-        assert_eq!(ran_from(&took, true), Ran::TimedOut);
-        assert_eq!(ran_from(&timed_out(""), true), Ran::TimedOut);
     }
 
     #[test]
@@ -601,12 +553,9 @@ mod real {
         assert_eq!(ran, Ran::TimedOut);
     }
 
-    /// The hang guard is run time only (ER-12, ER-43): a heavy generator that queued for the slot longer than its guard and then ran
-    /// briefly passes. Seen on feat/charts-round-10: publish-dry-run waited 1850 s for the slot, ran 9 s and was NOT MEASURED, as the
-    /// guard was counted from the start of its wait. The guard goes to `throttle` as `--run-max`, which counts from the slot taken, and
-    /// the wait is bounded apart by `--queue-stall`.
+    /// The guard is throttle's to keep; the process bound is only its backstop, so a throttle that is slow to end does not make a timeout.
     #[test]
-    fn a_heavy_entry_that_queues_longer_than_its_guard_then_runs_briefly_passes() {
+    fn the_guard_of_a_heavy_entry_is_throttles_run_limit() {
         let f = fixture(
             Actions::new()
                 .appends_with("{dir}/../throttle-args", "{args}\n")
@@ -617,11 +566,7 @@ mod real {
         let ran = real.run(&f.repo, &argv(), Duration::from_secs(1), &spec());
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
-        let stall = crate::throttle::QUEUE_STALL.as_secs();
-        assert!(
-            given.contains(&format!("run --queue-stall {stall} --run-max 1 gen --")),
-            "the guard goes to throttle as its run limit and the wait gets its own bound: {given}"
-        );
+        assert!(given.contains("run --run-max 1 gen --"), "{given}");
     }
 
     /// The other side: a heavy generator that runs longer than its guard is ended by `throttle`'s run limit (exit 80) and is a timeout,
@@ -630,7 +575,6 @@ mod real {
     fn a_heavy_entry_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
         let f = fixture(
             Actions::new()
-                .stderr("throttle: gen holds the lock (pid 9) at 10:00:00Z, waited 0s")
                 .stderr("throttle: run limit: the command ran 1 s; ending it and everything it started")
                 .exit(80),
         );
@@ -645,21 +589,6 @@ mod real {
         };
         assert!(matches!(ran_from(&out, false), Ran::Exited { code: Some(80), .. }));
         assert_eq!(ran_from(&out, true), Ran::TimedOut);
-    }
-
-    /// A queue that made no progress ends throttle's wait (exit 79) before the command ran: not measured, naming who held the slot.
-    #[test]
-    fn a_stalled_queue_is_a_slot_wait_that_names_the_holder() {
-        let out = paddock_proc::Output {
-            outcome: paddock_proc::Outcome::Exited(exit_status(79)),
-            stdout: Vec::new(),
-            stderr: b"throttle: gen queue stalled: the queue made no progress for 1800 s (queued 1800.2 s, held by Bob (pid 12)), so the command never ran\n".to_vec(),
-            truncated: false,
-        };
-        match ran_from(&out, true) {
-            Ran::SlotWait(who) => assert!(who.contains("Bob"), "{who}"),
-            other => panic!("{other:?}"),
-        }
     }
 
     /// A wrapper that is not our `throttle` cannot tell its wait from its run, so the guard bounds it from its start (as before).
@@ -738,10 +667,10 @@ mod real {
     }
 
     #[test]
-    fn heavy_refusing_the_slot_is_not_the_checks_verdict() {
+    fn throttle_refusing_to_start_is_not_the_checks_verdict() {
         let f = fixture(
             Actions::new()
-                .stderr("throttle 0.1 (macos) exit 0x4b: the lock could not be taken. Next: x")
+                .stderr("throttle 0.1 (macos) exit 0x4b: the state folder is on a network volume. Next: x")
                 .exit(75),
         );
         let real = Real::with(&f.repo, env(&f), Vec::new());
@@ -755,7 +684,7 @@ mod real {
             },
         );
         assert!(
-            matches!(ran, Ran::Unavailable(ref w) if w.contains("throttle gave no slot")),
+            matches!(ran, Ran::Unavailable(ref w) if w.contains("throttle did not start it")),
             "{ran:?}"
         );
     }

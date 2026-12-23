@@ -171,7 +171,7 @@ fn tree_when_heavy_cannot_be_built_the_compiles_are_not_measured_exit_6_never_a_
     let (code, out, err) = dev_heavy(&path, &["--only", "clippy"], None, false);
     assert_eq!(code, 6, "{err}{out}");
     assert!(
-        out.contains("NOT MEASURED  clippy crates") && out.contains("no heavy slot tool"),
+        out.contains("NOT MEASURED  clippy crates") && out.contains("no `throttle`"),
         "{out}"
     );
     assert!(!out.contains("ok            clippy"), "{out}");

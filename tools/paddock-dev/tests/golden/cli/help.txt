@@ -8,7 +8,7 @@ Commands:
   ci                CI helpers
   port              Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it
   new               Scaffolding: every registration a new thing needs, written at once through each register's writer (user decision 400)
-  wait              Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
+  wait              Wait, with a limit, for a run of `throttle`, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
   throttle          Run a command through the machine-wide throttle slot (ER-24), found the way `check --pre-push` finds it; git hooks use it. `./dev heavy` is the old name: it still works and prints a one-line deprecation
   throttle-install  Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
   load              One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
@@ -556,7 +556,7 @@ Options:
       --keep-going           Run every line even after one failed (the exit code is then 1); the default stops at the first failure
       --list                 Print the lines of the phase, one per line with the folder they run in, and run nothing. The run's selection (`PADDOCK_PLAN_SELECTION`) does not narrow the list: it is what the contract declares
       --max-secs <MAX_SECS>  The most seconds one line may run before its process tree is ended [default: 10800]
-      --heavy                Put every line through the machine-wide heavy slot (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH
+      --heavy                Run every line through `throttle` (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH
       --kind <KIND>          What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other [default: other]
       --root <ROOT>          The repository root (default: the folder with a `.git` above the current one)
   -h, --help                 Print help
@@ -1384,13 +1384,12 @@ Options:
   -h, --help               Print help
 
 === wait
-Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
+Wait, with a limit, for a run of `throttle`, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
 
 Usage: dev wait [OPTIONS] --max <DURATION> <--plock <NAME>|--pid <PID>|--file <PATH>|--run <LOG>|--ci-run <ID>|--until <TIME>>
 
 Options:
       --json                 Write exactly one JSON object to standard output (errors included)
-      --plock <NAME>         Until the shared build queue reports `<name> done`
       --pid <PID>            Until this process exits (checked by pid and start time)
       --file <PATH>          Watch this file (with --line)
       --line <REGEX>         The regular expression a line of --file must match
@@ -1400,7 +1399,6 @@ Options:
       --max <DURATION>       The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends
       --interval <DURATION>  How often to look (default 2s; 15s for --ci-run)
       --include-past         Also accept a matching line that is already in the file (default: only lines written after the wait began)
-      --plock-log <PATH>     plock's activity log (default: PLOCK_DIR or <tmp>/claude-501, `pitcrew-lock-activity.log`)
       --server <SERVER>      The Gitea server for --ci-run [default: https://dev.decryptology.net]
       --repo <REPO>          The repository for --ci-run [default: decryp7/paddock]
   -h, --help                 Print help
@@ -1907,15 +1905,6 @@ Options:
 
       --cancel-ci-run <CANCEL_CI_RUN>
           With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed)
-
-      --priority <PRIORITY>
-          Who the heavy steps are for: `train` takes the priority lane of `throttle` (before normal waiters; [`crate::priority`]). A push to a train, `main` or a release tag takes it without this flag. Pass it for an integrator's `--member-gate` and `--set slow` runs
-
-          Possible values:
-          - normal: Waits its turn behind everything queued (the default)
-          - train:  Train or integrator work: goes before normal waiters
-          
-          [default: normal]
 
       --no-reuse
           Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch)
@@ -2838,8 +2827,8 @@ Usage: dev merge [OPTIONS] <COMMAND>
 
 Commands:
   check           Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
-  sync-member     Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --priority train --only <the sync rows of gate_rows.rs> --base <train>`, in the train lane of the queue); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
-  ready-check     Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
+  sync-member     Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --only <the sync rows of gate_rows.rs> --base <train>`); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
+  ready-check     Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
   member          Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
   reland          Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
   intake-reverts  Blocks (decision 932 of 2026-12-23): refuse when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::error::` per lost merge, exit 5 (6 when a range cannot be read); `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
@@ -2876,7 +2865,7 @@ Options:
   -h, --help                      Print help
 
 === merge sync-member
-Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --priority train --only <the sync rows of gate_rows.rs> --base <train>`, in the train lane of the queue); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
+Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --only <the sync rows of gate_rows.rs> --base <train>`); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
 
 Usage: dev merge sync-member [OPTIONS] <TRAIN>
 
@@ -2895,50 +2884,21 @@ Options:
   -h, --help                  Print help
 
 === merge ready-check
-Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
+Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
 
 Usage: dev merge ready-check [OPTIONS] [BRANCHES]...
 
 Arguments:
-  [BRANCHES]...
-          The queued branches (a local branch, else the remote's copy, as `merge member` finds it)
+  [BRANCHES]...  The queued branches (a local branch, else the remote's copy, as `merge member` finds it)
 
 Options:
-      --json
-          Write exactly one JSON object to standard output (errors included)
-
-      --list <FILE>
-          A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration folder works as it is
-
-      --base <BASE>
-          What the branches are merged into
-          
-          [default: origin/main]
-
-      --priority <PRIORITY>
-          Who the rows are for: `train` when an integrator runs it (the rows go before normal waiters in the queue; decision 386)
-
-          Possible values:
-          - normal: Waits its turn behind everything queued (the default)
-          - train:  Train or integrator work: goes before normal waiters
-          
-          [default: normal]
-
-      --max <DURATION>
-          The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends
-          
-          [default: 1h]
-
-      --trial-max <DURATION>
-          The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387)
-          
-          [default: 30m]
-
-      --root <ROOT>
-          The repository (default: the folder containing .git, found from the current folder)
-
-  -h, --help
-          Print help (see a summary with '-h')
+      --json                  Write exactly one JSON object to standard output (errors included)
+      --list <FILE>           A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration folder works as it is
+      --base <BASE>           What the branches are merged into [default: origin/main]
+      --max <DURATION>        The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends [default: 1h]
+      --trial-max <DURATION>  The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387) [default: 30m]
+      --root <ROOT>           The repository (default: the folder containing .git, found from the current folder)
+  -h, --help                  Print help
 
 === merge member
 Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
@@ -3082,37 +3042,13 @@ Run the checks of the generators a change touches (docs/generators.toml: the loc
 Usage: dev gen check [OPTIONS]
 
 Options:
-      --json
-          Write exactly one JSON object to standard output (errors included)
-
-      --root <ROOT>
-          The repository root (default: the folder containing .git, found from the current folder)
-
-      --all
-          Run every generator, not only those the change touches
-
-      --only <ONLY>
-          Run only these generator ids (comma-separated), whatever the change is
-
-      --files <FILES>
-          The changed paths (comma-separated), instead of asking git
-
-      --base <BASE>
-          The revision the change is measured against (its merge base with HEAD, working tree included)
-          
-          [default: origin/main]
-
-      --priority <PRIORITY>
-          `train` for an integrator's run: its heavy builds go before normal waiters in `throttle` (`throttle run --high`)
-
-          Possible values:
-          - normal: Waits its turn behind everything queued (the default)
-          - train:  Train or integrator work: goes before normal waiters
-          
-          [default: normal]
-
-  -h, --help
-          Print help (see a summary with '-h')
+      --json           Write exactly one JSON object to standard output (errors included)
+      --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
+      --all            Run every generator, not only those the change touches
+      --only <ONLY>    Run only these generator ids (comma-separated), whatever the change is
+      --files <FILES>  The changed paths (comma-separated), instead of asking git
+      --base <BASE>    The revision the change is measured against (its merge base with HEAD, working tree included) [default: origin/main]
+  -h, --help           Print help
 
 === hook
 Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`

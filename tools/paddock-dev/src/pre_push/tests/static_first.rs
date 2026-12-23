@@ -6,7 +6,7 @@ use std::sync::Condvar;
 
 /// A row that takes a `throttle` slot (a compile, the host tests) or starts a child that does.
 fn is_heavy(p: &Planned) -> bool {
-    matches!(p, Planned::Run(g) if g.heavy || g.children_queue)
+    matches!(p, Planned::Run(g) if g.heavy || g.child_builds)
 }
 
 fn static_ids(planned: &[Planned]) -> Vec<String> {
@@ -112,7 +112,7 @@ impl Exec for Barrier {
     }
     fn run(&self, g: &Gate, _: Limits) -> Result<Done, String> {
         let is_static = self.statics.contains(&g.id);
-        if !is_static && (g.heavy || g.children_queue) {
+        if !is_static && (g.heavy || g.child_builds) {
             let mut st = self.state.lock().unwrap();
             st.1 = true;
             self.changed.notify_all();

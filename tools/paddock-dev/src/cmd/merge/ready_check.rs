@@ -8,7 +8,7 @@ pub const ORDER: u32 = 30;
 /// Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each
 /// branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test
 /// merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt,
-/// conformance, gates-register, clippy, goldens, overlap-tests; in the normal lane of the queue). One line per branch: `ok`,
+/// conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`,
 /// `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes
 /// no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured.
 #[derive(clap::Args)]
@@ -22,9 +22,6 @@ pub(crate) struct Args {
     /// What the branches are merged into.
     #[arg(long, default_value = "origin/main")]
     base: String,
-    /// Who the rows are for: `train` when an integrator runs it (the rows go before normal waiters in the queue; decision 386).
-    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
-    priority: crate::priority::Priority,
     /// The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends.
     #[arg(long, default_value = "1h", value_name = "DURATION")]
     max: String,
@@ -44,7 +41,6 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
             branches: &a.branches,
             list: a.list.as_deref(),
             base: &a.base,
-            priority: a.priority,
             max: &a.max,
             trial_max: &a.trial_max,
             records: crate::pre_push::open_records::pass_record,

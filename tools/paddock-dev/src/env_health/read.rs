@@ -2,12 +2,11 @@
 //!
 //! `./dev health`, `./dev load`, the disk self-clean and `./dev disk` all read the machine through these functions, never through a
 //! `df`, `sysctl` or `/proc` call of their own. Load, idle share and memory come from throttle's own reader
-//! ([`paddock_throttle::gate::SysLoad`]), which is also what admits a heavy step, so a number health shows is the number the queue
-//! acted on. A figure the platform cannot give is an `Err` with the cause, never a guess (ER-33).
+//! ([`paddock_throttle::machine::SysLoad`]). A figure the platform cannot give is an `Err` with the cause, never a guess (ER-33).
 
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_proc::{Limits, command, run_bounded};
-use paddock_throttle::gate::{LoadSource, MemoryTotals, SysLoad};
+use paddock_throttle::machine::{LoadSource, MemoryTotals, SysLoad};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

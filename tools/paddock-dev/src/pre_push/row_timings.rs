@@ -1,7 +1,7 @@
-//! The per-row timing table of a push run: for every row that ran a command, the seconds it queued for a heavy slot (waiting for
-//! other agents' gates, never run time), the seconds it ran, and how many heavy steps of this push were in flight when it started.
+//! The per-row timing table of a push run: for every row that ran a command, the seconds it waited for its build folder (held by
+//! another run, never run time), the seconds it ran, and how many heavy steps of this push were in flight when it started.
 //! Printed after the gate table and recorded in the run's log folder (`row-timings.tsv`), so a slow gate can be read as queue or run
-//! from the log alone (feat/gate-row-timings; the study of train i's member gate: 64 % queue, 36 % run).
+//! from the log alone (feat/gate-row-timings).
 //!
 //! Pure: the caller passes the rows, timings and concurrency and writes the text where it belongs.
 
@@ -44,7 +44,7 @@ pub struct Line {
     pub place: Place,
     /// The row id.
     pub id: String,
-    /// Seconds queued for the heavy slot; `None` for a row that did not go through `heavy`.
+    /// Seconds waited for its build folder; `None` for a row that does not go through `throttle`.
     pub queued: Option<f64>,
     /// Seconds the row ran (its own run time; a heavy row's, as `heavy` measured it).
     pub ran: f64,
@@ -81,7 +81,7 @@ pub fn table(lines: &[Line]) -> Option<String> {
     }
     let width = lines.iter().map(|l| l.id.len()).max().unwrap_or(0).max(3);
     let mut out = format!(
-        "Row timings (seconds; queued = waiting for a heavy slot beside other agents' gates, never run time; concurrent = heavy steps of this push in flight when the row started; none is limited)\n{:<width$}  {:>8}  {:>8}  {:>10}  {:<6}  {}\n",
+        "Row timings (seconds; queued = waiting for its build folder, never run time; concurrent = heavy steps of this push in flight when the row started; none is limited)\n{:<width$}  {:>8}  {:>8}  {:>10}  {:<6}  {}\n",
         "row", "queued", "run", "concurrent", "where", "run id"
     );
     for l in lines {
@@ -142,7 +142,7 @@ mod tests {
     fn the_table_names_queue_and_run_apart_and_states_that_none_is_limited() {
         let t = table(&sample()).expect("a table");
         assert!(
-            t.contains("queued = waiting for a heavy slot") && t.contains("none is limited"),
+            t.contains("queued = waiting for its build folder") && t.contains("none is limited"),
             "{t}"
         );
         let heavy = t.lines().find(|l| l.starts_with("tests tools/paddock-dev")).expect("the heavy row");
@@ -150,7 +150,7 @@ mod tests {
         let light = t.lines().find(|l| l.starts_with("fmt crates")).expect("the light row");
         assert!(
             light.contains(" -") && light.contains("2.2"),
-            "a row with no heavy slot has no queue time: {light}"
+            "a row outside `throttle` has no queue time: {light}"
         );
         assert_eq!(table(&[]), None, "no row ran a command: no table");
     }
