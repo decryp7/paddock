@@ -978,7 +978,6 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
     }
     let mut http = crate::wait::CurlHttp;
     let d = crate::queue::real::HeldDispatch {
-        quiet: None,
         target: super::dispatch::Target {
             server: &a.server,
             repo: &a.repo,

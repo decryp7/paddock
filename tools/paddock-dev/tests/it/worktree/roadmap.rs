@@ -281,11 +281,6 @@ fn the_end_of_a_landing_is_written_into_the_entries() {
     plan.fx.git(&plan.fx.root, &["clone", "-q", "-b", "w2", "origin.git", "other"]);
     plan.fx.commit_in(&other, "later.txt");
     plan.fx.git(&other, &["push", "-q", "origin", "w2"]);
-    // No landing starts in the quiet window, so it is put six hours away from now.
-    use paddock_env::clock::Clock;
-    let hour = (paddock_env::clock::SystemClock.unix_secs() / 3600 + 6) % 24;
-    let window = format!("{hour:02}:00-{hour:02}:01");
-    plan.fx.git(&plan.fx.primary, &["config", "paddock.landQuietWindow", &window]);
     // No token of a real server and an address nobody answers: neither branch gets as far as CI.
     let r = super::run_of(
         plan.fx
