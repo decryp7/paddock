@@ -3308,6 +3308,7 @@ mod tests {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         files.put(&text, &format!("{chatter}{}\n", end.record(&log_path)));
         let (r, _) = run(&a, &files, &mut http, &[]);
@@ -4022,6 +4023,7 @@ mod tests {
             hung: false,
             class: None,
             quiet_max_secs: None,
+            held_secs: None,
         };
         let mut looks = 0;
         let mut on_sleep = || {

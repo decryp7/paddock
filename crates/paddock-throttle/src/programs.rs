@@ -63,7 +63,7 @@ pub fn tell(facts: impl IntoIterator<Item = Fact>) {
     }
 }
 
-fn tell_to(file: &Path, facts: impl IntoIterator<Item = Fact>) -> std::io::Result<()> {
+pub(crate) fn tell_to(file: &Path, facts: impl IntoIterator<Item = Fact>) -> std::io::Result<()> {
     let at = crate::clock::Clock::now_micros(&crate::clock::SystemClock);
     let lines: String = facts
         .into_iter()

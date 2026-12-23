@@ -586,7 +586,7 @@ fn step_pid(r: &StepRecord) -> u32 {
 }
 
 /// The programs the step started with their ends; its own process runs under this test's name, not the one it was given.
-fn programs_of(r: &StepRecord) -> Vec<(u32, &End)> {
+fn programs_of(r: &StepRecord) -> Vec<(ProcessId, &End)> {
     let end = |span: &Span| {
         r.lines.iter().find_map(|l| match &l.event {
             Event::ProgramEnd(e) if l.place.span == *span => Some(e),
@@ -596,10 +596,9 @@ fn programs_of(r: &StepRecord) -> Vec<(u32, &End)> {
     r.lines
         .iter()
         .filter_map(|l| match &l.event {
-            Event::ProgramStart(p) if p.process.pid() != step_pid(r) => Some((
-                p.process.pid(),
-                end(&l.place.span).expect("every program ends"),
-            )),
+            Event::ProgramStart(p) if p.process.pid() != step_pid(r) => {
+                Some((p.process, end(&l.place.span).expect("every program ends")))
+            }
             _ => None,
         })
         .collect()
@@ -642,14 +641,14 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
 #[test]
 fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     let (_, r) = launched("leaves", None, None);
-    let [(pid, end)] = programs_of(&r)[..] else {
+    let [(helper, end)] = programs_of(&r)[..] else {
         panic!("{r:?}")
     };
     assert_eq!(
         (end.outcome, end.left),
         (Outcome::Released, Left::Unread(Unread::StillRunning))
     );
-    let helper = ProcessId::of(pid).expect("the helper still runs");
+    assert!(helper.confirmed_running(), "the helper still runs");
     kill_tree(helper);
     assert!(
         r.lines.iter().any(|l| matches!(l.event, Event::Sample(_))),
@@ -657,14 +656,14 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
     );
     assert!(step_end(&r).used.idle_ms.is_ok());
     let (_, r) = launched("leaves and fails", None, None);
-    let [(pid, end)] = programs_of(&r)[..] else {
+    let [(helper, end)] = programs_of(&r)[..] else {
         panic!("{r:?}")
     };
     assert_eq!(end.outcome, Outcome::SteppedDown);
-    assert!(
-        ProcessId::of(pid).is_none_or(|id| !id.confirmed_running()),
-        "the helper of a failed step runs on"
-    );
+    // The launcher has sent the end and does not wait for it; the system takes a moment.
+    paddock_testkit::wait::wait_until("the helper of a failed step has ended", || {
+        helper.has_ended()
+    });
 }
 
 #[test]
@@ -681,6 +680,40 @@ fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
         Left::Signal(15),
         "the signal itself was passed on"
     );
+}
+
+/// The time in which the run log's disk held the command up is in its record, as the service that the step waited for.
+#[test]
+fn the_time_a_command_was_held_by_its_log_is_a_fact_of_its_record() {
+    let dir = tempfile::tempdir().unwrap();
+    for (held, want) in [(Duration::from_secs(12), 1), (Duration::ZERO, 0)] {
+        let trace = format!("held-{want}");
+        let record = Record {
+            folder: dir.path().to_path_buf(),
+            trace: Id::new(&trace).unwrap(),
+            parent: None,
+            job: None,
+            sample: Duration::from_secs(5),
+            listed: Arc::new(|_| true),
+            key: None,
+            local: None,
+        };
+        let me = ProcessId::of(std::process::id()).unwrap();
+        let step = Observer::new(record, "cc").unwrap();
+        let step = step.start(me, title("a"), Work::Test, Arc::default());
+        step.held(held);
+        step.finish(None, By::Itself).unwrap();
+        let all = steps(dir.path(), &trace);
+        let waited: Vec<(&str, u64)> = all[0]
+            .lines
+            .iter()
+            .filter_map(|l| match &l.event {
+                Event::Fact(Fact::Service(s)) => Some((s.service.as_str(), s.duration_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(waited, [("run-log", 12_000)][..want]);
+    }
 }
 
 /// The launcher's own loop fails while the step runs: the step's result is still the step's.
