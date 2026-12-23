@@ -33,7 +33,7 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    `Key`, `KeyKind`, `ReusedFrom`, `Reason`. All fields are there from the first version. A value that can't be read is `null` with a reason, never 0 (ER-33).
    The last line counts the lines. The contract below is exact.
 4. **What is never written:** arguments, paths, variables, names of programs that are not ours. In CI the launcher keeps no copy of the output: the server's log is the
-   masked copy. On a developer's machine the copy is masked before it is written, and a file beside the record holds the command line, masked and cut at 1,000 characters, and
+   masked copy. On a developer's machine the copy is masked before it is written, and, where the machine turned that on (point 9), a file beside the record holds the command line in its safe form, cut at 1,000 characters, and
    the five busiest other programs by processor and memory, by name only (decision 1677 of 2026-12-23). That file has a format of its own, so nothing that sends a record can send it. A job that can publish or sign gets no launcher and reads "not recorded".
 5. **Storage: the job's artifact, 14 days.** Decisions 620, 621 and 643 are newer than the bucket of 90 days, so `ci-records`, its key and the widening of C141 are dropped
    (WP-8). Sums per landing go to `land-records.jsonl`. Local runs stay in throttle's run folder, 14 days and with no limit for their
@@ -45,7 +45,8 @@ installer job waited about 12 minutes for one of the three Windows jobs seen at 
    source (ER-22). A service has the plain name its tool gives it, never an address.
 8. **No time budgets per step** (0118 section 5, WP-12): progress decides, not a clock. What counts as progress, and the limits (30 minutes of silence for a step,
    15 for a test, 15 minutes of CPU for a spin), are ADR 0131's.
-9. **Recording is off by default in the launcher, on in throttle on a developer's machine** (`DEVKIT_RECORD=0` turns it off there; never in CI). The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
+9. **Recording is off by default, in the launcher and in throttle.** A developer's machine turns it on for its own commands with `record = true` in throttle's `config.toml`
+   (decision 1677 of 2026-12-23: opt-in per machine); `DEVKIT_RECORD=1` or `=0` decides for one call, and throttle never records in CI. The launcher records only where `DEVKIT_RECORD=1` is set; without it, it starts the command as `bash` would. `ci.yml` sets it, except
    on a tag, in a release's call and in a job that holds a publishing or signing secret. A test holds this before the first `ci step` goes into a shared action.
 
 ## The contract of the record
@@ -164,7 +165,9 @@ run, whose end freed the slot. It ends with the blocks of the landing sorted by 
 About 119 hours, 18 of them in decision 836. Decision 908 was made on 109; the independent review added 10. These hours replace WP-5, 6, 8, 9, 11 and 12 of 0118; WP-3, 7, 10,
 15 and 16 stay as they are. Prerequisite of step 11: ADR 0131 on main, which comes with this change. A blocking check starts with zero findings (ER-41).
 
-**One branch, one landing** (decisions 928, 929; the full version, 921). All steps are built by two people on `feat/ci-shim` and land once:
+**One branch, one landing** (decisions 928, 929; the full version, 921). All steps were planned on `feat/ci-shim`. As built: steps 1 to 3 landed
+with it, steps 4 to 9 come with `feat/ci-shim-2`, and steps 10 to 14, the register of known helpers and the sample repository of step 8 come with `feat/run` (the plan of the program
+`run`; its part 4 holds the sample repository, because the launcher's own name and its settings change in that branch). The order inside:
 
 | Order | Steps | What it proves before the next |
 |---|---|---|

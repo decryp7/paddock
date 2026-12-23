@@ -20,7 +20,15 @@ fn the_other_run() {
     };
     let stamp = "20261201T000000.000Z";
     let keep = Keep::Masked(Secrets::default());
-    let log = RunLog::create("r-1", &PathBuf::from(runs), "agent", stamp, "x", keep).unwrap();
+    let log = RunLog::create(
+        "r-1",
+        &PathBuf::from(runs),
+        &"agent".into(),
+        stamp,
+        &"x".into(),
+        keep,
+    )
+    .unwrap();
     std::fs::create_dir_all(record_of(log.path())).unwrap();
     println!("\nlog {}", log.path().display());
     let _ = std::io::stdin().read_to_end(&mut Vec::new());

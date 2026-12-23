@@ -1,10 +1,11 @@
 //! Parsing never panics, on any input; masking never leaks a following secret.
 
-use paddock_throttle::mask::{Secrets, is_secret_word, mask_cmd};
+use paddock_throttle::mask::Secrets;
 use paddock_throttle::record::{
     OwnerRead, format_owner, marker_pid, parse_marker_epoch, parse_owner, parse_ticket,
     sanitize_name,
 };
+use paddock_throttle::safe::Argv;
 use proptest::prelude::*;
 
 proptest! {
@@ -22,7 +23,8 @@ proptest! {
         let _ = parse_marker_epoch(&bytes);
         let _ = marker_pid(&s);
         let _ = sanitize_name(&s);
-        let _ = is_secret_word(&s);
+        let _ = paddock_env::secret_names::says_secret(&s);
+        let _ = Secrets::default().text(&s);
     }
 
     #[test]
@@ -34,18 +36,43 @@ proptest! {
     }
 
     #[test]
-    fn masking_never_panics_stays_on_one_line_and_is_bounded(args in proptest::collection::vec(".{0,80}", 0..12)) {
-        let m = mask_cmd(&args, &Secrets::default());
-        prop_assert!(!m.contains('\n') && !m.contains('\r') && !m.contains('\t'));
-        prop_assert!(m.chars().count() <= 500);
+    fn a_command_is_masked_on_one_line_and_never_panics(args in proptest::collection::vec(".{0,80}", 0..12), known in 0usize..2) {
+        let args: Vec<String> = ["cargo".to_string()].into_iter().take(known).chain(args).collect();
+        let argv = Argv::new(args);
+        let m = Secrets::default().command(&argv).cut(500);
+        prop_assert!(!m.as_str().contains(['\n', '\r', '\t']));
+        prop_assert!(m.as_str().chars().count() <= 500);
+        let name = Secrets::default().log_name(&argv);
+        prop_assert!(name.as_str().bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
+    }
+
+    /// Of a program nobody knows, no value stays, wherever it stands. The one exception is written in `safe.rs`: a value that is itself the
+    /// name of a flag, dashes and small letters only.
+    #[test]
+    fn no_value_given_to_an_unknown_program_appears_anywhere(
+        v in "[!-~]{4,24}",
+        glue in proptest::sample::select(vec!["", "-u", "-H", "--as=", "--password=", "--to:", "NAME=", "Authorization: Bearer ", "https://h?t=", "bob:"]),
+        before in proptest::collection::vec("-{0,2}[a-z]{1,8}", 0..4),
+        program in proptest::sample::select(vec!["tool", "/opt/x/tool.exe", "bash", "env", "curl", "docker", "npx tool", "throttle run a -- tool"]),
+    ) {
+        prop_assume!(!v.trim_start_matches('-').bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+        // What is shown of the command anyway: its program and the marks of what was hidden.
+        prop_assume!(!program.contains(&v) && !"*** ".contains(&v));
+        let words = program.split(' ').map(String::from).chain(before.iter().cloned()).chain([format!("{glue}{v}"), "next".into()]);
+        let argv = Argv::new(words);
+        let secrets = Secrets::default();
+        let command = secrets.command(&argv);
+        prop_assert!(!command.as_str().contains(&v), "{command}");
+        prop_assert!(!secrets.log_name(&argv).as_str().contains(&v));
     }
 
     #[test]
-    fn the_value_after_a_secret_flag_is_always_hidden(v in "[a-zA-Z0-9]{6,20}") {
-        let m = mask_cmd(&["tool".into(), "--token".into(), v.clone()], &Secrets::default());
-        prop_assert!(!m.contains(&v));
-        let m = mask_cmd(&["tool".into(), format!("password={v}")], &Secrets::default());
-        prop_assert!(!m.contains(&v));
+    fn the_value_after_a_name_that_says_secret_is_always_hidden(v in "[a-zA-Z0-9]{6,20}") {
+        for words in [vec!["cargo", "--token", &v], vec!["cargo", "x", "--token", &v, "y"]] {
+            prop_assert!(!Secrets::default().command(&Argv::new(words)).as_str().contains(&v));
+        }
+        let m = Secrets::default().command(&Argv::new(["git".to_string(), format!("password={v}")]));
+        prop_assert!(!m.as_str().contains(&v));
     }
 
     #[test]

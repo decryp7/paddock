@@ -26,11 +26,11 @@ fn a_run_with_its_lock_folder_on_a_network_file_system_is_refused_and_the_comman
     let mut a = rig.agent(11);
     a.h.fs_kind = Arc::new(|_| FsKind::Network("nfs".into()));
     let ran = rig.root().join("ran");
-    let args = vec![
+    let args = paddock_throttle::safe::Argv::new(vec![
         "sh".to_string(),
         "-c".to_string(),
         format!("touch {}", ran.display()),
-    ];
+    ]);
     let code = run(&a.h, req("N"), &args, opts(), &|| None);
     assert_eq!(code, exit::LOCK_NOT_TAKEN);
     assert!(a.said().contains("network file system"), "{}", a.said());

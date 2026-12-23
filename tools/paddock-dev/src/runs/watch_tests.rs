@@ -20,7 +20,17 @@ const START: i64 = 1_798_020_000_000_000;
 fn a_command_is_shown_while_it_runs_and_not_after() {
     let dir = tempfile::tempdir().unwrap();
     let runs = dir.path();
-    let make = |agent: &str| RunLog::create("land-1", runs, agent, "20261223T100000.000Z", "x", Keep::Masked(Secrets::default())).unwrap();
+    let make = |agent: &'static str| {
+        RunLog::create(
+            "land-1",
+            runs,
+            &agent.into(),
+            "20261223T100000.000Z",
+            &"x".into(),
+            Keep::Masked(Secrets::default()),
+        )
+        .unwrap()
+    };
     let end = RunEnd {
         exit: 0,
         seconds: 1.0,

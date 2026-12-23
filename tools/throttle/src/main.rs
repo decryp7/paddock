@@ -174,7 +174,7 @@ fn real_main() -> i32 {
                     h.log.warn(
                         "throttle.guard",
                         "refused: build dir inside the home folder",
-                        &[("Dir", serde_json::json!(v))],
+                        &[("Dir", paddock_throttle::log::Field::from(h.own(&v)))],
                     );
                     announce(
                         &run_id,
@@ -190,10 +190,11 @@ fn real_main() -> i32 {
             let row = env_get("THROTTLE_ROW")
                 .map(|k| paddock_throttle::history::clean_key(&k))
                 .filter(|k| !k.is_empty());
+            let command = paddock_throttle::safe::Argv::new(r.command.iter().cloned());
             let req = Request {
                 name: paddock_throttle::timefmt::oneline(&r.name),
                 cwd: paddock_throttle::timefmt::oneline(&cwd_text),
-                cmdline: paddock_throttle::mask::mask_cmd(&r.command, &h.cfg.secrets),
+                cmdline: h.cfg.secrets.command(&command),
                 high: r.high,
                 expected_secs: row
                     .as_deref()
@@ -216,14 +217,14 @@ fn real_main() -> i32 {
                         Some(s) => paddock_throttle::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
                         None => h.cfg.stall,
                     },
-                    paddock_throttle::quiet::classify(&r.command),
+                    paddock_throttle::quiet::classify(command.raw()),
                 ),
             };
             // Inside a run that holds a slot (THROTTLE_HELD from a live holder): run in that slot, never queue for it (ER-43).
             if let Some(outer) = paddock_throttle::runner::held_by(&h, env_get(paddock_throttle::runner::HELD_VAR).as_deref()) {
-                return paddock_throttle::runner::run_nested(&h, &req.name, &r.command, opts, &stop, &outer);
+                return paddock_throttle::runner::run_nested(&h, &req.name, &command, opts, &stop, &outer);
             }
-            run(&h, req, &r.command, opts, &stop)
+            run(&h, req, &command, opts, &stop)
         }
         _ => exit::USAGE,
     }

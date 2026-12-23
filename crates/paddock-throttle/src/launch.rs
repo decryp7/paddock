@@ -38,6 +38,7 @@ use crate::programs::{
     PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Span, Start, Title, Unread, Used,
     Work, file_of, read,
 };
+use crate::safe::Safe;
 use local::Local;
 pub use local::{LocalFacts, local_file_of, read_local};
 use machine::Machine;
@@ -100,7 +101,7 @@ pub struct Record {
     /// The key of the step's result.
     pub key: Option<KeyOf>,
     /// The command line, masked, for the file that stays on this machine ([`local_file_of`]). `None` in CI, and for every record that is sent.
-    pub local: Option<String>,
+    pub local: Option<Safe>,
 }
 
 /// How a step ended.

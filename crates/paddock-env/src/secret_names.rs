@@ -1,6 +1,6 @@
 //! Which environment variables are credentials, told by their names: the one definition for a child's environment (a detached program of
-//! `paddock_proc`, the rows and the git calls of the developer tool). What a log masks is decided apart, by `paddock_log` and
-//! `paddock_throttle`, which judge keys and words of a text.
+//! `paddock_proc`, the rows and the git calls of the developer tool), and for the names in a text that `paddock_throttle` masks: a flag, a key
+//! before a colon or an equals sign ([`says_secret`]).
 
 /// The variables named as credentials, whatever their value: tokens, git's ways to sign in or to carry a header, and the Redis addresses of
 /// the compile cache, whose URL can hold a password.
@@ -59,9 +59,86 @@ pub fn is_secret_name(name: &str) -> bool {
     WORDS.iter().any(|w| words.contains(&format!("_{w}_")))
 }
 
+/// Words of a flag or a key that say it as whole words, beside the names above.
+const LABELS: [&str; 11] = [
+    "PASSWD",
+    "PWD",
+    "KEY",
+    "APIKEY",
+    "PW",
+    "PASSPHRASE",
+    "CREDENTIALS",
+    "BEARER",
+    "PAT",
+    "OTP",
+    "COOKIE",
+];
+/// Endings that say it when a word is glued to them (`storepass`, `ldappwd`).
+const GLUED: [&str; 5] = ["PASS", "PASSWD", "PWD", "PASSPHRASE", "APIKEY"];
+
+/// Whether the name of a value in a text says that the value is a secret: a flag (`--accesstoken`), a header (`X-Api-Key`), a form field, a
+/// variable. Judged like [`is_secret_name`] and by the words it is made of (`apiKey` is two). Wider than that one: hiding a harmless value in
+/// a text costs a word, and taking a harmless variable from a child can break it.
+pub fn says_secret(name: &str) -> bool {
+    let mut words = String::from("_");
+    let mut before = ' ';
+    for c in name.chars() {
+        let new_word =
+            c.is_ascii_uppercase() && (before.is_ascii_lowercase() || before.is_ascii_digit());
+        if !c.is_ascii_alphanumeric() || new_word {
+            words.push('_');
+        }
+        if c.is_ascii_alphanumeric() {
+            words.push(c.to_ascii_uppercase());
+        }
+        before = c;
+    }
+    is_secret_name(name)
+        || is_secret_name(&words)
+        || words.split('_').any(|w| {
+            LABELS.contains(&w) || GLUED.iter().any(|g| w.len() > g.len() && w.ends_with(g))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_secret_name;
+    use super::{is_secret_name, says_secret};
+
+    #[test]
+    fn the_name_of_a_value_in_a_text_is_judged_by_its_words() {
+        for n in [
+            "--password",
+            "-token",
+            "--authtoken",
+            "--accesstoken",
+            "--storepass",
+            "X-Api-Key",
+            "apiKey",
+            "PGPASSWORD",
+            "GITHUB_PAT",
+            "Authorization",
+            "//registry/:_authToken",
+            "http.extraheader.token",
+            "client_secret",
+            "--otp",
+        ] {
+            assert!(says_secret(n), "{n}");
+        }
+        for n in [
+            "--features",
+            "--package",
+            "keyboard",
+            "monkey",
+            "--compat",
+            "path",
+            "spinner",
+            "https",
+            "--test-threads",
+            "",
+        ] {
+            assert!(!says_secret(n), "{n}");
+        }
+    }
 
     #[test]
     fn a_secret_is_told_by_the_words_of_its_name() {

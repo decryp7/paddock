@@ -10,6 +10,7 @@ use paddock_throttle::clock::{Clock, SystemClock};
 use paddock_throttle::exit::{self, describe_exit};
 use paddock_throttle::hang::{HangWatch, Verdict};
 use paddock_throttle::lock::{Request, Throttle, WaitNote};
+use paddock_throttle::log::Field;
 use paddock_throttle::procs::OsProcs;
 use paddock_throttle::runner::{HELD_VAR, RunOpts, Stop, admit, held_by_procs};
 use std::ffi::{OsStr, OsString};
@@ -164,7 +165,7 @@ fn supervised(
     let req = Request {
         name: tool.to_string(),
         cwd: paddock_throttle::timefmt::oneline(&cwd.to_string_lossy()),
-        cmdline: tool.to_string(),
+        cmdline: tool.into(),
         high: train,
         expected_secs: None,
         row: None,
@@ -188,7 +189,7 @@ fn supervised(
             h.log.warn(
                 "throttle.shim",
                 "no slot could be taken; running the tool without one",
-                &[("ExitCode", serde_json::json!(code))],
+                &[("ExitCode", Field::from(code))],
             );
             None
         }
@@ -198,10 +199,12 @@ fn supervised(
         &runs,
         Arc::clone(&clock),
         Arc::clone(&h.log),
+        h.cfg.secrets.clone(),
     )));
     sinks.add(Box::new(StallReport::new(
         Box::new(|m| eprintln!("paddock-shim: {m}")),
         Arc::clone(&h.log),
+        h.cfg.secrets.clone(),
     )));
 
     let mut cmd = command(real);
@@ -252,7 +255,7 @@ fn supervised(
     h.log.info(
         "throttle.shim",
         "tool started",
-        &[("ChildPid", serde_json::json!(child.id()))],
+        &[("ChildPid", Field::from(child.id()))],
     );
     let id = ProcessId::of(child.id());
     let end_on_stall =
