@@ -5289,3 +5289,14 @@ Masking was the slow part. It now looks for all values and all token shapes in o
 | 200 MB of `y` lines | 17.6 MB, 795 | 105.6 MB, 1,202 |
 
 A command that writes more than about 100 MB in a tenth of a second still loses part of it, and the log says where and how much.
+
+**The command waits for the log's disk** (2026-12-24, feat/run; the same Mac, release build, five pairs in turn, `throttle run -- sh -c 'yes | head -c 200000000'`):
+
+| | In the run log, of 200 MB | Command ran | Held by the log |
+|---|---|---|---|
+| Before (401337b061) | 141 to 144 MB | 0.1 s | |
+| After | all, five times of five | 0.2 s | 0.07 s (the fifth run) |
+
+**A folder's size at the end of a CI job** (2026-12-24, feat/run; the same Mac, reading only): the kept folder of the crates, 64.6 GiB: 14.1 s before for the first
+reading and 3.0 s for the second; after, with the same warm cache, 3.7 s with one thread, 1.3 s with 4, 1.4 s with 8 and 1.7 s with 16. The first reading after a cold start
+is not measured for the new way, nor is Windows, where the old way read 18.1 GiB in 5.6 s and gave up on over 156 GiB after 20 s (run 11838).

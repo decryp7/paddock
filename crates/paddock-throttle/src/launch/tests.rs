@@ -475,7 +475,7 @@ fn child() {
     let code = match what.as_str() {
         "sleep" => {
             // conformance: hang-guard — stands for a program that does not end; the launcher ends it, 120 s bound a broken run
-            std::thread::sleep(Duration::from_secs(120));
+            std::thread::sleep(SLEEPER);
             0
         }
         "facts" => {
@@ -527,6 +527,9 @@ fn me(what: &str) -> Command {
         .env(CHILD, what);
     c
 }
+
+/// How long a program lives that stands for one that does not end.
+const SLEEPER: Duration = Duration::from_secs(120);
 
 /// Runs the child in `what`, told to stop after `stop`, and gives its record.
 fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (Ended, StepRecord) {
@@ -660,10 +663,13 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
         panic!("{r:?}")
     };
     assert_eq!(end.outcome, Outcome::SteppedDown);
-    // The launcher has sent the end and does not wait for it; the system takes a moment.
-    paddock_testkit::wait::wait_until("the helper of a failed step has ended", || {
-        helper.has_ended()
-    });
+    // The launcher has sent the end and does not wait for it; the system takes a moment. Half the helper's own life at most, or its
+    // natural end would pass for ours.
+    paddock_testkit::wait::wait_until_within(
+        "the helper of a failed step has ended",
+        SLEEPER / 2,
+        || helper.has_ended(),
+    );
 }
 
 #[test]
