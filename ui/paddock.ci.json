@@ -1,5 +1,5 @@
 {
-  "$comment": "The CI contract of the shared UI package and its reference apps (ADR 0038 §1; ci.yml's `ui` job call `./dev ci run ui <phase>`, one phase per step). Commands run from the repo root, one per line; one `cd` holds for the lines after it (tools/paddock-dev/src/ci_run).",
+  "$comment": "The CI contract of the shared UI package (ADR 0038 §1; ci.yml's `ui` job call `./dev ci run ui <phase>`, one phase per step). Commands run from the repo root, one per line; one `cd` holds for the lines after it (tools/paddock-dev/src/ci_run).",
   "tokens": [
     "cd ui",
     "npm run test:tokens"
@@ -15,22 +15,6 @@
   "build": [
     "cd ui",
     "npm run build"
-  ],
-  "i18n": [
-    "cd ui",
-    "npm run i18n:check"
-  ],
-  "shell-demo": [
-    "cd ui",
-    "npm run shell-demo:build"
-  ],
-  "workbench-demo": [
-    "cd ui",
-    "npm run workbench-demo:build"
-  ],
-  "publish-dry-run": [
-    "cd ui",
-    "../dev packages publish --skip-build"
   ],
   "graph": {
     "tests": {

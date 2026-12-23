@@ -34,21 +34,13 @@ does not touch the user's credential store.
 ```sh
 npm ci && cd ui && npx ng build workbench-demo                 # the UI the app embeds (tauri.conf.json frontendDist)
 cd apps/workbench-demo/src-tauri && cargo test                  # the app on the mock runtime (no window, no user folders)
-cd ui && npx playwright test --project=workbench-demo           # the UI in the browser (mock backends)
-scripts/demo/bundle.sh workbench-demo app,dmg                     # a local DMG to try (never published)
-scripts/demo/verify-macos.sh workbench-demo                       # the ad-hoc seal, `codesign --verify --deep --strict`, the app inside the DMG
 ```
 
 `npm ci && cd apps/workbench-demo && npx tauri dev` runs it against `ng serve workbench-demo`.
 
 ## Releases
 
-Only from a `workbench-demo-v<version>` tag in CI (`.gitea/workflows/workbench-demo-release.yml`; rule 9), separate from the
-packages' `v*` tags and the shell demo's: the gates, then a DMG (sealed ad-hoc, hardened runtime off, verified), a Windows
-NSIS installer and Linux deb and AppImage, and the Gitea release with the version's CHANGELOG section and the First launch
-notes. Before tagging: bump `src-tauri/Cargo.toml` and add the CHANGELOG section, `cargo deny check advisories` in
-`src-tauri`, one manual run of the workflow (it builds the installers without releasing), the icon check
-(`node scripts/demo-release.mjs workbench-demo icons`).
+None since 23 December 2026 (the move to GPUI): the demo has no release workflow and no CI job builds it. Its source stays here.
 
 ## Start a new app from the workbench demo
 
@@ -67,8 +59,7 @@ script stops, so a change to the demo that the generator does not know fails `np
 
 Then, in the new app:
 
-1. `cd app && npm install && npx ng build && npm test && npm run e2e` (the unit tests start with the contribution lint;
-   the e2e smoke suite checks the window, axe in both themes and 320 px, on its own `PW_PORT`), then
+1. `cd app && npm install && npx ng build`, then
    `cd src-tauri && cargo test` (it writes `Cargo.lock`; commit both lock files).
 2. Keep `main.ts`'s three window kinds, `app/desktop.ts` (the one seam to Tauri) and the three capability files. Replace the
    sample views, perspectives, Explorer provider and commands in `demo.contributions.ts` with the app's (they are
@@ -78,5 +69,4 @@ Then, in the new app:
 3. Dialogs: add them to `bootDialogWindow`'s `dialogs` and give the shell `Builder` the app's `dialog_contracts`.
 4. Its icon: add it to `icons/tools/design.mjs` (`DEMOS` or `APPS`), run the pipeline with `ONLY=<id>`, check the CVD
    numbers, copy `icons/<id>/tauri` to `src-tauri/icons`; every drawing gets an independent review (rule 22).
-5. CI and releases: copy `.gitea/workflows/workbench-demo-release.yml` and rename the tag prefix; the new app's row in `APPS` of
-   `scripts/demo-release.mjs` is all the scripts need (`scripts/demo/` takes the app as its first argument).
+5. CI and releases: follow an app that already releases (Pitwall).

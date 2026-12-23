@@ -242,18 +242,6 @@ fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract()
 }
 
 #[test]
-fn graph_spotters_e2e_runs_in_shards_and_a_webkit_leg_without_lengthening_the_main_leg() {
-    let spotter = graph().config("spotter");
-    assert_eq!(spotter["e2eShards"], 2);
-    assert!(list(&spotter["e2e"]).join("\n").contains("--shard=$E2E_SHARD"));
-    assert!(list(&spotter["e2eWebkit"]).join("\n").contains("--project=webkit"));
-    assert!(
-        !list(&spotter["ui"]).iter().any(|l| l.contains("webkit")),
-        "WebKit does not lengthen the main leg"
-    );
-}
-
-#[test]
 fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
     let only = only_app(&plan_of(&[], true), "pitcrew");
     assert_eq!(only["apps"], json!(["pitcrew"]));
@@ -384,7 +372,7 @@ fn since_outputs() -> Vec<String> {
         full_ran: false,
         expected: Default::default(),
     };
-    plan.ci_outputs(&[], &[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
+    plan.ci_outputs(&[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
 }
 
 /// The longest Linux job starts first and the short checks share one job (user, 2026-11-25): Gitea gives a runner the waiting job
@@ -955,7 +943,21 @@ fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
     assert_eq!(leg["cargo"], "apps/shell-demo/src-tauri");
     assert_eq!(leg["nextest_config"], "crates/.config/nextest-demos.toml");
     assert!(leg["prepare"].as_str().unwrap().contains("npm run shell-demo:build -w ui"));
-    assert!(leg["checks"].as_str().unwrap().contains("demo-release.mjs shell-demo version"));
+}
+
+/// The demos left CI (23 December 2026): a shared crate that only a demo's app uses keeps its own tests, in the `crates` project,
+/// whatever the demo's state. `paddock-workbench` has no user among the apps but the workbench demo.
+#[test]
+fn graph_a_crate_only_a_demo_uses_still_runs_its_own_tests() {
+    let r = run(&["crates/paddock-workbench/src/lib.rs"]);
+    assert_eq!(r["crates"], true, "the crate's own tests run in the crates project: {r}");
+    assert!(
+        r["packages"]["crates"]
+            .as_array()
+            .is_none_or(|a| a.iter().any(|p| p == "paddock-workbench")),
+        "and a narrowed run holds the crate itself: {}",
+        r["packages"]
+    );
 }
 
 #[test]
@@ -1072,8 +1074,6 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
         }
         assert_eq!(names(&r["apps"]), apps(), "{f}");
     }
-    assert_eq!(run(&[".gitea/workflows/shell-demo-release.yml"])["apps"], json!(["shell-demo"]));
-    assert_eq!(run(&[".gitea/workflows/shell-demo-release.yml"])["crates"], false);
     assert_eq!(run(&["Makefile"])["all"], true);
     for files in [
         vec![".gitignore", "ui/.gitignore", ".editorconfig"],

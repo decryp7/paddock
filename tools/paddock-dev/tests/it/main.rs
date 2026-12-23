@@ -7,7 +7,6 @@ mod benchmarks_merge;
 mod build_cost;
 mod build_env;
 mod build_jobs;
-mod bundle_due;
 mod cargo_target_lint;
 mod check;
 mod check_allow_list;

@@ -1,29 +1,13 @@
 {
-  "$comment": "The CI contract of this app's matrix leg (./dev plan, .gitea/actions/app-gates, ADR 0014 §6). Commands run from the repo root, one per line of a step; the Rust gates (fmt, clippy, nextest, doc tests, deny) run in 'cargo'. Its UI is ui/projects/workbench-demo, built by the ui job.",
-  "releaseProof": {"gates": {"jobs": ["gates (version, icons, ui, app)"]}, "bundles": {"legs": ["bundle ("]}},
-  "bundle": {
-    "$comment": "The installers the counting CI run builds when this app is due them (rule 54, user decision 784 (e); ci.yml's `bundle` job through the bundle-app action): one leg per runner with its bundle list, and the sidecars the Linux and Windows legs start with --self-test.",
-    "legs": [
-      {"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "paddock-ci:v3"},
-      {"os": "windows-latest", "bundles": "nsis"},
-      {"os": "macos-latest", "bundles": "app,dmg"}
-    ],
-    "sidecars": []
-  },
+  "$comment": "The contract of a demo. No CI workflow builds or tests it since 23 December 2026 (the move to GPUI); its source stays. Commands run from the repo root; the text audits below still run in the push and member gates when a change reaches what they read. Its UI is ui/projects/workbench-demo.",
   "cargo": "src-tauri",
   "nextestConfig": "crates/.config/nextest-demos.toml",
   "prepare": ["npm run workbench-demo:build -w ui"],
-  "checks": [
-    "node scripts/demo-release.mjs workbench-demo version",
-    "node scripts/demo-release.mjs workbench-demo icons",
-    "node scripts/demo-release.mjs workbench-demo notes \"$RUNNER_TEMP/notes.md\""
-  ],
   "ui": [],
   "graph": {
     "smoke": {
       "phases": [
-        "prepare",
-        "checks"
+        "prepare"
       ],
       "nextest": "package(=paddock-workbench-demo)"
     }

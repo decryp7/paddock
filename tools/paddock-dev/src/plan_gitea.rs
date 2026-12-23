@@ -28,8 +28,6 @@ pub const CI_JOBS: &[(&str, &[&str])] = &[
     ("crate", &["crates"]),
     ("test-cache-shadow", &["crates"]),
     ("app", &["apps"]),
-    // The installers of the apps that declare them (rule 54, decision 784 (e)); which apps are due is the plan's `bundle_legs`.
-    ("bundle", &["apps"]),
     ("gitleaks", &["conformance"]),
     // The short checks in one job (C99, audit, heavy tool). The job itself runs on every change (the audit step); its C99 step runs for `c99` and its heavy tool steps for `tools`, so an edit of it marks those two (and
     // conformance, as every plan does).

@@ -430,15 +430,9 @@ pub fn check_train(
             read_main(&mut client)
         };
         let green = match main {
-            Ok((nightly, push)) => match demos_in(root) {
-                Ok(demos) => green_main(nightly.as_ref(), push.as_ref(), &apps, now_ms, &mut |sha| {
-                    answered_at_remote(http, server, repo, token, sha, &apps, &demos)
-                }),
-                Err(e) => GreenMain {
-                    finding: Finding::NotMeasured(format!("the demo apps cannot be read: {e}")),
-                    fix_items: BTreeMap::new(),
-                },
-            },
+            Ok((nightly, push)) => green_main(nightly.as_ref(), push.as_ref(), &apps, now_ms, &mut |sha| {
+                answered_at_remote(http, server, repo, token, sha, &apps)
+            }),
             Err(e) => GreenMain {
                 finding: Finding::NotMeasured(format!("main's runs cannot be read: {e}")),
                 fix_items: BTreeMap::new(),
@@ -740,8 +734,7 @@ pub struct GreenMain {
 }
 
 /// The green-main guard over main's newest finished nightly and push run at `now_ms`. `answered_at(sha)` are the apps main's runs of a commit
-/// answer for ([`active_apps::answered_at`]: the active ones, and the demos while that commit's set has them in the nightly, so a red demo
-/// refuses here exactly when its nightly planned it and can hold a landing in [`super::nightly_hold`]).
+/// answer for ([`active_apps::answered_at`]: the active ones).
 /// A nightly older than [`NIGHTLY_MAX_AGE_MS`] (or of unknown age) speaks for an older main: not measured.
 pub fn green_main(
     nightly: Option<&MainRun>,
@@ -951,12 +944,11 @@ pub fn answered_at_remote(
     token: &str,
     sha: &str,
     apps: &BTreeSet<String>,
-    demos: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, String> {
     let text = Client::new(http, server, repo, token)
         .file_at(sha, active_apps::FILE)
         .map_err(|e| format!("{} at {} cannot be read: {e}", active_apps::FILE, short(sha)));
-    active_apps::answered_at(apps, demos, &|_| text.clone())
+    active_apps::answered_at(apps, &|_| text.clone())
 }
 
 /// The train's runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
@@ -1011,11 +1003,6 @@ pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
     read(workflow)
         .and_then(|text| paddock_ci_config::jobs::triggers(&text).ok())
         .is_some_and(|t| t.takes_input("since_run"))
-}
-
-/// The demos of the checkout at `root` ([`super::rule54::bundle_capable`], the one reader of the contracts for it).
-pub fn demos_in(root: &std::path::Path) -> Result<BTreeSet<String>, String> {
-    super::rule54::bundle_capable(&super::rule54::Checkout(root.to_path_buf()))
 }
 
 /// The apps of the checkout at `root` (`apps/<app>/paddock.ci.json`).

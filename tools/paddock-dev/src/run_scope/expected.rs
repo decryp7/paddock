@@ -35,8 +35,6 @@ pub struct PlannedLegs<'a> {
     pub paddock_dev_legs: &'a [Value],
     /// `apps`.
     pub apps: &'a [Value],
-    /// `bundle_legs`: the installer legs of the apps the run owes them (rule 54, user decision 784 (e)).
-    pub bundles: &'a [Value],
 }
 
 /// The job model of a workflow text with the declared projects of the inputs file text.
@@ -200,7 +198,6 @@ fn legs_of(job: &Job, planned: &PlannedLegs) -> Result<Vec<Leg>, String> {
                 ("crate", "crate_legs") => planned.crate_legs,
                 ("paddock-dev", "paddock_dev_legs") => planned.paddock_dev_legs,
                 ("app", "apps") => planned.apps,
-                ("bundle", "bundle_legs") => planned.bundles,
                 _ => return Err(format!("job {} has planned legs `{output}` that the planner does not name", job.id)),
             };
             legs.iter().map(text_leg).collect()
@@ -274,7 +271,6 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
         .collect();
     out.push(("webkit".into(), webkit.to_string()));
     out.push(("any_app".into(), (!ran.apps.is_empty()).to_string()));
-    out.push(("any_bundle".into(), "false".to_string()));
     out
 }
 

@@ -40,10 +40,9 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 16] = [
+const EXPECTED: [&str; 11] = [
     "app-release.yml bundle",
     "ci.yml app",
-    "ci.yml bundle",
     "ci.yml conformance",
     "ci.yml ui",
     "debrief.yml bundle",
@@ -53,10 +52,6 @@ const EXPECTED: [&str; 16] = [
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
     "publish.yml gates",
-    "shell-demo-release.yml bundle",
-    "shell-demo-release.yml gates",
-    "workbench-demo-release.yml bundle",
-    "workbench-demo-release.yml gates",
 ];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
@@ -64,7 +59,7 @@ const EXPECTED: [&str; 16] = [
 const OPEN_LIST: &str = "tools/paddock-dev/tests/it/job_credentials_open.txt";
 
 /// The folders whose scripts the workflows run.
-const SCRIPTS: [&str; 4] = ["conformance/ci", "scripts", "scripts/demo", "apps/debrief/scripts/ci"];
+const SCRIPTS: [&str; 3] = ["conformance/ci", "scripts", "apps/debrief/scripts/ci"];
 
 /// The shared actions (`.gitea/actions/<name>/action.yml`) and scripts (by their path, as the steps name them) a step can run.
 #[derive(Default)]

@@ -709,18 +709,6 @@ pub fn apps_tested_by(client: &mut Client, workflow: &str, run_id: u64) -> Resul
     Ok(apps_of(&d))
 }
 
-/// The bundles record of run `run_id`'s declared scope and the jobs it expects (rule 54, user decision 784 (e)): what `landing-held`
-/// asks about the installers the counting run owes. `Err` when the scope cannot be read or the line holds no record (a run planned
-/// before the record existed, or a reused run that planned nothing): nothing is assumed (ER-33).
-pub fn bundles_of(client: &mut Client, workflow: &str, run_id: u64) -> Result<(run_scope::Bundles, run_scope::ExpectedMap), String> {
-    let (d, _) =
-        declared_of_run(client, run_id, workflow).map_err(|why| format!("run {run_id}: its declared scope cannot be read ({why})"))?;
-    let record = d
-        .bundles
-        .ok_or_else(|| format!("run {run_id}: its scope line holds no bundles record, so it settles no installer"))?;
-    Ok((record, d.expected))
-}
-
 /// The apps with a leg (`app <app> (<os>)`) in a declared scope.
 pub fn apps_of(d: &run_scope::Declared) -> std::collections::BTreeSet<String> {
     d.expected

@@ -1804,8 +1804,6 @@ mod tests {
             "pitcrew-release.yml",
             "pitwall-release.yml",
             "spotter-release.yml",
-            "shell-demo-release.yml",
-            "workbench-demo-release.yml",
         ] {
             assert!(declares_dispatch_id(wf, &read), "{wf} declares no {DISPATCH_ID} input");
             let doc = paddock_ci_config::yaml::parse(&read(wf).unwrap()).unwrap();

@@ -211,7 +211,7 @@ test('every app turns Tauri\'s partial static VC runtime off, so +crt-static alo
 
 test('every build of Windows installers runs the check', () => {
   const read = (p) => readFileSync(join(REPO, p), 'utf8');
-  for (const p of ['conformance/ci/tauri-bundle.sh', 'scripts/demo/bundle.sh', '.gitea/workflows/debrief.yml']) {
+  for (const p of ['conformance/ci/tauri-bundle.sh', '.gitea/workflows/debrief.yml']) {
     assert.match(read(p), /windows-crt-imports\.mjs"? --src-tauri /, `${p} checks the shipped list, not a glob`);
   }
 });

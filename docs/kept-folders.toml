@@ -348,7 +348,7 @@ sites = []
 
 [[entry]]
 id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh)"
+path = "apps/<app>/src-tauri/target, <repo>/target (tools/bootstrap.sh)"
 shared_by = "the one checkout the script runs in"
 key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
 lock = "cargo's own lock; one script run at a time per checkout"

@@ -1146,8 +1146,12 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
             self.0 += d;
         }
     }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
-    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    // The recorded demo workflows are no longer the repository's: read them where rule 54's tests keep them.
+    let roots = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos/.gitea/workflows"),
+    ];
+    let read = |name: &str| roots.iter().find_map(|r| std::fs::read_to_string(r.join(name)).ok());
     let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",

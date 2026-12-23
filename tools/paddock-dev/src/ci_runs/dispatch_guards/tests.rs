@@ -189,14 +189,9 @@ fn main_run(id: u64, workflow: &str, sha: &str, failed: &[&str]) -> MainRun {
 /// 2026-11-24T08:00:00Z.
 const NOW: f64 = 1_795_507_200_000.0;
 
-fn demos() -> BTreeSet<String> {
-    ["shell-demo".to_string()].into()
-}
-
-/// The nightly tests the demos whatever the active set says, and `nightly_hold` holds a landing on each of its red jobs, so a red demo leg
-/// refuses here too and is no inactive app's fix item. Positive control: the same leg of a product is.
+/// A red leg of an app the commit answers for refuses; of one it does not, it is a fix item.
 #[test]
-fn a_red_demo_leg_stops_a_train_as_it_holds_a_landing() {
+fn an_answered_apps_red_leg_refuses_and_an_unanswered_ones_is_a_fix_item() {
     let apps: BTreeSet<String> = ["dyno", "shell-demo"].map(String::from).into();
     let push = main_run(8891, "ci.yml", HEAD, &[]);
     let red = |app: &str, answered: &BTreeSet<String>| {
@@ -204,34 +199,20 @@ fn a_red_demo_leg_stops_a_train_as_it_holds_a_landing() {
         let nightly = main_run(8890, "nightly.yml", HEAD, &[&format!("everything / {job}")]);
         green_main(Some(&nightly), Some(&push), &apps, NOW, &mut |_| Ok(answered.clone()))
     };
-    let g = red("shell-demo", &demos());
+    let demos: BTreeSet<String> = ["shell-demo".to_string()].into();
+    let g = red("shell-demo", &demos);
     assert!(
         matches!(&g.finding, Finding::Refuse { why, .. } if why.contains("app shell-demo")) && g.fix_items.is_empty(),
         "{g:?}"
     );
-    let g = red("dyno", &demos());
+    let g = red("dyno", &demos);
     assert!(matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("dyno"), "{g:?}");
-    // Decision 907 of 2026-12-22: a commit whose set takes the demos out of the nightly answers for none, so a red demo is a fix item.
+    // A commit whose set does not name it answers for none, so its red leg is a fix item.
     let g = red("shell-demo", &BTreeSet::new());
     assert!(
         matches!(&g.finding, Finding::Pass(_)) && g.fix_items.contains_key("shell-demo"),
         "{g:?}"
     );
-}
-
-#[test]
-fn the_demos_are_the_apps_whose_contract_declares_installers() {
-    let dir = tempfile::tempdir().unwrap();
-    for (app, contract) in [
-        ("a-demo", r#"{"cargo": ["x"], "bundle": {}}"#),
-        ("a-product", r#"{"cargo": ["x"]}"#),
-    ] {
-        std::fs::create_dir_all(dir.path().join("apps").join(app)).unwrap();
-        std::fs::write(dir.path().join("apps").join(app).join("paddock.ci.json"), contract).unwrap();
-    }
-    assert_eq!(demos_in(dir.path()), Ok(["a-demo".to_string()].into()));
-    std::fs::write(dir.path().join("apps/a-product/paddock.ci.json"), "{").unwrap();
-    assert!(demos_in(dir.path()).is_err(), "an unreadable contract is no answer");
 }
 
 /// The refusal names only the red runs as red: at train ba's landing it read "main is red ... (nightly run 9772 ... and push run 9791
@@ -730,12 +711,4 @@ fn a_trial_after_a_red_trial_is_its_failed_only_round_until_a_round_is_green() {
     let mut going = run(22, Some(RunKind::Since(20)), HEAD, "");
     going.finished = false;
     assert_eq!(trial_round(&[going, run(20, member(), OLD, "failure")]), Some(20));
-}
-
-/// "Declares installers" stands for "is a demo" (`plan_ci::declares_bundle`): this names the set, so a product that gets a `bundle` block does
-/// not become a demo unseen (it would leave the nightly's and the guard's answers with the demos).
-#[test]
-fn the_live_demos_are_the_two_reference_apps() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(demos_in(&root), Ok(["shell-demo", "workbench-demo"].map(String::from).into()));
 }

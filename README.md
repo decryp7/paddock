@@ -160,9 +160,7 @@ creates the release notes. Steps: update the version in `ui/projects/paddock-ui/
 commit, tag, push the tag. `./dev packages publish` (or `cd ui && npm run release`) is the local dry run: it lists every
 crate, npm package and entry point with what the tag would publish, and uploads nothing.
 
-The demos have their own tags: `shell-demo-v<version>` and `workbench-demo-v<version>` (built by
-`.gitea/workflows/shell-demo-release.yml` and `workbench-demo-release.yml`). A `v*` tag never builds them, and their tags
-never publish the packages.
+The demos have no release workflow since 23 December 2026 (the move to GPUI): their source stays, and nothing builds or tags them.
 
 ## Licence
 
