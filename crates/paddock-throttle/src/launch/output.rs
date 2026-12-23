@@ -12,10 +12,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Output that may still come after the command's end is waited for this long at a time, and [`LAST_OUTPUT`] in all: a helper that keeps
-/// the pipe open does not hold the step.
+/// the pipe open does not hold the step, and one that ends just after the command (`cmd > >(tee log)`) still prints its last lines. That is
+/// why the wait does not end with the command's own output, which a mark written into the pipe behind it would show.
 const QUIET_OUTPUT: Duration = Duration::from_millis(500);
 const LAST_OUTPUT: Duration = Duration::from_secs(10);
-/// More than a pipe and its reader ever hold. What comes after so much was not the command's: it had ended before.
+/// More than a pipe of the usual size and its reader hold. What comes after so much was not the command's: it had ended before. Exception: on
+/// Linux a program with `CAP_SYS_RESOURCE`, or a system with a raised `pipe-max-size`, can make the pipe larger; then a helper that prints
+/// without a pause can push the command's last lines behind this many bytes.
 const MOST_HELD: u64 = 2 << 20;
 
 /// One line of the launcher's own, beside the step's output. Where nobody reads it any more it is dropped.
@@ -181,7 +184,8 @@ impl Output {
     }
 
     /// Waits for the rest of the output after the command's end. A stop ends the wait and is noted in `by`; a step that was stopped before
-    /// waits [`LAST_OUTPUT`] at most, whatever its reader does. Returns whether all of the command's output is through.
+    /// waits [`LAST_OUTPUT`] at most, whatever its reader does. Returns whether all of the command's output is through; when it is not, a line
+    /// the caller prints itself (`ci run` does) waits for the same reader.
     pub fn drain(&self, by: &mut By, stop: Stop<'_>) -> bool {
         let (begun, stopped) = (Instant::now(), *by != By::Itself);
         let mut rests: Vec<Rest> = self

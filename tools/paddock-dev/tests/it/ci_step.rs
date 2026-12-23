@@ -166,25 +166,23 @@ fn the_last_output_waits_for_a_slow_reader() {
     assert_eq!((got.len(), child.wait().unwrap().code()), (ALL, Some(0)));
 }
 
-/// `<step> | head -1`: the command ends by the closed pipe, as without the launcher, and what the launcher has to say has no reader either.
+/// What `ci step -- bash -c <script> <to> | head -1` prints, and the step's exit code below it.
+fn read_one_line(job: &Job, recorded: bool, script: &str, to: &str) -> String {
+    let mut c = TestCommand::new("bash");
+    c.current_dir(job.repo()).env("DEV", crate::dev_bin::PATH).env("SCRIPT", script);
+    c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
+    c.env("RUNNER_TEMP", job.dir.path().join("temp"));
+    c.env("DEVKIT_RECORD", if recorded { "1" } else { "" });
+    let line = format!("\"$DEV\" ci step -- bash -c \"$SCRIPT\" {to} | head -1; echo \"${{PIPESTATUS[0]}}\"");
+    text(&c.args(["-c", &line]).output().unwrap().stdout)
+}
+
+/// The command ends by the closed pipe, as without the launcher.
 #[test]
 fn a_closed_output_ends_the_command_as_without_the_launcher() {
     let job = Job::new();
-    let run = |recorded, script: &str, to: &str| {
-        let mut c = TestCommand::new("bash");
-        c.current_dir(job.repo()).env("DEV", crate::dev_bin::PATH).env("SCRIPT", script);
-        c.env("GITHUB_JOB", "Quick checks").env("GITHUB_RUN_ID", "77");
-        c.env("RUNNER_TEMP", job.dir.path().join("temp"));
-        c.env("DEVKIT_RECORD", if recorded { "1" } else { "" });
-        let line = format!("\"$DEV\" ci step -- bash -c \"$SCRIPT\" {to} | head -1; echo \"${{PIPESTATUS[0]}}\"");
-        text(&c.args(["-c", &line]).output().unwrap().stdout)
-    };
-    for (script, to) in [
-        ("exec yes", ""),
-        ("exec yes >&2", "2>&1 >/dev/null"),
-        ("sleep 600 >/dev/null 2>&1 & exec yes", "2>&1"),
-    ] {
-        let (plain, recorded) = (run(false, script, to), run(true, script, to));
+    for (script, to) in [("exec yes", ""), ("exec yes >&2", "2>&1 >/dev/null")] {
+        let (plain, recorded) = (read_one_line(&job, false, script, to), read_one_line(&job, true, script, to));
         assert!(plain.starts_with("y\n") && !plain.ends_with("\n0\n"), "{plain}");
         assert_eq!(plain, recorded, "{script}");
     }
@@ -415,6 +413,19 @@ mod processes {
             "{}",
             text(&out.stderr)
         );
+    }
+
+    /// What the launcher has to say about a helper has no reader either.
+    #[test]
+    fn a_closed_output_with_a_helper_left_behind_changes_nothing() {
+        let job = Job::new();
+        let file = job.dir.path().join("pid");
+        let script = format!("sleep 600 >/dev/null 2>&1 & echo $! > '{}'; exec yes", file.display());
+        let plain = read_one_line(&job, false, &script, "2>&1");
+        // Without the launcher nobody else ends it.
+        paddock_proc::kill_tree(told(&file));
+        assert!(plain.starts_with("y\n") && !plain.ends_with("\n0\n"), "{plain}");
+        assert_eq!(plain, read_one_line(&job, true, &script, "2>&1"));
     }
 
     #[test]
