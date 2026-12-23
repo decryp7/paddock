@@ -127,7 +127,7 @@ pub const CHECKS: &[CheckInfo] = &[
         id: crate::test_features::ID,
         subcommand: "check test-features",
         scope: Scope::Root,
-        report_only: crate::test_features::REPORT_ONLY,
+        report_only: false,
     },
 ];
 

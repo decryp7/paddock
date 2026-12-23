@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: ./.gitea/actions/setup-rust
-      - if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true'
+      - if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
         run: npm ci
       - if: needs.plan.outputs.icons == 'true'
         run: ./dev ci run icons tests
@@ -98,14 +98,13 @@ fn leg(pairs: &[(&str, &str)]) -> Leg {
 }
 
 #[test]
-fn the_project_output_table_is_the_planners_eight() {
+fn the_project_output_table_is_the_planners_seven() {
     let names: Vec<&str> = PROJECT_OUTPUTS.iter().map(|(n, _, _)| *n).collect();
     assert_eq!(
         names,
         [
             "crates",
             "ui",
-            "eslint",
             "conformance",
             "c99",
             "tools",
@@ -114,7 +113,7 @@ fn the_project_output_table_is_the_planners_eight() {
         ]
     );
     assert_eq!(
-        PROJECT_OUTPUTS[7],
+        PROJECT_OUTPUTS[6],
         ("paddock_dev", "paddock-dev", "paddockDev")
     );
 }
@@ -145,10 +144,7 @@ fn a_job_without_a_name_is_named_by_its_id() {
 #[test]
 fn projects_are_the_plan_outputs_the_job_and_its_step_conditions_read() {
     let m = built();
-    assert_eq!(
-        m.job("ui").unwrap().projects,
-        set(&["ui", "eslint", "icons"])
-    );
+    assert_eq!(m.job("ui").unwrap().projects, set(&["ui", "icons"]));
     assert_eq!(m.job("e2e").unwrap().projects, set(&["ui"]));
     assert_eq!(m.job("crate").unwrap().projects, set(&["crates"]));
     assert_eq!(m.job("app").unwrap().projects, set(&[APPS_PROJECT]));
@@ -408,6 +404,32 @@ fn the_dev_tool_cache_action_always_counts_and_a_comment_is_not_a_dev_call() {
             .unwrap()
             .tool_cache_before_first_dev
     );
+}
+
+/// The restore is Linux-only (the action's own `runner.os == 'Linux'`): a job that runs only on a host (windows, macos) and builds the
+/// tool itself is not asked for it; the same steps on Linux, or on a matrix runner that may be Linux, are (decision 932 of 2026-12-23).
+#[test]
+fn the_dev_tool_restore_is_asked_only_of_jobs_that_can_run_on_linux() {
+    let job = |runs_on: &str| {
+        let wf = format!(
+            "jobs:\n  j:\n    if: ${{{{ needs.plan.outputs.ui == 'true' }}}}\n    runs-on: {runs_on}\n    steps:\n      - run: ./dev ci build-jobs\n"
+        );
+        model(&wf, &Declared::default())
+            .unwrap()
+            .job("j")
+            .unwrap()
+            .tool_cache_before_first_dev
+    };
+    assert!(
+        job("windows-latest"),
+        "a host job that builds the tool needs no restore"
+    );
+    assert!(job("macos-latest"));
+    assert!(
+        !job("ubuntu-latest"),
+        "positive control: the same steps on Linux are refused"
+    );
+    assert!(!job("${{ matrix.os }}"), "a matrix runner may be Linux");
 }
 
 #[test]

@@ -77,7 +77,7 @@ ui/               @decryp7/paddock-ui and @decryp7/paddock-e2e
 icons/            the isometric icon family, per app and platform
 conformance/      the shared conformance checks every app runs
 diagrams/         the diagram kit (style spec, draw.io library)
-scripts/          repo tooling: release dry run, new-app generator, affected-only CI
+scripts/          repo tooling: release plan, new-app generator
 docs/             rules, lessons, ADRs, design guide, ecosystem, images
 .gitea/workflows/ CI and the per-app release workflows
 ```
@@ -155,15 +155,13 @@ Releases are made only by CI, never from a local machine.
 
 The shared packages use one semver tag for the whole repo (`vMAJOR.MINOR.PATCH`). Pushing a `v*` tag runs
 `.gitea/workflows/publish.yml`, which runs the gates again, publishes the changed crates to the Gitea cargo registry and
-the npm packages (`@decryp7/paddock-ui` with its entry points, `@decryp7/paddock-e2e`) to the Gitea npm registry, and
-creates the release notes. Steps: update the version in `ui/projects/paddock-ui/package.json` and
-`ui/projects/paddock-e2e/package.json` (they move together), bump each changed crate's `version`, update `CHANGELOG.md`,
+the npm package `@decryp7/paddock-ui` with its entry points to the Gitea npm registry, and
+creates the release notes. Steps: update the version in `ui/projects/paddock-ui/package.json`, bump each changed crate's `version`, update `CHANGELOG.md`,
 commit, tag, push the tag. `./dev packages publish` (or `cd ui && npm run release`) is the local dry run: it lists every
-crate, npm package and entry point with what the tag would publish, and uploads nothing.
+crate, npm package and entry point with what the tag would publish, and uploads nothing. No CI job runs it on a push:
+`./dev gen check` does (`publish-dry-run`), when a package's files changed.
 
-The demos have their own tags: `shell-demo-v<version>` and `workbench-demo-v<version>` (built by
-`.gitea/workflows/shell-demo-release.yml` and `workbench-demo-release.yml`). A `v*` tag never builds them, and their tags
-never publish the packages.
+The demos have no release workflow since 23 December 2026 (the move to GPUI): their source stays, and nothing builds or tags them.
 
 ## Licence
 

@@ -576,7 +576,8 @@ impl Sim {
                 m.clone(),
                 Some(m),
                 None,
-                std::env::temp_dir().join("model-lock-folder"),
+                // A name in the in-memory store: no folder of the real disk, so no shared temp parent (rule 97).
+                paddock_testkit::path::abs(["in-memory", "model-lock-folder"]),
             )
         };
         Sim {

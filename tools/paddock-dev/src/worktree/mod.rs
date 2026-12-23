@@ -4,6 +4,7 @@
 //! - [`ops`]: `add`, `claim`, `reassign`, `release`, `drop`, each under the owner map's lock;
 //! - [`inventory`]: `list` and `clean` (only unlocked, merged, clean, unused worktrees; `git worktree remove` without force; the one
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
+//! - [`branches`]: the branches that are not on a base, the one reader of them;
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
 //! - [`expiry`]: when a lock's owner is proven gone and `clean` may release it (user decision 380);
@@ -15,6 +16,7 @@
 /// The remote branch `main` may only trail: what "merged" means by default.
 pub const REMOTE_MAIN: &str = "origin/main";
 
+pub mod branches;
 pub mod build_dir;
 pub mod expiry;
 pub mod git;
@@ -121,6 +123,13 @@ pub struct AddArgs {
     /// session), else the nearest `claude` ancestor of this command, else no session (such a lock is released only after 7 days).
     #[arg(long)]
     session_pid: Option<u32>,
+    /// The roadmap entry this work is (default: the one that names the branch, or a new one). Only where the repository has a roadmap
+    /// (`./dev roadmap`): the start is refused, before anything is made, while the place in building is taken.
+    #[arg(long, value_name = "NUMBER", conflicts_with = "detach")]
+    entry: Option<u32>,
+    /// Pass the roadmap's limit, with the reason. There is one urgent entry in all.
+    #[arg(long, value_name = "REASON", conflicts_with = "detach")]
+    urgent: Option<String>,
     #[command(flatten)]
     common: Common,
 }
@@ -212,6 +221,15 @@ fn repo_of(repo: Option<&PathBuf>) -> Result<git::Repo, CliError> {
         .map_err(|e| CliError::failure(e.to_string()).with_hint("Run it inside the repository, or pass --repo <folder>."))
 }
 
+/// `report` with what the roadmap says about it below its text and under `roadmap` in its data; unchanged when it says nothing.
+fn with_lines(mut report: Report, lines: &[String]) -> Report {
+    if !lines.is_empty() {
+        report.text = format!("{}\n{}", report.text, lines.join("\n"));
+        report.data["roadmap"] = serde_json::json!(lines);
+    }
+    report
+}
+
 /// Runs a `worktree` command.
 pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
     let (common, ..) = match &c {
@@ -233,36 +251,61 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
             }
             let root = ops::resolve_root(&repo, a.root.as_deref(), &env)?;
             let session = expiry::resolve_session(a.session_pid, &env)?;
-            ops::add(
+            let branch = (!a.detach).then(|| a.branch.as_deref().unwrap_or(&a.name));
+            // Here and not in `ops::add`, which review copies, the pool and `merge ready-check` use too.
+            let now = crate::roadmap::now()?;
+            let named = crate::roadmap::Named {
+                entry: a.entry,
+                urgent: a.urgent.as_deref(),
+            };
+            let started = match branch {
+                Some(branch) => crate::roadmap::before_add(&repo, branch, &a.owner, named, &now)?,
+                None => None,
+            };
+            let made = ops::add(
                 &repo,
                 &caller,
                 &ops::AddRequest {
                     name: &a.name,
                     root: &root,
-                    branch: if a.detach {
-                        None
-                    } else {
-                        Some(a.branch.as_deref().unwrap_or(&a.name))
-                    },
+                    branch,
                     base: &a.base,
                     owner: &a.owner,
                     sparse: &a.sparse,
                     session,
                 },
-            )
+            );
+            match (made, started) {
+                (Ok(report), Some(started)) => Ok(with_lines(report, &started.made(&crate::roadmap::Machine::new(repo)))),
+                (Err(e), Some(started)) => {
+                    started.failed(&now);
+                    Err(e)
+                }
+                (made, None) => made,
+            }
         }
         WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path),
         WorktreeCommand::Reassign(a) => ops::reassign(&repo, &caller, &a.path),
         WorktreeCommand::Release(a) => ops::release(&repo, &caller, &a.path),
-        WorktreeCommand::Drop(a) => ops::drop_own(
-            &repo,
-            &caller,
-            &a.path,
-            &ops::DropOptions {
-                kept_in: a.kept_in.as_deref(),
-                dry_run: a.dry_run,
-            },
-        ),
+        WorktreeCommand::Drop(a) => {
+            // Read first: a dropped worktree can no longer say what it held.
+            let held = crate::roadmap::held_by(&a.path);
+            let report = ops::drop_own(
+                &repo,
+                &caller,
+                &a.path,
+                &ops::DropOptions {
+                    kept_in: a.kept_in.as_deref(),
+                    dry_run: a.dry_run,
+                },
+            )?;
+            let Some(held) = held.filter(|_| !a.dry_run) else {
+                return Ok(report);
+            };
+            let now = crate::roadmap::now()?;
+            let sight = crate::roadmap::Machine::new(repo.clone());
+            Ok(with_lines(report, &crate::roadmap::after_drop(&repo, &held, &now, &sight)))
+        }
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),
         WorktreeCommand::Clean(a) => {
             let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });

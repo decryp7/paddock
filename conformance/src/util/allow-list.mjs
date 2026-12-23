@@ -18,9 +18,9 @@
 // nothing; in a checkout where git cannot give a merge base it warns that the rule is not enforced (in CI a not-measured error, ADR 0089), never silence.
 // The base is the target ref (`targetRef` in baseline.mjs, the one reader of PADDOCK_BASE_REF). The growth finding is a warning for a report-only check
 // (ER-41) and an error for a blocking one (below); the blocking baselines (C53, C71, C104, C115) use the same ref and stay errors.
-// A check that blocks sets `growth: 'error'` in its spec (C30 and C140; JavaScript only, since neither has a Rust twin: a twinned check that sets it
+// A check that blocks sets `growth: 'error'` in its spec (C30; JavaScript only, since neither has a Rust twin: a twinned check that sets it
 // must set it on both hosts, as the Rust reader's `Spec::growth_blocks` does for C131).
-// Used by C30, C135 and C140 here and C131 on the Rust host, each declaring the spec it reads with as `allowList` (Rust: `Check::allow_list`). Rust host: tools/paddock-dev/src/check/allow_list.rs (same
+// Used by C30 and C135 here and C131 on the Rust host, each declaring the spec it reads with as `allowList` (Rust: `Check::allow_list`). Rust host: tools/paddock-dev/src/check/allow_list.rs (same
 // entries, same findings; tools/paddock-dev/tests/it/check_allow_list.rs compares the error paths of every user on both hosts).
 import { error, unwaivable, warn } from '../finding.mjs';
 import { baselineGrowth, isWorkTree, renamesSinceBase, targetRef, unmeasuredFinding } from './baseline.mjs';

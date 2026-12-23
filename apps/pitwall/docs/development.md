@@ -14,7 +14,7 @@ crates/pitwall-loopback  HTTP client that can only reach 127.0.0.1 (used to talk
 crates/pitwall-server    the windowless server: engines, library, serving, auth, HTTP APIs, management API
 app/src-tauri            the Tauri 2 shell: tray, window, commands, updater 
 app/src                  the Angular UI (standalone components, signals, SignalStores)
-scripts/                 sidecar.mjs, tauri-before-build.mjs, ci/ checks (icons, privacy, UI coverage); commit lint, latest.json, publish, bundle verify and check-index are the shared kit
+scripts/                 sidecar.mjs, tauri-before-build.mjs, ci/ checks (icons, privacy); commit lint, latest.json, publish, bundle verify and check-index are the shared kit
 docs/adr/                architecture decisions (index in docs/adr/README.md)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
 docs/screenshots/        UI screenshots (light and dark), produced by the Playwright capture
@@ -87,7 +87,6 @@ Extra checks that CI runs:
 - `scripts/ci/privacy-check.sh`: `reqwest` appears only in `crates/pitwall-server/src/egress.rs` and the server's
   manifest ([ADR 0001](adr/0001-local-only.md)). The Rust test `crates/pitwall-server/tests/it/privacy.rs` checks the same
   from inside the crate, plus that handlers cannot reach the network and that engines get a scrubbed environment.
-- `scripts/ci/ui-coverage-guard.mjs`: Angular line coverage of at least 80 %.
 - `conformance/ci/check-index.mjs` (shared): the built `index.html` has no inline elements (the Tauri CSP nonce rule in
   [suite-lessons.md](suite-lessons.md)).
 - `conformance/release/macos-verify-bundle.sh` (shared, the `macos-verify` action): the `.app` and the DMG are ad-hoc sealed, resolve

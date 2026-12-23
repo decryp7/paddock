@@ -170,7 +170,7 @@ id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
 regenerate = "npm install --package-lock-only --ignore-scripts   # then commit package-lock.json"
-paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "eslint/package.json", "icons/package.json", "conformance/package.json", "apps/*/app/package.json", "apps/*/package.json"]
+paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "icons/package.json", "conformance/package.json", "apps/*/app/package.json", "apps/*/package.json"]
 outputs = ["package-lock.json"]
 cost = "heavy"
 drift_marker = ["in sync", "Missing:", "Invalid:"]
@@ -202,8 +202,8 @@ regenerate = "none: fix what it names (a version, a manifest), then `npm run bui
 paths = ["crates/*/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**", "ui/package.json", "tools/paddock-dev/src/packages/**", "crates/paddock-ci-config/**"]
 outputs = []
 cost = "heavy"
-needs = ["ui-dist", "ui-e2e-dist"]
-requires = ["ui/dist/paddock-ui/package.json", "ui/dist/paddock-e2e/package.json"]
+needs = ["ui-dist"]
+requires = ["ui/dist/paddock-ui/package.json"]
 
 # ---- message catalogues -------------------------------------------------------------------------------------------------
 

@@ -19,9 +19,8 @@ every open origin branch), which replaces every citation and sets the rule field
    serialized (amended twice on 2026-10-28; ER-1).
 2. **Every agent works in its own git worktree** with its own `CARGO_TARGET_DIR` and its own e2e port; the main checkout
    stays on `main` for the coordinator.
-3. **Tests in a branch: only the affected ones** (touched crates, touched specs, related Playwright files), with
-   Playwright in Chromium only. The full suite, Chromium and WebKit, runs once on the combined result before a local
-   build or release, plus CI. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation and the active apps (the demo apps too while `nightly_demos` in `docs/ci-active-apps.toml` is on or missing, decision 907 of 2026-12-22), and every app runs once a week, its failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
+3. **Tests in a branch: only the affected ones** (touched crates, touched specs). The full suite runs once on the combined result before a local
+   build or release, plus CI. There are no browser tests since decision 938 of 2026-12-23. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation and the active apps (the demo apps left CI on 23 December 2026), and every app runs once a week, its failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
 4. **When CI fails:** fix and re-run only the failed tests locally, push once; never push fix by fix to see what CI says.
    Lint and type-check the touched files before every push.
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
@@ -299,7 +298,7 @@ every open origin branch), which replaces every citation and sets the rule field
     train is assembled during the current train's CI: its integrator merges members on top of the running train's head, runs
     all local gates, and re-merges the running train's final head when it lands, so the next CI starts at once. (3) The
     train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` for an app the counting
-    full `ci.yml` run has tested; the demos' installers are that run's `bundle` job (rule 54 (a6)); landing needs both green (rule 54 (a3)).
+    full `ci.yml` run has tested; the demos have no installers (rule 54 (a6)); landing needs both green (rule 54 (a3)).
     (4) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the train's change touches the test
     itself or the source it exercises (its feature or module: the files it drives, not any file of the same app package or crate;
     ER-12, user, 2026-11-19; decision 95, user, 2026-11-26: the reader judges it by the Cargo package of the test and the planner's Cargo graph,
@@ -404,7 +403,7 @@ every open origin branch), which replaces every citation and sets the rule field
     records the plan output in the landing report. The counting full `ci.yml` run always runs. This is also how rule 50's train
     sequence reads. *Why:* each unaffected release gate cost up to 34 minutes of the single Mac runner per train (train 12:
     runs 8164, 8165, 8167, 8169, about 77 minutes in total).
-    (a3) (decision 509, 2026-12-17; the demos are replaced by (a6): they are no longer dispatched and take no `gates` input) Any other
+    (a3) (decision 509, 2026-12-17; the demos have no release workflow, (a6)) Any other
     app whose tests the counting full `ci.yml` run of the exact commit has run (a4) gets its release gate with `gates=false`: it builds
     and checks the installers, which is what rule 54 needs, and does not rerun the tests `ci.yml` runs on that sha. A product keeps
     `gates=true` until that run has finished, an active one too. `./dev ci landing-held` needs **both** on that exact commit (ER-49; the
@@ -421,35 +420,15 @@ every open origin branch), which replaces every citation and sets the rule field
     is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
     legs, and the landing verdict has checked that they ran. An app whose tests did not run in that run (no leg in the scope, the
     scope unreadable, no token) is not held with gates off; `./dev ci rule54` defaults to gates off only for apps the counting run
-    tested, and `--gates` forces them on. WebKit legs run only in the nightly, on a tag and on a manual `ci.yml` run with `webkit`: a release
-    workflow's manual dispatch (a rule 54 run) no longer asks for it (`dyno-`, `pitwall-` and `spotter-release.yml` had `webkit: dispatch`), so it
-    builds installers and leaves the testing to the train's run (user decision 382, 2026-12-11).
-    (a6) **The demos' installers are built in the counting `ci.yml` run (decision 784 (e) of 2026-12-19).** An app whose `paddock.ci.json`
-    has a `bundle` block (its runners, bundle kinds and sidecars; no app is named in the tool) has its installers built by `ci.yml`'s
-    `bundle <app> (<os>)` job, which runs the `bundle-app` action beside the tests and takes no secret. The planner decides per app, for
-    the exact `base..head`: **due** when the change reaches **the app itself** (its code, a shared crate or a UI package it builds from, its
-    contract, its package manifest, its Tauri capabilities: the installers hold that code, so (a0) keeps building them), or what the
-    installers are made from (the generic inputs `app-installers`, `installer-npm-tree` and `installer-build-image` of
-    [docs/repo-graph.toml](repo-graph.toml): the Tauri configurations, icons, the bundler manifest, lockfile and build script, the sidecar,
-    the installer hooks, the root npm manifest and lockfile, the CI image; the `bundle-app` action, `scripts/demo/bundle.sh` and the `bundle`
-    job itself), **or whenever the plan is everything**, which includes a model that could not be read; the planner never answers "not due"
-    when it cannot decide. A change that reaches neither the app nor its installers (the dev tool, docs) pays nothing extra; a conformance source still counts as a release path, through the `keychain` action (a release action of docs/repo-graph.toml that runs the conformance tool), as it does for every release path today: narrowing that is a decision of its own.
-    A run that builds none (a member run, a tag run of `ci.yml`, an app's own release gate) records that once as `none`, which `landing-held`
-    refuses, never as a per-app "not due". Which apps are judged comes from [docs/ci-rule54.toml](ci-rule54.toml) (`phase_apps` and `release_preparation`);
-    when that is empty the scope line says "judges no installer" instead of a silent nothing. The scope line carries a `bundles` record with the
-    head commit (one entry per wanted app: due, or not due with the reason). `./dev ci landing-held` refuses a green run unless that record
-    names the commit that lands, has an entry for each wanted app, and, for each due app, the run expected its `bundle` legs, which the run
-    verdict has shown ran (a skipped, cancelled or missing leg is not held). A failed-only rerun reruns the failed leg and its record is read
-    from the run's own line, never from another commit's. A member run (a dispatch with a base) builds none; the landing run of the final head
-    does. The nightly builds the bundles of the apps it plans through the same job (nothing is published), and a red one stops the line (rule 63);
-    while the demos are out of the nightly (`nightly_demos = false`, decision 907 of 2026-12-22) theirs are built by the landing that reaches them and by their release only.
-    The demos' `keychain` job is not repeated: `ci.yml`'s `c99` job, whose input `c99-reads` covers `apps/**/Cargo.toml`, the `src-tauri`
-    capabilities and the code C99 reads, runs C99 over the whole repository whenever any of them changes, so the demos' own keychain job
-    would judge the same input twice. The tag path is unchanged: `<app>-v*` runs the gates, then the bundles, then the release. The
-    demos' rule 54 dispatch, its throwaway ref and the `gates` input are gone; products keep (a1) to (a5) (decision 731 unchanged).
+    tested, and `--gates` forces them on. There are no WebKit legs since decision 938 of 2026-12-23; a release
+    workflow's manual dispatch (a rule 54 run) builds installers and leaves the testing to the train's run (user decision 382, 2026-12-11).
+    (a6) **The demos' installers are no longer built (23 December 2026: the move to GPUI).** It replaces decision 784 (e): the `bundle` job of
+    `ci.yml`, its action and script, the demos' release workflows and the run's installer record are gone, and no landing asks for a demo's
+    installers. Their source stays under `apps/`. `phase_apps` in [docs/ci-rule54.toml](ci-rule54.toml) is empty, so while the foundation
+    phase is set rule 54 asks no app; the products' installers, release workflows and tags are unchanged.
     (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
-    [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
-    apps only (`shell-demo`, `workbench-demo`); the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
+    [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 asks
+    no app; the product apps' gates run once a week on main while they are inactive (decision 892 of 2026-12-22; `weekly-apps.yml`, a
     failure there is a fix item of the app) and in the nightly while they are active (decision 410: a red one then stops the line). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
     applies to the demos alone and the products' legs run in the nightly while active, else in the weekly run (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
     switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
@@ -660,8 +639,8 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
   the default; sparse only for a `--detach` review copy), with its own `CARGO_TARGET_DIR` per app and its own e2e port; the
   main checkout stays on `main` for the coordinator.
 - **Rule 3:** the affected tests are what `./dev plan` selects (the one planner, the repository graph's), plus the touched specs; otherwise unchanged
-  (Playwright in Chromium only in a branch; the full suite, Chromium and WebKit, once on the combined result before a
-  local build or release, plus CI).
+  (no browser tests since decision 938 of 2026-12-23; the full suite runs once on the combined
+  result before a local build or release, plus CI).
 - **Rule 8:** rules live once, in this file and the root `AGENTS.md`; no per-app copies. Every lesson still goes into
   [lessons.md](lessons.md); no `Co-Authored-By` or AI attribution anywhere.
 - **Rule 9:** releases only from a `<app>-vX.Y.Z` tag in CI, never from a local machine; a local build for the user to
@@ -838,7 +817,7 @@ Status of this part: in force (user decision 873, 2026-12-22; decision 870 of 20
 115. **A unit test reads only its own fixture, never a live config or register file of the repository** (user decision
 316, 2026-12-07): not `docs/*.toml`, `conformance/*.json`, `apps/*/paddock.ci.json` or the like. The fixture is a const or a file under the
 test's own folder, so the test passes or fails with the code it tests. A test whose purpose is to check the live tree says `live` in its name.
-C192 (report-only) flags a test opening such a file by its real path. *Why:* the activated trial of run 9891 switched apps on in
+The check that flagged it was dropped, decision 932 of 2026-12-23: 350 findings, of which a test's own fixture is the rule and review the way. *Why:* the activated trial of run 9891 switched apps on in
 `docs/ci-active-apps.toml` and four tests that read it failed ([lessons.md](lessons.md)). Status: in force.
 
 ## A probe's failure reaches the log (user decision 291, 2026-12-06)
@@ -880,7 +859,7 @@ in trial 10161 and 0.5 s on the retry; the compile is the likely cause, not prov
 applied a theme switch 3.4 to 6.8 s after its click (75 runs, trials 10090, 10098, 10099), so the chart spec's 5 s wait failed on the nightly; the production
 build applies it in 0.19 to 0.74 s (25 runs, trial 10102). The page then renders for about 4 s on Linux (software rendering, not proven) during which
 Playwright's reads wait, so the spec's wait is a measured 30 s detector, not the 5 s default. The earlier instances of waiting on a rendering update are the
-dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: in force.
+dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: without a subject since decision 938 of 2026-12-23 (there are no browser tests, and `@decryp7/paddock-e2e` is gone).
 
 131. **A scanner reads the production code of a Rust file through the shared test-item reader, never by cutting the text at a `#[cfg(test)]` or `mod tests` landmark** (build decision 785, 2026-12-19; ER-21, ER-22, ER-41, ER-33). A text scanner that treats everything after the first `#[cfg(test)]` as test code loses all production code below a `#[cfg(test)] mod tests;`, a `#[cfg(test)] use` or a test helper fn in the middle of the file (or, cut the other way, judges it as test code). It was seen again and again: C45 and C56 (2026-10-30), C71 (27 non-sites), `45634372c` (2026-11-17, which wrote the reader), C172 (a blocking gate that missed 42 files), the temp-prefix scan of `conformance/test/ci-actions.test.mjs` (35 files), C123 (which over-reported), `ci_host/phase.rs` and the role-single-reader lint (28 files, 2026-12-19). The one reader is `paddock_dev::check::lex::rust::{without_test_items, production_lines, only_test_items}` and its twin `conformance/src/util/rust-test-items.mjs` (`withoutTestItems`, `productionLines`, `onlyTestItems`): brace-matched over masked text, `cfg(all(unix, test))` included, both run the one corpus `tools/paddock-dev/tests/fixtures/test-items-corpus.tsv`. C199 (a gate, landed at zero findings; `./dev conformance --only C199`) flags a line in a `.rs`, `.mjs`, `.cjs`, `.js` or `.ts` file that holds a cut (`split`, `split_once`, `find`, `indexOf`, `search`, `take_while`, `position`) and a landmark (`#[cfg(test)]`, `cfg(all(test`, `mod tests`, also as a regular expression). Its exceptions are `c199::EXCEPTIONS`, each with its reason: the app self-scans and three private blankers, which move in the follow-up branch (a crate or an app cannot call `paddock-dev`: the answer is a small shared crate). The list only shrinks: an entry whose file no longer cuts is itself a finding. The other private copies of the blanker (C54, C71, C85, c120, the syn `is_test_attr` copies, paddock-repo-graph's guard.rs) are in [known-copies.toml](known-copies.toml) (`test-item-blanker`). Blind spots, by design (lexical): a cut over two lines, a landmark built from parts, a cut through a helper named for the landmark (`is_cfg_test`) and a function such as Debrief's `production_part`. Status: in force.
 

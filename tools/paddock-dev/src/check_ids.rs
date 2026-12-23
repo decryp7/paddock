@@ -35,6 +35,21 @@ const README: &str = "conformance/README.md";
 /// The most distinct branch tips scanned; more is an error, not a silent cut (a stale-branch cleanup is the next step).
 pub const MAX_REFS: usize = 3000;
 
+/// The names of the reservation files in `root`'s [`RESERVED_DIR`], sorted: the one accessor of the folder `check new-id --reserve`
+/// writes (a test reads it through this, never by its path: it changes whenever a check is reserved). An error when it cannot be read.
+pub fn reserved_file_names(root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join(RESERVED_DIR);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{} cannot be read: {e}", dir.display()))?
+        .map(|e| {
+            e.map(|e| e.file_name().to_string_lossy().into_owned())
+                .map_err(|e| format!("{}: {e}", dir.display()))
+        })
+        .collect::<Result<_, _>>()?;
+    names.sort();
+    Ok(names)
+}
+
 /// The number of a check id word (`C121` gives 121).
 fn id_number(word: &str) -> Option<u32> {
     let digits = word.strip_prefix('C')?;

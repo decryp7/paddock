@@ -58,3 +58,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122); `[]` says the blind
+# reads touch no repository file: `src/main.rs` asks for its own working folder and its own executable, which are the test's, not the tree's.
+test-reads = []

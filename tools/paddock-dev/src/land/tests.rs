@@ -82,8 +82,6 @@ struct Fake {
     round_due: Option<Due>,
     /// Whether the head differs from the red run's commit only by merges of main.
     only_main: bool,
-    /// What each look at the quiet window says (`Some`: inside it, why).
-    window: VecDeque<Result<Option<String>, String>>,
     /// The tools the steps ran since the last look (as the real ports name them).
     tools: Vec<String>,
     /// Whether each failed-only round ended green.
@@ -91,6 +89,8 @@ struct Fake {
     gates: Gates,
     rule54: Rule54,
     held: Held,
+    /// What the red-nightly hold says before CI is dispatched.
+    nightly: Held,
     remote: Option<String>,
     pushed: Option<String>,
     calls: Vec<String>,
@@ -149,12 +149,12 @@ impl Default for Fake {
             dispatch: Ok(9),
             round_due: None,
             only_main: false,
-            window: VecDeque::from([Ok(None)]),
             tools: Vec::new(),
             round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
             held: Held::Landable,
+            nightly: Held::Landable,
             remote: None,
             pushed: None,
             calls: Vec::new(),
@@ -323,10 +323,6 @@ impl Ports for Fake {
         self.log(format!("failed-first {branch}"));
         Ok(self.round_due.clone())
     }
-    fn quiet_window(&mut self) -> Result<Option<String>, String> {
-        self.log("window");
-        next(&mut self.window)
-    }
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
         self.log(format!("only-main {} {}", &from[..1], &to[..1]));
         Ok(self.only_main)
@@ -361,6 +357,10 @@ impl Ports for Fake {
         self.log(format!("landing-held {}", &head[..1]));
         self.tools.push("the merged tree's tool t1".into());
         self.held.clone()
+    }
+    fn nightly_hold(&mut self) -> Held {
+        self.log("nightly-hold".to_string());
+        self.nightly.clone()
     }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
         self.log(format!("push-main {}", &head[..1]));
@@ -467,6 +467,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
         [
             "fetch",
             "head fix/x",
+            "nightly-hold",
             "prepare fix/x b",
             "tree-tool",
             "prerequisites",
@@ -1204,88 +1205,47 @@ fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
     assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
 }
 
-/// A dispatch starts nothing inside the quiet window (default 20:15 to 22:30 UTC, 04:15 to 06:30 at UTC+8, around the nightly): the
-/// queue stops between branches, never in the middle of a landing, and says when to go on.
+/// Decision 932 of 2026-12-23: the red-nightly hold is read before CI is dispatched, so a branch that cannot land costs no run. A refusal
+/// stops the branch with the hold's own line and starts nothing; an unreadable hold stops it as not measured; a clear one goes on to
+/// the dispatch. Positive control: the clear hold is asked once and the dispatch follows it.
 #[test]
-fn inside_the_quiet_window_the_queue_stops_between_branches_never_mid_landing() {
-    let inside = || Ok(Some("it is 20:20 UTC, inside the quiet window 20:15 to 22:30 UTC".to_string()));
-    // Outside for the first branch, inside before the second: the first lands whole, the second is not started.
-    let mut f = Fake {
-        window: VecDeque::from([Ok(None), inside()]),
-        ..Fake::default()
+fn the_red_nightly_hold_is_read_before_ci_is_dispatched_and_a_refusal_starts_nothing() {
+    let run = |nightly: Held| {
+        let mut f = Fake {
+            nightly,
+            ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+            ..Fake::default()
+        };
+        let (mut ev, _) = events();
+        let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
+        (out, f.calls)
     };
-    let (mut ev, _) = events();
-    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
-    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "a"), "{out:?}");
-    assert_eq!(out.len(), 2, "{out:?}");
-    match &out[1] {
-        Ended::Stopped {
-            branch, step, kind, next, ..
-        } => {
-            assert_eq!((branch.as_str(), *step, *kind), ("b", Step::QuietWindow, StopKind::Held));
-            assert!(next.contains("after"), "{next}");
-        }
-        e => panic!("{e:?}"),
+    let (out, calls) = run(Held::Landable);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    let pos = |what: &str, calls: &[String]| calls.iter().position(|c| c.starts_with(what));
+    assert!(pos("nightly-hold", &calls) < pos("dispatch", &calls), "{calls:?}");
+    for (held, kind) in [
+        (Held::Refused("a red job has no fix".into()), StopKind::Refused),
+        (Held::NotHeld("no token".into()), StopKind::NotMeasured),
+    ] {
+        let (out, calls) = run(held);
+        assert_eq!(stopped_at(&out[0]), Some((Step::NightlyHold, kind)), "{out:?}");
+        assert!(pos("dispatch", &calls).is_none() && pos("prepare", &calls).is_none(), "{calls:?}");
     }
-    assert!(!has(&f, "head b"), "nothing of b was touched: {:?}", f.calls);
-    // Inside the window in the middle of a landing (before its dispatch): the landing goes on, and it is logged.
+}
+
+/// Decision 926 of 2026-12-23: a landing never waits for the nightly. No port reads a clock or a setting before its CI dispatch (the
+/// fake has none), so with no run of the head it dispatches one and lands whatever the hour.
+#[test]
+fn a_landing_with_no_run_of_its_head_dispatches_one_and_lands_with_no_clock_or_setting_asked() {
     let mut f = Fake {
-        window: VecDeque::from([Ok(None), inside()]),
         ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
         ..Fake::default()
     };
     let (mut ev, _) = events();
     let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
     assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
-    assert!(ev.lines().iter().any(|l| l.contains("mid-landing")), "logged");
-    // A window setting that cannot be read is not measured: nothing starts.
-    let mut f = Fake {
-        window: VecDeque::from([Err("paddock.landQuietWindow is \"x\"".to_string())]),
-        ..Fake::default()
-    };
-    let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
-    assert!(
-        matches!(
-            &out[0],
-            Ended::Stopped {
-                step: Step::QuietWindow,
-                kind: StopKind::NotMeasured,
-                ..
-            }
-        ),
-        "{out:?}"
-    );
-}
-
-#[test]
-fn the_quiet_window_setting_parses_wraps_midnight_and_holds_the_nightly() {
-    assert_eq!(parse_window(DEFAULT_QUIET_WINDOW_UTC), Ok((20 * 60 + 15, 22 * 60 + 30)));
-    assert_eq!(parse_window(" 23:30-01:00 "), Ok((23 * 60 + 30, 60)));
-    for bad in ["", "20:15", "25:00-01:00", "20:15-20:15", "a-b", "20:60-21:00"] {
-        assert!(parse_window(bad).is_err(), "{bad:?}");
-    }
-    let w = (20 * 60 + 15, 22 * 60 + 30);
-    assert!(window_refusal(w, 20 * 60 + 15).is_some_and(|t| t.contains("22:30 UTC")));
-    assert!(window_refusal(w, 22 * 60 + 29).is_some());
-    assert_eq!(window_refusal(w, 22 * 60 + 30), None);
-    assert_eq!(window_refusal(w, 20 * 60 + 14), None);
-    let wrap = (23 * 60 + 30, 60);
-    assert!(window_refusal(wrap, 10).is_some() && window_refusal(wrap, 23 * 60 + 45).is_some());
-    assert_eq!(window_refusal(wrap, 120), None);
-    // The nightly's cron (ER-62: UTC, read from the workflow) lies inside the default window.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join(".gitea/workflows/nightly.yml")).unwrap();
-    let doc = paddock_ci_config::yaml::parse(&text).unwrap();
-    let cron = doc
-        .get("on")
-        .and_then(|o| o.get("schedule"))
-        .and_then(|s| s.items().first())
-        .and_then(|i| i.get_text("cron"))
-        .expect("the nightly has one schedule");
-    let mut f = cron.split_whitespace();
-    let (minute, hour): (u32, u32) = (f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap());
-    let default = parse_window(DEFAULT_QUIET_WINDOW_UTC).unwrap();
-    assert!(window_refusal(default, hour * 60 + minute).is_some(), "cron {cron:?}");
+    assert!(has(&f, "dispatch a"), "{:?}", f.calls);
 }
 
 /// Decision 766 a: each step's end event names the tool binaries it ran, with whose they are and their hash, so a log shows which tool

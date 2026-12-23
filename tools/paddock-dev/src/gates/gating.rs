@@ -257,17 +257,7 @@ pub struct Gating {
 
 /// The plan job outputs the planner models (`gates::edge::outputs_of`). An output outside this list (an app workflow's `run`) is
 /// not verified.
-const KNOWN_OUTPUTS: &[&str] = &[
-    "crates",
-    "ui",
-    "eslint",
-    "conformance",
-    "tools",
-    "icons",
-    "paddock_dev",
-    "c99",
-    "any_app",
-];
+const KNOWN_OUTPUTS: &[&str] = &["crates", "ui", "conformance", "tools", "icons", "paddock_dev", "c99", "any_app"];
 
 /// Levels at which a pull request or a push is planned from a diff; tags and the nightly run everything.
 const PLANNED_LEVELS: &[Level] = &[Level::Branch, Level::Main];

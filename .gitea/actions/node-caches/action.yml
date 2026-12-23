@@ -4,9 +4,6 @@ inputs:
   angular-dir:
     description: "The Angular workspace whose .angular/cache is kept (relative to the checkout); empty keeps only the npm cache."
     default: ui
-  key-scope:
-    description: "A word added to the npm cache's key (and its restore-keys), empty for the shared one. A job that installs only a subset of the packages (the bundle jobs) gives its own, so it never saves a subset under the key the full-install jobs restore."
-    default: ""
   name:
     description: "The Angular cache's folder: one per job (and per matrix shard; on a host the job's slot is appended), because two builds must not write one cache at once."
     default: ${{ github.job }}
@@ -51,9 +48,9 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/node-caches/npm
-        key: npm-v1${{ inputs.key-scope && format('-{0}', inputs.key-scope) || '' }}-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.version }}-${{ hashFiles('package-lock.json') }}
+        key: npm-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.version }}-${{ hashFiles('package-lock.json') }}
         restore-keys: |
-          npm-v1${{ inputs.key-scope && format('-{0}', inputs.key-scope) || '' }}-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.version }}-
+          npm-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.version }}-
     - name: Angular build cache
       id: angular-cache
       if: runner.os == 'Linux' && inputs.angular-dir != '' && env.PADDOCK_ACTIONS_CACHE_DOWN != '1' && steps.guard.outputs.tag != 'true'

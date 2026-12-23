@@ -235,12 +235,12 @@ pub fn new_setting(root: Option<PathBuf>, s: &Setting) -> Result<Report, CliErro
     ))
 }
 
-/// The source of a new check: a report-only stub whose one rule is a placeholder (a file named `STUB.txt` is a finding), with its
+/// The source of a new check: a blocking stub (a new check blocks from day one, ER-41, decision 932 of 2026-12-23) whose one rule is a placeholder (a file named `STUB.txt` is a finding), with its
 /// positive control, so it builds, registers and runs green before its real rule replaces the placeholder (ER-33, ER-41).
-pub fn check_stub(id: &str, title: &str) -> String {
+pub fn check_stub(id: &str, title: &str, owner: &str) -> String {
     let n = id.trim_start_matches('C');
     format!(
-        "//! {id}: {title} (replace this paragraph with what is read, what is flagged, the ER-21 class and the blind spots).\n//!\n//! **Report-only (warnings; ER-41) until its first green run on the real tree**, recorded here and in docs/gates.toml (`[[report_only]]` {id}).\n\nuse super::finding::Finding;\nuse super::record::Precondition;\nuse super::{{Check, CheckOutput, CheckScope, Control, Ctx, Mode}};\n\n/// The rule field (docs/rules.md number the check holds; replace).\nconst RULE: u32 = 0;\n/// The placeholder site: replace with the real rule.\nconst STUB: &str = \"STUB.txt\";\n\n/// The check.\npub struct C{n};\n\nimpl Check for C{n} {{\n    fn id(&self) -> &'static str {{\n        \"{id}\"\n    }}\n\n    fn rule(&self) -> u32 {{\n        RULE\n    }}\n\n    fn title(&self) -> &'static str {{\n        \"{title}\"\n    }}\n\n    fn scope(&self) -> CheckScope {{\n        CheckScope::Root\n    }}\n\n    fn mode(&self) -> Mode {{\n        Mode::ReportOnly\n    }}\n\n    fn origin(&self) -> super::Origin {{\n        super::Origin::BornInRust\n    }}\n\n    fn control(&self) -> Control {{\n        Control {{\n            files: vec![(\"x/STUB.txt\", \"red\\n\"), (\"x/ok.txt\", \"green\\n\")],\n            expect: vec![(\"x/STUB.txt\", 1)],\n        }}\n    }}\n\n    fn run(&self, ctx: &Ctx) -> CheckOutput {{\n        let findings: Vec<Finding> = ctx\n            .files()\n            .iter()\n            .filter(|f| f.ends_with(STUB))\n            .map(|f| Finding::warn(\"{id}\", RULE, f, 1, \"placeholder rule\", \"Replace the placeholder rule of this check.\"))\n            .collect();\n        let probes = ctx.files().len();\n        CheckOutput {{\n            findings,\n            probes,\n            completed: true,\n            precondition: Precondition {{\n                met: probes > 0 || ctx.is_in_memory(),\n                detail: format!(\"{{probes}} files read\"),\n            }},\n        }}\n    }}\n}}\n"
+        "//! {id}: {title} (replace this paragraph with what is read, what is flagged, the ER-21 class and the blind spots).\n//!\n//! **Blocks from day one (ER-41):** it lands with zero findings on the real tree. ER-21 class: {owner}.\n\nuse super::finding::Finding;\nuse super::record::Precondition;\nuse super::{{Check, CheckOutput, CheckScope, Control, Ctx, Mode}};\n\n/// The rule field (docs/rules.md number the check holds; replace).\nconst RULE: u32 = 0;\n/// The placeholder site: replace with the real rule.\nconst STUB: &str = \"STUB.txt\";\n\n/// The check.\npub struct C{n};\n\nimpl Check for C{n} {{\n    fn id(&self) -> &'static str {{\n        \"{id}\"\n    }}\n\n    fn rule(&self) -> u32 {{\n        RULE\n    }}\n\n    fn title(&self) -> &'static str {{\n        \"{title}\"\n    }}\n\n    fn scope(&self) -> CheckScope {{\n        CheckScope::Root\n    }}\n\n    fn mode(&self) -> Mode {{\n        Mode::Gate\n    }}\n\n    fn origin(&self) -> super::Origin {{\n        super::Origin::BornInRust\n    }}\n\n    fn control(&self) -> Control {{\n        Control {{\n            files: vec![(\"x/STUB.txt\", \"red\\n\"), (\"x/ok.txt\", \"green\\n\")],\n            expect: vec![(\"x/STUB.txt\", 1)],\n        }}\n    }}\n\n    fn run(&self, ctx: &Ctx) -> CheckOutput {{\n        let findings: Vec<Finding> = ctx\n            .files()\n            .iter()\n            .filter(|f| f.ends_with(STUB))\n            .map(|f| Finding::warn(\"{id}\", RULE, f, 1, \"placeholder rule\", \"Replace the placeholder rule of this check.\"))\n            .collect();\n        let probes = ctx.files().len();\n        CheckOutput {{\n            findings,\n            probes,\n            completed: true,\n            precondition: Precondition {{\n                met: probes > 0 || ctx.is_in_memory(),\n                detail: format!(\"{{probes}} files read\"),\n            }},\n        }}\n    }}\n}}\n"
     )
 }
 
@@ -251,17 +251,8 @@ pub fn check_test_stub(id: &str) -> String {
     )
 }
 
-/// The `[[report_only]]` entry of a new check: ER-41 says a new check starts report-only; the entry has no deadline (user decision 526).
-/// `approved` is left out on purpose: an agent never writes an approval (ER-39); the coordinator or the user adds it.
-pub fn gates_entry(id: &str, owner: &str, since: &str) -> String {
-    format!(
-        "\n[[report_only]]\nid = \"{id}\"\nreason = \"ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/{}.rs, then flip the mode to Gate.\"\nowner = \"{owner}\"\nsince = {since}\n",
-        id.to_lowercase()
-    )
-}
-
 /// `./dev new check <title> --owner <why> [--branch <b>]`: reserves the id on origin (`check new-id --reserve`), writes the check and its
-/// test stubs and the report-only gates entry, then regenerates the lists with `./dev check lists` (a child `./dev`, which rebuilds
+/// test stubs, then regenerates the lists with `./dev check lists` (a child `./dev`, which rebuilds
 /// itself for the new check file first).
 pub fn new_check(root: Option<PathBuf>, title: &str, owner: &str, branch: Option<String>) -> Result<Report, CliError> {
     let root = root_of(root)?;
@@ -292,14 +283,8 @@ pub fn new_check(root: Option<PathBuf>, title: &str, owner: &str, branch: Option
     if gates.contains(&format!("id = \"{id}\"")) {
         return Err(bad(format!("docs/gates.toml already has an entry for {id}")));
     }
-    let entry = gates_entry(&id, owner, &today);
-    write(&root, &src, &check_stub(&id, title))?;
+    write(&root, &src, &check_stub(&id, title, owner))?;
     write(&root, &test, &check_test_stub(&id))?;
-    write(
-        &root,
-        "docs/gates.toml",
-        &format!("{}{entry}", gates.trim_end_matches('\n').to_string() + "\n"),
-    )?;
     let main = edit(&root, TESTS_MAIN, |t| add_tests_mod(t, &format!("check_c{n}")))?;
     write(&root, TESTS_MAIN, &main)?;
     let lists = Real.run(
@@ -309,9 +294,9 @@ pub fn new_check(root: Option<PathBuf>, title: &str, owner: &str, branch: Option
         None,
     )?;
     Ok(Report::new(
-        json!({ "id": id, "branch": branch, "written": [src, test, "docs/gates.toml", TESTS_MAIN] }),
+        json!({ "id": id, "branch": branch, "written": [src, test, TESTS_MAIN] }),
         format!(
-            "{id} reserved for {branch}; wrote {src}, {test}, the gates entry (no `approved` line: the coordinator or the user adds it) and {TESTS_MAIN}; lists: {}",
+            "{id} reserved for {branch}; wrote {src}, {test} and {TESTS_MAIN}; the check blocks from day one, so it has no report-only entry; lists: {}",
             lists.lines().next().unwrap_or("regenerated")
         ),
     ))
@@ -388,19 +373,12 @@ mod tests {
     }
 
     #[test]
-    fn a_new_check_gets_a_stub_a_test_and_a_gates_entry_without_a_date() {
-        let src = check_stub("C201", "a thing is never done");
-        assert!(src.contains("pub struct C201;") && src.contains("Mode::ReportOnly") && src.contains("\"C201\""));
+    fn a_new_check_gets_a_blocking_stub_and_a_test_and_no_report_only_entry() {
+        let src = check_stub("C201", "a thing is never done", "ER-21 class");
+        assert!(src.contains("pub struct C201;") && src.contains("Mode::Gate") && src.contains("\"C201\""));
+        assert!(!src.contains("ReportOnly"), "a new check blocks from day one (ER-41)");
+        assert!(src.contains("ER-21 class: ER-21 class"));
         assert!(check_test_stub("C201").contains("\"C201\""));
-        let e = gates_entry("C201", "ER-21 class", "2026-12-13");
-        let t: toml::Table = toml::from_str(&e).unwrap();
-        let row = &t["report_only"][0];
-        assert_eq!(row["id"].as_str(), Some("C201"));
-        assert!(
-            row.get("review_by").is_none(),
-            "a register entry has no deadline (user decision 526)"
-        );
-        assert!(row.get("approved").is_none(), "an agent never writes an approval (ER-39)");
     }
 
     #[test]

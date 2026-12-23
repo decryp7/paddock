@@ -154,8 +154,10 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
             merges.push(c.clone());
         }
     }
-    // The push's other look at the same ranges: report-only warnings, never an exit code (decision 526).
-    let intake = (!ranges.is_empty()).then(|| merged_intake::command(Some(root), ranges).map(|r| r.text).unwrap_or_default());
+    // The push's other look at the same ranges (decision 932 of 2026-12-23: it blocks like the rest of this check).
+    let found = (!ranges.is_empty()).then(|| merged_intake::read(root, ranges));
+    let intake_exit = found.as_ref().and_then(merged_intake::exit_of);
+    let intake = found.map(|f| merged_intake::lines(&f).join("\n"));
     let scope = if ranges.is_empty() { commits.join(", ") } else { ranges.join(", ") };
     if merges.is_empty() {
         let mut text = format!("merge check: no merge in {scope} that origin/main lacks: nothing to read; generators not run.");
@@ -163,7 +165,10 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
             text.push('\n');
             text.push_str(&i);
         }
-        return Ok(Report::new(json!({"outcome": "clean", "merges": []}), text));
+        return match intake_exit {
+            Some(exit) => Err(CliError::new(exit, text)),
+            None => Ok(Report::new(json!({"outcome": "clean", "merges": []}), text)),
+        };
     }
     let verdicts: Vec<Verdict> = merges
         .chunks(LANES)
@@ -194,7 +199,7 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
     let mut text = Vec::new();
     text.extend(red.iter().cloned());
     text.extend(unread.iter().cloned());
-    if red.is_empty() && unread.is_empty() {
+    if red.is_empty() && unread.is_empty() && intake_exit.is_none() {
         text.push(format!(
             "merge check: {} merge(s) in {scope}, none on origin/main: nothing a parent added is missing from any result.",
             merges.len()
@@ -208,9 +213,9 @@ pub fn check_many(root: &Path, ranges: &[String], commits: &[String]) -> Result<
         text.push(i);
     }
     let text = text.join("\n");
-    if !red.is_empty() {
+    if !red.is_empty() || intake_exit == Some(Exit::Findings) {
         Err(CliError::new(Exit::Findings, text))
-    } else if !unread.is_empty() {
+    } else if !unread.is_empty() || intake_exit == Some(Exit::NotMeasured) {
         Err(CliError::new(Exit::NotMeasured, text))
     } else {
         Ok(Report::new(data, text))

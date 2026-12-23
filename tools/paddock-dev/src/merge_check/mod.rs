@@ -9,7 +9,7 @@
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
 //!    and lines the target removed since the merge base that the result brings back ([`readded`], decision 408: a merge driver
 //!    that kept a section the target reverted); answered by `Reverted: <path>: <reason>`;
-//!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge; the push gate's
+//!    (and a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge, report-only; the push gate's
 //!    same look at each merge of the pushed range, [`merged_intake`]);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
 //!    generated file only; refreshing the lockfiles is the author's step and is not verified).
@@ -374,7 +374,7 @@ pub struct Request {
     /// `./dev gen check --base origin/main` ([`generator_step::run`]).
     pub heavy_generators: bool,
     /// Run the member gate (`./dev check --pre-push --member-gate --base <merge>^1`) on the merge (the commit form only; the checkout must be
-    /// the merge result). ADR 0098 WP-1; report-only until its first green run ([`gates::ENFORCED`]).
+    /// the merge result). ADR 0098 WP-1; blocks ([`gates::ENFORCED`] is true).
     pub gates: bool,
     /// Write the merge message with the `Reverted:` lines a re-land explains to this file ([`reland`]; findings only).
     pub write_reverted: Option<PathBuf>,
@@ -386,7 +386,7 @@ pub struct Request {
     pub no_rule54: Option<String>,
     /// `--gates-base <ref>`: the base the member gate measures from, instead of the merge's first parent. A member's gate plans only
     /// that member's delta; the final gate of a train with `--gates-base origin/main` plans the whole train's rows, so the rows the push
-    /// hook and the train-audits guard will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
+    /// hook will ask for already have a pass on this tree and are reused, not run again (user, 2026-11-26).
     pub gates_base: Option<String>,
 }
 

@@ -798,7 +798,7 @@ fn the_member_gates_test_rows_have_a_class() {
 }
 
 /// The member audits (ADR 0116 amendment 2026-11-26) are reused on an exact-tree repeat and run again once the tree changes: the member
-/// gate's pass is the push's, and the train-audits guard's, as long as nothing under the tree moved.
+/// gate's pass is the push's as long as nothing under the tree moved.
 #[test]
 fn the_member_audits_are_reused_on_the_same_tree_and_run_again_when_the_tree_changes() {
     let s = Scratch::new();

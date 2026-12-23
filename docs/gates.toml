@@ -147,14 +147,6 @@ owner = "ADR 0060 WP-7"
 since = 2026-11-08
 approved = "coordinator"
 
-[[level]]
-id = "ui:check:dialog-commands"
-level = "nightly"
-reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
 [[not_gated]]
 id = "action:conformance"
 reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
@@ -472,6 +464,26 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C137"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: no e2e spec or e2e kit is left to import"
+
+[[retired]]
+id = "C139"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: no e2e spec and no e2e lint block is left, so there is no exception list to hold"
+
+[[retired]]
+id = "C140"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: the ESLint rule whose opt-outs it counted is removed"
+
+[[retired]]
+id = "C156"
+commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
+moved_to = "nothing: no axe scan is left to hold still"
+
+[[retired]]
 id = "C28"
 commit = "4c18ea5c1"
 moved_to = "nothing: no CI line ran it for any app; the baseline files stay a review rule and `paddock-conformance sync` still shows and repairs them until WP-16 ports it"
@@ -484,7 +496,7 @@ moved_to = "nothing: no CI line ran it; `paddock-i18n build --check --no-extract
 [[retired]]
 id = "C33"
 commit = "4c18ea5c1"
-moved_to = "nothing: no CI line ran it; the axe and keyboard specs themselves are the gate in each app's e2e job"
+moved_to = "nothing: no CI line ran it; the axe and keyboard specs were the gate in each app's e2e job until decision 938 of 2026-12-23 removed them"
 
 [[retired]]
 id = "C51"
@@ -579,44 +591,37 @@ moved_to = "nothing: rule 79 (read declared data through its accessor) stays a r
 [[retired]]
 id = "C133"
 commit = "036ae3a44"
-moved_to = "the ESLint rule paddock/e2e-pinned-clock (eslint/src/rules/e2e-pinned-clock.cjs) keeps the pinned-clock imports and pages; a reason on an opt-out and waits over an empty set stay review rules (its report-only phase found two opt-outs without a reason beside them, no defect)"
+moved_to = "an ESLint rule of the e2e files; ESLint and the browser tests were removed (decision 938), so nothing keeps it now"
 
 [[retired]]
 id = "C144"
 commit = "036ae3a44"
 moved_to = "nothing: expectStreamDone (@decryp7/paddock-e2e) stays the way to wait for a stream; its report-only phase found two sites, neither a stream-finished wait"
 
+[[retired]]
+id = "C192"
+commit = "this branch (fix/switches-turn-on, decision 932 of 2026-12-23)"
+moved_to = "nothing: rule 115 (a unit test reads only its own fixture) stays a review rule; its report-only phase found 350 sites, most of them a test that names a live file on purpose"
+
 [[report_only]]
 id = "C174"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c174.rs, then flip the mode to Gate. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
+reason = "Report-only until 2027-01-06 (decision 932 of 2026-12-23; the end date is the marker at `mode` in tools/paddock-dev/src/check/c174.rs, which the nightly files as a fix item when it passes): 62 findings in 30 files, each fixture moves to git_fixture::template or the check is deleted. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
 approved = "user"
 
-[[report_only]]
-id = "C176"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c176.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item), a path joined onto the shared temp folder (temp_dir().join, a name bound to temp_dir() and joined, .path().join(\"..\").join, .path().parent().unwrap().join) instead of a folder the test owns (tempfile::tempdir, paddock_testkit::private_tempdir, Repo::owned_file) is a name every test and run shares (rule 97, ER-51). First count 2026-11-27 on fix/member-trial-temp-origin: 34 sites in 30 files, plus one more train v added (merge_check.rs, found by the check); all converted to test-owned folders the same day. Real tree after conversion: 0 warnings, 2 waived with a reason (apps/dyno/crates/dyno-agent/tests/issues.rs: a traversal path built to be refused; crates/paddock-plugin-api/src/tools.rs: an absolute path only validated, never created). No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Lexical by design: a path that reaches the temp folder through a helper is not seen. Positive control in the check and tests/it/check_c176.rs: a fixture's shared join goes red, the owned form stays green"
-owner = "ER-21 class: member_trial::pushed put its bare origin at <temp parent>/origin-<pid>.git (fetch first under overlapping runs), msg-final.txt and chain-final.txt were fixed names in the same parent"
-since = 2026-11-27
+[[not_gated]]
+id = "C07"
+apps = ["shell-demo", "workbench-demo"]
+reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
+owner = "ADR 0060 WP-6"
+since = 2026-12-23
 approved = "user"
 
-[[report_only]]
-id = "C177"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c177.rs, then flip the mode to Gate. A test that include_str!s or reads, under the repository root, a register or record a tool writes (c177::TOOL_WRITTEN, declared once from the writers' own constants: test-cache.toml, ci-dispatch-guards.toml, ci-scope-first-runs.toml, lessons.md, conformance/reserved, conformance/baselines) asserts what the tool last wrote and breaks when it appends; a fixture copy or a shape test through the accessor is the fix. First count 2026-11-27 on origin/main 8599b8638: 1 site (test_cache/tests.rs include_str! of docs/test-cache.toml); 0 after this branch's fix. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c177.rs: an include_str! and a live read go red, a read of a copy under a temporary folder and the accessor stay green"
-owner = "ER-21 class: tests assert the live content of a tool-written register (a_run_is_added_to_the_green_runs_once_and_the_file_still_parses broke when shadow-run --write added run 9180; commit 0e33f28f0 worked around it)"
-since = 2026-11-27
-approved = "user"
-
-[[report_only]]
-id = "C179"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
-owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
-since = 2026-11-27
-approved = "user"
-
-[[report_only]]
-id = "C192"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c192.rs, then flip the mode to Gate. A string literal in Rust test code (a tests folder, tests.rs, tests_*.rs, *_tests.rs, testutil*.rs, or a cfg(test)/test item) that names a repository config or register file by its real path (docs/*.toml or *.json, conformance/*.json, *paddock.ci.json), also inside macro tokens such as include_str!, is a test that passes or fails with the live tree and not with its code, unless its function name says `live`. Read with syn (ER-42), lexical by design: a path built from separate join segments is not seen. No baseline file (ER-46), the live-tree findings are counted and not mass-fixed. Positive control in the check and tests/it/check_c192.rs: reads in a test file and in a cfg(test) module go red, production code and a live-named test stay green"
-owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
-since = 2026-12-07
+[[not_gated]]
+id = "C08"
+apps = ["shell-demo", "workbench-demo"]
+reason = "the demos left CI with the move to GPUI (23 December 2026): no release workflow, nothing of them is tagged"
+owner = "ADR 0060 WP-6"
+since = 2026-12-23
 approved = "user"

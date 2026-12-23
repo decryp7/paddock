@@ -10,33 +10,20 @@
 //! records are files read one per branch (and the trial reader, only with `--trials`, is one network call per branch: both marked
 //! `per-item`). It never fetches and writes nothing: run `git fetch origin` first for a current answer.
 
+use crate::worktree::branches::{self, Listed};
 use crate::worktree::note::Note;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Refs the tools make, never a branch of somebody's work: trains and their sync, trial and throwaway refs.
-const TOOL_PREFIXES: [&str; 4] = ["train/", "sync/", "trial/", "throwaway/"];
-
 /// A branch with no green record and a last commit this many days old or older is stale: its owner says keep or drop.
 pub const STALE_DAYS: u64 = 7;
 
-/// One remote branch not in main.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listed {
-    /// The name without `origin/`.
-    pub name: String,
-    /// The head commit.
-    pub head: String,
-    /// The committer date of the head, seconds since the epoch.
-    pub date: u64,
-}
-
 /// Where the facts come from (the tests' stand-in has canned answers and counts its git starts).
 pub trait Source {
-    /// `git for-each-ref refs/remotes/origin --no-merged <base> --format=...` as [`parse_listing`] reads it: one start for every branch.
-    fn not_in_base(&self, base: &str) -> Result<String, String>;
+    /// The server's branches that are not in `base` ([`branches::not_in`]): one start for every branch.
+    fn not_in_base(&self, base: &str) -> Result<Vec<Listed>, String>;
     /// The names (one per line, `origin/<name>`) of the remote branches contained in the open train `train`: one start per train.
     fn merged_into(&self, train: &str) -> Result<String, String>;
     /// `git worktree list --porcelain`: which worktree holds which branch and the lock note that says who owns it.
@@ -88,20 +75,6 @@ pub struct Open {
     pub standing: Standing,
 }
 
-/// Reads the listing: lines of `<refname>\t<sha>\t<unix date>` for `origin/` branches; `origin` itself (the HEAD alias) and a line that
-/// does not parse are skipped.
-pub fn parse_listing(text: &str) -> Vec<Listed> {
-    text.lines()
-        .filter_map(|l| {
-            let mut p = l.split('\t');
-            let name = p.next()?.strip_prefix("origin/")?.to_string();
-            let head = p.next()?.to_string();
-            let date = p.next()?.trim().parse().ok()?;
-            (!name.is_empty() && name != "HEAD" && p.next().is_none()).then_some(Listed { name, head, date })
-        })
-        .collect()
-}
-
 /// The owner of each branch some worktree holds, from its lock note.
 pub fn owners(porcelain: &str) -> BTreeMap<String, String> {
     crate::worktree::git::parse_worktrees(porcelain)
@@ -115,7 +88,7 @@ pub fn owners(porcelain: &str) -> BTreeMap<String, String> {
 
 /// The answer: the branches not in `base`, minus the tools' refs and the ones an open train holds, with owner, record and standing.
 pub fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) -> Result<Vec<Open>, String> {
-    let all = parse_listing(&src.not_in_base(base)?);
+    let all = src.not_in_base(base)?;
     // Open trains: the trains that are not in main (the listing is only branches not in the base).
     let trains: Vec<&Listed> = all.iter().filter(|b| b.name.starts_with("train/")).collect();
     let mut in_train: BTreeSet<String> = BTreeSet::new();
@@ -129,10 +102,7 @@ pub fn open_branches(src: &dyn Source, base: &str, now: u64, with_trials: bool) 
     }
     let owners = owners(&src.worktrees().unwrap_or_default());
     let mut out = Vec::new();
-    for b in all
-        .iter()
-        .filter(|b| !TOOL_PREFIXES.iter().any(|p| b.name.starts_with(p)) && !in_train.contains(&b.name))
-    {
+    for b in all.iter().filter(|b| !b.of_a_tool() && !in_train.contains(&b.name)) {
         // per-item: the record is one small file of this head (and a trial lookup is one request, only with --trials)
         let record = match src.pass_record(&b.head, base) {
             Some(id) => Record::PrePush(id),
@@ -211,15 +181,8 @@ pub struct Real<'a> {
 pub type PassRecord = fn(&Path, &str, &str) -> Option<String>;
 
 impl Source for Real<'_> {
-    fn not_in_base(&self, base: &str) -> Result<String, String> {
-        crate::git::Git::new(self.root)
-            .text(&[
-                "for-each-ref",
-                "refs/remotes/origin",
-                "--no-merged",
-                base,
-                "--format=%(refname:short)\t%(objectname)\t%(committerdate:unix)",
-            ])
+    fn not_in_base(&self, base: &str) -> Result<Vec<Listed>, String> {
+        branches::not_in(&crate::git::Git::new(self.root), &[branches::SERVER], base)
             .map_err(|e| format!("the branches not in {base} cannot be listed: {e}"))
     }
 

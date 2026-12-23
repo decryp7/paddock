@@ -1,7 +1,7 @@
 # Git hooks for the whole monorepo (https://lefthook.dev; lefthook reads only this root file). Install once with
 # `npx lefthook install`. Each app's checks run in its own folder (`root:`) and only on its staged files; CI runs the
 # full gates (./dev plan). The apps' own lefthook.yml files were merged here at their import (ADR 0014).
-# Pre-commit runs only the fast checks (rustfmt, ESLint on the touched files, the Pitwall privacy check, commit-msg). Clippy and every
+# Pre-commit runs only the fast checks (rustfmt, the Pitwall privacy check, commit-msg). Clippy and every
 # other build run in the pre-push gate (`./dev check --pre-push`), through the machine-wide heavy slot (ER-24; user, 2026-11-13).
 pre-commit:
   parallel: true
@@ -10,42 +10,22 @@ pre-commit:
       root: "apps/debrief/"
       glob: "*.rs"
       run: rustfmt --edition 2021 --check {staged_files}
-    debrief-eslint:
-      root: "apps/debrief/app/"
-      glob: "*.{ts,html}"
-      run: npx eslint --max-warnings 0 {staged_files}
     dyno-rustfmt:
       root: "apps/dyno/"
       glob: "*.rs"
       run: rustfmt --edition 2021 --check {staged_files}
-    dyno-eslint:
-      root: "apps/dyno/app/"
-      glob: "*.{ts,html}"
-      run: npx eslint --max-warnings 0 {staged_files}
     pitcrew-rustfmt:
       root: "apps/pitcrew/"
       glob: "*.rs"
       run: rustfmt --edition 2021 --check {staged_files}
-    pitcrew-eslint:
-      root: "apps/pitcrew/app/"
-      glob: "*.{ts,html}"
-      run: npx eslint --max-warnings 0 {staged_files}
     pitwall-rustfmt:
       root: "apps/pitwall/"
       glob: "*.rs"
       run: rustfmt --edition 2021 --check {staged_files}
-    pitwall-eslint:
-      root: "apps/pitwall/app/"
-      glob: "*.{ts,html}"
-      run: npx eslint --max-warnings 0 --no-warn-ignored {staged_files}
     spotter-rustfmt:
       root: "apps/spotter/"
       glob: "*.rs"
       run: rustfmt --edition 2021 --check {staged_files}
-    spotter-eslint:
-      root: "apps/spotter/app/"
-      glob: "*.{ts,html}"
-      run: npx eslint --max-warnings 0 {staged_files}
     pitwall-privacy:
       root: "apps/pitwall/"
       glob: "*.{rs,toml}"

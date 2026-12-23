@@ -1,0 +1,211 @@
+# Releases Paddock Shell Demo (apps/shell-demo, plan docs/plans/workbench.md §10, S18) from a `shell-demo-v<version>` tag,
+# and only from one (rule 9): the gates run again on the tagged commit, then the installers are built on all three
+# platforms (macOS DMG sealed ad-hoc and verified, Windows NSIS, Linux deb and AppImage) and the Gitea release is created
+# with them and the version's notes. The app's tags are its own: the packages and crates release from `v*` (publish.yml),
+# and ci.yml's `v*` tag filter never matches `shell-demo-v*`.
+#
+# Before tagging (rule 25): `cargo deny check advisories` in apps/shell-demo/src-tauri, one CI run with bundles
+# (workflow_dispatch below builds them without releasing), the icon check, and the First launch notes (added here).
+# The demo has no updater key yet: its builds say "Updates are not available in this build" and no latest.json is
+# published. Secrets: RELEASE_TOKEN (a Gitea token with write:repository) for the release.
+
+name: shell-demo-release
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  push:
+    tags: ["shell-demo-v*"]
+  # Builds and verifies the installers without releasing (the "one CI build with bundles" before a tag).
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gates:
+    name: gates (version, icons, ui, app)
+    runs-on: ubuntu-latest
+    # The CI image (Tauri's libraries and the pinned Rust, the one the tests use; ci-image/VERSION names the tag): no toolchain override here.
+    container:
+      image: gitea.invalid/decryp7/paddock-ci:v3
+    env:
+      # A tag builds the tool from source (ADR 0022); a dispatch is a branch run and downloads it (decision 383).
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
+      # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
+      PADDOCK_BASE_REF: origin/main
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The history for PADDOCK_BASE_REF and its merge base.
+          fetch-depth: 0
+
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: The tag names the app's version
+        if: startsWith(github.ref, 'refs/tags/shell-demo-v')
+        run: node scripts/demo-release.mjs shell-demo check-tag "${{ github.ref_name }}"
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/shell-demo-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app shell-demo --root apps/shell-demo --only C07,C08 --paddock .
+
+      - name: The app icons are the icon pipeline's
+        run: node scripts/demo-release.mjs shell-demo icons
+
+      - name: The release notes (the version's CHANGELOG section)
+        run: node scripts/demo-release.mjs shell-demo notes /tmp/notes.md && cat /tmp/notes.md
+
+      - name: UI (specs, translations, the shell demo's build and browser checks)
+        working-directory: ui
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+          PW_PORT: 4300
+          SHELL_DEMO_PORT: 4301
+          WORKBENCH_DEMO_PORT: 4302
+        run: |
+          (cd .. && npm ci)  # the root npm workspace (ADR 0014 §1)
+          npm test
+          npm run test:scripts
+          npm run build
+          npm run i18n:check
+          npm run shell-demo:build
+          npx playwright install --with-deps chromium
+          npx playwright test --project=shell-demo
+
+      - name: App (fmt, clippy, tests on the mock runtime, advisories)
+        working-directory: apps/shell-demo/src-tauri
+        env:
+          ACTIONS_RUNTIME_TOKEN: ''
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo nextest run --workspace --config-file ../../../crates/.config/nextest-demos.toml --profile ci
+          cargo deny check
+
+  bundle:
+    name: bundle (${{ matrix.os }})
+    needs: [gates]
+    # After the gates passed; never after a failed or cancelled gates job. (A landing's installers are ci.yml's `bundle` job, user decision 784 (e).)
+    if: ${{ !cancelled() && needs.gates.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundles: deb,appimage
+          - os: windows-latest
+            bundles: nsis
+          - os: macos-latest
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
+    env:
+      # A tag builds the tool from source (ADR 0022); a dispatch is a branch run (decision 383). This job builds it on every run all the same: it has
+      # no read token, because its one action installs packages.
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
+    # Linux runs in the CI image (Tauri's libraries and the pinned Rust, the one the tests use; ci-image/VERSION names the tag); Windows and macOS run on the host.
+    container: ${{ matrix.os == 'ubuntu-latest' && 'gitea.invalid/decryp7/paddock-ci:v3' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/bundle-app
+        with:
+          app: shell-demo
+          bundles: ${{ matrix.bundles }}
+          sidecars: "shell-demo-agent"
+          upload: "true"
+
+  # Conformance C99 (ADR 0057 §3.4, rule 72): the shared keychain action, scoped to this app and crates/ (ER-31); the release
+  # waits for it. Tags and manual runs only (this workflow runs on nothing else).
+  keychain:
+    name: C99 (no Keychain in a macOS build)
+    runs-on: ubuntu-latest
+    container:
+      image: gitea.invalid/decryp7/paddock-ci:v3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.gitea/actions/keychain
+        with:
+          scope: apps/shell-demo
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/shell-demo-v')
+    needs: [bundle, keychain]
+    runs-on: ubuntu-latest
+    # The release is written with RELEASE_TOKEN, in the last step only.
+    permissions:
+      contents: read
+    container:
+      image: gitea.invalid/decryp7/garage:ubuntu-24.04-20261023-r5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
+        with:
+          path: artifacts
+
+      - name: Every platform's installers are present
+        run: |
+          mkdir -p release
+          find artifacts -type f -exec cp {} release/ \;
+          ls -la release
+          for pattern in '*.dmg' '*-setup.exe' '*.deb' '*.AppImage'; do
+            ls release/$pattern >/dev/null 2>&1 || { echo "::error::no $pattern was built: nothing is released"; exit 1; }
+          done
+
+      - name: Publish the release
+        env:
+          GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          node --test scripts/demo-release.test.mjs
+          node scripts/demo-release.mjs shell-demo notes release-notes.md
+          node scripts/demo-release.mjs shell-demo publish "${{ github.ref_name }}" release release-notes.md

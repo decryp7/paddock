@@ -1,0 +1,43 @@
+{
+  "$comment": "The CI contract of this app's matrix leg (./dev plan, .gitea/actions/app-gates, ADR 0014 §6). Commands run from the repo root, one per line of a step; the Rust gates (fmt, clippy, nextest, doc tests, deny) run in 'cargo'. Its UI is ui/projects/workbench-demo, tested by the ui and e2e jobs.",
+  "releaseProof": {"gates": {"jobs": ["gates (version, icons, ui, app)"]}, "bundles": {"legs": ["bundle ("]}},
+  "bundle": {
+    "$comment": "The installers the counting CI run builds when this app is due them (rule 54, user decision 784 (e); ci.yml's `bundle` job through the bundle-app action): one leg per runner with its bundle list, and the sidecars the Linux and Windows legs start with --self-test.",
+    "legs": [
+      {"os": "ubuntu-latest", "bundles": "deb,appimage", "image": "paddock-ci:v3"},
+      {"os": "windows-latest", "bundles": "nsis"},
+      {"os": "macos-latest", "bundles": "app,dmg"}
+    ],
+    "sidecars": []
+  },
+  "cargo": "src-tauri",
+  "nextestConfig": "crates/.config/nextest-demos.toml",
+  "prepare": ["npm run workbench-demo:build -w ui"],
+  "checks": [
+    "node scripts/demo-release.mjs workbench-demo version",
+    "node scripts/demo-release.mjs workbench-demo icons",
+    "node scripts/demo-release.mjs workbench-demo notes \"$RUNNER_TEMP/notes.md\""
+  ],
+  "ui": [],
+  "graph": {
+    "smoke": {
+      "phases": [
+        "prepare",
+        "checks"
+      ],
+      "nextest": "package(=paddock-workbench-demo)"
+    }
+  },
+  "textAudits": [
+    {
+      "package": "paddock-workbench-demo",
+      "test": "the_drag_ghosts_page_is_served_from_the_uis_public_folder_and_is_the_crates",
+      "reads": ["ui/projects/workbench-demo/public/*"]
+    },
+    {
+      "package": "paddock-workbench-demo",
+      "test": "the_uis_dialog_contracts_are_generated_from_the_apps_table",
+      "reads": ["ui/projects/workbench-demo/src/app/generated/dialog-contracts.ts"]
+    }
+  ]
+}

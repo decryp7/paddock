@@ -256,7 +256,7 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
     }
     assert_eq!(
         with.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
     );
 }
 
@@ -939,9 +939,9 @@ fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
     }
 }
 
-/// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps (and the demos while `nightly_demos` is on), and
+/// Decisions 892 and 907 of 2026-12-22: the nightly tests the foundation and the active apps, and
 /// `weekly-apps.yml` tests every app that is a leg of ci.yml, once a week, by name, whatever the set says, so no switch of the set leaves an
-/// app tested by nobody (ER-33). It runs on one day a week, clear of the nightly's quiet window, is a workflow of its own (so no reader of
+/// app tested by nobody (ER-33). It runs on one day a week, is a workflow of its own (so no reader of
 /// "the newest nightly" reads it) and writes no green mark.
 #[test]
 fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
@@ -954,6 +954,8 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
     let want: BTreeSet<String> = configs()
         .into_iter()
         .filter(|(_, c)| c["workflow"].as_str().is_none_or(str::is_empty) && c.get("cargo").is_some())
+        // The demos left CI with the move to GPUI (23 December 2026): their source and contract stay, no schedule tests them.
+        .filter(|(name, _)| !["shell-demo", "workbench-demo"].contains(&name.as_str()))
         .map(|(name, _)| name)
         .collect();
     assert_eq!(
@@ -966,10 +968,6 @@ fn the_live_weekly_workflow_tests_every_ci_leg_app_and_is_not_a_night() {
         .expect("one weekly cron line");
     let (minute, hour): (u32, u32) = (cron[1].parse().unwrap(), cron[2].parse().unwrap());
     assert_eq!(weekly.matches("cron:").count(), 1, "one run a week");
-    assert!(
-        !paddock_dev::ci_runs::rule54::window::in_quiet_window(hour * 60 + minute),
-        "the weekly run starts outside 04:30 to 06:30 UTC+8"
-    );
     let local = (hour * 60 + minute + 8 * 60) % (24 * 60);
     assert!(
         (5 * 60..=21 * 60).contains(&local),

@@ -46,8 +46,11 @@ pub struct DynoLinuxUnitsArgs {
     pub probe: bool,
 }
 
-/// The mode of the check: report-only (its job is optional and the release does not count it, rule 54) until the by-hand Linux check of
-/// `apps/dyno/docs/releasing.md` step 2c is replaced by a measured CI run (ER-41). Report-only never means green when it could not run.
+/// The mode of the check: report-only (its job is optional and the release does not count it, rule 54). It cannot be shown to work now:
+/// the job's container has no systemd user manager (decision 159), so it always ends NOT MEASURED, and no `dyno-release.yml` run exists
+/// among the newest 500 runs of 2026-12-23. Dyno leaves Tauri and its old UI (decisions 934 and 935), so by the end date below the job
+/// is either measured and set to [`Mode::Gate`] or deleted with the Dyno release path. Report-only never means green when it could not run.
+// report-only: since 2026-12-23 until 2027-01-06 -- no run can measure it (no systemd user manager in the job's container)
 pub const MODE: Mode = Mode::ReportOnly;
 
 /// What the step needs from the machine.

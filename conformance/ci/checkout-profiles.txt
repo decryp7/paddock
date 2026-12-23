@@ -26,8 +26,8 @@ bootstrap crates
 # owned by other branches list it in their sparse set (conformance/test/kept-clone.test.mjs holds the two equal): drop it with them.
 bootstrap docs/benchmarks
 
-exclude lean ui/docs/review review contact sheets (103 MiB), written by ui/e2e specs on Linux
-exclude lean ui/docs/screenshots reviewed screenshots of the shared UI (16 MiB), compared by the ui job on Linux
+exclude lean ui/docs/review review contact sheets (103 MiB), written by the shared UI's browser specs until decision 938
+exclude lean ui/docs/screenshots reviewed screenshots of the shared UI (16 MiB), kept pictures of the shared UI
 exclude lean icons/archive retired icon sets (11 MiB)
 exclude lean icons/screenshots icon review sheets (14 MiB)
 exclude lean icons/alternative placeholder icon sets (12 MiB)
@@ -40,8 +40,8 @@ exclude lean apps/*/docs/design each app's design sheets
 # crates, ui/projects, scripts, conformance, tools, notices and the root manifests, and no screenshot or design sheet. The same
 # exclusions as lean, kept equal by conformance/test/kept-clone.test.mjs, which also checks that no path the bundle step reads is
 # excluded (from the callers' inputs and each app's tauri.conf.json).
-exclude bundle ui/docs/review review contact sheets (103 MiB), written by ui/e2e specs on Linux
-exclude bundle ui/docs/screenshots reviewed screenshots of the shared UI (16 MiB), compared by the ui job on Linux
+exclude bundle ui/docs/review review contact sheets (103 MiB), written by the shared UI's browser specs until decision 938
+exclude bundle ui/docs/screenshots reviewed screenshots of the shared UI (16 MiB), kept pictures of the shared UI
 exclude bundle icons/archive retired icon sets (11 MiB)
 exclude bundle icons/screenshots icon review sheets (14 MiB)
 exclude bundle icons/alternative placeholder icon sets (12 MiB)
@@ -54,11 +54,8 @@ exclude bundle apps/*/docs/design each app's design sheets
 # (they read file versions at commits), crate and app legs on the hosts are lean through kept-clone, not through this file.
 reads conformance ui/docs/screenshots C24 (JavaScript and the Rust host) hashes every image of `screenshotDirs` and reads REVIEWED.md beside them
 reads conformance apps/*/docs/screenshots C24 reads apps/dyno/docs/screenshots (paddock.conformance.json `screenshotDirs`)
-reads ui ui/docs/screenshots the reviewed screenshots are compared by the ui job's specs
-reads ui ui/docs/review the ui specs write the review contact sheets there
+reads ui ui/docs/screenshots the reviewed screenshots are read by the ui job's C24 hashes
 reads ui icons/screenshots the icons steps of the ui job read and write the icon review sheets
-reads e2e ui/docs/review the e2e specs write the review contact sheets there
-reads e2e-webkit ui/docs/review the e2e specs write the review contact sheets there
 reads tools apps/*/docs/images the svg-drift check compares the committed SVG of apps/sighter/docs/diagrams (apps/sighter/docs/images/diagrams/svg) with a fresh export
 reads paddock-dev ui/docs/screenshots the live-tree test of C24 (tests/it/check_c24.rs `live_tree_sound`) hashes the real images of `screenshotDirs`
 reads paddock-dev apps/*/docs/screenshots the same test reads apps/dyno/docs/screenshots
@@ -79,16 +76,10 @@ mention docs/generators.toml the icons entry names docs/images paths its check r
 mention tools/paddock-dev/src/check/config.rs the conformance run's default `screenshotDirs`, the same default as conformance/src/context.mjs (a string in the Rust host, read from no folder; the host runs in the conformance job on Linux)
 mention paddock.conformance.json names the screenshot folder C24 checks (conformance job, Linux)
 mention docs/repo-graph.toml the repository model's declared inputs (ADR 0117 §3) name docs/design as a glob matched against the tracked list (`git ls-files`), never read from the working tree
-mention .gitea/workflows/dyno-screenshots.yml its trigger paths and its check read apps/dyno/docs/screenshots from a full actions/checkout on the Mac runner, never a lean clone
 mention icons/tools/ the icons steps of the ui job (Linux) and the icon install scripts, run by hand
-mention ui/ the shared UI's e2e specs and config run on Linux (the ui and e2e jobs), where they write the folders
-mention apps/debrief/app/scripts/screenshots/ the screenshot capture, run by hand
-mention apps/dyno/app/playwright.config.ts names the folder the screenshots project writes (SCREENSHOTS=1, by hand)
+mention ui/projects/paddock-ui/view/src/review1.spec.ts a comment naming a review round, read from no folder
 mention apps/dyno/app/src-tauri/src/tray_look.rs doc comment
 mention apps/dyno/crates/dyno-core/ doc comments, and the tray_sheets example writes the design sheets (run by hand)
-mention apps/pitcrew/app/ the screenshots project writes the folder (SCREENSHOTS=1, by hand)
-mention apps/pitwall/app/e2e/screenshots/ the screenshot capture, run by hand
-mention apps/spotter/app/ the screenshots project writes the folder (SCREENSHOTS=1, by hand)
 mention apps/sighter/docs/diagrams/ the diagram script, run by hand
 mention docs/images/src/ the diagram generators, run by hand
 mention tools/paddock-dev/src/svg_drift.rs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)

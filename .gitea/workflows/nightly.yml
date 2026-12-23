@@ -1,8 +1,7 @@
 # The safety net of affected CI (ADR 0014 §6): every night, and on a manual run, ci.yml runs everything on main (every
-# project, Chromium and WebKit) whatever the change, for the foundation and the apps docs/ci-active-apps.toml names (user decision 892
-# of 2026-12-22), and for the demo (reference) apps while its `nightly_demos` is on (decision 907 of 2026-12-22). Every other
-# app is not here: weekly-apps.yml tests the apps once a week, and a failure there is a fix item of the app, never a red nightly. The jobs
-# that use a demo as test material of the shared packages stay (the reference apps' browser jobs, the dialog commands, the window probe).
+# project) whatever the change, for the foundation and the apps docs/ci-active-apps.toml names (user decision 892
+# of 2026-12-22). Every other app is not here: weekly-apps.yml tests the apps once a week, and a failure there is a fix item of the app,
+# never a red nightly. The demos left CI on 23 December 2026; the window probe still uses the shell demo as test material.
 # The nightly's plan lists them as inactive, NOT MEASURED, never green. A wrong filter in ./dev plan can therefore
 # hide a failure for at most one night, or two when a train in CI skipped one (a skip never leaves main unmeasured for more
 # than 36 h and never happens twice in a row: ./dev ci schedule-skip), and release workflows always run their app's full gates.
@@ -156,58 +155,10 @@ jobs:
       actions: read
     uses: ./.gitea/workflows/ci.yml
     with:
-      webkit: true
       # The full run on every OS (the ADR 0080 amendment, docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22, landing in a docs train): every package on Windows and macOS too, whatever hostTests says.
       os_full: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-
-  # ADR 0026 §3 (D4): every command a dialog contract declares was sent by some run, or is listed as unexercised with a
-  # reason, and every dialog opened. It needs the union of the runs, so it runs here only, never in affected-only CI.
-  dialog-commands:
-    name: dialog commands (declared but never sent)
-    needs: [gate]
-    if: ${{ needs.gate.outputs.run == 'true' }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # Tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b).
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      # Vitest and Playwright use their own worker defaults (user decision 652); no share of the host's cores is computed.
-      - uses: ./.gitea/actions/build-jobs
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      - uses: ./.gitea/actions/node-caches
-        with:
-          name: nightly-dialog-commands
-      - name: Install
-        working-directory: .
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
-      - name: Record the commands and the visited dialogs
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-          PW_PORT: "4330"
-          SHELL_DEMO_PORT: "4331"
-          WORKBENCH_DEMO_PORT: "4332"
-        run: |
-          mkdir -p dialog-check
-          npm run build:css
-          PADDOCK_DIALOG_COMMANDS_SEEN="$PWD/dialog-check/dialog-commands-seen.json" npx ng test paddock-ui --watch=false --include='projects/paddock-ui/shell/testing/src/reference-dialogs.spec.ts'
-          PADDOCK_DIALOGS_VISITED="$PWD/dialog-check/dialogs-visited.json" npx playwright test --project=shell-demo e2e/shell-demo.spec.ts -g "opens by its window URL"
-      - name: Check
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm run check:dialog-commands
 
   # ADR 0026 section 6: the real-window probe. It opens the built shell-demo's real dialog frame in a real (hidden, then
   # shown) window and checks the window's height against the frame's measure, so it needs a webview and a display: the
@@ -685,8 +636,8 @@ jobs:
   generators:
     name: generators (every registry check)
     # Measured once (2026-11-12, container on a Mac, amd64 emulated, 4 CPUs): 92 min. Before a real run, the limit is the sum of the hang guards of the heavy entries (tools/paddock-dev
-    # generators/run.rs: 1800 s each, 24 of them, would be 12 h, so this takes the longest known chain instead): the UI and
-    # e2e builds (about 15 min) plus the heaviest checks measured on 2026-11-12 on a loaded Mac (ts-debrief-wire 12 min cold,
+    # generators/run.rs: 1800 s each, 24 of them, would be 12 h, so this takes the longest known chain instead): the UI
+    # builds (about 15 min) plus the heaviest checks measured on 2026-11-12 on a loaded Mac (ts-debrief-wire 12 min cold,
     # ts-dyno-shell 6 min, ts-shared-crates and the rest about 40 min together) and a cold cargo-about install (5 min), with a
     # margin of 2: 150 minutes. Replace with the measured duration plus 50 % after the first run.
     timeout-minutes: 150
@@ -724,11 +675,11 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
-      # i18n:check and the publish dry run read the built package.
+      # i18n:check reads the built package.
       - name: Build the UI package
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: npm run build -w ui && npm run build:e2e -w ui
+        run: npm run build -w ui
       # The notices checks never install their tool (a missing one is NOT MEASURED), so the job does, at the pinned version.
       - name: cargo-about
         env:
@@ -742,8 +693,8 @@ jobs:
   # Dependency audits on main (docs/ci-schedules.md "Dependency audits"): every workspace's `cargo deny` advisories and `npm audit`. It
   # does not wait for the gate: an advisory appears while main is unchanged (RUSTSEC-2026-0543, GHSA-fc5q-39xc-vjpf), so the night
   # looks even when the gate skips the rest. A finding is one `::error::` with the advisory, the dependency path and the decision
-  # step, and fails this job, which is the nightly's failure path. Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1
-  # (ER-41); it is in `mark`'s needs.
+  # step, and fails this job, which is the nightly's failure path. It blocks: the repository variable PADDOCK_AUDIT_ENFORCE is 1 (read on the server
+  # 2026-12-23; nightly run 11736 was red in this job); it is in `mark`'s needs.
   audit:
     name: audit (advisories on main)
     runs-on: ubuntu-latest
@@ -768,6 +719,11 @@ jobs:
           enforce=()
           if [ "${PADDOCK_AUDIT_ENFORCE:-}" = "1" ]; then enforce=(--enforce); fi
           ./dev audit nightly ${enforce[@]+"${enforce[@]}"}
+      # A report-only marker past its end (tools/paddock-dev/tests/it/report_only_ends.rs) is named on every night, green or red (decision 932 of
+      # 2026-12-23): one `::warning::` per marker, exit 0, so a late marker is a fix item and never a red night or a held landing.
+      - name: Report-only markers past their end
+        if: ${{ always() }}
+        run: ./dev ci fix-items --markers
 
   # ER-51: the host's OS temp folder keeps only what docs say we may leave there (tools/paddock-dev/src/disk/temp-prefixes.toml): our
   # prefixes past their count or size limit go oldest first, never a young or used entry or anything not ours, and the folder's entry
@@ -797,11 +753,11 @@ jobs:
         with:
           mode: release
 
-  # `audit` is in this list so a night that is red only from the audit is not marked green; `generators` joins after its first green nightly run (docs/ci-schedules.md).
+  # `audit` and `generators` are in this list so a night that is red only from one of them is not marked green (decision 932 of 2026-12-23).
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, audit, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
+    needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

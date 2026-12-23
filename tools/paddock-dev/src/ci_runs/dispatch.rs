@@ -320,10 +320,6 @@ pub struct Request {
     pub max: Duration,
     /// How often to look.
     pub interval: Duration,
-    /// `Some(minutes)`: right before the POST (after any wait for a runner, which can last hours) the nightly's quiet window is asked
-    /// for a run that takes that long ([`crate::ci_runs::rule54::window::Quiet`]); inside it, or with it about to open, nothing
-    /// is sent. Only `ci rule54` sets it.
-    pub quiet: Option<crate::ci_runs::rule54::window::Quiet>,
     /// The dispatch declares the run a landing (`--landing`): the dispatch token says so ([`DispatchTag::landing`]) and the run goes
     /// first. Only `./dev land` sets it.
     pub landing: bool,
@@ -371,7 +367,6 @@ pub fn parse_request(
         inputs,
         max,
         interval,
-        quiet: None,
         landing: false,
         local_landing: local,
     })
@@ -459,7 +454,6 @@ pub fn run(
         }
     }
     log_in_flight(http, target, &req.workflow, &wanted, read, log);
-    after_quiet_window(req, clock, log)?;
     send(http, target, req, waited, log)
 }
 
@@ -592,15 +586,6 @@ pub fn request_classes(req: &Request, read: ReadWorkflow<'_>) -> Result<BTreeSet
     classes_for(&req.workflow, read, os)
 }
 
-/// A dispatch that asked for the nightly's quiet window ([`Request::quiet`]) and falls in it waits until it ends (user decision 390), on
-/// the queue's own wait ([`super::dispatch_queue::wait_quiet_window`]): its `--max` counts from the dispatch, not from this wait.
-fn after_quiet_window(req: &Request, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<(), String> {
-    let Some(quiet) = &req.quiet else { return Ok(()) };
-    super::dispatch_queue::wait_quiet_window(quiet, clock, crate::throttle::WAIT_BACKSTOP, req.interval, log)
-        .map(|_| ())
-        .map_err(|e| format!("not dispatching {} on {}: {e}", req.workflow, req.git_ref))
-}
-
 /// The `::error::` of a dispatch that held for `--max` while a service was down, and its outcome.
 fn service_down(workflow: &str, health: Option<&Health<'_>>, max: Duration, log: &mut dyn Write) -> Dispatched {
     let last = health.map(|h| h.down_now().join("; ")).unwrap_or_default();
@@ -622,12 +607,6 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
         req.workflow
     );
     let inputs: serde_json::Map<String, Value> = req.inputs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    // The last look before the POST: the wait above may have ended hours after the dispatch began.
-    if let Some(q) = req.quiet
-        && let Some(why) = q.refusal()
-    {
-        return Err(format!("not dispatching {} on {}: {why}", req.workflow, req.git_ref));
-    }
     http.post_json(&url, target.token, &json!({"ref": req.git_ref, "inputs": inputs}))?;
     let _ = writeln!(
         log,
@@ -1261,83 +1240,6 @@ mod tests {
         (r, String::from_utf8(log).unwrap())
     }
 
-    /// Review P1 (user decision 305): the quiet window is asked right before the POST, after the wait for a runner. A run expected to take a
-    /// whole day always meets the window, so the refusal does not depend on the clock; one with no expected time (every other caller) sends.
-    #[test]
-    fn a_dispatch_that_asks_the_quiet_window_is_refused_right_before_its_post_and_posts_nothing() {
-        let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let target = Target {
-            server: SERVER,
-            repo: REPO,
-            token: "secret-token",
-        };
-        let mut req = parse_request("mac.yml", "train/2026-11-15-12", &[], "10m", Some("15s"), LocalLanding::none()).unwrap();
-        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
-            expected: 24 * 60,
-            now: || 21 * 60 + 8,
-        });
-        let mut http = Script::new(vec![runs(&[])]);
-        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
-        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
-        let why = r.expect_err("refused before the POST");
-        assert!(why.contains("not dispatching mac.yml") && why.contains("quiet window"), "{why}");
-        assert!(http.posts.is_empty(), "nothing was posted: {:?}", http.posts);
-        // Positive control: without the request for it the same dispatch sends.
-        req.quiet = None;
-        let mut http = Script::new(vec![runs(&[])]);
-        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
-        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
-        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}");
-        assert_eq!(http.posts.len(), 1);
-    }
-
-    thread_local! {
-        /// The wall time of the quiet-window test, UTC minute of the day, moved only by its clock's sleeps (decision 358: the real clock is never read).
-        static WALL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-
-    /// A clock whose sleeps move its elapsed time and the wall minute.
-    struct WallClock(Duration, u32);
-    impl Clock for WallClock {
-        fn elapsed(&self) -> Duration {
-            self.0
-        }
-        fn sleep(&mut self, d: Duration) {
-            self.0 += d;
-            let minute = (u64::from(self.1) + self.0.as_secs() / 60) % 1440;
-            WALL.with(|w| w.set(minute as u32));
-        }
-    }
-
-    /// User decision 390: a dispatch that falls in the quiet window queues until it ends and is then sent, not refused; its `--max` (1 min here)
-    /// counts from the dispatch, so a wait of 1 h 45 min before it never ends the dispatch.
-    #[test]
-    fn a_dispatch_in_the_quiet_window_waits_for_its_end_and_its_max_does_not_count_the_wait() {
-        let start = 20 * 60 + 45;
-        WALL.with(|w| w.set(start));
-        let mut clock = WallClock(Duration::ZERO, start);
-        let mut log = Vec::new();
-        let mut req = parse_request("mac.yml", "train/2026-11-15-12", &[], "1m", Some("15s"), LocalLanding::none()).unwrap();
-        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
-            expected: 60,
-            now: || WALL.with(std::cell::Cell::get),
-        });
-        let mut http = Script::new(vec![runs(&[])]);
-        let target = Target {
-            server: SERVER,
-            repo: REPO,
-            token: "secret-token",
-        };
-        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
-        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
-        let log = String::from_utf8(log).unwrap();
-        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}\n{log}");
-        assert_eq!(http.posts.len(), 1, "sent once, after the window");
-        assert!(log.contains("waiting: quiet window until 22:30 UTC"), "{log}");
-        assert!(clock.0 >= Duration::from_secs(105 * 60), "it waited the window out: {:?}", clock.0);
-        assert_eq!(WALL.with(std::cell::Cell::get), 22 * 60 + 30);
-    }
-
     fn train_run(id: u64, wf: &str, status: &str) -> Value {
         json!({"total_count": 1, "workflow_runs": [{
             "id": id, "path": format!("{wf}@refs/heads/train/2026-11-27-y"), "status": status, "event": "workflow_dispatch"
@@ -1902,8 +1804,6 @@ mod tests {
             "pitcrew-release.yml",
             "pitwall-release.yml",
             "spotter-release.yml",
-            "shell-demo-release.yml",
-            "workbench-demo-release.yml",
         ] {
             assert!(declares_dispatch_id(wf, &read), "{wf} declares no {DISPATCH_ID} input");
             let doc = paddock_ci_config::yaml::parse(&read(wf).unwrap()).unwrap();

@@ -1,0 +1,32 @@
+[package]
+name = "devkit-roadmap"
+version = "0.1.0"
+description = "One place for decisions, work and todos: entries in two TOML files, their fixed states, links and limits, one writer (lock, whole-file check, atomic replace, commit, push) and the overview with its warnings. Git hosts, landings, worktrees and decision records come in through one optional port."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["decryp7"]
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+# std and the machine's own time zone: times are written with the local offset, and "today" is the local day.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+paddock-env = { workspace = true }
+paddock-git = { workspace = true }
+paddock-proc = { workspace = true }
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+
+[dev-dependencies]
+# The never-panics test of every crate that parses text (conformance C36), and git repositories copied from one template.
+paddock-testkit = { workspace = true }
+tempfile = "3"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root. `names.rs` walks the crate's own folder.
+test-reads = ["crates/devkit-roadmap/**"]

@@ -132,8 +132,9 @@ pub fn inflate_capped(gz: &[u8], cap: u64) -> Result<Vec<u8>, DbError> {
 /// complete structural check (slow on a real file: do it once, before a download is swapped in; the cheap check suffices for
 /// opening a file this agent already verified).
 pub fn open_checked(bytes: Vec<u8>, kind: DbKind, now: u64, full: bool) -> Result<(Reader<Vec<u8>>, DbInfo), DbError> {
-    // `maxminddb` 0.27.3 does unchecked arithmetic on pointers in a damaged file (`reader.rs` `resolve_data_pointer`): a panic in
-    // a debug build, a wrapped value that its next bounds check rejects in a release build. A panic must never reach the agent.
+    // `maxminddb` 0.33.0 checks the offsets it takes from the file and limits what one decode may expand (65,536 values, 2 MiB of
+    // strings and bytes), but it still unwraps and debug-asserts on values derived from the file, and nothing proves those
+    // unreachable for every damaged file. A panic must never reach the agent.
     guarded(|| open_unguarded(bytes, kind, now, full)).unwrap_or_else(|| Err(DbError::Invalid("damaged file".into())))
 }
 
@@ -145,7 +146,7 @@ fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
 fn open_unguarded(bytes: Vec<u8>, kind: DbKind, now: u64, full: bool) -> Result<(Reader<Vec<u8>>, DbInfo), DbError> {
     let info = {
         let reader = Reader::from_source(bytes.as_slice()).map_err(|e| DbError::Invalid(short(&e.to_string())))?;
-        let m = &reader.metadata;
+        let m = reader.metadata();
         if !type_matches(&m.database_type, kind.database_type()) {
             return Err(DbError::WrongType(declared_type(&m.database_type)));
         }
@@ -159,8 +160,8 @@ fn open_unguarded(bytes: Vec<u8>, kind: DbKind, now: u64, full: bool) -> Result<
             return Err(DbError::BadSize);
         }
         if full {
-            // `Reader::verify` follows the tree without a cycle guard: a record that points back up (a damaged or hostile file)
-            // makes it loop and grow without end. Prove the tree is acyclic first, with a bounded walk of our own.
+            // A record that points back up (a damaged or hostile file): prove the tree is acyclic first, with a bounded walk of our
+            // own that does not depend on how `Reader::verify` walks it (`maxminddb` 0.27.3 never returned on such a file).
             let tree_len = (m.node_count as usize).saturating_mul(m.record_size as usize) / 4;
             if tree_len > bytes.len() || tree_has_cycle(&bytes[..tree_len], m.node_count, m.record_size) {
                 return Err(DbError::Invalid("the search tree is damaged".into()));
@@ -682,8 +683,8 @@ mod tests {
 
     #[test]
     fn a_search_tree_that_points_back_up_is_refused_instead_of_looping() {
-        // Byte 2 of the first node is the low byte of its left record: 0 makes the root its own child. `Reader::verify` alone
-        // never returns on such a file (found by this scan; it grows without end).
+        // Byte 2 of the first node is the low byte of its left record: 0 makes the root its own child. `Reader::verify` of
+        // `maxminddb` 0.27.3 never returned on such a file (found by this scan; it grew without end).
         let mut cyclic = sample_country(NOW);
         cyclic[0..3].copy_from_slice(&[0, 0, 0]);
         let e = open_checked(cyclic, DbKind::Country, NOW, true).err().unwrap();
@@ -709,6 +710,171 @@ mod tests {
         assert_eq!(inflate_capped(&gz, 1_000_000), Err(DbError::TooBig));
         assert_eq!(inflate_capped(&gz, 5_000_000).unwrap().len(), 5_000_000);
         assert_eq!(inflate_capped(b"plain text", 100), Err(DbError::NotGzip));
+    }
+
+    // Crafted files for RUSTSEC-2026-0712 (pointers that refer to the same data many times). Judged by what the reader answers,
+    // never by time: each one is small enough for a reader without limits to expand completely.
+
+    /// A string long enough that a thousand references to it are 4 MiB.
+    const LONG: usize = 4096;
+    const REFS: usize = 1024;
+
+    /// The control byte(s) of a value of type `ty` with `size` (the test writer's own `ctrl` stops at 284).
+    fn head(out: &mut Vec<u8>, ty: u8, size: usize) {
+        let (small, more) = match size {
+            0..=28 => (size as u8, Vec::new()),
+            29..=284 => (29, vec![(size - 29) as u8]),
+            _ => (30, u16::try_from(size - 285).unwrap().to_be_bytes().to_vec()),
+        };
+        if ty > 7 {
+            out.extend([small, ty - 7]);
+        } else {
+            out.push((ty << 5) | small);
+        }
+        out.extend(more);
+    }
+
+    /// A two-byte pointer to `offset` within the section (metadata or data) that holds it.
+    fn pointer(out: &mut Vec<u8>, offset: usize) {
+        assert!(offset < 2048);
+        out.extend([0x20 | (offset >> 8) as u8, offset as u8]);
+    }
+
+    fn text(out: &mut Vec<u8>, s: &str) {
+        V::S(s.into()).encode(out);
+    }
+
+    /// A one-node database whose every address has the record at `record` in `data`; `languages` writes the metadata's
+    /// `languages` array, given the metadata section written so far (so that it can point back into it).
+    fn crafted(data: &[u8], record: usize, languages: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let value = u32::try_from(1 + 16 + record).unwrap().to_be_bytes();
+        let mut out = [&value[1..], &value[1..]].concat();
+        out.extend([0u8; 16]);
+        out.extend(data);
+        out.extend(b"\xab\xcd\xefMaxMind.com");
+        let mut md = Vec::new();
+        head(&mut md, 7, 9);
+        for (k, v) in [
+            ("binary_format_major_version", V::U16(2)),
+            ("binary_format_minor_version", V::U16(0)),
+            ("build_epoch", V::U64(NOW)),
+            ("database_type", V::S("DBIP-Country-Lite".into())),
+            ("description", V::M(vec![("en".into(), V::S("Test".into()))])),
+            ("ip_version", V::U16(6)),
+            ("node_count", V::U32(1)),
+            ("record_size", V::U16(24)),
+        ] {
+            text(&mut md, k);
+            v.encode(&mut md);
+        }
+        text(&mut md, "languages");
+        languages(&mut md);
+        out.extend(md);
+        out
+    }
+
+    fn english(md: &mut Vec<u8>) {
+        V::A(vec![V::S("en".into())]).encode(md);
+    }
+
+    #[test]
+    fn metadata_that_repeats_one_string_past_the_limit_is_refused_by_both_checks() {
+        // `languages` holds one long string and then only pointers to it.
+        let data = {
+            let mut d = Vec::new();
+            country("XA", "Testland").encode(&mut d);
+            d
+        };
+        let bytes = crafted(&data, 0, |md| {
+            head(md, 11, REFS);
+            let long = md.len();
+            text_of_len(md, LONG);
+            for _ in 1..REFS {
+                pointer(md, long);
+            }
+        });
+        assert!(bytes.len() < 8 * 1024, "{}", bytes.len());
+        for full in [true, false] {
+            let got = open_checked(bytes.clone(), DbKind::Country, NOW, full).map(|(_, i)| i);
+            assert!(matches!(got, Err(DbError::Invalid(_))), "full={full}: {got:?}");
+        }
+    }
+
+    fn text_of_len(out: &mut Vec<u8>, len: usize) {
+        head(out, 2, len);
+        out.extend(std::iter::repeat_n(b'x', len));
+    }
+
+    /// The record `{"country": XA, <one long key>: 0, ... }` with `refs` entries, each key a pointer to the same string.
+    fn repeated_key_record(refs: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        text_of_len(&mut data, LONG);
+        let record = data.len();
+        head(&mut data, 7, refs + 1);
+        text(&mut data, "country");
+        V::M(vec![("iso_code".into(), V::S("XA".into()))]).encode(&mut data);
+        for _ in 0..refs {
+            pointer(&mut data, 0);
+            V::U16(0).encode(&mut data);
+        }
+        crafted(&data, record, english)
+    }
+
+    #[test]
+    fn a_record_whose_keys_repeat_one_string_past_the_limit_answers_nothing() {
+        let answer = |opened| GeoReader::new(Some(opened), None).lookup(&ip("192.0.2.1")).map(|t| t.country);
+        // The control: under the limit the same record answers, so no answer below means the limit and nothing else.
+        let under = open_checked(repeated_key_record(2), DbKind::Country, NOW, false).unwrap();
+        assert_eq!(answer(under), Some("XA".into()));
+        let bytes = repeated_key_record(REFS);
+        assert!(bytes.len() < 12 * 1024, "{}", bytes.len());
+        let cheap = open_checked(bytes.clone(), DbKind::Country, NOW, false).unwrap();
+        assert_eq!(answer(cheap), None);
+        // The full check may refuse the file, which is a clean answer too.
+        if let Ok(full) = open_checked(bytes, DbKind::Country, NOW, true) {
+            assert_eq!(answer(full), None);
+        }
+    }
+
+    /// The record `{"zz": [<bomb>, <pointer to nowhere>], "country": XA}`: `zz` is a field Dyno never reads. The bomb is five
+    /// levels of sixteen pointers to the level below (a million references), and the pointer behind it leads out of the file, so
+    /// a reader that follows ignored pointers reaches it only after all of them and fails.
+    fn ignored_field_bomb() -> Vec<u8> {
+        let mut data = Vec::new();
+        V::U16(0).encode(&mut data);
+        let mut below = 0;
+        for _ in 0..5 {
+            let at = data.len();
+            head(&mut data, 11, 16);
+            for _ in 0..16 {
+                pointer(&mut data, below);
+            }
+            below = at;
+        }
+        let record = data.len();
+        head(&mut data, 7, 2);
+        text(&mut data, "zz");
+        head(&mut data, 11, 2);
+        pointer(&mut data, below);
+        pointer(&mut data, 2047);
+        text(&mut data, "country");
+        V::M(vec![("iso_code".into(), V::S("XA".into()))]).encode(&mut data);
+        crafted(&data, record, english)
+    }
+
+    #[test]
+    fn a_lookup_does_not_expand_the_pointers_of_a_field_it_ignores() {
+        let bytes = ignored_field_bomb();
+        assert!(bytes.len() < 1024, "{}", bytes.len());
+        let opened = open_checked(bytes, DbKind::Country, NOW, false).unwrap();
+        let g = GeoReader::new(Some(opened), None);
+        assert_eq!(g.lookup(&ip("192.0.2.1")).map(|t| t.country), Some("XA".into()));
+    }
+
+    #[test]
+    fn the_full_check_follows_shared_pointers_once_and_refuses_the_bad_one() {
+        let got = open_checked(ignored_field_bomb(), DbKind::Country, NOW, true).map(|(_, i)| i);
+        assert!(matches!(got, Err(DbError::Invalid(_))), "{got:?}");
     }
 
     proptest! {

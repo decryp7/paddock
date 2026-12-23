@@ -1,7 +1,7 @@
 //! The role of a CI run: landing, trial, main, scheduled, rule 54 or other (ER-21: the class, not the instances).
 //!
 //! Five mechanisms depended on a run being a train's, read from the branch name (`refs/heads/train/*`): the test-cache pass records,
-//! the CI-tier publish of the tool, the landing scope, the yielding of scheduled runs and trials, and `guard-record`. Landings moved to
+//! the CI-tier publish of the tool, the landing scope, the yielding of scheduled runs and trials, and the dispatch guards' first-green register (`guard-record`, deleted by decision 932 of 2026-12-23). Landings moved to
 //! `./dev land` (one branch, one full `ci.yml` run of the exact merged commit) and all five went silently off. A run's role is now read
 //! here and only here, from facts the run carries:
 //!

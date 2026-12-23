@@ -1,15 +1,15 @@
 # The monorepo's CI (ADR 0014 §6): a plan job decides which projects a change reaches (./dev plan: the Cargo and
 # npm graphs plus the frontendDist and config-path edges), then only those run: the shared UI package and its entry points,
-# the reference apps, the Rust crates, the conformance, tools and ESLint packages, and one matrix leg per affected app
+# the reference apps, the Rust crates, the conformance and tools packages, and one matrix leg per affected app
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
 # push to main, the `base` input of a manual run, the `landing_base` input of a landing run (the base the dispatch chose: a complete green run or a green landing run of its own diff); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
 # branches and trains run by dispatch.
-# nightly.yml runs everything, Chromium and WebKit, every night (the safety net for a wrong filter). The reference apps' browser
-# jobs (e2e, e2e-webkit) and the apps' WebKit legs run only there, on a v* tag and on a manual run with `webkit`: never on a branch,
-# a train or a push to main (user, 2026-11-24).
-# Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release); this
-# workflow ends with the publish dry run, so a tag never meets a packaging problem first.
+# nightly.yml runs everything every night (the safety net for a wrong filter). There are no browser tests (decision 938 of
+# 2026-12-23): no job starts a browser to test a page; git keeps the specs at fec45d056d.
+# Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release). This
+# workflow runs no publish dry run; the `publish-dry-run` generator check (docs/generators.toml, `./dev gen check`) runs it
+# locally when a package's files changed.
 #
 # Runner labels: ubuntu-latest (jobs in the shared paddock-ci image, ci-image/), windows-latest and macos-latest (host runners, tools used as
 # installed), as in Debrief and Pitwall.
@@ -37,7 +37,7 @@ on:
         required: false
         default: ""
       webkit:
-        description: "Also run the reference apps' browser jobs (Chromium and WebKit) and the apps' WebKit lines, as the nightly does"
+        description: "No browser tests exist since decision 938 of 2026-12-23: this input starts no job"
         type: boolean
         default: false
       os_full:
@@ -52,11 +52,11 @@ on:
         description: "Rerun only what failed in this finished ci.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, and inside a job that failed only in nextest only its failed tests (./dev plan --since-run; ER-10). Passed jobs do not run; a full run before landing catches the rest."
         required: false
         default: ""
-  # nightly.yml: everything, with WebKit, for the foundation and the apps docs/ci-active-apps.toml has in the nightly; weekly-apps.yml: one app's legs (`app`).
+  # nightly.yml: everything, for the foundation and the apps docs/ci-active-apps.toml has in the nightly; weekly-apps.yml: one app's legs (`app`).
   workflow_call:
     inputs:
       webkit:
-        description: "Also run the WebKit job"
+        description: "No browser tests exist since decision 938 of 2026-12-23: this input starts no job"
         type: boolean
         default: false
       app:
@@ -110,7 +110,6 @@ jobs:
     outputs:
       crates: ${{ steps.plan.outputs.crates }}
       ui: ${{ steps.plan.outputs.ui }}
-      eslint: ${{ steps.plan.outputs.eslint }}
       conformance: ${{ steps.plan.outputs.conformance }}
       c99: ${{ steps.plan.outputs.c99 }}
       tools: ${{ steps.plan.outputs.tools }}
@@ -118,14 +117,6 @@ jobs:
       paddock_dev: ${{ steps.plan.outputs.paddock_dev }}
       apps: ${{ steps.plan.outputs.apps }}
       any_app: ${{ steps.plan.outputs.any_app }}
-      # The installers a landing run builds beside its tests (rule 54, user decision 784 (e)): one leg per app and runner the planner finds due
-      # (tools/paddock-dev/src/plan_ci.rs `bundle_legs`; an app's `bundle` block), and whether there is any. A run that builds none says why in its scope line.
-      bundle_legs: ${{ steps.plan.outputs.bundle_legs }}
-      any_bundle: ${{ steps.plan.outputs.any_bundle }}
-      # The plan job's own ./dev, handed to the Linux installer legs as the artifact `dev-tool-linux` (never on a tag or a release run): its input hash
-      # and the SHA-256 of the file, which each leg compares before it uses the file. Empty when nothing was handed over, or when the upload did not succeed (the legs then build).
-      dev_tool_hash: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.hash || '' }}
-      dev_tool_sha256: ${{ steps.hand-over-dev.outcome == 'success' && steps.devtool.outputs.sha256 || '' }}
       # A rerun of a run's failures (the since_run input): the jobs that rerun (empty otherwise; each job's `if` reads an empty
       # list as its own name, so a normal run gates on the projects alone). The crate and paddock-dev legs: in a rerun of their
       # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS.
@@ -280,52 +271,10 @@ jobs:
           # The evidence for the server-side fix (nightly cause 1): this job's address, routes and whether it reaches the results server.
           bash conformance/ci/dev-tool-cache.sh diagnose || true
 
-      # The Linux installer legs run in this job's image with the pinned Rust, so their ./dev has this job's hash: they take this job's binary
-      # instead of compiling it again (run 11242: 108 and 116 s in each leg's job-record step). Not on a tag or a release run, which build
-      # from source (ADR 0022). It never fails the job: a missing binary is one warning and the legs build their own. Inline, not a script
-      # file (the repository's tooling is Rust, conformance C173).
-      - name: Keep this run's ./dev for the Linux installer legs
-        id: devtool
-        if: ${{ steps.plan.outputs.any_bundle == 'true' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
-        continue-on-error: true
-        run: |
-          # `./dev --wrapper-hash` prints the hash, then `clean` or `dirty`, on stdout (and its explanation on stderr): take the first line only
-          out=$(./dev --wrapper-hash) || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash failed; the legs build their own."; exit 0; }
-          hash=${out%%$'\n'*}
-          [[ $hash =~ ^[0-9a-f]{40}$ ]] || { echo "::warning::dev-tool hand-over: ./dev --wrapper-hash printed no hash; the legs build their own."; exit 0; }
-          host=$(rustc -vV | sed -n 's/^host: //p') || { echo "::warning::dev-tool hand-over: rustc did not report its host; the legs build their own."; exit 0; }
-          src="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$hash/paddock-dev-$host"
-          got=""
-          if [ -x "$src" ]; then got=$("$src" self hash 2>&1) || got=""; fi
-          if grep -qx "embedded $hash" <<<"$got"; then
-            mkdir -p "$RUNNER_TEMP/dev-tool" && cp "$src" "$RUNNER_TEMP/dev-tool/paddock-dev" || { echo "::warning::dev-tool hand-over: the tool could not be copied; the legs build their own."; exit 0; }
-            echo "hash=$hash" >> "$GITHUB_OUTPUT"
-            echo "sha256=$(sha256sum "$RUNNER_TEMP/dev-tool/paddock-dev" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-            echo "dev-tool hand-over: $hash for $host, $(wc -c < "$RUNNER_TEMP/dev-tool/paddock-dev") bytes"
-          else
-            echo "::warning::dev-tool hand-over: no tool for hash $hash at $src; the legs build their own."
-          fi
-      - name: Hand over this run's ./dev
-        id: hand-over-dev
-        if: ${{ steps.devtool.outputs.hash != '' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: dev-tool-linux
-          path: ${{ runner.temp }}/dev-tool/paddock-dev
-          retention-days: 1
-          if-no-files-found: warn
-      - name: Say that the ./dev hand-over was not uploaded
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.hand-over-dev.outcome == 'failure' }}
-        run: |
-          echo "::warning::dev-tool hand-over: record not uploaded (the artifact service failed or timed out); the Linux installer legs build their own ./dev."
-
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
-      # row). Report-only (warnings, exit 0) until its first green run on the real tree is recorded in
-      # tools/paddock-dev/src/ci_job_model.rs (`BLOCKING`). Review by 2027-02-27. No `continue-on-error` (rule 113):
-      # the tool itself exits 0 on findings while report-only, and 6 when it cannot build the model, which must not read as green.
+      # row). It blocks (decision 932 of 2026-12-23): a finding exits 1, and 6 when it cannot build the model. No
+      # `continue-on-error` (rule 113): neither must read as green.
       - name: Job model check
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -617,11 +566,11 @@ jobs:
 
   ui:
     needs: [plan]
-    # Also the ESLint preset's tests and the family icons' checks, as steps of their own projects (one job instead of three, user
+    # Also the family icons' checks, as steps of their own projects (one job instead of three, user
     # 2026-11-24). Each check step runs when the planner marks its own project, and the setup steps when it marks any of the three; the
     # job itself asks only rerun_jobs, so each check is gated by its own project alone (C100 reads a job condition into every line).
     if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["ui"]'), 'ui') }}
-    name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+    name: ui (tokens, contrast, kept specs, library build, icons)
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -659,11 +608,11 @@ jobs:
           base: ${{ inputs.base || 'origin/main' }}
 
       - uses: ./.gitea/actions/node-caches
-        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
+        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
 
       # One npm workspace for the repo (ADR 0014 §1): the root lock installs every package.
       - name: Install
-        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
+        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
         working-directory: .
         env:
           ACTIONS_RUNTIME_TOKEN: ''
@@ -678,14 +627,8 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui tokens
 
-      # The Paddock ESLint preset (rules 27 to 39 and the angular-eslint template and accessibility rules) over every ui project.
-      - name: Lint
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui lint
-
-      - name: Component specs
+      # The few specs that guard Rust data or page-held safety (docs/plans/web-tests-removed.md).
+      - name: Kept specs
         if: needs.plan.outputs.ui == 'true'
         env:
           ACTIONS_RUNTIME_TOKEN: ''
@@ -697,51 +640,12 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui scripts
 
-      # Every entry point (root, /shell/*, /workbench/*) is built by ng-packagr; the dry run below checks each is exported.
+      # The build check (type check included): every entry point (root, /shell/*, /workbench/*) is built by ng-packagr.
       - name: Build the library (all entry points)
         if: needs.plan.outputs.ui == 'true'
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: ./dev ci run ui build
-
-      # The shell's message catalog and the pseudo-locale files match the build (plan S15: `npm run i18n` to refresh).
-      - name: Translation files up to date
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui i18n
-
-      - name: Build @decryp7/paddock-e2e
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui build-e2e
-
-      - name: Build the shell demo
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui shell-demo
-
-      - name: Build the workbench demo
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui workbench-demo
-
-      # Lists every npm package, entry point and crate with what a tag would publish; publishes nothing.
-      - name: Publish dry run
-        if: needs.plan.outputs.ui == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run ui publish-dry-run
-
-      # @decryp7/paddock-eslint (eslint/, plan X11): RuleTester cases per rule and the preset run through ESLint on temp files.
-      - name: ESLint preset (rules 27 to 39)
-        if: needs.plan.outputs.eslint == 'true'
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci run eslint tests
 
       # The family icons (icons/): the pipeline's tests (seam scan, coverage, tray shapes, .icns frames, docs copies) and the check that
       # every installed copy in the apps and the docs equals the build. Without the second step a hand edit of an app's icons goes unnoticed.
@@ -764,162 +668,7 @@ jobs:
       - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          job-name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
-  # The reference apps in the browser (gallery and shell demo; axe, keyboard, CSP, 320 px), in two shards that run at the
-  # same time: the specs run one at a time within a shard (playwright.config.ts), so splitting the files halves the wait.
-  # The apps compile from source (tsconfig paths), so a shard needs no library build. Only when the planner wants the browser jobs
-  # (`webkit`: the nightly, a v* tag before publish.yml, a manual ask), never on a branch, a train or a push to main (user, 2026-11-24).
-  e2e:
-    name: reference apps (shard ${{ matrix.shard }}/2)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    env:
-      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
-      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
-      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag run builds the tool from source; a `release: true` run on a branch (rule 54) downloads it (decision 383).
-      # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      # Playwright's browsers and Chrome for Testing are baked into the image (ci-image/): nothing is downloaded per job.
-      - uses: ./.gitea/actions/node-caches
-        with:
-          name: e2e-${{ matrix.shard }}
-
-      - name: Install
-        working-directory: .
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
-
-      - name: Reference app checks
-        # CI names its ports (@decryp7/paddock-e2e refuses a default there: another job could hold it), one pair per shard.
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-          PW_PORT: ${{ matrix.shard == 1 && '4300' || '4310' }}
-          SHELL_DEMO_PORT: ${{ matrix.shard == 1 && '4301' || '4311' }}
-          WORKBENCH_DEMO_PORT: ${{ matrix.shard == 1 && '4302' || '4312' }}
-          E2E_SHARD: ${{ matrix.shard }}/2
-        run: ./dev ci run ui e2e
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: reference apps (shard ${{ matrix.shard }}/2)
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
-  # WebKit is the engine of WKWebView, which the macOS apps render in: the three ui Playwright projects run in Playwright's own WebKit
-  # build, for v* tags, nightly.yml and a manual ask only (the planner's `webkit`, as the e2e job). On Linux, in the CI image that bakes
-  # WebKit in: the CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), where Playwright's WebKit cannot
-  # register with WindowServer (Playwright #43066). macOS WebKit (the WKWebView build) is then a local run on a Mac with a login session;
-  # no macOS WebKit in CI is accepted for now (user, 2026-11-25).
-  e2e-webkit:
-    name: reference apps in WebKit (Linux)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e-webkit')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e-webkit"]'), 'e2e-webkit') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
-      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
-      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
-      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-      # CI names its ports (@decryp7/paddock-e2e refuses a default there), apart from the e2e shards' 4300-4312 and nightly.yml's 4330-4332; the job's
-      # two test steps share them (declared once).
-      PADDOCK_WEBKIT: "1"
-      PW_PORT: "4340"
-      SHELL_DEMO_PORT: "4341"
-      WORKBENCH_DEMO_PORT: "4342"
-    defaults:
-      run:
-        working-directory: ui
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
-          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-
-      # Playwright's browsers, WebKit with its Linux dependencies included, are baked into the image (ci-image/): nothing is downloaded.
-      - uses: ./.gitea/actions/node-caches
-        with:
-          name: e2e-webkit
-
-      - name: Install
-        working-directory: .
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
-
-      - name: Reference app checks in WebKit
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: |
-          npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
-
-      # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
-      - name: Test kit self-test in WebKit
-        if: ${{ !cancelled() }}
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
-
-      # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
-      # only its timeout in the log and nothing kept to show why.
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        if: failure()
-        with:
-          name: e2e-webkit-results
-          path: ui/.angular/playwright-results
-          if-no-files-found: ignore
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: reference apps in WebKit (Linux)
+          job-name: ui (tokens, contrast, kept specs, library build, icons)
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
@@ -1146,8 +895,8 @@ jobs:
         run: ./dev ci run crates hakari
 
       # A dependency added to a shared crate must not change the workspace hack, the features of a watched crate (serde_json:
-      # docs/shared-crate-features.toml) or a lockfile without that change in the same commit. Report-only until its first green run
-      # on the real tree (ER-41): warnings, exit 0; the record is at `MODE` in tools/paddock-dev/src/locks_guard.rs.
+      # docs/shared-crate-features.toml) or a lockfile without that change in the same commit. It blocks (decision 932 of 2026-12-23:
+      # 20 workspaces, 0 findings): `MODE` in tools/paddock-dev/src/locks_guard.rs.
       - name: Shared-crate dependency guard
         run: ./dev locks guard
 
@@ -1517,7 +1266,7 @@ jobs:
   # the shared app-gates action, only the halves the change reaches (rust, ui). Linux (the paddock-ci image) carries the
   # whole contract: prepare, checks, the Rust gates and the UI. An app that lists Windows or macOS in `os` also gets a host
   # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain). The shell demo
-  # (plan S18) and the workbench demo (X50 W8) are the first legs: their UI is ui/projects/<app> (tested by the ui and e2e
+  # (plan S18) and the workbench demo (X50 W8) are the first legs: their UI is ui/projects/<app> (tested by the ui
   # jobs), built here because Tauri embeds it (tauri.conf.json frontendDist). A change to a shell crate or to the UI that
   # breaks an app fails here before a tag. Installers come from <app>-release.yml (an `<app>-v*` tag or a manual run).
   # Host legs: the same physical checkout path and a kept build folder every run (kept-clone, build-folder), the pinned
@@ -1727,95 +1476,6 @@ jobs:
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 
-  # The installers of the apps the counting run owes them (rule 54, user decision 784 (e)): beside the tests, on the exact commit that lands,
-  # so a landing no longer waits for a second run of the release workflow. The planner decides which apps are due from the repository graph
-  # (an app's release path reached, or the plan is everything) and writes one leg per app and runner into `bundle_legs`; the nightly's whole-tree
-  # plan builds every wanted app. Nothing is published and nothing is uploaded: a red leg is a red landing run, a skipped, cancelled or missing
-  # leg of a due app is not held (`landing-held` reads the scope line's `bundles` record). The steps are the `bundle-app` action's, the ones an app's
-  # own release workflow runs for a tag. No secret reaches it (ER-54): PADDOCK_DEV_DOWNLOAD=local (0 on a tag) means no tool is downloaded and no read credential is needed. The macOS and Windows legs start the host's tool for their slot (`job-isolation acquire` runs `./dev ci slot acquire`), the bundle-app step "Kept build folder (Windows)" starts it to ask for a folder name, and every leg's job-record step starts it once more; with `local` a leg takes the tool from the host's `bin` when the crate or prebuild job already built it, else it builds it under the host's one lock (run 11206: 313 s Windows, 86 s Mac, and the same again in job-record). The Linux leg takes the plan job's binary as an artifact (the pinned Rust of the CI image gives it the same hash) and builds its own only when that fails.
-  bundle:
-    name: bundle ${{ matrix.app }} (${{ matrix.os }})
-    needs: [plan]
-    if: ${{ needs.plan.outputs.any_bundle == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle') }}
-    runs-on: ${{ matrix.os }}
-    # The image (name and tag) comes from the app's `bundle` block through the plan; its registry host is ci_server::REAL's (no new site literal, C186) and its owner is this repository's, joined here because the runner drops a job output that holds the owner's name (run 11180).
-    container: ${{ matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.bundle_legs) }}
-    env:
-      # A tag run: 0, the shell route and a tool built from source in `bin-source` (ADR 0022: release and tag jobs build fresh). Every other
-      # run takes `local` (a landing's test installers, rule 54, decision 383): the tool is read from the shared `bin` by content hash and
-      # a miss builds into it, never asking a store or sending a token, whatever the job's environment holds (the job has no read
-      # credential: ER-54). On macOS and Windows that is the host's `bin`, where the crate and prebuild jobs built it; on Linux it is the
-      # plan job's binary, received as an artifact before bundle-app (the step "This run's ./dev (Linux)"; the container's `bin` is its own
-      # and ends with the job). `./dev` is started by `job-isolation` on the hosts (the slot), by the bundle-app step "Kept build folder
-      # (Windows)" and by the job-record step on every runner; bundle.sh, the sidecar test and the verify scripts start none, so nothing of
-      # the tool is in an installer (ci-actions.test.mjs).
-      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}
-      CARGO_TERM_COLOR: always
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
-
-      # The Linux leg's ./dev is the plan job's binary (the same image and Rust, so the same hash), received as the run's artifact
-      # `dev-tool-linux` through the one script that unpacks a foreign archive (the receiver reads the run's artifact token, ACTIONS_RUNTIME_TOKEN, and nothing else: ER-54). The file is used
-      # only when its SHA-256 is the one the plan job output and it reports that hash as its own; the wrapper then uses it only if its own
-      # hash for this tree is the same (a file for another hash is ignored); any failure is a warning and the leg builds its own tool. Never on a tag or a release run. It comes before bundle-app, whose
-      # first step starts ./dev.
-      - name: This run's ./dev (Linux)
-        if: ${{ runner.os == 'Linux' && !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.dev_tool_hash != '' }}
-        continue-on-error: true
-        env:
-          WANT_HASH: ${{ needs.plan.outputs.dev_tool_hash }}
-          WANT_SHA256: ${{ needs.plan.outputs.dev_tool_sha256 }}
-        run: |
-          recv="$RUNNER_TEMP/dev-tool-recv"
-          skip() { echo "::warning::dev-tool hand-over: $1; this leg builds its own ./dev."; rm -rf "$recv"; exit 0; }
-          # The receiver writes only below its working folder (an absolute entry is refused), so it runs in the job's temp folder.
-          (cd "$RUNNER_TEMP" && node "$GITHUB_WORKSPACE/conformance/ci/receive-artifacts.mjs" --max-bytes 300000000 --artifact dev-tool-linux --entry "paddock-dev=dev-tool-recv/paddock-dev") || skip "the artifact was not received"
-          [ "$(sha256sum "$recv/paddock-dev" | cut -d' ' -f1)" = "$WANT_SHA256" ] || skip "its SHA-256 is not the plan job's"
-          chmod +x "$recv/paddock-dev"
-          got=$("$recv/paddock-dev" self hash 2>&1) || skip "it did not run: $got"
-          grep -qx "embedded $WANT_HASH" <<<"$got" || skip "it is not built for hash $WANT_HASH"
-          host=$(rustc -vV | sed -n 's/^host: //p') || skip "rustc did not report its host"
-          dest="${PADDOCK_DEV_HOME:-$HOME/.paddock-dev}/bin/$WANT_HASH"
-          mkdir -p "$dest" || skip "$dest cannot be made"
-          mv "$recv/paddock-dev" "$dest/paddock-dev-$host" || skip "the file could not be moved to $dest"
-          echo "dev-tool hand-over: $WANT_HASH for $host in place"
-          [[ $WANT_HASH =~ ^[0-9a-f]{40}$ ]] || skip "the plan job's hash is not a hash"
-          out=$(./dev --wrapper-hash) || out=
-          mine=${out%%$'\n'*}
-          [ "$mine" = "$WANT_HASH" ] || echo "::warning::dev-tool hand-over: this leg's ./dev --wrapper-hash is ${mine:-unreadable} but the plan job's is $WANT_HASH; the wrapper will ignore the file."
-
-      - uses: ./.gitea/actions/bundle-app
-        with:
-          app: ${{ matrix.app }}
-          bundles: ${{ matrix.bundles }}
-          sidecars: ${{ matrix.sidecars }}
-          node-caches: "true"
-
-      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
-      - uses: ./.gitea/actions/job-record
-        if: always()
-        with:
-          job-name: bundle ${{ matrix.app }} (${{ matrix.os }})
-          status: ${{ cancelled() && 'cancelled' || job.status }}
-          steps: ${{ toJSON(steps) }}
-
   # Secret scan (.gitea/actions/gitleaks): the tree and the commits this branch adds on top of origin/main. It runs on every change,
   # whatever the plan reaches, because a secret is a leak wherever it is; .gitleaks.toml lists the known fixtures, one entry each.
   gitleaks:
@@ -1981,8 +1641,8 @@ jobs:
   #  - Dependency audits judged against main (docs/ci-schedules.md "Dependency audits"): an advisory that appeared outside the change
   #    (RUSTSEC-2026-0543 run 8214, GHSA-fc5q-39xc-vjpf run 8225) is a warning here, decided on main by the nightly `audit` job; only
   #    an advisory this change adds fails. `./dev audit compare` audits the merge base's lockfiles with the same tools (no list is kept,
-  #    ER-46). Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1 (ER-41: set after its first green run, recorded in
-  #    docs/ci-schedules.md); the plain audit steps of the other jobs stay blocking until then. It runs on every event, as its job did.
+  #    ER-46). The repository variable PADDOCK_AUDIT_ENFORCE is 1 (read on the server 2026-12-23), so it blocks like the plain audit steps of the
+  #    other jobs. It runs on every event, as its job did.
   #  - The heavy tool (tools/throttle): the machine-wide heavy-step lock. Its own Cargo workspace, when the plan marks `tools`; a Linux
   #    container, so no build-folder action (the build folder is tools/throttle/target in the container, git-ignored).
   quick:

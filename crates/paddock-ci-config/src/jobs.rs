@@ -13,10 +13,9 @@ pub type Leg = BTreeMap<String, String>;
 
 /// The ci.yml job outputs that say whether a project runs: (output name, project id, plan key). The one table: the planner writes
 /// them, and [`model`] reads a job's `if:` through it to know which project the job runs for.
-pub const PROJECT_OUTPUTS: [(&str, &str, &str); 8] = [
+pub const PROJECT_OUTPUTS: [(&str, &str, &str); 7] = [
     ("crates", "crates", "crates"),
     ("ui", "ui", "ui"),
-    ("eslint", "eslint", "eslint"),
     ("conformance", "conformance", "conformance"),
     ("c99", "c99", "c99"),
     ("tools", "tools", "tools"),
@@ -240,6 +239,21 @@ fn result_record(steps: &[Node]) -> Option<ResultRecord> {
             .and_then(|w| w.get_text("job-name"))
             .map(str::to_string),
     })
+}
+
+/// Whether the dev tool's cache restore can apply to the job: the `dev-tool-cache` action restores only on a Linux runner (hosts keep the
+/// tool by its hash in the CI home), so a job whose every `runs-on` is a literal that names no Linux runner has nothing to restore, and
+/// a host job that builds the tool itself (`dev-tool-prebuild`) is not asked to. A `runs-on` that reads an expression (a matrix) may be Linux.
+fn restore_applies(body: &Node) -> bool {
+    let mut runs_on = Vec::new();
+    if let Some(r) = body.get("runs-on") {
+        scalars(r, &mut runs_on);
+    }
+    runs_on.is_empty()
+        || runs_on.iter().any(|r| {
+            let r = r.to_ascii_lowercase();
+            r.contains("${{") || r.contains("ubuntu") || r.contains("linux")
+        })
 }
 
 fn tool_cache_before_first_dev(steps: &[Node], declared: &Declared) -> bool {
@@ -500,7 +514,8 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
                 .get_text("if")
                 .and_then(reads)
                 .is_some_and(|outputs| outputs.iter().any(|o| o == "webkit")),
-            tool_cache_before_first_dev: tool_cache_before_first_dev(steps, declared),
+            tool_cache_before_first_dev: !restore_applies(body)
+                || tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
             optional: optional(body),

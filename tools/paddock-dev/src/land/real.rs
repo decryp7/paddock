@@ -62,6 +62,8 @@ pub struct Real {
     notes: Vec<String>,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
+    /// No line on the console for a step ([`Real::quietly`]).
+    quiet: bool,
 }
 
 /// A child's end: its exit code (`None` when it timed out) and its log.
@@ -296,7 +298,15 @@ impl Real {
             tools_used: Vec::new(),
             lock_wait: REMOTE_LOCK_WAIT,
             tree: None,
+            quiet: false,
         }
+    }
+
+    /// The same ports without a line on the console for every step: for a question asked outside a landing.
+    #[must_use]
+    pub fn quietly(mut self) -> Real {
+        self.quiet = true;
+        self
     }
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
@@ -367,14 +377,16 @@ impl Real {
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
-        eprintln!(
-            "land: {} {} (in {}, at most {}; log {})",
-            program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            args.join(" "),
-            cwd.display(),
-            crate::wait::fmt_duration(timeout),
-            log.display()
-        );
+        if !self.quiet {
+            eprintln!(
+                "land: {} {} (in {}, at most {}; log {})",
+                program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                args.join(" "),
+                cwd.display(),
+                crate::wait::fmt_duration(timeout),
+                log.display()
+            );
+        }
         let outcome = run_waited(cmd, timeout, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
         self.last_log = Some(log.clone());
         let code = match outcome {
@@ -1104,34 +1116,11 @@ impl Ports for Real {
         }
     }
 
-    fn quiet_window(&mut self) -> Result<Option<String>, String> {
-        let root = self.root.clone();
-        let ran = self.git("quiet-window", &root, &["config", "--get", super::QUIET_WINDOW_KEY], GIT_MAX)?;
-        let text = match ran.code {
-            Some(0) => ran.text().trim().to_string(),
-            // Exit 1: the key is not set.
-            Some(1) => super::DEFAULT_QUIET_WINDOW_UTC.to_string(),
-            _ => return Err(ran.why(&format!("git config --get {}", super::QUIET_WINDOW_KEY))),
-        };
-        let window = super::parse_window(&text)?;
-        let now = crate::ci_runs::rule54::window::now_utc();
-        let said = super::window_refusal(window, now);
-        eprintln!(
-            "land: quiet window {text} UTC, now minute {now} of the UTC day: {}",
-            if said.is_some() { "inside" } else { "outside" }
-        );
-        Ok(said)
-    }
-
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
-        let git = crate::git::Git::new(&self.root);
-        let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
-        eprintln!(
-            "land: {} and the commits it differs from only by merges of main: {}",
-            &to[..9.min(to.len())],
-            chain.iter().map(|c| &c[..9.min(c.len())]).collect::<Vec<_>>().join(" ")
-        );
-        Ok(chain.iter().any(|c| c == from))
+        // The one answer, shared with the failed-first guard: the guard must let a full run go that this skips the round for.
+        let held = crate::ci_runs::dispatch_guards::only_main_merges(&self.root, from, to)?;
+        eprintln!("land: {}", held.as_deref().unwrap_or("the branch changed something of its own"));
+        Ok(held.is_some())
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
@@ -1300,6 +1289,18 @@ impl Ports for Real {
             Err(e) => return Held::NotHeld(e),
         };
         held_of(ran.code, ran.why("ci landing-held"))
+    }
+
+    fn nightly_hold(&mut self) -> Held {
+        use crate::ci_runs::nightly_hold::Hold;
+        match crate::ci_runs::landing_nightly_hold(&self.server, &self.repo, &self.root) {
+            Hold::Clear(seen) => {
+                self.notes.push(format!("nightly hold: {seen}"));
+                Held::Landable
+            }
+            hold @ Hold::Held { .. } => Held::Refused(hold.line()),
+            hold @ Hold::NotMeasured(_) => Held::NotHeld(hold.line()),
+        }
     }
 
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {

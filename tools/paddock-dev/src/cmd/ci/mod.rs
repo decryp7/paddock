@@ -12,7 +12,6 @@ pub(crate) struct Args {
 
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
-mod browser_repeat;
 mod build_env;
 mod build_jobs;
 mod cache_audit;
@@ -26,7 +25,6 @@ mod fix_items;
 mod flatten_host;
 mod gate_run;
 mod gate_yield;
-mod guard_record;
 mod installers_plan;
 mod isolation;
 mod job_model;
@@ -36,7 +34,6 @@ mod nextest_args;
 mod nextest_exit;
 mod nightly_ack;
 mod old_versions;
-mod playwright_exit;
 mod record_fixture;
 mod release_isolation;
 mod rerun_check;
@@ -49,7 +46,6 @@ mod rust_pin;
 mod s3_guard;
 mod schedule_skip;
 mod scope;
-mod scope_record;
 mod setup_rust;
 mod setup_windows_tests;
 mod slot;

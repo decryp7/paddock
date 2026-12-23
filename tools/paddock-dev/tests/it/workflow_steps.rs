@@ -212,22 +212,12 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
 /// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
 /// entry and an entry that has no step. It does not see both added
 /// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
-const UNPACKING: [(&str, usize, &str); 5] = [
+const UNPACKING: [(&str, usize, &str); 3] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
     ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    (
-        "shell-demo-release.yml",
-        1,
-        "fix/release-downloads, right after fix/ci-app-legs-token",
-    ),
     // Its files could replace `publish.mjs`, which runs with RELEASE_TOKEN: no throttle tag before that branch.
     (
         "throttle-release.yml",
-        1,
-        "fix/release-downloads, right after fix/ci-app-legs-token",
-    ),
-    (
-        "workbench-demo-release.yml",
         1,
         "fix/release-downloads, right after fix/ci-app-legs-token",
     ),

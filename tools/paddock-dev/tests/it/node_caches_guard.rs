@@ -3,8 +3,7 @@
 //! - every Actions-cache step of the action (`actions/cache`, `actions/cache/restore`) is guarded by the tag guard step's output;
 //! - the guard step exists, comes first, and reads `github.ref`;
 //! - no other workflow or action keeps npm or Angular caches through `actions/cache` on its own (it would need its own guard);
-//! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing), and
-//!   the ci.yml `bundle` job passes `node-caches` to `bundle-app`, which passes `key-scope: bundle` on to `node-caches`.
+//! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing).
 //!
 //! Each check has a red proof: the same function run on a planted text that breaks it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -188,32 +187,8 @@ fn every_input_a_workflow_or_action_passes_to_a_local_action_is_declared_by_it()
 
 #[test]
 fn the_check_for_a_mistyped_input_goes_red_on_a_planted_one() {
-    let planted = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.gitea/actions/bundle-app\n        with:\n          node-cache: \"true\"\n";
-    assert_eq!(undeclared(planted, "jobs"), [("bundle-app".to_string(), "node-cache".to_string())]);
-}
-
-#[test]
-fn the_bundle_job_asks_for_the_caches_and_bundle_app_keeps_its_own_npm_key() {
-    let ci = std::fs::read_to_string(root().join(".gitea/workflows/ci.yml")).unwrap();
-    let doc = &YamlLoader::load_from_str(&ci).unwrap()[0];
-    let bundle = doc["jobs"]["bundle"]["steps"].as_vec().unwrap();
-    let step = bundle
-        .iter()
-        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/bundle-app"))
-        .expect("the bundle job uses bundle-app");
-    assert_eq!(step["with"]["node-caches"].as_str(), Some("true"));
-    assert!(declared("bundle-app").iter().any(|d| d == "node-caches"));
-    let inner = steps(&action("bundle-app"));
-    let call = inner
-        .iter()
-        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/node-caches"))
-        .expect("bundle-app uses node-caches");
-    assert_eq!(
-        call["with"]["key-scope"].as_str(),
-        Some("bundle"),
-        "a bundle job installs a subset: it must not save under the shared key"
-    );
-    assert!(declared("node-caches").iter().any(|d| d == "key-scope"));
+    let planted = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.gitea/actions/node-caches\n        with:\n          node-cache: \"true\"\n";
+    assert_eq!(undeclared(planted, "jobs"), [("node-caches".to_string(), "node-cache".to_string())]);
 }
 
 /// The real command, on a tag and on a branch, over a workspace whose Angular cache is a link a branch run left.

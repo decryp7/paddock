@@ -40,29 +40,18 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 22] = [
+const EXPECTED: [&str; 11] = [
     "app-release.yml bundle",
     "ci.yml app",
-    "ci.yml bundle",
     "ci.yml conformance",
-    "ci.yml e2e",
-    "ci.yml e2e-webkit",
     "ci.yml ui",
     "debrief.yml bundle",
-    "debrief.yml e2e",
     "debrief.yml frontend",
     "debrief.yml licences",
     "debrief.yml tauri-smoke",
-    "dyno-screenshots.yml screenshots",
-    "nightly.yml dialog-commands",
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
     "publish.yml gates",
-    "run-test.yml run-test",
-    "shell-demo-release.yml bundle",
-    "shell-demo-release.yml gates",
-    "workbench-demo-release.yml bundle",
-    "workbench-demo-release.yml gates",
 ];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
@@ -70,7 +59,7 @@ const EXPECTED: [&str; 22] = [
 const OPEN_LIST: &str = "tools/paddock-dev/tests/it/job_credentials_open.txt";
 
 /// The folders whose scripts the workflows run.
-const SCRIPTS: [&str; 4] = ["conformance/ci", "scripts", "scripts/demo", "apps/debrief/scripts/ci"];
+const SCRIPTS: [&str; 3] = ["conformance/ci", "scripts", "apps/debrief/scripts/ci"];
 
 /// The shared actions (`.gitea/actions/<name>/action.yml`) and scripts (by their path, as the steps name them) a step can run.
 #[derive(Default)]
@@ -867,7 +856,6 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
     let ui_step = "      - name: Contrast and CVD checks\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
-    let lint = "      - name: Lint\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
         (
@@ -883,22 +871,10 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
             "conformance: step \"Paddock itself (applicable checks)\" runs package code or comes after it",
         ),
         (
-            "run-test.yml",
-            clean.to_string(),
-            format!("{token}{clean}"),
-            "runs package code and gets BUILD_INPUTS_TOKEN",
-        ),
-        (
             "ci.yml",
             ui_step.to_string(),
             format!("{ui_step}{token}"),
             "step \"Contrast and CVD checks\" runs package code and gets BUILD_INPUTS_TOKEN",
-        ),
-        (
-            "ci.yml",
-            lint.to_string(),
-            format!("{lint}          K: ${{{{ secrets['BUILD_INPUTS_TOKEN'] }}}}\n"),
-            "step \"Lint\" runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
             "app-release.yml",

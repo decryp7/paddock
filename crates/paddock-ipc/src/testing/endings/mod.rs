@@ -212,6 +212,7 @@ pub const PRECONDITION_GATE_ID: &str = "test:endings-preconditions";
 /// declared precondition held (ADR 0122 WP-5 then flips it to [`PreconditionVerdict::Blocking`]). The verdict runs inside the
 /// endings tests, not as a gate of its own, so docs/gates.toml has no entry for it; the user approved this report-only window on
 /// 2026-11-25 with a review by 2026-12-09.
+// report-only: since 2026-12-23 until 2027-01-06 -- due since 2026-12-09; flips to Blocking after one complete green run on Linux, macOS and Windows with every precondition held
 pub const PRECONDITION_VERDICT: PreconditionVerdict = PreconditionVerdict::ReportOnly;
 
 /// What can be wrong with an ending. The kind names ([`Fault::kind`]) are the ratchet's vocabulary.

@@ -817,6 +817,7 @@ pub fn tag_matches(pattern: &str, tag: &str) -> bool {
 
 /// The `blocks_tag` value of an entry that is reported and never refuses a tag (ADR 0072's 2026-11-11 trim deferred these endings;
 /// ADR 0052's amendment of 2026-11-12 says a finding reports and does not fail a tag).
+// report-only: by design -- an entry with this value is a recorded deferral of one ending, listed with its reason in docs/ipc-endpoints.toml
 pub const REPORT_ONLY: &str = "report-only";
 
 fn valid_app(app: &str) -> bool {

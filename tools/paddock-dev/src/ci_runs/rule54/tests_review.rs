@@ -3,7 +3,7 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, repo_root, required, row, template};
+use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, required, row, source_path, template};
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use crate::queue::real::GitTrain;
@@ -112,7 +112,7 @@ fn registry_repo(active: &[&str]) -> tempfile::TempDir {
         ".gitea/workflows/dyno-release.yml",
         "docs/ci-rule54.toml",
     ] {
-        put(f, &std::fs::read_to_string(repo_root().join(f)).unwrap());
+        put(f, &std::fs::read_to_string(source_path(f)).unwrap());
     }
     let names: Vec<String> = active.iter().map(|a| a.to_string()).collect();
     put(
@@ -193,10 +193,8 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
             bundle_legs: vec!["bundle (".into()],
             gates_jobs: vec![],
             gates_legs: vec![],
-            expected_minutes: None,
         },
         own_workflow: false,
-        bundled: false,
     };
     let rows = execute(
         &[t(true), t(false)],
@@ -212,107 +210,6 @@ fn a_row_knows_whether_its_gates_were_on_and_a_workflow_without_a_gates_input_al
         [false, true],
         "--no-gates: the app that takes the input ran without, the one that has none always runs them"
     );
-}
-
-// ---- 3. the quiet window, in UTC, at the POST ----
-
-#[test]
-fn the_window_is_in_utc_and_refuses_a_run_that_would_still_be_running_when_it_opens() {
-    use window::{in_quiet_window, refusal};
-    let at = |h: u32, m: u32| h * 60 + m;
-    // 04:30 to 06:30 at UTC+8 is 20:30 to 22:30 UTC.
-    for (h, m, inside) in [
-        (20, 29, false),
-        (20, 30, true),
-        (21, 3, true),
-        (22, 29, true),
-        (22, 30, false),
-        (0, 0, false),
-        (4, 30, false),
-    ] {
-        assert_eq!(in_quiet_window(at(h, m)), inside, "{h:02}:{m:02} UTC");
-        assert_eq!(refusal(at(h, m), 1).is_some(), inside, "{h:02}:{m:02} UTC");
-    }
-    assert!(refusal(at(21, 3), 60).unwrap().contains("inside the nightly's quiet window"));
-    // 19:45 with a 60 minute run: the window opens at 20:30, 45 minutes in.
-    let why = refusal(at(19, 45), 60).expect("it would run into the window");
-    assert!(why.contains("expected to take 60 min") && why.contains("22:30 UTC"), "{why}");
-    assert_eq!(refusal(at(19, 45), 45), None, "a run that ends as the window opens may start");
-    assert_eq!(refusal(at(19, 45), 44), None);
-    // The window wraps midnight for a long run started in the evening, and a run started after the window is free.
-    assert!(refusal(at(23, 0), 24 * 60).is_some(), "a whole day always meets the window");
-    assert_eq!(refusal(at(22, 30), 60), None);
-    // A tool that moved to another machine gives the same answer: nothing here reads the local time zone.
-    assert_eq!(window::QUIET_WINDOW_UTC, ((20, 30), (22, 30)));
-}
-
-/// ER-62: the window is one declared constant, and the nightly's own cron (read through the job model's YAML reader) lies inside it, so
-/// moving the schedule fails here.
-#[test]
-fn the_nightlys_cron_is_inside_the_window() {
-    let text = std::fs::read_to_string(repo_root().join(".gitea/workflows/nightly.yml")).unwrap();
-    let doc = paddock_ci_config::yaml::parse(&text).unwrap();
-    let cron = doc
-        .get("on")
-        .and_then(|o| o.get("schedule"))
-        .and_then(|s| s.items().first())
-        .and_then(|i| i.get_text("cron"))
-        .expect("the nightly has one schedule");
-    let mut f = cron.split_whitespace();
-    let (minute, hour): (u32, u32) = (f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap());
-    assert!(
-        window::in_quiet_window(hour * 60 + minute),
-        "cron {cron:?} is outside {:?}",
-        window::QUIET_WINDOW_UTC
-    );
-}
-
-/// Review P1: a rerun of failed jobs is a POST too, and asks the window right before it.
-#[test]
-fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
-    use crate::ci_runs::rule54::real::HttpPorts;
-    let mut fake = Fake::default();
-    let mut ports = HttpPorts {
-        http: &mut fake,
-        server: "https://gitea.invalid",
-        repo: "example/paddock",
-        token: "t",
-        root: Path::new("."),
-        max: std::time::Duration::from_secs(5),
-        expected: 24 * 60, // a day-long run always meets the window: the refusal does not depend on the clock
-        now: || 12 * 60,
-        started: std::time::Instant::now(),
-        record: None,
-    };
-    let e = ports.rerun_failed(77, 1, None).unwrap_err();
-    assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
-    assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
-}
-
-/// Nightly 10023 started the rerun test at 21:08 UTC and the window refused it: the clock is a port, so the same call at 21:08 is
-/// refused and posts nothing, and at 22:30 (the end is excluded) with a short run it posts.
-#[test]
-fn a_rerun_asks_the_injected_clock_not_the_real_one() {
-    use crate::ci_runs::rule54::real::HttpPorts;
-    let mut fake = Fake::default();
-    let mut ports = HttpPorts {
-        http: &mut fake,
-        server: "https://gitea.invalid",
-        repo: "example/paddock",
-        token: "t",
-        root: Path::new("."),
-        max: std::time::Duration::from_secs(5),
-        expected: 1,
-        now: || 21 * 60 + 8,
-        started: std::time::Instant::now(),
-        record: None,
-    };
-    let e = ports.rerun_failed(77, 1, None).unwrap_err();
-    assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
-    assert!(ports.window(1).unwrap().is_some_and(|w| w.contains("21:08 UTC")));
-    ports.now = || 22 * 60 + 30;
-    assert_eq!(ports.window(1).unwrap(), None);
-    assert!(fake.posted().is_empty(), "{:?}", fake.posted());
 }
 
 // ---- 4. what a pass must show (decision 307) ----
@@ -411,21 +308,9 @@ fn a_recorded_green_run_with_the_declared_jobs_is_green_and_one_that_skipped_its
 
 #[test]
 fn the_declaration_is_parsed_strictly() {
-    let ok = json!({"releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app a ("]}, "bundles": {"legs": ["bundle ("]}, "expectedMinutes": 90}});
+    let ok = json!({"releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app a ("]}, "bundles": {"legs": ["bundle ("]}}});
     let p = Proof::parse(&ok, "a").unwrap();
-    assert_eq!(
-        (p.gates_jobs.len(), p.gates_legs.len(), p.bundle_legs.len(), p.expected()),
-        (1, 1, 1, 90)
-    );
-    assert_eq!(
-        Proof::parse(
-            &json!({"releaseProof": {"gates": {"jobs": ["g"]}, "bundles": {"legs": ["b ("]}}}),
-            "a"
-        )
-        .unwrap()
-        .expected(),
-        60
-    );
+    assert_eq!((p.gates_jobs.len(), p.gates_legs.len(), p.bundle_legs.len()), (1, 1, 1));
     for (bad, why) in [
         (json!({}), "no `releaseProof`"),
         (json!({"releaseProof": {"bundles": {"legs": ["b"]}}}), "no `gates`"),
@@ -443,10 +328,6 @@ fn the_declaration_is_parsed_strictly() {
             json!({"releaseProof": {"gates": {"jobs": [""]}, "bundles": {"legs": ["b"]}}}),
             "not a job name",
         ),
-        (
-            json!({"releaseProof": {"gates": {"jobs": ["g"]}, "bundles": {"legs": ["b"]}, "expectedMinutes": 0}}),
-            "expectedMinutes",
-        ),
     ] {
         let e = Proof::parse(&bad, "a").unwrap_err();
         assert!(e.contains(why), "{bad}: {e}");
@@ -459,7 +340,7 @@ fn the_declaration_is_parsed_strictly() {
 fn every_release_apps_declared_jobs_exist_in_its_workflows() {
     let release = release_workflows(&checkout()).unwrap();
     assert!(!release.is_empty());
-    let read = |p: &str| std::fs::read_to_string(repo_root().join(".gitea/workflows").join(p)).unwrap();
+    let read = |p: &str| std::fs::read_to_string(source_path(&format!(".gitea/workflows/{p}"))).unwrap();
     for (app, t) in &release {
         let mut names: Vec<String> = Vec::new();
         for wf in [t.workflow.as_str(), "ci.yml", "app-release.yml"] {

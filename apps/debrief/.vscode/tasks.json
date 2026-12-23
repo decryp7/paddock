@@ -113,7 +113,7 @@
       "type": "shell",
       "command": "npm run lint",
       "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": ["$eslint-stylish"]
+      "problemMatcher": []
     },
     {
       "label": "UI: build",
@@ -137,14 +137,6 @@
       "options": { "cwd": "${workspaceFolder}/app" },
       "isBackground": true,
       "problemMatcher": []
-    },
-    {
-      "label": "UI: e2e (Chromium, mock backend)",
-      "type": "shell",
-      "command": "npx playwright test --project=chromium",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": [],
-      "group": "test"
     },
     {
       "label": "UI: extract i18n",

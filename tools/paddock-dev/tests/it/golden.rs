@@ -634,9 +634,8 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
     assert_eq!(dispatch(&[("PLAN_WEBKIT", "1")]).complete(), Ok(()));
     let tag = declared_scope(&[("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/v1.0.0")]).0;
     assert_eq!(tag.complete(), Ok(()));
-    // The reference-app jobs are named by the job model of the repository's ci.yml (ADR 0123; run_scope's
-    // `the_jobs_of_a_scope_come_from_the_job_model` checks them on the real one); this fixture's toy ci.yml models none.
-    assert!(tag.ran.engines.contains("webkit"), "{}", tag.line());
+    // No browser engine (decision 938): no job of this fixture's ci.yml reads the plan's `webkit` output.
+    assert!(tag.ran.engines.is_empty(), "{}", tag.line());
     // One app (and its legs) missing: a dispatch with `app` is that app only, with or without WebKit.
     let app_only = dispatch(&[("PLAN_APP", "x"), ("PLAN_WEBKIT", "1")]);
     assert!(app_only.complete().unwrap_err().contains("apps "), "{}", app_only.line());
@@ -1114,28 +1113,19 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
     match job {
         Some(job) => {
             assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-            let have: std::collections::BTreeSet<String> = [
-                "crates",
-                "ui",
-                "eslint",
-                "conformance",
-                "c99",
-                "tools",
-                "icons",
-                "ciImage",
-                "paddockDev",
-            ]
-            .iter()
-            .filter(|k| got[**k] == true)
-            .map(|k| {
-                if *k == "paddockDev" {
-                    "paddock-dev".to_string()
-                } else {
-                    k.to_string()
-                }
-            })
-            .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
-            .collect();
+            let have: std::collections::BTreeSet<String> =
+                ["crates", "ui", "conformance", "c99", "tools", "icons", "ciImage", "paddockDev"]
+                    .iter()
+                    .filter(|k| got[**k] == true)
+                    .map(|k| {
+                        if *k == "paddockDev" {
+                            "paddock-dev".to_string()
+                        } else {
+                            k.to_string()
+                        }
+                    })
+                    .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+                    .collect();
             let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| *j == job).unwrap().1;
             let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
             want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
@@ -1362,22 +1352,17 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
 }
 
 /// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a train's
-/// landing run switches on only the phase's apps (the demos) among the inactive apps it reaches; the products stay the nightly's. The
-/// active apps still plan, the nightly plans the active apps and the phase apps (never a product, with the phase or without: decision 892 of 2026-12-22), and removing the phase brings decision 382's switch back.
+/// landing run switches on only the phase's apps among the inactive apps it reaches; the products stay the nightly's. The
+/// active apps still plan, the nightly plans the active apps only (decision 892 of 2026-12-22), and removing the phase brings decision 382's switch back.
 #[test]
 fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
     let (_keep, root) = fixture_with_origin();
     let active = root.join("docs/ci-active-apps.toml");
     let all = std::fs::read_to_string(&active).unwrap();
     std::fs::write(&active, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"y\"]")).unwrap();
-    // The phase register, as the repository's own (the phase's apps stand for the demos).
+    // The phase register, as the repository's own (its phase apps).
     let phase = "policy = \"shrink-only\"\nlast = [\"z\"]\nphase = \"foundation\"\nphase_apps = [\"z\"]\nphase_decision = 431\nphase_decided = \"2026-12-16\"\n";
     std::fs::write(root.join("docs/ci-rule54.toml"), phase).unwrap();
-    // z is a demo by its contract: it declares installers.
-    let contract = root.join("apps/z/paddock.ci.json");
-    let mut z: Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
-    z["bundle"] = json!({"legs": [{"os": "windows-latest", "bundles": "nsis"}], "sidecars": []});
-    std::fs::write(&contract, z.to_string()).unwrap();
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "x and y inactive, foundation phase"]);
     let head = Command::new("git")
@@ -1420,59 +1405,23 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         "{}",
         scope.line()
     );
-    // The nightly plans the active app y and the phase app z, and not the product x (decision 892 of 2026-12-22); the weekly run asks for x by name.
+    // The nightly plans the active app y and no inactive app, the phase's app z neither; the weekly run asks for x by name.
     let nightly = [("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")];
-    let (out, _, _, stderr) = run(&nightly);
-    let legs = app_legs(&out);
-    assert!(
-        legs.iter().any(|l| l.starts_with("z@")),
-        "the nightly plans the phase app: {legs:?}"
-    );
-    assert!(!legs.iter().any(|l| l.starts_with("x@")), "the nightly plans no product: {legs:?}");
-    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
-    assert_eq!(
-        scope.inactive,
-        ["x".to_string()].into(),
-        "x is named inactive, not measured; the active app y and the phase app z are not: {}",
-        scope.line()
-    );
-    assert!(scope.covers_app("x").is_err(), "a nightly is never x's run");
-    // Decision 907 of 2026-12-22: `nightly_demos = false` takes the demo out of the nightly, its legs and its installers, while the active app
-    // y and the foundation stay; a landing that reaches the demo plans both as before, also as a full check. Mutating the call in `ci` to
-    // ignore the setting fails here.
-    let on = std::fs::read_to_string(&active).unwrap();
-    let bundles = |out: &str| out.lines().find_map(|l| l.strip_prefix("bundle_legs=")).unwrap().to_string();
-    assert!(
-        bundles(&out).contains("\"app\":\"z\""),
-        "the nightly builds the demo's installers: {out}"
-    );
-    std::fs::write(&active, format!("{on}\nnightly_demos = false\n")).unwrap();
     let (out, _, _, stderr) = run(&nightly);
     let legs = app_legs(&out);
     assert!(
         legs.is_empty(),
         "the active app y is no leg of ci.yml, so the nightly has no app leg: {legs:?}"
     );
-    assert_eq!(bundles(&out), "[]", "and builds no installers of an app it does not plan");
     for foundation in ["crates=true", "ui=true", "conformance=true"] {
         assert!(out.lines().any(|l| l == foundation), "the foundation stays, {foundation}: {out}");
     }
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
     assert_eq!(scope.inactive, ["x", "z"].map(String::from).into(), "{}", scope.line());
-    assert!(scope.covers_app("z").is_err(), "a nightly is never the demo's run then");
     assert!(
-        scope.bundles.as_ref().is_some_and(|b| b.none.contains("z")),
-        "the record says why no installer is built: {}",
-        scope.line()
+        scope.covers_app("x").is_err() && scope.covers_app("z").is_err(),
+        "a nightly is never an inactive app's run"
     );
-    let mut full_landing = landing.to_vec();
-    full_landing.push(("PLAN_FULL_OS", "true"));
-    for landing in [landing.to_vec(), full_landing] {
-        let (out, _, _, stderr) = run(&landing);
-        assert!(app_legs(&out).iter().any(|l| l.starts_with("z@")), "a landing plans it: {stderr}");
-        assert!(bundles(&out).contains("\"app\":\"z\""), "with its installers: {out}");
-    }
-    std::fs::write(&active, &on).unwrap();
     let mut weekly = nightly.to_vec();
     weekly.push(("PLAN_APP", "x"));
     let (out, _, _, _) = run(&weekly);
@@ -1488,12 +1437,11 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         app_legs(&out).iter().any(|l| l.starts_with("x@")),
         "no phase: 382 switches x on\n{stderr}"
     );
-    // The end of the phase does not bring the products back into the nightly: a demo is an app that declares installers, whatever the phase.
+    // The end of the phase does not bring the inactive apps back into the nightly.
     let (out, _, _, _) = run(&nightly);
-    let legs = app_legs(&out);
     assert!(
-        legs.iter().any(|l| l.starts_with("z@")) && !legs.iter().any(|l| l.starts_with("x@")),
-        "no phase: the nightly still plans the demo and no product: {legs:?}"
+        app_legs(&out).is_empty(),
+        "no phase: the nightly still plans no inactive app: {out}"
     );
 }
 

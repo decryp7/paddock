@@ -1071,6 +1071,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "devkit-roadmap"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "paddock-env",
+ "paddock-git",
+ "paddock-proc",
+ "paddock-testkit",
+ "paddock-workspace-hack",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
