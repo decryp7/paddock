@@ -137,6 +137,8 @@ pub fn is_under(child: &str, parent: &str) -> bool {
 pub struct WorkState {
     /// Files with a change in the index.
     pub staged: u64,
+    /// Tracked files that are gone, which are modified ones too.
+    pub deleted: u64,
     /// Tracked files modified (or deleted) in the folder.
     pub modified: u64,
     /// Files git does not track and does not ignore.
@@ -242,6 +244,7 @@ impl WorkState {
             }
             s.staged += u64::from(b[0] != b' ');
             s.modified += u64::from(b[1] != b' ');
+            s.deleted += u64::from(b.starts_with(b" D"));
         }
         Ok(s)
     }
@@ -279,7 +282,19 @@ impl WorkState {
             .filter(|(n, _)| *n > 0)
             .map(|(n, w)| format!("{n} {w}"))
             .collect();
-        parts.join(", ")
+        let mut said = parts.join(", ");
+        if self.only_deleted() {
+            said.push_str(
+                ": only deleted files, so perhaps a removal of it was interrupted; `git restore .` in it brings them back, and \
+                 `git worktree remove --force` finishes it",
+            );
+        }
+        said
+    }
+
+    /// Whether deleted files are the only change: a removal that was killed leaves the folder so.
+    pub fn only_deleted(&self) -> bool {
+        self.deleted > 0 && self.modified == self.deleted && self.staged == 0
     }
 }
 

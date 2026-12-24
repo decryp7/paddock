@@ -13,6 +13,7 @@ use super::record::{self, Kind};
 use super::scan::{Found, Sizes, discover, scan};
 use super::state::{Context, State, inspect};
 use crate::safe_remove;
+use crate::worktree::inventory;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_cli::{CliError, Report};
@@ -72,11 +73,14 @@ fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) 
         let repo = match crate::worktree::git::Repo::discover(Path::new(&common)) {
             Ok(r) => r,
             Err(e) => {
-                text.push_str(&format!("lock release: {common} cannot be read ({e})\n"));
+                text.push_str(&format!(
+                    "lock release: {common} cannot be read ({e}). Next step: mount its disk; when the repository is gone for good, each folder \
+                     below that names it says what to do\n"
+                ));
                 continue;
             }
         };
-        match crate::worktree::inventory::release_expired(&repo, crate::worktree::REMOTE_MAIN, !apply) {
+        match inventory::release_expired(&repo, crate::worktree::REMOTE_MAIN, !apply) {
             Ok(r) => {
                 for line in r
                     .text
@@ -227,14 +231,23 @@ pub fn run_probed(
     }
     let mut lists = Listed::default();
     // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
-    let mut gone: Vec<PathBuf> = Vec::new();
+    let (worktrees, folders) = with_released(&released);
+    let mut gone: Vec<PathBuf> = worktrees.iter().map(PathBuf::from).collect();
     for f in &found {
+        // Named above already: in a dry run it is still there.
+        let listed = f.path.display().to_string();
+        if worktrees.contains(&listed) || folders.contains(&listed) {
+            continue;
+        }
         // The clock is read for every folder; what may go is looked at again, afresh, right before its removal.
         let ctx = context_of(&s, &seen);
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
         // An orphan build output (no owner record, cargo or node markers, idle seven days, open in no process): user decision 168.
         if f.record.is_none() && f.record_error.is_none() {
             if super::orphan::ours(&f.path, &s.roots, None).is_err() {
+                if let Some(why) = interrupted(&f.path) {
+                    refused(&listed, &why.into(), note, &mut text, &mut kept, &mut failed);
+                }
                 continue;
             }
             let p = f.path.display().to_string();
@@ -286,7 +299,14 @@ pub fn run_probed(
         if let Some(why) = refusal(f, state) {
             // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line, and a worktree's
             // record on a folder that is none: nothing else would name it again.
-            let named = |r| lists.no_worktree(&f.path, r).or_else(|| serves_unknown(r));
+            let named = |r: &record::Record| {
+                let lost = r.kind == Kind::Worktree && inventory::is_lost(&f.path);
+                lists
+                    .no_worktree(&f.path, r)
+                    .or_else(|| serves_unknown(r))
+                    .or_else(|| lost.then(|| inventory::LOST.to_string()))
+                    .or_else(|| interrupted(&f.path))
+            };
             if let Some(why) = f.record.as_ref().and_then(named) {
                 refused(&f.path.display().to_string(), &why.into(), note, &mut text, &mut kept, &mut failed);
                 continue;
@@ -362,6 +382,13 @@ pub fn run_probed(
         removed.len() + idle.removed.len(),
         gib(total)
     ));
+    if !worktrees.is_empty() {
+        text.push_str(&format!(
+            "Not in that number: {} worktree(s) and {} folder(s) of theirs, named first above\n",
+            worktrees.len(),
+            folders.len()
+        ));
+    }
     if !failed.is_empty() {
         text.push_str(&format!(
             "::warning::disk clean: {} folder(s) were partly removed; each line above says what to do\n",
@@ -492,6 +519,27 @@ fn serves_unknown(rec: &record::Record) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// What is left of a worktree whose removal was killed, said when deleted files are all that git finds changed in it.
+fn interrupted(path: &Path) -> Option<String> {
+    if !path.join(".git").is_file() {
+        return None;
+    }
+    let state = crate::worktree::git::WorkState::files(path).ok()?;
+    state.only_deleted().then(|| state.holds()).flatten()
+}
+
+/// The worktrees the first pass removed (or would), and the folders that go with them, by path.
+fn with_released(released: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let rows = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let path = |r: &serde_json::Value| r["path"].as_str().map(str::to_string);
+    let worktrees: Vec<_> = rows(released).iter().flat_map(|r| rows(&r["removed"])).collect();
+    let folders = worktrees.iter().flat_map(|w| rows(&w["evicted"]["removed"]));
+    (
+        worktrees.iter().filter_map(path).collect(),
+        folders.filter_map(|f| path(&f)).collect(),
+    )
 }
 
 /// A folder that did not go: `kept` when nothing of it was touched, `failed` when the removal stopped part way.
@@ -706,6 +754,21 @@ mod tests {
         assert!(done >= before);
     }
 
+    /// A repository that cannot be asked is named with what a person does.
+    #[test]
+    fn a_repository_that_cannot_be_read_gets_a_next_step() {
+        let (d, a) = setup();
+        let away = d.path().join("no-such-disk/repo/.git");
+        let rec = Record {
+            repo: away.display().to_string(),
+            ..Record::new(Kind::Worktree, "implementer:t")
+        };
+        record::write(&d.path().join("dev-targets/fresh-build"), &rec).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        let line = r.text.lines().find(|l| l.starts_with("lock release: ")).unwrap_or_default();
+        assert!(line.contains(&rec.repo) && line.contains("Next step: mount its disk"), "{}", r.text);
+    }
+
     /// A clock that jumped ahead makes everything old. The last clean's stamp shows it: nothing goes, and a day later the clock is
     /// believed.
     #[cfg(not(windows))]
@@ -842,7 +905,7 @@ mod tests {
         );
         let young_line = r.text.lines().find(|l| l.contains("young-target")).unwrap_or_default();
         assert!(
-            young_line.starts_with("keep") && young_line.contains("in the last 7 days"),
+            young_line.starts_with("keep") && young_line.contains("in the last 7 days") && young_line.contains("a clean takes it once"),
             "{young_line}"
         );
         assert!(old.is_dir(), "a dry run removes nothing");

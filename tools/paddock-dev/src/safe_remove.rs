@@ -433,7 +433,11 @@ fn judge(
             }
         };
         if young {
-            return Err(format!("it was written in the last {}", span(age)));
+            let mut why = format!("it was written in the last {}", span(age));
+            if class == Class::Orphan {
+                why.push_str("; a clean takes it once nothing in it was written for that long");
+            }
+            return Err(why);
         }
     }
     // Holder.

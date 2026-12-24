@@ -362,7 +362,14 @@ fn run_seeing(
             }
         }
     }
-    let text = format!(
+    let mut text = String::new();
+    for (word, rows) in [("keep", &kept), ("failed", &failed)] {
+        for r in rows {
+            let (name, why) = (r["name"].as_str().unwrap_or("?"), r["why"].as_str().unwrap_or("?"));
+            text.push_str(&format!("{word} {name} ({why})\n"));
+        }
+    }
+    text.push_str(&format!(
         "disk temp: {} ({}): {total} entries, {} of ours past their limits{}{}.",
         root.display(),
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
@@ -373,7 +380,7 @@ fn run_seeing(
             format!(", {} could not be removed", failed.len())
         },
         if warn { "; over the warning threshold" } else { "" }
-    );
+    ));
     Ok(Report::new(
         json!({"root": root.display().to_string(), "apply": a.apply, "entries": total, "warn_entries": decl.warn_entries, "warn": warn,
             "prefixes": per_prefix, "removed": removed, "kept": kept, "failed": failed}),
@@ -603,6 +610,8 @@ mod tests {
             let r = run_seeing(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &open, &mut |_| {}).unwrap();
             assert!(p.exists() && r.json()["removed"].as_array().unwrap().is_empty(), "{}", r.json());
             assert_eq!(r.json()["kept"][0]["name"], "x9-fixture-old001", "{}", r.json());
+            let line = r.text.lines().find(|l| l.starts_with("keep x9-fixture-old001 ("));
+            assert!(line.is_some_and(|l| l.contains("has a folder or file inside")), "{}", r.text);
         }
     }
 

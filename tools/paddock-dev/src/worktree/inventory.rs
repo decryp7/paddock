@@ -49,6 +49,8 @@ pub struct Row {
     pub info: WorktreeInfo,
     /// The primary checkout.
     pub primary: bool,
+    /// Its folder is there, but the `.git` that git looks for is not.
+    pub lost: bool,
     /// Its parsed lock note, when the lock has one of ours.
     pub note: Option<Note>,
     /// Who claimed it.
@@ -130,6 +132,7 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
         out.push(Row {
             life,
             primary: i == 0,
+            lost: is_lost(Path::new(&w.path)),
             lock_age,
             merged: merged_state(repo, &w, base),
             owner: owners.get(&k).cloned(),
@@ -140,6 +143,19 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
         });
     }
     Ok(out)
+}
+
+/// What a person is told of a worktree that [`is_lost`].
+pub const LOST: &str = "git has lost it though its folder is there: perhaps a removal of it was interrupted, or its `.git` was deleted. \
+    Look whether it holds something you need, delete it, then run `git worktree prune`";
+
+/// Whether a worktree's folder is there and its `.git` is not.
+pub fn is_lost(dir: &Path) -> bool {
+    dir.is_dir()
+        && dir
+            .join(".git")
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn row_json(r: &Row) -> Value {
@@ -219,6 +235,9 @@ pub fn keep_reason(r: &Row, base: &str, landed: bool) -> Option<String> {
 fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<String> {
     if r.primary {
         return Some("the primary checkout".to_string());
+    }
+    if r.lost {
+        return Some(LOST.to_string());
     }
     if r.info.prunable {
         return Some(
@@ -612,6 +631,7 @@ mod tests {
                 prunable: false,
             },
             primary: false,
+            lost: false,
             note: None,
             owner: None,
             lock_age: None,

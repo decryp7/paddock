@@ -1316,6 +1316,91 @@ fn a_drop_does_not_hold_the_map_while_git_removes() {
     assert!(map.removal_of(&key(&w)).is_none() && map.get(&key(&w)).is_none());
 }
 
+/// A removal that was killed leaves a worktree whose files are gone and that git still lists: both cleans say so, with the way back.
+#[test]
+fn a_removal_that_was_killed_is_called_that() {
+    for (what, git_file, recorded) in [
+        ("with its `.git`", true, true),
+        ("and no record", true, false),
+        ("without its `.git`", false, true),
+    ] {
+        let s = subject("worktree");
+        let (w, dir) = (s.path.to_str().unwrap(), &s.path);
+        s.fx.commit_in(dir, "merged.txt");
+        s.fx.land("w");
+        for f in s.fx.git(dir, &["ls-files"]).lines() {
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("node_modules/rest")).unwrap();
+        if !git_file {
+            std::fs::remove_file(dir.join(".git")).unwrap();
+        }
+        if !recorded {
+            std::fs::remove_file(record::path_of(dir)).unwrap();
+        }
+        let said = s.fx.dev(&["worktree", "clean", "--dry-run"]);
+        let row = |json: &serde_json::Value| {
+            let kept = json["kept"].as_array().unwrap();
+            let mine: Vec<_> = kept.iter().filter(|r| r["path"] == w).collect();
+            assert_eq!(mine.len(), 1, "{what}: {json}");
+            mine[0]["reason"].as_str().unwrap().to_string()
+        };
+        let index = s.fx.root.join("i.sqlite");
+        let args = [
+            "disk",
+            "clean",
+            "--root",
+            s.fx.wt.to_str().unwrap(),
+            "--index",
+            index.to_str().unwrap(),
+        ];
+        let disk = super::run_of(s.fx.cmd(&s.fx.primary, &args).env_remove("TMPDIR").output().unwrap());
+        for why in [row(&said.json), row(&disk.json)] {
+            assert!(why.contains("a removal of it was interrupted"), "{what}: {why}");
+        }
+        assert_eq!(row(&said.json).contains("git restore"), git_file, "{what}: {}", said.json);
+    }
+}
+
+/// The dry run of `disk clean` names a folder once, though more than one of its passes looks at it.
+#[cfg(not(windows))]
+#[test]
+fn a_dry_run_names_each_folder_once() {
+    let s = subject("worktree");
+    let (w, dir) = (s.path.to_str().unwrap(), &s.path);
+    let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
+    s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, w]);
+    let output = dir.join("node_modules/x");
+    std::fs::create_dir_all(&output).unwrap();
+    let dt = s.fx.wt.parent().unwrap();
+    let build = dt.join("w-build");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("CACHEDIR.TAG"), "x").unwrap();
+    let mut rec = Record::new(record::Kind::Build, "dev:worktree-build");
+    rec.link = w.to_string();
+    rec.last_used = 1;
+    record::write(&build, &rec).unwrap();
+    age_tree(&build, long_ago());
+    unused(&s.fx, dir);
+    let index = s.fx.root.join("i.sqlite");
+    let args = ["disk", "clean", "--root", dt.to_str().unwrap(), "--index", index.to_str().unwrap()];
+    let got = super::run_of(s.fx.cmd(&s.fx.primary, &args).env_remove("TMPDIR").output().unwrap());
+    let released = &got.json["released_locks"][0]["removed"];
+    let lists = [
+        released,
+        &released[0]["evicted"]["removed"],
+        &got.json["removed"],
+        &got.json["idle"]["removed"],
+    ];
+    let named: Vec<&str> = lists
+        .iter()
+        .flat_map(|l| l.as_array().into_iter().flatten())
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    // The output goes with its worktree.
+    assert_eq!(named, [w, build.to_str().unwrap()], "{} {}", got.json, got.err);
+}
+
 /// Review D2, case B: `git worktree remove` deletes until something denies it, stops, and forgets the worktree all the same. What it
 /// left is reported as partly removed by every command, with what a person does, and the next clean names the folder again: also when git
 /// had already deleted the owner record, and never by removing the rest.
