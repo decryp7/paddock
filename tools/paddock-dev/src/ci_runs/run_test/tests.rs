@@ -409,6 +409,22 @@ fn a_cut_log_is_green_when_the_job_passed_and_the_results_file_has_every_iterati
     assert!(matches!(verdict("success", 2, false), Verdict::NotMeasured(_)));
 }
 
+/// A conclusion that says neither passed nor failed is no pass, however good the log looks (ER-33).
+#[test]
+fn a_job_whose_conclusion_is_neither_passed_nor_failed_is_not_measured() {
+    for conclusion in ["neutral", "skipped", ""] {
+        let mut f = served(GREEN, conclusion, false);
+        let verdict = read(&mut client(&mut f), 7, 2).unwrap().verdict;
+        assert!(matches!(verdict, Verdict::NotMeasured(_)), "{conclusion:?}: {verdict:?}");
+    }
+    let mut f = served(GREEN, "success", false);
+    assert_eq!(
+        read(&mut client(&mut f), 7, 2).unwrap().verdict,
+        Verdict::Green,
+        "the control: that log is green"
+    );
+}
+
 #[test]
 fn a_run_with_no_job_a_cancelled_job_or_an_unfinished_run_is_not_measured() {
     let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
