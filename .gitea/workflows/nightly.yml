@@ -542,7 +542,7 @@ jobs:
   installers-mark:
     name: mark the nightly that built every listed installer
     needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
-    if: false
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.installers-gate.result == 'success' && needs.installers-gate.outputs.run == 'true' && (needs.installers-dyno.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno')) && (needs.installers-spotter.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter')) && (needs.installers-pitcrew.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew')) && (needs.installers-pitwall.result == 'success' || !contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall')) }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -785,7 +785,7 @@ jobs:
   mark:
     name: mark the green nightly
     needs: [gate, ci, audit, generators, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
-    if: false
+    if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
