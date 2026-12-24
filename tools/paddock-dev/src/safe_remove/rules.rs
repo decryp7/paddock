@@ -16,6 +16,7 @@
 
 use super::{Reason, WALK_ENTRIES, WALK_LIMIT};
 use crate::disk::record;
+use crate::worktree::expiry::says_absent;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -151,13 +152,12 @@ pub fn last_mark(dir: &Path) -> Result<u64, Reason> {
     let mut newest = record::read(dir)
         .map_err(|e| format!("its owner record is unreadable ({e})"))?
         .map_or(0, |r| r.last_used);
-    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
     let file = dir.join(".git");
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         // A repository of its own, or none: its files are the walk's.
-        Err(e) if missing(&e) || file.is_dir() => String::new(),
+        Err(e) if says_absent(&file, &e) || file.is_dir() => String::new(),
         Err(e) => return Err(unread(&file, e)),
     };
     if let Some(git_dir) = text.trim().strip_prefix("gitdir:") {
@@ -165,7 +165,7 @@ pub fn last_mark(dir: &Path) -> Result<u64, Reason> {
         for f in ["HEAD", "logs/HEAD"].map(|f| git_dir.join(f)) {
             match std::fs::symlink_metadata(&f) {
                 Ok(m) => newest = newest.max(secs(&m)),
-                Err(e) if missing(&e) => {}
+                Err(e) if says_absent(&f, &e) => {}
                 Err(e) => return Err(unread(&f, e)),
             }
         }
@@ -215,6 +215,9 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            if !paddock_testkit::denied::modes_bind() {
+                paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+            }
             let shut = d.path().join("a/b");
             std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
             let unread = newest_write(d.path(), u64::MAX);

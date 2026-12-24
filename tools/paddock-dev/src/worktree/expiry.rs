@@ -118,9 +118,45 @@ fn lock_life_from(w: &WorktreeInfo, now: u64, walk: bool) -> Option<Life> {
     Some(life(note.as_ref(), &idle, &ProcessId::presence))
 }
 
-/// Whether nothing is at `dir`. A folder that cannot be looked at (a right that is missing) is not known to be gone.
+/// Whether a worktree is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// Something is at its path.
+    There,
+    /// Nothing is there, and the folder that held it says so.
+    Gone,
+    /// It could not be told, and why.
+    Unknown(String),
+}
+
+/// Whether something is at `dir`. A folder that cannot be looked at (a right that is missing) is not known to be gone, nor is one whose
+/// parent folder is missing too, or is a drive root or a top-level folder: its disk may be away (`/Volumes/<disk>`, `D:`). What this
+/// cannot see is a mount point that stays as an empty folder and holds worktrees directly.
+pub fn place(dir: &std::path::Path) -> Place {
+    match dir.try_exists() {
+        Ok(true) => return Place::There,
+        Ok(false) => {}
+        Err(e) => return Place::Unknown(format!("it cannot be looked at ({e})")),
+    }
+    match dir.parent() {
+        Some(parent) if parent.is_dir() && crate::safe_remove::check_root(parent, None).is_ok() => Place::Gone,
+        _ => Place::Unknown("nothing is there, and its disk may be away".to_string()),
+    }
+}
+
+/// Whether `e`, the answer for `path`, says that nothing is there. Windows says "not found" also for a path that goes through a file,
+/// where the other systems say that it cannot be looked at.
+pub fn says_absent(path: &std::path::Path, e: &std::io::Error) -> bool {
+    let through_a_file = || {
+        let there = path.ancestors().skip(1).find_map(|a| a.symlink_metadata().ok().map(|_| a));
+        there.is_some_and(|a| !a.is_dir())
+    };
+    e.kind() == std::io::ErrorKind::NotFound && !through_a_file()
+}
+
+/// Whether the worktree at `dir` is known to be gone ([`place`]).
 pub fn is_gone(dir: &std::path::Path) -> bool {
-    matches!(dir.try_exists(), Ok(false))
+    place(dir) == Place::Gone
 }
 
 /// Why the worktree at `dir` must not lose its kept folders (a build folder serving it): `None` when it is gone, or when nobody holds it
@@ -259,6 +295,38 @@ mod tests {
         assert!(!is_gone(&unknown) && is_gone(&gone));
         assert!(held_reason(&unknown, &Ok(Vec::new())).is_some());
         assert_eq!(held_reason(&gone, &Ok(Vec::new())), None);
+    }
+
+    /// The answer Windows gives for a path through a file (CI run 11944), asked on every system.
+    #[test]
+    fn a_not_found_below_a_file_does_not_say_that_nothing_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(says_absent(&d.path().join("gone/below"), &not_found));
+        assert!(!says_absent(&d.path().join("file/below"), &not_found));
+        assert!(!says_absent(
+            &d.path().join("gone"),
+            &std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+        ));
+    }
+
+    /// The disk a path lies on can be away: then its worktree is not known to be gone, and what serves it stays. Only the folder that
+    /// held it can say so, and not one that holds the mounted disks themselves.
+    #[test]
+    fn a_worktree_on_a_disk_that_is_not_there_is_not_known_to_be_gone() {
+        let d = tempfile::tempdir().unwrap();
+        let base = paddock_env::winpath::real(d.path()).unwrap();
+        // `/Volumes/<disk>` on macOS, a drive's top folder on Windows, `/tmp/<name>` and the like on Linux.
+        let top: std::path::PathBuf = base.components().take(if cfg!(windows) { 2 } else { 1 }).collect();
+        let first = base.strip_prefix(&top).unwrap().components().next().unwrap();
+        let disk = if cfg!(windows) { top } else { top.join(first) }.join("paddock-no-such-disk");
+        assert!(!disk.exists());
+        for away in [disk.clone(), disk.join("wt/w"), base.join("mount/wt/w")] {
+            assert!(!is_gone(&away), "{}", away.display());
+            assert!(held_reason(&away, &Ok(Vec::new())).is_some(), "{}", away.display());
+        }
+        assert!(is_gone(&base.join("w")), "control: the folder that held it is there");
     }
 
     #[test]

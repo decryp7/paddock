@@ -221,7 +221,9 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
         return Some("the primary checkout".to_string());
     }
     if r.info.prunable {
-        return Some("its folder is missing (git worktree prune)".to_string());
+        return Some(
+            "its folder is missing: mount its disk when that is away, or run `git worktree prune` when it was deleted".to_string(),
+        );
     }
     let expired = !landed && r.life.is_some_and(Life::releasable);
     if let Some(reason) = r.info.locked.as_ref().filter(|_| !landed && !expired) {

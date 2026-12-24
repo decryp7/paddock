@@ -290,6 +290,8 @@ fn a_worktrees_test_temp_folder_is_made_under_dev_targets_and_a_drop_removes_it(
     let dt = paddock_env::winpath::real(d.path()).unwrap();
     let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.to_string_lossy().into_owned());
     let (alpha, beta) = (dt.join("wt/alpha"), dt.join("wt/beta"));
+    // The worktree itself is gone; the folder that held it says so.
+    std::fs::create_dir(dt.join("wt")).unwrap();
     let a = test_tmp_capped(&alpha, &env, usize::MAX)
         .unwrap()
         .expect("outside CI a folder is made");
@@ -495,6 +497,7 @@ fn a_dry_run_of_the_gen_check_cap_asks_the_removal() {
     std::fs::write(dir.join("artifact"), vec![7u8; 4096]).unwrap();
     let mut r = Record::new(Kind::Build, "dev:gen-check");
     r.link = key(&dt.join("worktrees/alpha"));
+    std::fs::create_dir(dt.join("worktrees")).unwrap();
     record::write(&dir, &r).unwrap();
     let roots = std::slice::from_ref(&dt);
     for (processes, goes) in [(vec![dir.clone()], false), (Vec::new(), true)] {

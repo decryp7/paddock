@@ -2,6 +2,7 @@
 //! the states of real worktrees, what `clean` removes and keeps, and `adopt`.
 use super::removal_rules::age_tree;
 use super::{Fixture, Run};
+use paddock_dev::disk::record::{Kind, Record};
 use paddock_testkit::Actions;
 use std::path::{Path, PathBuf};
 
@@ -140,6 +141,34 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
         go.err.contains("removed") && go.err.contains("merged-one"),
         "every path is logged: {}",
         go.err
+    );
+}
+
+/// A record that names a repository which is gone: the folder's own `.git` says where it belongs, and a folder without one gets a next
+/// step. Both were two lines nobody could act on.
+#[test]
+fn a_record_that_names_a_missing_repository_is_checked_against_the_folder_itself() {
+    let fx = Fixture::new();
+    let (moved, left) = (released(&fx, "moved"), fx.wt.join("left"));
+    std::fs::create_dir_all(&left).unwrap();
+    let gone = fx.root.join("old-disk/paddock/.git");
+    for dir in [&moved, &left] {
+        let mut r = Record::new(Kind::Worktree, "implementer:t");
+        r.repo = gone.display().to_string();
+        paddock_dev::disk::record::write(dir, &r).unwrap();
+    }
+    let r = disk(&fx, &["clean"]);
+    let why = |p: &Path| {
+        let kept = r.json["kept"].as_array().unwrap().iter();
+        kept.filter(|k| k["path"] == s(p))
+            .map(|k| k["reason"].to_string())
+            .collect::<String>()
+    };
+    assert!(!why(&moved).contains("cannot be listed"), "git lists it: {}", why(&moved));
+    let said = why(&left);
+    assert!(
+        said.contains("cannot be listed") && said.contains("mount its disk") && said.contains("delete"),
+        "{said}"
     );
 }
 
@@ -476,6 +505,9 @@ fn a_test_temp_folder_is_removable_whatever_repository_it_holds() {
 #[test]
 fn a_scratch_folder_is_removed_though_a_test_left_something_that_denies_it() {
     use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::denied::modes_bind() {
+        paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+    }
     let fx = Fixture::new();
     let tmp = paddock_dev::kept_folders::TEST_TMP_OWNER;
     for (name, owner, goes) in [("c1", tmp, true), ("c2", "implementer:probe", false)] {

@@ -292,7 +292,8 @@ pub fn run_probed(
         if let Some(why) = refusal(f, state) {
             // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line, and a worktree's
             // record on a folder that is none: nothing else would name it again.
-            if let Some(why) = f.record.as_ref().and_then(|r| lists.no_worktree(&f.path, r)) {
+            let named = |r| lists.no_worktree(&f.path, r).or_else(|| serves_unknown(r));
+            if let Some(why) = f.record.as_ref().and_then(named) {
                 refused(&f.path.display().to_string(), &why.into(), note, &mut text, &mut kept, &mut failed);
                 continue;
             }
@@ -447,26 +448,54 @@ struct Listed(std::collections::HashMap<String, Result<Vec<String>, String>>);
 
 impl Listed {
     /// Why a folder whose record says it is a worktree is none, or may be none: its repository does not list it, as after a removal
-    /// that stopped part way, or cannot be asked.
+    /// that stopped part way, or cannot be asked. The folder's own `.git` says which repository that is, also when the record names the
+    /// place it had before; the record speaks for a folder without one.
     fn no_worktree(&mut self, path: &Path, rec: &record::Record) -> Option<String> {
-        use crate::worktree::git::{Repo, key, worktrees};
+        use crate::worktree::git::{Repo, key};
         if rec.kind != Kind::Worktree {
             return None;
         }
-        let list = self.0.entry(rec.repo.clone()).or_insert_with(|| {
-            // per-item: one list per repository (a handful), never one per folder
-            let repo = Repo::discover(Path::new(&rec.repo)).map_err(|e| e.to_string())?;
-            let list = worktrees(&repo).map_err(|e| e.to_string())?;
-            Ok(list.iter().map(|w| key(Path::new(&w.path))).collect())
-        });
-        match list {
-            Ok(l) if l.contains(&key(path)) => None,
+        let me = key(path);
+        if self.of(&rec.repo).as_ref().is_ok_and(|l| l.contains(&me)) {
+            return None;
+        }
+        let own = path.join(".git").symlink_metadata().is_ok().then(|| Repo::discover(path));
+        let repo = match own {
+            Some(Ok(r)) => r.common_dir.display().to_string(),
+            _ => rec.repo.clone(),
+        };
+        match self.of(&repo) {
+            Ok(l) if l.contains(&me) => None,
             Ok(_) => Some(safe_remove::NOT_LISTED.to_string()),
             Err(why) => Some(format!(
-                "its record says it is a worktree of {}, whose worktrees cannot be listed ({why})",
-                rec.repo
+                "its record says it is a worktree of {repo}, whose worktrees cannot be listed ({why}); mount its disk when that is away; \
+                 when the repository is gone for good, look whether the folder holds something you need, then delete it"
             )),
         }
+    }
+
+    /// The worktrees the repository at `repo` lists.
+    fn of(&mut self, repo: &str) -> &Result<Vec<String>, String> {
+        use crate::worktree::git::{Repo, key, worktrees};
+        self.0.entry(repo.to_string()).or_insert_with(|| {
+            // per-item: one list per repository (a handful), never one per folder
+            let repo = Repo::discover(Path::new(repo)).map_err(|e| e.to_string())?;
+            let list = worktrees(&repo).map_err(|e| e.to_string())?;
+            Ok(list.iter().map(|w| key(Path::new(&w.path))).collect())
+        })
+    }
+}
+
+/// Why a folder that serves a worktree stays when that worktree cannot be found and may still be there.
+fn serves_unknown(rec: &record::Record) -> Option<String> {
+    use crate::worktree::expiry::{Place, place};
+    match place(Path::new(&rec.link)) {
+        Place::Unknown(why) if !rec.link.is_empty() => Some(format!(
+            "whether the worktree it serves is gone is not known ({}: {why}); mount its disk, or delete this folder when that worktree \
+             is gone for good",
+            rec.link
+        )),
+        _ => None,
     }
 }
 
@@ -771,6 +800,23 @@ mod tests {
             "{}",
             r.data
         );
+    }
+
+    /// A build folder that serves a worktree on a disk that is not mounted stays, and the clean says so: it was silent about it.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_that_serves_a_worktree_on_a_missing_disk_is_kept_and_named() {
+        let (d, mut a) = setup();
+        let served = d.path().join("no-such-disk/wt/w").display().to_string();
+        old_record(&d.path().join("dev-targets/stale-build"), Kind::Build, &served);
+        for apply in [false, true] {
+            a.apply = apply;
+            let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+            let line = r.text.lines().find(|l| l.contains("stale-build")).unwrap_or_default();
+            assert!(line.starts_with("keep ") && line.contains("its disk may be away"), "{}", r.text);
+            assert!(line.contains(&served) && line.contains("mount"), "it says what to do: {line}");
+        }
+        assert!(d.path().join("dev-targets/stale-build").is_dir());
     }
 
     /// A `gen-check` folder without a record that is named like a worktree's key was asked by nobody: its worktree went before the record

@@ -268,6 +268,18 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
     ),
     (
         "test-tmp",
+        "age: its worktree's disk is away",
+        |s| {
+            // Only a worktree known to be gone ends the wait; one on a disk that is not mounted is not.
+            std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap();
+            let mut r = record::read(&s.path).unwrap().unwrap();
+            r.link = s.fx.root.join("no-such-disk/wt/w").display().to_string();
+            record::write(&s.path, &r).unwrap();
+        },
+        "written in the last",
+    ),
+    (
+        "test-tmp",
         "holder: a run",
         |s| {
             let lock = held_lock(&s.path.join("r000002.lock"));
