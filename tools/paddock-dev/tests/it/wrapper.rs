@@ -2721,6 +2721,10 @@ fn a_kit_step_runs_the_pinned_tool_without_the_jobs_compiler_wrapper_and_acquire
             "{step}: the pinned tool, no compiler wrapper"
         );
     }
+    // `health check` is a kit step too (the build-folder action runs it): the pinned tool, no hashing, no compiler wrapper.
+    let (code, out, err) = run(&["health", "check"], std::slice::from_ref(&pin));
+    assert_eq!(code, 0, "health check: {err}");
+    assert_eq!(out.trim(), "pinned ran health check wrapper=", "health check: the pinned tool, no compiler wrapper");
     let (_, out, _) = run(&["ci", "plan"], std::slice::from_ref(&pin));
     assert_eq!(
         out.trim(),
