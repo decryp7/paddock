@@ -53,18 +53,13 @@ proptest! {
         prop_assert!(!m.as_str().contains(&v));
     }
 
+    /// A mark comes from the environment, so from anybody.
     #[test]
-    fn liveness_judgements_never_panic(pid in any::<u32>(), start in any::<u64>()) {
-        let procs = paddock_run::procs::FakeProcs::new();
-        procs.run(pid, start / 1_000_000);
-        use paddock_run::procs::RecordedStart::{Os, Unknown};
-        prop_assert!(!paddock_run::procs::is_gone(&procs, pid, Unknown), "a live pid without a recorded start is never gone");
-        let _ = paddock_run::procs::is_gone(&procs, pid, Os(start));
-    }
-
-    #[test]
-    fn the_real_process_table_never_panics_on_any_pid(pid in any::<u32>()) {
-        let _ = paddock_run::procs::Procs::probe(&paddock_run::procs::OsProcs, pid);
+    fn a_mark_of_any_text_is_read_without_a_panic(text in "[0-9:a-z-]{0,40}|.{0,40}") {
+        for name in [paddock_run::runner::HELD_VAR, "THROTTLE_HELD"] {
+            let of = paddock_run::runner::part_of(&|k| (k == name).then(|| text.clone()));
+            prop_assert!(of.is_none_or(|mark| mark == text));
+        }
     }
 
     #[test]
@@ -73,24 +68,4 @@ proptest! {
         let _ = paddock_run::guard::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
         let _ = paddock_run::guard::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
     }
-}
-
-#[test]
-fn pid_zero_and_huge_pids_are_gone_never_a_group_probe() {
-    for pid in [0u32, u32::MAX, i32::MAX as u32 + 1] {
-        assert_eq!(
-            paddock_run::procs::Procs::probe(&paddock_run::procs::OsProcs, pid),
-            paddock_run::procs::Presence::Gone,
-            "pid {pid}"
-        );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn the_signal_probe_never_aims_at_a_group() {
-    // kill(0, 0) would probe this process's own group and succeed; kill(-1, 0) every process we may signal
-    assert!(!paddock_run::probe::exists(0));
-    assert!(!paddock_run::probe::exists(u32::MAX));
-    assert!(paddock_run::probe::exists(std::process::id()));
 }

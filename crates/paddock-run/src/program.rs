@@ -464,8 +464,8 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         threads: r.threads,
         no_wait: r.no_wait,
     };
-    // Inside another run (DEVKIT_RUN_HELD from a live one): a part of that step.
-    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value(&env_get).as_deref()) {
+    // Inside another run that lives: a part of that step.
+    if let Some(outer) = crate::runner::part_of(&env_get) {
         return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
     }
     run(h, req, &command, opts, &stop)

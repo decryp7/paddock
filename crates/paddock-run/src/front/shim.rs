@@ -10,10 +10,9 @@ use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
 use crate::launch::{self, By, NotRun, Step};
 use crate::mask::Secrets;
-use crate::procs::OsProcs;
 use crate::program::Signals;
 use crate::programs::{RUN_ID_VAR, Title, Work};
-use crate::runner::{HELD_VAR, begin, each_once, held_by_procs, held_value};
+use crate::runner::{HELD_VAR, begin, each_once, mark, part_of};
 use paddock_proc::command;
 use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Write as _};
@@ -102,7 +101,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let opted_out = project::opted_out(&cwd, &|p| p.exists());
-    let nested = held_by_procs(&OsProcs, held_value(&env_get).as_deref());
+    let nested = part_of(&env_get);
     let real = real_command(&real, args, &own);
     // A rule that refuses a command (part 6b) is asked here, before anything starts. A refusal is an answer and ends the front with its own
     // code and a next step. A rule that cannot be asked is a fault of ours like one of the record, and lets the command run.
@@ -206,8 +205,8 @@ fn recorded(
     record::quiet_panics();
     let beside = Beside::start(record);
     command.env(RUN_ID_VAR, run_id);
-    if is_step(tool) {
-        command.env(HELD_VAR, format!("{run_id}:{}", std::process::id()));
+    if let Some(mark) = is_step(tool).then(|| mark(run_id)).flatten() {
+        command.env(HELD_VAR, mark);
     }
     let terminal = std::io::stdin().is_terminal();
     let program = command.get_program().display().to_string();

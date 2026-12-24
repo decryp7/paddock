@@ -7,7 +7,6 @@ use crate::log::Logger;
 use crate::machine::SysLoad;
 use crate::mask::Secrets;
 use crate::places::{self, Host};
-use crate::procs::OsProcs;
 use crate::program::Around;
 use crate::programs::About;
 use crate::session::Session;
@@ -112,15 +111,7 @@ pub fn session_with(
         say(w);
         log.warn("run.config", cfg.secrets.own(w), &[]);
     }
-    Session::new(
-        cfg,
-        clock,
-        Arc::new(OsProcs),
-        Arc::new(SysLoad::default()),
-        log,
-        pid,
-        say,
-    )
+    Session::new(cfg, clock, Arc::new(SysLoad::default()), log, say)
 }
 
 #[cfg(test)]

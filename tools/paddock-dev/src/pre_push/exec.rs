@@ -2081,7 +2081,7 @@ mod tests {
             let mut ex = real(d.path());
             ex.env.insert("DEVKIT_RUN_HELD".into(), "run1:4242".into());
             ex.env.insert("DEVKIT_RUN_OTHER".into(), "x".into());
-            let ours = format!(r#"case "$DEVKIT_RUN_HELD" in *:{}) true;; *) false;; esac"#, std::process::id());
+            let ours = format!(r#"case "$DEVKIT_RUN_HELD" in *:{}-*) true;; *) false;; esac"#, std::process::id());
             let listed = gate("clippy crates", &format!(r#"{ours} && test -z "${{DEVKIT_RUN_OTHER:-}}""#));
             let ci = Gate {
                 ci_env: true,

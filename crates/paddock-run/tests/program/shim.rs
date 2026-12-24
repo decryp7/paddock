@@ -227,8 +227,8 @@ fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
         .find_map(|l| l.strip_prefix("held="))
         .unwrap_or("");
     assert!(
-        held.ends_with(&format!(":{}", g.pid())),
-        "DEVKIT_RUN_HELD names the shim's pid: {o}"
+        held.contains(&format!(":{}-", g.pid())),
+        "DEVKIT_RUN_HELD names the shim by its pid and its start: {o}"
     );
     assert_eq!(r.w.running(), 0);
 }
@@ -243,20 +243,37 @@ fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
         &[],
     );
     wait_until("H runs", || r.w.running() == 1);
-    let marker = format!("run-1:{}", hold.pid());
-    let env = [("DEVKIT_RUN_HELD", marker.as_str()), ("DEVKIT_RECORD", "1")];
-    let (code, o, err) = r.run(&["check"], &env);
-    assert_eq!(code, 0, "{err}");
-    assert!(o.contains("real-cargo check"), "{o}");
-    assert!(
-        o.contains(&format!("held={marker}")),
-        "the marker passes through unchanged: {o}"
-    );
-    assert_eq!(
-        typed(&r),
-        [""; 0],
-        "a nested run is part of its holder's run"
-    );
+    let start = paddock_proc::ProcessId::of(hold.pid())
+        .expect("H runs")
+        .started()
+        .as_micros();
+    let marker = format!("run-1:{}-{start}", hold.pid());
+    // A step of a tree from before the marks held a start.
+    let before = format!("run-1:{}", hold.pid());
+    for (name, value) in [("DEVKIT_RUN_HELD", &marker), ("THROTTLE_HELD", &before)] {
+        let (code, o, err) = r.run(&["check"], &[(name, value), ("DEVKIT_RECORD", "1")]);
+        assert_eq!(code, 0, "{err}");
+        assert!(o.contains("real-cargo check"), "{o}");
+        assert_eq!(
+            o.contains(&format!("held={marker}")),
+            name == "DEVKIT_RUN_HELD",
+            "the marker passes through unchanged: {o}"
+        );
+        assert_eq!(
+            typed(&r),
+            [""; 0],
+            "{name}: a nested run is part of its holder's run"
+        );
+    }
+    // A shell that a step left behind keeps the mark, and another program has the step's number by now: this command is its own step.
+    let handed_on = format!("run-1:{}-{}", hold.pid(), start - 3_600_000_000);
+    for (n, stale) in [handed_on, before].iter().enumerate() {
+        let env = [("DEVKIT_RUN_HELD", stale.as_str()), ("DEVKIT_RECORD", "1")];
+        let (code, o, err) = r.run(&["check"], &env);
+        assert_eq!(code, 0, "{err}");
+        assert!(!o.contains(stale), "{o}");
+        assert_eq!(typed(&r).len(), n + 1, "{stale} is no step that runs");
+    }
     r.w.release();
 }
 
