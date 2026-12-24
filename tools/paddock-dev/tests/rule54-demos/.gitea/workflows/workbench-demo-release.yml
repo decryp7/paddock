@@ -140,12 +140,11 @@ jobs:
           persist-credentials: false
 
       # Git bash first on Windows (there bash is WSL: run 7880); the action's bash steps need it, so this step stays in the job.
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      # A release or signing job makes its own copy in its job folder, so it runs no program that other jobs can write (ADR 0085, ER-51).
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: job
 
       - uses: ./.gitea/actions/bundle-app
         with:

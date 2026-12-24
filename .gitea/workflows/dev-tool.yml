@@ -123,12 +123,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      # Its binary is published for every CI job: a copy of its own, as for a release (ADR 0085, ER-51).
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: job
 
       # The job's own temp folder before its first script (conformance/test/ci-actions.test.mjs, EARLY_STEPS).
       - uses: ./.gitea/actions/job-tmpdir

@@ -318,7 +318,7 @@ fn first_line(path: &Path) -> String {
 /// `sweep`: socket folders whose owner folder is gone (a job killed before its remove) and internal job folders whose runner folder is gone.
 pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
-        return Ok(());
+        return super::git_copies::sweep(ctx, io);
     }
     let iroot = internal_root(ctx);
     if let Ok(entries) = std::fs::read_dir(&iroot) {

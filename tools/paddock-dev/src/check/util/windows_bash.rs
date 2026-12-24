@@ -1,7 +1,7 @@
 //! Steps that run bash on a Windows host job before Git's bash is put on PATH. There `bash` resolves to WSL's
 //! `C:\Windows\System32\bash.exe` (run 7880: "wsl: Nested virtualization is not supported", the script never ran). A step is
-//! exempt when its `if` keeps it off Windows. A Windows job with bash steps and no "Git bash on PATH" step is flagged at its first
-//! bash step. The port of `util/windows-bash.mjs`.
+//! exempt when its `if` keeps it off Windows. A Windows job with bash steps and no `git-private` action step before them is flagged at its
+//! first bash step, and a line outside comments that names Program Files\Git is flagged on its own. The port of `util/windows-bash.mjs`.
 
 use super::workflows::{parse_jobs, parse_steps};
 use crate::check::jsre::{DOT, rx};
@@ -21,7 +21,11 @@ pub struct BashStep {
     pub why: &'static str,
 }
 
-static GIT_BASH_STEP: LazyLock<Regex> = LazyLock::new(|| rx(r"Git bash on PATH"));
+/// The one way a Windows job gets Git's bash: the shared action that puts a private copy of the installed Git first on PATH
+/// (`.gitea/actions/git-private`). No workflow names Git's folder itself.
+static GIT_BASH_ACTION: LazyLock<Regex> = LazyLock::new(|| rx(r"(^|/)\.gitea/actions/git-private$"));
+static GIT_FOLDER: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)Program\s?Files(\s*\(x86\))?%?[\\/]+Git\b"));
+static COMMENT_START: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*#"));
 static NOT_WINDOWS: LazyLock<Regex> = LazyLock::new(|| rx(r"runner\.os\s*(==\s*'(Linux|macOS)'|!=\s*'Windows')"));
 static COMMENT_LINE: LazyLock<Regex> = LazyLock::new(|| rx(&format!(r"(?mR)^\s*#{DOT}*$")));
 static RUNS_ON: LazyLock<Regex> = LazyLock::new(|| rx(&format!(r"(?mR)^\s*runs-on:\s*({DOT}*)$")));
@@ -48,7 +52,7 @@ pub fn bash_before_git_bash(workflow_text: &str) -> Vec<BashStep> {
         }
         let job_bash = workflow_bash || JOB_BASH.is_match(&job.text);
         for step in parse_steps(&job.text) {
-            if GIT_BASH_STEP.is_match(step.name.as_deref().unwrap_or("")) {
+            if GIT_BASH_ACTION.is_match(step.uses.as_deref().unwrap_or("")) {
                 break;
             }
             let if_line = IF_LINE.captures(&step.text).map_or(String::new(), |c| c[1].to_string());
@@ -71,6 +75,16 @@ pub fn bash_before_git_bash(workflow_text: &str) -> Vec<BashStep> {
                 });
                 break;
             }
+        }
+    }
+    for (i, l) in workflow_text.lines().enumerate() {
+        if !COMMENT_START.is_match(l) && GIT_FOLDER.is_match(l) {
+            out.push(BashStep {
+                job: String::new(),
+                step: String::new(),
+                line: i + 1,
+                why: "names Git's folder itself",
+            });
         }
     }
     out
@@ -96,9 +110,17 @@ mod tests {
             (f[0].job.as_str(), f[0].step.as_str(), f[0].why),
             ("w", "build", "run step in bash")
         );
-        let good = "jobs:\n  w:\n    runs-on: windows-latest\n    steps:\n      - name: Git bash on PATH\n        run: x\n      - name: build\n        shell: bash\n        run: make\n";
+        let good = "jobs:\n  w:\n    runs-on: windows-latest\n    steps:\n      - uses: ./.gitea/actions/git-private\n      - name: build\n        shell: bash\n        run: make\n";
         assert!(bash_before_git_bash(good).is_empty());
         let linux = "jobs:\n  w:\n    runs-on: ubuntu-latest\n    steps:\n      - shell: bash\n        run: make\n";
         assert!(bash_before_git_bash(linux).is_empty());
+    }
+
+    #[test]
+    fn a_line_naming_git_s_folder_is_flagged_outside_comments_only() {
+        let wf = "jobs:\n  w:\n    runs-on: ubuntu-latest\n    steps:\n      # %ProgramFiles%\\Git\\bin\n      - run: echo %ProgramFiles%\\Git\\bin\n";
+        let f = bash_before_git_bash(wf);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!((f[0].line, f[0].why), (6, "names Git's folder itself"));
     }
 }

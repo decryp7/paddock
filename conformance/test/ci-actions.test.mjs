@@ -96,11 +96,15 @@ test('every action is a composite action with a name, a description and the READ
   }
 });
 
+// An action that runs before any bash exists on the job (it is what makes Git's bash) uses `cmd`: the runner's execution policy refuses the
+// .ps1 a `powershell` step would be run from, so its step is a `cmd` one that starts PowerShell inline.
+const CMD_ACTIONS = new Set(['git-private']);
+
 test('every run step of an action names its shell; every script it runs exists; every input it reads is declared', () => {
   for (const n of names) {
     const text = read(join(ACTIONS, n, 'action.yml'));
     for (const step of parseSteps(text)) {
-      if (step.run) assert.match(step.text, /^\s*(?:-\s+)?(?:.*\n)*?\s*shell: (bash|pwsh)\s*$/m, `${n}: a run step has no shell (line ${step.line})`);
+      if (step.run) assert.match(step.text, CMD_ACTIONS.has(n) ? /^\s*(?:-\s+)?(?:.*\n)*?\s*shell: cmd\s*$/m : /^\s*(?:-\s+)?(?:.*\n)*?\s*shell: (bash|pwsh)\s*$/m, `${n}: a run step has no shell (line ${step.line})`);
     }
     for (const m of text.matchAll(/\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/([\w./-]+)/g)) {
       assert.ok(existsSync(join(PADDOCK, m[1])), `${n}: ${m[1]} does not exist`);
@@ -1055,7 +1059,7 @@ test('CI moves the checkout to a stable path on the host runners only, after Git
   for (const job of jobs) {
     const at = job.text.indexOf('uses: ./.gitea/actions/kept-clone');
     assert.match(job.text.slice(at, at + 160), /\n\s+if: runner\.os != 'Linux'/, `${job.id}: host runners only; on Windows \`shell: bash\` before Git bash is on PATH resolves to WSL`);
-    const gitBash = job.text.indexOf('Git bash on PATH');
+    const gitBash = job.text.indexOf('uses: ./.gitea/actions/git-private');
     assert.ok(gitBash > 0 && gitBash < at, `${job.id}: Git bash is on PATH before any later step needs bash`);
     assert.equal(job.text.split('uses: ./.gitea/actions/kept-clone').length - 1, 1);
   }
@@ -1420,7 +1424,7 @@ test('Debrief\'s host legs build from a stable checkout path, after Git bash is 
     const block = jobBlock(yml, job);
     const at = block.indexOf('uses: ./.gitea/actions/stable-workspace');
     assert.ok(at > 0, `${job} uses stable-workspace`);
-    const gitBash = block.indexOf('Git bash on PATH');
+    const gitBash = block.indexOf('uses: ./.gitea/actions/git-private');
     if (gitBash >= 0) assert.ok(gitBash < at, `${job}: Git bash is on PATH before stable-workspace`);
     assert.ok(at < block.indexOf('uses: ./.gitea/actions/setup-rust'), `${job}: the stable path before the first build`);
     // Every cargo step builds from the stable path (sccache keys a compile on its working folder).
@@ -1859,25 +1863,20 @@ test('every job on a macOS or Windows host gets the job temp folder (job-isolati
  * failed): only the job's own folder is the job's to keep. So the rule is a short list, not a search for what a script uses (a script
  * or an action that makes a temp file is not seen by a search of the workflow text: dev-tool-publish.sh, the gitleaks action).
  * Before the step that sets the folder (job-tmpdir, job-isolation's acquire, or build-jobs, which starts with job-tmpdir) a host job may
- * have only: a checkout, a `cmd` step (Git bash on PATH), and the named steps below, each with the reason it needs no temp file.
+ * have only: a checkout, the `git-private` action (Git bash on PATH), and the named steps below, each with the reason it needs no temp file.
  */
 const OWN_TEMP_STEP = /^\.\/(?:\.paddock\/)?\.gitea\/actions\/(?:job-tmpdir|job-isolation|build-jobs)$/;
 // A setter with an `if:` of its own does not count: it may be skipped on the OS the job runs on (the `if: runner.os != 'Linux'` inside
 // build-jobs is in the action, not on the job's step).
 const setsOwnTemp = (step) => OWN_TEMP_STEP.test(step.uses ?? '') && !['release', 'remove'].includes(step.with?.mode) && step.if === undefined;
-const GIT_BASH_STEP = 'Git bash on PATH (Windows)';
-// The step is early only while it is this one: its name alone could hide any script behind the name.
-const GIT_BASH_RUN = [
-  'if not exist "%ProgramFiles%\\Git\\bin\\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)',
-  'echo %ProgramFiles%\\Git\\bin>>"%GITHUB_PATH%"',
-].join('\n');
-const isGitBashStep = (s) => s.name === GIT_BASH_STEP && s.shell === 'cmd' && (s.run ?? '').trim() === GIT_BASH_RUN;
+// The step is early only while it is the shared action: a step's name alone could hide any script behind it.
+const isGitBashStep = (s) => s.uses === './.gitea/actions/git-private';
 const stepLabel = (step) => step.name ?? step.uses ?? (step.run ?? '').trim().split('\n')[0].slice(0, 80);
 const EARLY_STEPS = new Map([
   ['app-release.yml:bundle:Rehearsal guard', 'reads two environment variables and prints; no file'],
   ['app-release.yml:bundle:The kit is this commit', 'compares two environment values; no file'],
-  ['debrief.yml:tauri-smoke:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
-  ['debrief.yml:bundle:Git bash on PATH (Windows)', 'cmd: prints whoami and checks bash.exe exists; no file; switches to the shared step with the next change to debrief.yml'],
+  ['debrief.yml:tauri-smoke:Runner account and npm settings (Windows)', 'cmd: prints whoami and writes three npm settings to the job env file; no temp file'],
+  ['debrief.yml:bundle:Runner account and npm settings (Windows)', 'cmd: prints whoami and writes three npm settings to the job env file; no temp file'],
   ['run-test.yml:run-test:Check the inputs', 'validates inputs with `case`; no file'],
   // decision 853 of 2026-12-21: the three RUSTUP_TOOLCHAIN=stable entries are replaced by the three guard entries below (none writes anything).
 ]);
@@ -1904,10 +1903,10 @@ test('only a checkout, a cmd step and the named early steps come before a host j
   const publish = shaped({ run: 'bash conformance/ci/dev-tool-publish.sh --ci-tier x' }, { uses: './.gitea/actions/job-tmpdir' });
   const gitleaks = shaped({ uses: './.gitea/actions/gitleaks' }, { uses: './.gitea/actions/build-jobs' });
   const never = shaped({ run: 'blog=$(mktemp)' });
-  const fine = shaped({ uses: 'actions/checkout@abc' }, { name: 'Git bash on PATH (Windows)', shell: 'cmd', run: GIT_BASH_RUN }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
-  // The right name with another script, or another shell, is not the Git bash step.
+  const fine = shaped({ uses: 'actions/checkout@abc' }, { uses: './.gitea/actions/git-private', with: { scope: 'kept' } }, { uses: './.gitea/actions/job-isolation' }, { run: 'mktemp' });
+  // The old name with a script of its own, or a look-alike action, is not the Git bash step.
   const named = shaped({ name: 'Git bash on PATH (Windows)', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
-  const otherShell = shaped({ name: 'Git bash on PATH (Windows)', shell: 'bash', run: GIT_BASH_RUN }, { uses: './.gitea/actions/job-tmpdir' });
+  const otherShell = shaped({ uses: './.gitea/actions/git-private-x' }, { uses: './.gitea/actions/job-tmpdir' });
   // A cmd step that starts bash and writes to %TEMP% is not the Git bash step.
   const cmdBash = shaped({ name: 'Make a temp file', shell: 'cmd', run: 'bash -c mktemp > %TEMP%\\x' }, { uses: './.gitea/actions/job-tmpdir' });
   // A setter that may be skipped does not count.
@@ -1917,7 +1916,7 @@ test('only a checkout, a cmd step and the named early steps come before a host j
   assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j'), ['blog=$(mktemp)'], 'no step that sets the folder at all');
   assert.deepEqual(stepsBeforeOwnTemp(cmdBash, 'x.yml:j'), ['Make a temp file']);
   assert.deepEqual(stepsBeforeOwnTemp(named, 'x.yml:j'), ['Git bash on PATH (Windows)'], 'the name alone is not enough');
-  assert.deepEqual(stepsBeforeOwnTemp(otherShell, 'x.yml:j'), ['Git bash on PATH (Windows)'], 'nor is the name with another shell');
+  assert.deepEqual(stepsBeforeOwnTemp(otherShell, 'x.yml:j'), ['./.gitea/actions/git-private-x'], 'nor is a look-alike action');
   assert.deepEqual(stepsBeforeOwnTemp(skipped, 'x.yml:j'), ['./.gitea/actions/job-isolation', 'mktemp'], 'a setter with an if is not the setup');
   assert.deepEqual(stepsBeforeOwnTemp(fine, 'x.yml:j'), [], 'a checkout, a cmd step, then the folder: fine, and what follows is free');
   assert.deepEqual(stepsBeforeOwnTemp(never, 'x.yml:j', new Map([['x.yml:j:blog=$(mktemp)', 'reason']])), [], 'a listed step is allowed');
@@ -2588,13 +2587,17 @@ test('no Windows host job runs a bash step before Git bash is on PATH (there bas
 test('the bash-before-Git-bash check flags the 7880 shape and passes the fixed order, Linux-only steps and non-Windows jobs', () => {
   const wf = (steps, runsOn = '${{ matrix.os }}') => `jobs:\n  bundle:\n    runs-on: ${runsOn}\n    defaults:\n      run:\n        shell: bash\n    steps:\n${steps}`;
   const check = `      - name: The kit is this commit\n        run: |\n          echo hi\n`;
-  const gitBash = `      - name: Git bash on PATH (Windows)\n        if: runner.os == 'Windows'\n        shell: cmd\n        run: |\n          echo x\n`;
+  const gitBash = `      - uses: ./.gitea/actions/git-private\n`;
   assert.equal(bashBeforeGitBash(wf(check + gitBash)).length, 1, 'positive control: bash step first');
   assert.equal(bashBeforeGitBash(wf(check)).length, 1, 'positive control: no Git bash step at all');
   assert.equal(bashBeforeGitBash(wf(`      - uses: ./.gitea/actions/build-jobs\n` + gitBash)).length, 1, 'positive control: composite action first');
   assert.deepEqual(bashBeforeGitBash(wf(gitBash + check)), []);
   assert.deepEqual(bashBeforeGitBash(wf(check.replace('        run', "        if: runner.os == 'Linux'\n        run") + gitBash)), []);
   assert.deepEqual(bashBeforeGitBash(wf(check, 'ubuntu-latest')), []);
+  // A step that names Git's folder is flagged outside comments, and only there (the Git bash step's old text is the positive control).
+  const folder = `      - shell: cmd\n        run: echo %ProgramFiles%\\Git\\bin>>"%GITHUB_PATH%"\n`;
+  assert.deepEqual(bashBeforeGitBash(wf(gitBash + folder, 'ubuntu-latest')).map((v) => v.why), ["names Git's folder itself"], 'positive control');
+  assert.deepEqual(bashBeforeGitBash(wf(gitBash + '      # %ProgramFiles%\\Git\\bin\n', 'ubuntu-latest')), [], 'a comment may name it');
 });
 
 // 2026-11-15 (user): the nightly's disk summary scanned the dev-targets folder, which a CI runner does not have, so it measured
@@ -2950,4 +2953,32 @@ test('the real ./dev --wrapper-hash prints the hash and then clean or dirty on s
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^[0-9a-f]{40}\n(clean|dirty)\n$/, JSON.stringify(r.stdout));
   assert.match(r.stderr, /^dev: hash [0-9a-f]{40} inputs:/m, 'the explanation is on stderr, not stdout');
+});
+
+// A release, signing or publishing job runs no program that other jobs can write (ADR 0085, ER-51): its copy of Git is its own.
+const PRODUCER_SECRET = /secrets\.\w*(SIGNING|PUBLISH|RELEASE|NOTAR)/;
+// Builds the binary that the publish job of the same run uploads for every CI job; it holds no secret of its own.
+const PRODUCER_JOBS = new Set(['dev-tool.yml:build']);
+const sharedGitInProducers = (file, text) =>
+  Object.entries(parseYaml(text).jobs ?? {}).flatMap(([id, job]) => {
+    if (!(file.endsWith('-release.yml') || PRODUCER_JOBS.has(`${file}:${id}`) || PRODUCER_SECRET.test(JSON.stringify(job)))) return [];
+    return stepsOf(job)
+      .filter((s) => s.uses === './.gitea/actions/git-private' && s.with?.scope !== 'job')
+      .map(() => `${file}:${id}`);
+  });
+
+test('every release, signing and publishing job makes its own copy of Git (scope: job), never the shared one', () => {
+  const dirs = ['.gitea/workflows', 'tools/paddock-dev/tests/rule54-demos/.gitea/workflows'].map((d) => join(PADDOCK, d));
+  const found = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith('.yml')).flatMap((f) => sharedGitInProducers(f, read(join(d, f)))));
+  assert.deepEqual(found, []);
+  const job = (id, step, extra = '') => `jobs:\n  ${id}:\n    runs-on: windows-latest\n    steps:\n      - uses: ./.gitea/actions/git-private\n${step}${extra}`;
+  const own = '        with:\n          scope: job\n';
+  const kept = '        with:\n          scope: kept\n';
+  const signs = '      - run: x\n        env:\n          K: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}\n';
+  assert.deepEqual(sharedGitInProducers('x.yml', job('a', kept, signs)), ['x.yml:a'], 'positive control: a signing job');
+  assert.deepEqual(sharedGitInProducers('x.yml', job('a', '', signs)), ['x.yml:a'], 'positive control: the default is the shared copy');
+  assert.deepEqual(sharedGitInProducers('y-release.yml', job('a', kept)), ['y-release.yml:a'], 'positive control: a release workflow');
+  assert.deepEqual(sharedGitInProducers('dev-tool.yml', job('build', kept)), ['dev-tool.yml:build'], 'positive control: the published tool');
+  assert.deepEqual(sharedGitInProducers('x.yml', job('a', own, signs)), []);
+  assert.deepEqual(sharedGitInProducers('x.yml', job('a', kept)), []);
 });
