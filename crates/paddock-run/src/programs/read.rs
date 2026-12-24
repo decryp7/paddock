@@ -4,7 +4,8 @@
 //! steps with the job's own list of them.
 
 use super::{
-    End, Event, Fact, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, span_of,
+    End, Event, Fact, FactLine, Id, Left, Line, MAX_BYTES, Place, Refusal, Span, Start, Unread,
+    span_of,
 };
 use paddock_proc::ProcessId;
 use std::collections::BTreeMap;
@@ -44,6 +45,61 @@ impl StepRecord {
     /// Keeps the first reason.
     fn blame(&mut self, why: String) {
         self.why.get_or_insert(why);
+    }
+}
+
+/// What of a record is not there. Every kind is one variant here, and what builds them takes the record apart field by field without
+/// `..`: a new field or a new kind of gap does not compile until it is handled, here and in every total that reads them (ER-33).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gap {
+    /// Nothing of a step or of a file is here.
+    Unrecorded(String),
+    /// A step's record is not whole, and why.
+    Cut(String),
+    /// Lines the writer left out.
+    Dropped(u64),
+    /// The end of a program was never read: its time and what it used are a guess.
+    EndUnread,
+}
+
+impl Gap {
+    /// Why something is not measured because of it.
+    pub fn why(&self) -> String {
+        match self {
+            Gap::Unrecorded(what) => what.clone(),
+            Gap::Cut(why) => format!("the record is not whole: {why}"),
+            Gap::Dropped(n) => format!(
+                "{n} lines are not in this record (the disk was too slow, or a tool wrote one that cannot be read)"
+            ),
+            Gap::EndUnread => "the end of a program was not read".into(),
+        }
+    }
+
+    /// The gap that the end of a program leaves; `None` when it was read.
+    pub fn of_end(end: &End) -> Option<Gap> {
+        let End {
+            left,
+            outcome: _,
+            duration_ms: _,
+            used: _,
+            looks: _,
+            judge: _,
+        } = end;
+        (*left == Left::Unread(Unread::Failed)).then_some(Gap::EndUnread)
+    }
+}
+
+impl StepRecord {
+    /// What of the step's record is not there.
+    pub fn gaps(&self) -> Vec<Gap> {
+        let StepRecord {
+            lines: _,
+            dropped,
+            why,
+        } = self;
+        let cut = why.clone().map(Gap::Cut);
+        let dropped = (*dropped > 0).then_some(Gap::Dropped(*dropped));
+        cut.into_iter().chain(dropped).collect()
     }
 }
 
