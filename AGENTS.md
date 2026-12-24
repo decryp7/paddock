@@ -124,7 +124,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   new kept folder's root without an entry there fails the test in `tools/paddock-dev/src/kept_folders/tests.rs`.
 - **The disk cleans itself (user, 2026-11-29; ER-62).** There is no CI job for it: the first heavy `./dev` step of a process starts
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for) when the last clean is 7+ days old or the dev disk
-  is above 70% used; never in CI or under a test run. Its places come from `git config paddock.worktreeRoot`
+  is above 70% used; never in CI or under a test run. It also removes `target` and `node_modules` of a linked worktree nothing has
+  written in for 7 days, unless someone holds it (`tools/paddock-dev/src/disk/idle.rs`). Its places come from `git config paddock.worktreeRoot`
   ([docs/dev-setup.md](docs/dev-setup.md#the-disk-cleans-itself-user-decision-2026-11-29-er-62), `tools/paddock-dev/src/disk/self_clean.rs`).
 - **`./dev health` reads the machine once and replaces fixed folder caps (decision 805, decision 804).** `./dev health` shows disk, load and CPU, memory
   and swap, the open-file limit, the sccache server, whether the CI server answers and the size of each kept build folder (read-only);
@@ -138,6 +139,9 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   `disk-emergency-percent`, `load-warn`, `memory-low-mib`, `swap-used-percent`, `open-files-min`; `env_health/config.rs`), never a repository
   file. `env_health::read` is the one reader (ER-22): `./dev load`, `./dev disk` and the self-clean call it, and it reads load, idle share and
   memory through throttle's own `SysLoad`.
+- **Notes and source copies go in the worktree's scratch folder** (roadmap 1683): `./dev worktree scratch-dir` prints it; never
+  `<dev-targets>/runs`, which is for run logs. It goes with the worktree, and after 14 days without a write. Scratch is removed with
+  no git proof, so nothing that must be kept belongs there.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,

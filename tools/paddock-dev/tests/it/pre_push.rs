@@ -377,3 +377,58 @@ fn worktree_list_reads_its_own_repository_when_git_dir_names_another_one() {
         "GIT_DIR changed what is listed: {hooked}"
     );
 }
+
+/// Roadmap 1116: a heavy row's `TMPDIR` is a folder of this run's own below the worktree's, and it is gone when the run ends.
+#[test]
+fn tree_a_heavy_row_gets_the_runs_own_temp_folder_which_is_gone_after_the_run() {
+    let d = tempfile::tempdir().unwrap();
+    // Short on purpose: a folder over the socket cap is refused, and a test's own temp folder is long.
+    let targets = tempfile::Builder::new().prefix("t").tempdir_in("/tmp").unwrap();
+    let dt = paddock_env::winpath::real(targets.path()).unwrap();
+    // conformance: test-env — only the path of the real cargo is given to the stand-in; no process starts here
+    let real = std::env::var("CARGO").unwrap();
+    let real_dir = Path::new(&real).parent().unwrap().display().to_string();
+    let cargo = StandIn::new(d.path(), "cargo")
+        .records_env(&["TMPDIR"])
+        .answers(Actions::new())
+        .when(
+            &Case::new().args_start_with(&["metadata"]),
+            Actions::new()
+                .execs(&Exec::program(&real).env("PATH", &format!("{}:{{env:PATH}}", real_dir.replace('{', "{{").replace('}', "}}")))),
+        )
+        .install()
+        .unwrap();
+    let path = format!("{}:/usr/bin:/bin", d.path().display());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = crate::dev_bin::command()
+        .args(["check", "--pre-push", "--base", "HEAD", "--files", CHANGE, "--only", "clippy"])
+        .current_dir(root)
+        .env("PATH", &path)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env("PADDOCK_THROTTLE", "off")
+        .env("PADDOCK_TEST_THROTTLE_OFF", "1")
+        .env("PADDOCK_PREPUSH_STATE", state_of(&path))
+        .env("PADDOCK_DEV_HOME", d.path().join("home"))
+        .env("PADDOCK_DEV_TARGETS", &dt)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let seen: Vec<String> = cargo
+        .invocations()
+        .unwrap()
+        .iter()
+        .filter(|c| c.args.first().is_some_and(|a| a == "clippy"))
+        .filter_map(|c| c.env.iter().find(|(k, _)| k == "TMPDIR").and_then(|(_, v)| v.clone()))
+        .collect();
+    assert!(!seen.is_empty(), "no clippy row ran: {err}");
+    for tmp in &seen {
+        let tmp = Path::new(tmp);
+        assert!(tmp.starts_with(dt.join("tt")), "{tmp:?}: {err}");
+        assert!(
+            tmp.file_name().unwrap().to_string_lossy().starts_with('r'),
+            "the run's own folder: {tmp:?}"
+        );
+        assert!(!tmp.exists(), "gone with the run");
+    }
+}

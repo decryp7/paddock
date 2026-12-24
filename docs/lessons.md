@@ -6076,3 +6076,11 @@ Rule: a check's positive control (the case where the signal must show) is run on
   whose client asks without a pause, were cut off on every round (run 11782, Windows). The first instance now lets nobody in until it is disconnected,
   and `ask_again` tells a client to repeat a refusal for 250 ms.
 - **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.
+
+## The clean-up ran 24 minutes and freed nothing (2026-12-23, scheduled disk clean; roadmap 1116, ER-21, ER-51)
+
+- **What happened:** of 1,286 test temp folders 1,275 were made by tests' own fixture worktrees, each of which got a folder of its own that
+  outlived it; the clean then asked git about every repository in them and kept each one ("no remote branch"), reading the process list once
+  per folder. Build output in idle worktrees and each push's `gen-check` folder had nothing that removed them.
+- **Rule:** whatever a run makes it removes at its end, and a worktree inside a scratch folder gets no scratch folder of its own. A folder that
+  is scratch by declaration is removed by its own age, never after a git proof. A folder keyed by something that lives once goes with it.

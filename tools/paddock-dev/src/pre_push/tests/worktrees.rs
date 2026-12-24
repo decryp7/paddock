@@ -51,7 +51,7 @@ fn a_pushed_commit_is_checked_out_in_a_throw_away_worktree_that_is_removed() {
     std::fs::write(main.join("a.txt"), "dirty\n").unwrap();
     let path;
     {
-        let c = super::super::Detached::new(&main, &d.path().join("wts"), &sha).unwrap();
+        let c = super::super::Detached::new(&main, &d.path().join("wts"), &sha, &|_| None).unwrap();
         path = c.path.clone();
         assert_eq!(
             std::fs::read_to_string(path.join("a.txt")).unwrap(),
@@ -132,7 +132,7 @@ fn a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept()
     git(&["commit", "-q", "-m", "one"]);
     let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
     let trees = d.path().join("trees");
-    let crashed = super::super::Detached::new(&main, &trees, &sha).unwrap();
+    let crashed = super::super::Detached::new(&main, &trees, &sha, &|_| None).unwrap();
     let path = crashed.path.clone();
     std::mem::forget(crashed); // the process died: no Drop ran
     assert!(
@@ -140,12 +140,12 @@ fn a_leftover_locked_worktree_of_an_ended_run_is_swept_and_a_live_ones_is_kept()
         "it is locked while its run lives"
     );
     assert_eq!(
-        super::super::sweep_stale(&main, &trees, &|_, _| true),
+        super::super::sweep_stale(&main, &trees, &|_, _| true, &|_| None),
         0,
         "a run that may be alive keeps its folder"
     );
     assert!(path.exists());
-    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false), 1);
+    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false, &|_| None), 1);
     assert!(!path.exists());
     assert!(!git(&["worktree", "list", "--porcelain"]).contains("pp-"));
 }
@@ -184,11 +184,11 @@ fn the_sweep_never_drops_a_foreign_worktree_whose_folder_is_missing() {
     std::fs::remove_dir_all(&foreign).unwrap();
     // Our own leftover, whose folder is gone too.
     let trees = d.path().join("trees");
-    let crashed = super::super::Detached::new(&main, &trees, &sha).unwrap();
+    let crashed = super::super::Detached::new(&main, &trees, &sha, &|_| None).unwrap();
     let ours = crashed.path.clone();
     std::mem::forget(crashed);
     std::fs::remove_dir_all(&ours).unwrap();
-    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false), 1);
+    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false, &|_| None), 1);
     let list = git(&["worktree", "list", "--porcelain"]);
     assert!(list.contains("agent-wt"), "the foreign worktree's record survives:\n{list}");
     assert!(!list.contains("pp-"), "our leftover is removed:\n{list}");
@@ -281,4 +281,49 @@ fn every_building_row_locks_the_folder_cargo_builds_in() {
             );
         }
     }
+}
+
+/// Roadmap 1116: the gen check in a throw-away worktree builds into a folder keyed by that worktree, which nothing ever uses again.
+/// It goes with the worktree, on the run's end and when a later run sweeps a killed one; another worktree's folder stays.
+#[cfg(unix)]
+#[test]
+fn a_throw_away_worktrees_own_gen_check_folder_goes_with_it() {
+    use crate::git::git_text;
+    use std::path::Path;
+    let d = tempfile::tempdir().unwrap();
+    let root = paddock_env::winpath::real(d.path()).unwrap();
+    let main = root.join("main");
+    std::fs::create_dir(&main).unwrap();
+    let git = |args: &[&str]| git_text(&main, args).unwrap_or_else(|| panic!("git {args:?}"));
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@t"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(main.join("a.txt"), "x\n").unwrap();
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "one"]);
+    let sha = git(&["rev-parse", "HEAD"]).trim().to_string();
+    let targets = root.join("targets");
+    let trees = root.join("trees");
+    let env = {
+        let t = targets.to_string_lossy().into_owned();
+        move |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| t.clone())
+    };
+    let gen_check = |tree: &Path| {
+        let dir = targets.join("gen-check").join(crate::kept_folders::worktree_key(tree));
+        crate::kept_folders::record_owner(&dir, "dev:gen-check", tree).unwrap();
+        std::fs::create_dir_all(dir.join("crates")).unwrap();
+        dir
+    };
+    let other = gen_check(&root.join("another-worktree"));
+    let run = super::super::Detached::new(&main, &trees, &sha, &env).unwrap();
+    let mine = gen_check(&run.path);
+    drop(run);
+    assert!(!mine.exists(), "the run's gen-check folder is gone with its worktree");
+    assert!(other.is_dir(), "control");
+    let killed = super::super::Detached::new(&main, &trees, &sha, &env).unwrap();
+    let left = gen_check(&killed.path);
+    std::mem::forget(killed);
+    assert_eq!(super::super::sweep_stale(&main, &trees, &|_, _| false, &env), 1);
+    assert!(!left.exists(), "the sweep of a killed run removes its folder too");
+    assert!(other.is_dir());
 }

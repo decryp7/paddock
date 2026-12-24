@@ -193,15 +193,25 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts: Facts::default(),
         };
     };
-    let last_used = rec.last_used.max(mtime(dir));
-    let recent = ctx.now.saturating_sub(last_used) < ctx.live_secs;
+    let scratch = crate::kept_folders::declared_scratch(&rec.owner);
+    // Scratch is used when something is written in it, not only when its top folder changes.
+    let touched = if scratch { super::orphan::last_activity(dir) } else { mtime(dir) };
+    let last_used = rec.last_used.max(touched);
+    let window = if rec.owner == crate::kept_folders::SCRATCH_OWNER {
+        crate::kept_folders::SCRATCH_MAX_AGE.as_secs()
+    } else {
+        ctx.live_secs
+    };
+    let recent = ctx.now.saturating_sub(last_used) < window;
     let mut facts = Facts {
         has_record: true,
         live: recent,
         ..Facts::default()
     };
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
+    // Scratch by declaration is judged by its own use, never by the git state of the worktree it serves (roadmap 1116).
     let judged: Option<PathBuf> = match rec.kind {
+        _ if scratch => None,
         Kind::Worktree => Some(dir.to_path_buf()),
         _ if !rec.link.is_empty() && Path::new(&rec.link).is_dir() => Some(PathBuf::from(&rec.link)),
         _ => None,
@@ -216,7 +226,14 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             facts.unpushed = g.unpushed;
             facts.merged = g.merged;
         }
-        None => facts.no_git_work = rec.kind != Kind::Worktree,
+        None => {
+            facts.no_git_work = rec.kind != Kind::Worktree;
+            facts.live |= scratch
+                && ctx
+                    .process_folders
+                    .as_ref()
+                    .is_some_and(|f| crate::worktree::procs::any_inside(f, dir));
+        }
     }
     Inspected {
         state: classify(&facts),
@@ -238,6 +255,59 @@ mod tests {
             merged: Some(false),
             ..Facts::default()
         }
+    }
+
+    /// Roadmap 1116: a test temp folder of a worktree with uncommitted work was "unsaved" and never cleaned. The control: a build
+    /// folder linked to the same worktree still is.
+    #[test]
+    fn scratch_by_declaration_is_judged_by_its_own_use_and_never_by_its_worktrees_git_state() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = d.path().join("not-a-repository");
+        std::fs::create_dir_all(&wt).unwrap();
+        let now = 2_000_000_000;
+        let ctx = |folders: Vec<PathBuf>| Context {
+            now,
+            live_secs: 48 * 3600,
+            process_folders: Some(folders),
+        };
+        let day = 86_400;
+        let make = |name: &str, owner: &str, age_days: u64| {
+            let dir = d.path().join(name);
+            std::fs::create_dir_all(dir.join("notes")).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - age_days * day);
+            for p in [dir.join("notes"), dir.clone()] {
+                paddock_testkit::file_time::set_folder_time(&p, at);
+            }
+            let mut r = Record::new(Kind::Build, owner);
+            r.created = now - age_days * day;
+            r.last_used = r.created;
+            r.link = wt.to_string_lossy().into_owned();
+            (dir, r)
+        };
+        let state = |(dir, r): &(PathBuf, Record), folders: Vec<PathBuf>| inspect(dir, Some(r), &ctx(folders)).state;
+        let tt = make("tt", crate::kept_folders::TEST_TMP_OWNER, 3);
+        assert_eq!(state(&tt, Vec::new()), State::StalePushed);
+        assert_eq!(state(&tt, vec![tt.0.join("notes")]), State::Live, "a process inside");
+        assert_eq!(state(&make("build", "implementer:t", 3), Vec::new()), State::Unsaved, "control");
+        // Agent scratch keeps 14 days.
+        let owner = crate::kept_folders::SCRATCH_OWNER;
+        assert_eq!(state(&make("young", owner, 13), Vec::new()), State::Live);
+        assert_eq!(state(&make("old", owner, 15), Vec::new()), State::StalePushed);
+        // A note written yesterday below a folder that did not change for weeks is use.
+        let written = make("written", owner, 30);
+        let note = written.0.join("notes/today.md");
+        std::fs::write(&note, "x").unwrap();
+        let yesterday = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - day);
+        std::fs::File::options()
+            .write(true)
+            .open(&note)
+            .unwrap()
+            .set_modified(yesterday)
+            .unwrap();
+        for p in [written.0.join("notes"), written.0.clone()] {
+            paddock_testkit::file_time::set_folder_time(&p, std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - 30 * day));
+        }
+        assert_eq!(state(&written, Vec::new()), State::Live);
     }
 
     #[test]

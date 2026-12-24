@@ -2234,15 +2234,16 @@ Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean.
 Usage: dev worktree [OPTIONS] <COMMAND>
 
 Commands:
-  add        Make a worktree under the worktree root: always locked, with an owner note, a full checkout (`--profile gates`), on a new branch or attached to an existing one (local or remote); refuses an existing path, one in the owner map, or one inside another checkout. Not yet printed: CARGO_TARGET_DIR and the e2e port (they come with RT-6)
-  claim      Bind a locked worktree to the calling agent (refuses an unknown, unlocked or other-owned one)
-  reassign   Coordinator only: clear a worktree's owner entry and keep its lock
-  release    Unlock a worktree and forget its owner (its owner, or the coordinator)
-  drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
-  list       Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
-  clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
-  build-dir  Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
-  ready      Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
+  add          Make a worktree under the worktree root: always locked, with an owner note, a full checkout (`--profile gates`), on a new branch or attached to an existing one (local or remote); refuses an existing path, one in the owner map, or one inside another checkout. Not yet printed: CARGO_TARGET_DIR and the e2e port (they come with RT-6)
+  claim        Bind a locked worktree to the calling agent (refuses an unknown, unlocked or other-owned one)
+  reassign     Coordinator only: clear a worktree's owner entry and keep its lock
+  release      Unlock a worktree and forget its owner (its owner, or the coordinator)
+  drop         Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
+  list         Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
+  clean        Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
+  build-dir    Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
+  scratch-dir  Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. `drop` removes it with the worktree, `disk clean` after 14 days without a write
+  ready        Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2406,6 +2407,18 @@ Usage: dev worktree build-dir [OPTIONS] <WORKSPACE>
 
 Arguments:
   <WORKSPACE>  The workspace the folder is for: one plain name, for example `crates` or `debrief` (one folder per workspace, ER-51)
+
+Options:
+      --json                     Write exactly one JSON object to standard output (errors included)
+      --repo <REPO>              The repository (default: the current folder's)
+      --agent <AGENT>            The calling agent's id, self-declared until RT-7's hook passes it (default: PADDOCK_AGENT_ID; none means the coordinator)
+      --agent-type <AGENT_TYPE>  The calling agent's type (default: PADDOCK_AGENT_TYPE)
+  -h, --help                     Print help
+
+=== worktree scratch-dir
+Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. `drop` removes it with the worktree, `disk clean` after 14 days without a write
+
+Usage: dev worktree scratch-dir [OPTIONS]
 
 Options:
       --json                     Write exactly one JSON object to standard output (errors included)

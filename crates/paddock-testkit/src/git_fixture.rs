@@ -12,8 +12,6 @@
 //!   (another worktree, another CI job on the machine) never evicts a template this build's tests are copying.
 //! - **Size limit:** [`MAX_TEMPLATE_BYTES`] per template; a builder that makes more panics, so a fixture that grows into a data set
 //!   is noticed.
-//! - **Mark:** every working repository of a template carries `paddock_env::test_fixture::MARKER`, so `./dev worktree clean` frees the
-//!   worktree's test temp folder that holds it (no remote and commits of its own read as unpushed work otherwise).
 //! - **Removal:** plain `std::fs::remove_dir_all` of the kit's own temp templates, as `private_temp` does; the `safe_remove` of paddock-dev needs an owner record and is not reachable from a crate (accepted, user).
 //! - **Several builders at once, or one that dies:** each builds in a `building-*` folder of its own, and one rename makes the folder
 //!   with its ready marker the template; the others drop theirs. Nothing is ever built, or deleted, under a template's own name.
@@ -177,8 +175,6 @@ fn keyed(
     let dir_name = dir_name(name, recipe, inputs, LF_CONFIG);
     let ready = root.join(&dir_name);
     if ready.join(READY).is_file() {
-        // A template built before the mark existed gets it now (only a missing mark is written).
-        mark_fixtures(&ready);
         return ready;
     }
     std::fs::create_dir_all(root).expect("cannot make the template folder");
@@ -193,7 +189,6 @@ fn keyed(
     for repo in repositories(scratch.path()) {
         lf_only(&repo);
     }
-    mark_fixtures(scratch.path());
     let size = tree_bytes(scratch.path());
     assert!(
         size <= MAX_TEMPLATE_BYTES,
@@ -213,22 +208,6 @@ fn keyed(
         );
     }
     ready
-}
-
-/// Marks every working repository under `dir` as the kit's fixture (`paddock_env::test_fixture`), where the mark is missing, so the
-/// worktree's test temp folder holding it is freed with the worktree. A bare repository has no `.git` folder and is not one that
-/// safe-remove looks at.
-///
-/// # Panics
-/// When a mark cannot be written (the template could not be freed later).
-#[allow(clippy::expect_used)]
-fn mark_fixtures(dir: &Path) {
-    // per-item: a file write, not a process start
-    for repo in repositories(dir) {
-        if repo.join(".git").is_dir() && !paddock_env::test_fixture::is_marked(&repo) {
-            paddock_env::test_fixture::mark(&repo).expect("cannot mark the fixture repository");
-        }
-    }
 }
 
 /// Makes the repository at `repo` (a working tree with `.git`, or a bare repository) check its files out with LF: appends
@@ -387,48 +366,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// Every working repository of a template carries the fixture mark (`paddock_env::test_fixture`), so `./dev worktree clean`
-    /// frees the worktree's test temp folder that holds it, and so does each test's copy. Landings kept those folders with "N commits
-    /// that are on no remote" (ab77ced8, 39cf86be, 2026-12-18).
-    #[test]
-    fn every_working_repository_of_a_template_and_of_its_copy_is_marked_as_a_fixture() {
-        let root = crate::tempdir();
-        let t = template_in(root.path(), "mark", "recipe", |s, _| {
-            for dir in ["work", "nested/clone"] {
-                std::fs::create_dir_all(s.join(dir)).unwrap();
-                let mut c = crate::TestCommand::new("git");
-                assert!(
-                    c.args(["init", "-q"])
-                        .arg(s.join(dir))
-                        .status()
-                        .expect("git init")
-                        .success()
-                );
-            }
-        });
-        for dir in ["work", "nested/clone"] {
-            assert!(
-                paddock_env::test_fixture::is_marked(&t.join(dir)),
-                "{dir} is not marked"
-            );
-        }
-        // A template built before the mark existed is marked when it is next reused.
-        std::fs::remove_file(t.join("work/.git").join(paddock_env::test_fixture::MARKER)).unwrap();
-        let again = template_in(root.path(), "mark", "recipe", |_, _| {
-            unreachable!("reused, not built")
-        });
-        assert!(
-            paddock_env::test_fixture::is_marked(&again.join("work")),
-            "a reused template is marked"
-        );
-        let copy = crate::tempdir();
-        copy_tree(&t, copy.path());
-        assert!(
-            paddock_env::test_fixture::is_marked(&copy.path().join("work")),
-            "the copy keeps the mark"
-        );
     }
 
     /// An input the recipe does not show: the old copy is reused with `template` (the bug), a changed input is a new template with

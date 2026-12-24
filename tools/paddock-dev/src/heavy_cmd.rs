@@ -73,7 +73,8 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
     let mut cmd = paddock_proc::command(program);
     cmd.args(args);
     // WP-1 (fseventsd churn): the run's `TMPDIR` is its worktree's folder on the dev volume; a failure to make it is said, never silent (ER-27).
-    let tmp = crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+    // The folder is this run's own and goes with it (roadmap 1116).
+    let tmp = crate::kept_folders::run_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
         eprintln!("::warning::dev throttle: {why}. Next: the run keeps this shell's TMPDIR; set PADDOCK_DEV_TARGETS or `git config paddock.worktreeRoot`.");
         None
     });
@@ -81,7 +82,7 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
         a.stall,
         &env,
         &|| crate::places::dev_targets(&cwd, &|k| env.get(k).cloned()).ok(),
-        tmp.as_deref(),
+        tmp.as_ref().map(crate::kept_folders::RunTmp::path),
     ) {
         cmd.env(k, v);
     }
@@ -91,7 +92,8 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
     let status = cmd
         .status()
         .map_err(|e| CliError::failure(format!("dev throttle: cannot start {program}: {e}")))?;
-    // The hold ends with the command (and before `exit`, which runs no destructors).
+    // The hold and the run's temp folder end with the command (and before `exit`, which runs no destructors).
+    drop(tmp);
     drop(built);
     if status.success() {
         return Ok(Report::new(json!({ "ok": true }), ""));
@@ -105,7 +107,7 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
     std::process::exit(code);
 }
 
-/// What `dev heavy` adds to heavy's environment: `TMPDIR` (the worktree's test temp folder, [`crate::kept_folders::test_tmp`]), `THROTTLE_STALL` from `--stall`, and `PADDOCK_DEV_TARGETS` (where heavy writes its run
+/// What `dev heavy` adds to heavy's environment: `TMPDIR` (the run's temp folder, [`crate::kept_folders::run_tmp`]), `THROTTLE_STALL` from `--stall`, and `PADDOCK_DEV_TARGETS` (where heavy writes its run
 /// logs, `<dev-targets>/runs`) from the one derivation, `places.rs`, unless the caller set it (ER-47: the caller's value wins).
 fn child_env(
     stall: Option<f64>,

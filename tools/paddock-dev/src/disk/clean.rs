@@ -10,14 +10,16 @@ use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use super::measure::folder_size;
 use super::record::{self, Kind};
-use super::scan::{Found, Sizes, context, discover, scan};
-use super::state::{State, inspect};
+use super::scan::{Found, Sizes, discover, scan};
+use super::state::{Context, State, inspect};
 use crate::safe_remove;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
-use std::path::Path;
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// `disk clean`'s arguments.
 #[derive(Args, Debug, Clone)]
@@ -96,14 +98,15 @@ fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) 
 }
 
 /// Brings the gen-check kept folders under their cap ([`crate::kept_folders::gen_check`]).
-fn cap_gen_check(s: &Settings, apply: bool, cap: Option<u64>, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
+fn cap_gen_check(
+    s: &Settings,
+    apply: bool,
+    cap: Option<u64>,
+    processes: &safe_remove::ProcessFolders,
+    note: &mut dyn FnMut(&str),
+) -> (serde_json::Value, String) {
     use crate::kept_folders::gen_check;
-    let out = gen_check::enforce(
-        &s.roots,
-        cap.unwrap_or(gen_check::CAP_BYTES),
-        !apply,
-        &crate::worktree::procs::process_folders(),
-    );
+    let out = gen_check::enforce(&s.roots, cap.unwrap_or(gen_check::CAP_BYTES), !apply, processes);
     let mut text = String::new();
     let verb = if apply { "removed" } else { "would remove" };
     for (p, bytes) in &out.removed {
@@ -144,6 +147,14 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
     run_with(a, env, note, &mut |_| {})
 }
 
+/// How the clean learns what running processes use: the current folders, and every open path (the slow one).
+pub struct Probes<'a> {
+    /// [`crate::worktree::procs::process_folders`].
+    pub processes: &'a dyn Fn() -> safe_remove::ProcessFolders,
+    /// [`crate::worktree::procs::open_paths`].
+    pub open: &'a dyn Fn() -> super::idle::OpenPaths,
+}
+
 /// [`run`] with a hook called for each folder after it was judged removable and before the removal is tried (tests change the
 /// folder there, to show that the judgement is made again).
 pub fn run_with(
@@ -152,10 +163,43 @@ pub fn run_with(
     note: &mut dyn FnMut(&str),
     before_remove: &mut dyn FnMut(&Path),
 ) -> Result<Report, CliError> {
+    let probes = Probes {
+        processes: &crate::worktree::procs::process_folders,
+        open: &crate::worktree::procs::open_paths,
+    };
+    run_probed(a, env, note, before_remove, &probes)
+}
+
+/// The end of one phase of the clean: how long it took (ER-27), and the start of the next.
+fn phase(name: &str, since: &mut Instant, note: &mut dyn FnMut(&str)) {
+    note(&format!("disk clean: phase {name} took {:.1} s", since.elapsed().as_secs_f64()));
+    *since = Instant::now();
+}
+
+fn context_of(s: &Settings, processes: &safe_remove::ProcessFolders) -> Context {
+    Context {
+        now: crate::worktree::note::now_secs(),
+        live_secs: s.live_secs,
+        process_folders: processes.as_ref().ok().cloned(),
+    }
+}
+
+/// [`run_with`] with the process probes given. The process list is read once for the whole pass and again only right before a
+/// removal: it was read once for every folder, about 1300 times in the 23.7 minutes of 23 December 2026.
+pub fn run_probed(
+    a: &CleanArgs,
+    env: &dyn Fn(&str) -> Option<String>,
+    note: &mut dyn FnMut(&str),
+    before_remove: &mut dyn FnMut(&Path),
+    probes: &Probes<'_>,
+) -> Result<Report, CliError> {
     let s = Settings::resolve(&a.common, env);
     s.located_roots()?;
     let index_path = s.index_file()?.to_path_buf();
-    if a.apply && context(&s, crate::worktree::note::now_secs()).process_folders.is_none() {
+    let seen = (probes.processes)();
+    let open_seen: OnceCell<super::idle::OpenPaths> = OnceCell::new();
+    let opened = || open_seen.get_or_init(|| (probes.open)()).clone();
+    if a.apply && seen.is_err() {
         return Err(
             CliError::refused("The processes' current folders cannot be read here, so whether a folder is in use is not known.").with_hint(
                 "Run `./dev disk clean --apply` on a machine where they can be read (Linux, macOS); `--dry-run` works everywhere.",
@@ -175,18 +219,24 @@ pub fn run_with(
     ));
     // User decision 380: the locks whose owner is proven gone are released first (the same checks as `./dev worktree clean`), so the
     // worktrees they held are folders this pass can judge; then the gen-check container is brought under its cap.
+    let mut since = Instant::now();
     let (released, released_text) = release_expired_locks(&s, a.apply, note);
     text.push_str(&released_text);
-    let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, note);
+    phase("release locks", &mut since, note);
+    let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, &seen, note);
     text.push_str(&capped_text);
-    for f in discover(&s) {
-        // The clock and the processes are read again for every folder: a long clean must not judge by what it saw minutes ago.
-        let ctx = context(&s, crate::worktree::note::now_secs());
+    phase("gen-check cap", &mut since, note);
+    let found = discover(&s);
+    // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
+    let mut gone: Vec<PathBuf> = Vec::new();
+    for f in &found {
+        // The clock is read for every folder; what may go is looked at again, afresh, right before its removal.
+        let ctx = context_of(&s, &seen);
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
         // An orphan build output (no owner record, cargo or node markers, idle seven days, open in no process): user decision 168.
         if f.record.is_none() && f.record_error.is_none() {
             let now = crate::worktree::note::now_secs();
-            if super::orphan::judge(&f.path, &s.roots, now, &crate::worktree::procs::open_paths).is_err() {
+            if super::orphan::judge(&f.path, &s.roots, now, &opened).is_err() {
                 continue;
             }
             let p = f.path.display().to_string();
@@ -219,7 +269,7 @@ pub fn run_with(
             }
             continue;
         }
-        if let Some(why) = refusal(&f, state) {
+        if let Some(why) = refusal(f, state) {
             // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line.
             if state.reclaimable() {
                 kept.push(json!({"path": f.path.display().to_string(), "reason": why}));
@@ -231,8 +281,9 @@ pub fn run_with(
         let (kind, owner) = f.record.as_ref().map_or(("", String::new()), |r| (r.kind.word(), r.owner.clone()));
         let result = if a.apply {
             before_remove(&f.path);
-            // Again, right before acting: state, processes and the clock afresh, then the shared check inside `remove`.
-            let ctx = context(&s, crate::worktree::note::now_secs());
+            // Again, right before acting: state, processes and the clock afresh, then the shared check inside `remove_with`.
+            let fresh = (probes.processes)();
+            let ctx = context_of(&s, &fresh);
             let again = inspect(&f.path, record::read(&f.path).ok().flatten().as_ref(), &ctx).state;
             if again.reclaimable() {
                 // The size is read before the folder goes.
@@ -240,7 +291,7 @@ pub fn run_with(
                     .remove(&p)
                     .map(|r| r.bytes)
                     .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-                safe_remove::remove(&f.path, &s.roots).map(|_| bytes)
+                safe_remove::remove_with(&f.path, &s.roots, fresh).map(|_| bytes)
             } else {
                 Err(format!("it became {} while cleaning", again.word()))
             }
@@ -249,8 +300,11 @@ pub fn run_with(
                 .remove(&p)
                 .map(|r| r.bytes)
                 .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-            safe_remove::check(&f.path, &s.roots).map(|_| bytes)
+            safe_remove::check_with(&f.path, &s.roots, seen.clone()).map(|_| bytes)
         };
+        if result.is_ok() {
+            gone.push(f.path.clone());
+        }
         match result {
             Ok(bytes) if !a.apply => {
                 text.push_str(&format!(
@@ -278,10 +332,15 @@ pub fn run_with(
             }
         }
     }
+    phase("folders", &mut since, note);
+    let idle = idle_build_output(a.apply, &s, &found, &gone, &mut cached, &seen, &opened, probes, before_remove, note);
+    text.push_str(&idle.text);
+    total += idle.bytes;
+    phase("idle build output", &mut since, note);
     text.push_str(&format!(
         "{} {} folder(s), {}\n",
         if a.apply { "Removed" } else { "Would remove" },
-        removed.len(),
+        removed.len() + idle.removed.len(),
         gib(total)
     ));
     // ER-24: the disk stays under 70% full. Said after a real clean (a dry run changes nothing), with the next step when it is not.
@@ -344,10 +403,118 @@ pub fn run_with(
         }
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
+    phase("temp folder", &mut since, note);
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released, "gen_check": capped}),
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released,
+               "gen_check": capped, "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
         text,
     ))
+}
+
+/// What the pass over idle worktrees did.
+#[derive(Default)]
+struct IdleOut {
+    removed: Vec<serde_json::Value>,
+    kept: Vec<serde_json::Value>,
+    bytes: u64,
+    text: String,
+}
+
+impl IdleOut {
+    fn keep(&mut self, path: &Path, why: &str, bytes: u64) {
+        let p = path.display().to_string();
+        self.text.push_str(&format!("keep {p} ({}, build output: {why})\n", gib(bytes)));
+        self.kept.push(json!({"path": p, "reason": why, "bytes": bytes}));
+    }
+}
+
+/// Removes (or names) the build output of idle worktrees ([`super::idle`]).
+#[allow(clippy::too_many_arguments)]
+fn idle_build_output(
+    apply: bool,
+    s: &Settings,
+    found: &[Found],
+    gone: &[PathBuf],
+    cached: &mut std::collections::HashMap<String, super::index::SizeRow>,
+    seen: &safe_remove::ProcessFolders,
+    opened: &dyn Fn() -> super::idle::OpenPaths,
+    probes: &Probes<'_>,
+    before_remove: &mut dyn FnMut(&Path),
+    note: &mut dyn FnMut(&str),
+) -> IdleOut {
+    use super::idle;
+    let mut out = IdleOut::default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let now = crate::worktree::note::now_secs();
+    let mut size = |p: &Path| {
+        cached
+            .remove(&p.display().to_string())
+            .map(|r| r.bytes)
+            .unwrap_or_else(|| folder_size(p, s.folder_timeout).bytes)
+    };
+    let staying = found.iter().filter(|f| !gone.contains(&f.path));
+    // per-item: one judgement per idle worktree (two git calls); sizes and removals per output (a handful each)
+    for (worktree, outputs) in idle::candidates(staying, now) {
+        let judged = idle::held(&worktree, seen, &opened()).and_then(|()| idle::regenerable(&worktree, &outputs));
+        let (may, stay) = match judged {
+            Ok(v) => v,
+            Err(why) => {
+                let bytes = outputs.iter().map(|o| size(o)).sum();
+                out.keep(&worktree, &why, bytes);
+                continue;
+            }
+        };
+        for (path, why) in stay {
+            let bytes = size(&path);
+            out.keep(&path, &why, bytes);
+        }
+        if may.is_empty() {
+            continue;
+        }
+        let sized: Vec<(PathBuf, u64)> = may
+            .into_iter()
+            .map(|p| {
+                let bytes = size(&p);
+                (p, bytes)
+            })
+            .collect();
+        // Again, right before acting: a build or a process that came meanwhile keeps the whole worktree's output.
+        let held_now = apply.then(|| {
+            before_remove(&worktree);
+            idle::idle_outputs(&worktree, crate::worktree::note::now_secs())
+                .ok_or_else(|| "it was written to while cleaning".to_string())
+                .and_then(|_| idle::claim(&worktree, &(probes.processes)(), &(probes.open)()))
+        });
+        // A landing or `ready-check` lane stays held until the end of this removal.
+        let _lane = match held_now.transpose() {
+            Ok(lane) => lane,
+            Err(why) => {
+                out.keep(&worktree, &why, sized.iter().map(|(_, b)| b).sum());
+                continue;
+            }
+        };
+        for (path, bytes) in sized {
+            let p = path.display().to_string();
+            if apply {
+                if let Err(e) = safe_remove::remove_under(&worktree, &path, home.as_deref()) {
+                    out.keep(&path, &e.to_string(), bytes);
+                    continue;
+                }
+                note(&format!(
+                    "disk clean: removed {p} ({}, build output of an idle worktree)",
+                    gib(bytes)
+                ));
+                out.text
+                    .push_str(&format!("removed {p} ({}, build output, idle 7+ days)\n", gib(bytes)));
+            } else {
+                out.text
+                    .push_str(&format!("would remove {p} ({}, build output, idle 7+ days)\n", gib(bytes)));
+            }
+            out.bytes += bytes;
+            out.removed.push(json!({"path": p, "bytes": bytes, "dry_run": !apply}));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

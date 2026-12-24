@@ -58,6 +58,22 @@ pub fn run(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -
     ))
 }
 
+/// `scratch-dir`: makes the worktree's agent scratch folder (owner record kind scratch, linked to the worktree) and prints its path,
+/// nothing else (roadmap 1683: agent notes and copies went to `<dev-targets>/runs`, which nothing ever removed them from).
+pub fn scratch(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+    let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("Cannot read the current folder: {e}.")))?;
+    let worktree = worktree_of(repo, &cwd)?;
+    let dir = dev_targets(repo, env)?
+        .join(crate::kept_folders::SCRATCH_CONTAINER)
+        .join(crate::kept_folders::worktree_key(&worktree));
+    crate::kept_folders::record_scratch(&dir, &worktree)
+        .map_err(|e| CliError::failure(e).with_hint("Check the dev-targets folder is writable."))?;
+    Ok(Report::new(
+        json!({"path": dir.display().to_string(), "worktree": key(&worktree)}),
+        dir.display().to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

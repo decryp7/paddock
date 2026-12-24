@@ -314,7 +314,132 @@ fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused()
     let deep = d.path().join("x".repeat(80));
     let deep_s = deep.to_string_lossy().into_owned();
     let env = |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| deep_s.clone());
-    let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
+    let err = run_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
     assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
     assert!(!deep.exists(), "a refused folder is not made");
+}
+
+fn dev_targets_env(dt: &Path) -> impl Fn(&str) -> Option<String> {
+    let dt = dt.to_string_lossy().into_owned();
+    move |k: &str| (k == "PADDOCK_DEV_TARGETS").then(|| dt.clone())
+}
+
+/// Roadmap 1116: each test run gets a folder of its own below the worktree's, with whatever the run left in it, and removes it at the
+/// end of the run (a `Drop`: success, failure and unwinding alike). The neighbour run's folder (the control) and the worktree's own
+/// folder stay.
+#[test]
+fn a_test_run_gets_its_own_temp_folder_and_removes_it_at_its_end() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let wt = dt.join("wt/alpha");
+    let a = run_tmp_capped(&wt, &env, usize::MAX).unwrap().expect("outside CI a folder is made");
+    let b = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
+    assert_ne!(a.path(), b.path(), "two runs of one worktree never share a folder");
+    let parent = test_tmp_folder(&dt, &wt);
+    assert_eq!(a.path().parent(), Some(parent.as_path()));
+    std::fs::create_dir_all(a.path().join("full-checkout-x/.git")).unwrap();
+    std::fs::write(a.path().join("full-checkout-x/blob"), vec![1u8; 4096]).unwrap();
+    let (pa, pb) = (a.path().to_path_buf(), b.path().to_path_buf());
+    drop(a);
+    assert!(!pa.exists(), "the run's folder is gone with the run");
+    assert!(pb.is_dir(), "control: the other run's folder stays");
+    assert!(
+        parent.is_dir() && matches!(record::read(&parent), Ok(Some(_))),
+        "the worktree's own folder and its owner record stay"
+    );
+    drop(b);
+    assert!(!pb.exists());
+}
+
+/// A run that never reached its end (killed, power loss) leaves a folder and its lock file; the next run of the worktree removes
+/// exactly that, and never the folder of a run that still holds its lock (the control).
+#[test]
+fn a_run_removes_the_leftover_of_a_run_that_is_gone_and_not_that_of_one_that_lives() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let wt = dt.join("wt/alpha");
+    let live = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
+    let parent = test_tmp_folder(&dt, &wt);
+    // What a killed run leaves: a folder with content and its lock file, and nobody holds the lock.
+    let dead = parent.join("rdead01");
+    std::fs::create_dir_all(dead.join("work")).unwrap();
+    std::fs::write(dead.join("work/x"), b"x").unwrap();
+    std::fs::write(parent.join("rdead01.lock"), b"").unwrap();
+    // A folder that is no run's (an older run's left-over, named otherwise) is the scheduled clean's, not this sweep's.
+    std::fs::create_dir_all(parent.join("full-checkout-old")).unwrap();
+    let next = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
+    assert!(
+        !dead.exists() && !parent.join("rdead01.lock").exists(),
+        "the dead run's folder and lock file are gone"
+    );
+    assert!(live.path().is_dir(), "control: a run that holds its lock keeps its folder");
+    assert!(
+        parent.join("full-checkout-old").is_dir(),
+        "a folder that is not a run's is not touched here"
+    );
+    drop(next);
+    drop(live);
+}
+
+/// A socket path is capped: the run's folder is judged against the cap, not the worktree's only.
+#[test]
+fn a_run_folder_over_the_socket_cap_is_refused_with_its_cause() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let e = run_tmp_capped(&dt.join("wt/alpha"), &env, 20).unwrap_err();
+    assert!(e.contains("104-byte"), "{e}");
+}
+
+/// In CI the runner's per-job `TMPDIR` is left alone.
+#[test]
+fn in_ci_no_run_folder_is_made() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = d.path().to_string_lossy().into_owned();
+    let env = |k: &str| match k {
+        "PADDOCK_DEV_TARGETS" => Some(dt.clone()),
+        "CI" => Some("true".to_string()),
+        _ => None,
+    };
+    assert!(run_tmp_capped(&d.path().join("wt/alpha"), &env, usize::MAX).unwrap().is_none());
+    assert!(!d.path().join("tt").exists());
+}
+
+/// A test's fixture repository lives inside the run's folder; a folder of its own for it would be left behind each time (1275 of the
+/// 1286 folders in `tt` on 2026-12-24 were these).
+#[test]
+fn a_worktree_inside_the_test_temp_container_gets_no_folder_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let fixture = dt.join("tt/0011aabb/r000001/.tmpX/checkout");
+    std::fs::create_dir_all(&fixture).unwrap();
+    assert!(run_tmp_capped(&fixture, &env, usize::MAX).unwrap().is_none());
+    assert_eq!(
+        std::fs::read_dir(dt.join("tt")).unwrap().count(),
+        1,
+        "nothing was added beside the run's own folder"
+    );
+    let real_one = run_tmp_capped(&dt.join("wt/alpha"), &env, usize::MAX).unwrap();
+    assert!(real_one.is_some(), "control: a worktree outside the container gets one");
+}
+
+/// A test that leaves a folder nobody may write must not keep the run's folder for ever.
+#[cfg(unix)]
+#[test]
+fn a_run_folder_is_removed_though_a_test_left_a_folder_without_write_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let env = dev_targets_env(&dt);
+    let run = run_tmp_capped(&dt.join("wt/alpha"), &env, usize::MAX).unwrap().unwrap();
+    let locked = run.path().join("checkout/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("x"), b"x").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let path = run.path().to_path_buf();
+    drop(run);
+    assert!(!path.exists());
 }

@@ -109,6 +109,11 @@ outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns on
 `git config paddock.worktreeRoot`; a new or moved machine needs only that. Run `./dev disk clean --apply` by hand any time; a finished clean
 moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targets folder any more.
 
+Beside merged and pushed folders with an owner record, a clean removes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
+linked worktree nothing has written in for 7 days, where git ignores them and tracks nothing in them, and no live lock, lane or process holds
+the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git
+repositories they hold. A dry run (the default) names each of them.
+
 ## Shared npm cache (`./dev deps`)
 
 `npm ci` and the `ui/dist` build are done once per content key, not once per worktree. `./dev deps install` gives the worktree its

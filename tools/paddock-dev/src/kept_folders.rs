@@ -25,6 +25,7 @@ use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
 use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
+use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -54,32 +55,59 @@ pub fn worktree_key(root: &Path) -> String {
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
 /// touched (its last use moves), so the folder keeps its creation time and owner.
 pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {
+    record_as(dir, Kind::Build, owner, worktree)
+}
+
+fn record_as(dir: &Path, kind: Kind, owner: &str, worktree: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     if matches!(record::read(dir), Ok(Some(_))) {
         record::touch(dir);
         return Ok(());
     }
-    let mut r = Record::new(Kind::Build, owner);
+    let mut r = Record::new(kind, owner);
     r.link = key(worktree);
     record::write(dir, &r)
 }
 
-/// The container under the dev-targets folder that holds each worktree's test temp folder ([`test_tmp`]). Short on purpose: a Unix
+/// Makes the agent scratch folder `dir` of `worktree` with its owner record ([`SCRATCH_OWNER`], kind scratch); an existing one is
+/// only touched.
+pub fn record_scratch(dir: &Path, worktree: &Path) -> Result<(), String> {
+    record_as(dir, Kind::Scratch, SCRATCH_OWNER, worktree)
+}
+
+/// The container under the dev-targets folder that holds each worktree's test temp folder ([`run_tmp`]). Short on purpose: a Unix
 /// socket path is capped at 104 bytes on macOS (`sun_path`), and .NET's diagnostic socket, `debrief-ipc`'s tests and others put theirs
 /// in `$TMPDIR` (`dotnet-diagnostic-<pid>-<time>-socket` is about 40 bytes). The first long folder
 /// (`<dev-targets>/test-tmp/<worktree name>-<hash>`) failed `debrief-ipc`'s `a_failing_step_after_making_the_folder_removes_it_again`
 /// and the .NET real-runtime test.
 pub const TEST_TMP_CONTAINER: &str = "tt";
 
-/// The owner recorded on a worktree's test temp folder. `safe_remove` reads it: inside such a folder a git repository the test kit
-/// marked as a fixture (`paddock_env::test_fixture`) is the kit's scratch, not anyone's work.
+/// The owner recorded on a worktree's test temp folder. `safe_remove` reads it: a folder with this owner is scratch by declaration
+/// (user decision of 23 December 2026, roadmap 1116), removable with no git proof whatever it holds.
 pub const TEST_TMP_OWNER: &str = "dev:test-tmp";
 
+/// The container under the dev-targets folder that holds each worktree's agent scratch folder (`./dev worktree scratch-dir`).
+pub const SCRATCH_CONTAINER: &str = "scratch";
+
+/// The owner recorded on a worktree's agent scratch folder: notes and source copies an agent makes (roadmap 1683; before it they
+/// went to `<dev-targets>/runs`, which has no owner and no eviction for them). Scratch by declaration, like [`TEST_TMP_OWNER`].
+pub const SCRATCH_OWNER: &str = "dev:agent-scratch";
+
+/// An agent scratch folder nothing was written in for this long is removed by `./dev disk clean`: the age the run logs beside it
+/// already have (14 days, decision 1676), read from its one owner.
+pub const SCRATCH_MAX_AGE: Duration = paddock_throttle::capture::MAX_AGE;
+
+/// Whether a folder of this owner is scratch by declaration: no git proof, judged by its own use and never by its worktree's git
+/// state (roadmap 1116).
+pub fn declared_scratch(owner: &str) -> bool {
+    owner == TEST_TMP_OWNER || owner == SCRATCH_OWNER
+}
+
 /// The longest test temp folder, in bytes, that leaves room for the longest socket name in `$TMPDIR` (about 40 bytes) under the
-/// 104-byte `sun_path` cap, a separator and the terminating NUL. A longer one is refused ([`test_tmp`] says so), never used.
+/// 104-byte `sun_path` cap, a separator and the terminating NUL. A longer one is refused ([`run_tmp`] says so), never used.
 pub const TEST_TMP_MAX_LEN: usize = 60;
 
-/// The test temp folder of `worktree`: `<dev-targets>/tt/<8 hex digits of the worktree key>` (pure; [`test_tmp`] makes it). Only the
+/// The test temp folder of `worktree`: `<dev-targets>/tt/<8 hex digits of the worktree key>` (pure; [`run_tmp`] makes it). Only the
 /// hash of [`worktree_key`] names it, to stay short; the owner record's `link` names the worktree, so a drop finds it.
 pub fn test_tmp_folder(dev_targets: &Path, worktree: &Path) -> PathBuf {
     let key = worktree_key(worktree);
@@ -93,21 +121,28 @@ fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
     set(PADDOCK_JOB_TEMP.name) || set("GITEA_ACTIONS") || set("CI")
 }
 
-/// The folder a test run started by `./dev throttle` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
-/// its own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
-/// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
-/// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).
-pub fn test_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
-    test_tmp_capped(worktree, env, TEST_TMP_MAX_LEN)
-}
-
-/// [`test_tmp`] with the folder's length cap given (a test's own folders are longer than a real dev-targets folder).
+/// The folder of `worktree` that holds its test runs' temp folders: `Ok(None)` in CI (a job keeps its own `TMPDIR`) and for a
+/// worktree that is itself inside the test temp container (a test's fixture repository: the run around it already gave it a folder,
+/// and a folder of its own would be left behind for every fixture; 1275 of 1286 folders were such, 2026-12-24), else the folder
+/// under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it with the worktree
+/// (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1). Longer than `max_len` is refused.
 fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_len: usize) -> Result<Option<PathBuf>, String> {
     if in_ci(env) {
         return Ok(None);
     }
     let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
+    let resolved = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
+    let container = targets.join(TEST_TMP_CONTAINER);
+    if container.is_dir() && resolved(worktree).starts_with(resolved(&container)) {
+        return Ok(None);
+    }
     let dir = test_tmp_folder(&targets, worktree);
+    within_cap(&dir, max_len)?;
+    record_owner(&dir, TEST_TMP_OWNER, worktree)?;
+    Ok(Some(dir))
+}
+
+fn within_cap(dir: &Path, max_len: usize) -> Result<(), String> {
     if dir.as_os_str().len() > max_len {
         return Err(format!(
             "the test temp folder {} is {} bytes, over the {max_len} that keep a socket path under macOS's 104-byte limit; \
@@ -116,8 +151,136 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
             dir.as_os_str().len()
         ));
     }
-    record_owner(&dir, TEST_TMP_OWNER, worktree)?;
-    Ok(Some(dir))
+    Ok(())
+}
+
+/// One test run's own temp folder, removed when it is dropped (success, failure and unwinding alike). Its lock file beside it is held
+/// for the folder's whole life, so a later run of the worktree can tell a run that was killed (its lock is free) from a live one.
+#[derive(Debug)]
+pub struct RunTmp {
+    dir: PathBuf,
+    lock: Option<InstanceLock>,
+}
+
+impl RunTmp {
+    /// The folder the run gets as `TMPDIR`.
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for RunTmp {
+    fn drop(&mut self) {
+        if let Err(why) = remove_run(&self.dir, self.lock.take()) {
+            eprintln!(
+                "::warning::the run's temp folder {} was not removed: {why}. Next: the next run of this worktree tries again.",
+                self.dir.display()
+            );
+        }
+    }
+}
+
+/// The lock file of the run folder `dir`.
+fn lock_of(dir: &Path) -> PathBuf {
+    dir.with_extension("lock")
+}
+
+/// Removes a run's folder and then its lock file; `lock` is released in between (Windows cannot delete a held file).
+fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), String> {
+    let parent = dir.parent().ok_or("it has no parent")?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let remove = |p: &Path| crate::safe_remove::remove_under(parent, p, home.as_deref());
+    if remove(dir).is_err() {
+        // A test that leaves a folder without write permission would keep the whole run folder.
+        make_writable(dir);
+        remove(dir).map_err(|e| e.to_string())?;
+    }
+    drop(lock);
+    remove(&lock_of(dir)).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Gives the owner every permission on each folder at or below `dir`; links are not followed.
+fn make_writable(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+        if !meta.is_dir() {
+            return;
+        }
+        let mut mode = meta.permissions();
+        mode.set_mode(mode.mode() | 0o700);
+        let _ = std::fs::set_permissions(dir, mode);
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            make_writable(&e.path());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// A run folder's name: `r` and six hex digits (short: it is part of every socket path in `TMPDIR`).
+fn is_run_name(name: &str) -> bool {
+    name.len() == 7 && name.starts_with('r') && name.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+}
+
+/// Removes what runs that were killed left under `parent`: each run folder whose lock nobody holds.
+fn sweep_runs(parent: &Path) {
+    let Ok(rd) = std::fs::read_dir(parent) else { return };
+    for lock_file in rd.flatten().map(|e| e.path()) {
+        let dir = lock_file.with_extension("");
+        let is_run =
+            lock_file.extension().is_some_and(|x| x == "lock") && dir.file_name().and_then(|n| n.to_str()).is_some_and(is_run_name);
+        if !is_run {
+            continue;
+        }
+        // per-item: one claim per run folder of this worktree (the live ones and the killed ones, a handful)
+        if let Ok(Claim::Acquired(lock)) = InstanceLock::claim(&lock_file)
+            && let Err(why) = remove_run(&dir, Some(lock))
+        {
+            eprintln!(
+                "::warning::the temp folder {} of a run that ended was not removed: {why}.",
+                dir.display()
+            );
+        }
+    }
+}
+
+/// The temp folder of one test run started by `./dev throttle` or the push gates in `worktree`, to hand it as `TMPDIR`: its own, below
+/// the worktree's folder ([`test_tmp_capped`] says when there is none), removed when the value is dropped (roadmap 1116). It first
+/// removes what killed runs of the worktree left.
+pub fn run_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<RunTmp>, String> {
+    run_tmp_capped(worktree, env, TEST_TMP_MAX_LEN)
+}
+
+/// [`run_tmp`] with the folder's length cap given (a test's own folders are longer than a real dev-targets folder).
+fn run_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_len: usize) -> Result<Option<RunTmp>, String> {
+    let Some(parent) = test_tmp_capped(worktree, env, max_len)? else {
+        return Ok(None);
+    };
+    sweep_runs(&parent);
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos())
+        ^ std::process::id().rotate_left(12);
+    for _ in 0..16 {
+        let n = seed.wrapping_add(MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_mul(0x9e37_79b9));
+        let dir = parent.join(format!("r{:06x}", n & 0x00ff_ffff));
+        within_cap(&dir, max_len)?;
+        // The lock is taken before the folder exists, so no sweep ever sees a live run's folder without its held lock.
+        let lock = match InstanceLock::claim(&lock_of(&dir)).map_err(|e| e.to_string())? {
+            Claim::Acquired(l) => Some(l),
+            Claim::Held => continue,
+            Claim::Unsupported => None,
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(Some(RunTmp { dir, lock })),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot make {}: {e}", dir.display())),
+        }
+    }
+    Err(format!("no free run folder name under {}", parent.display()))
 }
 
 /// One folder a drop removed (or would remove).

@@ -8,9 +8,10 @@
 //! - no process has its current folder at or below it;
 //! - every git repository or worktree at any depth below it (a `.git` file or folder) is clean (no modified or untracked
 //!   files), has no stash, has a remote, and has no commit that is on no remote; a linked worktree is also not locked and not
-//!   claimed by an agent. The one exception: inside a worktree's test temp folder (owner record
-//!   [`crate::kept_folders::TEST_TMP_OWNER`]), a repository the test kit marked as a fixture (`paddock_env::test_fixture`) is the
-//!   kit's scratch, rebuilt from its recipe, and needs no git proof (landings kept those folders with "N commits that are on no remote").
+//!   claimed by an agent. The one exception: a folder that is scratch by declaration ([`crate::kept_folders::declared_scratch`]:
+//!   a worktree's test temp folder and its agent scratch folder; roadmap 1116 and 1683) needs no git proof and the walk for
+//!   repositories is not made (landings and the scheduled clean kept 478 of them with "no remote branch" and "N commits that are
+//!   on no remote").
 //!
 //! [`remove_under`] (in `safe_remove/guard.rs`) is the lighter entry the CI host steps use for paths that are not recorded folders
 //! (a file, a link, a cache folder): strictly under an explicit root that is not a home folder, a drive root or a top-level
@@ -66,8 +67,8 @@ pub fn check_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> 
 /// [`check_with`] with the walk's limits given.
 pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
     let real = under_root(path, roots, home_dir().as_deref())?;
-    let test_tmp = match record::read(path) {
-        Ok(Some(r)) => r.owner == crate::kept_folders::TEST_TMP_OWNER,
+    let scratch = match record::read(path) {
+        Ok(Some(r)) => crate::kept_folders::declared_scratch(&r.owner),
         Ok(None) => return Err("it has no owner record".into()),
         Err(e) => return Err(format!("its owner record is unreadable ({e})")),
     };
@@ -75,11 +76,9 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
     if procs::any_inside(&folders, path) || procs::any_inside(&folders, &real) {
         return Err("a process has its current folder inside".into());
     }
-    let repos = find_repos(&real, limit, entries)?;
+    // Scratch by declaration: no walk, no git proof.
+    let repos = if scratch { Vec::new() } else { find_repos(&real, limit, entries)? };
     for r in &repos {
-        if test_tmp && paddock_env::test_fixture::is_marked(r) {
-            continue;
-        }
         repo_proof(r, &real)?;
     }
     let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());

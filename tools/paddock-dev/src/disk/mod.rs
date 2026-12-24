@@ -15,6 +15,7 @@ pub mod check;
 pub mod clean;
 pub mod config;
 pub mod grown;
+pub mod idle;
 pub mod index;
 pub mod measure;
 pub mod orphan;
