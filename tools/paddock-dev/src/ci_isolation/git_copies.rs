@@ -105,6 +105,7 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     let mine = ctx
         .get(declared::PADDOCK_GIT_PRIVATE.name)
         .map(|p| PathBuf::from(p.replace('\\', "/")));
+    let home = ctx.get("USERPROFILE").or_else(|| ctx.get("HOME")).map(PathBuf::from);
     let Ok(rd) = std::fs::read_dir(&root) else { return };
     let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
@@ -114,7 +115,7 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
         }
         let is_mine = mine.as_ref().is_some_and(|m| m == &d);
         if is_mine {
-            sweep_tmp(&d, io, now);
+            sweep_tmp(&d, home.as_deref(), io, now);
             continue;
         }
         let Some(used) = last_used(&d) else { continue };
@@ -129,8 +130,8 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
             ));
             continue;
         }
-        match std::fs::remove_dir_all(&gone) {
-            Ok(()) => io.say(format!(
+        match crate::safe_remove::remove_under(&root, &gone, home.as_deref()) {
+            Ok(_) => io.say(format!(
                 "git-private: removed the copy {} (not used for {UNUSED_DAYS} days)",
                 d.display()
             )),
@@ -143,8 +144,9 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     }
 }
 
-fn sweep_tmp(copy: &Path, io: &mut Sinks<'_>, now: SystemTime) {
-    let Ok(rd) = std::fs::read_dir(copy.join("tmp")) else { return };
+fn sweep_tmp(copy: &Path, home: Option<&Path>, io: &mut Sinks<'_>, now: SystemTime) {
+    let tmp = copy.join("tmp");
+    let Ok(rd) = std::fs::read_dir(&tmp) else { return };
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for e in entries {
@@ -152,13 +154,9 @@ fn sweep_tmp(copy: &Path, io: &mut Sinks<'_>, now: SystemTime) {
         if !older_than(newest(&e, now, &mut budget), now, TMP_DAYS) {
             continue;
         }
-        let r = match std::fs::symlink_metadata(&e) {
-            Ok(m) if m.is_dir() && !is_link(&m) => std::fs::remove_dir_all(&e),
-            Ok(_) => std::fs::remove_file(&e),
-            Err(_) => continue,
-        };
-        match r {
-            Ok(()) => io.say(format!("git-private: removed {} (older than {TMP_DAYS} days)", e.display())),
+        // A link is removed as a link, never followed.
+        match crate::safe_remove::remove_under(&tmp, &e, home) {
+            Ok(_) => io.say(format!("git-private: removed {} (older than {TMP_DAYS} days)", e.display())),
             Err(err) => io.say(format!("git-private: kept {} ({err})", e.display())),
         }
     }
@@ -373,7 +371,7 @@ mod tests {
         use std::process::Stdio;
 
         // <root>/mingw64/libexec/git-core
-        let exec = paddock_proc::command("git").arg("--exec-path").output().unwrap();
+        let exec = crate::git_env::git().arg("--exec-path").output().unwrap();
         let exec = PathBuf::from(String::from_utf8_lossy(&exec.stdout).trim());
         let installed = exec.ancestors().nth(3).expect("the Git root above --exec-path");
 
@@ -434,7 +432,7 @@ mod tests {
             !with_the_action,
             "the holder's table is not the expected one: {seen}"
         );
-        std::fs::remove_dir_all(&short).unwrap();
+        crate::safe_remove::remove_under(d.path(), &short, None).unwrap();
         let other = d.path().join("job-b-tmp");
         std::fs::create_dir(&other).unwrap();
         let out = bash(&other, "/usr/bin/cygpath -w /tmp").output().unwrap();

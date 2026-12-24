@@ -9,7 +9,7 @@
 # made under an exclusive lock into `<name>.part-<pid>`, checked by starting its bash and git, and renamed; it is never changed after
 # that, apart from its `used` file (the time of the last job that took it) and the entries of its `tmp`.
 #
-# The owner file `paddock-git-owner` of a copy is the one declaration of its format, read by tools/paddock-dev/src/git_private.rs:
+# The owner file `paddock-git-owner` of a copy is the one declaration of its format, read by tools/paddock-dev/src/ci_isolation/git_copies.rs:
 #   line 1: paddock-git-copy 1
 #   then lines key=value: key (the folder's name), git_version, installed (the Git it was copied from), made_utc.
 #
