@@ -236,7 +236,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         Vec::new()
     };
 
-    step.say("Archiving the paddock-proc and paddock-chromium unit tests");
+    step.say("Archiving the tests of paddock-proc, paddock-chromium and paddock-run");
     let Some(temp) = super::temp_folder(env) else {
         return step.fail(
             "no temp folder (TMPDIR, RUNNER_TEMP, TEMP or TMP) is set.",

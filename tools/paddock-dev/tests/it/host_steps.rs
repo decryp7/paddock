@@ -2357,7 +2357,8 @@ fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_ne
         "{seen:?}"
     );
     assert!(
-        seen.stdout.contains("Archiving the paddock-proc and paddock-chromium unit tests"),
+        seen.stdout
+            .contains("Archiving the tests of paddock-proc, paddock-chromium and paddock-run"),
         "{seen:?}"
     );
     assert!(seen.stdout.contains("nextest tests: nextest run --archive-file "), "{seen:?}");
