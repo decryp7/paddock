@@ -177,8 +177,7 @@ runs:
         if [ "${GRAPH_FILTER:-}" = true ] && [ -n "$FILTER" ]; then echo "::notice::nextest runs the graph's selection: $FILTER"; fi
         # True only when `nextest list` succeeded and listed no test: a list that failed (a build error) is not an empty selection,
         # the run after it fails visibly.
-        # probe-quiet: a failed `nextest list` is the else branch (not an empty selection) and the run after it fails visibly with the build error
-        empty_selection() { local listed; if listed=$("$dev" ci step --name "Tests, whether a half is empty" --kind compile -- cargo nextest list "$@" --message-format oneline 2>/dev/null); then [ -z "$listed" ]; else return 1; fi; }
+        empty_selection() { local listed; if listed=$("$dev" ci step --name "Tests, whether a half is empty" --kind compile -- cargo nextest list "$@" --message-format oneline); then [ -z "$listed" ]; else return 1; fi; }
         # The gates besides nextest; a rerun of failed tests skips them (they passed in the earlier run).
         gates=true; if [ "$TESTS_ONLY" = true ]; then gates=false; fi
         # last-packages: tested apart after the rest on Linux; a host leg leaves them out altogether.
