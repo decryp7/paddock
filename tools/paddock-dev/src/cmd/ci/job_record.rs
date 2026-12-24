@@ -17,5 +17,6 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let a = args.inner;
     Flow::Report(match a.command {
         ci_runs::job_record::JobRecordCommand::Write(w) => ci_runs::job_record::write(&w),
+        ci_runs::job_record::JobRecordCommand::Steps(s) => Ok(ci_runs::job_record::steps(&s)),
     })
 }

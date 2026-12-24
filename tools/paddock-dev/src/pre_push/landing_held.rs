@@ -3,7 +3,7 @@
 
 use super::train_split::{Ci, Landing, landing_with};
 use crate::ci_runs::nightly_hold::Hold;
-use crate::ci_runs::{SERVER, dispatch_guards, find_root, landing_verdict, verdict};
+use crate::ci_runs::{SERVER, find_root, landing_verdict, verdict};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
@@ -14,23 +14,18 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
     let landing = landing_from(
         verdict,
         &|run| crate::ci_runs::tested_apps(server, repo, workflow, run),
-        &|run| crate::ci_runs::bundles_cover(server, repo, workflow, run, sha, root),
         &|tested| crate::ci_runs::rule54::landing_state(server, repo, root, sha, tested),
     );
-    // A red nightly holds trains (user decision 359): report-only until its first green use is recorded (ER-41).
+    // A red nightly holds trains (user decision 359; blocking, decision 932 of 2026-12-23).
     let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
-    let register = std::fs::read_to_string(root.join(crate::registers::DISPATCH_GUARDS)).map_err(|e| e.to_string());
-    let mode = dispatch_guards::mode_of(register.as_deref().map_err(String::as_str), dispatch_guards::Guard::RedNightly);
-    with_nightly(landing, &hold, &mode, &mut |l| eprintln!("{l}"))
+    with_nightly(landing, &hold)
 }
 
 /// The CI verdict and rule 54 joined into a landing, with what reads the server and the repository given (so a test can hold each side):
-/// red refuses, anything not measured is not held, and green lands only when the counting run's bundles record settles the installers it
-/// owes (`bundles`, user decision 784 (e): a missing or unreadable record is not held) and rule 54 says it applies and holds, or does not apply.
+/// red refuses, anything not measured is not held, and green lands only when rule 54 says it applies and holds, or does not apply.
 pub fn landing_from(
     v: verdict::Verdict,
     tested_apps: &dyn Fn(u64) -> std::collections::BTreeSet<String>,
-    bundles: &dyn Fn(u64) -> Result<String, String>,
     rule54: &dyn Fn(&std::collections::BTreeSet<String>) -> crate::ci_runs::rule54::record::Rule54State,
 ) -> Landing {
     let mut tested = std::collections::BTreeSet::new();
@@ -38,13 +33,6 @@ pub fn landing_from(
         verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
             // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
             tested = tested_apps(run);
-            // The installers it owes are in its own record, for this commit: no record, no landing (user decision 784 (e)). Judged before
-            // rule 54, so no state exists where neither reads the demos.
-            match bundles(run) {
-                Ok(notice) if notice.is_empty() => {}
-                Ok(notice) => eprintln!("::notice::landing: {notice}"),
-                Err(why) => return Landing::NotHeld(format!("the installers: {why}")),
-            }
             Ci::Green
         }
         verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
@@ -54,27 +42,18 @@ pub fn landing_from(
     landing_with(&ci, &rule54(&tested))
 }
 
-/// The landing with the nightly hold applied (user decision 359). Report-only (ER-41): a hold that is not clear is one `::warning::` line
-/// and the landing is unchanged. Blocking: a red job with no fix branch refuses a landing the rest allows, and a nightly that could not be
-/// read (or none that ran with the rule) leaves it not held (ER-33); a refusal for another reason stays that refusal.
-pub fn with_nightly(landing: Landing, hold: &Hold, mode: &dispatch_guards::Mode, warn: &mut dyn FnMut(&str)) -> Landing {
+/// The landing with the nightly hold applied (user decision 359): a red job with no fix recorded refuses a landing the rest allows, and a
+/// nightly that could not be read (or none that ran with the rule) leaves it not held (ER-33); a refusal for another reason stays that
+/// refusal. Always blocking (decision 932 of 2026-12-23).
+pub fn with_nightly(landing: Landing, hold: &Hold) -> Landing {
     if matches!(hold, Hold::Clear(_)) {
         return landing;
     }
-    match mode {
-        dispatch_guards::Mode::ReportOnly(why) => {
-            warn(&format!(
-                "::warning::landing hold red-nightly (report-only, ER-41: {why}; it holds nothing yet) would hold: {}",
-                hold.line()
-            ));
-            landing
-        }
-        dispatch_guards::Mode::Blocking { .. } => match (landing, hold) {
-            (Landing::Refused(why), _) => Landing::Refused(why),
-            (_, Hold::Held { .. }) => Landing::Refused(hold.line()),
-            (Landing::Landable, _) => Landing::NotHeld(hold.line()),
-            (other, _) => other,
-        },
+    match (landing, hold) {
+        (Landing::Refused(why), _) => Landing::Refused(why),
+        (_, Hold::Held { .. }) => Landing::Refused(hold.line()),
+        (Landing::Landable, _) => Landing::NotHeld(hold.line()),
+        (other, _) => other,
     }
 }
 
@@ -123,7 +102,6 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
 mod tests {
     use super::*;
     use crate::ci_runs::rule54::record::Rule54State;
-    use dispatch_guards::Mode;
     use std::collections::BTreeSet;
 
     /// Review (decision 550): the verdict of CI is nearly the only evidence a landing has, so each way it can fail is pinned: mapping a
@@ -131,17 +109,16 @@ mod tests {
     #[test]
     fn a_landing_is_green_ci_and_rule_54_and_nothing_less() {
         let no_apps = |_: u64| BTreeSet::new();
-        let settled = |_: u64| Ok(String::new());
         let applies = |s: Rule54State| move |_: &BTreeSet<String>| s.clone();
         let green = || verdict::Verdict::Green { run: 7 };
         let (not_applicable, missing) = (
             applies(Rule54State::NotApplicable),
             applies(Rule54State::NotHeld("no record".into())),
         );
-        assert_eq!(landing_from(green(), &no_apps, &settled, &not_applicable), Landing::Landable);
+        assert_eq!(landing_from(green(), &no_apps, &not_applicable), Landing::Landable);
         let fix = verdict::Verdict::GreenWithFixItems { run: 7, items: Vec::new() };
         assert_eq!(
-            landing_from(fix, &no_apps, &settled, &not_applicable),
+            landing_from(fix, &no_apps, &not_applicable),
             Landing::Landable,
             "FLAKY in untouched code lands"
         );
@@ -149,7 +126,7 @@ mod tests {
             run: Some(7),
             reason: "job x failed".into(),
         };
-        assert!(matches!(landing_from(red, &no_apps, &settled, &not_applicable), Landing::Refused(w) if w.contains("job x failed")));
+        assert!(matches!(landing_from(red, &no_apps, &not_applicable), Landing::Refused(w) if w.contains("job x failed")));
         for v in [
             verdict::Verdict::NotMeasured("the run is cancelled".into()),
             verdict::Verdict::Red {
@@ -158,50 +135,17 @@ mod tests {
             },
         ] {
             assert!(
-                !matches!(landing_from(v, &no_apps, &settled, &not_applicable), Landing::Landable),
+                !matches!(landing_from(v, &no_apps, &not_applicable), Landing::Landable),
                 "never landable"
             );
         }
         assert!(matches!(
-            landing_from(verdict::Verdict::NotMeasured("x".into()), &no_apps, &settled, &not_applicable),
+            landing_from(verdict::Verdict::NotMeasured("x".into()), &no_apps, &not_applicable),
             Landing::NotHeld(_)
         ));
-        assert!(matches!(landing_from(green(), &no_apps, &settled, &missing), Landing::NotHeld(w) if w == "no record"));
+        assert!(matches!(landing_from(green(), &no_apps, &missing), Landing::NotHeld(w) if w == "no record"));
         let red54 = applies(Rule54State::Failed(vec!["shell-demo".into()]));
-        assert!(matches!(landing_from(green(), &no_apps, &settled, &red54), Landing::Refused(w) if w.contains("shell-demo")));
-    }
-
-    /// User decision 784 (e): the demos' installers are judged by the counting run's own bundles record. A record that is missing, for another
-    /// commit or without a leg of a due app leaves the landing not held, whatever rule 54 says; a red run stays refused (its reason is the
-    /// stronger answer), and the bundles are not even asked for it.
-    #[test]
-    fn a_landing_needs_the_counting_runs_bundles_record_to_settle_the_installers() {
-        let no_apps = |_: u64| BTreeSet::new();
-        let not_applicable = |_: &BTreeSet<String>| Rule54State::NotApplicable;
-        let green = || verdict::Verdict::Green { run: 7 };
-        let unsettled = |_: u64| Err("run 7: its scope line holds no bundles record, so it settles no installer".to_string());
-        match landing_from(green(), &no_apps, &unsettled, &not_applicable) {
-            Landing::NotHeld(why) => assert!(why.starts_with("the installers: ") && why.contains("no bundles record"), "{why}"),
-            other => panic!("{other:?}"),
-        }
-        // Positive control: the same run with a settled record lands.
-        let settled = |_: u64| Ok(String::new());
-        assert_eq!(landing_from(green(), &no_apps, &settled, &not_applicable), Landing::Landable);
-        // A nothing-wanted record lands too, and says so (the notice is printed, never silent): the landing is not blocked by a register
-        // that wants no installer, but the line shows it.
-        let says = |_: u64| Ok("no app is wanted built".to_string());
-        assert_eq!(landing_from(green(), &no_apps, &says, &not_applicable), Landing::Landable);
-        let asked = std::cell::Cell::new(false);
-        let spy = |_: u64| {
-            asked.set(true);
-            Err("never read".to_string())
-        };
-        let red = verdict::Verdict::Red {
-            run: Some(7),
-            reason: "job x failed".into(),
-        };
-        assert!(matches!(landing_from(red, &no_apps, &spy, &not_applicable), Landing::Refused(_)));
-        assert!(!asked.get(), "a red run is refused without reading its installers");
+        assert!(matches!(landing_from(green(), &no_apps, &red54), Landing::Refused(w) if w.contains("shell-demo")));
     }
 
     fn held() -> Hold {
@@ -215,16 +159,11 @@ mod tests {
         }
     }
 
-    fn blocking() -> Mode {
-        Mode::Blocking { first_green: 1 }
-    }
-
-    /// User decision 359: once blocking, a red nightly with a red job that has no fix branch refuses a landing the rest allows, and
+    /// User decision 359: a red nightly with a red job that has no fix branch refuses a landing the rest allows, and
     /// names the job, its first error and the commands that release it.
     #[test]
     fn a_red_nightly_with_an_unclaimed_job_refuses_the_landing_once_blocking() {
-        let mut lines = Vec::new();
-        match with_nightly(Landing::Landable, &held(), &blocking(), &mut |l| lines.push(l.to_string())) {
+        match with_nightly(Landing::Landable, &held()) {
             Landing::Refused(why) => {
                 assert!(
                     why.contains("run 10023") && why.contains("crate (windows-latest)") && why.contains("E0599"),
@@ -237,44 +176,24 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(lines.is_empty(), "{lines:?}");
         // Positive control: a clear hold changes nothing.
         let clear = Hold::Clear("green".into());
-        assert_eq!(with_nightly(Landing::Landable, &clear, &blocking(), &mut |_| {}), Landing::Landable);
-    }
-
-    /// Report-only (ER-41): the would-be hold is one warning line and the landing is what the rest says.
-    #[test]
-    fn report_only_warns_and_holds_nothing() {
-        let mut lines = Vec::new();
-        let mode = Mode::ReportOnly("no first green use is recorded".into());
-        assert_eq!(
-            with_nightly(Landing::Landable, &held(), &mode, &mut |l| lines.push(l.to_string())),
-            Landing::Landable
-        );
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with("::warning::landing hold red-nightly (report-only") && lines[0].contains("run 10023"),
-            "{lines:?}"
-        );
+        assert_eq!(with_nightly(Landing::Landable, &clear), Landing::Landable);
     }
 
     /// An unreadable nightly, or none since the rule landed, is not held once blocking (ER-33), never landable; another refusal stays.
     #[test]
     fn a_nightly_that_cannot_be_read_is_not_held_and_another_refusal_stays() {
         let unread = Hold::NotMeasured("the nightly runs on main cannot be read (HTTP 500)".into());
-        match with_nightly(Landing::Landable, &unread, &blocking(), &mut |_| {}) {
+        match with_nightly(Landing::Landable, &unread) {
             Landing::NotHeld(why) => assert!(why.contains("not measured") && why.contains("HTTP 500"), "{why}"),
             other => panic!("{other:?}"),
         }
         let red_ci = Landing::Refused("CI is red".into());
-        assert_eq!(with_nightly(red_ci.clone(), &held(), &blocking(), &mut |_| {}), red_ci);
+        assert_eq!(with_nightly(red_ci.clone(), &held()), red_ci);
         let not_held = Landing::NotHeld("slow rows unfinished".into());
-        assert_eq!(with_nightly(not_held.clone(), &unread, &blocking(), &mut |_| {}), not_held);
+        assert_eq!(with_nightly(not_held.clone(), &unread), not_held);
         // A red nightly refuses even a landing that is only not held yet: the refusal is the stronger answer.
-        assert!(matches!(
-            with_nightly(not_held, &held(), &blocking(), &mut |_| {}),
-            Landing::Refused(_)
-        ));
+        assert!(matches!(with_nightly(not_held, &held()), Landing::Refused(_)));
     }
 }

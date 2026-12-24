@@ -5,9 +5,8 @@
 //! The trigger, 2026-12-20: publish.yml ran `npm ci`, the Angular build and cargo's verify build in the job with the registry password and
 //! a git token that may push, and debrief.yml ran `npm ci` and an unpinned `npx --yes` in its release job. One bad package could have
 //! pushed to the repository or published one.
-//! Not read: a job without a `permissions` block and without such a secret (its token's rights are the server's default), and what a script of
-//! conformance/ does inside, an image a caller names (`${{ }}`), and that a downloaded artifact can replace a script: `UNPACKING` in
-//! `workflow_steps.rs` lists those places.
+//! Not read: a job without a `permissions` block (`job_permissions.rs` holds that there is none), and what a script of conformance/ does inside,
+//! an image a caller names (`${{ }}`), and that a downloaded artifact can replace a script: `UNPACKING` in `workflow_steps.rs` lists those places.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::workflow_steps::workflows;
 use std::collections::{BTreeMap, BTreeSet};
@@ -343,10 +342,9 @@ fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> 
     out
 }
 
-/// The text of the action a local `uses:` names.
-fn local_action(uses: &str) -> Option<String> {
-    let path = uses.strip_prefix("./.paddock/").or_else(|| uses.strip_prefix("./"))?;
-    std::fs::read_to_string(repo().join(path).join("action.yml")).ok()
+/// The shared action a `uses:` names.
+fn local_action(uses: &str) -> Option<&'static Yaml> {
+    crate::workflow_steps::actions().get(paddock_dev::ci_files::action_name(uses)?)
 }
 
 /// Names that decide which program a later command starts.
@@ -381,8 +379,7 @@ fn step_problems(s: &Yaml, above: &[&Yaml], depth: usize) -> Vec<String> {
             out.push("the checkout leaves the job's git token on disk".to_string());
         }
         if uses.starts_with('.') {
-            let inner: Option<Vec<String>> = local_action(uses).filter(|_| depth < 4).map(|t| {
-                let doc = &YamlLoader::load_from_str(&t).unwrap()[0];
+            let inner: Option<Vec<String>> = local_action(uses).filter(|_| depth < 4).map(|doc| {
                 let steps = doc["runs"]["steps"].as_vec().cloned().unwrap_or_default();
                 steps.iter().flat_map(|s| step_problems(s, &[], depth + 1)).collect()
             });
@@ -552,11 +549,26 @@ fn a_newer_pin_is_the_same_line_and_a_missing_pin_or_another_tool_is_not() {
     assert!(!same("curl 1.2.3.4/x", "curl 1.2.3.5/x"));
 }
 
-/// What may not grow: the places a list's text names, `file job` each once, and what they hold.
+/// What may not grow: the places a list's text names, `file job` each once, and what they hold, `contents` as the two rights Gitea reads in it.
 fn never_grows(text: &str) -> Vec<String> {
     let (problems, rights) = problems_and_rights(text);
     let places: BTreeSet<String> = problems.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
-    places.into_iter().chain(rights).collect()
+    let parts = rights.into_iter().flat_map(|r| match r.strip_suffix(": contents write") {
+        Some(place) => vec![format!("{place}: code write"), format!("{place}: releases write")],
+        None => vec![r],
+    });
+    places.into_iter().chain(parts).collect()
+}
+
+/// `contents` stands for `code` and `releases`: a place that keeps one of the two holds less.
+#[test]
+fn a_part_of_a_right_is_no_new_right() {
+    let of = |right: &str| never_grows(&format!("holds a.yml b: {right}\n"));
+    let grown = |from: &str, to: &str| of(to).into_iter().filter(|r| !of(from).contains(r)).count();
+    assert_eq!(grown("contents write", "releases write"), 0);
+    assert_eq!(grown("releases write", "contents write"), 1);
+    assert_eq!(grown("releases write", "code write"), 1);
+    assert_eq!(grown("releases write", "packages write"), 1);
 }
 
 /// The places against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as
@@ -736,8 +748,7 @@ fn secret_names(
             continue;
         };
         let given: BTreeSet<String> = env_names(&s["with"], inputs);
-        let doc = &YamlLoader::load_from_str(&action).unwrap()[0];
-        secret_names(doc["runs"]["steps"].as_vec().unwrap(), &[], &given, &names, out);
+        secret_names(action["runs"]["steps"].as_vec().unwrap(), &[], &given, &names, out);
     }
 }
 
@@ -945,14 +956,14 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
             "cargo install t",
         ),
         (
-            "shell-demo-release.yml",
-            "ls -la release",
+            "debrief.yml",
+            "cat artifacts/latest.json",
             "(cd ui; npm --silent install x)",
             "npm --silent install",
         ),
         (
-            "shell-demo-release.yml",
-            "ls -la release",
+            "debrief.yml",
+            "cat artifacts/latest.json",
             "find . -name x -exec npx y {} +",
             "npx y",
         ),
@@ -963,14 +974,7 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
         let found = problems(&yml.replacen(from, to, 1));
         assert!(found.iter().any(|(_, p)| p.contains(said)), "{file}: {to}: {found:?}");
     }
-    for file in [
-        "publish.yml",
-        "debrief.yml",
-        "app-release.yml",
-        "shell-demo-release.yml",
-        "workbench-demo-release.yml",
-        "throttle-release.yml",
-    ] {
+    for file in ["publish.yml", "debrief.yml", "app-release.yml", "throttle-release.yml"] {
         // Putting the token back on disk is seen.
         let without = all[file].replace("persist-credentials: false", "persist-credentials: true");
         assert!(problems(&without).iter().any(|(_, p)| p.contains("git token")), "{file}");

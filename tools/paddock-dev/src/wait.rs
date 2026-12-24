@@ -13,7 +13,7 @@
 //!   line of the log (exit code, seconds, ran or hung; user decision 422), read through throttle's own reader
 //!   (`paddock_throttle::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
 //! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed);
-//! - `--until <RFC 3339 time>`: until that clock time (the end of a quiet window), read through the clock port
+//! - `--until <RFC 3339 time>`: until that clock time (a time given in advance), read through the clock port
 //!   ([`Clock::now_unix`], user decision 358); a clock that cannot say the time is NOT MEASURED, never a pass.
 //!
 //! `--max <duration>` is required: the wait always ends, with an `::error::` line that names the cause and the next step.
@@ -1417,22 +1417,26 @@ impl CurlHttp {
     }
 }
 
+/// One curl for each url, all at once (a handful: the pages of one list); each keeps the shared retry layer of a single read.
+fn together<T: Send>(urls: &[String], read: impl Fn(&str) -> Result<T, String> + Sync) -> Vec<Result<T, String>> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = urls.iter().map(|u| s.spawn(|| read(u))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("a read of the server ended unexpectedly".into())))
+            .collect()
+    })
+}
+
 impl Http for CurlHttp {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
         CurlHttp::retrying().get_json(url, token)
     }
     fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
-        // One curl each, all at once (a handful: the pages of one list); each keeps the shared retry layer of a single read.
-        std::thread::scope(|s| {
-            let handles: Vec<_> = urls
-                .iter()
-                .map(|u| s.spawn(move || CurlHttp::retrying().get_json(u, token)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err("a read of the server ended unexpectedly".into())))
-                .collect()
-        })
+        together(urls, |u| CurlHttp::retrying().get_json(u, token))
+    }
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
+        together(urls, |u| CurlHttp::retrying().get_text(u, token))
     }
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         CurlHttp::retrying().get_text(url, token)
@@ -1472,7 +1476,7 @@ pub struct WaitArgs {
     /// Until this Gitea Actions run completes (the token is read from GITEA_TOKEN).
     #[arg(long, value_name = "ID")]
     ci_run: Option<u64>,
-    /// Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): the end of a quiet window.
+    /// Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): a time given in advance.
     #[arg(long, value_name = "TIME")]
     until: Option<String>,
     /// The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends.
@@ -3047,7 +3051,7 @@ mod tests {
         (r, String::from_utf8(log).unwrap())
     }
 
-    /// 2026-12-14T22:30:00Z in Unix seconds (the end of the nightly's quiet window).
+    /// 2026-12-14T22:30:00Z in Unix seconds (a time given in advance).
     const WINDOW_END: u64 = 1_797_287_400;
 
     #[test]

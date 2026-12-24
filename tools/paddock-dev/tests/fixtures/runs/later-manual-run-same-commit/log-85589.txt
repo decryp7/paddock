@@ -1,0 +1,293 @@
+2026-12-22T03:09:30.9336382Z Job: ui
+2026-12-22T03:09:32.6398358Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:10:29.7776746Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T03:10:29.7875808Z ::group::Run set -euo pipefail
+2026-12-22T03:10:29.9336396Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:10:29.9448608Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-22T03:10:30.0260113Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-22T03:10:30.6074776Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T03:10:30.7227289Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T03:10:31.0042403Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T03:10:31.1165065Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-22T03:10:31.3554004Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-22T03:10:31.5507171Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-22T03:10:31.7494165Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-22T03:10:31.9348986Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-22T03:10:33.5159164Z ::group::Run ./.gitea/actions/old-versions
+2026-12-22T03:10:33.5291125Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-22T03:10:34.2404182Z ::group::Run ./.gitea/actions/node-caches
+2026-12-22T03:10:34.2502303Z ::group::Run case "$REF" in
+2026-12-22T03:10:34.3231462Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T03:10:34.3609209Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-22T03:10:34.5725999Z ::group::Run # probe-quiet: no node answers `none`, which the cache key records
+2026-12-22T03:10:34.7290042Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-22T03:10:37.0631624Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-22T03:10:37.2969629Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-22T03:10:37.4533203Z ::group::Run npm ci
+2026-12-22T03:11:31.5881541Z ::group::Run ./dev ci run ui tokens
+2026-12-22T03:11:32.4282278Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/ui[39m
+2026-12-22T03:11:32.6928593Z  [32m✓[39m test/tokens/reduced-motion.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-22T03:11:32.8070084Z  [32m✓[39m test/tokens/icon-size.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+2026-12-22T03:11:33.0926362Z  [32m✓[39m test/limits/vitest-limits.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 143[2mms[22m[39m
+2026-12-22T03:11:33.1652369Z  [32m✓[39m test/tokens/accent-check.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-12-22T03:11:33.1947900Z  [32m✓[39m test/tokens/sunburst.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+2026-12-22T03:11:33.3333106Z  [32m✓[39m test/tokens/ring.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 87[2mms[22m[39m
+2026-12-22T03:11:33.4415525Z  [32m✓[39m test/tokens/tokens.spec.ts [2m([22m[2m387 tests[22m[2m)[22m[32m 134[2mms[22m[39m
+2026-12-22T03:11:34.1370830Z  [32m✓[39m test/tokens/controls.spec.ts [2m([22m[2m101 tests[22m[2m)[22m[32m 122[2mms[22m[39m
+2026-12-22T03:11:34.1490398Z [2m Test Files [22m [1m[32m8 passed[39m[22m[90m (8)[39m
+2026-12-22T03:11:34.2660355Z ::group::Run ./dev ci run ui lint
+2026-12-22T03:12:12.5429225Z ::group::Run ./dev ci run ui specs
+2026-12-22T03:12:41.7160789Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/ui[39m
+2026-12-22T03:12:55.2976084Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/layout-plan.spec.ts [2m([22m[2m39 tests[22m[2m)[22m[33m 379[2mms[22m[39m
+2026-12-22T03:12:58.1868681Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/feel/src/native-feel.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 857[2mms[22m[39m
+2026-12-22T03:12:58.2382321Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/src/theme/theme.spec.ts [2m([22m[2m28 tests[22m[2m)[22m[33m 768[2mms[22m[39m
+2026-12-22T03:12:58.2925791Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-layout.spec.ts [2m([22m[2m30 tests[22m[2m)[22m[33m 783[2mms[22m[39m
+2026-12-22T03:12:58.8760578Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/layout.spec.ts [2m([22m[2m51 tests[22m[2m)[22m[33m 3224[2mms[22m[39m
+2026-12-22T03:12:59.4485196Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/src/frame/frame.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 2026[2mms[22m[39m
+2026-12-22T03:13:00.1036755Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/storage/src/storage.spec.ts [2m([22m[2m26 tests[22m[2m)[22m[33m 334[2mms[22m[39m
+2026-12-22T03:13:00.1753306Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/src/workbench.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 448[2mms[22m[39m
+2026-12-22T03:13:00.1951984Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/widgets/src/grid-parts.spec.ts [2m([22m[2m25 tests[22m[2m)[22m[33m 597[2mms[22m[39m
+2026-12-22T03:13:00.3695541Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/files/src/files.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 1256[2mms[22m[39m
+2026-12-22T03:13:00.6350089Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/service/src/service.spec.ts [2m([22m[2m26 tests[22m[2m)[22m[33m 401[2mms[22m[39m
+2026-12-22T03:13:01.1999057Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/explorer/src/explorer.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 1874[2mms[22m[39m
+2026-12-22T03:13:01.2304764Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/setup/src/setup.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 409[2mms[22m[39m
+2026-12-22T03:13:01.2580585Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/channels/src/channels.spec.ts [2m([22m[2m33 tests[22m[2m)[22m[33m 441[2mms[22m[39m
+2026-12-22T03:13:01.2582370Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/stores.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 499[2mms[22m[39m
+2026-12-22T03:13:01.5545591Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/diagnostics/src/diagnostics.spec.ts [2m([22m[2m25 tests[22m[2m)[22m[33m 1264[2mms[22m[39m
+2026-12-22T03:13:01.6567822Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/chart/src/sunburst-layout.spec.ts [2m([22m[2m33 tests[22m[2m)[22m[33m 834[2mms[22m[39m
+2026-12-22T03:13:01.7602654Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/chart/src/sunburst.spec.ts [2m([22m[2m27 tests[22m[2m)[22m[33m 4076[2mms[22m[39m
+2026-12-22T03:13:01.7818463Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/components.spec.ts [2m([22m[2m44 tests[22m[2m)[22m[33m 1701[2mms[22m[39m
+2026-12-22T03:13:01.7945371Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/limits.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 861[2mms[22m[39m
+2026-12-22T03:13:02.0315914Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/mcp/src/mcp.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 104[2mms[22m[39m
+2026-12-22T03:13:02.1965658Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/backend.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 141[2mms[22m[39m
+2026-12-22T03:13:02.2995635Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/pitwall/src/pitwall.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[33m 417[2mms[22m[39m
+2026-12-22T03:13:02.7575353Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/testing/src/leaks.spec.ts [2m([22m[2m31 tests[22m[2m)[22m[32m 254[2mms[22m[39m
+2026-12-22T03:13:02.8586143Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/undo/src/activity.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[33m 323[2mms[22m[39m
+2026-12-22T03:13:02.9002102Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/assistant.store.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 459[2mms[22m[39m
+2026-12-22T03:13:03.3390472Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/table/src/model.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[32m 258[2mms[22m[39m
+2026-12-22T03:13:03.4149189Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/format/src/format.spec.ts [2m([22m[2m26 tests[22m[2m)[22m[32m 193[2mms[22m[39m
+2026-12-22T03:13:03.4652821Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/jobs.store.spec.ts [2m([22m[2m31 tests[22m[2m)[22m[33m 2205[2mms[22m[39m
+2026-12-22T03:13:03.5758088Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/chat-model.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 99[2mms[22m[39m
+2026-12-22T03:13:03.7203657Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/contributions/src/registry.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 210[2mms[22m[39m
+2026-12-22T03:13:03.8263536Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/forms/src/forms.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 1124[2mms[22m[39m
+2026-12-22T03:13:03.8346995Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/testing/src/testing.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 331[2mms[22m[39m
+2026-12-22T03:13:03.9058639Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/palette/src/palette.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 3580[2mms[22m[39m
+2026-12-22T03:13:04.1820424Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-geometry.spec.ts [2m([22m[2m36 tests[22m[2m)[22m[32m 43[2mms[22m[39m
+2026-12-22T03:13:04.3281232Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/parts.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 2460[2mms[22m[39m
+2026-12-22T03:13:04.4134014Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/notification-host.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 215[2mms[22m[39m
+2026-12-22T03:13:04.5205384Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-coverage.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[33m 3294[2mms[22m[39m
+2026-12-22T03:13:04.5485488Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/chart/src/options.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 88[2mms[22m[39m
+2026-12-22T03:13:04.6079738Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-placement.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 2708[2mms[22m[39m
+2026-12-22T03:13:04.7771061Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/store/src/read-retry.spec.ts [2m([22m[2m26 tests[22m[2m)[22m[33m 2739[2mms[22m[39m
+2026-12-22T03:13:04.8316628Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/contributions-lint.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 162[2mms[22m[39m
+2026-12-22T03:13:04.9936799Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-review2.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[33m 2629[2mms[22m[39m
+2026-12-22T03:13:05.1337884Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/job.spec.ts [2m([22m[2m27 tests[22m[2m)[22m[33m 924[2mms[22m[39m
+2026-12-22T03:13:05.7519802Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/backends.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+2026-12-22T03:13:05.8142889Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/dialog-harness.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 1984[2mms[22m[39m
+2026-12-22T03:13:05.8223792Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/panel-windows.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 115[2mms[22m[39m
+2026-12-22T03:13:05.8224257Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/ui.spec.ts [2m([22m[2m66 tests[22m[2m)[22m[33m 5285[2mms[22m[39m
+2026-12-22T03:13:05.8637096Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/layout-dialogs.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 3270[2mms[22m[39m
+2026-12-22T03:13:05.8655726Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/named-layouts.spec.ts [2m([22m[2m31 tests[22m[2m)[22m[33m 443[2mms[22m[39m
+2026-12-22T03:13:05.9785315Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/jobs-components.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 1100[2mms[22m[39m
+2026-12-22T03:13:06.0409796Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/chart.spec.ts [2m([22m[2m22 tests[22m[2m)[22m[32m 94[2mms[22m[39m
+2026-12-22T03:13:06.1450660Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/frame/src/frame.spec.ts [2m([22m[2m23 tests[22m[2m)[22m[33m 5269[2mms[22m[39m
+2026-12-22T03:13:06.2226068Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/sparkline.spec.ts [2m([22m[2m38 tests[22m[2m)[22m[33m 1381[2mms[22m[39m
+2026-12-22T03:13:06.2328804Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/composer.spec.ts [2m([22m[2m29 tests[22m[2m)[22m[33m 5291[2mms[22m[39m
+2026-12-22T03:13:06.2705555Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-dom.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 372[2mms[22m[39m
+2026-12-22T03:13:06.3626468Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/native-menu.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 123[2mms[22m[39m
+2026-12-22T03:13:06.3626801Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/components.spec.ts [2m([22m[2m33 tests[22m[2m)[22m[33m 5707[2mms[22m[39m
+2026-12-22T03:13:06.4974120Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/widgets/src/grid.spec.ts [2m([22m[2m56 tests[22m[2m)[22m[33m 11093[2mms[22m[39m
+2026-12-22T03:13:06.9131526Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/i18n/src/i18n.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 178[2mms[22m[39m
+2026-12-22T03:13:07.1181986Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/actions.spec.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 81[2mms[22m[39m
+2026-12-22T03:13:07.2691976Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/request-status-stores.spec.ts [2m([22m[2m48 tests[22m[2m)[22m[33m 4209[2mms[22m[39m
+2026-12-22T03:13:07.2959008Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/undo/src/undo.store.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 102[2mms[22m[39m
+2026-12-22T03:13:07.3641289Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/keymap.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 290[2mms[22m[39m
+2026-12-22T03:13:07.3660070Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/src/settings-model.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 88[2mms[22m[39m
+2026-12-22T03:13:07.3945501Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/ui-sync.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 375[2mms[22m[39m
+2026-12-22T03:13:07.3964478Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/live/src/live-feed.store.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 193[2mms[22m[39m
+2026-12-22T03:13:07.4110336Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/testing/src/counting-backend.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 88[2mms[22m[39m
+2026-12-22T03:13:07.6043601Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-features.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 5199[2mms[22m[39m
+2026-12-22T03:13:07.6657452Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/chart/src/chart.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 579[2mms[22m[39m
+2026-12-22T03:13:07.6661026Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/window/src/settings-close.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 1843[2mms[22m[39m
+2026-12-22T03:13:07.7013232Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/live/src/fold.spec.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 85[2mms[22m[39m
+2026-12-22T03:13:07.7078053Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/auto-hide.spec.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-12-22T03:13:07.7971652Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/about/src/about.spec.ts [2m([22m[2m35 tests[22m[2m)[22m[33m 6908[2mms[22m[39m
+2026-12-22T03:13:08.1046928Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/src/settings-backend.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 84[2mms[22m[39m
+2026-12-22T03:13:08.1119482Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/setup/page/src/setup-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 429[2mms[22m[39m
+2026-12-22T03:13:08.1706464Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/packs/src/packs.spec.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 124[2mms[22m[39m
+2026-12-22T03:13:08.2426286Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/src/manifest.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 244[2mms[22m[39m
+2026-12-22T03:13:08.2705557Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/in-page.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+2026-12-22T03:13:08.3280673Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/src/settings.store.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 488[2mms[22m[39m
+2026-12-22T03:13:08.3736799Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/pure.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 137[2mms[22m[39m
+2026-12-22T03:13:08.4056004Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/cause-codes.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 911[2mms[22m[39m
+2026-12-22T03:13:08.4546107Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/assistant.spec.ts [2m([22m[2m45 tests[22m[2m)[22m[33m 8201[2mms[22m[39m
+2026-12-22T03:13:08.4611859Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/registration-lint.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 116[2mms[22m[39m
+2026-12-22T03:13:08.4634982Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/markdown.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 84[2mms[22m[39m
+2026-12-22T03:13:08.5446152Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/sync-protocol.spec.ts [2m([22m[2m28 tests[22m[2m)[22m[32m 147[2mms[22m[39m
+2026-12-22T03:13:08.5666107Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/backend.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 98[2mms[22m[39m
+2026-12-22T03:13:08.6474756Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/float-cue.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 60[2mms[22m[39m
+2026-12-22T03:13:08.7180321Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/src/settings-appearance.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 815[2mms[22m[39m
+2026-12-22T03:13:08.7214912Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/provide-notify.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 285[2mms[22m[39m
+2026-12-22T03:13:08.8200901Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/keys.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 79[2mms[22m[39m
+2026-12-22T03:13:08.8867609Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/contract.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 178[2mms[22m[39m
+2026-12-22T03:13:08.8975490Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-target.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 76[2mms[22m[39m
+2026-12-22T03:13:08.9707375Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/table/src/middle-text.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 147[2mms[22m[39m
+2026-12-22T03:13:08.9946001Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/recovery.store.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1007[2mms[22m[39m
+2026-12-22T03:13:08.9955211Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/recovery-notice.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 509[2mms[22m[39m
+2026-12-22T03:13:09.0071491Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/template-classes.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 163[2mms[22m[39m
+2026-12-22T03:13:09.0238955Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/popout-title-bar.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 2475[2mms[22m[39m
+2026-12-22T03:13:09.0720111Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/contributions.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 77[2mms[22m[39m
+2026-12-22T03:13:09.1759278Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/wire.spec.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 53[2mms[22m[39m
+2026-12-22T03:13:09.2251513Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/src/call-timeout.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 85[2mms[22m[39m
+2026-12-22T03:13:09.2275674Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/panel-snapshot.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 513[2mms[22m[39m
+2026-12-22T03:13:09.3210411Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/recovery.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 95[2mms[22m[39m
+2026-12-22T03:13:09.3558488Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/live/src/stream-call.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 109[2mms[22m[39m
+2026-12-22T03:13:09.4353911Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/undo/src/undo-ui.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 2864[2mms[22m[39m
+2026-12-22T03:13:09.4432878Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/palette/src/pages-palette.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 191[2mms[22m[39m
+2026-12-22T03:13:09.4694544Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/menu-model.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 87[2mms[22m[39m
+2026-12-22T03:13:09.5427551Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/panel-menu.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 42[2mms[22m[39m
+2026-12-22T03:13:09.5664747Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-host.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 1291[2mms[22m[39m
+2026-12-22T03:13:09.6641201Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/packs/page/src/packs-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 711[2mms[22m[39m
+2026-12-22T03:13:09.7086265Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-store.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 37[2mms[22m[39m
+2026-12-22T03:13:09.7259002Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/palette/src/match.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+2026-12-22T03:13:09.7706083Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/app-menu.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 54[2mms[22m[39m
+2026-12-22T03:13:09.7728353Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/io.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 20[2mms[22m[39m
+2026-12-22T03:13:09.7886489Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/testing/src/frames.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 670[2mms[22m[39m
+2026-12-22T03:13:09.7919119Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-scenarios.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 52[2mms[22m[39m
+2026-12-22T03:13:09.8078233Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/quit.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 61[2mms[22m[39m
+2026-12-22T03:13:09.8103162Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/reference-apps.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 124[2mms[22m[39m
+2026-12-22T03:13:09.8266356Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/shell-testing.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 102[2mms[22m[39m
+2026-12-22T03:13:09.9279426Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/overrides.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 74[2mms[22m[39m
+2026-12-22T03:13:09.9279769Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/icons/src/icons.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 39[2mms[22m[39m
+2026-12-22T03:13:09.9309595Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/tab-drag-out.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 316[2mms[22m[39m
+2026-12-22T03:13:10.0417025Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/layout-store-extras.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 44[2mms[22m[39m
+2026-12-22T03:13:10.0717096Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/wire.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 41[2mms[22m[39m
+2026-12-22T03:13:10.0865036Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/reference-sources.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 368[2mms[22m[39m
+2026-12-22T03:13:10.0928629Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/drop-guides.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 92[2mms[22m[39m
+2026-12-22T03:13:10.1018545Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/retarget.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 113[2mms[22m[39m
+2026-12-22T03:13:10.1189507Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/ui-timeouts.spec.ts [2m([22m[2m25 tests[22m[2m)[22m[32m 40[2mms[22m[39m
+2026-12-22T03:13:10.1209873Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/icons/src/status.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 139[2mms[22m[39m
+2026-12-22T03:13:10.1413478Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/floating-move.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 30[2mms[22m[39m
+2026-12-22T03:13:10.2236256Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/model.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+2026-12-22T03:13:10.3236802Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/provide.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 190[2mms[22m[39m
+2026-12-22T03:13:10.3945544Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/patch.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 81[2mms[22m[39m
+2026-12-22T03:13:10.4779527Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/wire.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 110[2mms[22m[39m
+2026-12-22T03:13:10.4911278Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/tray-popover.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 218[2mms[22m[39m
+2026-12-22T03:13:10.5091317Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/reference-app.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 194[2mms[22m[39m
+2026-12-22T03:13:10.5330328Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/drag-out-cue.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 62[2mms[22m[39m
+2026-12-22T03:13:10.5457634Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 5730[2mms[22m[39m
+2026-12-22T03:13:10.9165773Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/testing/src/mock-calls.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 258[2mms[22m[39m
+2026-12-22T03:13:11.0496140Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/io.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 111[2mms[22m[39m
+2026-12-22T03:13:11.0529029Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/storage/page/src/storage-page.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 7207[2mms[22m[39m
+2026-12-22T03:13:11.0874260Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/dock-attach.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 601[2mms[22m[39m
+2026-12-22T03:13:11.0975836Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/channels/dialog/src/channel-secret-dialog.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 1344[2mms[22m[39m
+2026-12-22T03:13:11.1310727Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/window/src/settings-status.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 1152[2mms[22m[39m
+2026-12-22T03:13:11.1872900Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/route.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 57[2mms[22m[39m
+2026-12-22T03:13:11.2221460Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/src/command-error.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 47[2mms[22m[39m
+2026-12-22T03:13:11.2583755Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/retry.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 152[2mms[22m[39m
+2026-12-22T03:13:11.3835545Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/material/src/family-controls.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 74[2mms[22m[39m
+2026-12-22T03:13:11.5888257Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/table/src/action-tip.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 1187[2mms[22m[39m
+2026-12-22T03:13:11.6974894Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/ghost-session.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 108[2mms[22m[39m
+2026-12-22T03:13:11.7317673Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/schedule/src/schedule-model.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 199[2mms[22m[39m
+2026-12-22T03:13:11.7322126Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/submenus.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 97[2mms[22m[39m
+2026-12-22T03:13:11.8962948Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/states/src/needs-ai-card.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 482[2mms[22m[39m
+2026-12-22T03:13:11.9916151Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/menu/src/menu-view.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 4967[2mms[22m[39m
+2026-12-22T03:13:12.0127758Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/jobs-backend.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 94[2mms[22m[39m
+2026-12-22T03:13:12.1222770Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/contributions/src/define.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 89[2mms[22m[39m
+2026-12-22T03:13:12.2515112Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/schedule/src/time-value.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 682[2mms[22m[39m
+2026-12-22T03:13:12.2571596Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/src/plugin.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 65[2mms[22m[39m
+2026-12-22T03:13:12.4802733Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/tray-popover-footer.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 5683[2mms[22m[39m
+2026-12-22T03:13:12.4804929Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/confirm/dialog/src/confirm-dialog.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 1124[2mms[22m[39m
+2026-12-22T03:13:12.6533929Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/boot-errors.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-12-22T03:13:12.7094941Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/size-loop.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 24[2mms[22m[39m
+2026-12-22T03:13:12.7095359Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/src/item-result.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 134[2mms[22m[39m
+2026-12-22T03:13:12.7745198Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/src/backend-selection.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 155[2mms[22m[39m
+2026-12-22T03:13:12.8715100Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/view.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 637[2mms[22m[39m
+2026-12-22T03:13:12.9876431Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/reference-app.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 587[2mms[22m[39m
+2026-12-22T03:13:13.1485822Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/window-active.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 177[2mms[22m[39m
+2026-12-22T03:13:13.2073704Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/mcp/page/src/mcp-page.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 5882[2mms[22m[39m
+2026-12-22T03:13:13.2959873Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/prefs/src/prefs.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 148[2mms[22m[39m
+2026-12-22T03:13:13.3756845Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/view-area.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 71[2mms[22m[39m
+2026-12-22T03:13:13.4455851Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/live/src/bounded.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+2026-12-22T03:13:13.4855791Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/mcp/dialog/src/mcp-dialogs.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 5565[2mms[22m[39m
+2026-12-22T03:13:13.5454739Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/switcher.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 61[2mms[22m[39m
+2026-12-22T03:13:13.6551867Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/live/src/live-transport.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 73[2mms[22m[39m
+2026-12-22T03:13:13.7022990Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/chart.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 89[2mms[22m[39m
+2026-12-22T03:13:13.8045636Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/testing/src/until.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 125[2mms[22m[39m
+2026-12-22T03:13:13.8176303Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/src/dialog-commands.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 50[2mms[22m[39m
+2026-12-22T03:13:13.8223223Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/popout-shell.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 5786[2mms[22m[39m
+2026-12-22T03:13:13.8425365Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/i18n/page/src/language-page.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 2373[2mms[22m[39m
+2026-12-22T03:13:13.9456464Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/table/src/viewport-follows-size.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 196[2mms[22m[39m
+2026-12-22T03:13:13.9506243Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/schedule/src/keep-time.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 273[2mms[22m[39m
+2026-12-22T03:13:14.1605295Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/inputs.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+2026-12-22T03:13:14.2667675Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/job-follow.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 293[2mms[22m[39m
+2026-12-22T03:13:14.2756383Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/chrome.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 70[2mms[22m[39m
+2026-12-22T03:13:14.2756719Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/review1.spec.ts [2m([22m[2m26 tests[22m[2m)[22m[33m 15776[2mms[22m[39m
+2026-12-22T03:13:14.3947185Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/panel-tab.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 99[2mms[22m[39m
+2026-12-22T03:13:14.4218550Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/testing/src/workbench-testing.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 82[2mms[22m[39m
+2026-12-22T03:13:14.4281268Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/live/src/debounce.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 56[2mms[22m[39m
+2026-12-22T03:13:14.4477285Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/framed.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 441[2mms[22m[39m
+2026-12-22T03:13:14.4779605Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/notice-actions.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 62[2mms[22m[39m
+2026-12-22T03:13:14.4871700Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/storage/dialog/src/storage-confirm-dialog.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 475[2mms[22m[39m
+2026-12-22T03:13:14.5229125Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/store/src/request-status.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+2026-12-22T03:13:14.7795172Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/src/plugin.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+2026-12-22T03:13:14.8174887Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/group-actions.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-12-22T03:13:14.8191411Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/material/src/context-menu-keys.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 238[2mms[22m[39m
+2026-12-22T03:13:14.8272133Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/testing/src/status-glyphs.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 207[2mms[22m[39m
+2026-12-22T03:13:14.8322501Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/dialogs/src/kind.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 69[2mms[22m[39m
+2026-12-22T03:13:14.8611142Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/select/src/select.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 7433[2mms[22m[39m
+2026-12-22T03:13:14.8756090Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/assistant/src/rich-text.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 289[2mms[22m[39m
+2026-12-22T03:13:14.8756427Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/channels/dialog/src/channel-remove-dialog.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 1295[2mms[22m[39m
+2026-12-22T03:13:14.8818728Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/menu-placement.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+2026-12-22T03:13:14.8989365Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/src/lib/material-provider.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 42[2mms[22m[39m
+2026-12-22T03:13:14.9399184Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/platform/src/platform.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 20[2mms[22m[39m
+2026-12-22T03:13:15.0997566Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/ipc/testing/src/mock-options.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 79[2mms[22m[39m
+2026-12-22T03:13:15.1002741Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/settings/window/src/settings-ui.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 13241[2mms[22m[39m
+2026-12-22T03:13:15.2302835Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/contributions/src/keys.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+2026-12-22T03:13:15.2306707Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/schedule/src/schedule-editor.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 14409[2mms[22m[39m
+2026-12-22T03:13:15.2528237Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/notify/src/wire.types.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-12-22T03:13:15.2751379Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/startup/src/splash.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-12-22T03:13:15.3806402Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/store/src/track-load.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 98[2mms[22m[39m
+2026-12-22T03:13:15.4111880Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/popout-route.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 83[2mms[22m[39m
+2026-12-22T03:13:15.4235898Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/scroll/src/owned-scroll.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 111[2mms[22m[39m
+2026-12-22T03:13:15.4535866Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/view-kind.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+2026-12-22T03:13:15.4635589Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/jobs/src/jobs-config.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 88[2mms[22m[39m
+2026-12-22T03:13:15.4732418Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/src/toast-area.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 34[2mms[22m[39m
+2026-12-22T03:13:15.4855870Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/service/page/src/service-page.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 7379[2mms[22m[39m
+2026-12-22T03:13:15.5193621Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/dock/src/narrow-panel.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 52[2mms[22m[39m
+2026-12-22T03:13:15.5383477Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/panels/src/window-title.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 26[2mms[22m[39m
+2026-12-22T03:13:15.6972056Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/pages/src/pages.spec.ts [2m([22m[2m39 tests[22m[2m)[22m[33m 14974[2mms[22m[39m
+2026-12-22T03:13:16.0385943Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/workbench/testing/src/reference-dialogs.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 801[2mms[22m[39m
+2026-12-22T03:13:16.5571654Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/testing/src/reference-dialogs.spec.ts [2m([22m[2m26 tests[22m[2m)[22m[33m 6966[2mms[22m[39m
+2026-12-22T03:13:17.1399579Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/widgets/src/widgets.spec.ts [2m([22m[2m59 tests[22m[2m)[22m[33m 16436[2mms[22m[39m
+2026-12-22T03:13:18.3004309Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/shell/channels/page/src/channels-page.spec.ts [2m([22m[2m38 tests[22m[2m)[22m[33m 16531[2mms[22m[39m
+2026-12-22T03:13:21.5526585Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/view/src/view.spec.ts [2m([22m[2m68 tests[22m[2m)[22m[33m 22583[2mms[22m[39m
+2026-12-22T03:13:23.7025081Z  [32m✓[39m [30m[42m paddock-ui [49m[39m projects/paddock-ui/table/src/table.spec.ts [2m([22m[2m68 tests[22m[2m)[22m[33m 25179[2mms[22m[39m
+2026-12-22T03:13:23.7201464Z [2m Test Files [22m [1m[32m225 passed[39m[22m[90m (225)[39m
+2026-12-22T03:13:35.7426131Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/ui[39m
+2026-12-22T03:13:38.7157276Z  [32m✓[39m [30m[43m workbench-demo [49m[39m projects/workbench-demo/src/app/demo.contributions.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+2026-12-22T03:13:38.7276169Z [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+2026-12-22T03:13:39.3877626Z ::group::Run ./dev ci run ui scripts
+2026-12-22T03:13:59.5860886Z ::group::Run ./dev ci run ui build
+2026-12-22T03:14:46.2069382Z ::group::Run ./dev ci run ui i18n
+2026-12-22T03:14:50.5488789Z ::group::Run ./dev ci run ui build-e2e
+2026-12-22T03:14:55.8552479Z ::group::Run ./dev ci run ui shell-demo
+2026-12-22T03:15:19.9718572Z ::group::Run ./dev ci run ui workbench-demo
+2026-12-22T03:15:38.8733461Z ::group::Run ./dev ci run ui publish-dry-run
+2026-12-22T03:16:00.6968082Z ::group::Run ./dev ci run eslint tests
+2026-12-22T03:17:29.9312748Z ::group::Run ./dev ci run icons tests
+2026-12-22T03:17:30.1933603Z ::group::Run ./dev ci run icons installed
+2026-12-22T03:17:30.6241764Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T03:17:30.6374830Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-22T03:17:30.9205164Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-22T03:17:31.1576257Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T03:17:31.1743134Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T03:17:31.4535164Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:17:31.9885803Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T03:17:32.2145583Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T03:17:34.6851573Z Success - Post Angular build cache
+2026-12-22T03:17:35.8312895Z Success - Post npm download cache
+2026-12-22T03:17:35.8759708Z Success - Post ./.gitea/actions/node-caches
+2026-12-22T03:17:36.1031176Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T03:17:36.2206862Z Cleaning up container for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-12-22T03:17:37.0901016Z Job succeeded

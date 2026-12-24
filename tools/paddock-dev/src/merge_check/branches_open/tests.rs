@@ -78,7 +78,7 @@ struct Counted<'a> {
 }
 
 impl Source for Counted<'_> {
-    fn not_in_base(&self, base: &str) -> Result<String, String> {
+    fn not_in_base(&self, base: &str) -> Result<Vec<Listed>, String> {
         self.listed.set(self.listed.get() + 1);
         self.real.not_in_base(base)
     }
@@ -190,10 +190,7 @@ fn the_cutoff_offers_candidates_and_asks_keep_or_drop_for_stale_ones() {
 }
 
 #[test]
-fn the_listing_and_the_lock_note_are_read_by_their_parsers() {
-    let l = parse_listing("origin/a\tabc\t100\norigin\tdef\t5\norigin/HEAD\tx\t1\norigin/bad\tx\tnot-a-date\norigin/b\tghi\t200\n");
-    assert_eq!(l.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-    assert_eq!(l[1].date, 200);
+fn a_lock_note_without_an_owner_names_none() {
     let own = owners(
         "worktree /w\nHEAD abc\nbranch refs/heads/x\nlocked free text, no owner note\n\nworktree /v\nHEAD def\nbranch refs/heads/y\n",
     );

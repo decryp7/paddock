@@ -50,3 +50,18 @@ fn c112_a_folder_outside_git_has_nothing_to_check() {
 fn live_c112_tree_run_is_sound() {
     live_tree_sound("C112");
 }
+
+/// The same as C57's (ER-33): an unreadable index inside a checkout is `not measured`, never a clean run.
+#[test]
+fn c112_a_git_failure_inside_a_checkout_is_not_measured() {
+    use crate::check_c57::status_of;
+    let broken = crate::ported::tree_of(&[("a.md", "| a |\n| - |\n")]);
+    crate::ported::git(broken.path(), &["init", "-q"]);
+    crate::ported::git(broken.path(), &["add", "a.md"]);
+    std::fs::write(broken.path().join(".git/index"), b"not an index").unwrap();
+    assert_eq!(status_of("C112", broken.path()), "not measured");
+    let clean = crate::ported::tree_of(&[("a.md", "# A\n")]);
+    crate::ported::git(clean.path(), &["init", "-q"]);
+    crate::ported::git(clean.path(), &["add", "a.md"]);
+    assert_eq!(status_of("C112", clean.path()), "clean", "positive control");
+}

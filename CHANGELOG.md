@@ -4,6 +4,66 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
+
+- `./dev runs why <run>` explains one landing from the job times, logs and landing files that exist today: its phases, the chain of jobs that
+  set the run's length, with the kind of work in each, how long the last job waited for a slot, what is at stake, and what the test cache and a
+  stop at the first red job would have saved. What a log or a file does not hold is `not measured`, never 0.
+- `./dev runs why --last <n>` gives the same savings for the last landings, red runs counted, with mean, median and most; `--without <job>`
+  leaves jobs out, such as installers that no longer run in a landing. The jobs a stop cuts are put into the round after it and their
+  cost is taken off (where the next run was a full one, that round is rebuilt from the red run); a job that a later attempt only lists again counts once.
+- `paddock_cli::outcome::Measured`: a number, or the reason why there is none. It has no default and no conversion to a number; a sum with a gap
+  is the gap, and a mean leaves the gaps out and says how many it covers.
+
+### The record of the programs a CI step runs: its contract (ADR 0118, amendment of 2026-12-22; ADR 0131, both Proposed)
+
+- `paddock_throttle::programs`: the types of a step's record (`<folder>/<TraceId>/programs-<SpanId>.clef`, one file for each launcher) and of the
+  facts file, and a strict reader of a run. Another format version, an unknown key or a missing one is refused by name; a step with a missing
+  line, or a program without its start or end, is not whole.
+- `paddock_throttle::launch`: runs a command with its own output, exit code and signals, looks once a second at every program below it and writes
+  the step's record from a thread of its own. A helper of a good step goes on and is named; after a failure or a cancel everything is ended.
+  Whatever goes wrong with the record, the step runs. `./dev ci step --name <n> --kind <k> -- <command>` and each line of `./dev ci run` use it;
+  they record only with `DEVKIT_RECORD=1`. `job-record` uploads the record with the job's result.
+- `paddock_proc::Supervised`: `looker` (the whole tree with its processor time and memory), `peek`, `left_behind` and `let_go`.
+- `docs/runs.toml` with its one reader `runs/settings.rs`: what is recorded, the limits after which a silent or spinning program counts as hung
+  (30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin), and what each program is for.
+
+### `paddock-dev`: no quiet window for landings
+
+- A landing, rule 54 and the dispatch they send no longer wait for the nightly's window (decision 926 of 2026-12-23, replacing decisions 305 and 390): `paddock.landQuietWindow` is no longer read, `releaseProof.expectedMinutes` is removed, and the stop kind `held` and the step `quiet-window` are gone.
+
+### `@decryp7/paddock-ui`: the live feed and the assistant retry a failed read (ADR 0058, rollout step 3)
+
+- `withLiveFeed`: a failed listen or snapshot is tried again on its own (after 2 s, 4 s and 8 s, then every 15 s) while the error and its Retry
+  stay up. A pushed snapshot ends the error. Frames that arrive while in error start at most one read per 10 s instead of one per frame.
+  `disconnectLive()` also stops a load or a retry, and drops a frame that arrives while its listen still runs; a pending load or an error then
+  becomes `idle`. `resyncLive()` after a failed listen listens
+  again.
+- `AssistantStore`: a failed first load is tried again the same way, and at the next engine event. Questions, stops, approvals and deletes are
+  never repeated. A retry never replaces a conversation list that was refreshed after it began, and an event after the store is destroyed is
+  ignored.
+- `Reads` (from `/shell/store`) has `stop()`, for a store whose source the user disconnects.
+
+### The nightly tests no demo app (decision 907 of 2026-12-22)
+
+- `nightly_demos = false` in `docs/ci-active-apps.toml`: the nightly plans the foundation and the active apps only. The demos run in
+  `weekly-apps.yml` and in a landing that reaches them.
+
+### `paddock-dev`: `ci fix-items --weekly`, and a week in which nothing ran is not measured (decision 892 of 2026-12-22)
+
+- `./dev ci fix-items --weekly` finds this week's scheduled runs of `weekly-apps.yml` and `debrief.yml` itself and files one fix item per red
+  job; a run that gave way to a landing, or a schedule that did not start, is "not measured" (exit 6). `--nightly --run <id>` says the same of
+  the run it names and takes a scheduled `debrief.yml` run.
+- What such a run tested is read from the scope its plan jobs recorded and the jobs that scope expects (`ci_runs/tested.rs`), no longer from a list
+  of job names to leave out: a night that gave way (run 10165) reads as not measured and never clears the red night before it, and a weekly
+  run names each app it called and did not test.
+- Every text that says which run tests an inactive app reads it from the app's contract (`active_apps::tested_by`).
+- `docs/ci-active-apps.toml` takes the key `nightly_demos` (decision 907 of 2026-12-22): `false` takes the demos out of the nightly, missing or
+  `true` keeps them in it. The demos, the apps that declare installers, run in `weekly-apps.yml` and in a landing that reaches them; the
+  green-main guard reads the same setting at the run's commit.
+- The weekly calls of `ci.yml` no longer share one concurrency group.
+- `weekly-apps.yml` starts on Sunday at 20:30 (UTC+8).
+
 ### Publishing: no build or install beside the credentials
 - `./dev packages publish --publish` builds nothing: it uploads the npm packages that `publish.yml`'s gates job packed (the dry run's new
   `--pack`), refuses one with another name, version or npm setting (`publishConfig`), and uploads crates without cargo's verify build, which the gates job runs instead.
@@ -303,6 +363,16 @@ Conventional Commits; one semver tag for the whole repo.
   `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
   one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
   not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
+
+### `paddock-proc` (Windows): a process that ended while a handle to it is open is `Gone` (ER-21; nightly 9578, CI run 11747)
+- The process table is a snapshot: Windows keeps an ended process listed, and openable, while any handle to it is open (Microsoft Learn,
+  "Terminating a process"), and the snapshot can lag a process whose object is already signalled. `tree::presence`, `ProcessId::presence`,
+  `presence_near`, `recorded_presence` and so `has_ended`, `confirmed_running`, `may_be_alive` and `terminate` now settle the table's look
+  with the process object (`sys::object`: one `OpenProcess`; the start time and the zero-length wait are read from that same handle, so a pid
+  handed on cannot answer for another process). Signalled or no such pid is `Gone`; a refused open (access denied) is never `Gone`
+  (`ended_when_open_fails`: only "no such pid" is an end). `has_ended_by_handle` is the same read.
+- Pitcrew: `Probe::running_runner` no longer takes a listed process whose command line could not be read for a runner once it has ended.
+- Callers checked: the install stop of `paddock-service` and Throttle's `probe::exists` waited on or read the same look; both follow.
 
 ### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
 - New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`

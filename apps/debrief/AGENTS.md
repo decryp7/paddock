@@ -186,8 +186,6 @@ The app reads untrusted, possibly huge files and renders their content:
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of
   reading whole files; it saves context and cost.
-- Delegate mechanical or well-specified work (refactors with a precise spec, test scaffolding, docs) to cheaper models.
-  Keep architecture and review on the main model.
 - Share first (rule 42): check Paddock's crates and packages before writing anything an app copy would duplicate.
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
@@ -593,8 +591,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and calls `app-release.yml`
     with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS verify
     (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
-    tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` have no
-    `gates` input (their `gates` job always runs and `bundle` needs it), so (a3) does not apply to them.
+    tag, so a dispatch never ran them with `gates` on or off. The demo apps have no release workflow (23 December 2026).
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule

@@ -32,10 +32,9 @@ use std::path::Path;
 pub const OUTPUTS: [&str; 2] = ["selection", "partial"];
 
 /// The plan's project keys and the project ids they stand for.
-pub const PROJECT_KEYS: [(&str, &str); 9] = [
+pub const PROJECT_KEYS: [(&str, &str); 8] = [
     ("crates", "crates"),
     ("ui", "ui"),
-    ("eslint", "eslint"),
     ("conformance", "conformance"),
     ("c99", "c99"),
     ("tools", "tools"),

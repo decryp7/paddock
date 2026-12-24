@@ -151,10 +151,7 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
         .collect();
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
     assert!(!rust.contains(&"C07"), "C07 has a JavaScript module: {rust:?}");
-    assert!(
-        rust.contains(&"C139"),
-        "C139 has had no JavaScript module since 2026-12-11: {rust:?}"
-    );
+    assert!(rust.contains(&"C39"), "C39 has no JavaScript module: {rust:?}");
     let row = out[1]
         .1
         .lines()
@@ -266,7 +263,7 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     let contract = d.path().join(CONTRACT);
     let mut c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
     c["conformance"]["skip"]["C998"] = serde_json::json!("see docs/gates.toml [[not_gated]] C998");
-    c["conformance"]["strict"] = serde_json::json!(["C997", "C139"]);
+    c["conformance"]["strict"] = serde_json::json!(["C997", "C39"]);
     std::fs::write(&contract, serde_json::to_string_pretty(&c).unwrap() + "\n").unwrap();
     let out: std::collections::BTreeMap<_, _> = lists::generate(d.path(), &check::registry()).unwrap().into_iter().collect();
     let tooling: serde_json::Value = serde_json::from_str(&out[TOOLING]).unwrap();
@@ -286,7 +283,7 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     assert!(!skip.contains_key("C998") && skip.contains_key("C07"), "{skip:?}");
     assert_eq!(
         contract["conformance"]["strict"],
-        serde_json::json!(["C139"]),
+        serde_json::json!(["C39"]),
         "a strict id no host runs is dropped, a Rust check stays"
     );
 }
@@ -313,4 +310,28 @@ fn a_hand_edit_of_the_tooling_list_is_flagged() {
     lists::command_with(root.clone(), false, false).unwrap();
     assert!(!std::fs::read_to_string(&tooling).unwrap().contains("C998-gone"));
     assert!(lists::command(root, true).is_ok());
+}
+
+/// "Delete the check" (the five per-check tests that read the reservation folder by its path said it for five checks): every check of the
+/// registry has a reservation file, read once through the accessor of the folder `check new-id --reserve` writes. Positive control: an id
+/// nobody reserved is not found.
+#[test]
+fn every_registered_check_has_a_reservation_file() {
+    let names = paddock_dev::check_ids::reserved_file_names(&repo_root()).unwrap();
+    let missing: Vec<&str> = check::registry()
+        .iter()
+        .map(|c| c.id())
+        // Reservation files exist from C121 on (the older ids were taken before `check new-id --reserve`).
+        .filter(|id| id.trim_start_matches('C').parse::<u32>().is_ok_and(|n| n >= 121))
+        .filter(|id| {
+            !names
+                .iter()
+                .any(|n| n.starts_with(&format!("{id}-")) || n.starts_with(&format!("{id}.")))
+        })
+        .collect();
+    assert!(missing.is_empty(), "no reservation file in conformance/reserved for: {missing:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("C9999-")),
+        "the control: an id nobody reserved has no file"
+    );
 }

@@ -1,0 +1,51 @@
+2026-12-22T04:11:20.8091385Z Job: app
+2026-12-22T04:11:21.6161038Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T04:11:33.3389945Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T04:11:33.3530550Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T04:11:33.3653137Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-22T04:11:33.4560534Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-22T04:11:33.7743685Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T04:11:33.9057951Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T04:11:34.3975024Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-4ce2d3879991e793fe3eb49a02315ea675c14795"
+2026-12-22T04:11:34.5039127Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-22T04:11:34.8370361Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T04:11:34.8492667Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T04:11:35.0309206Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T04:11:35.0412654Z ::group::Run set -euo pipefail
+2026-12-22T04:11:35.1815578Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T04:11:35.2195892Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-22T04:11:35.4322672Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-22T04:11:35.5688913Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-22T04:11:35.7385957Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-22T04:11:35.9126923Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-22T04:11:37.2755333Z ::group::Run ./.gitea/actions/node-caches
+2026-12-22T04:11:37.2869700Z ::group::Run case "$REF" in
+2026-12-22T04:11:37.3564667Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T04:11:37.3968185Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-22T04:11:37.5927435Z ::group::Run # probe-quiet: no node answers `none`, which the cache key records
+2026-12-22T04:11:37.7398616Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-22T04:11:41.8592937Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-22T04:11:42.1676741Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-22T04:11:42.3163620Z ::group::Run npm ci
+2026-12-22T04:11:52.2331759Z ::group::Run ./.gitea/actions/app-gates
+2026-12-22T04:11:52.2520616Z ::group::Run ./dev ci run "$APP" prepare
+2026-12-22T04:11:59.8830253Z ::group::Run ./dev ci run "$APP" checks
+2026-12-22T04:12:00.4601839Z ::group::Run set -uo pipefail
+2026-12-22T04:12:51.7238642Z [32;1m    Starting[0m [1m28[0m tests across [1m6[0m binaries
+2026-12-22T04:12:51.9614906Z [32;1m     Summary[0m [   0.237s] [1m28[0m tests run: [1m28[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T04:12:54.7630440Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T04:12:54.7831779Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-22T04:12:55.0765565Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-22T04:12:55.3353527Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T04:12:55.3482372Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T04:12:55.5364584Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T04:12:55.5553973Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T04:12:55.7749536Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T04:12:56.3622851Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T04:12:56.6009348Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T04:12:58.5249121Z Success - Post Angular build cache
+2026-12-22T04:12:58.8264532Z Success - Post npm download cache
+2026-12-22T04:12:58.8745035Z Success - Post ./.gitea/actions/node-caches
+2026-12-22T04:12:59.1828933Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T04:12:59.1830652Z Cleaning up container for job app shell-demo (ubuntu-latest)
+2026-12-22T04:13:03.7627443Z Job succeeded

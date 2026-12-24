@@ -44,10 +44,13 @@ struct Fake {
     /// The (head, main) pairs where the head holds main.
     holds: Vec<(String, String)>,
     merge: Result<Merge, String>,
+    /// The one merge that the merge check refuses in the landing's own world (`None`: `merge_check` is the answer everywhere).
+    red_merge: Option<String>,
+    /// The answer of the merge check.
     merge_check: Result<(), String>,
-    /// The answer of the merge check of the branch's other merges (`merge_check_only`).
-    only_check: Result<(), String>,
-    /// The merges the head adds that main lacks (empty: there is none).
+    /// The merge commit `merge_main` made last.
+    made: Option<String>,
+    /// The merges the head adds that main lacks, beside the one made here (empty: there is none).
     main_merges: Vec<String>,
     /// The merges the merge check was asked about, in the order of its calls.
     checked: Vec<Vec<String>>,
@@ -82,8 +85,6 @@ struct Fake {
     round_due: Option<Due>,
     /// Whether the head differs from the red run's commit only by merges of main.
     only_main: bool,
-    /// What each look at the quiet window says (`Some`: inside it, why).
-    window: VecDeque<Result<Option<String>, String>>,
     /// The tools the steps ran since the last look (as the real ports name them).
     tools: Vec<String>,
     /// Whether each failed-only round ended green.
@@ -91,9 +92,16 @@ struct Fake {
     gates: Gates,
     rule54: Rule54,
     held: Held,
+    /// What the red-nightly hold says before CI is dispatched.
+    nightly: Held,
     remote: Option<String>,
     pushed: Option<String>,
     calls: Vec<String>,
+    /// What the preflight answers (`None`: the default, no lines) and the queues it was asked about.
+    preflight_answer: Option<Result<Vec<preflight::Line>, String>>,
+    preflight_asked: Vec<Vec<String>>,
+    /// What the landing record reads before a landing.
+    start: RecordStart,
 }
 
 impl Default for Fake {
@@ -121,8 +129,9 @@ impl Default for Fake {
                 (MERGED.into(), MAIN2.into()),
             ],
             merge: Ok(Merge::Made(MERGED.into())),
+            red_merge: None,
             merge_check: Ok(()),
-            only_check: Ok(()),
+            made: None,
             main_merges: Vec::new(),
             checked: Vec::new(),
             record: Some("records/head.json".into()),
@@ -144,15 +153,18 @@ impl Default for Fake {
             dispatch: Ok(9),
             round_due: None,
             only_main: false,
-            window: VecDeque::from([Ok(None)]),
             tools: Vec::new(),
             round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
             held: Held::Landable,
+            nightly: Held::Landable,
             remote: None,
             pushed: None,
             calls: Vec::new(),
+            preflight_answer: None,
+            preflight_asked: Vec::new(),
+            start: RecordStart::default(),
         }
     }
 }
@@ -184,6 +196,13 @@ impl Fake {
 }
 
 impl Ports for Fake {
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
+        self.preflight_asked.push(branches.to_vec());
+        self.preflight_answer.clone().unwrap_or_else(|| Ok(Vec::new()))
+    }
+    fn record_start(&mut self, _branch: &str) -> Result<RecordStart, String> {
+        Ok(self.start.clone())
+    }
     fn fetch(&mut self) -> Result<String, String> {
         self.log("fetch");
         Ok(next(&mut self.mains))
@@ -211,10 +230,14 @@ impl Ports for Fake {
         if self.world == "prep" && self.prep_panics {
             panic!("the preparation's merge panicked (a test)");
         }
-        match self.merge_by_main.iter().find(|(m, _)| m == main) {
+        let merged = match self.merge_by_main.iter().find(|(m, _)| m == main) {
             Some((_, r)) => r.clone(),
             None => self.merge.clone(),
+        };
+        if let Ok(Merge::Made(head)) = &merged {
+            self.made = Some(head.clone());
         }
+        merged
     }
     fn tree_tool_ready(&mut self, _: &str) -> Result<String, String> {
         self.log("tree-tool");
@@ -224,22 +247,22 @@ impl Ports for Fake {
         self.log("prerequisites");
         self.prerequisites.clone().map(|()| "worktree ready (eager)".into())
     }
-    fn merges_to_check(&mut self, _: &str, _: &str) -> Result<Vec<String>, String> {
+    fn merges_to_check(&mut self, head: &str, _: &str) -> Result<Vec<String>, String> {
         self.log("main-merge");
-        Ok(self.main_merges.clone())
+        let new = self.made.iter().filter(|m| *m == head && !self.main_merges.contains(m));
+        Ok(self.main_merges.iter().chain(new).cloned().collect())
     }
-    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
+    fn merge_check(&mut self, merges: &[String]) -> Result<(), String> {
         self.log("merge-check");
         self.checked.push(merges.to_vec());
-        self.only_check.clone()
+        match &self.red_merge {
+            Some(red) if self.world == "main" && merges.contains(red) => Err("rule N: a hunk dropped".into()),
+            _ => self.merge_check.clone(),
+        }
     }
     fn pass_record(&mut self, _: &str, _: &str) -> Result<Option<String>, String> {
         self.log("pass-record");
         Ok(self.record.clone())
-    }
-    fn merge_check(&mut self, _: &str) -> Result<(), String> {
-        self.log("merge-check");
-        self.merge_check.clone()
     }
     fn number_rules(&mut self, _: &str, head: &str) -> Result<Numbering, String> {
         self.log(format!("number-rules {}", &head[..1]));
@@ -308,10 +331,6 @@ impl Ports for Fake {
         self.log(format!("failed-first {branch}"));
         Ok(self.round_due.clone())
     }
-    fn quiet_window(&mut self) -> Result<Option<String>, String> {
-        self.log("window");
-        next(&mut self.window)
-    }
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
         self.log(format!("only-main {} {}", &from[..1], &to[..1]));
         Ok(self.only_main)
@@ -346,6 +365,10 @@ impl Ports for Fake {
         self.log(format!("landing-held {}", &head[..1]));
         self.tools.push("the merged tree's tool t1".into());
         self.held.clone()
+    }
+    fn nightly_hold(&mut self) -> Held {
+        self.log("nightly-hold".to_string());
+        self.nightly.clone()
     }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
         self.log(format!("push-main {}", &head[..1]));
@@ -452,6 +475,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
         [
             "fetch",
             "head fix/x",
+            "nightly-hold",
             "prepare fix/x b",
             "tree-tool",
             "prerequisites",
@@ -1189,88 +1213,47 @@ fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
     assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
 }
 
-/// A dispatch starts nothing inside the quiet window (default 20:15 to 22:30 UTC, 04:15 to 06:30 at UTC+8, around the nightly): the
-/// queue stops between branches, never in the middle of a landing, and says when to go on.
+/// Decision 932 of 2026-12-23: the red-nightly hold is read before CI is dispatched, so a branch that cannot land costs no run. A refusal
+/// stops the branch with the hold's own line and starts nothing; an unreadable hold stops it as not measured; a clear one goes on to
+/// the dispatch. Positive control: the clear hold is asked once and the dispatch follows it.
 #[test]
-fn inside_the_quiet_window_the_queue_stops_between_branches_never_mid_landing() {
-    let inside = || Ok(Some("it is 20:20 UTC, inside the quiet window 20:15 to 22:30 UTC".to_string()));
-    // Outside for the first branch, inside before the second: the first lands whole, the second is not started.
-    let mut f = Fake {
-        window: VecDeque::from([Ok(None), inside()]),
-        ..Fake::default()
+fn the_red_nightly_hold_is_read_before_ci_is_dispatched_and_a_refusal_starts_nothing() {
+    let run = |nightly: Held| {
+        let mut f = Fake {
+            nightly,
+            ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+            ..Fake::default()
+        };
+        let (mut ev, _) = events();
+        let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
+        (out, f.calls)
     };
-    let (mut ev, _) = events();
-    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
-    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "a"), "{out:?}");
-    assert_eq!(out.len(), 2, "{out:?}");
-    match &out[1] {
-        Ended::Stopped {
-            branch, step, kind, next, ..
-        } => {
-            assert_eq!((branch.as_str(), *step, *kind), ("b", Step::QuietWindow, StopKind::Held));
-            assert!(next.contains("after"), "{next}");
-        }
-        e => panic!("{e:?}"),
+    let (out, calls) = run(Held::Landable);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    let pos = |what: &str, calls: &[String]| calls.iter().position(|c| c.starts_with(what));
+    assert!(pos("nightly-hold", &calls) < pos("dispatch", &calls), "{calls:?}");
+    for (held, kind) in [
+        (Held::Refused("a red job has no fix".into()), StopKind::Refused),
+        (Held::NotHeld("no token".into()), StopKind::NotMeasured),
+    ] {
+        let (out, calls) = run(held);
+        assert_eq!(stopped_at(&out[0]), Some((Step::NightlyHold, kind)), "{out:?}");
+        assert!(pos("dispatch", &calls).is_none() && pos("prepare", &calls).is_none(), "{calls:?}");
     }
-    assert!(!has(&f, "head b"), "nothing of b was touched: {:?}", f.calls);
-    // Inside the window in the middle of a landing (before its dispatch): the landing goes on, and it is logged.
+}
+
+/// Decision 926 of 2026-12-23: a landing never waits for the nightly. No port reads a clock or a setting before its CI dispatch (the
+/// fake has none), so with no run of the head it dispatches one and lands whatever the hour.
+#[test]
+fn a_landing_with_no_run_of_its_head_dispatches_one_and_lands_with_no_clock_or_setting_asked() {
     let mut f = Fake {
-        window: VecDeque::from([Ok(None), inside()]),
         ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
         ..Fake::default()
     };
     let (mut ev, _) = events();
     let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
     assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
-    assert!(ev.lines().iter().any(|l| l.contains("mid-landing")), "logged");
-    // A window setting that cannot be read is not measured: nothing starts.
-    let mut f = Fake {
-        window: VecDeque::from([Err("paddock.landQuietWindow is \"x\"".to_string())]),
-        ..Fake::default()
-    };
-    let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
-    assert!(
-        matches!(
-            &out[0],
-            Ended::Stopped {
-                step: Step::QuietWindow,
-                kind: StopKind::NotMeasured,
-                ..
-            }
-        ),
-        "{out:?}"
-    );
-}
-
-#[test]
-fn the_quiet_window_setting_parses_wraps_midnight_and_holds_the_nightly() {
-    assert_eq!(parse_window(DEFAULT_QUIET_WINDOW_UTC), Ok((20 * 60 + 15, 22 * 60 + 30)));
-    assert_eq!(parse_window(" 23:30-01:00 "), Ok((23 * 60 + 30, 60)));
-    for bad in ["", "20:15", "25:00-01:00", "20:15-20:15", "a-b", "20:60-21:00"] {
-        assert!(parse_window(bad).is_err(), "{bad:?}");
-    }
-    let w = (20 * 60 + 15, 22 * 60 + 30);
-    assert!(window_refusal(w, 20 * 60 + 15).is_some_and(|t| t.contains("22:30 UTC")));
-    assert!(window_refusal(w, 22 * 60 + 29).is_some());
-    assert_eq!(window_refusal(w, 22 * 60 + 30), None);
-    assert_eq!(window_refusal(w, 20 * 60 + 14), None);
-    let wrap = (23 * 60 + 30, 60);
-    assert!(window_refusal(wrap, 10).is_some() && window_refusal(wrap, 23 * 60 + 45).is_some());
-    assert_eq!(window_refusal(wrap, 120), None);
-    // The nightly's cron (ER-62: UTC, read from the workflow) lies inside the default window.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join(".gitea/workflows/nightly.yml")).unwrap();
-    let doc = paddock_ci_config::yaml::parse(&text).unwrap();
-    let cron = doc
-        .get("on")
-        .and_then(|o| o.get("schedule"))
-        .and_then(|s| s.items().first())
-        .and_then(|i| i.get_text("cron"))
-        .expect("the nightly has one schedule");
-    let mut f = cron.split_whitespace();
-    let (minute, hour): (u32, u32) = (f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap());
-    let default = parse_window(DEFAULT_QUIET_WINDOW_UTC).unwrap();
-    assert!(window_refusal(default, hour * 60 + minute).is_some(), "cron {cron:?}");
+    assert!(has(&f, "dispatch a"), "{:?}", f.calls);
 }
 
 /// Decision 766 a: each step's end event names the tool binaries it ran, with whose they are and their hash, so a log shows which tool
@@ -1455,7 +1438,7 @@ fn a_changed_tool_keeps_the_prepared_merge_and_runs_only_its_push_check_again() 
 fn a_changed_tool_that_turns_the_merge_check_red_stops_the_branch_before_its_push_check() {
     let mut f = two_branches();
     f.tool_by_rev = vec![(MERGED.into(), "t2".into())];
-    f.only_check = Err("rule N: a hunk dropped".into());
+    f.red_merge = Some("f".repeat(40));
     let (out, _) = queue(&mut f);
     assert!(!matches!(&out[1], Ended::Landed { .. }), "{out:?}");
     let t = f.trace();
@@ -1914,7 +1897,7 @@ fn a_branch_that_holds_main_has_the_tool_and_prerequisites_made_before_its_rules
 fn a_branch_that_holds_main_has_its_newest_merge_of_main_checked_and_a_bad_one_stops_it() {
     let mut f = Fake {
         main_merges: vec![MERGED.into()],
-        only_check: Err("Hunks dropped".into()),
+        merge_check: Err("Hunks dropped".into()),
         ..Fake::default()
     };
     let e = land(&mut f);
@@ -1946,15 +1929,15 @@ fn a_branch_behind_main_has_its_older_merges_checked_too_and_a_red_one_stops_bef
     let mut f = Fake {
         mains: VecDeque::from([MAIN2.to_string()]),
         main_merges: vec![OLDER.into(), MERGED.into()],
-        only_check: Err("[whole-file] docs/gates.toml".into()),
+        merge_check: Err("[whole-file] docs/gates.toml".into()),
         ..Fake::default()
     };
     let e = land(&mut f);
     assert_eq!(stopped_at(&e), Some((Step::MergeCheck, StopKind::Red)), "{e:?}");
     assert_eq!(
         f.checked,
-        [vec![OLDER.to_string()]],
-        "the new merge is checked on its own, only the older one here: {:?}",
+        [vec![OLDER.to_string(), MERGED.to_string()]],
+        "the new merge and the older one, in one call: {:?}",
         f.calls
     );
     assert!(
@@ -1971,7 +1954,7 @@ fn a_branch_behind_main_has_its_older_merges_checked_too_and_a_red_one_stops_bef
         ..Fake::default()
     };
     land(&mut f);
-    assert_eq!(f.checked, [vec![OLDER.to_string()]]);
+    assert_eq!(f.checked, [vec![OLDER.to_string(), MERGED.to_string()]]);
     assert!(has(&f, "push-check"), "{:?}", f.calls);
 }
 
@@ -2186,4 +2169,176 @@ fn the_retry_hint_of_the_fix_items_step_is_the_landing_s_own_command_with_the_no
         .unwrap_or_else(|| panic!("{notes:?}"));
     let want = format!("`./dev {}`", real::fix_items_args(HEAD, 7, None).join(" "));
     assert!(hint.contains(&want) && hint.contains("--note"), "{hint}");
+}
+
+/// Decision 796: a queue of two or more is test-merged first, pairwise; the lines go to the events and the queue goes on whatever they say.
+#[test]
+fn a_queue_of_two_gets_its_preflight_lines_in_the_events_and_a_queue_of_one_gets_none() {
+    let mut f = Fake {
+        preflight_answer: Some(Ok(vec![
+            preflight::Line::Ok("a".into()),
+            preflight::Line::ConflictWith {
+                branch: "b".into(),
+                other: "a".into(),
+                paths: vec!["x.rs".into()],
+            },
+        ])),
+        ..Fake::default()
+    };
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (mut ev, console) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(f.preflight_asked, vec![vec!["a".to_string(), "b".to_string()]]);
+    let text = console.lock().unwrap().join("\n");
+    assert!(text.contains("preflight: a: ok"), "{text}");
+    assert!(text.contains("preflight: b: conflict with a: x.rs"), "{text}");
+    assert!(
+        text.contains("1 of 2 branch(es) conflict; nothing was pushed or dispatched"),
+        "{text}"
+    );
+    // A queue of one has no pair to test.
+    let mut one = Fake::default();
+    let (mut ev, _) = events();
+    land_queue(&mut one, &mut ev, &["a".to_string()], true);
+    assert!(one.preflight_asked.is_empty());
+}
+
+/// The preflight only informs: one that cannot run is one note and the landing goes on.
+#[test]
+fn a_preflight_that_cannot_run_is_one_note_and_the_queue_goes_on() {
+    let mut f = Fake {
+        preflight_answer: Some(Err("git merge-tree did not run".into())),
+        ..Fake::default()
+    };
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (mut ev, console) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(
+        console
+            .lock()
+            .unwrap()
+            .join("\n")
+            .contains("preflight: not measured: git merge-tree did not run")
+    );
+}
+
+fn records_in(path: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Decision 714: each branch that ends leaves a line with its hours, rounds and CI runs, a skipped one too.
+#[test]
+fn each_landing_and_each_skip_leaves_one_record_with_its_rounds_and_ci_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        merge: Ok(Merge::Conflict("a.rs".into())),
+        start: RecordStart {
+            head: HEAD.into(),
+            first_commit_at: Some("2026-12-01T00:00:00Z".into()),
+        },
+        ..Fake::default()
+    };
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert!(
+        matches!(&out[0], Ended::Skipped { .. }) && matches!(&out[1], Ended::Landed { .. }),
+        "{out:?}"
+    );
+    let recs = records_in(&path);
+    assert_eq!(recs.len(), 2, "{recs:?}");
+    assert_eq!(
+        (recs[0]["branch"].as_str(), recs[0]["outcome"].as_str()),
+        (Some("a"), Some("skipped"))
+    );
+    assert_eq!(
+        (recs[1]["branch"].as_str(), recs[1]["outcome"].as_str()),
+        (Some("b"), Some("landed"))
+    );
+    // The first branch was merged once and the landed one took one round; the counts come from the run, never guessed.
+    assert_eq!(recs[0]["rounds"], 1, "{}", recs[0]);
+    assert_eq!(recs[1]["rounds"], 1, "{}", recs[1]);
+    assert!(recs[1]["hours"].as_f64().unwrap() > 100.0, "{}", recs[1]);
+    assert_eq!(recs[1]["run"], 7, "{}", recs[1]);
+    // Nothing was dispatched for either: the skipped one never reached CI and the landed one reused a green run already there.
+    assert_eq!(recs[0]["ci_runs"], 0, "{}", recs[0]);
+    assert_eq!(recs[1]["ci_runs"], 0, "{}", recs[1]);
+}
+
+/// A landing with a failed-only round before its full run counts both CI runs (user decision 759 and 714).
+#[test]
+fn a_failed_only_round_and_the_full_run_are_two_ci_runs_in_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        ..Fake::default()
+    };
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let out = land_queue(&mut f, &mut ev, &["fix/x".to_string()], false);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    let recs = records_in(&path);
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    assert_eq!(recs[0]["ci_runs"], 2, "the failed-only round and the full run: {}", recs[0]);
+}
+
+/// The preflight is one traced step with a start and an end event (and so a duration), and its failure is `not measured`, never a stop.
+#[test]
+fn the_preflight_is_a_traced_step_that_ends_not_measured_when_it_fails() {
+    let (mut ev, _) = events();
+    let mut f = Fake {
+        preflight_answer: Some(Err("git merge-tree did not run".into())),
+        ..Fake::default()
+    };
+    land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], true);
+    let events: Vec<serde_json::Value> = ev.lines().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let of = |kind: &str| events.iter().find(|e| e["Step"] == "preflight" && e["Event"] == kind);
+    let (start, end) = (of("start").expect("a start event"), of("end").expect("an end event"));
+    assert_eq!(start["EventId"], end["EventId"], "one id for both");
+    assert_eq!(end["Outcome"], "not measured", "{end}");
+    assert_eq!(end["DurationMs"], 2000, "{end}");
+    assert!(end["Detail"].as_str().unwrap().contains("git merge-tree did not run"), "{end}");
+    assert!(
+        of("stop").is_none() && events.iter().all(|e| e["Event"] != "stop"),
+        "a failed preflight is no stop"
+    );
+}
+
+/// A dry run plans and records nothing.
+#[test]
+fn a_dry_run_writes_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("land-records.jsonl");
+    let (ev, _) = events();
+    let mut ev = ev.with_records(path.clone());
+    let mut f = Fake::default();
+    land_queue(&mut f, &mut ev, &["a".to_string()], true);
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_stale_base_warning_of_a_dispatch_is_found_in_its_output_for_the_console() {
+    let search = crate::ci_runs::green::BaseSearch {
+        base: None,
+        refused: vec![crate::ci_runs::green::Refusal {
+            sha: "a".repeat(40),
+            why: "run 7: red".into(),
+        }],
+    };
+    let warning = search.stale_warning().unwrap();
+    let output = format!("landing run: testing the diff\n{warning}\nrun 12\n");
+    assert_eq!(stale_base_lines(&output), vec![warning.as_str()]);
+    // Positive control: a dispatch whose base is main's newest prints none.
+    assert!(stale_base_lines("landing run: testing the diff from abc\nrun 12\n").is_empty());
 }

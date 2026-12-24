@@ -36,6 +36,7 @@ fn await_free_returns_at_once_on_a_free_lock() {
 fn await_free_fails_naming_what_it_waited_for_when_the_lock_stays_held() {
     await_free_within(
         "a real holder to be free",
+        // clock: expires — the lock stays held, so the wait runs out
         Duration::from_millis(30),
         || true,
     );
@@ -58,6 +59,7 @@ fn await_held_waits_for_the_lock_to_read_held() {
 fn await_held_fails_naming_what_it_waited_for_when_the_lock_stays_free() {
     await_held_within(
         "a lock nobody holds to be held",
+        // clock: expires — the lock stays free, so the wait runs out
         Duration::from_millis(30),
         || false,
     );

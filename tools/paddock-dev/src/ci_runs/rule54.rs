@@ -18,8 +18,7 @@
 //! is never deleted here: it is listed at the end and the user removes it.
 //!
 //! It runs inside the integrator's train sequence, which holds the train's CI reservation, so it does not wait on that reservation
-//! itself (user, 2026-12-05). It starts no dispatch in the quiet window of the nightly, nor one that would still run when it opens
-//! ([`window`], UTC), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
+//! itself (user, 2026-12-05). It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
 //! landing needs rule 54 green or accepted when it applies. What a pass must show is declared by each app ([`proof`]); the workflows,
 //! the register and the active apps are read at the train tip, never from the working checkout. A member branch (user decision 306)
 //! no longer runs this command: it runs one `ci.yml` trial with the apps it reaches switched on ([`member`]).
@@ -36,7 +35,6 @@ mod tests;
 mod tests_installers;
 #[cfg(test)]
 mod tests_review;
-pub mod window;
 
 pub use proof::Proof;
 pub use real::{active_tree, rerun_failed_jobs};
@@ -116,10 +114,11 @@ impl Phase {
     /// Why an app outside the phase is not built by a train, for the `skipped` line and the notes.
     pub fn why_not_built(&self) -> String {
         format!(
-            "phase {} (user decision {}): a train builds only {}; the product apps' release builds run in the nightly, and a tag still needs a full rule 54 on its commit",
+            "phase {} (user decision {}): a train builds only {}; a product app is tested by {} while it is inactive and by the nightly while it is active, and a tag still needs a full rule 54 on its commit",
             self.name,
             self.decision,
-            self.apps.iter().cloned().collect::<Vec<_>>().join(", ")
+            self.apps.iter().cloned().collect::<Vec<_>>().join(", "),
+            crate::active_apps::WEEKLY_RUN
         )
     }
 }
@@ -252,7 +251,11 @@ impl Register {
                 let name = v.as_str().filter(|n| *n == "foundation").ok_or_else(|| {
                     format!("{REGISTER}: `phase` is {v:?}, not \"foundation\" (the only phase; remove the key to ask the full rule 54)")
                 })?;
-                let apps: BTreeSet<String> = words(&t, "phase_apps", "the register", true)?.into_iter().collect();
+                // The key is required and may be empty: since the demos left CI, the phase asks rule 54 of no app.
+                if !t.contains_key("phase_apps") {
+                    return Err(format!("{REGISTER}: the register has no `phase_apps`"));
+                }
+                let apps: BTreeSet<String> = words(&t, "phase_apps", "the register", false)?.into_iter().collect();
                 let decision = t
                     .get("phase_decision")
                     .and_then(toml::Value::as_integer)
@@ -336,30 +339,11 @@ impl Register {
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
-    /// `release` less the apps the phase leaves to the nightly and the apps whose installers the counting `ci.yml` run builds
-    /// (`Target::bundled`, user decision 784 (e)): what a train's rule 54, a landing and a member's gate ask of.
+    /// `release` less the apps the phase leaves to the nightly: what a train's rule 54, a landing and a member's gate ask of.
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
-        let release: BTreeMap<String, Target> = release.into_iter().filter(|(_, t)| !t.bundled).collect();
         match &self.phase {
             None => release,
             Some(p) => release.into_iter().filter(|(a, _)| p.apps.contains(a)).collect(),
-        }
-    }
-
-    /// The apps whose installers the counting `ci.yml` run owes (user decision 784 (e)), among `capable` (the apps with a `bundle` block):
-    /// with the phase set its apps and the apps in release preparation, with none every capable app. The one reader of the wish (ER-22):
-    /// the planner writes the record for these, `landing-held` asks the record about the same set.
-    pub fn bundles_wanted(&self, capable: &BTreeSet<String>) -> BTreeSet<String> {
-        match &self.phase {
-            None => capable.clone(),
-            // The apps in release preparation come through `installers_planned`, the one reader of that list (ER-22).
-            Some(p) => p
-                .apps
-                .iter()
-                .cloned()
-                .chain(self.installers_planned("refs/heads/main"))
-                .filter(|a| capable.contains(a))
-                .collect(),
         }
     }
 }
@@ -416,9 +400,6 @@ pub struct Target {
     /// Whether the app's contract declares its own CI `workflow` (Debrief's `debrief.yml`): it has no app legs in `ci.yml`, so a
     /// `ci.yml` trial with it switched on can never show a leg of it.
     pub own_workflow: bool,
-    /// Whether the app's contract declares a `bundle` block: its installers are built by the counting `ci.yml` run's `bundle` job beside
-    /// the tests (rule 54, user decision 784 (e)), so no release workflow is dispatched for it and no record of one is asked of a landing.
-    pub bundled: bool,
 }
 
 impl Target {
@@ -469,6 +450,30 @@ impl Source for AtRev<'_> {
     }
 }
 
+/// The checkout at a folder.
+pub struct Checkout(pub std::path::PathBuf);
+
+impl Source for Checkout {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(self.0.join(path)) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
+    }
+
+    fn apps(&self) -> Result<Vec<String>, String> {
+        let folder = std::fs::read_dir(self.0.join("apps")).map_err(|e| format!("apps/: {e}"))?;
+        folder
+            .map(|e| Ok(e.map_err(|e| format!("apps/: {e}"))?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    fn describe(&self) -> String {
+        format!("the checkout {}", self.0.display())
+    }
+}
+
 /// The release workflow of each app, from the app's declared contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief's
 /// `debrief.yml`) or else the app's own `<app>-release.yml` (AGENTS.md, "Workflows are named after their app": an app whose gates
 /// fit one Linux job, or that is a leg of ci.yml, releases through it). An app with neither has no release workflow. The inputs it
@@ -503,26 +508,10 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
                 takes_bundles: t.takes_input("bundles"),
                 proof: Proof::parse(&contract, &app)?,
                 own_workflow: declared_own,
-                bundled: contract.get("bundle").is_some(),
                 app,
                 workflow,
             },
         );
-    }
-    Ok(out)
-}
-
-/// The apps of `src` that declare installers for the counting run: a `bundle` block in `apps/<app>/paddock.ci.json`.
-pub fn bundle_capable(src: &dyn Source) -> Result<BTreeSet<String>, String> {
-    let mut out = BTreeSet::new();
-    for app in src.apps()? {
-        let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
-            continue;
-        };
-        let contract = serde_json::from_str::<Value>(&text).map_err(|e| format!("apps/{app}/paddock.ci.json is not JSON: {e}"))?;
-        if contract.get("bundle").is_some() {
-            out.insert(app);
-        }
     }
     Ok(out)
 }
@@ -927,9 +916,6 @@ pub trait Ports {
     fn elapsed(&mut self) -> std::time::Duration;
     /// Reads the finished run.
     fn read(&mut self, run: u64) -> Result<RunRead, String>;
-    /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
-    /// cannot be read (nothing starts then). Asked before a dispatch; the dispatch and a rerun ask again right before their POST.
-    fn window(&mut self, expected: u32) -> Result<Option<String>, String>;
     /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the job `job` alone (Gitea's per-job
     /// rerun, which also reruns the jobs that need it and starts the next attempt, user decision 388), or every failed job (`None`).
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String>;
@@ -957,23 +943,10 @@ pub fn execute(
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    // Phase 1. per-item: one release run per reached app is the command's job; each dispatch asks the window right before it.
+    // Phase 1. per-item: one release run per reached app is the command's job.
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
-        match ports.window(t.proof.expected()) {
-            Ok(None) => {}
-            Ok(Some(why)) => {
-                row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}"));
-                rows.push(row);
-                continue;
-            }
-            Err(e) => {
-                row.verdict = Verdict::NotMeasured(format!("not dispatched: the local time could not be read ({e})"));
-                rows.push(row);
-                continue;
-            }
-        }
         let _ = writeln!(log, "rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow);
         match ports.dispatch(t, git_ref, gates && t.takes_gates) {
             Sent::Yes { run } => {
@@ -1424,10 +1397,6 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
-    // An app whose installers the counting `ci.yml` run builds is never dispatched here (user decision 784 (e)): its release workflow
-    // runs for a tag only, and a landing reads the counting run's bundles record instead of this command's.
-    let (bundled, reached): (BTreeSet<String>, BTreeSet<String>) =
-        reached.into_iter().partition(|app| release.get(app).is_some_and(|t| t.bundled));
     let (reached, phased_out) = if explicit {
         (reached, Vec::new())
     } else {
@@ -1435,12 +1404,6 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     };
     let (targets, mut skipped) = select(&reached, &release, &register);
     skipped.extend(phased_out);
-    skipped.extend(bundled.into_iter().map(|app| {
-        let why = String::from(
-            "its installers are built by the counting ci.yml run's `bundle` job beside the tests (rule 54, decision 784 (e)); nothing to dispatch here"
-        );
-        (app, why)
-    }));
     // The apps the tip's counting `ci.yml` run tested (read only when it could change the answer): their gates are that run's.
     let tested = if a.gates {
         BTreeSet::new()

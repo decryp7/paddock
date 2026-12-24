@@ -123,38 +123,38 @@ pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, Str
 }
 
 /// Decides for `workflow` on `sha`; `current` is the asking run's id (left out of the verdict); `before` is main's tip before this push
-/// (the push event's `before`, [`super::green::push_before`]). The basis is the verdict's: the declared scope once its producer is
-/// recorded, the old line before (ER-41).
+/// (the push event's `before`, [`super::green::push_before`]). The basis is the verdict's: the declared scope of the run (decision 932 of 2026-12-23: no
+/// register of first runs, no old line).
 pub fn decide(client: &mut Client, workflow: &str, sha: &str, current: Option<u64>, before: Option<&str>) -> Reuse {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    decide_with(client, workflow, sha, current, verdict::scope_decisive(workflow), &root, before)
+    decide_with(client, workflow, sha, current, &root, before)
 }
 
-/// [`decide`] with the basis and the checkout given. The push's base is searched on main's own line ([`super::green::main_line`]): a
+/// [`decide`] with the checkout given. The push's base is searched on main's own line ([`super::green::main_line`]): a
 /// train lands by fast-forward, so the first-parent line of `sha` is the train's and never holds main's previous tips.
 pub fn decide_with(
     client: &mut Client,
     workflow: &str,
     sha: &str,
     current: Option<u64>,
-    scope: bool,
     root: &std::path::Path,
     before: Option<&str>,
 ) -> Reuse {
+    let mut runs: Option<super::green::Runs> = None;
     decide_with_touched(
         client,
         workflow,
         sha,
         current,
-        scope,
         &mut |tips| super::green::main_line(root, sha, false, before, tips),
-        // The pushed commit is graded as the landing it was; the candidates of the push's own base are not (the planner reads them so).
+        // The pushed commit and the candidates of its base are graded as the landings they were, the measure the planner's search takes
+        // (decision 884 of 2026-12-22): both sides must name the same base.
         &mut |c, s| {
-            if s == sha {
-                super::green::landing_touched_in(c, workflow, root, s, scope)
-            } else {
-                super::green::touched_in(c, workflow, root, s, scope, None)
+            // The run list is read once for every candidate, so the decisions of one commit are made once for the whole push.
+            if runs.is_none() {
+                runs = super::green::Runs::read(c, workflow).ok();
             }
+            super::green::landing_touched_with(c, runs.as_ref()?, root, s)
         },
         &mut |from, base| super::green::diff_covers(root, from, base, sha),
     )
@@ -168,25 +168,27 @@ pub fn decide_with_touched(
     workflow: &str,
     sha: &str,
     current: Option<u64>,
-    scope: bool,
     first_parent: &mut dyn FnMut(&[String]) -> Vec<String>,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<super::green::Touched>,
     covers: &mut dyn FnMut(&str, &str) -> bool,
 ) -> Reuse {
     // A landing run that ran exactly its own diff's narrowed selection is reused only when its diff covers this push's: its need was
-    // diffed from this push's own base, the last complete green commit of main before it (review round 2 P1-A), or from an older
+    // diffed from this push's own base, main's newest base before it (a complete green run or a green landing run of its own diff,
+    // `green::find_landing_base_in`), or from an older
     // commit whose diff holds every file the push's does. Never a run that tested less than the push.
-    let (v, landing_base) = verdict::landing_verdict_with(client, workflow, sha, current, scope, touched);
+    let (v, landing_base) = verdict::landing_verdict_with(client, workflow, sha, current, touched);
     if let Some(from) = landing_base {
         let push_base = super::green::Runs::read(client, workflow).map(|runs| {
             let chain = first_parent(&runs.main_tips());
-            super::green::find_base_in(client, &runs, &chain, scope, &mut |c, _, s| touched(c, s)).map(|b| b.sha)
+            super::green::find_landing_base_in(client, &runs, &chain, &mut |c, _, s| touched(c, s))
+                .base
+                .map(|b| b.sha)
         });
         match push_base {
             Ok(Some(b)) if b == from || covers(&from, &b) => {}
             Ok(b) => {
                 return Reuse::Run(format!(
-                    "the landing run tested the diff from {from}, this push's diff is from {} (the last complete green commit of main) and the landing's does not cover it: it runs its own",
+                    "the landing run tested the diff from {from}, this push's diff is from {} (main's newest base: a complete run, or a landing run of its own diff) and the landing's does not cover it: it runs its own",
                     b.as_deref().unwrap_or("no complete commit")
                 ));
             }
@@ -276,7 +278,7 @@ mod tests {
 
     fn ask(f: &mut Fake, current: Option<u64>) -> Reuse {
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
-        decide_with(&mut c, "ci.yml", SHA, current, true, std::path::Path::new("."), None)
+        decide_with(&mut c, "ci.yml", SHA, current, std::path::Path::new("."), None)
     }
 
     #[test]
@@ -485,7 +487,6 @@ mod tests {
                 "ci.yml",
                 SHA,
                 None,
-                true,
                 &mut |_| Vec::new(),
                 &mut |_, _| Some(t.clone()),
                 &mut |_, _| false,

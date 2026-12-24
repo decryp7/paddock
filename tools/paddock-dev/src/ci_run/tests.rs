@@ -26,6 +26,7 @@ impl Repo {
             project: project.into(),
             phase: phase.into(),
             keep_going: false,
+            kind: paddock_throttle::programs::Work::Other,
             list: false,
             max_secs: 60,
             heavy: false,
@@ -38,7 +39,14 @@ impl Repo {
             .collect();
         e.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let mut out = Vec::new();
-        let code = run_with(&args, &e, &Arc::new(AtomicBool::new(false)), &mut out, &mut Vec::new());
+        let code = run_with(
+            &args,
+            &e,
+            &Arc::new(AtomicBool::new(false)),
+            &|_, _| None,
+            &mut out,
+            &mut Vec::new(),
+        );
         (code, String::from_utf8(out).unwrap())
     }
 }
@@ -260,6 +268,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
         project: "ui".into(),
         phase: "checks".into(),
         keep_going: false,
+        kind: paddock_throttle::programs::Work::Other,
         list: false,
         max_secs: 60,
         heavy: false,
@@ -269,7 +278,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = Arc::new(AtomicBool::new(true));
     let mut out = Vec::new();
-    let code = run_with(&args, &env, &stop, &mut out, &mut Vec::new());
+    let code = run_with(&args, &env, &stop, &|_, _| None, &mut out, &mut Vec::new());
     assert_eq!(code, 130);
     assert!(!r.root().join("one").exists());
 }
@@ -277,7 +286,7 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
 // ---- parity with what CI ran before the executor (golden from the YAML and scripts at 11c365fc4) ----
 
 /// The root jobs of ci.yml the golden covers.
-const JOBS: [&str; 5] = ["ui", "e2e", "conformance", "tools", "crates"];
+const JOBS: [&str; 4] = ["ui", "conformance", "tools", "crates"];
 
 /// The commands of the root jobs of ci.yml and of the app legs' contract lists, as the CI model reads them from the real tree.
 fn modelled_commands() -> std::collections::BTreeSet<String> {
@@ -318,7 +327,7 @@ fn rows_of_model(model: &crate::gates::ci::CiModel, src: &crate::gates::ci::Sour
     // The Rust host's list is hand-kept (conformance.rust; a test holds it to the registry): its value is `$RUST_ONLY` here too.
     let rust_args = contract::conformance_rust_args(&contract).unwrap();
     let rust_only = format!("--only {}", rust_args[rust_args.iter().position(|a| a == "--only").unwrap() + 1]);
-    let jobs = ["ui", "e2e", "conformance", "tools", "crates"];
+    let jobs = ["ui", "conformance", "tools", "crates"];
     let mut out = std::collections::BTreeSet::new();
     for l in model.lines.iter().filter(|l| l.root == CI_YML) {
         let text = match l.text.find(&only) {

@@ -62,7 +62,7 @@ checks that the terms add up to "what a push to main does". Seen three times in 
    ran nothing and switches every job off; a `since_run` rerun declares `rerun`). debrief.yml and the plan action call
    `./dev ci scope --workflow F --app A --full B --run B --since-run S` after they decided `run`. The `e2e-webkit` job and the declared
    engines read the one `webkit` output of the planner, not two expressions.
-5. **Report-only first (ER-41).** The reader does not trust the new line before a real run has printed it. Each producer (`ci.yml`,
+5. **Report-only first (ER-41). Superseded by the amendment at the end (decision 932 of 2026-12-23).** The reader does not trust the new line before a real run has printed it. Each producer (`ci.yml`,
    `debrief.yml`, `plan-action` for the release workflows) keeps printing the old `plan verdict: complete=` line, and `./dev ci
    verdict` decides on it, until the producer's first green scope run is recorded in `docs/ci-scope-first-runs.toml`. Meanwhile the
    reader prints the scope view as a `::notice::` ("scope view (report-only; ...): run N declares a complete scope" or "is partial:
@@ -106,3 +106,10 @@ the data.
 - The first real run that printed each line is recorded in `docs/ci-scope-first-runs.toml` (ER-41); none is yet.
 
 Recurring: the class is "a completeness verdict that does not carry a run's full scope". Earlier instances are in the table above.
+
+## Amendment, decision 932 of 2026-12-23
+
+The report-only phase (decision 5, "Report-only first") and its register are removed. `docs/ci-scope-first-runs.toml`, `./dev ci scope-record`
+and the legacy `plan verdict: complete=` line no longer exist: the declared scope of a run decides for every producer, and a run that
+declares none is not measured (ER-33). The reader's enforcing check is `conformance/test/ci-verdict-reader.test.mjs` and the replay
+shapes of `tools/paddock-dev/src/ci_runs/replay.rs`.

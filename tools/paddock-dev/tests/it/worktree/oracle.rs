@@ -39,6 +39,7 @@ fn sh(fx: &Fixture, args: &[&str]) -> String {
         .env("WT_REPO", &fx.primary)
         .env("WT_ROOT", fx.root.join("sh-wt"))
         .env("WT_BUILD_ROOT", fx.root.join("sh-build"))
+        // conformance: test-env — the fixture's own file, which starts with the testkit's text (Fixture::new)
         .env("GIT_CONFIG_GLOBAL", fx.root.join("gitconfig"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()

@@ -15,6 +15,75 @@ struct Repo {
     owned: std::cell::RefCell<Vec<tempfile::TempDir>>,
 }
 
+/// What a git call that failed or could not start says about the repository's own folders: which of the folder, `.git` and
+/// `.git/objects` are there (a link's own entry, or the error kind), how old `.git/objects` is (a folder removed and made again at the
+/// same path is young), what `.git` still holds, and how many entries the parent holds (a count, never the names of other programs'
+/// files). It names what is missing, never who removed it (CI job 85724, 2026-12-22: `unable to create temporary file`). Reads only.
+fn vanished_note(root: &Path) -> String {
+    let state = |p: &Path| match fs::symlink_metadata(p) {
+        Ok(_) => "present".to_string(),
+        Err(e) => format!("missing ({:?})", e.kind()),
+    };
+    let dot_git = root.join(".git");
+    let objects = dot_git.join("objects");
+    let age = match fs::symlink_metadata(&objects).and_then(|m| m.modified()) {
+        Ok(t) => format!("{} s", t.elapsed().map_or(0, |d| d.as_secs())),
+        Err(e) => format!("unknown ({:?})", e.kind()),
+    };
+    let git_holds = match fs::read_dir(&dot_git) {
+        Ok(rd) => {
+            let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            format!("{names:?}")
+        }
+        Err(e) => format!("unreadable ({:?})", e.kind()),
+    };
+    let parent = root.parent().map_or_else(
+        || "no parent".to_string(),
+        |p| match fs::read_dir(p) {
+            Ok(rd) => format!("{} entries", rd.count()),
+            Err(e) => format!("unreadable ({:?})", e.kind()),
+        },
+    );
+    format!(
+        "\nrepository folder: {}; .git: {}; .git/objects: {}; .git/objects age: {age}; .git holds {git_holds}; the folder's parent holds {parent}",
+        state(root),
+        state(&dot_git),
+        state(&objects)
+    )
+}
+
+#[test]
+fn the_note_names_the_folder_that_is_gone_when_git_fails_or_cannot_start() {
+    let panic_text = |r: &Repo| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.git(&["add", "--all"])))
+            .expect_err("git must fail in a repository without its folders");
+        caught
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| caught.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default()
+    };
+    let r = Repo::new();
+    let whole = vanished_note(r.path());
+    assert!(
+        whole.contains("repository folder: present; .git: present; .git/objects: present; .git/objects age: "),
+        "{whole}"
+    );
+    fs::remove_dir_all(r.path().join(".git/objects")).unwrap();
+    let text = panic_text(&r);
+    assert!(
+        text.contains("repository folder: present; .git: present; .git/objects: missing (NotFound)") && text.contains("HEAD"),
+        "{text}"
+    );
+    fs::remove_dir_all(r.path()).unwrap();
+    let text = panic_text(&r);
+    assert!(
+        text.contains("did not start") && text.contains("repository folder: missing (NotFound); .git: missing (NotFound)"),
+        "{text}"
+    );
+}
+
 impl Repo {
     fn new() -> Repo {
         let dir = tempfile::tempdir().unwrap();
@@ -44,10 +113,7 @@ impl Repo {
         let mut c = TestCommand::new(program);
         // Whatever this starts may be the binary under test: never a compile-cache server on this machine (ER-45).
         crate::dev_bin::harden(&mut c);
-        let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
         c.current_dir(self.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", empty)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
@@ -61,8 +127,19 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = self.cmd("git").arg("-c").arg("commit.gpgsign=false").args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = self
+            .cmd("git")
+            .arg("-c")
+            .arg("commit.gpgsign=false")
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?} did not start: {e}{}", vanished_note(self.path())));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}{}",
+            String::from_utf8_lossy(&out.stderr),
+            vanished_note(self.path())
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 

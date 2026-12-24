@@ -149,14 +149,14 @@ sites = []
 
 [[entry]]
 id = "pre-push-state"
-path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, slow-runs, rule54, build-locks, target-locks, test-cache, land)"
+path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, slow-runs, rule54, build-locks, target-locks, test-cache, land, land-records.jsonl)"
 shared_by = "every worktree of the repository, by design (one verdict per commit, one queue of build locks)"
 key = "commit and tree ids, step ids and a lock file per build folder: content or id, never a time"
 lock = "per-file locks and atomic writes; the build-lock files are the locks of pre-push-targets"
 owner = "./dev check --pre-push, ./dev ci test-cache"
-cap = "20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict); slow-runs: one registry entry per remote ref and the newest 20 logs of detached slow runs (detached_slow::KEEP_LOGS); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
-eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run; detached_slow::prune at each developer push (a gone run's entry, logs beyond the newest 20 except a live run's); a run removes its own registry entry however it ends (EntryGuard); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs", "tools/paddock-dev/src/land/real.rs"]
+cap = "land-records.jsonl: one line of about 400 bytes per branch that ended in `./dev land`, at most 1 MiB (land::records::CAP_BYTES); 20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict); slow-runs: one registry entry per remote ref and the newest 20 logs of detached slow runs (detached_slow::KEEP_LOGS); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
+eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run; detached_slow::prune at each developer push (a gone run's entry, logs beyond the newest 20 except a live run's); a run removes its own registry entry however it ends (EntryGuard); `land-records.jsonl` is cut to its newest whole lines (about half the cap) by the next `./dev land` record written past 1 MiB (land::records::append); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
+sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs", "tools/paddock-dev/src/land/real.rs", "tools/paddock-dev/src/land/records.rs"]
 
 [[entry]]
 id = "land-fix-notes"
@@ -259,17 +259,6 @@ eviction = "the whole folder is cleared at the start of a job that finds it over
 sites = []
 
 [[entry]]
-id = "playwright-browsers"
-path = "<PADDOCK_PLAYWRIGHT_BROWSERS or ~/Library/Caches/paddock-ci/ms-playwright> (macOS CI runners only; the boot disk, never the work volume)"
-shared_by = "every CI job of the Mac runner (conformance/ci/playwright-browsers.sh, the one place that installs Playwright's browsers)"
-key = "Playwright's own revision folders (one build per browser and revision), so jobs of different Playwright versions never meet each other's build"
-lock = "Playwright's own directory lock for an install (it holds it for the whole install); a build is immutable once installed, and the job then signs it and runs it from the same folder"
-owner = "conformance/ci/playwright-browsers.sh (Playwright installs, tools/mac-ci-signing.sh signs)"
-cap = "one build per browser revision in use (a few hundred MiB each); the volume check of the runner (ci isolation) refuses a job when the boot disk is full"
-eviction = "Playwright's own: `playwright install` removes the builds no installed Playwright uses"
-sites = ["conformance/ci/playwright-browsers.sh"]
-
-[[entry]]
 id = "trial-clone"
 path = "<dev-targets>/trials/{merge,trusted,clone.lock}"
 shared_by = "every agent's `ci dispatch --trial`, `merge sync-member` and `ci trial-prune`, and the parked queue"
@@ -298,8 +287,8 @@ shared_by = "every agent (one folder per agent id)"
 key = "the agent id and the start time of the command"
 lock = "none needed: each file is written by one throttle run; the slot itself is throttle's own lock"
 owner = "throttle (tools/throttle)"
-cap = "20 logs per agent (capture::KEEP_PER_AGENT)"
-eviction = "capture::prune at the start of each run"
+cap = "none (decision 1676 of 2026-12-23); logs not written to for 14 days go (capture::MAX_AGE)"
+eviction = "capture::clean once a day, beside the first run that finds it due: every agent's old logs, the folders it emptied and those empty for a day, never a log whose run lives"
 sites = []
 
 [[entry]]
@@ -359,7 +348,7 @@ sites = []
 
 [[entry]]
 id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (scripts/demo/*.sh, tools/bootstrap.sh)"
+path = "apps/<app>/src-tauri/target, <repo>/target (tools/bootstrap.sh)"
 shared_by = "the one checkout the script runs in"
 key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
 lock = "cargo's own lock; one script run at a time per checkout"
@@ -414,6 +403,17 @@ cap = "one script of a few KiB and a stamp of a few lines"
 eviction = "none: rerunning `./dev hooks install-launcher` replaces both; the dev wrapper's prune_cache only removes folders, never this file"
 sites = ["tools/paddock-dev/src/hook/launcher.rs"]
 
+[[entry]]
+id = "windows-git-copy"
+path = "<Windows runner folder>/paddock-git/git-<16 hex of the key>/ (a whole copy of the installed Git, its /tmp inside it)"
+shared_by = "every job of one Windows runner that is not a release, signing or publishing job (those make a copy in their own job folder, `scope: job`, which the runner deletes with the job)"
+key = "the Git version, the size and time of msys-2.0.dll and git.exe, and the tag of the fstab edit; computed only by .gitea/actions/git-private/git-private.ps1"
+lock = "<folder name>.lock, opened exclusively while a copy is made and checked (Windows frees it when the process ends; a job waits 5 minutes, then goes on with the installed Git and one warning); a published copy is never changed apart from its `used` file and its `tmp`"
+owner = ".gitea/actions/git-private (owner file paddock-git-owner); cleaned by ./dev ci isolation tmpdir sweep (ci_isolation/git_copies.rs)"
+cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has twice its size free"
+eviction = "a copy of another key, not used for 2 days, is removed when it can be renamed (Windows refuses while a program runs in it); entries of the job's copy's tmp older than 7 days go, the folder stays; only folders with the owner file are touched"
+sites = []
+
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
 why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"
@@ -429,6 +429,10 @@ why = "passes a folder it is given to cargo as `--config build.target-dir`; it p
 [[derivation]]
 file = "tools/paddock-dev/src/cmd/runs/open.rs"
 why = "`./dev runs open` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) to find the landing that waited on a run; it writes only the trace file it is given and removes nothing"
+
+[[derivation]]
+file = "tools/paddock-dev/src/cmd/runs/why.rs"
+why = "`./dev runs why` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) for the times of the landings; it writes and removes nothing"
 
 [[derivation]]
 file = "tools/paddock-dev/src/load.rs"

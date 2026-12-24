@@ -13,6 +13,10 @@ name: ci-image
 on:
   workflow_dispatch:
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-image
   cancel-in-progress: false

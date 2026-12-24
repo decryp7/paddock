@@ -273,6 +273,21 @@ uses it, results in
   value or basis. The next limit adds a class there with its measurement here.
 - **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
 
+### 2026-12-21, hang-detector limits of two conformance tests (perf/conformance-tests-fast)
+
+- **An expiry under test, not a class (`HUNG_FETCH_LIMIT_S` of kept-clone, the 2 s of macos-verify-bundle):** `kept-clone`'s hung-fetch test took 42.4 s (the fetch is tried twice at the 20 s of `script-phase`)
+  and macos-verify-bundle's hung-sidecar test 20.3 s; one `node --test` run of all 110 conformance files took 96 s, the time of its longest file
+  (`ci-actions` 95 s, `kept-clone` 75 s; the files run in parallel, the tests of a file one after another). Both limits bound only the step the test
+  makes hang (kept-clone's `PADDOCK_KEPT_CLONE_TIMEOUT_FETCH` is the fetch phase's own limit; `SIDECAR_TIMEOUT` bounds the one fake sidecar), so no
+  healthy phase runs under them and they need no margin over one: 2 s, a named constant beside the test with a `// clock: expires` marker, not a register class (the test checks that the limit fires). The tests assert no elapsed time (ER-12); the message that names the hung
+  step proves it ended by its limit. `stable-workspace` keeps `script-phase`: its one limit bounds every phase.
+
+Times after the change (2026-12-21, the same Mac, 1-minute load 28 to 83, `node --test`): `kept-clone.test.mjs` 12.6 s (was 75 s summed per-test and 82 s alone, wall)
+with 33 tests; `ci-actions.test.mjs` 38.7 s with its 131 reported tests (was 95 s of per-test time), of which the one hung stable-workspace test
+is 20.4 s alone (its limit is the register's 20 s, the one that bounds every phase) and runs beside the setup-rust tests, and one setup-rust
+test alone 5.9 s with the process start; `macos-verify-bundle.test.mjs` 7.8 s (was 24.6 s). The `run_bounded` test is red on three mutations of
+the polling line (a fallback that counts 1 instead of 10, a fallback with no whole-second sleep, a tenth counted as 2).
+
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
 
 - **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS
@@ -4592,6 +4607,28 @@ Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over bran
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
 
+## Longest silence of a heavy step (2026-12-23, feat/ci-shim)
+
+Question: how long can a healthy step be silent (no output, processor time, reading or writing)? It sets the first limits of `docs/runs.toml` (ADR 0131).
+Read from the end records of `throttle run` under `<dev-targets>/runs` on the 14-core Mac: every log since 2026-12-15 whose last line has a `quiet_max_secs`. One
+reading of the existing logs, no new runs.
+
+| | |
+|---|---|
+| Steps with a value, not ended by the detector | 4,355 |
+| Silent for over 5 minutes | 17; 15 ended well |
+| Longest that was not ended | 864 s (the step failed); 750 s (ended well); `cargo-test` 513 s |
+| Ended by the detector, limit 900 s then | 3, at 901 s |
+| Longest since 2026-12-19 | 230 s |
+
+**The three that were ended** belong to two push checks that ran at once on 2026-12-18, from 07:05 to about 07:46 UTC. Two were `cargo clippy` whose last line is
+"Blocking waiting for file lock on build directory", after three waits for the package cache. In the same minutes six other steps of the same two checks were silent
+for 628 to 864 s and then went on; four of them passed. So these two waited for a lock while the others worked, and were most likely no hangs; which step held the lock is
+not in the logs. The third, a `./dev ci` row, printed nothing: its cause is not known.
+
+What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
+three runs); or anything about a single test. To read it again: `throttle quiet-report`, and for the cut ones `"state":"hung"` in the last line of a log.
+
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 
 What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and
@@ -5187,3 +5224,68 @@ receiving the file instead of building the tool. Run 11480 was cancelled by its 
 held the single Windows runner and a landing run (11481) queued behind them; the cancelled run proves nothing beyond those two legs (ER-33), and the
 Windows and macOS legs of this change are covered by the landing run. Design: [ADR 0022](adr/0022-rust-developer-and-ci-tool.md), the Linux hand-over
 paragraph.
+
+## What the record of a CI step costs (2026-12-23, feat/ci-shim-b2)
+
+`./dev ci step -- <command>` with the record (`DEVKIT_RECORD=1`) and without it, in turn, the release build on an Apple M4 Pro (14 cores,
+macOS 27.3, about 1,150 processes). Medians; "processor" is the launcher and the step together.
+
+| Step | Runs | Idle | Wall without, with | Processor without, with |
+|---|---|---|---|---|
+| start alone (`true`) | 20 each | 54 % | 0.014 s, 0.088 s | 0.012 s, 0.081 s |
+| 1 s (`sleep 1`) | 10 each | 54 % | 1.023 s, 1.101 s | 0.014 s, 0.085 s |
+| 11 s (`sleep 11`) | 3 each | not measured | 11.028 s, 11.076 s | 0.013 s, 0.090 s |
+| 41 s (`sleep 41`) | 3 each | not measured | 41.025 s, 41.081 s | 0.013 s, 0.179 s |
+| 4,000 programs, one after the other, the shortest run | 16 each | 85 % at the start, 6 % at the end | 5.826 s, 5.918 s | 4.281 s, 4.333 s |
+
+- A step costs 0.05 to 0.08 s once, and about 3 ms of processor time for each second it runs (0.3 % of one core). Above 8 s that is less than 1 %.
+- 4,000 programs cost no more than that: 0.09 s, the start included. Their row gives the shortest run of each side, because other work on the machine
+  moved the medians of four rounds by -15 % to +27 % in both directions.
+- Linux and Windows: the next block.
+
+## The start of a CI step's launcher, and recording on against off (2026-12-23, feat/ci-shim-2)
+
+**The start.** `git --version` through `./dev ci step`, trial run 11815, medians of six on each system. Before: through the `./dev` script, which looks for
+the right tool each time. After: the tool the job pinned is started itself.
+
+| System | Recording on: before, after | Recording off: before, after |
+|---|---|---|
+| Windows | 4.42 s, 0.58 s | 3.97 s, 0.25 s |
+| macOS | 0.43 s, 0.09 s | 0.37 s, 0.03 s |
+| Linux | 0.15 s, 0.18 s | 0.17 s, 0.15 s |
+
+Then what a step left behind was asked of its process group and not of the whole machine (4dd98a9107): on the Mac a recorded step went from 76 ms to 31 to 33 ms, 13 ms
+of it its own processor time. A recorded step ends in 105 to 115 ms on Windows (runs 11827 and 11829) and in 21 to 29 ms on Linux (run 11828).
+
+**Recording on against off,** the same tests of `crates/` on the same tree in run 11815, six runs of each: Linux -0.7 %, macOS +8.1 %, Windows +11.8 %. The runs of one
+side were 64.6 to 86.6 s (off) and 67.4 to 98.5 s (on) on Windows, so the spread is larger than the difference. In run 11820 (Windows, eight of each) 150 programs one after
+the other took 8.48 s off and 8.70 s on (+2.6 %), 480 in parallel about 4.29 s and 4.6 s (+7 %).
+
+Again on Windows with nothing else on the runner (run 11833, one warm-up, then six of each in the order on, off, off, on): median 65.86 s on and 65.58 s off (+0.4 %);
+on 61.7 to 67.7 s, off 63.4 to 68.7 s; the six pairs +6.8, -5.8, +0.7, -3.3, -5.7 and +3.2 %. The cost is smaller than what two runs differ by. Run 11832 ran beside a trial
+and is not counted.
+
+**What the launcher itself uses on Windows** (run 11829): 0.05 to 0.13 s of processor time for a short step, 0.14 to 0.20 s for the 150 programs in a row (about 2.5 % of
+the time), 0.17 to 0.22 s for the 480 in parallel, 0.30 to 0.36 s for 20 quiet seconds. This does not hold what Windows does on its behalf.
+
+**A folder's size** at the end of a push: 14 GiB of build folder in 0.5 s on the Mac (`du`, one run, the folder just used).
+
+## Masking and writing of the run log (2026-12-23, feat/ci-shim-2)
+
+Mac mini (14 cores, macOS 27.3), release build, load 7 to 16, three runs of each; eight known values, pieces of 8 and 64 KiB, before (7fba5a80e7) and after.
+
+| Text | Masking, before | Masking, after | Writing the same bytes |
+|---|---|---|---|
+| 50 MB of `y` lines | 397 to 461 MB/s | 1,353 to 1,892 MB/s | 2.1 to 6.2 GB/s |
+| 19 MB of cargo and test output | 314 to 318 MB/s | 787 to 804 MB/s | 2.3 to 7.8 GB/s |
+
+Masking was the slow part. It now looks for all values and all token shapes in one pass (`aho-corasick`), and the buffer between the command and the writer is 64 MiB instead of
+4 MiB. The whole way, `throttle run -- sh -c 'yes | head -c <n>'`:
+
+| Output | Before: kept, gaps | After: kept, gaps |
+|---|---|---|
+| 50 MB of `y` lines | 7.6 to 7.9 MB, 186 to 203 | all, 0 |
+| 19 MB of cargo and test output (`cat`) | 6.0 to 6.2 MB, 83 to 99 | all, 0 |
+| 200 MB of `y` lines | 17.6 MB, 795 | 105.6 MB, 1,202 |
+
+A command that writes more than about 100 MB in a tenth of a second still loses part of it, and the log says where and how much.

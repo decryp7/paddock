@@ -16,9 +16,6 @@ The package is published to the Gitea npm registry. In the app, add an `.npmrc` 
 ```json
 "dependencies": {
   "@decryp7/paddock-ui": "^0.2.0"
-},
-"devDependencies": {
-  "@decryp7/paddock-e2e": "^0.2.0"
 }
 ```
 
@@ -27,8 +24,7 @@ is built in the app's CI. Peer dependencies: `@angular/core` and `@angular/commo
 chart theme); the shell entry points add `@angular/router`, `@angular/localize` and, optional per entry point,
 `@angular/cdk`, `@angular/forms` and `@ngrx/signals`. Pre-1.0 the caret range accepts patches of the same minor only
 (`^0.2.0` is `>=0.2.0 <0.3.0`): a minor may break, and its changelog section says how to migrate. To upgrade, bump the
-range (and the Rust crates, below) and run `npm install`. `@decryp7/paddock-e2e` (plain Node, Playwright) is the e2e half
-of the test kit; it carries the same version.
+range (and the Rust crates, below) and run `npm install`.
 
 ### Adopting the shell (ADR 0012)
 
@@ -166,19 +162,16 @@ so a manager app never bundles the workbench:
 | `/workbench/testing` | `provideWorkbenchTesting`, `RecordingWorkbenchPorts` | X50 W7 |
 
 They are scaffolds until their work packages in [docs/plans/workbench.md](../docs/plans/workbench.md) land. Each lives in
-`projects/paddock-ui/<entry>/` with an `ng-package.json` and a `public-api.ts`; specs next to the code run with `npm test`.
+`projects/paddock-ui/<entry>/` with an `ng-package.json` and a `public-api.ts`; the kept specs run with `npm test`.
 A new entry point needs only those two files (the publish dry run fails if the built package does not export one).
-`projects/shell-demo` is the shell's reference app (mock backend): every shell change shows up there first, with its e2e in
-`e2e/shell-demo*.spec.ts`, which use only `@decryp7/paddock-e2e` (`projects/paddock-e2e`, plain Node, versioned with this
-package; see its README): `test` with the Chrome for Testing guard, page objects, axe, layout scenarios, the fake Tauri
-IPC, settled screenshots and the retried-test reporter. Lazy chunks stay lazy: a module a contribution loads with
-`import()` is never re-exported as a value by its entry point (`lazyExportProblems`, run over every entry point).
+`projects/shell-demo` is the shell's reference app (mock backend). Its browser tests and the kit `@decryp7/paddock-e2e` are
+removed (decision 938, [docs/plans/web-tests-removed.md](../docs/plans/web-tests-removed.md)). Lazy chunks stay lazy: a
+module a contribution loads with `import()` is never re-exported as a value by its entry point.
 
 ### Workbench (`/workbench/*`, ADR 0013, plan X50)
 
 An IDE-style app (Debrief, Pacenotes, Sighter) puts the dock in the workbench frame and registers its contributions; the
-reference is `projects/workbench-demo` (mock backends, e2e in `e2e/workbench-demo.spec.ts` with `WorkbenchApp` from
-`@decryp7/paddock-e2e`).
+reference is `projects/workbench-demo` (mock backends).
 
 ```ts
 // main.ts of the main window
@@ -480,7 +473,7 @@ provideThemes(CONSOLE_THEME),                                                   
 - With Settings (`/shell/settings`), `provideShellSettings` makes the engine's Appearance settings the source of the look
   (`APPEARANCE_SOURCE`): every window's store follows their changes and writes there; dialog windows add
   `provideSettingsAppearance({ settings, read: 'events' })` to their base providers. The store is the only writer of the
-  look on `<html>` (checked by `e2e/shell-demo-theme.spec.ts`).
+  look on `<html>`.
 - `AppearanceStore`: `theme()`, `contrast()`, `motion()`, `density()`, `pack()`, `resolved()` (`scheme`, `highContrast`,
   `reducedMotion` against the OS) and `setTheme`/`setContrast`/`setMotion`/`setDensity`/`setPack`. A change is saved and
   announced (`paddock://appearance` in the desktop build, a `BroadcastChannel` in the browser); the other windows apply it
@@ -519,13 +512,12 @@ provideThemes(CONSOLE_THEME),                                                   
   See `paddock-i18n.json` here (the package and the shell demo) and `projects/paddock-ui/bin/i18n-build.mjs` for the format.
   `--check` writes nothing and fails on drift (CI). Here `npm run i18n` (after `npm run build`) regenerates the package's
   files and the shell demo's; CI runs `npm run i18n:check`. The shell demo's View > Appearance switches theme, a sample
-  pack, high contrast, reduced motion and the pseudo-locale; `e2e/shell-demo-locale.spec.ts` finds no unmarked English
-  in any shell part in the pseudo-locale, `e2e/shell-demo-theme.spec.ts` checks switching across windows.
+  pack, high contrast, reduced motion and the pseudo-locale.
 
 Screenshots for review: [dark](docs/screenshots/shell-demo/theme-dark.png), [light](docs/screenshots/shell-demo/theme-light.png),
 [high contrast dark](docs/screenshots/shell-demo/theme-high-contrast-dark.png),
 [high contrast light](docs/screenshots/shell-demo/theme-high-contrast-light.png),
-[pseudo-locale](docs/screenshots/shell-demo/theme-pseudo-locale-dark.png) (`npm run screenshots`: `e2e/screenshots.spec.ts`, the kit's `captureDocScreens`). The pseudo-locale shot translates the shell's own text and
+[pseudo-locale](docs/screenshots/shell-demo/theme-pseudo-locale-dark.png). The pictures are kept; nothing takes them again. The pseudo-locale shot translates the shell's own text and
 commands; the demo page's body text is the app's content and stays English.
 
 ## Tokens
@@ -540,15 +532,12 @@ densities, high contrast (`data-contrast`) and reduced motion (`data-motion`).
 ## Tests and gates
 
 ```sh
-npm ci                   # at the repo root: one npm workspace and lock for ui/, eslint/, icons/ and the apps
+npm ci                   # at the repo root: one npm workspace and lock for ui/, icons/ and the apps
 cd ui
 npm run test:tokens      # WCAG contrast of every pair (standard and high contrast) + colour-vision separation (289 tests)
-npm run lint             # @decryp7/paddock-eslint preset (rules 27 to 39, template a11y) over all projects, 0 findings
-npm test                 # component and helper specs (Vitest via ng test), 100% lines
-npx playwright test      # gallery: axe (both themes), keyboard, native feel, CSP; `npm run screenshots` (the kit's `captureDocScreens`: fixed clock, locale and time zone, 1440x900 at 2x, `hashes.json` for conformance C24) rewrites docs/screenshots
+npm test                 # the kept specs (Vitest via ng test)
 npm run build            # ng-packagr build to dist/paddock-ui (every entry point)
-npm run build:e2e        # @decryp7/paddock-e2e to dist/paddock-e2e
-npm run shell-demo       # the shell's reference app on http://localhost:4301 (SHELL_DEMO_PORT for Playwright)
+npm run shell-demo       # the shell's reference app on http://localhost:4301
 npm run test:scripts     # node tests of ../scripts (publish plan, CI coverage of every crate)
 npm run release          # dry run: builds and lists every crate, npm package and entry point (CI publishes on a v* tag)
 ```
@@ -594,7 +583,8 @@ Diverging scale now reuses series 1 and 2.
 ## Gallery
 
 `npm run gallery` serves a demo app at http://localhost:4300 with every component and the chart theme; the toolbar switches
-theme, accent and density, or use `?theme=light&accent=dyno&density=compact`. Playwright screenshots of every component
+theme, accent and density, or use `?theme=light&accent=dyno&density=compact`. Screenshots of every component (kept; nothing takes them again)
+
 (14 sections) in both themes and each of the seven accents are in [`docs/screenshots/<theme>/<accent>/<component>.png`](docs/screenshots),
 plus `gallery-*.png` overviews and `density/`.
 
@@ -648,7 +638,7 @@ provideBackend(BACKEND, {
   times out a running job; the job reports through events, the panel shows "Still working"). `callTimeoutProblems(methods, policy)`
   finds names in the policy that are not methods (a typo would leave a call on the default).
 - The mock kit plays latency, failures (`?fail=save:2` fails the first two calls), held answers (`?hold=load`, released by
-  `__paddockMockRelease('load')`) and records the calls; `formatMockOptions` builds the query string in Playwright specs.
+  `__paddockMockRelease('load')`) and records the calls; `formatMockOptions` builds the query string.
 
 ### The live feed (`@decryp7/paddock-ui/live`, plan X29)
 

@@ -1,5 +1,5 @@
 name: job-record
-description: "The job's own result record (user decision 172, 2026-11-29): the last step of every graded job of ci.yml, `if: always()`. `./dev ci job-record write` writes a small record (the job's name, the run and attempt, `job.status`, every step by its number with its outcome, the time) and the pinned v4 upload fork publishes it as the artifact `job-record-<job>-a<attempt>`, as the plan job's `plan-record` is. The verdict, landing and trial readers read it when the server marks a job failed but its log is missing, or its log and its step records show every step passed: a record that shows success proves a lost report, a record with a failing step is red, and a missing record stays not measured (ER-33). It never fails the job: a record that cannot be written or uploaded (the upload is `continue-on-error` and ends after 1 minute) is one `::warning::` and the readers say not measured. The caller passes its own context as inputs (a composite action sees none of it): `job-name` is the job's `name:` copied exactly (a test, `ci_job_model`, keeps them equal), `status` is the job's status (`cancelled` when the run was cancelled), `steps` is the workflow's steps context as JSON; ci.yml's record steps show both expressions."
+description: "The job's own result record (user decision 172, 2026-11-29): the last step of every graded job of ci.yml, `if: always()`. `./dev ci job-record write` writes a small record (the job's name, the run and attempt, `job.status`, every step by its number with its outcome, the time) and the pinned v4 upload fork publishes it as the artifact `job-record-<job>-a<attempt>`, as the plan job's `plan-record` is. The verdict, landing and trial readers read it when the server marks a job failed but its log is missing, or its log and its step records show every step passed: a record that shows success proves a lost report, a record with a failing step is red, and a missing record stays not measured (ER-33). It never fails the job: a record that cannot be written or uploaded (the upload is `continue-on-error` and ends after 1 minute) is one `::warning::` and the readers say not measured. The caller passes its own context as inputs (a composite action sees none of it): `job-name` is the job's `name:` copied exactly (a test, `ci_job_model`, keeps them equal), `status` is the job's status (`cancelled` when the run was cancelled: the server then takes no artifact, and the recorded steps go into the job's log), `steps` is the workflow's steps context as JSON; ci.yml's record steps show both expressions."
 inputs:
   job-name:
     description: "The job's display name: its `name:` in the workflow, matrix values filled in."
@@ -15,6 +15,10 @@ runs:
   steps:
     - id: write
       name: Write the result record
+      # Every step here: without it nothing runs in a cancelled job, and the action still reads as passed (ci-actions.test.mjs). A cancelled
+      # job's uploads fail even so: the server refuses artifacts of a job that no longer runs, but takes its log. So this step prints the
+      # job's recorded steps there, and `./dev runs log --program` reads them from it.
+      if: always()
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
@@ -39,7 +43,7 @@ runs:
     # input). `ci_job_model` checks both on every step of this action that uses another action.
     - name: Upload the result record
       id: upload
-      if: steps.write.outputs.path != ''
+      if: always() && steps.write.outputs.path != ''
       continue-on-error: true
       timeout-minutes: 1
       uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
@@ -55,6 +59,7 @@ runs:
     # is an earlier job's (the build folder is kept between jobs) and is left out (`--newer-than`). A job that ran no test tool writes nothing and uploads nothing.
     - id: results
       name: Write the test results
+      if: always()
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
@@ -71,7 +76,7 @@ runs:
           || echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
     - name: Upload the test results
       id: upload-results
-      if: steps.results.outputs.path != ''
+      if: always() && steps.results.outputs.path != ''
       continue-on-error: true
       timeout-minutes: 1
       uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
@@ -81,9 +86,13 @@ runs:
         retention-days: 14
         if-no-files-found: warn
     - name: Say that the record was not uploaded
-      if: steps.upload.outcome == 'failure'
+      if: always() && steps.upload.outcome == 'failure'
       shell: bash
       env:
         ACTIONS_RUNTIME_TOKEN: ''
+        JOB_STATUS: ${{ inputs.status }}
       run: |
-        echo "::warning::job result record not uploaded (the artifact service failed or timed out, see the step above); the readers grade this job not measured from its log if its report is lost."
+        # A cancelled job's first step here has printed its steps already.
+        echo "::warning::job result record not uploaded (the server refused it, failed or timed out, see the step above; it is $(du -sk "$RUNNER_TEMP/job-record" | cut -f1) KiB): its steps stand in this log, the rest is lost. The readers grade this job not measured from its log if its report is lost."
+        cd "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+        [ "$JOB_STATUS" = cancelled ] || ./dev ci job-record steps --dir "$RUNNER_TEMP/job-record" || echo "::warning::and the steps cannot be read (exit $?)."

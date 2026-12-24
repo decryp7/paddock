@@ -86,7 +86,6 @@ impl Ports for RealPorts {
             max_wait: self.max,
             find_max: dispatch::FIND_MAX,
             find_interval: dispatch::FIND_INTERVAL,
-            quiet: None,
         };
         let inputs = vec![
             ("sha".to_string(), sha.to_string()),

@@ -52,7 +52,8 @@ runs:
       env:
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
         PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: credentials and remote URL).
+    # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: the remote URL, and no credential, as the
+    # repository is public and the checkout leaves no token).
     # Exact-key lookup only: nothing is downloaded. The marker is saved by nightly-mark after a fully green run.
     - id: green
       if: github.event_name == 'schedule' && inputs.nightly-marker == 'true'
@@ -88,7 +89,13 @@ runs:
       run: |
         TAGS=""
         if [ "$EVENT" = push ] && [ "$REF" = "$MAIN_REF" ]; then
-          TAGS=$(git ls-remote --tags origin "refs/tags/$TAG_PATTERN" || true)
+          # Without the list the run proceeds: at worst it tests a commit its tag run tests too. It says so.
+          said=$(mktemp)
+          if ! TAGS=$(git ls-remote --tags origin "refs/tags/$TAG_PATTERN" 2>"$said"); then
+            echo "::warning::plan: the tags of origin could not be listed ($(tail -n 1 "$said")); this run proceeds as if the commit had no tag. Check that the repository can be read without a login."
+            TAGS=""
+          fi
+          rm -f "$said"
         fi
         export TAGS
         out=$(mktemp)
@@ -113,13 +120,6 @@ runs:
         # The scope this run declares (ADR 0113), printed after every decision above: what the run did against what a push to main does,
         # which `./dev ci verdict` compares. The caller names its workflow file and says whether the mode is full; a run that
         # ran nothing (run=false) declares an empty scope. Without a workflow or an app (the nightly) there is no verdict to give.
-        # First real run that printed a scope line from a release workflow: not yet (ER-33, ER-41); the first run id goes here.
-        # REPORT-ONLY PHASE (ER-41, ADR 0113): until docs/ci-scope-first-runs.toml names `plan-action`, `./dev ci verdict` still decides on
-        # this line and prints the scope view as a notice; the first green release run is recorded with `./dev ci scope-record` and the
-        # block is deleted in the same change.
-        complete=false
-        if [ "$run" = true ] && [ "$PLAN_MODE_FULL" = true ]; then complete=true; fi
-        echo "plan verdict: complete=$complete"
         if [ -n "$WORKFLOW" ] && [ -n "$APP" ]; then
           bash "${{ github.action_path }}/../../../dev" ci scope --workflow "$WORKFLOW" --app "$APP" --full "$PLAN_MODE_FULL" --run "$run"
         fi

@@ -1,6 +1,7 @@
 //! The thin edge of C100: reads the checkout into the pure core's inputs.
 
 use super::ci::Sources;
+use crate::ci_files;
 use std::fs;
 use std::path::Path;
 
@@ -14,23 +15,18 @@ fn entries(dir: &Path) -> Vec<std::fs::DirEntry> {
     v
 }
 
-/// Reads `.gitea/workflows`, `.gitea/actions/*/action.yml` and `apps/*/paddock.ci.json` below `root`.
+/// Reads the workflows, the shared actions and `apps/*/paddock.ci.json` below `root`.
 pub fn load_sources(root: &Path) -> Result<Sources, String> {
     let mut s = Sources::default();
-    for e in entries(&root.join(".gitea/workflows")) {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.ends_with(".yml") || name.ends_with(".yaml") {
-            s.workflows.insert(format!(".gitea/workflows/{name}"), read(&e.path())?);
-        }
+    if root.join(ci_files::WORKFLOWS).is_dir() {
+        let found = ci_files::workflows(root)?.into_iter();
+        s.workflows = found
+            .map(|(name, text)| (format!("{}/{name}", ci_files::WORKFLOWS), text))
+            .collect();
     }
-    for e in entries(&root.join(".gitea/actions")) {
-        let name = e.file_name().to_string_lossy().to_string();
-        for f in ["action.yml", "action.yaml"] {
-            let p = e.path().join(f);
-            if p.is_file() {
-                s.actions.insert(format!(".gitea/actions/{name}"), read(&p)?);
-            }
-        }
+    if root.join(ci_files::ACTIONS).is_dir() {
+        let found = ci_files::actions(root)?.into_iter();
+        s.actions = found.map(|(name, text)| (format!("{}/{name}", ci_files::ACTIONS), text)).collect();
     }
     for e in entries(&root.join("apps")) {
         let name = e.file_name().to_string_lossy().to_string();
@@ -366,10 +362,10 @@ pub fn is_shallow(root: &Path) -> bool {
 type Answers = Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>;
 
 /// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): `crates`, `ui`,
-/// `eslint`, `conformance`, `tools`, `icons`, `paddock_dev`, `c99` and `any_app`.
+/// `conformance`, `tools`, `icons`, `paddock_dev`, `c99` and `any_app`.
 pub fn outputs_of(plan: &serde_json::Value) -> std::collections::BTreeSet<String> {
     let on = |k: &str| plan[k].as_bool().unwrap_or(false);
-    let mut out: std::collections::BTreeSet<String> = ["crates", "ui", "eslint", "conformance", "tools", "icons"]
+    let mut out: std::collections::BTreeSet<String> = ["crates", "ui", "conformance", "tools", "icons"]
         .into_iter()
         .filter(|k| on(k))
         .map(String::from)

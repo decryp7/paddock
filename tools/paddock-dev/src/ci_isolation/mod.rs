@@ -23,6 +23,7 @@
 //! patterns), [`tmpdir`] (the job's temp and socket folders).
 
 pub mod folders;
+pub mod git_copies;
 pub mod home;
 pub mod pattern;
 pub mod slotflow;

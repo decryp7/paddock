@@ -111,7 +111,7 @@ fn landing_home_problems(workflow: &str) -> Vec<String> {
             .and_then(|steps| steps.iter().find(|s| s["name"].as_str() == Some(h.step)))
             .and_then(|s| s["run"].as_str())
             .unwrap_or("");
-        if command != "./dev ci run conformance tests" {
+        if command != "./dev ci run conformance tests --kind test" {
             out.push(format!("{}: step {:?} runs {command:?}, not the row's command", h.job, h.step));
         }
     }

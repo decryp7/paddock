@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { workflowFiles } from '../conformance/test/lib/workflow.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(join(root, p), 'utf8');
@@ -110,35 +111,6 @@ describe('the workflow and ci.yml', () => {
     const refs = [...ci.matchAll(/dev\.decryptology\.net\/decryp7\/[\w-]+:[\w.-]+/g)].map((m) => m[0]);
     assert.ok(refs.length >= 6, `${refs.length} image references`);
     for (const r of refs) assert.equal(r, image);
-  });
-
-  test('every Linux installer leg runs in the image of VERSION with no toolchain of its own (read from the parsed YAML, apps found by their bundle block)', () => {
-    const wanted = `paddock-ci:v${version}`;
-    const yaml = (p) => parseYaml(read(p));
-    const legsOf = (app) => JSON.parse(read(`apps/${app}/paddock.ci.json`)).bundle?.legs;
-    const apps = readdirSync(join(root, 'apps')).filter((a) => existsSync(join(root, 'apps', a, 'paddock.ci.json')) && legsOf(a));
-    assert.ok(apps.length >= 2, `${apps.length} apps with a bundle block`);
-    for (const app of apps) assert.equal(legsOf(app).find((l) => l.os === 'ubuntu-latest').image, wanted, `${app}'s contract names the CI image of VERSION`);
-    const usesBundleApp = (job) => (job.steps ?? []).some((st) => String(st.uses ?? '').endsWith('/actions/bundle-app'));
-    const problems = [];
-    let jobs = 0;
-    for (const f of readdirSync(join(root, '.gitea/workflows')).filter((x) => /\.ya?ml$/.test(x))) {
-      const wf = yaml(`.gitea/workflows/${f}`);
-      for (const [id, job] of Object.entries(wf.jobs ?? {})) {
-        if (!usesBundleApp(job)) continue;
-        jobs += 1;
-        const c = typeof job.container === 'string' ? job.container : job.container?.image ?? '';
-        // ci.yml's job takes the image from the plan's leg (the contract above); a release workflow names it in the container expression.
-        const named = c.includes('matrix.image') || c.includes(`/${wanted}'`);
-        if (!named) problems.push(`${f}:${id}: container ${JSON.stringify(c)} is neither the plan's leg image nor ${wanted}`);
-        if (wf.env?.RUSTUP_TOOLCHAIN || job.env?.RUSTUP_TOOLCHAIN) problems.push(`${f}:${id}: sets RUSTUP_TOOLCHAIN`);
-      }
-    }
-    assert.ok(jobs >= 3, `${jobs} jobs use bundle-app`);
-    assert.deepEqual(problems, []);
-    const action = yaml('.gitea/actions/bundle-app/action.yml');
-    const toolchainSteps = (action.runs.steps ?? []).filter((st) => /RUSTUP_TOOLCHAIN\s*=/.test(String(st.run ?? '')) || st.env?.RUSTUP_TOOLCHAIN);
-    assert.deepEqual(toolchainSteps, [], 'bundle-app picks no toolchain: the image default is the pin');
   });
 
   test('ci.yml no longer installs Node, browsers or system packages per job', () => {

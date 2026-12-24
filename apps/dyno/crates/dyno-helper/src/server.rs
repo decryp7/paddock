@@ -177,6 +177,37 @@ impl BodyHandler<HelperMessage> for Session {
     }
 }
 
+/// What the accept loop does after an accept that gave no connection.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterFailedAccept {
+    /// Accept again at once: nothing is wrong with the endpoint.
+    GoOn,
+    /// Accept again after a short rest.
+    Pause,
+    /// The endpoint is broken: the loop ends and the service manager restarts the helper.
+    GiveUp,
+}
+
+fn after_failed_accept(kind: std::io::ErrorKind, failures: &mut u32) -> AfterFailedAccept {
+    use std::io::ErrorKind::{BrokenPipe, TimedOut, WouldBlock};
+    match kind {
+        // `BrokenPipe`: a client that left before the accept. The listener has a fresh instance by then, so the next accept waits for
+        // the next client: a loop of such clients turns this loop no faster than they open the pipe.
+        TimedOut | WouldBlock | BrokenPipe => {
+            *failures = 0;
+            AfterFailedAccept::GoOn
+        }
+        _ => {
+            *failures += 1;
+            if *failures >= MAX_ACCEPT_FAILURES {
+                AfterFailedAccept::GiveUp
+            } else {
+                AfterFailedAccept::Pause
+            }
+        }
+    }
+}
+
 /// The end line of a connection the helper turned away before any peer existed: nothing was written to the caller, and the
 /// helper does not drain (`reason=unsent`, `drain=none`).
 fn end_unserved(detail: &str, code: EndCode) {
@@ -272,17 +303,43 @@ impl Daemon {
                         end_unserved(&format!("the session thread did not start: {e}"), EndCode::Internal);
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => failures = 0,
-                Err(e) => {
-                    failures += 1;
-                    if failures >= MAX_ACCEPT_FAILURES {
-                        return Err(format!("The helper's endpoint keeps failing: {e}"));
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                Err(e) => match after_failed_accept(e.kind(), &mut failures) {
+                    AfterFailedAccept::GoOn => {}
+                    AfterFailedAccept::Pause => std::thread::sleep(Duration::from_millis(100)),
+                    AfterFailedAccept::GiveUp => return Err(format!("The helper's endpoint keeps failing: {e}")),
+                },
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    /// Any account may connect, so a client that opens and closes at once (Windows error 232, `BrokenPipe`) must never end the
+    /// helper, however often it does it.
+    #[test]
+    fn clients_that_leave_at_once_never_end_the_helper() {
+        let mut failures = 0;
+        for _ in 0..3 * MAX_ACCEPT_FAILURES {
+            assert_eq!(after_failed_accept(ErrorKind::BrokenPipe, &mut failures), AfterFailedAccept::GoOn);
+        }
+    }
+
+    #[test]
+    fn an_endpoint_that_keeps_failing_ends_the_helper_and_a_quiet_wait_starts_the_count_again() {
+        let mut failures = 0;
+        for _ in 1..MAX_ACCEPT_FAILURES {
+            assert_eq!(after_failed_accept(ErrorKind::Other, &mut failures), AfterFailedAccept::Pause);
+        }
+        assert_eq!(after_failed_accept(ErrorKind::TimedOut, &mut failures), AfterFailedAccept::GoOn);
+        for _ in 1..MAX_ACCEPT_FAILURES {
+            assert_eq!(after_failed_accept(ErrorKind::Other, &mut failures), AfterFailedAccept::Pause);
+        }
+        assert_eq!(after_failed_accept(ErrorKind::Other, &mut failures), AfterFailedAccept::GiveUp);
     }
 }
 

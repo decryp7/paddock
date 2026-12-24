@@ -2,7 +2,8 @@
 
 use crate::helpers::*;
 use paddock_throttle::lock::{Acquirer, Poll};
-use paddock_throttle::mask::mask_cmd;
+use paddock_throttle::mask::Secrets;
+use paddock_throttle::safe::Argv;
 use std::fs;
 use std::sync::atomic::Ordering;
 
@@ -336,7 +337,7 @@ fn unreadable_and_vanishing_tickets_do_not_crash_or_block_forever() {
     assert!(rig.breaks_log().contains("removed the unreadable ticket"));
 }
 
-// 11. the owner record and the masked command
+// 11. the owner record and the masked command (the forms: src/safe/tests.rs)
 #[test]
 fn the_owner_record_has_six_lines() {
     let rig = Rig::new();
@@ -357,85 +358,9 @@ fn the_owner_record_has_six_lines() {
 }
 
 fn args(v: &[&str]) -> String {
-    mask_cmd(&v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())
-}
-
-#[test]
-fn masking_generic() {
-    let got = args(&[
-        "api_key=abc",
-        "--token",
-        "hunter2",
-        "--password=pw",
-        "https://u:p@host/x",
-        "-pSECRET",
-        "-u",
-        "joe",
-        "-p",
-        "crate",
-        "keyboard",
-        "Authorization: Bearer xyz",
-        "--features",
-        "key-store",
-        "--x=Authorization: Bearer q",
-        "GITHUB_PAT=ghp_x",
-        "plain",
-    ]);
-    assert_eq!(
-        got,
-        "api_key=*** --token *** --password=*** https://***@host/x -pSECRET -u joe -p crate keyboard *** --features key-store --x=*** GITHUB_PAT=*** plain"
-    );
-}
-
-#[test]
-fn masking_curl() {
-    assert_eq!(
-        args(&[
-            "curl",
-            "-u",
-            "joe:pw",
-            "-uA:B",
-            "--user",
-            "c:d",
-            "-H",
-            "X-Api-Key: k",
-            "-o",
-            "out"
-        ]),
-        "curl -u *** -u*** --user *** -H *** -o out"
-    );
-}
-
-#[test]
-fn masking_mysql() {
-    assert_eq!(
-        args(&[
-            "mysql", "-h", "db", "-u", "root", "-pSECRET", "-p", "pw", "dbname"
-        ]),
-        "mysql -h db -u root -p*** -p *** dbname"
-    );
-}
-
-#[test]
-fn masking_docker_login_but_not_run_ports() {
-    assert_eq!(
-        args(&["docker", "login", "-u", "me", "-p", "pw", "reg"]),
-        "docker login -u me -p *** reg"
-    );
-    assert_eq!(
-        args(&["docker", "run", "-p", "8080:80", "img"]),
-        "docker run -p 8080:80 img"
-    );
-}
-
-#[test]
-fn masking_url_with_an_at_in_the_password_and_length_and_newlines() {
-    assert_eq!(
-        args(&["git", "clone", "https://user:p@ss@host/repo"]),
-        "git clone https://***@host/repo"
-    );
-    assert_eq!(args(&["a\nb", "c\td"]), "a b c d");
-    assert_eq!(args(&[&"x".repeat(900)]).chars().count(), 500);
+    Secrets::default()
+        .command(&Argv::new(v.iter().copied()))
+        .to_string()
 }
 
 // 12. status
@@ -531,20 +456,20 @@ fn masking_more_shapes() {
     // a key ending in a colon, or holding a colon, hides the next word
     assert_eq!(
         args(&["npm", "config", "set", "//reg/:_authToken", "abc123"]),
-        "npm config set *** ***"
+        "npm config *** *** ***"
     );
     assert_eq!(
-        args(&["tool", "X-Api-Key:", "k", "next"]),
-        "tool *** *** next"
+        args(&["git", "X-Api-Key:", "k", "next"]),
+        "git X-Api-Key: *** next"
     );
     assert_eq!(
         args(&["sshpass", "-p", "hunter2", "ssh", "host"]),
-        "sshpass -p *** ssh host"
+        "sshpass -p *** *** ***"
     );
-    assert_eq!(args(&["sshpass", "-pSECRET", "ssh"]), "sshpass -p*** ssh");
+    assert_eq!(args(&["sshpass", "-pSECRET", "ssh"]), "sshpass -p*** ***");
     assert_eq!(
-        args(&["tool", "--pw", "hunter2", "--passphrase", "p2"]),
-        "tool --pw *** --passphrase ***"
+        args(&["git", "--pw", "hunter2", "--passphrase", "p2"]),
+        "git --pw *** --passphrase ***"
     );
     for tok in [
         "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
@@ -558,15 +483,15 @@ fn masking_more_shapes() {
         "sk-abcdefghijklmnopqrstuvwxyz012345",
         "sk_live_abcdefghijklmnopqrstuvwx",
     ] {
-        assert_eq!(args(&["tool", tok]), "tool ***", "{tok}");
+        assert_eq!(args(&["git", tok]), "git ***", "{tok}");
         assert_eq!(
-            args(&["tool", &format!("--opt={tok}")]),
-            "tool --opt=***",
+            args(&["git", &format!("--opt={tok}")]),
+            "git --opt=***",
             "{tok}"
         );
         assert_eq!(
-            args(&["tool", &format!("https://h/p/{tok}/x")]),
-            "tool https://h/p/***/x",
+            args(&["git", &format!("https://h/p/{tok}/x")]),
+            "git https://h/p/***/x",
             "{tok}"
         );
     }
@@ -588,7 +513,7 @@ fn masking_more_shapes() {
 #[test]
 fn masking_free_text() {
     let t = "error: token=SUPERSECRET42 failed\nAuthorization: Bearer abcdef\nplain line\n//reg/:_authToken abc123\nghp_abcdefghijklmnopqrstuvwxyz0123456789";
-    let m = paddock_throttle::mask::mask_text(t);
+    let m = Secrets::default().text(t).to_string();
     for leak in ["SUPERSECRET42", "abcdef", "abc123", "ghp_abcdef"] {
         assert!(!m.contains(leak), "{leak} leaked: {m}");
     }

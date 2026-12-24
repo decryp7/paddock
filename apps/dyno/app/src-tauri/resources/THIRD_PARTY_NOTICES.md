@@ -279,7 +279,7 @@ Licence expressions (packages):
 - mac-notification-sys 0.6.15 — MIT OR Apache-2.0 [MIT-4]
 - mach2 0.7.0 — BSD-2-Clause OR MIT OR Apache-2.0 [MIT-142]
 - markup5ever 0.39.0 — MIT OR Apache-2.0 [MIT-53]
-- maxminddb 0.27.3 — ISC [ISC-8]
+- maxminddb 0.33.0 — ISC [ISC-8]
 - memchr 2.8.3 — Unlicense OR MIT [MIT-17]
 - memoffset 0.9.1 — MIT [MIT-49]
 - mime 0.3.17 — MIT OR Apache-2.0 [MIT-159]
@@ -3432,7 +3432,7 @@ Used by (1):
 ### ISC-8
 
 Used by (1):
-  maxminddb 0.27.3
+  maxminddb 0.33.0
 
     ISC License
 

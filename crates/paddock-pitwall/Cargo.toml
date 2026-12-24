@@ -36,3 +36,8 @@ paddock-commands = { workspace = true, features = ["test-support"] }
 [[test]]
 name = "contract"
 required-features = ["test-support"]
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root. `tests/contract.rs` reads the Pitwall server's router (PITWALL_ROUTER, a join onto CARGO_MANIFEST_DIR).
+test-reads = ["apps/pitwall/crates/pitwall-server/src/http.rs"]

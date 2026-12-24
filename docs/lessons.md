@@ -523,6 +523,9 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   another thread's short wait (a finished call's timer, its token already cancelled) bumps the count, the test advances
   before the wait it meant exists, and that wait never ends (plugin-host hang, CI run 6319; reproduced 1 in 192 under
   CPU stress, 0 in 384 with `FakeClock::wait_for_pending`).
+  A count of pending waits is fooled too when the product gains a wait on the same clock (CI run 11672, 2026-12-22: the launch's
+  hello wait moved onto the peer's clock, the test spent its advances on it before the Describe wait existed, and hung for the
+  runner's 900 s): name the wait by its limit (`FakeClock::wait_for_pending_due_in`) while a child is still starting.
 - WebKit (Safari, and WKWebView in the macOS apps) is a different engine, and its failures are macOS bugs, not test noise.
   (1) It has only `-webkit-user-select`: the unprefixed property is a separate one it ignores, so a rule that says only
   `user-select: text` cannot opt back in under the shell's `-webkit-user-select: none`; every rule sets both
@@ -1817,6 +1820,10 @@ Each full re-run of a combined train cost about 35 minutes of every runner, whil
 
 Found by the review of the outcome type (`feat/outcome-type`). None is fixed one by one; each goes through the ADR's mechanism (the `Outcome` type and C103) in WP-4.
 - `conformance/src/checks/C57-tracked-symlinks.mjs:33-34` treats any `git` failure as a clean tree.
+  Fixed 2026-12-11 in the Rust port (`fix/c57-git-failure-not-measured`): C57 and C112 read the index through
+  `check::util::tracked::git_listing`, which answers `not measured` for a git that fails inside a checkout and `not applicable`
+  only for a folder with no `.git` above it. The port had kept the JavaScript behaviour for parity. Same shape, not fixed yet:
+  `conformance/src/checks/C110-fixture-identity.mjs` (`catch { return [] }` around `git ls-files`), for its port.
 - C34 (sidecar self-test) treats invalid JSON as "no sidecars".
 - `conformance/src/util/keychain-graph.mjs:202` drops files it cannot read instead of reporting the check as not measured.
 - `ctx.read(...) ?? ''` reads a missing file as an empty one in the checks that use it, so a missing input passes.
@@ -5446,8 +5453,7 @@ uses; report-only remains for the first green run at zero. Test: `a_new_report_o
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
 live file and failed on two Ubuntu shards. **Rule:** a unit test reads its own fixture (`active_apps::TEST_FIXTURE`), and a test of the live
-tree says `live` in its name. C192 (report-only) finds the pattern; its live-tree findings are counted in docs/gates.toml's review, not fixed
-in one sweep. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
+tree says `live` in its name. C192 found the pattern (350 live-tree findings) and was deleted (decision 932 of 2026-12-23): a check that reports a pattern nobody fixes is not a check. The same run showed that Debrief has no `app debrief (...)` legs in `ci.yml` (its CI is `debrief.yml`) and that the demos have
 only Ubuntu legs by their contract: the activation was right, and `ci trial-verdict --needs-apps` now asks only apps with `ci.yml` legs.
 
 - **From the gates register (ER-41), entries whose review_by is within a week; they block the day after it:**
@@ -5523,7 +5529,7 @@ report-only), and nothing at the landing asked about it, so a red night could st
 `./dev ci landing-held` holds a train's landing while the newest finished scheduled nightly on main is red and a red job has no fix branch
 (`./dev ci nightly-ack "<job>" --fix-branch <branch>`), until a later nightly is green; `./dev ci fix-items --nightly` files one fix item
 per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
-starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).
+blocks (decision 932 of 2026-12-23): `./dev land` reads it before it dispatches CI, the record is by job and covers its run and the next night, and a night that cannot be judged goes on `./dev ci nightly-ack --unmeasured "<why>" --run <id>` for that run only.
 
 ## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
 
@@ -5882,7 +5888,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   script can read its parent's (`/proc/<pid>/environ`). The first version of this fix used them in 20 places; review found it.
 - **A step that loses the token does not fail, it gets slow:** it builds the tool from source. The first step with the token records the job's answer
   (`PADDOCK_DEV_JOB_DOWNLOAD`), and later steps run the tool it fetched. A step that did not find it prints `dev: building paddock-dev <hash>`.
-- **Open:** the two lines of `job_credentials_open.txt` (the signing job); the git token a checkout leaves on disk (branch `ci/job-permissions`); actions
+- **Open:** the two lines of `job_credentials_open.txt` (the signing job); actions
   of others after the packages, which keep the runner's cache token; the kept `./dev` tool, which any job of a host can replace (branch
   `fix/kept-tool-not-writable`, after the signing job and before the first release:
   [amendment to ADR 0085](adr/amendments/0085-2026-12-21-before-the-first-release.md)); and Rust build scripts, which are foreign code
@@ -5912,7 +5918,7 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   (`conformance/ci/receive-artifacts.mjs`), compares name, version and npm settings, installs and builds no package (`--no-verify`,
   `--ignore-scripts`). Debrief's notes and SBOMs come from its licences job, with a tool the lock file pins. `tests/it/write_jobs.rs` reads
   every job that names a write permission or a secret that can publish: no git token left by the checkout, and only commands and actions it knows.
-  A job without a `permissions` block is not judged by its token. The places still open are listed there with what closes each.
+  Every job names its rights in a `permissions` block and keeps no git token on disk (`tests/it/job_permissions.rs`). The places still open are listed there with what closes each.
 - **The first repair compiled `./dev` beside the password (found in review).** On a tag `build-jobs` takes the shell kit and builds nothing, so the
   publish step was the first to start `./dev`. A comment said the opposite, and the test looked for known bad words, not for `./dev`. Now a step
   without a secret builds it, and `./dev` itself refuses to compile beside a secret that can publish.
@@ -6019,3 +6025,63 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
 - **Left lenient:** the readers of another commit (the planner's model, rule 54, C155's merge base, a tag request), because older commits hold
   such a key. At the call both kinds look the same, a path and a text: the strict reader went into rule 54 and the tag request by mistake. Before
   a reader gets stricter, ask of each call which commit its text comes from, and say it there when it is not this tree.
+
+## A slot's next holder waited 5 s for the old holder's second file (2026-12-22, fix/slots-race-wait, run 11651, ER-12, ER-21, ER-28)
+
+- **What happened:** `paddock-slots::it races::many_racing_acquirers_never_hold_one_slot_twice` failed once on `crate (windows-latest)` of full run 11651 with
+  `LiveBusy { slot: "s2", waited_ms: 5000 }`. `FsGuard` declared `lock` above `_live`, so a drop unlocked and closed `sN.lock` first. The next holder
+  could take it at once, then had to take `sN.live`, which the old holder's thread had not yet unlocked and closed; a busy runner kept that thread away
+  for the whole grace. The test only unwrapped what the product returned; no fixed wait of the test was at fault.
+- **Fix:** `_live` is declared above `lock` (Rust drops fields in declared order), with the reason beside it. The race test takes a zero grace, so no
+  clock decides it and it runs on the real drop: with the old order 53 of 200 runs went red on this Mac, with the fix 0 of 200.
+- **Rule for next time:** a guard that holds two locks lets go of the one that others wait on last; a wait bounded by a wall clock inside the product
+  is a place a loaded machine can fail, so the test that races it takes the smallest grace and judges the order, not the time.
+
+## A test's own `GIT_CONFIG_GLOBAL` switched git's background maintenance on again (2026-12-20, landing run 11219; ER-21, ER-33)
+
+- **What happened:** `worktree::expiry` was red once: `worktree clean` kept a worktree because "a process has its current folder inside", not for its
+  unpushed commit. The process was git's own. `git commit` starts `git maintenance run --auto --detach`, which outlives it in the worktree. The
+  testkit's git config turns that off, but the fixture named its own file in `GIT_CONFIG_GLOBAL`, which hides it.
+- **Shown both ways:** with a due and slow gc planted, 7 of 10 runs were red with that reason; with the testkit's text in the fixture's file, 0 of 40.
+- **Class (second sight, after the kept-clone fixture of `host_steps.rs`):** 22 more Rust files gave git an empty global config. They start git
+  through `TestCommand` without the variable now; only the worktree fixture keeps a file of its own, which starts with `process::GITCONFIG`.
+- **Check:** C123 refuses `GIT_CONFIG_GLOBAL` given to a child in Rust test code, unless `conformance: test-env` and a reason stand beside it. Not
+  covered: JavaScript and shell tests, and a plain `command("git")` in a test, which reads the machine's own git config.
+
+## A control measured on Windows showed a design's count was wrong: measure a positive control once on the real OS before it goes into a design (2026-12-02, fix/pitcrew-pipe-owner, ER-33, ER-28)
+The pipe-owner design expected 42 pipe instances after 40 rounds in which the server end dropped without `DisconnectNamedPipe` while the clients kept their handles, from the vendor text ("an instance exists as long as a server or client process has an open handle"). The control test of the first CI trial (run 9595, Windows) got 2: `GetNamedPipeHandleState` stops counting an instance when its server end is closed, whatever a client holds. The test with the disconnect was green, but would have been green without it. The earlier fake that freed the count on drop was the same mistake in the other direction: an author's assumption about the OS written into a test double. The disconnect's real job (fact 2) is to finish a pending write that holds the server handle (T4), and the old 33-handle stop (ratchet I26) is the instance cap of 33 with live server ends (probe `i26_...`), not kept client handles.
+Rule: a check's positive control (the case where the signal must show) is run once on the real OS before the check or its expected number goes into a design or an ADR; a design states which numbers are measured and which are read from vendor text. Also: the Windows condensed run logs of `./dev ci triage` and `record-fixture` drop assertion text; the raw job log needs the API.
+**Class: an expectation read from vendor text or a fake, never shown on the real OS (ER-33, ER-28).**
+
+## Main's reader looked for its register in the branch's tree (2026-12-23, landing of batch 2, run 11771; ER-21, ER-22)
+
+- **What happened:** the landing's verdict runs main's code in the landing worktree. The branch had deleted `docs/ci-scope-first-runs.toml`, which
+  main's code still read there, so a full green run was "not measured" and the landing stopped.
+- **Second sight:** on 2026-12-22 a new key (`nightly_demos`) in a file that main's tool reads strictly stopped a landing too (roadmap 1082).
+- **Rule:** a step's code and the registers it reads come from the same commit. Main's tool judges the run from what the server says and reads
+  main's state at `origin/main`; the merged tree's tool reads the tree's registers. The landing no longer runs the generator checks with main's
+  tool: the push check's `goldens` row does it with the tree's.
+- **Test:** `a_landing_verdict_needs_no_register_of_the_tree_it_judges`.
+
+## Any logged-on user could end a service through its pipe (2026-12-23, review of fix/finished-fixes-1; ER-21)
+
+- **What happened:** three accept loops ended or gave up on what one client can cause: the shared listener kept a dead instance (fixed before),
+  Dyno's helper counted clients that leave at once as its own failures, and Pitcrew's service took a 33rd client for which its pipe had no instance.
+- **Rule:** an accept loop takes a client only when it has a place for it, goes on after a failed accept, and gives up only when the endpoint itself
+  fails many times in a row.
+- **And a place is free only when the OS has let the connection go.** tokio drops a pipe with its write still pending, and that write keeps the handle and
+  the instance while the client does not read; so Pitcrew's places limited nothing. `Pipe::end` ends such a write first. The shared listener of
+  `paddock-ipc` (Dyno's helper) cancels every operation before it returns and has no such write.
+- **A name is claimed closed.** `PipeName::claim` made its first instance open to clients and disconnected it a moment later; Pitcrew's ending tests,
+  whose client asks without a pause, were cut off on every round (run 11782, Windows). The first instance now lets nobody in until it is disconnected,
+  and `ask_again` tells a client to repeat a refusal for 250 ms.
+- **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.
+
+## Git bash's `/tmp` is one table for all jobs of a Windows runner (2026-12-24, nightly 11848; run 11070; ER-21)
+
+- The first bash of an installed Git builds the mount table from its own `TMP`; every later bash shares it. A job folder as `TMP` is deleted
+  with the job, and the other jobs' bash then warns `could not find /tmp`.
+- A copy of Git has its own table (ADR NEW-windows-private-git). The first fix after run 11070, a temp folder per job, caused the second case.
+- A test about file times passes values and a `now`: a Mac moves a file's creation time with its changed time, Linux and Windows do not.
+- **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
+  creation time and also sets file times.

@@ -13,10 +13,9 @@ pub type Leg = BTreeMap<String, String>;
 
 /// The ci.yml job outputs that say whether a project runs: (output name, project id, plan key). The one table: the planner writes
 /// them, and [`model`] reads a job's `if:` through it to know which project the job runs for.
-pub const PROJECT_OUTPUTS: [(&str, &str, &str); 8] = [
+pub const PROJECT_OUTPUTS: [(&str, &str, &str); 7] = [
     ("crates", "crates", "crates"),
     ("ui", "ui", "ui"),
-    ("eslint", "eslint", "eslint"),
     ("conformance", "conformance", "conformance"),
     ("c99", "c99", "c99"),
     ("tools", "tools", "tools"),
@@ -240,6 +239,21 @@ fn result_record(steps: &[Node]) -> Option<ResultRecord> {
             .and_then(|w| w.get_text("job-name"))
             .map(str::to_string),
     })
+}
+
+/// Whether the dev tool's cache restore can apply to the job: the `dev-tool-cache` action restores only on a Linux runner (hosts keep the
+/// tool by its hash in the CI home), so a job whose every `runs-on` is a literal that names no Linux runner has nothing to restore, and
+/// a host job that builds the tool itself (`dev-tool-prebuild`) is not asked to. A `runs-on` that reads an expression (a matrix) may be Linux.
+fn restore_applies(body: &Node) -> bool {
+    let mut runs_on = Vec::new();
+    if let Some(r) = body.get("runs-on") {
+        scalars(r, &mut runs_on);
+    }
+    runs_on.is_empty()
+        || runs_on.iter().any(|r| {
+            let r = r.to_ascii_lowercase();
+            r.contains("${{") || r.contains("ubuntu") || r.contains("linux")
+        })
 }
 
 fn tool_cache_before_first_dev(steps: &[Node], declared: &Declared) -> bool {
@@ -500,10 +514,11 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
                 .get_text("if")
                 .and_then(reads)
                 .is_some_and(|outputs| outputs.iter().any(|o| o == "webkit")),
-            tool_cache_before_first_dev: tool_cache_before_first_dev(steps, declared),
+            tool_cache_before_first_dev: !restore_applies(body)
+                || tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
-            optional: body.get_text("continue-on-error") == Some("true"),
+            optional: optional(body),
             result_record: result_record(steps),
         });
     }
@@ -606,6 +621,8 @@ pub struct RunnerJob {
     pub needs: Vec<String>,
     /// The `uses:` of each step (a step without one is left out).
     pub step_uses: Vec<String>,
+    /// Whether its failure never fails the run ([`Job::optional`]).
+    pub optional: bool,
 }
 
 /// What starts a workflow (`on:`).
@@ -716,6 +733,7 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
             };
             RunnerJob {
                 id: id.clone(),
+                optional: optional(body),
                 runs_on,
                 uses: body.get_text("uses").map(str::to_string),
                 matrix,
@@ -732,6 +750,11 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
             }
         })
         .collect())
+}
+
+/// Whether a job is optional ([`Job::optional`]).
+fn optional(body: &Node) -> bool {
+    body.get_text("continue-on-error") == Some("true")
 }
 
 /// [`render`] of a raw `name:` template.

@@ -41,8 +41,9 @@ test('the crates are built from their packages where the coverage runs, with the
   const name = 'Build every crate from its package';
   const [nightly, tag] = [stepBy(crates, name), stepBy(job(loadWorkflow('publish.yml'), 'gates'), name)];
   assert.equal(expr(nightly.if), expr(stepBy(crates, COVERAGE).if));
-  assert.equal(nightly.run, './dev ci run crates packaged');
-  assert.equal(tag.run, nightly.run);
+  // `--kind` only names the step in the record of what it ran (ADR 0131); a tag's run keeps no record.
+  assert.equal(nightly.run.replace(/ --kind \w+$/, ''), './dev ci run crates packaged');
+  assert.equal(tag.run, './dev ci run crates packaged');
   assert.equal(tag.if, undefined);
 });
 

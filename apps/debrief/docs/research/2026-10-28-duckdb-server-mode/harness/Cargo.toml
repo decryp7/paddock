@@ -21,3 +21,8 @@ libc = "0.2"
 
 [profile.release]
 debug = false
+
+[package.metadata.paddock]
+# A research harness (apps/debrief/docs/research): its blind read is a path built from an environment variable, a folder its caller
+# passes; it reads no repository file.
+test-reads = []

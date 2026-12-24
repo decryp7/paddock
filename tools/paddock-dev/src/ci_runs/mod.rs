@@ -39,6 +39,7 @@ pub mod remote_rows;
 pub mod remote_split;
 #[cfg(test)]
 mod replay;
+pub mod report_only;
 pub mod reservation;
 pub mod results;
 pub mod results_adapt;
@@ -49,7 +50,9 @@ pub mod rule54;
 pub mod run_test;
 pub mod schedule_skip;
 pub mod slow_record;
+pub mod step;
 pub mod step_log;
+mod tested;
 #[cfg(test)]
 pub(crate) mod testutil;
 pub mod time;
@@ -172,42 +175,25 @@ pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::c
     verdict::apps_tested_by(&mut client, workflow, run).unwrap_or_default()
 }
 
-/// What the counting run `run` of `workflow` settles of the installers the register wants built at `sha` (rule 54, user decision 784 (e)):
-/// the apps are `docs/ci-rule54.toml`'s wish at that commit among the apps with a `bundle` block, the record is the run's own scope line
-/// (for that exact commit), and a `due` app's legs are in the run's expected jobs, which the verdict has shown ran. `Ok` holds a notice to
-/// print (empty when none); `Err` says why the landing is not held. Without a token or a readable record nothing is settled (ER-33).
-pub fn bundles_cover(server: &str, repo: &str, workflow: &str, run: u64, sha: &str, root: &std::path::Path) -> Result<String, String> {
-    let git = crate::git::Git::new(root);
-    let src = rule54::AtRev {
-        git: &git,
-        rev: sha.to_string(),
-    };
-    let register = rule54::Register::read(&src)?;
-    let wanted = register.bundles_wanted(&rule54::bundle_capable(&src)?);
-    let token = token().map_err(|e| format!("the run's bundles record cannot be read: {e}"))?;
-    let mut http = CurlHttp;
-    let mut client = Client::new(&mut http, server, repo, &token);
-    let (record, expected) = verdict::bundles_of(&mut client, workflow, run)?;
-    record.covers(sha, &wanted, &expected)
-}
-
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
 /// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
 pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
-    let latest = match token() {
-        Err(_) => Err("GITEA_TOKEN is not set, so the runs cannot be read".to_string()),
-        Ok(token) => {
+    let latest = match (token(), dispatch_guards::apps_on_main(root)) {
+        (Err(_), _) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
+        (_, Err(why)) => Err(nightly_hold::Unread::of(&why)),
+        (Ok(token), Ok(apps)) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, server, repo, &token);
-            nightly_hold::latest(&mut client)
+            nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
         }
     };
     let state = crate::git::state_dir(root);
     nightly_hold::judge(
         latest,
         &mut |sha| nightly_hold::has_rule(root, sha),
-        &mut |run| nightly_hold::read_acks(&state, run),
-        &mut |commit| nightly_hold::landed_on_main(root, commit),
+        &mut || nightly_hold::read_acks(&state, "nightly"),
+        &mut |commit, sha| nightly_hold::in_tree(root, commit, sha),
+        &mut || nightly_hold::read_unmeasured(&state),
     )
 }
 
@@ -246,14 +232,14 @@ pub fn ci_verdict(workflow: &str, sha: &str) -> verdict::Verdict {
     }
 }
 
-/// The nightly that `--run` names, or the newest finished scheduled one on main: `Err` with the exit for "cannot be read" or "none".
+/// The nightly or weekly run that `--run` names, or the newest finished scheduled one on main: `Err` with the exit for "cannot be read" or "none".
 pub(crate) fn nightly_of(run: Option<u64>, server: &str, repo: &str) -> Result<nightly_hold::Nightly, Report> {
     let not = |why: String| Report::new(serde_json::json!({"verdict": "not_measured"}), why).with_exit(Exit::NotMeasured);
     let token = token().map_err(|_| not("GITEA_TOKEN is not set, so the runs cannot be read".into()))?;
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, server, repo, &token);
     match run {
-        Some(id) => nightly_hold::read(&mut client, id).map_err(|e| not(format!("nightly run {id} cannot be read: {e}"))),
+        Some(id) => nightly_hold::read(&mut client, id).map_err(|e| not(format!("not measured, never green (ER-33): {e}"))),
         None => match nightly_hold::latest(&mut client) {
             Ok(Some(n)) => Ok(n),
             Ok(None) => Err(not("no finished scheduled nightly on main among the newest runs".into())),

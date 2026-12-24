@@ -20,7 +20,7 @@ pub fn app_of(path: &str) -> Option<&str> {
 }
 
 /// The projects that are not apps: a folder of the repository root with its own contract.
-pub const ROOT_PROJECTS: [&str; 6] = ["crates", "ui", "conformance", "tools", "icons", "eslint"];
+pub const ROOT_PROJECTS: [&str; 5] = ["crates", "ui", "conformance", "tools", "icons"];
 
 /// The contract file of `project` under `root`: a root project's own folder, else the app's.
 pub fn path_of(root: &Path, project: &str) -> PathBuf {

@@ -5,8 +5,7 @@ use super::{Change, Facts, Gate, Planned, dev_run, gate, strs};
 /// The shared-crate dependency guard (`./dev locks guard`): the workspace hack, the resolved features of the watched crates and every
 /// lockfile agree with the manifests. A dependency added to a shared crate changed all three twice (`toml`, then `oxc` and `syn` in
 /// paddock-repo-graph), found only in CI each time. Runs when a manifest, a lockfile, the hack config or its pins file changed (the
-/// files that can bring in its class, ER-41); a push of other files skips it with the reason. Report-only until its first green run on
-/// the real tree (`locks_guard::MODE`, where its first green run is recorded): the guard prints warnings and exits 0, so this row passes.
+/// files that can bring in its class, ER-41); a push of other files skips it with the reason. It blocks (`locks_guard::MODE`, decision 932 of 2026-12-23): a finding fails this row.
 pub(super) fn locks_guard(change: &Change, facts: &Facts) -> Planned {
     let reaches = |f: &str| {
         let name = f.rsplit('/').next().unwrap_or(f);

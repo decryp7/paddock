@@ -91,10 +91,8 @@ struct Shape {
     asking: Option<u64>,
     /// What the change touched, for the FLAKY grade.
     touched: Touch,
-    /// The verdict on the declared scope (the basis that decides once a producer is recorded, ER-41).
+    /// The verdict on the declared scope.
     on_scope: V,
-    /// The verdict on the old `plan verdict: complete=` line (the report-only phase).
-    on_line: V,
     /// The verdict a landing reads (`ci verdict --landing`): a run of its own diff's narrowed selection lands the train too.
     on_landing: V,
     /// The reuse decision for the asking push, `None` when the shape is no push.
@@ -118,7 +116,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -131,7 +128,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(9167), "reference apps (shard 1/2)"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(9167), "reference apps (shard 1/2)"),
         reuse: None,
         trial: None,
@@ -144,7 +140,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -157,7 +152,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(9171),
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: Some(R::Run("version 2")),
         trial: None,
@@ -170,7 +164,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -183,7 +176,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -196,7 +188,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: None,
@@ -209,7 +200,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("version 2"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("version 2"),
         reuse: None,
         trial: Some(T::NotMeasured("version 2")),
@@ -222,7 +212,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Green(9180),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9180),
         reuse: None,
         trial: None,
@@ -235,7 +224,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Green(9180),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9180),
         reuse: None,
         trial: None,
@@ -248,7 +236,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(10800),
         touched: Touch::Nothing,
         on_scope: V::Green(10791),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(10791),
         reuse: Some(R::Skip(10791)),
         trial: None,
@@ -261,7 +248,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(9181),
         touched: Touch::Nothing,
         on_scope: V::Green(9180),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9180),
         reuse: Some(R::Skip(9180)),
         trial: None,
@@ -274,7 +260,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 9329"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(9329, "the_queue_model_has_no_wait_cycle"),
         reuse: None,
         trial: None,
@@ -287,7 +272,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::FixItems(9503, "a_run_tells_its_caller_who_it_started"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(9503, "a_run_tells_its_caller_who_it_started"),
         reuse: None,
         trial: None,
@@ -300,11 +284,34 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 11612"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::FixItems(11612, "the_start_at_login_switch_also_switches_the_apps_own_login_item"),
         reuse: None,
         trial: None,
         why: "a lockfile-only landing (decision 863 of 2026-12-22): a FLAKY paddock-shell test on Windows; which commit its change is measured from is the test below, on the recorded plans of both ranges",
+    },
+    Shape {
+        name: "stuck-landing-base",
+        workflow: "ci.yml",
+        run: 11526,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11527"),
+        on_landing: V::Green(11526),
+        reuse: None,
+        trial: None,
+        why: "run 11526 of 2026-12-21 (decision 884 of 2026-12-22): shared CI actions changed, so the icons, tools and ui projects ran a smoke set; it lands, and it is the base of the next landing, which the old rule refused for 15 hours; the base search over the recorded runs is the test below",
+    },
+    Shape {
+        name: "later-manual-run-same-commit",
+        workflow: "ci.yml",
+        run: 11652,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "only partial: 11652"),
+        on_landing: V::FixItems(11652, "a_change_the_result_already_has_is_no_whole_file_take"),
+        reuse: None,
+        trial: None,
+        why: "main's f6d835f0d (2026-12-22): its landing run 11644 was green, then a manual whole-tree dispatch 11651 of the same commit went red on tests the landing never ran (dyno vitest, a Windows crate test); landings 11652 and 11655 were then graded from the wide base and stopped by paddock-dev FLAKY tests their own diffs do not reach (decision 884 follow-up); the base and the grade are the tests below",
     },
     Shape {
         name: "member-trial-v3",
@@ -313,7 +320,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
@@ -326,7 +332,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
@@ -339,7 +344,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "a landing run"),
-        on_line: V::Red(None, "a landing run"),
         on_landing: V::Green(9388),
         reuse: None,
         trial: None,
@@ -352,7 +356,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -365,7 +368,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Everything,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Red("a job of the run failed")),
@@ -378,7 +380,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -391,7 +392,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -404,7 +404,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::NotMeasured("logged no \"plan scope: \" line")),
@@ -417,7 +416,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -430,7 +428,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::Green),
@@ -443,7 +440,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Unread,
         on_scope: V::Red(None, "no ci.yml run for"),
-        on_line: V::Red(None, "no ci.yml run for"),
         on_landing: V::Red(None, "no ci.yml run for"),
         reuse: None,
         trial: Some(T::NotMeasured("")),
@@ -456,7 +452,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("the nextest results show no failing or flaky test but the log names one"),
-        on_line: V::Red(None, "is a full run"),
         on_landing: V::NotMeasured("the nextest results show no failing or flaky test but the log names one"),
         reuse: None,
         trial: None,
@@ -469,7 +464,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(9501), "paddock-dev (windows-latest)"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(9501), "paddock-dev (windows-latest)"),
         reuse: None,
         trial: None,
@@ -482,7 +476,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("result record"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("result record"),
         reuse: None,
         trial: None,
@@ -495,7 +488,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Green(9502),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(9502),
         reuse: None,
         trial: None,
@@ -508,7 +500,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(9502), "audit"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(9502), "audit"),
         reuse: None,
         trial: None,
@@ -521,7 +512,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("summary"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("summary"),
         reuse: None,
         trial: None,
@@ -534,7 +524,6 @@ const SHAPES: &[Shape] = &[
         asking: Some(10524),
         touched: Touch::Nothing,
         on_scope: V::Red(None, "a landing run"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(10523),
         reuse: None,
         trial: None,
@@ -547,7 +536,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 9548"),
-        on_line: V::Red(None, "only partial: 9548"),
         on_landing: V::Red(None, "only partial: 9548"),
         reuse: None,
         trial: None,
@@ -560,7 +548,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 9525"),
-        on_line: V::Red(None, "only partial: 9525"),
         on_landing: V::Red(None, "only partial: 9525"),
         reuse: None,
         trial: None,
@@ -573,7 +560,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Red("a job of the run failed")),
@@ -586,7 +572,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, ""),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(None, ""),
         reuse: None,
         trial: Some(T::Green),
@@ -599,7 +584,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(10366), "infra: runner lost disk access"),
-        on_line: V::Red(Some(10366), "infra: runner lost disk access"),
         on_landing: V::Red(Some(10366), "infra: runner lost disk access"),
         reuse: None,
         trial: None,
@@ -612,7 +596,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(Some(10237), "infra: runner runner-3 lost"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Red(Some(10237), "infra: runner runner-3 lost"),
         reuse: None,
         trial: None,
@@ -625,7 +608,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 11269"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(11269),
         reuse: None,
         trial: None,
@@ -638,7 +620,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::Red(None, "only partial: 10149"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::Green(10149),
         reuse: None,
         trial: None,
@@ -651,7 +632,6 @@ const SHAPES: &[Shape] = &[
         asking: None,
         touched: Touch::Nothing,
         on_scope: V::NotMeasured("Gitea state disagrees with the log"),
-        on_line: V::Red(None, "plan verdict: complete="),
         on_landing: V::NotMeasured("Gitea state disagrees with the log"),
         reuse: None,
         trial: Some(T::NotMeasured("Gitea state disagrees with the log")),
@@ -782,10 +762,10 @@ fn landing_of(s: &Shape) -> verdict::Verdict {
     let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
     let mut f = serve(s.name);
     let touched = s.touched;
-    verdict::landing_verdict_with(&mut client(&mut f), s.workflow, &sha, s.asking, true, &mut |_, _| touched.read()).0
+    verdict::landing_verdict_with(&mut client(&mut f), s.workflow, &sha, s.asking, &mut |_, _| touched.read()).0
 }
 
-fn verdict_of(s: &Shape, scope: bool, touched: Touch) -> verdict::Verdict {
+fn verdict_of(s: &Shape, touched: Touch) -> verdict::Verdict {
     let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
     let mut f = serve(s.name);
     verdict::verdict_with_touched_for(
@@ -793,7 +773,6 @@ fn verdict_of(s: &Shape, scope: bool, touched: Touch) -> verdict::Verdict {
         s.workflow,
         &sha,
         s.asking,
-        scope,
         false,
         &mut |_| Vec::new(),
         &mut |_, _| touched.read(),
@@ -805,12 +784,9 @@ fn every_shape_is_answered_as_written_down() {
     assert!(!SHAPES.is_empty(), "the replay suite holds no shape");
     let mut wrong = Vec::new();
     for s in SHAPES {
-        let (a, b) = (verdict_of(s, true, s.touched), verdict_of(s, false, s.touched));
+        let a = verdict_of(s, s.touched);
         if !matches(&a, &s.on_scope) {
             wrong.push(format!("{}: on the scope {a:?}, wanted {:?} ({})", s.name, s.on_scope, s.why));
-        }
-        if !matches(&b, &s.on_line) {
-            wrong.push(format!("{}: on the old line {b:?}, wanted {:?} ({})", s.name, s.on_line, s.why));
         }
         let c = landing_of(s);
         if !matches(&c, &s.on_landing) {
@@ -824,7 +800,6 @@ fn every_shape_is_answered_as_written_down() {
                 s.workflow,
                 &sha,
                 s.asking,
-                true,
                 &mut |tips| tips.iter().filter(|t| **t != sha).cloned().collect(),
                 &mut |_, _| s.touched.read(),
                 &mut |_, _| false,
@@ -1034,7 +1009,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
-        .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
+        .chain([NIGHTLY_HOLD_SHAPE, NIGHTLY_GAVE_WAY_SHAPE].map(str::to_string))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
         .chain(
             [
@@ -1120,8 +1095,12 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
             self.0 += d;
         }
     }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
-    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    // The recorded demo workflows are no longer the repository's: read them where rule 54's tests keep them.
+    let roots = [
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos/.gitea/workflows"),
+    ];
+    let read = |name: &str| roots.iter().find_map(|r| std::fs::read_to_string(r.join(name)).ok());
     let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",
@@ -1468,6 +1447,40 @@ fn a_log_alone_with_one_result_fewer_than_asked_is_not_measured_and_names_the_lo
     );
 }
 
+/// A recorded scheduled nightly whose gate gave way to a train: its gates, the installers' verdict, the audit and the temp sweep passed, every
+/// test job was skipped and Gitea's conclusion is `success`.
+const NIGHTLY_GAVE_WAY_SHAPE: &str = "nightly-gave-way";
+
+/// Run 10165 (2026-12-12) tested nothing: asked by its id it is not measured, and as the newest night it is passed over, so the red night
+/// before it (run 10023 of the shape below) still speaks for main, in the hold's reader.
+#[test]
+fn a_recorded_nightly_that_gave_way_is_not_measured_and_never_clears_the_red_night_before_it() {
+    use super::nightly_hold;
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let run = run_json(NIGHTLY_GAVE_WAY_SHAPE, 10165);
+    assert_eq!(run["conclusion"], "success", "what Gitea says of it");
+    let mut f = Fake::from_dir(&dir_of(NIGHTLY_HOLD_SHAPE), "example/paddock");
+    let runs = [vec![run.clone()], f.take_runs()].concat();
+    let jobs = std::fs::read(dir_of(NIGHTLY_GAVE_WAY_SHAPE).join("jobs-10165.json")).unwrap();
+    f.json(
+        &format!("{api}/runs/10165/jobs?limit=50&page=1"),
+        serde_json::from_slice(&jobs).unwrap(),
+    );
+    f.json(&format!("{api}/runs/10165"), run);
+    f.json(
+        &format!("{api}/runs?branch=main&limit=50&page=1"),
+        json!({"total_count": runs.len(), "workflow_runs": runs}),
+    );
+    let why = nightly_hold::read(&mut client(&mut f), 10165).unwrap_err();
+    assert!(why.contains("ran no test job"), "{why}");
+    let n = nightly_hold::latest(&mut client(&mut f)).unwrap().unwrap();
+    assert_eq!((n.run, n.red.len()), (10023, NIGHTLY_RED.len()));
+    let night = super::dispatch_guards::newest_night(&mut client(&mut f), false)
+        .map_err(|u| u.why)
+        .unwrap();
+    assert_eq!(night.map(|(r, _)| r.id), Some(10023));
+}
+
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
 /// main, names each red job with its first error, and the hold holds until each has a fix branch.
 const NIGHTLY_HOLD_SHAPE: &str = "nightly-red-scheduled";
@@ -1497,16 +1510,34 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     match nightly_hold::judge(
         Ok(Some(n.clone())),
         &mut has_rule,
-        &mut |_| Ok(std::collections::BTreeMap::new()),
-        &mut |_| Ok(false),
+        &mut || Ok(std::collections::BTreeMap::new()),
+        &mut |_, _| Ok(false),
+        &mut || Ok(None),
     ) {
         Hold::Held { run, jobs, .. } => assert_eq!((run, jobs.len()), (10023, NIGHTLY_RED.len())),
         other => panic!("{other:?}"),
     }
-    let all: std::collections::BTreeMap<String, nightly_hold::Ack> =
-        n.red.iter().map(|j| (j.job.clone(), nightly_hold::Ack::branch("fix/x"))).collect();
+    let all: std::collections::BTreeMap<String, nightly_hold::Ack> = n
+        .red
+        .iter()
+        .map(|j| {
+            (
+                j.job.clone(),
+                nightly_hold::Ack {
+                    run: Some(n.run),
+                    ..nightly_hold::Ack::branch("fix/x")
+                },
+            )
+        })
+        .collect();
     assert!(matches!(
-        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(all.clone()), &mut |_| Ok(false)),
+        nightly_hold::judge(
+            Ok(Some(n.clone())),
+            &mut has_rule,
+            &mut || Ok(all.clone()),
+            &mut |_, _| Ok(false),
+            &mut || Ok(None)
+        ),
         Hold::Clear(_)
     ));
     // The fix items: one per red job, filed once.
@@ -1517,13 +1548,28 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     assert_eq!(nightly_hold::add_to_lessons(&text, &n), None);
 }
 
+/// The recorded scheduled debrief.yml run of which only the plan job ran (Gitea's conclusion: success) through the fix-items reader: it
+/// tested nothing, so it is not measured, never "green: no fix items" (ER-33).
+#[test]
+fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_items_reader() {
+    let shape = "inactive-app-schedule-plan-only";
+    assert_eq!(
+        run_json(shape, 9525)["conclusion"],
+        "success",
+        "the control: the recorded run's mark is green"
+    );
+    let mut f = serve(shape);
+    let why = super::nightly_hold::read(&mut client(&mut f), 9525).unwrap_err();
+    assert!(why.contains("debrief.yml ran no test job"), "{why}");
+}
+
 /// The red jobs of run 10023 and the first error the reader gives each (its failing step's own line), written down from the run's jobs and
 /// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
 /// after 437 passed, and `cargo deny` failed on an advisory in two jobs.
 const NIGHTLY_RED: &[(&str, &str)] = &[
     (
         "escapes (did a plan drop a target that fails tonight?)",
-        "error: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"token does not have at (step \"Escape monitor\" exited with code 7)",
+        "error: the nightly runs could not be read (curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"token does not have at... (step \"Escape monitor\" exited with code 7)",
     ),
     (
         "paddock-dev (macos-latest)",
@@ -1535,7 +1581,7 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
     ),
     (
         "crates (fmt, workspace hack, unused deps, coverage, deny)",
-        "command failed (exit 1): cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)} (in crates) Next step: run `cargo deny c",
+        "command failed (exit 1): cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)} (in crates) Next step: run `cargo deny c...",
     ),
     (
         "quick checks (C99, audit, heavy tool)",
@@ -1635,8 +1681,8 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
         own: Value,
     }
     impl LandingRepo for Repo {
-        fn line(&self, _: &str) -> Vec<String> {
-            vec![MAIN.to_string()]
+        fn line(&self, sha: &str) -> Vec<String> {
+            if sha == MAIN { Vec::new() } else { vec![MAIN.to_string()] }
         }
         fn is_ancestor(&self, base: &str, _: &str) -> bool {
             base == MAIN
@@ -1653,13 +1699,13 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
     }
     let sha = run_json(NAME, 11612)["head_sha"].as_str().unwrap().to_string();
     let landing = |f: &mut Fake, touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>| {
-        verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, true, touched).0
+        verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, touched).0
     };
     let own = |f: &mut Fake, own: Value| {
         let repo = Repo { own };
         landing(f, &mut |c, s| {
             let runs = Runs::read(c, "ci.yml").ok()?;
-            touched_by_landing(c, &runs, &repo, s, true)
+            touched_by_landing(c, &runs, &repo, s)
         })
     };
     // The grade as it was: from the last complete run, the older landings' changes reach paddock-shell.
@@ -1702,10 +1748,160 @@ fn a_lockfile_landing_is_not_blocked_by_a_flaky_test_only_older_landings_reach()
     f.set_runs(runs);
     let refused = own(&mut f, recorded("plan-11612.json"));
     assert!(
-        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("no green landing run")),
+        matches!(&refused, verdict::Verdict::Red { run: Some(11612), reason } if reason.contains("cannot be bounded") && reason.contains("no commit of main below it is a base")),
         "{refused:?}"
     );
     take_notices();
+}
+
+/// Decision 884 of 2026-12-22, on the real runs of the stuck base: landing 11526 (a smoke set for icons, tools and ui, base e0a7087c1)
+/// and the landings after it. The old rule refused 11526 and every landing after it took e0a7087c1; the new one moves the base with each.
+#[test]
+fn a_recorded_landing_of_its_own_diff_is_the_base_of_the_next_landing_and_the_old_rule_warns() {
+    use super::green::{BaseKind, Runs, find_landing_base_in};
+    const NAME: &str = "stuck-landing-base";
+    // Main's commits, newest first: the push runs of 11539, 11533, 11527 and 11517.
+    let line = ["629164afca", "11535ff347", "50d38554da", "e0a7087c13"].map(|short| {
+        let runs = serve(NAME).take_runs();
+        runs.iter()
+            .filter_map(|r| r["head_sha"].as_str())
+            .find(|s| s.starts_with(short))
+            .unwrap_or_else(|| panic!("no run of {short}"))
+            .to_string()
+    });
+    let search = |from: usize, old: bool| {
+        let mut f = serve(NAME);
+        let mut c = client(&mut f);
+        let runs = Runs::read(&mut c, "ci.yml").unwrap();
+        let t = Touched::default();
+        if old {
+            super::green::complete_search(&mut c, &runs, &line[from..], false, &mut |_, _, _| Some(t.clone()))
+        } else {
+            find_landing_base_in(&mut c, &runs, &line[from..], &mut |_, _, _| Some(t.clone()))
+        }
+    };
+    let short = |s: &Option<super::green::Base>| s.as_ref().map(|b| b.sha[..10].to_string());
+    // The dispatch of 11526 lands on e0a7087c1 (a complete landing, run 11512): both rules take it.
+    let (old, new) = (search(3, true), search(3, false));
+    assert_eq!(
+        (short(&old.base), short(&new.base)),
+        (Some("e0a7087c13".into()), Some("e0a7087c13".into()))
+    );
+    assert!(old.stale_warning().is_none() && new.stale_warning().is_none());
+    // The next landing lands on 50d38554d, whose landing run 11526 is green and ran its own diff.
+    let (old, new) = (search(2, true), search(2, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"), "the old rule skips it");
+    let w = old
+        .stale_warning()
+        .expect("the old rule warns from the first landing on top of 11526");
+    assert!(w.contains("1 landing old") && w.contains("11526") && w.contains("smoke set"), "{w}");
+    let base = new.base.as_ref().expect("a base");
+    assert_eq!((&base.sha[..10], base.run, base.kind()), ("50d38554da", 11526, BaseKind::Landing));
+    assert!(new.stale_warning().is_none(), "{:?}", new.refused);
+    // The landing after that is 11535ff34: its run 11530 failed and its push 11533 ran a narrowed set, no base. The new rule takes 50d38554d
+    // and says so; the old rule takes e0a7087c1 and says that two landings are refused.
+    let (old, new) = (search(1, true), search(1, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"), "the old base never moves");
+    assert!(old.stale_warning().expect("the old rule warns").contains("2 landings old"));
+    assert_eq!(
+        (short(&new.base).as_deref(), new.refused.len()),
+        (Some("50d38554da"), 1),
+        "{:?}",
+        new.refused
+    );
+    assert!(new.stale_warning().expect("one landing old").contains("1 landing old"));
+    // The newest landing, 629164afc (run 11536, the push 11539 reused it): the new base is its own commit, the old one is still e0a7087c1.
+    let (old, new) = (search(0, true), search(0, false));
+    assert_eq!(short(&old.base).as_deref(), Some("e0a7087c13"));
+    assert!(old.stale_warning().expect("the old rule warns").contains("3 landings old"));
+    assert_eq!(
+        (short(&new.base).as_deref(), new.refused.len()),
+        (Some("629164afca"), 0),
+        "{:?}",
+        new.refused
+    );
+    assert!(new.stale_warning().is_none());
+}
+
+/// The landing 11652 of 2026-12-22, on the real runs: main was at f6d835f0d, whose landing run 11644 was green (11647 reused it);
+/// a manual whole-tree dispatch 11651 of the same commit, newer, was unfinished when 11652 was graded and then went red on tests the landing
+/// never ran. The FLAKY grade of a landing takes its base through the planner's search (`green::find_landing_base_with`): an unfinished
+/// manual dispatch is passed over while the landing run is green, a finished red one decides (the commit is no base). `plan-<run>.json` is the plan of the landing's own diff from
+/// f6d835f0d, `plan-<run>-wide.json` the plan from e0a7087c1, which the grade used before.
+#[test]
+fn a_later_manual_run_of_the_landings_commit_does_not_hide_the_landing_run_from_the_grade() {
+    use super::green::{LandingRepo, Runs, touched_by_landing};
+    const NAME: &str = "later-manual-run-same-commit";
+    let main = run_json(NAME, 11644)["head_sha"].as_str().unwrap().to_string();
+    let recorded = |file: &str| -> Value { serde_json::from_slice(&std::fs::read(dir_of(NAME).join(file)).unwrap()).unwrap() };
+    struct Repo {
+        main: String,
+        own: Value,
+        wide: Value,
+    }
+    impl LandingRepo for Repo {
+        fn line(&self, _: &str) -> Vec<String> {
+            vec![self.main.clone()]
+        }
+        fn is_ancestor(&self, base: &str, _: &str) -> bool {
+            base == self.main
+        }
+        fn plan(&self, base: &str, _: &str) -> Option<Touched> {
+            Some(Touched::from_plan(if base == self.main { &self.own } else { &self.wide }))
+        }
+    }
+    for run in [11652u64] {
+        let sha = run_json(NAME, run)["head_sha"].as_str().unwrap().to_string();
+        let repo = Repo {
+            main: main.clone(),
+            own: recorded(&format!("plan-{run}.json")),
+            wide: recorded(&format!("plan-{run}-wide.json")),
+        };
+        // 11651 as it was while 11652 was graded (still going): passed over, the landing run 11644 is the evidence.
+        let mut f = serve(NAME);
+        let mut listed = f.take_runs();
+        for r in listed.iter_mut().filter(|r| r["id"] == 11651) {
+            r["status"] = json!("in_progress");
+            r["conclusion"] = json!("");
+        }
+        f.set_runs(listed);
+        let grade = |f: &mut Fake| {
+            verdict::landing_verdict_with(&mut client(f), "ci.yml", &sha, None, &mut |c, s| {
+                let runs = Runs::read(c, "ci.yml").ok()?;
+                touched_by_landing(c, &runs, &repo, s)
+            })
+            .0
+        };
+        match grade(&mut f) {
+            verdict::Verdict::GreenWithFixItems { run: r, items } if r == run => {
+                assert!(items.iter().all(|i| i.measured.contains("11644")), "run {run}: {items:?}");
+            }
+            other => panic!("run {run}, manual run going: {other:?}"),
+        }
+        // 11651 as it ended (red): a finished red decides whether the commit is a base, so main's commit is no base, the grade falls back to
+        // the wide base and the FLAKY test of a touched package blocks. Nothing is hidden: the red run stays the decision of the commit.
+        let got = grade(&mut serve(NAME));
+        assert!(
+            matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),
+            "run {run}: {got:?}"
+        );
+        // A red the landing run does not hide: with the landing run 11644 itself red, nothing under it is a base, and the FLAKY test blocks.
+        let mut f = serve(NAME);
+        let mut listed = f.take_runs();
+        for r in listed.iter_mut().filter(|r| r["id"] == 11644) {
+            r["conclusion"] = json!("failure");
+        }
+        f.set_runs(listed);
+        let got = verdict::landing_verdict_with(&mut client(&mut f), "ci.yml", &sha, None, &mut |c, s| {
+            let runs = Runs::read(c, "ci.yml").ok()?;
+            touched_by_landing(c, &runs, &repo, s)
+        })
+        .0;
+        assert!(
+            matches!(&got, verdict::Verdict::Red { run: Some(r), .. } if *r == run),
+            "run {run}: {got:?}"
+        );
+    }
 }
 
 /// Positive control for the inactive-app shapes (decision 193, ER-33): the recordings really are the hidden case, a run Gitea marks success
@@ -1753,7 +1949,7 @@ fn the_flake_history_does_not_count_the_real_plan_only_runs() {
 fn a_checkout_that_lost_the_server_is_settled_by_its_passed_rerun_and_a_red_test_is_not() {
     let s = SHAPES.iter().find(|s| s.name == "checkout-lost-server").unwrap();
     let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
-    let landing = |f: &mut Fake| verdict::landing_verdict_with(&mut client(f), s.workflow, &sha, None, true, &mut |_, _| None).0;
+    let landing = |f: &mut Fake| verdict::landing_verdict_with(&mut client(f), s.workflow, &sha, None, &mut |_, _| None).0;
     assert!(
         matches!(landing(&mut serve(s.name)), verdict::Verdict::Green { run: 11269 }),
         "held as recorded"
@@ -2150,7 +2346,6 @@ fn controls_a_push_without_a_base_runs_and_another_members_trial_is_no_run() {
         "ci.yml",
         &sha,
         Some(9181),
-        true,
         &mut |_| Vec::new(),
         &mut |_, _| Some(Touched::default()),
         &mut |_, _| false,

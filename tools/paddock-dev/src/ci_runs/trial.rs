@@ -464,13 +464,10 @@ mod tests {
         static GIT_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    #[allow(clippy::disallowed_methods, reason = "a test starts git in its own scratch repositories")]
     fn git_in(dir: &Path, args: &[&str]) -> String {
         GIT_STARTS.with(|c| c.set(c.get() + 1));
-        let out = crate::git_env::git()
+        let out = paddock_testkit::TestCommand::new("git")
             .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .args([
                 "-c",
                 "user.name=t",

@@ -22,7 +22,7 @@ const { basename, dirname, join } = require('node:path');
 const { readdirSync } = require('node:fs');
 
 const SKIP = new Set(['node_modules', 'dist', '.angular', 'test-results', 'target', '.git']);
-const LINKED_AT_ROOT = ['node_modules', 'eslint', 'tsconfig', 'package.json', '.npmrc'];
+const LINKED_AT_ROOT = ['node_modules', 'tsconfig', 'package.json', '.npmrc'];
 const LINKED_IN_PROJECT = ['src-tauri', 'projects'];
 const PREFIX = 'paddock-scratch-';
 

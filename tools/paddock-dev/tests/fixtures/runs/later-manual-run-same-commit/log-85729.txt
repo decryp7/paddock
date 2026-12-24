@@ -1,0 +1,55 @@
+2026-12-22T04:22:30.0262218Z Job: crate
+2026-12-22T04:22:30.4114578Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T04:22:44.8491722Z ::group::Run if not exist "%25ProgramFiles%25\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+2026-12-22T04:22:44.8912465Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-22T04:22:44.8932518Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-22T04:22:44.8949912Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-22T04:22:45.1847806Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T04:22:45.6061921Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-22T04:22:48.5278460Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T04:22:48.5302465Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T04:22:51.6864120Z ::group::Run dir="$(bash conformance/ci/kit.sh isolation path browser paddock)"
+2026-12-22T04:22:52.7727633Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-22T04:22:52.7752326Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-22T04:23:01.9932119Z ::group::Run ./.gitea/actions/build-folder
+2026-12-22T04:23:01.9956276Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-22T04:23:04.0403998Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-22T04:23:05.5297326Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-22T04:23:05.5318025Z ::group::Run set -euo pipefail
+2026-12-22T04:23:14.4855550Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-22T04:23:14.4971336Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-22T04:23:18.0211823Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-22T04:23:19.7859224Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-22T04:23:19.8474737Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-22T04:23:24.0229677Z ::group::Run rustc --version && cargo --version
+2026-12-22T04:23:24.4608292Z ::group::Run ./.gitea/actions/host-tools
+2026-12-22T04:23:24.4631338Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-22T04:23:25.7478560Z ::group::Run cargo clippy --workspace --all-targets --all-features -- -D warnings
+2026-12-22T04:23:48.7363347Z ::group::Run ./.gitea/actions/install-test-browser
+2026-12-22T04:23:48.7388829Z ::group::Run set -euo pipefail
+2026-12-22T04:23:49.0734789Z ::group::Run # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+2026-12-22T04:24:33.4289733Z [32;1m    Starting[0m [1m4778[0m tests across [1m107[0m binaries ([1m124[0m tests [33;1mskipped[0m)
+2026-12-22T04:25:40.6197407Z [32;1m     Summary[0m [  67.190s] [1m4778[0m tests run: [1m4778[0m [32;1mpassed[0m, [1m124[0m [33;1mskipped[0m
+2026-12-22T04:25:40.7449223Z ::group::Run "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+2026-12-22T04:25:43.4125353Z ::group::Run [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+2026-12-22T04:25:56.9601474Z ::group::Run dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+2026-12-22T04:26:15.1173424Z [32;1m    Starting[0m [1m143[0m tests across [1m4[0m binaries
+2026-12-22T04:26:19.4197405Z [32;1m     Summary[0m [   4.303s] [1m143[0m tests run: [1m143[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T04:26:23.1566877Z [32;1m    Starting[0m [1m197[0m tests across [1m7[0m binaries
+2026-12-22T04:26:25.1422104Z [32;1m     Summary[0m [   1.984s] [1m197[0m tests run: [1m197[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T04:26:28.7477555Z [32;1m    Starting[0m [1m120[0m tests across [1m2[0m binaries
+2026-12-22T04:26:33.8562772Z [32;1m     Summary[0m [   5.109s] [1m120[0m tests run: [1m120[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T04:26:38.7785594Z [32;1m    Starting[0m [1m129[0m tests across [1m2[0m binaries
+2026-12-22T04:26:39.6854480Z [32;1m     Summary[0m [   0.906s] [1m129[0m tests run: [1m129[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-22T04:26:39.7804092Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-22T04:26:39.7841728Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-22T04:26:43.3440204Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-22T04:26:43.3488088Z ::group::Run bash "C:\gitea-runner\work\95a5284482b1846a\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-22T04:26:49.2212777Z ::group::Run ./.gitea/actions/job-record
+2026-12-22T04:26:49.2229913Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-22T04:26:52.1493326Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T04:26:52.8428167Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-22T04:26:56.6566124Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-22T04:27:02.5794488Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-22T04:27:02.5794488Z Cleaning up container for job crate (windows-latest)
+2026-12-22T04:27:05.4266800Z Job succeeded

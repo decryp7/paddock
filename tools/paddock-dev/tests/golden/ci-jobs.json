@@ -10,14 +10,7 @@
  ],
  "ui": [
   "ui",
-  "eslint",
   "icons"
- ],
- "e2e": [
-  "ui"
- ],
- "e2e-webkit": [
-  "ui"
  ],
  "conformance": [
   "conformance"
@@ -35,9 +28,6 @@
   "crates"
  ],
  "app": [
-  "apps"
- ],
- "bundle": [
   "apps"
  ],
  "gitleaks": [

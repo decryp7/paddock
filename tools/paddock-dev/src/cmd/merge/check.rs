@@ -59,7 +59,7 @@ pub(crate) struct Args {
     #[arg(long, value_name = "REASON")]
     no_rule54: Option<String>,
     /// With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole
-    /// train's rows and leaves a pass for each: the push hook and the train-audits guard then reuse them on the same tree.
+    /// train's rows and leaves a pass for each: the push hook then reuses them on the same tree.
     #[arg(long, value_name = "REF")]
     gates_base: Option<String>,
 }

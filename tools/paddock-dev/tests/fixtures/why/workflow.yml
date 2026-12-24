@@ -1,0 +1,62 @@
+on:
+  workflow_dispatch:
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    name: plan (affected projects)
+  paddock-dev:
+    runs-on: ubuntu-latest
+    name: paddock-dev (${{ matrix.os }}${{ matrix.part_label }})
+    needs: [plan]
+  test-cache-shadow:
+    runs-on: ubuntu-latest
+    needs: [plan]
+    name: test cache (shadow report)
+  ui:
+    runs-on: ubuntu-latest
+    needs: [plan]
+    name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+  e2e:
+    runs-on: ubuntu-latest
+    name: reference apps (shard ${{ matrix.shard }}/2)
+    needs: [plan]
+  e2e-webkit:
+    runs-on: ubuntu-latest
+    name: reference apps in WebKit (Linux)
+    needs: [plan]
+  conformance:
+    runs-on: ubuntu-latest
+    name: conformance (checks, release scripts)
+    needs: [plan]
+  tools:
+    runs-on: ubuntu-latest
+    name: tools and shared scripts
+    needs: [plan]
+  crates:
+    runs-on: ubuntu-latest
+    name: crates (fmt, workspace hack, unused deps, coverage, deny)
+    needs: [plan]
+  crate:
+    runs-on: ubuntu-latest
+    name: crate (${{ matrix.os }}${{ matrix.part_label }})
+    needs: [plan]
+  app:
+    runs-on: ubuntu-latest
+    name: app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})
+    needs: [plan]
+  bundle:
+    runs-on: ubuntu-latest
+    name: bundle ${{ matrix.app }} (${{ matrix.os }})
+    needs: [plan]
+  gitleaks:
+    runs-on: ubuntu-latest
+    name: gitleaks (secret scan)
+    needs: [plan]
+  dev-tool-prebuild:
+    runs-on: ubuntu-latest
+    name: dev-tool-prebuild (windows-latest)
+    continue-on-error: true
+  quick:
+    runs-on: ubuntu-latest
+    name: quick checks (C99, audit, heavy tool)
+    needs: [plan]

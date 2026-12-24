@@ -1091,6 +1091,7 @@ mod tests {
                 package: "paddock-setup".into(),
                 reason: "G5".into(),
                 next: "elevated machine".into(),
+                group: String::new(),
             }
             .line()
         };

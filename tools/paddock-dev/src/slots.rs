@@ -30,6 +30,7 @@ use clap::Args;
 use paddock_ci_config::settings::PADDOCK_CI_IDLE_SLOT;
 use paddock_cli::{CliError, Report};
 use paddock_env::winpath;
+use paddock_proc::Unanswered;
 use paddock_slots::{Announcement, FsLocks, SlotError, SlotId, SlotLocks, release as release_slot, slot_states, with_idle};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
@@ -48,8 +49,6 @@ pub const HOLD_MARGIN_SECS: u64 = 30 * 60;
 /// A holder lets go after this long even when its job folder still exists: a stalled runner that kept the folder (a job that
 /// never ended and never released) frees its slot by itself.
 pub const DEFAULT_MAX_HOLD_SECS: u64 = RUNNER_JOB_TIMEOUT_SECS + HOLD_MARGIN_SECS;
-/// How long `acquire` waits for the holder's first line (its slot, or `none`) before it gives up and stops the holder.
-const DEFAULT_FIRST_LINE_SECS: u64 = 30;
 /// How long the holder keeps trying while every slot looks busy (paddock_slots::ACQUIRE_GRACE, in milliseconds).
 const DEFAULT_GRACE_MS: u64 = paddock_slots::ACQUIRE_GRACE.as_millis() as u64;
 
@@ -71,9 +70,6 @@ pub struct AcquireArgs {
     /// The longest the holder keeps the slot, in seconds, whether or not the job folder still exists (0: no limit).
     #[arg(long, default_value_t = DEFAULT_MAX_HOLD_SECS)]
     max_hold_secs: u64,
-    /// How long to wait for the holder to take a slot, in seconds.
-    #[arg(long, default_value_t = DEFAULT_FIRST_LINE_SECS, hide = true)]
-    holder_timeout_secs: u64,
     /// How long the holder keeps trying while every slot looks busy before it says so (milliseconds; tests shorten it).
     #[arg(long, default_value_t = DEFAULT_GRACE_MS, hide = true)]
     acquire_grace_ms: u64,
@@ -92,7 +88,6 @@ impl AcquireArgs {
             root,
             poll_ms: DEFAULT_POLL_MS,
             max_hold_secs: DEFAULT_MAX_HOLD_SECS,
-            holder_timeout_secs: DEFAULT_FIRST_LINE_SECS,
             acquire_grace_ms: DEFAULT_GRACE_MS,
             key: None,
         }
@@ -310,6 +305,15 @@ pub(crate) fn first_line(child: &mut std::process::Child, limit: Duration) -> Op
 
 /// `acquire` with the program that will hold the slot named (the running binary in production).
 pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
+    acquire_judged(a, exe, |child| paddock_proc::wait_answer(child, "The slot holder"))
+}
+
+/// [`acquire_with`] with the wait for the holder's first line given (a test's own patience and pace).
+fn acquire_judged(
+    a: &AcquireArgs,
+    exe: &Path,
+    wait: impl FnOnce(&mut std::process::Child) -> Result<String, Unanswered>,
+) -> Result<Report, CliError> {
     check_max(a.max)?;
     let owner = winpath::real(&a.owner).map_err(|e| {
         CliError::usage(format!("--owner {} does not exist: {e}.", a.owner.display()))
@@ -336,15 +340,16 @@ pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
             CliError::failure(format!("The slot holder could not be started: {e}.")).with_hint("Check that the dev binary can run.")
         }
     })?;
-    let Some(line) = first_line(&mut child, Duration::from_secs(a.holder_timeout_secs.max(1))) else {
-        // It neither took a slot nor said "none" in time: stop it, so it cannot take one later and keep it.
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(CliError::failure(format!(
-            "The slot holder did not answer within {} seconds.",
-            a.holder_timeout_secs.max(1)
-        ))
-        .with_hint("The machine may be overloaded; try again, or run `./dev ci slot hold` by hand to see why."));
+    let line = match wait(&mut child) {
+        Ok(line) => line,
+        Err(why) => {
+            // It lives but is stuck: stop it, so it cannot take a slot later and keep it.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(
+                CliError::failure(why.to_string()).with_hint("A busy machine alone does not end this wait; check the holder's log.")
+            );
+        }
     };
     if line.is_empty() {
         let _ = child.wait();
@@ -626,7 +631,6 @@ mod tests {
             root: "r".into(),
             poll_ms: 7,
             max_hold_secs: 9,
-            holder_timeout_secs: 30,
             acquire_grace_ms: 1234,
             key: Some("CI/crate/macOS".into()),
         };
@@ -694,21 +698,54 @@ mod tests {
         crate::child_env::planted::assert_seen(&holder, &[], d.path());
     }
 
+    /// The real child: one that only sleeps is stuck by the judge (the idle patience, in ticks), is stopped and reported, with no
+    /// 30 s of the old limit; a holder that dies without a line is the old "ended before it took a slot".
     #[test]
-    fn a_holder_that_never_answers_is_stopped_and_reported() {
+    fn a_holder_that_hangs_is_stopped_and_one_that_dies_is_reported() {
         let d = tempfile::tempdir().unwrap();
         let job = d.path().join("job");
         std::fs::create_dir(&job).unwrap();
         let silent = paddock_testkit::StandIn::new(d.path(), "silent-dev")
-            .sleeps(Duration::from_secs(30))
+            .sleeps(Duration::from_secs(60))
             .install()
             .unwrap();
-        let silent = silent.program();
-        let mut a = args(&d.path().join("ci"), &job);
-        a.holder_timeout_secs = 1;
-        let err = acquire_with(&a, silent).unwrap_err();
+        let quick = paddock_proc::Patience {
+            spin: paddock_testkit::HANG_GUARD,
+            idle: Duration::from_millis(300),
+            hang_guard: Duration::from_millis(300),
+            note_after: 0,
+            tick: Duration::from_millis(50),
+            cpu_every: 1,
+        };
+        let wait = |c: &mut std::process::Child| {
+            paddock_proc::ChildAnswer::start(c).map_or_else(
+                || Ok(String::new()),
+                |p| paddock_proc::wait_answer_with(p, "The slot holder", quick, paddock_proc::ThreadPace),
+            )
+        };
+        let err = acquire_judged(&args(&d.path().join("ci"), &job), silent.program(), wait).unwrap_err();
         assert_eq!(err.exit, paddock_cli::Exit::Failure);
-        assert!(err.text().contains("did not answer within 1 seconds"), "{}", err.text());
+        assert!(err.text().contains("The slot holder did not answer and is stuck"), "{}", err.text());
+        // The dying half uses the production patience: a start that is slow before it dies must not read as stuck.
+        let dead = paddock_testkit::StandIn::new(d.path(), "dead-dev").install().unwrap();
+        let err = acquire_with(&args(&d.path().join("ci"), &job), dead.program()).unwrap_err();
+        assert!(err.text().contains("ended before it took a slot"), "{}", err.text());
+    }
+
+    /// The real child that starts slowly (sleeps, then answers `none`): the old 30 s limit, shortened to one second in the test that
+    /// showed it, called it dead (run 11655); now it is waited for and its answer is the refusal it gave.
+    #[test]
+    fn a_real_holder_that_starts_slowly_is_waited_for() {
+        let d = tempfile::tempdir().unwrap();
+        let job = d.path().join("job");
+        std::fs::create_dir(&job).unwrap();
+        let slow = paddock_testkit::StandIn::new(d.path(), "slow-dev")
+            .sleeps(Duration::from_secs(3))
+            .stdout("none")
+            .install()
+            .unwrap();
+        let err = acquire_with(&args(&d.path().join("ci"), &job), slow.program()).unwrap_err();
+        assert!(err.text().contains("slots are busy"), "{}", err.text());
     }
 
     #[test]
@@ -726,7 +763,6 @@ mod tests {
             root: root.to_path_buf(),
             poll_ms: 20,
             max_hold_secs: 0,
-            holder_timeout_secs: 30,
             acquire_grace_ms: 50,
             key: None,
         }

@@ -36,13 +36,14 @@ pub fn without(env: &HashMap<String, String>) -> HashMap<String, String> {
 }
 
 /// The lines of `text` that start git directly (`command("git")`, `Command::new("git")`), with their 1-based numbers: what
-/// [`git`] is for. `ToolCall::new("git")` and `Exec::run("git", ..)` are not named here: both strip the variables themselves.
+/// [`git`] is for. `ToolCall::new("git")`, `Exec::run("git", ..)` and a test's `TestCommand::new("git")` are not named here: they strip the
+/// variables themselves.
 #[cfg(test)]
 fn bare_git_lines(text: &str) -> Vec<usize> {
     text.lines()
         .enumerate()
         .filter(|(_, l)| {
-            let l = l.trim_start();
+            let l = l.trim_start().replace("TestCommand::new(", "");
             !l.starts_with("//") && (l.contains("command(\"git\")") || l.contains("Command::new(\"git\")"))
         })
         .map(|(i, _)| i + 1)
@@ -67,8 +68,7 @@ mod tests {
     /// Positive control: the scan sees a bare start in a sample, ignores a comment and the builder's own call.
     #[test]
     fn the_scan_finds_a_bare_git_start_and_nothing_else() {
-        let sample =
-            "let a = command(\"git\");\n// command(\"git\")\nlet b = std::process::Command::new(\"git\");\nlet c = git_env::git();\n";
+        let sample = "let a = command(\"git\");\n// command(\"git\")\nlet b = std::process::Command::new(\"git\");\nlet c = git_env::git();\nlet d = TestCommand::new(\"git\");\n";
         assert_eq!(bare_git_lines(sample), [1, 3]);
     }
 

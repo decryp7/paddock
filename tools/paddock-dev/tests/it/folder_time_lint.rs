@@ -54,12 +54,33 @@ fn gated_off_windows(attrs: &[syn::Attribute]) -> bool {
         .any(|c| (c.contains("unix") && !c.contains("not(unix")) || c.contains("not(windows)") || c.contains("not(target_os=\"windows\")"))
 }
 
-/// Whether `e` is a call of `File::open` (any path that ends in `File::open`).
+/// Whether `e` opens a read-only handle: a call of `File::open` (any path that ends in it), or `File::options()` /
+/// `OpenOptions::new()` with `.read(..)`, without `.write(..)` or `.append(..)`, ended by `.open(..)` (the fourth form of this class,
+/// found by the review of fix/nightly-tmp-windows-2 on 2026-12-24).
 fn is_file_open(e: &syn::Expr) -> bool {
+    if let syn::Expr::MethodCall(open) = e {
+        if open.method != "open" {
+            return false;
+        }
+        let (mut at, mut read) = (&*open.receiver, false);
+        while let syn::Expr::MethodCall(m) = at {
+            if m.method == "write" || m.method == "append" {
+                return false;
+            }
+            read |= m.method == "read";
+            at = &m.receiver;
+        }
+        return read && (is_call_of(at, "File", "options") || is_call_of(at, "OpenOptions", "new"));
+    }
+    is_call_of(e, "File", "open")
+}
+
+/// Whether `e` is a call of a path that ends in `owner::name`.
+fn is_call_of(e: &syn::Expr, owner: &str, name: &str) -> bool {
     let syn::Expr::Call(call) = e else { return false };
     let syn::Expr::Path(p) = &*call.func else { return false };
     let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
-    segs.len() >= 2 && segs[segs.len() - 2] == "File" && segs[segs.len() - 1] == "open"
+    segs.len() >= 2 && segs[segs.len() - 2] == owner && segs[segs.len() - 1] == name
 }
 
 /// `e` without the `.unwrap()`, `.expect(..)`, `?` and parentheses around it.
@@ -96,6 +117,10 @@ struct Analysis {
     calls: Vec<(usize, bool, bool)>,
     /// `(module name, test, off Windows)` of each `mod name;` whose body is another file.
     children: Vec<(String, bool, bool)>,
+    /// Calls `.created()`, the creation time of a file.
+    reads_created: bool,
+    /// Sets a file's time: `.set_modified(..)`, `set_modified(..)` or `set_folder_time(..)`.
+    sets_time: bool,
 }
 
 struct Scan {
@@ -172,7 +197,19 @@ impl<'ast> Visit<'ast> for Scan {
     fn visit_expr_block(&mut self, i: &'ast syn::ExprBlock) {
         self.within(&i.attrs, |s| syn::visit::visit_expr_block(s, i));
     }
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*c.func {
+            self.found.sets_time |= p
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "set_folder_time" || s.ident == "set_modified");
+        }
+        syn::visit::visit_expr_call(self, c);
+    }
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        self.found.reads_created |= m.method == "created" && m.args.is_empty();
+        self.found.sets_time |= m.method == "set_modified";
         // An attribute on the statement's expression (`#[cfg(unix)] File::open(..)...;`) stands on its outermost call.
         self.within(&m.attrs, |s| {
             let on_kept_handle = m.method == "set_modified"
@@ -202,6 +239,12 @@ fn analyse(text: &str) -> Result<Analysis, String> {
     };
     s.within(&file.attrs, |s| syn::visit::visit_file(s, &file));
     Ok(s.found)
+}
+
+/// Whether a file both reads creation times and ages files by hand: macOS moves the creation time back with the changed one and Linux
+/// and Windows do not, so such a test is green on a Mac and red elsewhere (2026-12-24, four tests of `ci_isolation::git_copies`).
+fn ages_what_it_reads_by_creation(a: &Analysis) -> bool {
+    a.reads_created && a.sets_time
 }
 
 /// The findings of `a` as `(line, in test code)`, given what the file's parent modules say: it is test code (`test`) or gated off
@@ -292,6 +335,48 @@ fn scan(root: &Path) -> (Vec<(String, usize, bool)>, usize) {
     (out, files.len())
 }
 
+/// The files of `root` that read a creation time and set a file time. The setters' own files define, and do not read, so none is left out.
+fn aging_beside_creation(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for dir in ["tools", "crates", "apps"] {
+        rust_files(&root.join(dir), &mut files);
+    }
+    let rel = |f: &Path| paddock_testkit::path::text(f.strip_prefix(root).unwrap());
+    files
+        .iter()
+        .filter(|f| {
+            let a = analyse(&std::fs::read_to_string(f).unwrap()).unwrap_or_else(|e| panic!("{} does not parse: {e}", rel(f)));
+            ages_what_it_reads_by_creation(&a)
+        })
+        .map(|f| rel(f))
+        .collect()
+}
+
+#[test]
+fn no_file_that_reads_a_creation_time_ages_files_by_hand() {
+    let found = aging_beside_creation(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    assert!(
+        found.is_empty(),
+        "these read a creation time and set a file time: {found:?}. Next step: judge the times as values with a passed-in `now`"
+    );
+    // The positive control, and the two halves alone, which are fine.
+    let reads = "fn f(m: &Metadata) { m.created(); }\n";
+    for (text, want) in [
+        (
+            format!("{reads}#[cfg(test)]\nmod tests {{ #[test] fn t() {{ set_folder_time(&p, t); }} }}\n"),
+            true,
+        ),
+        (format!("{reads}fn g(f: &File) {{ f.set_modified(t); }}\n"), true),
+        (reads.to_string(), false),
+        (
+            "#[test]\nfn t() { paddock_testkit::file_time::set_folder_time(&p, t); }\n".to_string(),
+            false,
+        ),
+    ] {
+        assert_eq!(ages_what_it_reads_by_creation(&analyse(&text).unwrap()), want, "{text}");
+    }
+}
+
 #[test]
 fn no_code_under_tools_crates_or_apps_sets_a_time_through_file_open() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -315,6 +400,8 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         "#[cfg(test)]\nmod tests {\n    fn age(p: &Path) {\n        File::open(p).expect(\"open\").set_modified(t).unwrap();\n    }\n}\n",
         "#[test]\nfn t() -> std::io::Result<()> {\n    File::open(&p)?.set_modified(t)\n}\n",
         "#[test]\nfn t() {\n    let _ = std::fs::File::open(&p).and_then(|f| f.set_modified(t));\n}\n",
+        "#[test]\nfn t() {\n    File::options().read(true).open(&p).unwrap().set_modified(t).unwrap();\n}\n",
+        "#[test]\nfn t() {\n    let f = std::fs::OpenOptions::new().read(true).open(&p).unwrap();\n    f.set_modified(t).unwrap();\n}\n",
     ];
     for text in flagged {
         let found = hand_made(text, false).unwrap();
@@ -373,6 +460,7 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         // The shared setter, and a handle opened through `File::options` (outside this audit: writing a file's time that way works).
         "#[test]\nfn t() { paddock_testkit::file_time::set_folder_time(&p, t); }\n",
         "#[test]\nfn t() { File::options().write(true).open(&p).unwrap().set_modified(t).unwrap(); }\n",
+        "#[test]\nfn t() { File::options().read(true).write(true).open(&p).unwrap().set_modified(t).unwrap(); }\n",
         // A name bound again to a writable handle is not the opened one; a handle of another function is not followed.
         "fn touch(p: &Path) {\n    let f = File::open(p).unwrap();\n    let f = File::options().write(true).open(p).unwrap();\n    f.set_modified(t).unwrap();\n}\n",
         "fn a(p: &Path) { let f = File::open(p).unwrap(); drop(f); }\nfn b(f: &File) { f.set_modified(t).unwrap(); }\n",

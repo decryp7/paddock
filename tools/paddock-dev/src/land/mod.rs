@@ -39,7 +39,9 @@
 //! start and an end event with one id and UTC times ([`events`], ER-27).
 
 pub mod events;
+pub mod preflight;
 pub mod real;
+pub mod records;
 pub mod slot;
 #[cfg(test)]
 mod tests;
@@ -57,6 +59,15 @@ pub fn dispatch_args(branch: &str, max: &str, since: Option<u64>) -> Vec<String>
     args.extend(["--max".to_string(), max.to_string()]);
     args
 }
+/// The stale-base warnings in the output of a dispatch ([`crate::ci_runs::green::STALE_BASE_MARK`]: one function words them for the dispatch
+/// and the plan), for the console of `./dev land`, whose dispatch output goes to a file.
+pub fn stale_base_lines(output: &str) -> Vec<&str> {
+    output
+        .lines()
+        .filter(|l| l.contains(crate::ci_runs::green::STALE_BASE_MARK))
+        .collect()
+}
+
 use std::fmt;
 use std::time::Duration;
 
@@ -67,53 +78,11 @@ pub const MAX_ROUNDS: usize = 3;
 /// How many times one round reads the CI state of a head (dispatch, wait, one rerun, wait): a bound on the loop, far above its need.
 pub const MAX_CI_LOOKS: usize = 8;
 
-/// The quiet window when `git config paddock.landQuietWindow` names none: `HH:MM-HH:MM` in UTC (ER-62: the same answer on any machine),
-/// 04:15 to 06:30 at UTC+8, around the nightly's cron (`3 21 * * *` UTC; a test keeps the cron inside it).
-pub const DEFAULT_QUIET_WINDOW_UTC: &str = "20:15-22:30";
-
-/// The git configuration key of the quiet window (machine configuration, ER-62).
-pub const QUIET_WINDOW_KEY: &str = "paddock.landQuietWindow";
-
-/// The quiet window `HH:MM-HH:MM` (UTC) as minutes of the day, start included and end excluded; it may wrap midnight.
-pub fn parse_window(text: &str) -> Result<(u32, u32), String> {
-    let clock = |t: &str| -> Option<u32> {
-        let (h, m) = t.trim().split_once(':')?;
-        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
-        (h < 24 && m < 60).then_some(h * 60 + m)
-    };
-    let bad = || format!("{QUIET_WINDOW_KEY} is {text:?}: give HH:MM-HH:MM in UTC, for example {DEFAULT_QUIET_WINDOW_UTC}");
-    let (from, to) = text.trim().split_once('-').ok_or_else(bad)?;
-    let (from, to) = (clock(from).ok_or_else(bad)?, clock(to).ok_or_else(bad)?);
-    if from == to {
-        return Err(bad());
-    }
-    Ok((from, to))
-}
-
-fn hhmm(m: u32) -> String {
-    format!("{:02}:{:02}", m / 60 % 24, m % 60)
-}
-
-/// Why nothing starts at UTC minute-of-day `now` in `window`, or `None` outside it.
-pub fn window_refusal((from, to): (u32, u32), now: u32) -> Option<String> {
-    let inside = if from < to {
-        now >= from && now < to
-    } else {
-        now >= from || now < to
-    };
-    inside.then(|| {
-        format!(
-            "it is {} UTC, inside the quiet window {} to {} UTC ({QUIET_WINDOW_KEY}): no CI dispatch starts now",
-            hhmm(now),
-            hhmm(from),
-            hhmm(to)
-        )
-    })
-}
-
 /// The steps, in the order a landing takes them: the name each event carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    /// The test merges of the whole queue before its first branch starts (decision 796).
+    Preflight,
     /// `git fetch origin`, bounded.
     Fetch,
     /// The branch's head and whether it holds main.
@@ -152,8 +121,8 @@ pub enum Step {
     Rule54Gates,
     /// Rule 54.
     Rule54,
-    /// The quiet window, asked before a branch starts.
-    QuietWindow,
+    /// The red-nightly hold, read before CI is dispatched (decision 932).
+    NightlyHold,
     /// `ci landing-held`.
     LandingHeld,
     /// The push of main to the head.
@@ -172,6 +141,7 @@ impl Step {
     /// The step's name in events and lines.
     pub fn name(self) -> &'static str {
         match self {
+            Step::Preflight => "preflight",
             Step::Fetch => "fetch",
             Step::Head => "head",
             Step::Prepare => "prepare",
@@ -191,7 +161,7 @@ impl Step {
             Step::Rerun => "rerun",
             Step::Rule54Gates => "rule54-gates",
             Step::Rule54 => "rule54",
-            Step::QuietWindow => "quiet-window",
+            Step::NightlyHold => "nightly-hold",
             Step::LandingHeld => "landing-held",
             Step::PushMain => "push-main",
             Step::Confirm => "confirm",
@@ -292,6 +262,15 @@ pub struct Due {
     pub head: String,
 }
 
+/// What a landing record keeps from before the landing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordStart {
+    /// The branch's head on origin.
+    pub head: String,
+    /// When its first commit that main lacks was made (RFC 3339); `None` when it has none.
+    pub first_commit_at: Option<String>,
+}
+
 /// What the merge of main into a branch made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merge {
@@ -335,17 +314,22 @@ pub trait Ports {
     fn merges_cleared(&mut self, head: &str, cleared: &str, main: &str, branch: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
+    /// The preflight of the queue ([`preflight::pairwise`]): every branch test-merged with main and with the branches queued before it,
+    /// one line each. A branch whose head cannot be read is a `not measured` line for that branch only. It reads and writes no ref;
+    /// `Err` only when main itself cannot be read.
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String>;
+    /// What the landing record of `branch` needs from before the landing, read from the refs of the last fetch (after the landing main
+    /// holds the branch and the range is empty).
+    fn record_start(&mut self, branch: &str) -> Result<RecordStart, String>;
     /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
     /// could not run or the worktree could not be left clean.
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
-    /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the merge check's generators
-    /// start in the tree, so that no check builds it under its own limit. The detail names the tool.
+    /// Builds or fetches the merged tree's own tool at `head` (`./dev --print-binary`), once per head: what the push check's `goldens` row
+    /// starts in the tree, so that no check builds it under its own limit. The detail names the tool.
     fn tree_tool_ready(&mut self, head: &str) -> Result<String, String>;
     /// Makes the prerequisites (docs/prerequisites.toml: node_modules, ui/dist, ...) that the generators `head` makes due against `main`
-    /// `need`, through `worktree ready`, before the merge check. The detail names what was made.
+    /// `need`, through `worktree ready`, before any check. The detail names what was made.
     fn prerequisites_ready(&mut self, main: &str, head: &str) -> Result<String, String>;
-    /// The merge check of `head` against both parents. `Err` with the finding.
-    fn merge_check(&mut self, head: &str) -> Result<(), String>;
     /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
     /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
     fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
@@ -363,9 +347,9 @@ pub trait Ports {
     /// Whether a recorded green pre-push of exactly `head` stands for the landing push check (`main` is its base; a record of the land set
     /// counts; a head that changes the tool itself never does): a line naming the record, or `None`.
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String>;
-    /// The merge check of these merges in one call (`./dev merge check <merge>... --no-generators`), whatever the checkout is: the
-    /// generator checks read the checkout, which is a merge result only on the merge path.
-    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String>;
+    /// The merge check of these merges in one call, each against both parents. Git alone: it opens no register of the tree. The
+    /// generators are the push check's `goldens` row, which runs with the tree's own tool and covers all that differs from main.
+    fn merge_check(&mut self, merges: &[String]) -> Result<(), String>;
     /// The push check of `head` with main's tool binary (the fast rows; the host tests and `conformance-tests` are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
@@ -384,8 +368,6 @@ pub trait Ports {
     /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
     /// decision 759), `None` when no round is due.
     fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
-    /// Whether it is now inside the quiet window (`Some`: why); `Err` when the setting cannot be read.
-    fn quiet_window(&mut self) -> Result<Option<String>, String>;
     /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
     /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
@@ -403,6 +385,9 @@ pub trait Ports {
     fn rule54(&mut self, branch: &str, head: &str, gates: Gates) -> Rule54;
     /// `ci landing-held --sha <head>`.
     fn landing_held(&mut self, head: &str) -> Held;
+    /// The red-nightly hold ([`crate::ci_runs::nightly_hold`]): asked before CI is dispatched, so a branch that cannot land is refused
+    /// before it spends a run (decision 932 of 2026-12-23). `Refused`: a red job has no fix recorded; `NotHeld`: it could not be read.
+    fn nightly_hold(&mut self) -> Held;
     /// Pushes `head` to main (a fast-forward from `old_main`, never forced).
     fn push_main(&mut self, head: &str, old_main: &str) -> Result<(), String>;
     /// main on origin, read with `git ls-remote`.
@@ -508,8 +493,6 @@ pub enum StopKind {
     NotMeasured,
     /// Only this branch is set aside (a conflict with main, user decision 772 b): the queue goes on.
     Skipped,
-    /// The queue waits for a time it may run (the quiet window): nothing was started for this branch.
-    Held,
 }
 
 impl StopKind {
@@ -520,7 +503,6 @@ impl StopKind {
             StopKind::Refused => "refused",
             StopKind::NotMeasured => "not measured",
             StopKind::Skipped => "skipped",
-            StopKind::Held => "held",
         }
     }
 }
@@ -570,7 +552,7 @@ fn traced<T>(
         Err(s) => {
             let outcome = match s.kind {
                 StopKind::NotMeasured => Outcome::NotMeasured,
-                StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                StopKind::Skipped => Outcome::Skipped,
                 StopKind::Red | StopKind::Refused => Outcome::Failed,
             };
             ev.end_with_tools(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next), &tools);
@@ -618,6 +600,7 @@ pub fn land_queue_cleared(
         branches.join(", "),
         if dry_run { " (dry run: nothing is written)" } else { "" }
     ));
+    run_preflight(ports, ev, branches);
     // The next branch, made ready while the one before it was in CI (decision 788 a), handed on only when that one landed.
     let mut prepared: Option<Prepared> = None;
     for (i, branch) in branches.iter().enumerate() {
@@ -633,54 +616,8 @@ pub fn land_queue_cleared(
                 None => plan_one(ports, ev, branch, i),
             }
         } else {
-            // Between branches, never in the middle of one: inside the quiet window the queue stops here.
-            match traced(
-                ports,
-                ev,
-                Step::QuietWindow,
-                branch,
-                "is it inside the quiet window?",
-                |p| match p.quiet_window() {
-                    Ok(None) => Ok(((), "outside: the branch may start".into())),
-                    Ok(Some(why)) => Err(stop(
-                        Step::QuietWindow,
-                        StopKind::Held,
-                        why,
-                        format!(
-                            "run `./dev land {}` again after the window ends; nothing of {branch} was started",
-                            branches[i..].join(" ")
-                        ),
-                    )),
-                    Err(e) => Err(stop(
-                        Step::QuietWindow,
-                        StopKind::NotMeasured,
-                        e,
-                        format!(
-                            "fix `git config {QUIET_WINDOW_KEY}` (HH:MM-HH:MM in UTC) or unset it for the default {DEFAULT_QUIET_WINDOW_UTC}"
-                        ),
-                    )),
-                },
-            ) {
-                Ok(()) => match cleared_head_moved(ports, ev, branch, cleared) {
-                    Some(s) => {
-                        drop_preparation(ev, prepared.take(), branch);
-                        Ended::Stopped {
-                            branch: branch.clone(),
-                            step: s.step,
-                            kind: s.kind,
-                            why: s.why,
-                            next: s.next,
-                        }
-                    }
-                    None => {
-                        let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
-                        let want = cleared.iter().find(|(b, _)| b == branch).map(|(_, h)| h.as_str());
-                        let ended = land_one_cleared(ports, ev, branch, prepared.take(), &mut ov, want);
-                        prepared = ov.finish(ev, &ended);
-                        ended
-                    }
-                },
-                Err(s) => {
+            match cleared_head_moved(ports, ev, branch, cleared) {
+                Some(s) => {
                     drop_preparation(ev, prepared.take(), branch);
                     Ended::Stopped {
                         branch: branch.clone(),
@@ -689,6 +626,21 @@ pub fn land_queue_cleared(
                         why: s.why,
                         next: s.next,
                     }
+                }
+                None => {
+                    let mut ov = Overlap::for_next(branches.get(i + 1).map(String::as_str));
+                    let want = cleared.iter().find(|(b, _)| b == branch).map(|(_, h)| h.as_str());
+                    // Read before the landing: after it, main holds the branch and the range is empty.
+                    let start = ports.record_start(branch).unwrap_or_else(|e| {
+                        ev.note(&format!(
+                            "the start of {branch} could not be read for its record ({e}); the record has no hours"
+                        ));
+                        RecordStart::default()
+                    });
+                    let ended = land_one_cleared(ports, ev, branch, prepared.take(), &mut ov, want);
+                    prepared = ov.finish(ev, &ended);
+                    records::write_end(ev, branch, &start.head, start.first_commit_at.as_deref(), &ended);
+                    ended
                 }
             }
         };
@@ -710,6 +662,42 @@ pub fn land_queue_cleared(
         }
     }
     out
+}
+
+/// The preflight of a queue of two or more (decision 796): one line per branch in the log and on the console. It only informs; a failure
+/// to run it is one note, and the queue goes on.
+fn run_preflight(ports: &mut dyn Ports, ev: &mut Events, branches: &[String]) {
+    if branches.len() < 2 {
+        return;
+    }
+    // One traced step with its duration (ER-27). Its failure is not the queue's: the step ends `not measured` and the queue goes on.
+    let lines = traced(
+        ports,
+        ev,
+        Step::Preflight,
+        &branches.join(" "),
+        "test-merge every queued branch with main and with the ones before it",
+        |p| {
+            let lines = p.preflight(branches).map_err(|e| {
+                stop(
+                    Step::Preflight,
+                    StopKind::NotMeasured,
+                    e,
+                    "none: the queue goes on and each merge is judged when its branch is reached",
+                )
+            })?;
+            let conflicts = lines.iter().filter(|l| l.is_conflict()).count();
+            let detail = format!(
+                "{conflicts} of {} branch(es) conflict; nothing was pushed or dispatched",
+                branches.len()
+            );
+            Ok((lines, detail))
+        },
+    );
+    match lines {
+        Ok(lines) => lines.iter().for_each(|l| ev.note(&format!("preflight: {l}"))),
+        Err(s) => ev.note(&format!("preflight: not measured: {}; the queue goes on", s.why)),
+    }
 }
 
 /// The note for a preparation the queue drops because it stops before its branch.
@@ -816,6 +804,7 @@ fn land_inner(
     // Only the first round may use a preparation: a round after a moved main merges the newest main again.
     let mut prepared = prepared;
     for round in 1..=MAX_ROUNDS {
+        ev.round(branch);
         let main = traced(ports, ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", |p| {
             p.fetch()
                 .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
@@ -868,6 +857,28 @@ fn land_inner(
                 sha: head,
             });
         }
+        traced(
+            ports,
+            ev,
+            Step::NightlyHold,
+            branch,
+            "the red-nightly hold, before CI is dispatched",
+            |p| match p.nightly_hold() {
+                Held::Landable => Ok(((), "clear".into())),
+                Held::Refused(why) => Err(stop(
+                    Step::NightlyHold,
+                    StopKind::Refused,
+                    why,
+                    "a red nightly job has no fix recorded: land its fix, or record it with the command above; nothing of this round was started",
+                )),
+                Held::NotHeld(why) => Err(stop(
+                    Step::NightlyHold,
+                    StopKind::NotMeasured,
+                    why,
+                    "the nightly hold could not be read: read why, then run `./dev land` again; nothing of this round was started",
+                )),
+            },
+        )?;
         let ready = match prepared.take() {
             Some(p) if holds => {
                 ev.note(&format!(
@@ -902,7 +913,7 @@ fn land_inner(
             make_ready(ports, ev, branch, &main, &head)?;
             // No merge to make, but the branch's own merge of main is checked all the same (a bad resolution there reaches main as it
             // is), the NEW- rules are numbered, and the push check runs unless a recorded green pre-push covers exactly this commit.
-            check_added_merges(ports, ev, branch, &main, &head, None)?;
+            check_added_merges(ports, ev, branch, &main, &head)?;
             let numbered = number_rules(ports, ev, branch, &head)?.head;
             let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
@@ -934,7 +945,7 @@ fn land_inner(
                     branch,
                     &format!("merge check of the prepared merge {} with the tool as changed", short(&p.head)),
                     |q| {
-                        q.merge_check_only(std::slice::from_ref(&p.head)).map(|()| ((), "clean".into())).map_err(|e| {
+                        q.merge_check(std::slice::from_ref(&p.head)).map(|()| ((), "clean".into())).map_err(|e| {
                             stop(
                                 Step::MergeCheck,
                                 StopKind::Red,
@@ -1160,25 +1171,8 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
         },
     )?;
     make_ready(ports, ev, branch, main, &head)?;
-    traced(
-        ports,
-        ev,
-        Step::MergeCheck,
-        branch,
-        &format!("merge check {} against both parents", short(&head)),
-        |p| {
-            p.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
-                stop(
-                    Step::MergeCheck,
-                    StopKind::Red,
-                    e,
-                    "the merge check found a dropped hunk, test or revert: the branch's author answers it; nothing was pushed",
-                )
-            })
-        },
-    )?;
-    // The branch's older merges (a merge of main it made earlier, a merged sub-branch) are read as the push row reads them.
-    check_added_merges(ports, ev, branch, main, &head, Some(&head))?;
+    // The new merge and the branch's older ones (a merge of main it made earlier, a merged sub-branch), as the push row reads them.
+    check_added_merges(ports, ev, branch, main, &head)?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
     let numbering = number_rules(ports, ev, branch, &head)?;
     let head = release_growth(ports, ev, branch, main, &numbering.head)?;
@@ -1283,22 +1277,13 @@ fn publish(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> 
 }
 
 /// The merge check of every merge the branch adds that main does not hold (the push row's own selection), read against both parents in one
-/// call, without the generator checks, which need the checkout to be the merge. `except` is a merge already checked on its own (the one
-/// `land` just made, with generators). A branch with none has no merge to read. Run on both paths: a branch that holds main, and one that
-/// main was merged into, whose older merges would otherwise turn red only at the push to main, after the full CI run.
-fn check_added_merges(
-    ports: &mut dyn Ports,
-    ev: &mut Events,
-    branch: &str,
-    main: &str,
-    head: &str,
-    except: Option<&str>,
-) -> Result<(), Stop> {
-    let mut merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
-    merges.retain(|m| Some(m.as_str()) != except);
+/// call; a branch with none has no merge to read. Run on both paths: a branch that holds main, and one that main was merged into, whose
+/// older merges would otherwise turn red only at the push to main, after the full CI run.
+fn check_added_merges(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<(), Stop> {
+    let merges = ports.merges_to_check(head, main).map_err(not_measured(Step::MergeCheck))?;
     if merges.is_empty() {
         ev.note(&format!(
-            "{branch} adds no merge that main {} lacks besides the one checked on its own: no older merge to check",
+            "{branch} adds no merge that main {} lacks: no merge to check",
             short(main)
         ));
         return Ok(());
@@ -1310,7 +1295,7 @@ fn check_added_merges(
         branch,
         &format!("merge check of {} merge(s) the branch adds (against both parents)", merges.len()),
         |p| {
-            p.merge_check_only(&merges).map(|()| ((), "clean".into())).map_err(|e| {
+            p.merge_check(&merges).map(|()| ((), "clean".into())).map_err(|e| {
                 stop(
                     Step::MergeCheck,
                     StopKind::Red,
@@ -1598,7 +1583,7 @@ impl Overlap {
             Err(s) => {
                 let outcome = match s.kind {
                     StopKind::NotMeasured => Outcome::NotMeasured,
-                    StopKind::Skipped | StopKind::Held => Outcome::Skipped,
+                    StopKind::Skipped => Outcome::Skipped,
                     StopKind::Red | StopKind::Refused => Outcome::Failed,
                 };
                 ev.end(
@@ -1731,7 +1716,6 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                     ));
                 }
                 failed_only_round(ports, ev, branch, head)?;
-                window_note(ports, ev, branch);
                 ev.note(&format!(
                     "no counting run of {} ({why}): dispatching one full ci.yml run",
                     short(head)
@@ -1748,6 +1732,7 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                             .map_err(not_measured(Step::Dispatch))
                     },
                 )?;
+                ev.ci_run(branch);
                 dispatched = Some(run);
                 wait(ports, ev, branch, run)?;
                 waited.push(run);
@@ -1870,7 +1855,6 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
         return Ok(());
     }
     let red = due.run;
-    window_note(ports, ev, branch);
     let round = traced(
         ports,
         ev,
@@ -1883,6 +1867,7 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                 .map_err(not_measured(Step::Round))
         },
     )?;
+    ev.ci_run(branch);
     let mut reran = false;
     loop {
         wait(ports, ev, branch, round)?;
@@ -1934,19 +1919,6 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                 ));
             }
         }
-    }
-}
-
-/// Before a dispatch in the middle of a landing: the window is asked and logged, and the landing goes on (it stops only between branches).
-fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
-    match ports.quiet_window() {
-        Ok(None) => {}
-        Ok(Some(why)) => ev.note(&format!(
-            "{branch}: {why}; this dispatch is mid-landing, so the landing goes on (the queue stops before the next branch)"
-        )),
-        Err(e) => ev.note(&format!(
-            "{branch}: the quiet window could not be read before a dispatch ({e}); the landing goes on"
-        )),
     }
 }
 
@@ -2044,11 +2016,6 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
             };
         }
     };
-    match ports.quiet_window() {
-        Ok(None) => {}
-        Ok(Some(why)) => lines.push(format!("quiet window: {why}: a real run would stop before this branch")),
-        Err(e) => lines.push(format!("quiet window: not measured: {e}")),
-    }
     if place > 0 {
         lines.push(format!(
             "after the {place} branch(es) before it land, main moves: while the one before it is tested it is prepared on that tip (merge, merge check, fast push check; nothing pushed, overlap, decision 788 a); once that one has landed at that exact commit the prepared merge is pushed and the branch gets its run, otherwise it merges the real main again"

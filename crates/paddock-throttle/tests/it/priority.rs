@@ -96,7 +96,7 @@ fn a_run_that_never_gets_a_slot_within_the_queue_limit_ends_with_its_own_code_an
     let n = rig.agent(12);
     rig.procs.run(31, rig.now() - 50);
     let _holder = rig.plant_holder(&format!("31\nx\nholder\n{}\n/work\nsleep 9\n", rig.now()));
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     let code = run(
         &n.h,
         req("N"),
@@ -119,7 +119,7 @@ fn a_run_that_never_gets_a_slot_within_the_queue_limit_ends_with_its_own_code_an
 fn queue_and_run_time_are_reported_apart() {
     let rig = Rig::new();
     let n = rig.agent(12);
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     assert_eq!(run(&n.h, req("N"), &args, opts(), &|| None), 0);
     let said = n.said();
     assert!(said.contains("N timing queued 0.0 s, ran "), "{said}");
@@ -130,7 +130,7 @@ fn queue_and_run_time_are_reported_apart() {
 fn a_command_over_the_run_limit_is_ended_with_the_run_limit_code() {
     let rig = Rig::new();
     let n = rig.agent(12);
-    let args = ["sh", "-c", "sleep 30"].map(String::from).to_vec();
+    let args = paddock_throttle::safe::Argv::new(["sh", "-c", "sleep 30"]);
     let t = std::time::Instant::now();
     let code = run(
         &n.h,
@@ -229,7 +229,7 @@ fn a_queue_that_makes_no_progress_ends_stalled_and_names_the_holder() {
     let n = rig.agent(12);
     rig.procs.run(31, rig.now() - 50);
     let _holder = rig.plant_holder(&format!("31\nx\nholder\n{}\n/work\nsleep 9\n", rig.now()));
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     let code = run(
         &n.h,
         req("N"),
@@ -254,7 +254,7 @@ fn a_queue_that_keeps_moving_is_waited_for_past_the_stall_limit() {
     use std::sync::atomic::{AtomicU64, Ordering};
     let rig = Rig::mem();
     let n = rig.agent(12);
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     let (swaps, last) = (AtomicU64::new(0), AtomicU64::new(rig.now()));
     let start = rig.now();
     rig.procs.run(99, start - 50);
@@ -303,7 +303,7 @@ fn a_waiter_behind_a_live_holder_inside_its_cap_is_not_stalled() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let rig = Rig::mem();
     let n = rig.agent(12);
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     let start = rig.now();
     rig.procs.run(31, start - 50);
     let cur = std::sync::Mutex::new(None);
@@ -337,7 +337,7 @@ fn a_waiter_behind_a_live_holder_inside_its_cap_is_not_stalled() {
 fn a_waiter_behind_a_holder_past_its_cap_stalls_after_the_limit() {
     let rig = Rig::mem();
     let n = rig.agent(12);
-    let args = vec!["true".to_string()];
+    let args = paddock_throttle::safe::Argv::new(vec!["true".to_string()]);
     rig.procs.run(31, rig.now() - 8000);
     // The record is two hours old: past the 3600 s a command may run.
     let _holder = rig.plant_holder(&format!(
@@ -531,4 +531,39 @@ fn the_wait_line_names_the_train_work_it_waits_behind() {
         "{}",
         rig.activity_log()
     );
+}
+
+/// A known value of no shape, as an argument that would stay: the activity log of a nested run does not hold it.
+#[test]
+fn a_nested_run_logs_its_command_without_the_values_this_machine_knows() {
+    let value = ["quiet", "Harbour", "72"].concat();
+    let rig = Rig::new();
+    let mut cfg = rig.cfg();
+    cfg.secrets =
+        paddock_throttle::mask::Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+    let n = rig.agent_with(12, cfg);
+    let args = paddock_throttle::safe::Argv::new(["git", "no-such-command", &value]);
+    let code = paddock_throttle::runner::run_nested(&n.h, "N", &args, opts(), &|| None, "r-1:7");
+    assert_ne!(code, 0);
+    let log = std::fs::read_to_string(rig.root().join("log-12.clef")).unwrap();
+    assert!(log.contains("git no-such-command ***"), "{log}");
+    assert!(!log.contains(&value) && !n.said().contains(&value), "{log}");
+}
+
+/// The same for what a failing command wrote as errors: its tail is in the log, the value is not.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_logs_the_end_of_its_errors_without_the_values_this_machine_knows() {
+    let value = ["quiet", "Harbour", "72"].concat();
+    let rig = Rig::new();
+    let mut cfg = rig.cfg();
+    cfg.secrets =
+        paddock_throttle::mask::Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+    let n = rig.agent_with(12, cfg);
+    let say = format!("echo could not sign in as {value} >&2; exit 3");
+    let args = paddock_throttle::safe::Argv::new(["sh", "-c", &say]);
+    assert_eq!(run(&n.h, req("N"), &args, opts(), &|| None), 3);
+    let log = std::fs::read_to_string(rig.root().join("log-12.clef")).unwrap();
+    assert!(log.contains("could not sign in as ***"), "{log}");
+    assert!(!log.contains(&value) && !n.said().contains(&value), "{log}");
 }

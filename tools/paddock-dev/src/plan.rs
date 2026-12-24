@@ -38,10 +38,9 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
     {
         return Some(format!("app:{app}"));
     }
-    let table: [(&str, &str); 9] = [
+    let table: [(&str, &str); 8] = [
         ("crates/", "crates"),
         ("ui/", "ui"),
-        ("eslint/", "eslint"),
         ("conformance/", "conformance"),
         ("tools/paddock-dev/", "paddock-dev"),
         ("tools/", "tools"),

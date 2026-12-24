@@ -19,6 +19,10 @@ pub struct ThrottleArgs {
     /// `heavy run --stall`; passed as `THROTTLE_STALL`). Off unless given: pick it from the step's measured quiet gaps, with a wide margin.
     #[arg(long, value_name = "SECONDS")]
     pub stall: Option<f64>,
+    /// Keep none of the command's output in its run log (passed as `THROTTLE_NO_COPY`): for one that prints a secret in a form the log's
+    /// masking cannot know, such as Base64. The log still says when it ran and how it ended.
+    #[arg(long)]
+    pub no_copy: bool,
     /// The command and its arguments (after `--`).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
     pub command: Vec<String>,
@@ -80,6 +84,9 @@ pub fn command(a: &ThrottleArgs) -> Result<Report, CliError> {
         tmp.as_deref(),
     ) {
         cmd.env(k, v);
+    }
+    if a.no_copy {
+        cmd.env("THROTTLE_NO_COPY", "1");
     }
     let status = cmd
         .status()
@@ -177,7 +184,7 @@ mod tests {
         let built = OnceLock::new();
         let on_path = |p: &str| p == "throttle";
         let root = paddock_testkit::path::abs(["nonexistent"]);
-        let light: Vec<String> = ["npx", "playwright", "test", "--list"].map(String::from).to_vec();
+        let light: Vec<String> = ["npx", "tsc", "--noEmit"].map(String::from).to_vec();
         let line = plan(&light, &HashMap::new(), &on_path, &root, &built).unwrap();
         assert_eq!(line[..5], ["throttle", "run", "--light", "pre-push", "--"], "{line:?}");
         let heavy = plan(&cmd(), &HashMap::new(), &on_path, &root, &built).unwrap();
@@ -186,7 +193,7 @@ mod tests {
         let other = plan(&light, &env, &|_| false, &root, &built).unwrap();
         assert_eq!(
             other,
-            ["/x/heavy.sh", "npx", "playwright", "test", "--list"],
+            ["/x/heavy.sh", "npx", "tsc", "--noEmit"],
             "a tool that is not ours has no such flag"
         );
     }

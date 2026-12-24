@@ -398,6 +398,9 @@ pub(super) fn run_with(
             }
         }
     }
+    if a.action != "lookup" {
+        paddock_throttle::programs::tell(super::facts(cands.iter().zip(&decisions), cfg, class, &filter, skip));
+    }
     // One line per reason, not one per target: a whole workspace is dozens of lines (the reused ones are named above).
     text.extend(why_run.iter().map(|(w, n)| format!("test-cache: run {n} target(s): {w}")));
     if a.action == "lookup" {
@@ -863,6 +866,10 @@ pub(super) fn record_with(
     let mut lines: Vec<String> = Vec::new();
     let (decisions, notice) = decide(cands, cfg, class, filter, store, meta.at, trust);
     let judged = super::result::judge(log, &asked);
+    // Those that ran here: the others are another job's, or were spared the run and told by the plan.
+    let ran = |c: &&Candidate| !matches!(judged.outcome(&c.target.package), super::result::TestOutcome::NotSeen { .. });
+    let of = cands.iter().zip(&decisions).filter(|(c, _)| ran(c));
+    paddock_throttle::programs::tell(super::facts(of, cfg, class, filter, false));
     // A lookup that did not answer for a key measured nothing for it (ER-33), and the cause is said here (run 9335: every Linux and Windows
     // record step held its records back without a word). The shadow line stays when at least one answer was read; with none it is not
     // printed, so `shadow-run` reads this job as not measured.
@@ -985,6 +992,10 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
                         &filter,
                         &super::reasons::Tally::of(&decisions),
                     ));
+                    if skip {
+                        let spared = cands.iter().zip(&decisions).filter(|(_, d)| matches!(d, Decision::Reuse(_)));
+                        paddock_throttle::programs::tell(super::facts(spared, &cfg, &class, &filter, true));
+                    }
                     for (c, d) in cands.iter().zip(decisions) {
                         if let Decision::Reuse(r) = d {
                             would += 1;
@@ -1024,8 +1035,7 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
 /// The step whose log carries a job's shadow line.
 const RECORD_STEP: &str = "Record test results (test cache)";
 
-/// `shadow-run --run <id> [--write]`: is this CI run a clean shadow run (ADR 0116 §8, ER-41)? It must be a green run of ci.yml on a
-/// train branch, its record steps must have printed shadow lines, at least one target must have matched a record (a run that matched
+/// `shadow-run --run <id> [--write]`: is this CI run a clean shadow run (ADR 0116 §8, ER-41)? It must be a green landing run of ci.yml, its record steps must have printed shadow lines, at least one target must have matched a record (a run that matched
 /// nothing proved nothing) and no matched target may have failed. Exit 0 clean (the run's id is added to docs/test-cache.toml with
 /// `--write`), 5 a soundness finding, 6 not measured (never a pass). Two distinct clean runs switch reuse on.
 fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
@@ -1038,7 +1048,7 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
     };
     let Some(id) = a.run else {
         return Err(fail(
-            "::error::ci test-cache shadow-run: --run <id> is required. Next step: pass the train run's id.".into(),
+            "::error::ci test-cache shadow-run: --run <id> is required. Next step: pass the landing run's id.".into(),
         ));
     };
     let token = env_get("GITEA_TOKEN").or_else(|| env_get("PLAN_TOKEN")).unwrap_or_default();

@@ -58,6 +58,7 @@ mod port;
 mod pr;
 mod probe;
 mod queue;
+mod roadmap;
 mod rules;
 mod runs;
 mod sccache;

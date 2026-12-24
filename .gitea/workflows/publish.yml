@@ -1,8 +1,9 @@
 # Publishes Paddock from a v* tag, and only from one (rule 9; ADR 0006, decision D3 of docs/plans/workbench.md): the
 # crates to the Gitea cargo registry `decryp7` in dependency order (versions the registry already has and crates still
-# marked as scaffolds are skipped), the npm packages (@decryp7/paddock-ui with all its entry points, @decryp7/paddock-e2e)
+# marked as scaffolds are skipped), the npm packages (@decryp7/paddock-ui with all its entry points)
 # to the Gitea npm registry, then the Gitea release with notes. Nothing is ever published from a workstation;
-# `./dev packages publish` (or `cd ui && npm run release`) is the local dry run, and ci.yml runs it on every push.
+# `./dev packages publish` (or `cd ui && npm run release`) is the local dry run; `./dev gen check` runs it (`publish-dry-run`)
+# when a package's files changed. No CI job runs it on a push.
 #
 # The gates run again here on the tagged commit before anything is uploaded (a workflow cannot wait for ci.yml).
 # Secrets: DOCKER_USERNAME / DOCKER_PASSWORD (basic auth for both registries), the job token for the release. Only the `publish` job has
@@ -14,6 +15,10 @@ name: publish
 on:
   push:
     tags: ["v*"]
+
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -102,9 +107,11 @@ jobs:
     name: publish (cargo and npm registries, release)
     needs: [gates]
     runs-on: ubuntu-latest
-    # The release. The packages go up with the registry login below, so the job's token writes no package.
+    # The release, and no more: `contents: write` would let the token push code too. The packages go up with the registry login below, so the
+    # job's token writes no package.
     permissions:
-      contents: write
+      code: read
+      releases: write
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
     env:
@@ -130,13 +137,12 @@ jobs:
         with:
           node-version: 24
 
-      # Two packed files at paths written here. They come from a job that ran foreign code: `./dev` compares name, version and
+      # One packed file at a path written here. They come from a job that ran foreign code: `./dev` compares name, version and
       # npm settings with the repository before npm sees them. A new public package in ui/projects adds its line.
       - name: Receive the packed npm packages (no credential)
         run: |
           node conformance/ci/receive-artifacts.mjs --max-bytes 100000000 --artifact npm-packages \
-            --entry paddock-ui.tgz=ui/dist/packed/paddock-ui.tgz \
-            --entry paddock-e2e.tgz=ui/dist/packed/paddock-e2e.tgz
+            --entry paddock-ui.tgz=ui/dist/packed/paddock-ui.tgz
 
       # `./dev packages publish` publishes each crate with `cargo hakari publish` (without the workspace-hack dependency).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

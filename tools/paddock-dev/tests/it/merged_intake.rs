@@ -8,15 +8,12 @@ use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template};
 use std::path::Path;
 
-const WARNING: &str = "::warning::merged-revert-intake";
+const WARNING: &str = "::error::merged-revert-intake";
 
 #[allow(clippy::disallowed_methods)]
 fn git(dir: &Path, args: &[&str]) -> String {
-    let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let out = TestCommand::new("git")
         .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", empty)
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
@@ -86,13 +83,13 @@ fn run(d: &Path, tip: &str) -> (i32, String) {
     (out.status.code().unwrap(), text)
 }
 
-/// The positive control (ER-33): the branch merges fix/x, main reverts that merge, the branch merges main. One warning that names the
-/// intake merge, the revert and the merge it undid, with the next step; the exit stays 0 (report-only).
+/// The positive control (ER-33): the branch merges fix/x, main reverts that merge, the branch merges main. One error line that names the
+/// intake merge, the revert and the merge it undid, with the next step; the exit is 5 (decision 932 of 2026-12-23).
 #[test]
-fn a_merge_that_brings_in_the_revert_of_work_the_branch_merged_warns() {
+fn a_merge_that_brings_in_the_revert_of_work_the_branch_merged_is_refused() {
     let d = repo();
     let (code, text) = run(d.path(), "lost");
-    assert_eq!(code, 0, "report-only, never a refusal: {text}");
+    assert_eq!(code, 5, "a lost merge is a finding: {text}");
     let lines: Vec<&str> = text.lines().filter(|l| l.contains(WARNING)).collect();
     assert_eq!(lines.len(), 1, "{text}");
     let short = |rev: &str| git(d.path(), &["rev-parse", "--short=9", rev]);
@@ -115,7 +112,7 @@ fn a_revert_of_work_the_branch_never_merged_is_quiet() {
     let d = repo();
     let (code, text) = run(d.path(), "never");
     assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("::warning::"), "{text}");
+    assert!(!text.contains("::error::"), "{text}");
 }
 
 /// A branch that relands the work after the revert (`git revert <revert>`) lost nothing.
@@ -124,7 +121,7 @@ fn a_branch_that_relands_the_work_after_the_revert_is_quiet() {
     let d = repo();
     let (code, text) = run(d.path(), "reland");
     assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("::warning::"), "{text}");
+    assert!(!text.contains("::error::"), "{text}");
 }
 
 /// A branch that merges the reverted branch again after the intake merge has the work back.
@@ -133,7 +130,7 @@ fn a_branch_that_merges_the_reverted_branch_again_is_quiet() {
     let d = repo();
     let (code, text) = run(d.path(), "remerge");
     assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("::warning::"), "{text}");
+    assert!(!text.contains("::error::"), "{text}");
 }
 
 /// A range with no merge (the branch before it merged main) says so out loud: nothing to read is not a warning.
@@ -142,7 +139,7 @@ fn a_range_without_the_intake_merge_is_quiet() {
     let d = repo();
     let (code, text) = run(d.path(), "pre");
     assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("::warning::"), "{text}");
+    assert!(!text.contains("::error::"), "{text}");
     assert!(text.contains("no merge in base..pre brings in a revert"), "{text}");
 }
 
@@ -157,5 +154,6 @@ fn a_range_that_is_not_a_range_is_not_measured() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("::warning::merged-revert-intake NOT MEASURED"), "{text}");
+    assert!(text.contains("::error::merged-revert-intake NOT MEASURED"), "{text}");
+    assert_eq!(out.status.code(), Some(6), "not measured is never a pass: {text}");
 }

@@ -49,6 +49,8 @@ quote = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 # pre_push/reuse: the time a reused row was green, in RFC 3339 (jiff is the one date and time crate).
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+# roadmap: the entries, their files, the limits and the page; this tool adds the repository, the worktrees and the landings.
+devkit-roadmap = { path = "../../crates/devkit-roadmap" }
 paddock-approvals = { path = "../../crates/paddock-approvals" }
 paddock-ci-config = { path = "../../crates/paddock-ci-config" }
 paddock-cli = { path = "../../crates/paddock-cli" }
@@ -133,3 +135,9 @@ missing_docs = "warn"
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122). Its `tree_*`,
+# `graph_*` and `live_*` tests read folders of the whole repository, and what each file reaches is declared once, in the `[[input]]`
+# entries of docs/repo-graph.toml (`reaches = ["project:paddock-dev"]`); a glob here would make every file of the tree reach the tool.
+test-reads = []

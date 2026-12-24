@@ -146,6 +146,11 @@ pub trait Exec: Sync {
     fn not_measured_file(&self, _gate: &Gate) -> Option<PathBuf> {
         None
     }
+    /// Whether the caller named a test browser ([`TEST_BROWSER_VAR`]): the real-browser tests then run here and are judged like any
+    /// other. A stand-in that does not say has one, the strict answer.
+    fn has_test_browser(&self) -> bool {
+        true
+    }
     /// This program as the rows `./dev` runs itself start it ([`crate::tool_cache::self_exe`]), or why it cannot be started again.
     /// A test's executor gives a stand-in, so those rows reach it instead of being not measured in a test process.
     fn dev_program(&self) -> Result<String, String> {
@@ -185,6 +190,9 @@ pub struct Row {
     /// A host-test row that passed although FLAKY tests outside the change's reach failed once and passed their retry (user decision 292,
     /// ER-12): the tests, reported loudly and filed as fix items. Empty for every other row.
     pub flaky_outside: Vec<super::flaky::Outside>,
+    /// The tests of a passed host-test row that did not run here and are CI's ([`ci_owned`]): named in the table, never counted as
+    /// passed, and the row leaves no record for reuse. Empty for every other row.
+    pub ci_owned: Vec<String>,
     /// The earlier green run this row rests on instead of a run of its own ([`super::reuse`]); `None` for a row that ran.
     pub reused: Option<super::reuse::Reused>,
     /// The file that holds the whole output of the step, when it ran (ER-27: the JSON reader names it beside the cause).
@@ -226,6 +234,7 @@ impl Row {
             failed_tests: Vec::new(),
             first_panic: None,
             flaky_outside: Vec::new(),
+            ci_owned: Vec::new(),
             reused: None,
             log: None,
             skip: None,
@@ -251,7 +260,11 @@ impl Row {
     /// A pass this run measured itself: the only kind stored for reuse (never a reused row, a failure, a skipped, not-measured,
     /// broken or excused row).
     pub fn is_fresh_pass(&self) -> bool {
-        matches!(self.outcome, Outcome::Clean(_)) && self.reused.is_none() && self.excused_by.is_none() && self.flaky_outside.is_empty()
+        matches!(self.outcome, Outcome::Clean(_))
+            && self.reused.is_none()
+            && self.excused_by.is_none()
+            && self.flaky_outside.is_empty()
+            && self.ci_owned.is_empty()
     }
 
     /// The row with the guard that ended its step named.
@@ -584,7 +597,7 @@ pub fn decide_with(gate: &Gate, exec: &dyn Exec, limits: Limits, subject: &Subje
             } else if let Some(file) = exec.not_measured_file(gate) {
                 // nextest passed, but a test may have recorded that it could not look (`paddock_testkit::not_measured`): the run
                 // measured less than it asked for, which is never a pass (ER-33). A failed test stays a failure above.
-                row = not_measured_by_tests(row, &file, gate);
+                row = not_measured_by_tests(row, &file, gate, exec.has_test_browser());
             }
             row
         }
@@ -640,7 +653,28 @@ fn flaky_graded(row: Row, grading: &super::flaky::Grading, text: &str, gate: &Ga
 /// shared by the local row ([`not_measured_by_tests`]) and the remote gate job (`ci gate-run`, [`crate::ci_runs::gate_job`]): one verdict
 /// path (ER-22).
 pub(crate) fn unmeasured_by_file(file: &Path) -> Option<(String, String)> {
-    match paddock_env::not_measured::read(file) {
+    unmeasured_by(paddock_env::not_measured::read(file), file)
+}
+
+/// The variable that names the test browser (`paddock_chromium::discover::TEST_BROWSER_ENV`; this tool does not depend on the driver).
+const TEST_BROWSER_VAR: &str = "CHROMIUM_TEST_PATH";
+
+/// The nextest test group of the tests that need a real browser: `crates/.config/nextest.toml` is the one place that says which they are.
+pub const BROWSER_GROUP: &str = "real-browser";
+
+/// The one workspace whose real-browser tests CI runs on every OS and fails without the browser (ci.yml's `crate` job,
+/// `PADDOCK_REQUIRE_TEST_BROWSER`; `tests/it/browser_tests_in_ci.rs` checks it). An app's group of the same name is not CI's here: an
+/// inactive app runs nothing in CI.
+pub const BROWSER_WORKSPACE: &str = "crates";
+
+/// Whether the recorded test is CI's to run and not this push's: a real-browser test of [`BROWSER_WORKSPACE`] on a machine that was
+/// given no test browser (ER-14: a local test installs none).
+fn ci_owned(r: &paddock_env::not_measured::Record, gate: &Gate, browser: bool) -> bool {
+    !browser && r.group == BROWSER_GROUP && gate.remote.as_ref().is_some_and(|i| i.workspace == BROWSER_WORKSPACE)
+}
+
+fn unmeasured_by(read: std::io::Result<paddock_env::not_measured::Read>, file: &Path) -> Option<(String, String)> {
+    match read {
         Ok(read) if read.is_clean() => None,
         Ok(read) => {
             let next = read
@@ -663,9 +697,21 @@ pub(crate) fn unmeasured_by_file(file: &Path) -> Option<(String, String)> {
 }
 
 /// `row` (a run nextest passed) read against the run's not-measured file ([`unmeasured_by_file`]): `not measured: <n> tests
-/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged.
-fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
-    let Some((reason, next)) = unmeasured_by_file(file) else {
+/// (<names>)` when a test recorded itself or the file cannot be read, else `row`, with the tests that are CI's ([`ci_owned`]) named.
+fn not_measured_by_tests(mut row: Row, file: &Path, gate: &Gate, browser: bool) -> Row {
+    let mut read = paddock_env::not_measured::read(file);
+    if let Ok(read) = &mut read {
+        let (theirs, ours) = std::mem::take(&mut read.records)
+            .into_iter()
+            .partition(|r| ci_owned(r, gate, browser));
+        read.records = ours;
+        row.ci_owned = paddock_env::not_measured::Read {
+            records: theirs,
+            unreadable: 0,
+        }
+        .names();
+    }
+    let Some((reason, next)) = unmeasured_by(read, file) else {
         return row;
     };
     let next = if next.is_empty() {
@@ -1448,6 +1494,10 @@ impl Exec for RealExec {
 
     fn throttle_unavailable(&self) -> Option<String> {
         self.heavy_command().err()
+    }
+
+    fn has_test_browser(&self) -> bool {
+        self.env.get(TEST_BROWSER_VAR).is_some_and(|v| !v.is_empty())
     }
 
     fn not_measured_file(&self, gate: &Gate) -> Option<PathBuf> {
@@ -2623,11 +2673,17 @@ exit $rc
         /// The row's command, as a test that recorded itself would leave the run's file: one line of the declared format
         /// ([`paddock_env::not_measured::Record::line`], written by `paddock_testkit::not_measured`), appended to the variable's file.
         fn records(test: &str) -> String {
+            records_in("@global", test)
+        }
+
+        /// [`records`] for a test nextest ran in `group`.
+        fn records_in(group: &str, test: &str) -> String {
             let line = paddock_env::not_measured::Record {
                 test: test.into(),
                 package: "debrief-chromium-driver".into(),
                 reason: "no pinned test browser".into(),
                 next: "install the pin".into(),
+                group: group.into(),
             }
             .line();
             format!(
@@ -2664,6 +2720,74 @@ exit $rc
             );
             assert!(row.next.contains("install the pin"), "{}", row.next);
             assert!(!row.is_fresh_pass(), "a not-measured row is never stored for reuse");
+        }
+
+        /// `command` as the host-test row of `ws`, on a machine whose test browser is `browser` (`None`: none was given).
+        fn browser_row(ws: &str, command: &str, browser: Option<&str>) -> Row {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path(), &d.path().join("lock"));
+            ex.env.remove(TEST_BROWSER_VAR);
+            if let Some(b) = browser {
+                ex.env.insert(TEST_BROWSER_VAR.into(), b.into());
+            }
+            let gate = Gate {
+                remote: Some(Box::new(crate::pre_push::gates::RemoteInfo {
+                    workspace: ws.into(),
+                    filter: String::new(),
+                })),
+                ..tests_row(&format!("tests {ws}"), command)
+            };
+            decide(&gate, &ex, &test_subject())
+        }
+
+        /// ER-14 against ER-33: no agent may install the test browser, so a push without one leaves the real-browser tests to CI, says so
+        /// by count and name, and never calls them passed or stores the row.
+        #[test]
+        fn without_a_test_browser_the_browser_tests_are_cis_and_named_and_the_row_leaves_no_record() {
+            let row = browser_row("crates", &records_in(BROWSER_GROUP, "real_browser::opens"), None);
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            assert_eq!(row.ci_owned, ["debrief-chromium-driver real_browser::opens"]);
+            assert!(!row.is_fresh_pass(), "a row with tests left to CI is never stored for reuse");
+            let r = crate::pre_push::render("h", &[("tests crates".to_string(), row)]);
+            assert!(
+                r.text
+                    .contains("CI-owned: 1 test(s) not run here and not passed (debrief-chromium-driver real_browser::opens)"),
+                "{}",
+                r.text
+            );
+            assert_eq!(
+                r.data["gates"][0]["ci_owned"],
+                serde_json::json!(["debrief-chromium-driver real_browser::opens"])
+            );
+        }
+
+        /// The control: any other test that could not look still blocks, alone or beside a browser test, and only it is named as the reason.
+        #[test]
+        fn another_unmeasured_test_still_blocks_beside_a_browser_test() {
+            let both = format!(
+                "{}; {}",
+                records_in(BROWSER_GROUP, "real_browser::opens").replace("; exit 0", ""),
+                records("store::needs_a_library")
+            );
+            for command in [both, records("store::needs_a_library")] {
+                let row = browser_row("crates", &command, None);
+                assert_eq!(row.kind(), Kind::NotMeasured, "{}", row.reason());
+                assert_eq!(
+                    row.reason(),
+                    "not measured: 1 tests (debrief-chromium-driver store::needs_a_library)"
+                );
+            }
+        }
+
+        /// A browser was named, so a browser test that still could not look blocks as before; and so does an app's: CI does not run it.
+        #[test]
+        fn a_browser_test_blocks_when_a_browser_was_given_or_the_workspace_is_not_cis() {
+            let command = records_in(BROWSER_GROUP, "real_browser::opens");
+            for (ws, browser) in [("crates", Some("/no/such/chrome")), ("apps/debrief", None)] {
+                let row = browser_row(ws, &command, browser);
+                assert_eq!(row.kind(), Kind::NotMeasured, "{ws} {browser:?}: {}", row.reason());
+                assert!(row.ci_owned.is_empty(), "{ws} {browser:?}");
+            }
         }
 
         /// The positive control: a row whose tests all measured stays passed, and a gate that did not ask is not judged by the file.
@@ -2877,18 +3001,15 @@ exit $rc
             assert!(r.reason().contains("waiting for the heavy slot, held by Bob"), "{}", r.reason());
         }
 
+        fn git_in(d: &Path, args: &[&str]) {
+            let out = paddock_testkit::TestCommand::new("git").args(args).current_dir(d).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
         /// A repository with the heavy tool's inputs committed, and a `cargo` that "builds" a fake heavy (a stand-in that records
         /// its arguments and runs the gate's command), found first on the PATH of the run (ER-14: no real build).
         fn repo_with_fake_cargo(d: &Path, cargo_ok: bool) -> RealExec {
-            let git = |args: &[&str]| {
-                let ok = crate::git_env::git()
-                    .args(args)
-                    .current_dir(d)
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .output()
-                    .unwrap();
-                assert!(ok.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ok.stderr));
-            };
+            let git = |args: &[&str]| git_in(d, args);
             std::fs::create_dir_all(d.join("tools/throttle")).unwrap();
             std::fs::write(d.join("tools/throttle/inputs.txt"), "tools/throttle\n").unwrap();
             std::fs::write(d.join("tools/throttle/Cargo.toml"), "# fake\n").unwrap();

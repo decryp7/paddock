@@ -1,142 +1,52 @@
 // ci-runs-reader: ci dispatch's guards read a train's full runs and failed-only rounds, and main's newest nightly and push run
-//! The guards `./dev ci dispatch` runs before a train dispatch (user, 2026-11-24).
+//! The guard `./dev ci dispatch` runs before a full dispatch (user, 2026-11-24; decision 932 of 2026-12-23: the green-main and train-audits
+//! guards are deleted, they acted only on `train/*` refs, which no longer exist).
 //!
 //! - **failed-first** (ER-10): on any branch (user decision 759; only `train/*` refs before trains ended, decision 709), a full dispatch
 //!   of a workflow that takes `since_run` is refused while the branch's last full run of that workflow is red and no failed-only round
 //!   is green on the branch's current head. The refusal prints the
 //!   exact failed-only command (`--input since_run=<the newest red run>`). The coordinator's override is `--full-anyway "<reason>"`,
 //!   which is logged.
-//! - **green-main**: a train dispatch (a failed-only round of a train already in CI excepted) reads the newest finished nightly on main
-//!   and the newest finished push run of ci.yml on main and sorts their failed jobs with [`active_apps::classify_nightly`] under the
-//!   active set of each run's commit: a failure of the foundation or an active app refuses (the jobs and the next step are named); a
-//!   failure of an inactive app is printed as that app's fix item and does not refuse. The override is `--red-main-anyway "<reason>"`
-//!   (a train that carries the fix), logged.
 //!
-//! Both start report-only (ER-41): they print what they would refuse as a `::warning::` and the dispatch goes on, until their first
-//! green use is recorded by run id in [`DISPATCH_GUARDS`] (`./dev ci guard-record`, which switches the guard to blocking in the same step).
-//! Anything unreadable is "not measured", never a pass (ER-33): report-only prints it, blocking refuses it.
+//! The guard blocks (decision 932 of 2026-12-23: none waits for a first green run), and anything unreadable is "not measured", never a
+//! pass (ER-33): it refuses too.
 //!
 //! A run's kind is read from its dispatch token ([`DispatchTag`], in the title through the workflow's `run-name`); a run without one
 //! (dispatched before the token, or by another tool) is read from its plan job's mode line ([`read_marker`]): `full=true` is a full
 //! run, anything else is not a full run and never counts as a failed-only round.
 
 use super::client::{Client, RunInfo, TimedJob, encode_path};
-use super::dispatch::{DispatchTag, ReadWorkflow, Request, RunKind, Target, is_train};
-use crate::active_apps;
+use super::dispatch::{DispatchTag, ReadWorkflow, Request, RunKind, Target};
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::read_marker;
-use crate::registers::DISPATCH_GUARDS;
-use paddock_ci_config::settings::PADDOCK_DISPATCH_AUDITS;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// A guard of `ci dispatch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guard {
     /// A failed-only round before a full run (ER-10).
     FailedFirst,
-    /// Main green in the foundation and the active apps before a train.
-    GreenMain,
-    /// The repository-wide audits (the member audits and the conformance line) green on the train's head before a dispatch (user,
-    /// 2026-11-25): 4 of 8 red train rounds were audits that failed only on the merged train.
-    TrainAudits,
-    /// Not a dispatch guard but a landing's (user decision 359): `ci landing-held` holds a train while the newest scheduled nightly on
-    /// main is red and a red job has no fix branch ([`super::nightly_hold`]). Its mode is kept in the same register.
-    RedNightly,
 }
 
 impl Guard {
-    /// Its name in [`DISPATCH_GUARDS`] and the log.
+    /// Its name in the log.
     pub fn name(self) -> &'static str {
         match self {
             Guard::FailedFirst => "failed-first",
-            Guard::GreenMain => "green-main",
-            Guard::TrainAudits => "train-audits",
-            Guard::RedNightly => "red-nightly",
         }
     }
 
     /// The guard of a name.
     pub fn parse(name: &str) -> Option<Guard> {
-        [Guard::FailedFirst, Guard::GreenMain, Guard::TrainAudits, Guard::RedNightly]
-            .into_iter()
-            .find(|g| g.name() == name)
+        [Guard::FailedFirst].into_iter().find(|g| g.name() == name)
     }
 
     /// Its override flag.
     pub fn override_flag(self) -> &'static str {
         match self {
             Guard::FailedFirst => "--full-anyway",
-            Guard::GreenMain => "--red-main-anyway",
-            Guard::TrainAudits => "--audits-anyway",
-            // A landing has no override: a red job is released by its fix branch (`./dev ci nightly-ack`).
-            Guard::RedNightly => "(none: ./dev ci nightly-ack <job> --fix-branch <branch> | --commit <sha>)",
         }
-    }
-}
-
-/// Whether a guard refuses or only reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mode {
-    /// Report-only (ER-41): prints what it would refuse, the dispatch goes on. The text says why (no record yet, or an unreadable
-    /// register).
-    ReportOnly(String),
-    /// Blocking since its first green use.
-    Blocking {
-        /// The run of that use.
-        first_green: u64,
-    },
-}
-
-/// The run id recorded for `guard` in the register text; `Err` for a text that is not the register's shape.
-pub fn recorded(text: &str, guard: Guard) -> Result<Option<u64>, String> {
-    let v: toml::Table = text.parse().map_err(|e| format!("{DISPATCH_GUARDS} is not TOML: {e}"))?;
-    let table = v
-        .get("first_green")
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| format!("{DISPATCH_GUARDS} has no [first_green] table"))?;
-    if let Some(k) = table.keys().find(|k| Guard::parse(k).is_none()) {
-        return Err(format!(
-            "{DISPATCH_GUARDS}: first_green.{k} is not a guard (failed-first, green-main, train-audits, red-nightly)"
-        ));
-    }
-    match table.get(guard.name()) {
-        None => Ok(None),
-        Some(id) => id
-            .as_integer()
-            .filter(|n| *n > 0)
-            .map(|n| Some(n as u64))
-            .ok_or_else(|| format!("{DISPATCH_GUARDS}: first_green.{} is not a run id", guard.name())),
-    }
-}
-
-/// The mode of `guard` from the register text (`None`: the file is missing or unreadable, with the reason): report-only unless a run
-/// is recorded. An unreadable register never switches a guard on or off by accident: it stays report-only, with the reason.
-pub fn mode_of(text: Result<&str, &str>, guard: Guard) -> Mode {
-    // The audits are established tests the member gate already blocks on (user, 2026-11-17), not a new check: blocking from the start.
-    if guard == Guard::TrainAudits {
-        return Mode::Blocking { first_green: 0 };
-    }
-    match text.map_err(str::to_string).and_then(|t| recorded(t, guard)) {
-        Ok(Some(first_green)) => Mode::Blocking { first_green },
-        Ok(None) => Mode::ReportOnly(format!("no first green use is recorded in {DISPATCH_GUARDS}")),
-        Err(e) => Mode::ReportOnly(format!("{DISPATCH_GUARDS} cannot be read ({e})")),
-    }
-}
-
-/// The register text with `run` recorded for `guard`; refuses a guard already recorded (the first green use is recorded once).
-pub fn with_first_green(text: &str, guard: Guard, run: u64) -> Result<String, String> {
-    if let Some(id) = recorded(text, guard)? {
-        return Err(format!(
-            "{} is already recorded at run {id}: the first green use is recorded once",
-            guard.name()
-        ));
-    }
-    let mut out = text.trim_end().to_string();
-    out.push_str(&format!("\n\"{}\" = {run}\n", guard.name()));
-    match recorded(&out, guard)? {
-        Some(id) if id == run => Ok(out),
-        _ => Err(format!("{DISPATCH_GUARDS} could not take the record for {}", guard.name())),
     }
 }
 
@@ -161,7 +71,7 @@ pub enum Finding {
 pub enum Decision {
     /// The dispatch goes on; the JSON row of the guard for the report.
     Go(serde_json::Value),
-    /// The dispatch stops: blocking mode and a refusal (`not_measured: false`) or a finding that could not look (`true`).
+    /// The dispatch stops: a refusal (`not_measured: false`) or a finding that could not look (`true`).
     Stop {
         /// Whether the guard could not look (exit 6) rather than refused (exit 4).
         not_measured: bool,
@@ -170,16 +80,11 @@ pub enum Decision {
     },
 }
 
-/// Applies a guard's mode and the coordinator's override (a non-empty reason) to its finding, and logs it: a pass as a plain line, a
-/// refusal or not-measured as a `::warning::` (report-only, or overridden with the reason) or an `::error::` (blocking).
-pub fn decide(guard: Guard, mode: &Mode, finding: &Finding, override_reason: Option<&str>, log: &mut dyn std::io::Write) -> Decision {
+/// Applies the coordinator's override (a non-empty reason) to a guard's finding, and logs it: a pass as a plain line, a refusal or
+/// not-measured as a `::warning::` (overridden with the reason) or an `::error::` (the dispatch stops).
+pub fn decide(guard: Guard, finding: &Finding, override_reason: Option<&str>, log: &mut dyn std::io::Write) -> Decision {
     let name = guard.name();
-    let (mode_name, mode_why) = match mode {
-        Mode::ReportOnly(why) => ("report-only", why.clone()),
-        Mode::Blocking { first_green: 0 } => ("blocking", "blocking: established tests (user, 2026-11-17)".to_string()),
-        Mode::Blocking { first_green } => ("blocking", format!("blocking since run {first_green}")),
-    };
-    let row = |result: &str, detail: &str, overridden: Option<&str>| serde_json::json!({"guard": name, "mode": mode_name, "result": result, "detail": detail, "overridden": overridden});
+    let row = |result: &str, detail: &str, overridden: Option<&str>| serde_json::json!({"guard": name, "result": result, "detail": detail, "overridden": overridden});
     let (result, why, next) = match finding {
         Finding::Pass(seen) => {
             let _ = writeln!(log, "dispatch guard {name}: pass: {seen}");
@@ -189,10 +94,7 @@ pub fn decide(guard: Guard, mode: &Mode, finding: &Finding, override_reason: Opt
         Finding::NotMeasured(why) => (
             "not-measured",
             format!("not measured, never a pass (ER-33): {why}"),
-            match guard {
-                Guard::TrainAudits => "dispatch from a clean worktree at the train's head, or fix what the line above names".to_string(),
-                _ => "make the runs readable (GITEA_TOKEN, the server) and dispatch again".to_string(),
-            },
+            "make the runs readable (GITEA_TOKEN, the server) and dispatch again".to_string(),
         ),
     };
     if let Some(reason) = override_reason {
@@ -203,22 +105,11 @@ pub fn decide(guard: Guard, mode: &Mode, finding: &Finding, override_reason: Opt
         );
         return Decision::Go(row(result, &why, Some(reason)));
     }
-    match mode {
-        Mode::ReportOnly(_) => {
-            let _ = writeln!(
-                log,
-                "::warning::dispatch guard {name} (report-only, ER-41: {mode_why}; the dispatch goes on) would refuse: {why}. Next: {next}."
-            );
-            Decision::Go(row(result, &why, None))
-        }
-        Mode::Blocking { .. } => {
-            let message = format!("dispatch: refused by guard {name} ({mode_why}): {why}. Next: {next}.");
-            let _ = writeln!(log, "::error::{message}");
-            Decision::Stop {
-                not_measured: matches!(finding, Finding::NotMeasured(_)),
-                message,
-            }
-        }
+    let message = format!("dispatch: refused by guard {name}: {why}. Next: {next}.");
+    let _ = writeln!(log, "::error::{message}");
+    Decision::Stop {
+        not_measured: matches!(finding, Finding::NotMeasured(_)),
+        message,
     }
 }
 
@@ -227,108 +118,7 @@ pub fn decide(guard: Guard, mode: &Mode, finding: &Finding, override_reason: Opt
 pub struct Overrides<'a> {
     /// `--full-anyway`: the failed-first guard.
     pub full_anyway: Option<&'a str>,
-    /// `--red-main-anyway`: the green-main guard.
-    pub red_main_anyway: Option<&'a str>,
-    /// `--audits-anyway`: the train-audits guard.
-    pub audits_anyway: Option<&'a str>,
 }
-
-/// What the repository-wide audits answered on a checkout: the exit code of `check --pre-push` (`None`: ended by its bound or a
-/// signal) and its output's tail.
-pub type AuditRun = Result<(Option<i32>, String), String>;
-
-/// The checkout the dispatch runs from, as the train-audits guard needs it: its HEAD and whether it has changes of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checkout {
-    /// `git rev-parse HEAD`.
-    pub head: String,
-    /// Whether `git status --porcelain` lists anything.
-    pub dirty: bool,
-}
-
-/// The rows the train-audits guard runs: the repository-wide audits of tools/paddock-dev and the conformance line of ci.yml, through
-/// the push gate (`./dev check --pre-push --member-gate --only`), which runs each through the heavy slot as the member gate does.
-pub const AUDIT_ROWS: &str = "member-audits,conformance";
-
-/// The train-audits guard: the audits ran on the train's head as the server has it. `local` is the checkout the dispatch runs from
-/// (it must be at that head and clean: otherwise the audits would judge another tree, never a pass); `run` runs them there.
-pub fn train_audits(local: Result<Checkout, String>, server_head: &str, branch: &str, run: &mut dyn FnMut() -> AuditRun) -> Finding {
-    let local = match local {
-        Ok(c) => c,
-        Err(e) => return Finding::NotMeasured(format!("the checkout cannot be read: {e}")),
-    };
-    if local.head != server_head {
-        return Finding::NotMeasured(format!(
-            "this checkout is at {}, the head of {branch} is {}: the audits must run on the train's head (dispatch from the integrator's worktree at that head)",
-            short(&local.head),
-            short(server_head)
-        ));
-    }
-    if local.dirty {
-        return Finding::NotMeasured("this checkout has changes of its own: the audits would not judge the train's head".into());
-    }
-    match run() {
-        Err(e) => Finding::NotMeasured(format!("the audits could not run: {e}")),
-        Ok((Some(0), _)) => Finding::Pass(format!(
-            "the member audits and the conformance line passed on {}",
-            short(server_head)
-        )),
-        Ok((Some(6), tail)) => Finding::NotMeasured(format!("the audits could not look (exit 6): {}", tail.trim())),
-        Ok((code, tail)) => Finding::Refuse {
-            why: format!(
-                "the repository-wide audits failed on the merged train head {} (exit {}): {}",
-                short(server_head),
-                code.map_or("none".to_string(), |c| c.to_string()),
-                tail.trim()
-            ),
-            next: format!(
-                "fix the audit it names in the member that clashes, or pull that member (revert its merge); re-run them with `./dev check --pre-push --member-gate --only {AUDIT_ROWS} --base origin/main`"
-            ),
-        },
-    }
-}
-
-/// The checkout at `root`: its HEAD and whether it is dirty.
-pub fn checkout(root: &std::path::Path) -> Result<Checkout, String> {
-    let git = crate::git::Git::new(root);
-    Ok(Checkout {
-        head: git.text(&["rev-parse", "HEAD"])?.trim().to_string(),
-        dirty: !git.text(&["status", "--porcelain", "--untracked-files=no"])?.trim().is_empty(),
-    })
-}
-
-/// Runs the audit rows in `root` through this program (or `PADDOCK_DISPATCH_AUDITS`, a test's stand-in): its exit code and the last
-/// lines it printed. Bounded like the member gate (each row has its own cap; this bound only ends a hang of the gate itself).
-pub fn run_audits(root: &std::path::Path) -> AuditRun {
-    let program = match std::env::var_os(PADDOCK_DISPATCH_AUDITS.name) {
-        Some(p) => std::path::PathBuf::from(p),
-        None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}"))?,
-    };
-    let mut cmd = paddock_proc::command(program);
-    cmd.args([
-        "check",
-        "--pre-push",
-        "--member-gate",
-        "--only",
-        AUDIT_ROWS,
-        "--base",
-        "origin/main",
-        "--root",
-    ])
-    .arg(root)
-    .current_dir(root);
-    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(AUDITS_TIMEOUT)).map_err(|e| e.to_string())?;
-    let code = match out.outcome {
-        paddock_proc::Outcome::Exited(st) => st.code(),
-        _ => None,
-    };
-    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), out.stderr_text());
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    Ok((code, lines[lines.len().saturating_sub(12)..].join("\n")))
-}
-
-/// The backstop of [`run_audits`]: the member gate's own outer bound (merge_check::gates, measured there), as the rows are the same.
-const AUDITS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// A blocking guard stopped the dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,27 +134,19 @@ pub struct Stopped {
 pub struct Applies {
     /// failed-first: a full run of a workflow that takes `since_run`, on any branch (user decision 759).
     pub failed_first: bool,
-    /// green-main: a train dispatch but a failed-only round.
-    pub green_main: bool,
-    /// train-audits: a train's full run.
-    pub audits: bool,
 }
 
 /// The guards a dispatch of `kind` on `git_ref` meets. failed-first covers every branch since trains are gone (user decisions 709 and
 /// 759: after a red full run, the next full run on that branch waits for a green failed-only round, `--full-anyway "<reason>"` the
-/// logged override); green-main and the train audits stay a train's.
-pub fn applies(git_ref: &str, kind: RunKind, takes_since: bool) -> Applies {
-    let train = is_train(git_ref);
+/// logged override).
+pub fn applies(kind: RunKind, takes_since: bool) -> Applies {
     Applies {
         failed_first: kind == RunKind::Full && takes_since,
-        green_main: train && !matches!(kind, RunKind::Since(_)),
-        audits: train && kind == RunKind::Full,
     }
 }
 
 /// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
-/// full run of a workflow that takes `since_run` on any branch; green-main and the audits for a train. Each is decided by its mode in
-/// [`DISPATCH_GUARDS`] under `root` and its override. The JSON rows of the guards that let it go, or the stop.
+/// full run of a workflow that takes `since_run` on any branch, decided by its finding and its override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
 pub fn check_train(
     http: &mut dyn Http,
@@ -373,16 +155,13 @@ pub fn check_train(
     read: ReadWorkflow<'_>,
     req: &Request,
     overrides: Overrides<'_>,
-    now_ms: f64,
     log: &mut dyn std::io::Write,
 ) -> Result<Vec<serde_json::Value>, Stopped> {
     let kind = RunKind::of(&req.inputs);
-    let applies = applies(&req.git_ref, kind, takes_since_run(&req.workflow, read));
-    if !(applies.failed_first || applies.green_main || applies.audits) {
+    let applies = applies(kind, takes_since_run(&req.workflow, read));
+    if !applies.failed_first {
         return Ok(Vec::new());
     }
-    let register = std::fs::read_to_string(root.join(DISPATCH_GUARDS)).map_err(|e| e.to_string());
-    let mode = |g: Guard| mode_of(register.as_deref().map_err(String::as_str), g);
     let branch = req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string();
     let Target { server, repo, token } = *target;
     let mut rows = Vec::new();
@@ -403,7 +182,7 @@ pub fn check_train(
                         (Finding::Refuse { .. }, Some((full, newest_red))) => {
                             let (full_head, newest_red) = (full.head.clone(), newest_red);
                             drop(client);
-                            let revert = clean_reverts(root, &full_head, &head);
+                            let revert = round_not_needed(root, &full_head, &head);
                             let round = round_is_full(http, target, newest_red, read);
                             without_round(finding, revert, round)
                         }
@@ -415,64 +194,7 @@ pub fn check_train(
             Ok(None) => Finding::NotMeasured(format!("branch {branch} is not on the server")),
             Err(e) => Finding::NotMeasured(format!("the head of {branch} cannot be read: {e}")),
         };
-        go(decide(
-            Guard::FailedFirst,
-            &mode(Guard::FailedFirst),
-            &finding,
-            overrides.full_anyway,
-            log,
-        ))?;
-    }
-    if applies.green_main {
-        let apps = apps_in(root);
-        let main = {
-            let mut client = Client::new(http, server, repo, token);
-            read_main(&mut client)
-        };
-        let green = match main {
-            Ok((nightly, push)) => green_main(nightly.as_ref(), push.as_ref(), &apps, now_ms, &mut |sha| {
-                active_at_remote(http, server, repo, token, sha, &apps)
-            }),
-            Err(e) => GreenMain {
-                finding: Finding::NotMeasured(format!("main's runs cannot be read: {e}")),
-                fix_items: BTreeMap::new(),
-            },
-        };
-        for (app, items) in &green.fix_items {
-            for item in items {
-                let _ = writeln!(
-                    log,
-                    "::notice::green-main: fix item of {app} (inactive, does not stop the train): {item}"
-                );
-            }
-        }
-        go(decide(
-            Guard::GreenMain,
-            &mode(Guard::GreenMain),
-            &green.finding,
-            overrides.red_main_anyway,
-            log,
-        ))?;
-    }
-    // Last: the audits take minutes, so they run only once the guards that read the API let the dispatch go, and only before a full
-    // run of the train (its first dispatch and its landing run): a failed-only round reruns what failed, a member run is narrowed.
-    if applies.audits {
-        let head = Client::new(http, server, repo, token).branch_head(&branch);
-        let finding = match head {
-            Ok(Some(h)) => train_audits(checkout(root), &h, &branch, &mut || {
-                let _ = writeln!(log, "dispatch guard train-audits: running {AUDIT_ROWS} on the train head (minutes)");
-                run_audits(root)
-            }),
-            Ok(None) => Finding::NotMeasured(format!("branch {branch} is not on the server")),
-            Err(e) => Finding::NotMeasured(format!("the head of {branch} cannot be read: {e}")),
-        };
-        go(decide(
-            Guard::TrainAudits,
-            &mode(Guard::TrainAudits),
-            &finding,
-            overrides.audits_anyway,
-            log,
-        ))?;
+        go(decide(Guard::FailedFirst, &finding, overrides.full_anyway, log))?;
     }
     Ok(rows)
 }
@@ -597,7 +319,7 @@ pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
     Some((full, newest_red))
 }
 
-/// The failed-first finding with its two allowances (user, 2026-11-25), recorded in [`DISPATCH_GUARDS`]: a full run may go without a
+/// The failed-first finding with its two allowances (user, 2026-11-25), a full run may go without a
 /// failed-only round when the round would add nothing, because every commit since the red full run cleanly reverts a member's merge
 /// (`revert`), or because the round would rerun everything on the same head anyway (`round_full`: its rerun plan is the whole run).
 /// Each is `Ok(Some(why))` when it holds; `Ok(None)` or `Err` (it could not be told) leaves the refusal as it is. Only a refusal
@@ -612,6 +334,36 @@ pub fn without_round(finding: Finding, revert: Result<Option<String>, String>, r
     Finding::Pass(format!(
         "{why}, but no failed-only round is needed: {allowed}; the full run before landing is this run (ER-10)"
     ))
+}
+
+/// Whether `to` differs from `from` only by merges of `origin/main`: the one answer of `./dev land` (it skips the failed-only round then)
+/// and of the failed-first guard (it lets the full run go then), read with [`rule54::member::chain`] (decision 932 of 2026-12-23: the
+/// guard refused five landings on 22 December that the landing had decided to send at once). `Ok(Some(why))` when it holds, `Ok(None)`
+/// when the branch changed something of its own, `Err` when git cannot tell.
+pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
+    // The same commit is no merge of main: a second full run on an unchanged red head is the failed-only round's work, never a pass.
+    if from == to {
+        return Ok(None);
+    }
+    let git = crate::git::Git::new(root);
+    let chain = super::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+    Ok(chain
+        .iter()
+        .any(|c| c == from)
+        .then(|| format!("{} differs from the red run's {} only by merges of main", short(to), short(from))))
+}
+
+/// The reason a full run needs no failed-only round after the red full run at `from`, when the commits since it only revert members
+/// cleanly or only merge main (`Ok(None)`: neither; `Err`: git could not tell and neither held).
+pub fn round_not_needed(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
+    match clean_reverts(root, from, to) {
+        Ok(Some(w)) => Ok(Some(w)),
+        other => match only_main_merges(root, from, to) {
+            Ok(Some(w)) => Ok(Some(w)),
+            Ok(None) => other,
+            Err(e) => other.and_then(|o| o.map_or(Err(e), |w| Ok(Some(w)))),
+        },
+    }
 }
 
 /// Whether every commit of `from..to` (first parent) cleanly reverts a member's merge: a commit with one parent that names the merge
@@ -703,124 +455,6 @@ pub fn round_is_full(http: &mut dyn Http, target: &Target<'_>, run: u64, read: R
         .map(|why| format!("the failed-only round of run {run} would rerun everything ({why})")))
 }
 
-/// One run of main as the green-main guard reads it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MainRun {
-    /// The run's id.
-    pub id: u64,
-    /// Its workflow file (`nightly.yml`, `ci.yml`).
-    pub workflow: String,
-    /// The commit it tested.
-    pub sha: String,
-    /// The jobs that failed (a cancelled one says so in its name: it was not measured).
-    pub failed: Vec<String>,
-    /// Its scope line's `expected` map (display name to job, leg and projects), read only for a run with failed jobs.
-    pub expected: crate::run_scope::ExpectedMap,
-    /// When it was created, milliseconds since the epoch (`None`: not given).
-    pub created_ms: Option<f64>,
-}
-
-/// The oldest a nightly may be and still speak for main: the nightly runs every night and a skip never leaves main unmeasured for
-/// more than 36 h (nightly.yml); 48 h leaves a late night room. An older one means the schedule is off or failing to start.
-pub const NIGHTLY_MAX_AGE_MS: f64 = 48.0 * 3600.0 * 1000.0;
-
-/// What the green-main guard found, with the inactive apps' fix items it printed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GreenMain {
-    /// The verdict.
-    pub finding: Finding,
-    /// The failed jobs of each inactive app (`workflow: job`): its fix items, never a refusal.
-    pub fix_items: BTreeMap<String, Vec<String>>,
-}
-
-/// The green-main guard over main's newest finished nightly and push run at `now_ms`. `active_at(sha)` is the active set at a commit.
-/// A nightly older than [`NIGHTLY_MAX_AGE_MS`] (or of unknown age) speaks for an older main: not measured.
-pub fn green_main(
-    nightly: Option<&MainRun>,
-    push: Option<&MainRun>,
-    apps: &BTreeSet<String>,
-    now_ms: f64,
-    active_at: &mut dyn FnMut(&str) -> Result<BTreeSet<String>, String>,
-) -> GreenMain {
-    let mut fix_items: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let (Some(nightly), Some(push)) = (nightly, push) else {
-        let missing = if nightly.is_none() { "nightly" } else { "push run of ci.yml" };
-        return GreenMain {
-            finding: Finding::NotMeasured(format!(
-                "no finished {missing} on main among the newest runs (is the nightly schedule enabled?)"
-            )),
-            fix_items,
-        };
-    };
-    if nightly.created_ms.is_none_or(|c| now_ms - c > NIGHTLY_MAX_AGE_MS) {
-        let age = nightly
-            .created_ms
-            .map_or("of unknown age".to_string(), |c| format!("{:.0} h old", (now_ms - c) / 3_600_000.0));
-        return GreenMain {
-            finding: Finding::NotMeasured(format!(
-                "the newest finished nightly on main (run {}) is {age}: the nightly schedule is off or not starting, so main is not measured",
-                nightly.id
-            )),
-            fix_items,
-        };
-    }
-    let mut blocking = Vec::new();
-    // The runs read with no blocking job, named apart in a refusal so a green run is never read as a red one (train ba's landing).
-    let mut green = Vec::new();
-    for (kind, run) in [("nightly", nightly), ("push", push)] {
-        let active = match active_at(&run.sha) {
-            Ok(a) => a,
-            Err(e) => {
-                return GreenMain {
-                    finding: Finding::NotMeasured(format!(
-                        "the active apps at {} (run {}) cannot be read: {e}",
-                        short(&run.sha),
-                        run.id
-                    )),
-                    fix_items,
-                };
-            }
-        };
-        let pairs: Vec<(String, String)> = run.failed.iter().map(|j| (run.workflow.clone(), j.clone())).collect();
-        let red = active_apps::classify_nightly(&pairs, &active, apps, &run.expected);
-        if red.blocking.is_empty() {
-            green.push(format!("{kind} run {} ({})", run.id, short(&run.sha)));
-        }
-        blocking.extend(
-            red.blocking
-                .into_iter()
-                .map(|j| format!("run {} ({}): {j}", run.id, short(&run.sha))),
-        );
-        for (app, items) in red.fix_items {
-            fix_items.entry(app).or_default().extend(items);
-        }
-    }
-    let seen = format!(
-        "nightly run {} ({}) and push run {} ({})",
-        nightly.id,
-        short(&nightly.sha),
-        push.id,
-        short(&push.sha)
-    );
-    let finding = if blocking.is_empty() {
-        Finding::Pass(format!("{seen}: green in the foundation and the active apps"))
-    } else {
-        Finding::Refuse {
-            why: format!(
-                "main is red in the foundation or an active app: {}{}",
-                blocking.join("; "),
-                if green.is_empty() {
-                    String::new()
-                } else {
-                    format!("; also read, green there: {}", green.join(", "))
-                }
-            ),
-            next: "fix those jobs on main first (a fix branch, its train landed); a train that carries the fix dispatches with --red-main-anyway \"<the fix it carries>\"".into(),
-        }
-    };
-    GreenMain { finding, fix_items }
-}
-
 /// Jobs whose failure only restates other jobs' (the nightly's installers verdict): left out when another job failed too.
 const AGGREGATES: &[&str] = &["installers verdict"];
 
@@ -843,14 +477,6 @@ pub fn failed_jobs(jobs: &[TimedJob]) -> Vec<String> {
     out.into_iter().map(|(_, n)| n).collect()
 }
 
-/// Whether a finished nightly measured anything: a job other than its gates ran to a success or a failure (a night the gate skipped
-/// measured nothing: main unchanged since the last green nightly, or a train in CI).
-pub(super) fn measured(jobs: &[TimedJob]) -> bool {
-    jobs.iter()
-        .filter(|j| !j.name.starts_with("gate") && !j.name.starts_with("installers gate"))
-        .any(|j| matches!(j.outcome, JobOutcome::Passed | JobOutcome::Failed))
-}
-
 /// How many pages of 50 runs the readers look through at most.
 pub(super) const PAGES: u32 = 4;
 /// How many finished nightlies that measured nothing are passed over at most.
@@ -860,79 +486,110 @@ pub(super) fn on_branch(r: &RunInfo, branch: &str) -> bool {
     r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref()) == branch
 }
 
-/// The newest finished nightly on main that measured something, and the newest finished push run of ci.yml on main, with their failed
-/// jobs. A cancelled run is passed over (it measured nothing whole).
-pub fn read_main(client: &mut Client) -> Result<(Option<MainRun>, Option<MainRun>), String> {
-    let mut nightly = None;
-    let mut push = None;
+/// What the night reader does with a nightly run by how the server says it ended: every state the server knows has an arm, and a state it
+/// does not know is unread, never passed over (decision 932 of 2026-12-23, review of 3e13991343: a cancelled night with three red jobs, run 8331,
+/// was dropped before the reader saw it and the green night behind it, 8284, cleared the landing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fate {
+    /// Read its jobs: red ones hold, a green one is the answer. `success`, `failure` and `cancelled` (a cancelled night's jobs are named
+    /// "not measured", so it is red, and a cancelled night that left no red job tested nothing and is unread).
+    Judge,
+    /// Not finished: red so far when a job has failed (it holds now); nothing red yet says nothing, and the night before speaks.
+    Running,
+    /// By design it did nothing: its own gate ended it (`skipped`). It never clears the night before it.
+    PassedOver,
+    /// A state this code does not know: unread, with its run.
+    Unknown,
+}
+
+/// Every conclusion the server is known to give a finished run, for the test that walks through them all.
+#[cfg(test)]
+pub(super) const KNOWN_CONCLUSIONS: [&str; 4] = ["success", "failure", "cancelled", "skipped"];
+
+/// The fate of a run on main by its status and conclusion; the one place that names them.
+pub(super) fn fate(r: &RunInfo) -> Fate {
+    if !r.finished() {
+        return Fate::Running;
+    }
+    match r.conclusion.as_str() {
+        "success" | "failure" | "cancelled" => Fate::Judge,
+        "skipped" => Fate::PassedOver,
+        _ => Fate::Unknown,
+    }
+}
+
+/// The night that speaks for main, with its jobs: the NEWEST nightly run on main (a scheduled one when `scheduled`), and every night is
+/// answered ([`Fate`]): judged, red so far, or unread with its run. A night that tested nothing because its own gate ended it is passed over
+/// by name, so it never clears the red night before it; when it has a red job all the same (the audit does not wait for the gate) and the
+/// night behind it is green, it is the one that speaks. `Ok(None)`: none among the newest runs. A night whose record cannot be read is an
+/// error with its run, never green and never passed over (ER-33).
+pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Option<(RunInfo, Vec<TimedJob>)>, super::nightly_hold::Unread> {
+    use super::nightly_hold::Unread;
+    use super::tested::{Tested, of_run};
+    let mut ended_red = None;
     let mut skipped = 0;
-    'pages: for page in 1..=PAGES {
-        let p = client.runs_page_where(page, "branch=main")?;
+    for page in 1..=PAGES {
+        let p = client.runs_page_where(page, "branch=main").map_err(Unread::of)?;
         let n = p.runs.len();
         for r in p.runs {
-            if !on_branch(&r, "main") || !r.finished() || matches!(r.conclusion.as_str(), "cancelled" | "skipped") {
+            if !on_branch(&r, "main") || !super::nightly_hold::is_a_night(r.workflow()) || (scheduled && r.event != "schedule") {
                 continue;
             }
-            let want_nightly = nightly.is_none() && r.workflow() == "nightly.yml" && skipped < SKIPPED_NIGHTS;
-            let want_push = push.is_none() && r.workflow() == "ci.yml" && r.event == "push";
-            if !want_nightly && !want_push {
-                continue;
+            // Every failure below names the run it was reading: `nightly-ack --unmeasured --run <id>` is the way out of a night that cannot be judged.
+            let at = |why: String| Unread { run: Some(r.id), why };
+            let fate = fate(&r);
+            match fate {
+                Fate::PassedOver => {
+                    skipped += 1;
+                    if skipped >= SKIPPED_NIGHTS {
+                        return Ok(ended_red);
+                    }
+                    continue;
+                }
+                Fate::Unknown => {
+                    return Err(at(format!(
+                        "run {} ended in a state this reader does not know (status {:?}, conclusion {:?})",
+                        r.id, r.status, r.conclusion
+                    )));
+                }
+                Fate::Running | Fate::Judge => {}
             }
-            let jobs = client.timed_jobs(r.id)?.ok_or_else(|| format!("run {} has no job list", r.id))?;
-            if want_nightly && !measured(&jobs) {
-                skipped += 1;
-                continue;
+            let jobs = client
+                .timed_jobs(r.id)
+                .map_err(&at)?
+                .ok_or_else(|| at(format!("run {} has no job list", r.id)))?;
+            let red = !failed_jobs(&jobs).is_empty();
+            if fate == Fate::Running {
+                if red {
+                    return Ok(Some((r, jobs)));
+                }
+                continue; // still running with nothing red yet: the night before speaks
             }
-            let failed = failed_jobs(&jobs);
-            let expected = if failed.is_empty() {
-                crate::run_scope::ExpectedMap::new()
-            } else {
-                super::verdict::run_expected(client, &jobs)
-            };
-            let run = MainRun {
-                id: r.id,
-                workflow: r.workflow().to_string(),
-                sha: r.head_sha.clone(),
-                failed,
-                expected,
-                created_ms: super::time::ts(&r.created_at),
-            };
-            if want_nightly {
-                nightly = Some(run);
-            } else {
-                push = Some(run);
+            // A cancelled night with no failed or cancelled job in its list (jobs that never started may not be listed at all) is no green
+            // night: it is unread with its run, whatever else was tested.
+            if r.conclusion == "cancelled" && !red {
+                return Err(at(format!(
+                    "run {} was cancelled and no job of it is red or cancelled in its list",
+                    r.id
+                )));
             }
-            if nightly.is_some() && push.is_some() {
-                break 'pages;
+            let tested = of_run(client, &r, &jobs).map_err(|e| at(format!("what run {} tested is not measured: {e}", r.id)))?;
+            if tested != Tested::Nothing {
+                return Ok(if red { Some((r, jobs)) } else { ended_red.or(Some((r, jobs))) });
+            }
+            if red && ended_red.is_none() {
+                ended_red = Some((r, jobs));
+            }
+            skipped += 1;
+            if skipped >= SKIPPED_NIGHTS {
+                return Ok(ended_red);
             }
         }
         if n < 50 {
             break;
         }
     }
-    Ok((nightly, push))
-}
-
-/// The active apps at `sha`, read from the server (`raw/docs/ci-active-apps.toml?ref=<sha>`, a 404 is "no file": every app).
-pub fn active_at_remote(
-    http: &mut dyn Http,
-    server: &str,
-    repo: &str,
-    token: &str,
-    sha: &str,
-    apps: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, String> {
-    let url = format!(
-        "{}/api/v1/repos/{repo}/raw/{}?ref={sha}",
-        server.trim_end_matches('/'),
-        encode_path(active_apps::FILE)
-    );
-    let text = match http.get_text(&url, token) {
-        Ok(t) => Ok(Some(t)),
-        Err(e) if e.contains("error: 404") || e.contains("HTTP 404") => Ok(None),
-        Err(e) => Err(format!("{} at {} cannot be read: {e}", active_apps::FILE, short(sha))),
-    };
-    active_apps::active_at(apps, &|_| text.clone())
+    Ok(ended_red)
 }
 
 /// The train's runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
@@ -989,16 +646,13 @@ pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
         .is_some_and(|t| t.takes_input("since_run"))
 }
 
-/// The apps of the checkout at `root` (`apps/<app>/paddock.ci.json`).
-pub fn apps_in(root: &std::path::Path) -> BTreeSet<String> {
-    std::fs::read_dir(root.join("apps"))
-        .map(|d| {
-            d.filter_map(Result::ok)
-                .filter(|e| e.path().join("paddock.ci.json").is_file())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+/// The apps of main (`apps/<app>/paddock.ci.json` at `origin/main`): a nightly ran on main, so the hold reads main's apps, whatever
+/// checkout asks. A commit that cannot be read is an error, never "no apps".
+pub fn apps_on_main(root: &std::path::Path) -> Result<BTreeSet<String>, String> {
+    crate::git::Git::new(root)
+        .paths(&["ls-tree", "-r", "-z", "--name-only", "origin/main", "--", "apps"])
+        .map(|files| crate::plan::apps_of(&files))
+        .map_err(|e| format!("the apps of origin/main cannot be read: {e}"))
 }
 
 #[cfg(test)]

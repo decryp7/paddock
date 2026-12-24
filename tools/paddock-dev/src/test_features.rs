@@ -11,7 +11,7 @@
 //! `tauri*.conf.json` there (the sidecars: services, helpers, workers), and the binaries no Tauri configuration names
 //! ([`EXTRA_SHIPPED`]: `paddock-setup.exe`, which per-machine installers embed).
 //!
-//! Report-only until its first green run on the real tree ([`REPORT_ONLY`], ER-41): findings are warnings and the exit is 0.
+//! Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and the exit is 5 (18 released binaries, 0 findings today).
 //! A probe that cannot see (cargo fails, or a binary's own package is missing from its tree) is `check broken`, never a pass
 //! (ER-33). The positive control is `tests/it/test_features.rs`: a release crate that enables `testing` turns it red.
 //!
@@ -28,10 +28,6 @@ use std::time::Duration;
 
 /// The check's id.
 pub const ID: &str = "C170";
-
-/// ER-41: findings are warnings until the first green run on the real tree (the conformance job's `./dev check test-features`
-/// line in conformance/paddock.ci.json) is recorded here; then set this to false and the `CHECKS` row's `report_only` follows.
-pub const REPORT_ONLY: bool = true;
 
 /// Feature names that turn on test-only code. `test-support` is rule 99's (and ADR 0073's) name; `testing` the name
 /// some crates used before (a stray one is still caught); `test-hooks` and `test-util` the same idea elsewhere (Pacenotes' branch, third-party crates
@@ -380,21 +376,20 @@ pub fn command(root: Option<PathBuf>, app: Option<String>) -> Result<Report, Cli
             .with_hint("Fix the cause named above (a lockfile out of date, a tauri.conf.json, cargo on PATH) and run `./dev check test-features` again.")
     })?;
     let lines: Vec<String> = outcome.findings.iter().map(finding_line).collect();
-    if !lines.is_empty() && !REPORT_ONLY {
+    if !lines.is_empty() {
         let text: Vec<String> = lines.iter().map(|l| format!("::error::{l}")).collect();
         return Err(CliError::new(Exit::Findings, text.join("\n")).with_hint("Each line names its next step."));
     }
-    let mut text: String = lines.iter().map(|l| format!("::warning::{l}\n")).collect();
+    let mut text = String::new();
     let workspaces: BTreeSet<&str> = outcome.shipped.iter().map(|s| s.workspace.as_str()).collect();
     text.push_str(&format!(
-        "{ID}: {} released binar{} in {} workspace{} probed, {} finding{}{}.",
+        "{ID}: {} released binar{} in {} workspace{} probed, {} finding{}.",
         outcome.shipped.len(),
         if outcome.shipped.len() == 1 { "y" } else { "ies" },
         workspaces.len(),
         if workspaces.len() == 1 { "" } else { "s" },
         outcome.findings.len(),
         if outcome.findings.len() == 1 { "" } else { "s" },
-        if REPORT_ONLY { " (report-only, ER-41)" } else { "" }
     ));
     let shipped: Vec<Value> = outcome
         .shipped
@@ -407,7 +402,7 @@ pub fn command(root: Option<PathBuf>, app: Option<String>) -> Result<Report, Cli
         .map(|f| json!({"app": f.shipped.app, "package": f.shipped.package, "crate": f.krate, "feature": f.feature}))
         .collect();
     Ok(Report::new(
-        json!({"shipped": shipped, "findings": findings, "reportOnly": REPORT_ONLY}),
+        json!({"shipped": shipped, "findings": findings, "reportOnly": false}),
         text,
     ))
 }

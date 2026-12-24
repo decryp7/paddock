@@ -11,7 +11,7 @@
 use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
-use paddock_ci_config::settings::{PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
+use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -31,6 +31,18 @@ fn stat(text: &str, label: &str) -> Option<u64> {
     // skip-ok: the doc says it: a line that merely starts with the label (`Cache hits rate`) is another counter, and `None` is "not measured".
     text.lines()
         .find_map(|l| l.trim_start().strip_prefix(label).and_then(|rest| rest.trim().parse().ok()))
+}
+
+/// Why calls went past the cache: the lines below `Non-cacheable reasons:` up to the next empty one, each a reason and its count.
+fn reasons(text: &str) -> serde_json::Map<String, serde_json::Value> {
+    let below = text.lines().skip_while(|l| l.trim() != "Non-cacheable reasons:").skip(1);
+    below
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            let (reason, count) = l.trim().rsplit_once(char::is_whitespace)?;
+            Some((reason.trim().to_string(), count.parse::<u64>().ok()?.into()))
+        })
+        .collect()
 }
 
 /// The report-only miss warning (ER-21: the third time a changing path in the cache keys broke sccache; runs 9054, 9065 and 9066
@@ -195,11 +207,15 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
     match ran {
         Ok(r) if r.success => {
             step.say(r.stdout.trim_end());
+            let number = |label: &str| stat(&r.stdout, label).map(serde_json::Value::from);
             keep_metrics(
                 &step,
                 &[
-                    ("cache_hits", stat(&r.stdout, "Cache hits")),
-                    ("cache_misses", stat(&r.stdout, "Cache misses")),
+                    ("cache_hits", number("Cache hits")),
+                    ("cache_misses", number("Cache misses")),
+                    ("cache_requests", number("Compile requests")),
+                    ("cache_not_cacheable", number("Non-cacheable calls")),
+                    ("cache_reasons", Some(reasons(&r.stdout)).filter(|r| !r.is_empty()).map(Into::into)),
                 ],
             );
             let leg = format!(
@@ -231,24 +247,20 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
 /// The folder (below the runner's temp folder) the job-record action writes the record into, and the file the values of this step are kept in
 /// until `ci job-record write` reads them into the record (a test ties the folder to the action's text).
 pub const METRICS_DIR: &str = "job-record";
-/// The file in [`METRICS_DIR`]: one JSON object of numbers, merged by each writer of the job.
+/// The file in [`METRICS_DIR`]: one JSON object of numbers and of maps of numbers, merged by each writer of the job.
 pub const METRICS_FILE: &str = "job-metrics.json";
 
 /// Keeps numbers of this job for its result record, where the log (which the server sometimes cuts) is not the only place they are:
 /// merged into [`METRICS_FILE`] below the runner's temp folder. Nothing is written without that folder (a local run has no record), and a
 /// failure to write is no failure of the job.
-fn keep_metrics(step: &Step, values: &[(&str, Option<u64>)]) {
+fn keep_metrics(step: &Step, values: &[(&str, Option<serde_json::Value>)]) {
     let Some(temp) = step.var("RUNNER_TEMP") else { return };
     let file = Path::new(temp).join(METRICS_DIR).join(METRICS_FILE);
     let mut kept: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    kept.extend(
-        values
-            .iter()
-            .filter_map(|(k, v)| v.map(|n| (k.to_string(), serde_json::Value::from(n)))),
-    );
+    kept.extend(values.iter().filter_map(|(k, v)| Some((k.to_string(), v.clone()?))));
     if kept.is_empty() {
         return;
     }
@@ -256,6 +268,34 @@ fn keep_metrics(step: &Step, values: &[(&str, Option<u64>)]) {
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&file, serde_json::Value::Object(kept).to_string()));
+}
+
+/// What the job's own build folder holds at its end and what it held after the job before: as a line and as numbers of the job's record.
+fn say_growth(step: &mut Step) {
+    // The job waits for it: a folder that takes longer is "over" what was seen. 3 s were too short for the kept folders of the crates on
+    // macOS and Windows (run 11831), whose line now says how long it took.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    let Some(dir) = step.var(PADDOCK_BUILD_FOLDER.name).map(std::path::PathBuf::from) else {
+        return;
+    };
+    // A container's folder ends with it and has no owner record: nothing grows there.
+    if !matches!(crate::disk::record::read(&dir), Ok(Some(_))) {
+        return;
+    }
+    let Some(f) = crate::disk::grown::measure(&[dir], LIMIT).pop() else {
+        return;
+    };
+    step.say(format!("sccache-stats: {}", f.text()));
+    let mb = |bytes: u64| Some(serde_json::Value::from(bytes / 1_048_576));
+    if !f.now.partial {
+        keep_metrics(
+            step,
+            &[
+                ("build_folder_mb", mb(f.now.bytes)),
+                ("build_folder_before_mb", f.before.and_then(|b| mb(b.bytes))),
+            ],
+        );
+    }
 }
 
 /// The job's cgroup readings: peak and current use in MB, and the `oom_kill` count.
@@ -321,14 +361,20 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         "sccache-stats: host at the end of the job: {}",
         crate::ci_build_jobs::host_reading()
     ));
+    say_growth(step);
     if cgroup.is_dir() {
         for line in memory_end_lines(&cgroup) {
             step.say(line);
         }
         let (peak, current, oom_kill) = memory_readings(&cgroup);
+        let of = |n: Option<u64>| n.map(serde_json::Value::from);
         keep_metrics(
             step,
-            &[("memory_peak_mb", peak), ("memory_current_mb", current), ("oom_kill", oom_kill)],
+            &[
+                ("memory_peak_mb", of(peak)),
+                ("memory_current_mb", of(current)),
+                ("oom_kill", of(oom_kill)),
+            ],
         );
     }
     // What the server logged as an error (setup-rust puts it in the job's temp folder when the S3 level is on): a failed S3 write
@@ -886,7 +932,7 @@ Multi-level cache levels              2
             .answers(
                 Actions::new()
                     .appends_with(&calls, CALL_LINE)
-                    .stdout("Compile requests 15\nCache hits                            12\nCache misses                           3"),
+                    .stdout("Compile requests 15\nCache hits                            12\nCache misses                           3\nNon-cacheable calls  9\n\nNon-cacheable reasons:\nmultiple input files   7\nincremental            2\n\nCache size  1 GiB"),
             )
             .install()
             .unwrap();
@@ -911,7 +957,8 @@ Multi-level cache levels              2
             serde_json::from_str(&std::fs::read_to_string(temp.join(METRICS_DIR).join(METRICS_FILE)).unwrap()).unwrap();
         assert_eq!(
             kept,
-            serde_json::json!({"memory_peak_mb": 500, "memory_current_mb": 1, "oom_kill": 1, "cache_hits": 12, "cache_misses": 3})
+            serde_json::json!({"memory_peak_mb": 500, "memory_current_mb": 1, "oom_kill": 1, "cache_hits": 12, "cache_misses": 3, "cache_requests": 15,
+                "cache_not_cacheable": 9, "cache_reasons": {"incremental": 2, "multiple input files": 7}})
         );
         // Without a runner temp folder nothing is written (a local run has no record).
         let (code, _, _) = go(d.path(), &vars[..1]);
@@ -940,5 +987,39 @@ Multi-level cache levels              2
             !kept.exists() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
             "no hits are invented"
         );
+    }
+
+    #[test]
+    fn a_kept_build_folder_says_what_it_grew_by_and_a_containers_own_is_left_alone() {
+        use crate::disk::record::{Kind, Measured, Record, write};
+        let d = crate::ci_host::canonical_tempdir();
+        let answers = Actions::new().stdout("Cache hits  1");
+        StandIn::new(d.path(), "sccache").answers(answers).install().unwrap();
+        let folder = d.path().join("target-crates-0");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("out"), vec![7u8; 5 << 20]).unwrap();
+        let temp = d.path().join("runner-temp");
+        let vars = [
+            ("SCCACHE_SERVER_PORT", "4501"),
+            ("RUNNER_TEMP", temp.to_str().unwrap()),
+            (PADDOCK_BUILD_FOLDER.name, folder.to_str().unwrap()),
+        ];
+        let kept = || std::fs::read_to_string(temp.join(METRICS_DIR).join(METRICS_FILE)).unwrap_or_default();
+        let (_, out, _) = go(d.path(), &vars);
+        assert!(!out.contains("target-crates-0") && !kept().contains("build_folder"), "{out}");
+        let mut own = Record::new(Kind::Slot, "ci:7/crate");
+        own.measured = Some(Measured {
+            bytes: 2 << 20,
+            at: 86_400,
+        });
+        write(&folder, &own).unwrap();
+        let (code, out, _) = go(d.path(), &vars);
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("more than on 1970-01-02T00:00:00Z), kept folder target-crates-0, of ci:7/crate"),
+            "{out}"
+        );
+        let kept: serde_json::Value = serde_json::from_str(&kept()).unwrap();
+        assert_eq!((&kept["build_folder_mb"], &kept["build_folder_before_mb"]), (&5.into(), &2.into()));
     }
 }

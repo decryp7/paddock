@@ -595,7 +595,7 @@ fn command_in(
     })?;
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
-    notes.extend(inactive_note(&facts.inactive, args.all_apps));
+    notes.extend(inactive_note(&facts.inactive, args.all_apps, &graph.configs));
     // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
     facts.conformance_env = if args.dry_run {
         None
@@ -883,6 +883,7 @@ fn command_in(
             eprintln!("pre-push: {line}");
         }
     }
+    say_growth(&root, &|k| env.get(k).cloned());
     let mut report = render_timed(head.trim_end(), &rows, &timings);
     if stop.load(Ordering::SeqCst) {
         report = report.with_exit(Exit::Interrupted);
@@ -897,7 +898,9 @@ fn command_in(
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
     if let Some(sha) = checked.filter(|_| {
-        known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
+        known::recordable(args, accept.len(), extra.len(), report.exit)
+            && rule.leaves_record()
+            && outcome::leaves_record(&run_outcome, &rows)
     }) {
         let passed: Vec<String> = rows
             .iter()
@@ -1138,6 +1141,19 @@ fn reuse_for(
         .map_err(|e| e.to_string())
         .and_then(|p| reuse::Dev::of(&p));
     reuse::Reuse::new(work, state.join(reuse::DIR), env, exec::run_token(), dev, cargo.clone(), off)
+}
+
+/// What this worktree's build folders hold at the end of the push, and by how much they grew: for the reader, never a verdict.
+fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
+    // Longer than a whole folder takes (0.5 s for 14 GiB, 2026-12-23), so that only a disk in trouble ends it.
+    const LIMIT: Duration = Duration::from_secs(5);
+    let Ok(targets) = crate::places::dev_targets(root, env) else {
+        return;
+    };
+    let folders = crate::kept_folders::folders_of(&targets, root);
+    for f in crate::disk::grown::measure(&folders, LIMIT) {
+        eprintln!("pre-push: {}", f.text());
+    }
 }
 
 /// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the
@@ -1894,6 +1910,14 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         for o in &v.flaky_outside {
             text.push_str(&format!("  {}\n", flaky::line(o)));
         }
+        // Tests this machine could not run and CI does ([`Row::ci_owned`]): said with the row, never counted as passed (ER-33).
+        if !v.ci_owned.is_empty() {
+            text.push_str(&format!(
+                "  CI-owned: {} test(s) not run here and not passed ({}): they need a test browser, and none was given; CI's crate jobs run them on every OS and fail without one\n",
+                v.ci_owned.len(),
+                v.ci_owned.join(", ")
+            ));
+        }
         let mut row = json!({"id": id, "verdict": kind});
         if let Some(s) = &v.skip {
             row["skip_reason"] = json!(s.code());
@@ -1916,6 +1940,9 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         }
         if let Some(p) = &v.first_panic {
             row["first_panic"] = json!(p);
+        }
+        if !v.ci_owned.is_empty() {
+            row["ci_owned"] = json!(v.ci_owned);
         }
         if !v.flaky_outside.is_empty() {
             row["flaky_outside"] = json!(
@@ -1948,7 +1975,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         "pre-push: {ok} passed, {fail} failed, {unmeasured} not measured, {accepted} accepted, {broken} broken, {skip} skipped{}. {}",
         if inactive > 0 {
             format!(
-                ", {inactive} inactive (not checked: {}; the nightly checks them)",
+                ", {inactive} inactive (not checked: {}; the first lines say which run tests each app)",
                 crate::active_apps::FILE
             )
         } else {
@@ -2206,20 +2233,26 @@ pub fn inactive_apps(
     }
     let set = crate::active_apps::ActiveApps::load(root)?;
     set.check_known(apps)?;
-    Ok(crate::active_apps::inactive(&set, apps, false, &[]))
+    Ok(crate::active_apps::inactive(&set, apps, &Default::default(), &[]))
 }
 
 /// The header line that names the apps left out (or says `--all-apps` runs them all).
-pub fn inactive_note(inactive: &Result<std::collections::BTreeSet<String>, String>, all_apps: bool) -> Option<String> {
+/// `contracts` are the graph's, for who tests each ([`crate::active_apps::tested_by_each`]).
+pub fn inactive_note(
+    inactive: &Result<std::collections::BTreeSet<String>, String>,
+    all_apps: bool,
+    contracts: &std::collections::BTreeMap<String, Value>,
+) -> Option<String> {
     match inactive {
         _ if all_apps => Some(format!(
             "--all-apps: every app's rows run, whatever {} says",
             crate::active_apps::FILE
         )),
         Ok(off) if !off.is_empty() => Some(format!(
-            "{}: {}; their own build checks are not run here and are not passes (the nightly runs them; `--all-apps` runs them here)",
+            "{}: {}; their own build checks are not run here and are not passes (tested: {}; `--all-apps` runs them here)",
             gates::inactive_label(),
-            off.iter().cloned().collect::<Vec<_>>().join(", ")
+            off.iter().cloned().collect::<Vec<_>>().join(", "),
+            crate::active_apps::tested_by_each(off, contracts)
         )),
         Ok(_) => None,
         Err(why) => Some(format!(

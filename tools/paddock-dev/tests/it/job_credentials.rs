@@ -21,15 +21,15 @@
 //! have a credential beside it; a script outside [`SCRIPTS`], one that another script calls, and what a `.mjs` file starts. Open:
 //! - a `uses:` step of somebody else's action after the packages (upload an artifact, save a cache) has the runner's cache token, and a process left
 //!   behind can read it there. That token writes this run's artifacts and its branch's cache, no package;
-//! - the job's git token, which a checkout without `persist-credentials: false` leaves in `.git/config`: branch `ci/job-permissions`;
 //! - the host's kept folders with `./dev` and the toolchain, which a package of one job can change for the next. Nobody checks the kept tool's
 //!   bytes: it is started and says itself which hash it is for (`is_for_hash` in `dev`), and a forged one can say the same. Branch
 //!   `fix/kept-tool-not-writable`, before the first release (docs/adr/amendments/0085-2026-12-21-before-the-first-release.md).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use crate::workflow_steps::parse;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 /// The shared actions that make the job's `./dev` (fetch or build it), all before code of a package or of the app runs.
 const TOOL_ACTIONS: [&str; 3] = ["build-jobs", "job-isolation", "setup-rust"];
@@ -40,29 +40,18 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 22] = [
+const EXPECTED: [&str; 11] = [
     "app-release.yml bundle",
     "ci.yml app",
-    "ci.yml bundle",
     "ci.yml conformance",
-    "ci.yml e2e",
-    "ci.yml e2e-webkit",
     "ci.yml ui",
     "debrief.yml bundle",
-    "debrief.yml e2e",
     "debrief.yml frontend",
     "debrief.yml licences",
     "debrief.yml tauri-smoke",
-    "dyno-screenshots.yml screenshots",
-    "nightly.yml dialog-commands",
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
     "publish.yml gates",
-    "run-test.yml run-test",
-    "shell-demo-release.yml bundle",
-    "shell-demo-release.yml gates",
-    "workbench-demo-release.yml bundle",
-    "workbench-demo-release.yml gates",
 ];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
@@ -70,7 +59,7 @@ const EXPECTED: [&str; 22] = [
 const OPEN_LIST: &str = "tools/paddock-dev/tests/it/job_credentials_open.txt";
 
 /// The folders whose scripts the workflows run.
-const SCRIPTS: [&str; 4] = ["conformance/ci", "scripts", "scripts/demo", "apps/debrief/scripts/ci"];
+const SCRIPTS: [&str; 3] = ["conformance/ci", "scripts", "apps/debrief/scripts/ci"];
 
 /// The shared actions (`.gitea/actions/<name>/action.yml`) and scripts (by their path, as the steps name them) a step can run.
 #[derive(Default)]
@@ -99,14 +88,8 @@ fn root() -> PathBuf {
 impl Shared {
     pub fn of_the_tree() -> Shared {
         let mut out = Shared::default();
-        let (tree, mut files) = (root(), Vec::new());
-        crate::workflow_steps::yaml_below(&tree, &tree.join(".gitea/actions"), &mut files);
-        for (name, text) in files {
-            let name = name.strip_prefix(".gitea/actions/").unwrap();
-            if let Some(action) = name.strip_suffix("/action.yml").or(name.strip_suffix("/action.yaml")) {
-                out.actions.insert(action.to_string(), parse(&text));
-            }
-        }
+        let tree = root();
+        out.actions = crate::workflow_steps::actions().clone();
         for dir in [tree.clone(), tree.join("apps")] {
             for folder in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
                 if let Ok(text) = std::fs::read_to_string(folder.join("paddock.ci.json")) {
@@ -206,13 +189,9 @@ fn list(node: &Yaml) -> &[Yaml] {
     node.as_vec().map(Vec::as_slice).unwrap_or_default()
 }
 
-/// The local action a step uses, by its path below `.gitea/actions`; one anywhere else keeps its whole path, which no known action has.
+/// The shared action a step uses.
 fn local_action(step: &Yaml) -> Option<&str> {
-    let uses = step["uses"].as_str().filter(|u| u.starts_with('.'))?;
-    let path = uses.strip_prefix("./").unwrap_or(uses);
-    // A release job has the kit in a checkout of its own.
-    let path = path.strip_prefix(".paddock/").unwrap_or(path);
-    Some(path.strip_prefix(".gitea/actions/").unwrap_or(uses))
+    paddock_dev::ci_files::action_name(step["uses"].as_str()?)
 }
 
 /// Every command of a contract, one per line. A comment (`$comment`) is none.
@@ -227,7 +206,7 @@ fn commands(contract: &serde_json::Value) -> String {
 
 /// The words of each command in a shell text, without quotes around them. A command about a program starts none and is left out:
 /// `command -v npm`, `echo "npm ci ..."`.
-fn words_of(code: &str) -> Vec<Vec<String>> {
+pub fn words_of(code: &str) -> Vec<Vec<String>> {
     // A message may hold a `;` or a bracket of its own; one with a substitution in it is kept, since that runs.
     let message = Regex::new(r#"\b(echo|printf)(\s+)"((?:[^"\\`]|\\.)*)""#).unwrap();
     let without = |m: &regex::Captures| if m[3].contains("$(") { m[0].to_string() } else { m[1].to_string() };
@@ -509,10 +488,6 @@ fn text_problems(name: &str, text: &str) -> Vec<String> {
     tokens
         .chain(server_with_tokens(text).into_iter().map(|l| format!("{name}: {l}")))
         .collect()
-}
-
-fn parse(text: &str) -> Yaml {
-    YamlLoader::load_from_str(text).unwrap().remove(0)
 }
 
 #[test]
@@ -878,41 +853,28 @@ fn the_commands_that_start_package_code_are_known() {
 #[test]
 fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let flows: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
-    let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: npm ci\n";
+    let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
     let ui_step = "      - name: Contrast and CVD checks\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
-    let lint = "      - name: Lint\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
         (
             "ci.yml",
             clean.to_string(),
-            "          X: ''\n        run: npm ci\n".to_string(),
+            "          X: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n".to_string(),
             "sees the runner's cache token",
         ),
         (
             "ci.yml",
-            "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance paddock\n".to_string(),
-            "          X: ''\n        run: ./dev ci run conformance paddock\n".to_string(),
+            "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance paddock --kind check\n".to_string(),
+            "          X: ''\n        run: ./dev ci run conformance paddock --kind check\n".to_string(),
             "conformance: step \"Paddock itself (applicable checks)\" runs package code or comes after it",
-        ),
-        (
-            "run-test.yml",
-            clean.to_string(),
-            format!("{token}{clean}"),
-            "runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
             "ci.yml",
             ui_step.to_string(),
             format!("{ui_step}{token}"),
             "step \"Contrast and CVD checks\" runs package code and gets BUILD_INPUTS_TOKEN",
-        ),
-        (
-            "ci.yml",
-            lint.to_string(),
-            format!("{lint}          K: ${{{{ secrets['BUILD_INPUTS_TOKEN'] }}}}\n"),
-            "step \"Lint\" runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
             "app-release.yml",

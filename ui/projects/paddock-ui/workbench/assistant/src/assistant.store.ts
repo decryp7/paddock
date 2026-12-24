@@ -1,7 +1,7 @@
 import { computed, inject } from '@angular/core';
 import { patchState, signalStore, withComputed, withHooks, withMethods, withProps, withState } from '@ngrx/signals';
 import { ShellContextHost } from '@decryp7/paddock-ui/shell';
-import { errorMessage, setError, setLoaded, setLoading, withRequestStatus } from '@decryp7/paddock-ui/shell/store';
+import { errorMessage, withRequestStatus } from '@decryp7/paddock-ui/shell/store';
 import { WorkbenchRegistry } from '@decryp7/paddock-ui/workbench';
 import { ASSISTANT_LIMITS, type ApprovalChoice, type AssistantInfo, type Attachment, type ContextItem, type ContextUse, type ConversationSummary, type Envelope } from '../generated/assistant';
 import { AssistantBackend, type Unlisten } from './backend';
@@ -119,12 +119,9 @@ const cut = (text: string, max: number): string => (text.length <= max ? text : 
 export const AssistantStore = signalStore(
   { protectedState: true },
   withState(initialState),
-  withRequestStatus({
-    retry: false,
-    kind: 'temporary',
-    why: 'not adopted yet (ADR 0058 rollout step 3): the Retry of the first load reads again',
-    until: '2026-12-31',
-  }),
+  // A failed first load retries itself, and an engine event starts it again (ADR 0058). Only that load: a question, a stop, an
+  // approval or a delete is never repeated on its own.
+  withRequestStatus({ retry: true }),
   withProps(() => ({
     _backend: inject(AssistantBackend),
     _registry: inject(WorkbenchRegistry),
@@ -235,9 +232,12 @@ export const AssistantStore = signalStore(
     let unlistenSpeech: Unlisten | null = null;
     let disposed = false;
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    /** Counts the lists `refreshList` took, so an older first load never replaces one. */
+    let listed = 0;
     const refreshList = async (): Promise<void> => {
       try {
         patchState(store, { conversations: await store._backend.conversations() });
+        listed += 1;
       } catch (e) {
         patchState(store, { failure: assistantMessage(e, $localize`:@@pd.wb.assistant.err.list:The conversations could not be listed.`) });
       }
@@ -256,11 +256,31 @@ export const AssistantStore = signalStore(
         patchState(store, { context: null, chatFull: false });
       }
     };
+    const reads = store._reads.define({
+      read: () => {
+        const before = listed;
+        return Promise.all([
+          store._backend.info(),
+          store._backend.conversations(),
+          // Attachments are optional: a host that cannot say its rules simply offers none.
+          store._attachments ? store._attachments.rules().catch(() => null) : Promise.resolve(null),
+          before,
+        ]);
+      },
+      apply: ([info, conversations, attachRules, before]) => {
+        // A list refreshed since this read began (after a delete or an answer) is newer than the one read here.
+        patchState(store, { info, attachRules }, before === listed ? { conversations } : {});
+        void refreshContext();
+      },
+      message: (e) => errorMessage(e, $localize`:@@pd.wb.assistant.err.load:The assistant could not be reached.`),
+    });
     const update = (change: (t: TurnView) => TurnView): void => {
       const turns = store.turns();
       if (turns.length) patchState(store, { turns: [...turns.slice(0, -1), change(turns[turns.length - 1] as TurnView)] });
     };
     const onEvent = (e: Envelope): void => {
+      // The engine answers: a first load that failed reads again.
+      reads.event();
       // A new conversation's events can arrive before the ack that names it.
       if (store.activeId() === null && store.run() === 'sending') patchState(store, { activeId: e.conversationId });
       if (e.conversationId !== store.activeId()) {
@@ -332,24 +352,15 @@ export const AssistantStore = signalStore(
     return {
       /** Asks for the info and the conversations (also the Retry of a failed first load). */
       async load(): Promise<void> {
-        patchState(store, setLoading());
-        try {
-          const [info, conversations, attachRules] = await Promise.all([
-            store._backend.info(),
-            store._backend.conversations(),
-            // Attachments are optional: a host that cannot say its rules simply offers none.
-            store._attachments ? store._attachments.rules().catch(() => null) : Promise.resolve(null),
-          ]);
-          patchState(store, { info, conversations, attachRules }, setLoaded());
-          void refreshContext();
-        } catch (e) {
-          patchState(store, setError(errorMessage(e, $localize`:@@pd.wb.assistant.err.load:The assistant could not be reached.`)));
-        }
+        await reads.load();
       },
       /** Subscribes to the engine's events once. */
       async listen(): Promise<void> {
         if (unlisten || disposed) return;
-        const stop = await store._backend.listen(onEvent);
+        // An event can arrive before the listen answers, so also after `dispose`: dropped.
+        const stop = await store._backend.listen((e) => {
+          if (!disposed) onEvent(e);
+        });
         if (disposed) stop();
         else unlisten = stop;
         if (store._speech && !unlistenSpeech) {

@@ -1064,7 +1064,7 @@ mod unix_tests {
     }
 
     /// N members cost a bounded number of whole-table reads at the end, not N (review P2-3, ER-20). The counter is
-    /// process-wide: this needs one process per test (nextest's model; plain `cargo test` threads would count each other's reads).
+    /// this thread's, and an end makes all its reads on the thread that asks for it, so other tests may run beside this one.
     #[test]
     fn the_end_of_a_scope_reads_the_table_a_fixed_number_of_times_whatever_its_size() {
         let reads = |n: usize| {

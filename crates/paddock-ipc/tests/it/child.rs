@@ -4,8 +4,12 @@
 use crate::common;
 use common::{HANG_GUARD, T, child_program};
 use paddock_ipc::{ChildSpec, IpcError, NoCalls, ProtocolVersion, RemoteError, codes, launch};
+use paddock_jobs::time::{Clock, FakeClock};
+use paddock_jobs::{CancelToken, Cancelled};
 use paddock_proc::StallCause;
+use paddock_testkit::poll_until_within;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 fn spec(mode: &[&str]) -> ChildSpec {
@@ -77,24 +81,109 @@ fn stop_ends_a_child_that_ignores_its_lifeline() {
     assert_eq!(child.peer().call(b"x".to_vec(), T).unwrap(), b"x");
     // A short grace that the child sits out: it is ended after it.
     let id = identity(child.pid());
+    // clock: expires — the child sits out a short grace and is ended after it
     child.stop(Duration::from_millis(30));
     assert!(child.exited());
     assert!(gone(id));
 }
 
-/// A child that is slow to start but working (it computes for longer than the start limit before it connects) is waited for: the
-/// start limit is a stall limit, judged by the child's progress, never a wall clock over a busy machine (decision 852; the same rule
-/// as a command after the start, user decision 763).
+/// A fake clock that counts how often it is read, so a test can tell that the accept loop looked at its deadline.
+struct CountedClock {
+    clock: FakeClock,
+    reads: AtomicU64,
+}
+
+impl Clock for CountedClock {
+    fn monotonic(&self) -> Duration {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.clock.monotonic()
+    }
+    fn wall(&self) -> std::time::SystemTime {
+        self.clock.wall()
+    }
+    fn wait(&self, d: Duration, cancel: &CancelToken) -> Result<(), Cancelled> {
+        self.clock.wait(d, cancel)
+    }
+}
+
+/// A child that is slow to start but working is waited for past the start limit: the limit is a stall limit, judged by the child's
+/// progress, never a wall clock over a busy machine (decision 852; the same rule as a command after the start, user decision 763).
+/// The clock is the test's own: it passes the start limit while the child still computes, the launch looks at its deadline again,
+/// and only then may the child connect. Nothing has to happen within a time, so a child held off the CPU changes nothing.
 #[test]
 fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
-    // The first start of a fresh binary can sit in the OS's scan with no CPU: run it once so that the start under test is warm.
-    drop(launch(&spec(&["exit"]), Arc::new(NoCalls)));
-    // clock: expires — the limit is the subject: it is shorter than the child's work, and only a stall may end the start
-    let mut s = spec(&["slow-start", "3500"]);
-    s.start_timeout = Duration::from_secs(2); // conformance: expiry-under-test — the limit is shorter than the child's work; only a stall may end the start
-    s.start_spin = Some(HANG_GUARD);
-    let child = launch(&s, Arc::new(NoCalls)).expect("a working child is not a stalled one");
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("connect");
+    let clock = Arc::new(CountedClock {
+        clock: FakeClock::new(),
+        reads: AtomicU64::new(0),
+    });
+    let mut s = spec(&["work-until", gate.to_str().unwrap()]);
+    // Just under the hang guard, which is the deadline of the accept: the clock can pass this one and not that one.
+    let limit = HANG_GUARD - Duration::from_secs(1);
+    s.start_timeout = limit;
+    s.peer.clock = clock.clone();
+    let launched = std::thread::spawn(move || launch(&s, Arc::new(NoCalls)));
+    let looked = |n: u64| {
+        let from = clock.reads.load(Ordering::SeqCst);
+        poll_until_within(HANG_GUARD, || {
+            clock.reads.load(Ordering::SeqCst) >= from + n || launched.is_finished()
+        })
+    };
+    // The precondition: the deadline is set (its first read) and the accept loop looks at it.
+    assert!(looked(3), "the launch waits on the peer's clock");
+    clock.clock.advance(limit);
+    assert!(looked(2), "the launch looked at the clock past the limit");
+    std::fs::write(&gate, b"").unwrap();
+    let child = launched
+        .join()
+        .unwrap()
+        .expect("a working child is not a stalled one");
     assert_eq!(child.peer().call(b"hi".to_vec(), T).unwrap(), b"hi");
+}
+
+/// A child that connected is not judged as a start any more: only the hang guard bounds its hello, and a child that exits closes the
+/// socket (round 3 review, P1-1: the start judge called it stalled 2 s after it had connected). Shown with the judge's CPU budget,
+/// not its idle limit: the child uses the budget up only after it has connected, so a loaded machine, which can hold a child off the
+/// CPU for seconds before it connects, cannot turn this red.
+#[test]
+fn a_child_that_connected_and_uses_up_the_start_budget_before_its_hello_is_waited_for() {
+    let mut s = spec(&["busy-hello", "3000"]);
+    // clock: expires — a budget of CPU time, not of the clock: the child uses it up between its connect and its hello
+    s.start_spin = Some(Duration::from_secs(1)); // conformance: expiry-under-test — the budget is less than the child's work; only the hang guard may end the hello
+    let child =
+        launch(&s, Arc::new(NoCalls)).expect("a connected working child is not a stalled one");
+    drop(child);
+}
+
+/// A launch waits for the hello of a child that connected at the hang guard on the peer's clock, not at the 10 s of a general host.
+/// `launch()` itself on a fake clock with a real child that connects and stays silent; judged from the clock's own state. A launch
+/// that listens with another limit, or on another clock, is red here.
+#[test]
+fn a_launch_waits_for_the_hello_of_a_connected_child_at_the_hang_guard() {
+    let clock = FakeClock::new();
+    let mut s = spec(&["connect-silent"]);
+    s.peer.clock = Arc::new(clock.clone()) as Arc<dyn Clock>;
+    let launched = std::thread::spawn(move || launch(&s, Arc::new(NoCalls)).map(drop));
+    // The precondition: the child has connected and the host's wait for its hello has started on the clock.
+    assert!(
+        clock.wait_for_started(1, HANG_GUARD),
+        "the hello wait started"
+    );
+    clock.advance(Duration::from_secs(30));
+    assert_eq!(clock.pending(), 1, "the hello wait is not due at 30 s");
+    clock.advance(HANG_GUARD);
+    assert_eq!(launched.join().unwrap(), Err(IpcError::Timeout));
+}
+
+/// A connection from a process the host did not start (the child's own child) is refused: the launch passes the pid it started.
+#[test]
+fn a_connection_from_another_process_than_the_started_child_is_refused() {
+    match launch(&spec(&["relay"]), Arc::new(NoCalls)) {
+        Err(IpcError::Auth(m)) => assert!(m.contains("process"), "{m}"),
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("launched a connection from a process the host did not start"),
+    }
 }
 
 /// A child that spins without ever connecting is ended in seconds by the spin limit, not at the hang guard: the limit is a CPU
@@ -102,6 +191,7 @@ fn a_child_that_works_past_the_start_limit_before_it_connects_is_waited_for() {
 #[test]
 fn a_child_that_spins_without_connecting_is_called_stuck_by_its_cpu() {
     let mut s = spec(&["slow-start", "600000"]);
+    // clock: expires — the limit is the subject; the child never connects
     s.start_spin = Some(Duration::from_secs(1)); // conformance: expiry-under-test — the limit is the subject; the child never connects
     match launch(&s, Arc::new(NoCalls)) {
         Err(IpcError::Stalled(r)) => assert!(matches!(r.cause, StallCause::Spinning(_)), "{r:?}"),
@@ -119,6 +209,7 @@ fn children_that_exit_or_never_connect_fail_the_launch() {
     }
     // A child that does nothing is stuck for what it is: the typed ending carries the judge's cause (the idle limit is the subject).
     let mut silent = spec(&["silent"]);
+    // clock: expires — the limit is the subject; the child never connects
     silent.start_timeout = Duration::from_secs(1); // conformance: expiry-under-test — the limit is the subject; the child never connects
     match launch(&silent, Arc::new(NoCalls)) {
         Err(IpcError::Stalled(r)) => assert!(matches!(r.cause, StallCause::Idle(_)), "{r:?}"),

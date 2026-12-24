@@ -8,43 +8,83 @@
 //! And two of security (ER-54): no step unpacks another job's artifact with an action that lets the archive choose the paths, and every Linux
 //! job names its container.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_dev::ci_files;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
+pub(crate) fn root() -> PathBuf {
+    crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
+}
+
+/// Every workflow with its path below the folder: `ci.yml`, `sub/x.yml`.
 pub(crate) fn workflows() -> Vec<(String, String)> {
-    let root: PathBuf = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let dir = root.join(".gitea/workflows");
-    let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| is_yaml(p))
-        .map(|p| {
-            (
-                p.file_name().unwrap().to_string_lossy().into_owned(),
-                std::fs::read_to_string(&p).unwrap(),
-            )
-        })
-        .collect();
-    out.sort();
+    let out = ci_files::workflows(&root()).unwrap();
     assert!(out.len() > 5, "the scan found only {} workflows: it is broken", out.len());
-    out
+    out.into_iter().collect()
 }
 
-/// Gitea runs both spellings.
-fn is_yaml(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "yml" || e == "yaml")
+/// Every shared action by its folder (`setup-rust`), read once in a test run. `ci_files::action_name` gives the name a `uses:` stands for.
+pub(crate) fn actions() -> &'static BTreeMap<String, Yaml> {
+    static ACTIONS: LazyLock<BTreeMap<String, Yaml>> = LazyLock::new(|| {
+        let texts = ci_files::actions(&root()).unwrap();
+        assert!(texts.len() > 10, "the scan found only {} shared actions: it is broken", texts.len());
+        texts.into_iter().map(|(name, text)| (name, parse(&text))).collect()
+    });
+    &ACTIONS
 }
 
-/// The steps of every job of a workflow text: `(job id, steps)`.
-fn jobs(text: &str) -> Vec<(String, Vec<Yaml>)> {
-    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
-    let mut out = Vec::new();
-    if let Some(map) = doc["jobs"].as_hash() {
-        for (id, job) in map {
-            out.push((id.as_str().unwrap().to_string(), job["steps"].as_vec().cloned().unwrap_or_default()));
+pub(crate) fn parse(text: &str) -> Yaml {
+    YamlLoader::load_from_str(text).unwrap().swap_remove(0)
+}
+
+/// What of a list of steps, a job's or a shared action's, no test here can read. A reader that meets such a step would pass it over.
+pub(crate) fn unread_steps(steps: &Yaml) -> Vec<String> {
+    let Some(steps) = steps.as_vec() else {
+        return vec!["its steps cannot be read".to_string()];
+    };
+    let unread = |s: &Yaml| match (s["uses"].as_str(), s["run"].as_str()) {
+        (Some(uses), None) if s["run"].is_badvalue() => {
+            let ours = ci_files::action_name(uses);
+            (!ours.is_none_or(|a| actions().contains_key(a))).then(|| format!("a shared action cannot be read: {uses}"))
         }
-    }
-    out
+        (None, Some(_)) if s["uses"].is_badvalue() => None,
+        _ => Some("a step cannot be read: it has not one `uses` or `run` with a text".to_string()),
+    };
+    steps.iter().filter_map(unread).collect()
+}
+
+/// Whether `uses` names a repository called `checkout`, in any case and with or without a server before it.
+pub(crate) fn is_checkout(uses: &str) -> bool {
+    let low = uses.to_ascii_lowercase();
+    let path = low
+        .split_once("://")
+        .map_or(low.as_str(), |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
+    let repository = path.split('@').next().unwrap().split('/').nth(1).unwrap_or_default();
+    !ci_files::is_local(uses) && repository.trim_end_matches(".git") == "checkout"
+}
+
+/// Whether a push of a tag starts the workflow: `push` names tags, in any form, or it names no branches either.
+pub(crate) fn starts_on_a_tag(name: &str, text: &str) -> bool {
+    let push = &parse(text)["on"]["push"];
+    let events = paddock_dev::gates::ci::workflow_events(name, text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let named = |key: &str| !push[key].is_badvalue();
+    events.contains("push") && (named("tags") || named("tags-ignore") || !(named("branches") || named("branches-ignore")))
+}
+
+/// The steps of every job of a workflow text: `(job id, steps)`. Only a job that calls another workflow has none.
+fn jobs(text: &str) -> Vec<(String, Vec<Yaml>)> {
+    let doc = parse(text);
+    let of = |(id, job): (&Yaml, &Yaml)| {
+        let id = id.as_str().unwrap().to_string();
+        let steps = match job["steps"].as_vec() {
+            None if !job["uses"].is_badvalue() => Vec::new(),
+            steps => steps.unwrap_or_else(|| panic!("job {id}: its steps cannot be read")).clone(),
+        };
+        (id, steps)
+    };
+    doc["jobs"].as_hash().expect("a workflow has jobs").iter().map(of).collect()
 }
 
 /// The jobs of `text` that use a local action before any checkout step: `(job id, the action)`.
@@ -54,9 +94,9 @@ pub(crate) fn local_action_before_checkout(text: &str) -> Vec<(String, String)> 
         let mut checked_out = false;
         for s in &steps {
             let uses = s["uses"].as_str().unwrap_or_default();
-            if uses.starts_with("actions/checkout@") {
+            if is_checkout(uses) {
                 checked_out = true;
-            } else if uses.starts_with("./.gitea/actions/") && !checked_out {
+            } else if ci_files::is_local(uses) && !checked_out {
                 bad.push((id.clone(), uses.to_string()));
                 break;
             }
@@ -101,11 +141,18 @@ fn no_job_uses_a_local_action_before_it_has_checked_out_the_tree() {
 fn the_control_sees_a_local_action_before_the_checkout_and_passes_one_after_it() {
     let before = "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/cache-report\n      - uses: actions/checkout@v4\n";
     let after = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ./.gitea/actions/cache-report\n";
-    assert_eq!(
-        local_action_before_checkout(before),
-        [("a".to_string(), "./.gitea/actions/cache-report".to_string())]
-    );
-    assert!(local_action_before_checkout(after).is_empty());
+    for uses in [
+        "./.gitea/actions/cache-report",
+        "./.paddock/.gitea/actions/cache-report",
+        "./tools/x",
+    ] {
+        let with = |text: &str| local_action_before_checkout(&text.replace("./.gitea/actions/cache-report", uses));
+        assert_eq!(with(before), [("a".to_string(), uses.to_string())]);
+        assert!(with(after).is_empty());
+        assert!(with(&after.replace("actions/checkout@v4", "https://github.com/Actions/Checkout.git@v4")).is_empty());
+    }
+    // One by repository and tag is downloaded.
+    assert!(local_action_before_checkout(&before.replace("./", "owner/repo/").replace("cache-report", "cache-report@v1")).is_empty());
 }
 
 #[test]
@@ -162,37 +209,15 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
     YamlLoader::load_from_str(text).unwrap().iter().map(count).sum()
 }
 
-/// Every YAML file below `dir`, by its path from `root`.
-pub(crate) fn yaml_below(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
-        if path.is_dir() {
-            yaml_below(root, &path, out);
-        } else if is_yaml(&path) {
-            let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            out.push((name, std::fs::read_to_string(&path).unwrap()));
-        }
-    }
-}
-
 /// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
 /// entry and an entry that has no step. It does not see both added
 /// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
-const UNPACKING: [(&str, usize, &str); 5] = [
+const UNPACKING: [(&str, usize, &str); 3] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
     ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    (
-        "shell-demo-release.yml",
-        1,
-        "fix/release-downloads, right after fix/ci-app-legs-token",
-    ),
     // Its files could replace `publish.mjs`, which runs with RELEASE_TOKEN: no throttle tag before that branch.
     (
         "throttle-release.yml",
-        1,
-        "fix/release-downloads, right after fix/ci-app-legs-token",
-    ),
-    (
-        "workbench-demo-release.yml",
         1,
         "fix/release-downloads, right after fix/ci-app-legs-token",
     ),
@@ -200,16 +225,13 @@ const UNPACKING: [(&str, usize, &str); 5] = [
 
 #[test]
 fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
-    let root: PathBuf = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let mut files = Vec::new();
-    yaml_below(&root, &root.join(".gitea"), &mut files);
-    files.sort();
-    for known in [".gitea/workflows/ci.yml", ".gitea/actions/job-record/action.yml"] {
-        assert!(files.iter().any(|(f, _)| f == known), "{known} was not read: the scan is broken");
+    let files = ci_files::yaml_below(&root().join(".gitea")).unwrap();
+    for known in ["workflows/ci.yml", "actions/job-record/action.yml"] {
+        assert!(files.contains_key(known), "{known} was not read: the scan is broken");
     }
     let found: Vec<(String, usize)> = files
         .iter()
-        .map(|(f, t)| (f.trim_start_matches(".gitea/workflows/").to_string(), unpacking_downloads(t)))
+        .map(|(f, t)| (f.trim_start_matches("workflows/").to_string(), unpacking_downloads(t)))
         .filter(|(_, n)| *n > 0)
         .collect();
     let listed: Vec<(String, usize)> = UNPACKING.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
@@ -244,27 +266,45 @@ fn the_control_sees_every_spelling_of_an_unpacking_download() {
     assert_eq!(unpacking_downloads(&reused), 1);
 }
 
+/// What `unread_steps` and `starts_on_a_tag` must not pass over.
 #[test]
-fn the_scan_reads_both_spellings_and_nested_actions() {
-    let dir = tempfile::tempdir().unwrap();
-    for file in [
-        "workflows/a.yaml",
-        "actions/one/action.yml",
-        "actions/group/two/action.yaml",
-        "actions/one/run.sh",
-    ] {
-        let path = dir.path().join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "runs: {}\n").unwrap();
-    }
-    let mut files = Vec::new();
-    yaml_below(dir.path(), dir.path(), &mut files);
-    files.sort();
-    let names: Vec<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
+fn a_step_or_a_trigger_in_another_form_is_seen() {
+    let unread = |steps: &str| unread_steps(&parse(steps)["steps"]);
+    assert_eq!(unread("steps: []\n"), Vec::<String>::new());
     assert_eq!(
-        names,
-        ["actions/group/two/action.yaml", "actions/one/action.yml", "workflows/a.yaml"]
+        unread("steps: [{ run: x }, { uses: a/b@v1 }, { uses: ./.paddock/.gitea/actions/setup-rust }]\n"),
+        Vec::<String>::new()
     );
+    let mut missed = Vec::new();
+    for bad in [
+        "steps: text\n",
+        "other: x\n",
+        "steps: [text]\n",
+        "steps: [{ run: [x] }]\n",
+        "steps: [{ uses: [x] }]\n",
+        "steps: [{ name: x }]\n",
+        "steps: [{ run: x, uses: a/b@v1 }]\n",
+        "steps: [{ uses: ./tools/x }]\n",
+        "steps: [{ uses: ./.gitea/actions/not-there }]\n",
+        "steps: [{ uses: ./.gitea/actions/../../tools }]\n",
+        "steps: [{ uses: owner/repo/.gitea/actions/not-there@v1 }]\n",
+    ] {
+        missed.extend((unread(bad).len() != 1).then_some(bad));
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    for (on, tag) in [
+        ("{ push: { tags: [x] } }", true),
+        ("{ push: { tags: x } }", true),
+        ("{ push: { tags-ignore: [x] } }", true),
+        ("push", true),
+        ("[push]", true),
+        ("{ push: }", true),
+        ("{ push: { paths: [x] } }", true),
+        ("{ push: { branches: [main] } }", false),
+        ("{ schedule: [{ cron: x }] }", false),
+    ] {
+        assert_eq!(starts_on_a_tag("x.yml", &format!("on: {on}\njobs: {{}}\n")), tag, "{on}");
+    }
 }
 
 /// The image of ci.yml's `bundle` job and the legs it comes from. The planner refuses a Linux leg without an image (`plan_ci::bundle_decl`, held by

@@ -500,6 +500,66 @@ impl Supervised {
         self.child.as_mut()?.try_wait().ok().flatten()
     }
 
+    /// The exit status of a child that has ended, and nothing else: it is not reaped, so [`Supervised::kill`] still knows its whole tree
+    /// and [`crate::Looker::totals`] can still be read. `None` while it runs.
+    ///
+    /// # Errors
+    ///
+    /// The system does not say, or the child was taken over before.
+    pub fn peek(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        let gone = || std::io::Error::other("the child was waited for already");
+        let child = self.child.as_mut().ok_or_else(gone)?;
+        #[cfg(unix)]
+        return crate::sys::peek_child(child.id());
+        // Windows: the held handle keeps the process known.
+        #[cfg(not(unix))]
+        child.try_wait()
+    }
+
+    /// A way to look at the child's tree from another thread; `None` when its identity could not be read. Drop it before
+    /// [`Supervised::let_go`].
+    pub fn looker(&self) -> Option<crate::look::Looker> {
+        self.process().map(|root| {
+            crate::look::Looker::new(
+                root,
+                #[cfg(windows)]
+                self.job.clone(),
+            )
+        })
+    }
+
+    /// What still runs of the child's tree after the child itself has ended: its process group (Unix, without the group's keeper), its
+    /// job (Windows, without the console hosts of the system). A helper that left the group on purpose (`setsid`) is not found here.
+    pub fn left_behind(&self) -> Vec<ProcessId> {
+        let own = |id: &ProcessId| Some(*id) == self.process;
+        #[cfg(windows)]
+        let found = self.job.as_ref().and_then(|j| j.programs());
+        #[cfg(not(windows))]
+        let found = self.group_leader().map(group_members);
+        let mut found = found.unwrap_or_default();
+        found.retain(|id| !own(id));
+        found
+    }
+
+    /// Lets the rest of a child's tree run on: for a child that ended well and left a helper for later on purpose. Waits for the child,
+    /// takes its guard away and ends nothing; [`Supervised::left_behind`] names it before. Until this call the tree ends with this
+    /// process, as every supervised one.
+    pub fn let_go(mut self) {
+        if let Some(mut c) = self.child.take() {
+            crate::cleanup::logged("waiting for a child before its tree is let go", c.wait());
+        }
+        if let Some(w) = self.watcher.take() {
+            w.finish();
+        }
+        // Unregistered before it is dropped, so the release that follows finds no group and no job to end.
+        #[cfg(unix)]
+        drop(self.guard.take());
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            crate::cleanup::logged("letting the job of a child go", job.let_go());
+        }
+    }
+
     /// Waits for the child to end (a memory stop or [`Supervised::kill`] from elsewhere ends it too), reaps it and
     /// forgets the tree. `None` if it was already reaped.
     pub fn wait(&mut self) -> Option<ExitStatus> {
@@ -634,6 +694,24 @@ impl Supervised {
     }
 }
 
+/// The processes of the group `leader` leads or led, without the leader. The group is judged only while its number is still the
+/// leader's: POSIX hands no pid on while a group with that number exists.
+#[cfg(not(windows))]
+fn group_members(leader: ProcessId) -> Vec<ProcessId> {
+    // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
+    let members = crate::sys::group_pids(leader.pid()).unwrap_or_default();
+    if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
+        return Vec::new();
+    }
+    members
+        .into_iter()
+        .filter_map(ProcessId::of)
+        // The group was listed by pid: the group of a pid handed on in between is another.
+        .filter(|id| *id != leader && crate::own::group_of(id.pid()) == Some(leader.pid()))
+        .filter(|id| !crate::own::has_ended(*id))
+        .collect()
+}
+
 impl Drop for Supervised {
     fn drop(&mut self) {
         self.kill();
@@ -666,6 +744,42 @@ mod tests {
                 return p.trim().parse().unwrap();
             }
         }
+    }
+
+    /// A child that ended well and left a helper: the helper is named and lives on. The control is the next test: `kill` ends it.
+    #[test]
+    fn a_tree_that_is_let_go_is_named_and_lives_on() {
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Leave), None).unwrap();
+        let mut r = BufReader::new(s.take_stdout().unwrap());
+        let grand = ProcessId::of(pid_line(&mut r)).expect("the helper runs");
+        let root = s.process().unwrap();
+        paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
+        assert_eq!(
+            s.left_behind(),
+            [grand],
+            "the helper, and neither the child nor the group's keeper"
+        );
+        s.let_go();
+        assert!(root.has_ended());
+        assert!(grand.confirmed_running(), "ended although it was let go");
+        crate::end(grand);
+    }
+
+    /// The status is there before the child is reaped, with what it used; afterwards it is waited for as usual.
+    #[test]
+    fn a_child_that_ended_is_looked_at_before_it_is_reaped() {
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Exit3), None).unwrap();
+        let looker = s.looker().unwrap();
+        let status = paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
+        assert_eq!(status.code(), Some(3));
+        let used = looker.totals().expect("it can still be read");
+        // Linux counts in ticks of 10 ms: a child this short may have used none.
+        assert!(used.cpu_micros > 0 || cfg!(target_os = "linux"), "{used:?}");
+        assert_eq!(s.wait(), Some(status));
+        assert!(
+            s.peek().is_err(),
+            "once waited for, there is nothing to look at"
+        );
     }
 
     /// The root exits and its status is read, leaving a sleeping grandchild: the status stays, and `kill` afterwards still

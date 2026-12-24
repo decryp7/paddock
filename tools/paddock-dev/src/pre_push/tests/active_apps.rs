@@ -120,9 +120,21 @@ fn the_set_is_read_through_its_accessor_and_all_apps_runs_every_app() {
         ids(&planned).contains(&"clippy apps/pitwall".to_string()),
         "--all-apps runs an inactive app's rows"
     );
-    assert!(inactive_note(&Ok(BTreeSet::new()), true).unwrap().contains("--all-apps"));
-    let note = inactive_note(&inactive_apps(d.path(), &apps, false), false).unwrap();
-    assert!(note.contains("pitwall") && note.contains("not passes"), "{note}");
+    assert!(
+        inactive_note(&Ok(BTreeSet::new()), true, &Default::default())
+            .unwrap()
+            .contains("--all-apps")
+    );
+    let note = inactive_note(
+        &inactive_apps(d.path(), &apps, false),
+        false,
+        &[("pitwall".to_string(), json!({"cargo": ["app"]}))].into(),
+    )
+    .unwrap();
+    assert!(
+        note.contains("not passes (tested: pitwall by the weekly run;") && !note.contains("nightly"),
+        "{note}"
+    );
     // A typo or an unreadable file is an error, never "no app" or "every app".
     assert!(inactive_apps(tree("[\"dyon\"]").path(), &apps, false).unwrap_err().contains("dyon"));
     assert!(inactive_apps(tempfile::tempdir().unwrap().path(), &apps, false).is_err());
@@ -260,7 +272,7 @@ fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
         .filter(|(_, r)| r.reason().starts_with(&inactive_label()))
         .collect();
     let (_, run) = super::super::outcome::fold(&only, &test_subject());
-    assert!(!super::super::outcome::leaves_record(&run), "{run:?}");
+    assert!(!super::super::outcome::leaves_record(&run, &only), "{run:?}");
     // Positive control: with every app active nothing is counted inactive.
     let all = run_all(&plan_gates(&plan(), &change(FILES), &facts()), &Fake::default());
     assert_eq!(render("h", &all).data["inactive"], json!(0));

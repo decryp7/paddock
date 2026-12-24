@@ -1,6 +1,6 @@
 import { computed, inject } from '@angular/core';
 import { patchState, signalStoreFeature, withComputed, withHooks, withMethods, withState } from '@ngrx/signals';
-import { errorMessage, setError, setLoaded, setLoading, withRequestStatus } from '@decryp7/paddock-ui/shell/store';
+import { errorMessage, withRequestStatus } from '@decryp7/paddock-ui/shell/store';
 import { foldFrame, initialFolded, parseFrame, type FoldOutcome, type FrameSource, type LiveFrame, type LiveLink } from './fold';
 import { LIVE_TRANSPORT, type Unlisten } from './live-transport';
 
@@ -29,12 +29,14 @@ export interface LiveFeedState<S> {
  * for it again except to repair itself.
  *
  * - `connectLive()` listens first, then fetches the snapshot, so nothing between is lost; the request status (rule 30) says
- *   where that first load is (`idle | loading | loaded | { error }`, `isLoading`, `requestError`).
+ *   where that first load is (`idle | loading | loaded | { error }`, `isLoading`, `requestError`). When it fails, the feed
+ *   asks again on its own with the shared backoff (ADR 0058), and `resyncLive()` is the Retry that asks now.
  * - Frames fold in order. A delta that skips numbers (`gap`) triggers one `resyncLive()`; a duplicate or an older fetched
  *   snapshot is ignored; a pushed snapshot (Rust reseeded) replaces the state.
  * - `live` is the state, `liveSeq` its number, `liveLink` the connection to the source, with `liveConnected` and `liveStale`
  *   (anything but connected: show the last known state as stale, never as current).
- * - `disconnectLive()` and the store's destruction stop listening.
+ * - `disconnectLive()` and the store's destruction stop listening and asking, also while the listen itself still runs: a frame
+ *   that arrives after them is dropped.
  *
  * Reads of signals happen before the first `await` (rule 29). Provide the store per window; the transport comes from
  * `LIVE_TRANSPORT`.
@@ -43,12 +45,8 @@ export function withLiveFeed<S extends object, D>(config: LiveFeedConfig<S, D>) 
   const start = initialFolded(config.empty);
   return signalStoreFeature(
     withState<LiveFeedState<S>>({ live: start.state, liveSeq: start.seq, liveLink: start.link }),
-    withRequestStatus({
-      retry: false,
-      kind: 'temporary',
-      why: 'not adopted yet (ADR 0058 rollout step 3): a gap or Retry resyncs, and liveLink shows the link state',
-      until: '2026-12-31',
-    }),
+    // A failed listen or snapshot retries itself; a pushed snapshot ends the error at once (ADR 0058).
+    withRequestStatus({ retry: true }),
     withComputed(({ liveLink }) => ({
       /** The link is up and the state is live. */
       liveConnected: computed(() => liveLink().state === 'connected'),
@@ -57,9 +55,13 @@ export function withLiveFeed<S extends object, D>(config: LiveFeedConfig<S, D>) 
     })),
     withMethods((store, transport = inject(LIVE_TRANSPORT)) => {
       let unlisten: Unlisten | null = null;
-      let connecting: Promise<void> | null = null;
-      let fetching: Promise<void> | null = null;
-      /** Counts disconnects, so a listen that finishes after one is undone. */
+      /** `connectLive` was called and `disconnectLive` was not: a read makes sure the window listens. */
+      let wanted = false;
+      /** The listen that runs or has succeeded; null before one, after a failed one and after a disconnect. */
+      let listening: Promise<void> | null = null;
+      /** The load that runs, or the last one. */
+      let loading: Promise<void> = Promise.resolve();
+      /** Counts disconnects, so a listen that finishes after one is undone and its frames are dropped. */
       let generation = 0;
 
       const take = (frame: LiveFrame<S, D>, source: FrameSource): FoldOutcome => {
@@ -69,61 +71,71 @@ export function withLiveFeed<S extends object, D>(config: LiveFeedConfig<S, D>) 
         return outcome;
       };
 
-      /** Fetches the snapshot; concurrent calls share one request. */
-      const resyncLive = (): Promise<void> => {
-        if (fetching) return fetching;
-        patchState(store, setLoading());
-        fetching = (async () => {
-          try {
-            const frame = parseFrame<S, D>(await transport.snapshot(config.channel));
-            if (frame?.kind !== 'snapshot') throw new Error('The live feed answered with something that is not a snapshot');
-            take(frame, 'fetched');
-            patchState(store, setLoaded());
-          } catch (e) {
-            patchState(store, setError(errorMessage(e, 'The live feed did not answer')));
-          } finally {
-            fetching = null;
-          }
-        })();
-        return fetching;
-      };
-
       const onPayload = (payload: unknown): void => {
         const frame = parseFrame<S, D>(payload);
-        if (frame && take(frame, 'event') === 'gap') void resyncLive();
+        if (!frame) return;
+        const outcome = take(frame, 'event');
+        if (frame.kind === 'snapshot') reads.received();
+        else if (store.requestError() !== null) reads.event();
+        else if (outcome === 'gap') void resyncLive();
       };
+
+      /** Listens, once however many reads ask. */
+      const listenOnce = (): Promise<void> => {
+        const mine = generation;
+        // A frame can arrive before the listen answers, so also after a disconnect that could not stop it yet: dropped.
+        const guarded = (payload: unknown): void => {
+          if (mine === generation) onPayload(payload);
+        };
+        listening ??= transport.listen(config.channel, guarded).then(
+          (stop) => {
+            if (mine === generation) unlisten = stop;
+            else stop();
+          },
+          (e: unknown) => {
+            if (mine === generation) listening = null;
+            throw new Error(errorMessage(e, 'The live feed could not be listened to'));
+          },
+        );
+        return listening;
+      };
+
+      // Both steps only read, so repeating them is safe: a failed listen left no listener, and `live_snapshot` is a query.
+      const reads = store._reads.define({
+        read: async () => {
+          const mine = generation;
+          if (wanted && !unlisten) await listenOnce();
+          if (mine !== generation) throw new Error('The live feed was disconnected');
+          const frame = parseFrame<S, D>(await transport.snapshot(config.channel));
+          if (frame?.kind !== 'snapshot') throw new Error('The live feed answered with something that is not a snapshot');
+          return frame;
+        },
+        apply: (frame: LiveFrame<S, D>) => void take(frame, 'fetched'),
+        message: (e) => errorMessage(e, 'The live feed did not answer'),
+      });
+
+      const load = (): Promise<void> => (loading = reads.load().then(() => undefined));
+
+      /** Loads now; calls during a load share it. */
+      const resyncLive = (): Promise<void> => (store.isLoading() ? loading : load());
 
       return {
         /** Starts listening and loads the first snapshot (idempotent; a second call returns the first). */
         connectLive(): Promise<void> {
-          if (connecting) return connecting;
-          const mine = generation;
-          connecting = (async () => {
-            patchState(store, setLoading());
-            try {
-              const stop = await transport.listen(config.channel, onPayload);
-              if (mine !== generation) {
-                stop();
-                return;
-              }
-              unlisten = stop;
-            } catch (e) {
-              connecting = null;
-              patchState(store, setError(errorMessage(e, 'The live feed could not be listened to')));
-              return;
-            }
-            await resyncLive();
-          })();
-          return connecting;
+          if (wanted) return unlisten ? loading : resyncLive();
+          wanted = true;
+          return load();
         },
         /** Asks Rust for the whole state now (a window that doubts its state, or Retry after an error). */
         resyncLive,
-        /** Stops listening; the last state stays. */
+        /** Stops listening, and a load or retry that is still going; the last state stays. */
         disconnectLive(): void {
+          generation += 1;
+          wanted = false;
           unlisten?.();
           unlisten = null;
-          connecting = null;
-          generation += 1;
+          listening = null;
+          reads.stop();
         },
       };
     }),

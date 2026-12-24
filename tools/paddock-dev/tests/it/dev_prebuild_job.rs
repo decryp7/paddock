@@ -38,6 +38,8 @@ fn prebuild_step_text() -> String {
 
 /// What a step is, without the keys that may differ on purpose (`if`, `id`, `continue-on-error`): the legs choose by OS, the prebuild
 /// is Windows only.
+const GIT_PRIVATE: &str = "./.gitea/actions/git-private";
+
 fn signature(step: &Node) -> String {
     let mut parts = Vec::new();
     for key in ["name", "uses", "run", "shell", "working-directory"] {
@@ -47,6 +49,10 @@ fn signature(step: &Node) -> String {
     }
     if let Some(w) = step.get("with") {
         for (k, v) in w.entries() {
+            // The one difference the legs may have: the prebuild job holds the publish token, so its private Git is its own copy (`scope: job`).
+            if k == "scope" && step.get_text("uses") == Some(GIT_PRIVATE) {
+                continue;
+            }
             parts.push(format!("with.{k}={}", v.text().unwrap_or("")));
         }
     }
@@ -140,6 +146,14 @@ fn findings(ci: &str) -> Vec<String> {
                 out.push(format!(
                     "the job must use {OWN_TEMP} exactly once before the script step (it has {temp_steps}): the script makes temp files"
                 ));
+            }
+            let scope = steps[..at]
+                .iter()
+                .find(|s| s.get_text("uses") == Some(GIT_PRIVATE))
+                .and_then(|s| s.get("with"))
+                .and_then(|w| w.get_text("scope"));
+            if scope != Some("job") {
+                out.push(format!("the job holds the publish token: its {GIT_PRIVATE} step needs `scope: job` (a copy no other job can write), not {scope:?}"));
             }
             let mine: Vec<String> = steps[..at]
                 .iter()
@@ -281,8 +295,17 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
         let (a, b) = t.split_at(at);
         format!(
             "{a}{}",
-            b.replacen("      - name: Git bash on PATH (Windows)", "      - name: Another name", 1)
+            b.replacen(
+                "      - uses: ./.gitea/actions/git-private",
+                "      - uses: ./.gitea/actions/other-action",
+                1
+            )
         )
+    });
+    broken("the job holds the publish token and shares its private Git with other jobs", &|t| {
+        let at = t.find(&job_line).unwrap();
+        let (a, b) = t.split_at(at);
+        format!("{a}{}", b.replacen("scope: job", "scope: kept", 1))
     });
     broken("the job is not optional", &|t| {
         t.replace(
@@ -304,8 +327,8 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
     });
     broken("the token is passed to the whole job", &|t| {
         t.replacen(
-            "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    steps:",
-            "    runs-on: windows-latest\n    defaults:\n      run:\n        shell: bash\n    env:\n      CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n    steps:",
+            "      DEVKIT_RECORD: ''\n",
+            "      DEVKIT_RECORD: ''\n      CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n",
             1,
         )
     });

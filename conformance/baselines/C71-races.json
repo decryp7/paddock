@@ -8,7 +8,7 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/jobs/service.rs",
-   "line": 1248,
+   "line": 1255,
    "hash": "d56b6dd03bb2414f"
   },
   {
@@ -33,7 +33,7 @@
   },
   {
    "file": "crates/paddock-updater/src/tauri/tests.rs",
-   "line": 910,
+   "line": 942,
    "hash": "64e28b6b6689e928"
   }
  ]

@@ -15,9 +15,12 @@
 //! Waivers and baselines work on [`Finding`]s before an `Outcome` is built, so they never see (and cannot cancel) a
 //! `NotMeasured` or `CheckBroken`. Pure: nothing here reads the environment or the clock; the run's kind, leg, OS and date are
 //! passed in as a [`Run`].
+//!
+//! [`Measured`] is the same rule for a number: a value, or the reason why there is none, and a sum or mean that names its gaps.
 
 mod date;
 mod evidence;
+mod measured;
 mod optional;
 mod verdict;
 
@@ -26,6 +29,7 @@ pub use evidence::{
     CheckId, Evidence, Found, Known, LiveRepo, Passed, RunId, Sha, Sha256, Subject, ToolVersion,
     TreeId, UnixSeconds, Unmeasured, measure,
 };
+pub use measured::{Measured, Over};
 pub use optional::{Entry, Optional, Run, RunKind, Scope};
 pub use verdict::{Excuse, Verdict};
 

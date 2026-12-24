@@ -415,26 +415,20 @@ mod tests {
 
     /// Runs programs with a home, git configuration and Claude variables of their own: a test never reads or changes the user's.
     struct Isolated {
-        home: PathBuf,
+        private: PathBuf,
     }
 
     impl Exec for Isolated {
         fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
             use std::io::Write;
             use std::process::Stdio;
-            let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-            let mut cmd = paddock_proc::command(program);
+            let mut cmd = paddock_testkit::TestCommand::new_in(program, &self.private);
             cmd.args(args)
                 .current_dir(cwd)
-                .env("HOME", &self.home)
-                .env("USERPROFILE", &self.home)
-                .env("GIT_CONFIG_GLOBAL", null)
-                .env("GIT_CONFIG_SYSTEM", null)
                 .env("GIT_AUTHOR_NAME", "t")
                 .env("GIT_AUTHOR_EMAIL", "t@example.com")
                 .env("GIT_COMMITTER_NAME", "t")
                 .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .env_remove("CLAUDE_PROJECT_DIR")
                 .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -466,16 +460,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Without Windows' `\\?\` prefix: git cannot clone to or add a worktree at such a path (run 7904).
         let base = paddock_env::winpath::real_or_given(dir.path());
-        let home = base.join("home");
         let root = base.join("repo");
-        std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(root.join("tools/paddock-dev")).unwrap();
         std::fs::write(root.join("tools/paddock-dev/inputs.txt"), "tools/paddock-dev\n").unwrap();
         std::fs::create_dir_all(root.join(HOOKS_DIR)).unwrap();
         std::fs::write(root.join(HOOKS_DIR).join("README"), "x\n").unwrap();
         let exe = base.join("fake-paddock-dev");
         std::fs::write(&exe, "fake paddock-dev bytes\n").unwrap();
-        let exec = Isolated { home };
+        let exec = Isolated {
+            private: base.join("private"),
+        };
         exec.run("git", &["init", "-q", "-b", "main"], &root, None).unwrap();
         exec.run("git", &["add", "-A"], &root, None).unwrap();
         exec.run("git", &["commit", "-q", "-m", "base"], &root, None).unwrap();
@@ -548,7 +542,7 @@ mod tests {
     #[test]
     fn install_copies_the_binary_and_a_stamp_and_changes_nothing_else() {
         let f = fixture();
-        let home_before = std::fs::read_dir(&f.exec.home).unwrap().count();
+        let home_before = std::fs::read_dir(f.exec.private.join("home")).unwrap().count();
         let tracked_before = git(&f, &["status", "--porcelain", "--untracked-files=all"]);
         let report = install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
         let dir = common_hooks(&f);
@@ -581,7 +575,7 @@ mod tests {
         }
         assert!(!report.text.contains("hooksPath") && report.data.get("hooks_path_set").is_none());
         assert_eq!(
-            std::fs::read_dir(&f.exec.home).unwrap().count(),
+            std::fs::read_dir(f.exec.private.join("home")).unwrap().count(),
             home_before,
             "the home was not touched"
         );

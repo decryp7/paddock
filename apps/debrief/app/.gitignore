@@ -2,9 +2,7 @@
 
 # Playwright
 /test-results/
-/playwright-report/
 /blob-report/
-/playwright/.cache/
 
 # Compiled output
 /dist
@@ -43,7 +41,6 @@ yarn-error.log
 /libpeerconnection.log
 testem.log
 /typings
-__screenshots__/
 
 # System files
 .DS_Store
@@ -52,4 +49,3 @@ Thumbs.db
 # i18n extraction check (CI)
 .i18n-check/
 .i18n-check.log
-/playwright-report.linux/

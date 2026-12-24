@@ -18,6 +18,10 @@ on:
     - cron: "3 14 * * *" # 22:03 UTC+8
   workflow_dispatch:
 
+# The job token only reads. A job that needs more names it, and a block of its own replaces this one.
+permissions:
+  contents: read
+
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
@@ -39,6 +43,9 @@ jobs:
   # the nightly run is skipped while main is unchanged since the last green one.
   plan:
     name: plan
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     container:
       # The paddock-ci image: ./dev (the schedule-skip step) runs there.
@@ -52,6 +59,8 @@ jobs:
       # A scheduled run ends early while a train is in CI (ADR 0093 amendment 2026-11-12); the action needs the checkout.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'schedule'
+        with:
+          persist-credentials: false
       - id: train
         if: github.event_name == 'schedule'
         uses: ./.gitea/actions/schedule-skip
@@ -112,6 +121,8 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
@@ -216,6 +227,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs

@@ -105,19 +105,7 @@ fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_
 }
 
 #[test]
-fn graph_the_e2e_port_and_build_guard_mark_the_ui_half_of_every_app() {
-    for f in ["ui/projects/paddock-e2e/src/env.ts", "ui/projects/paddock-e2e/src/build-guard.ts"] {
-        let r = run(&[f]);
-        for a in apps() {
-            assert!(list(&r["apps"]).contains(&a.as_str()), "{f} reaches {a}");
-        }
-    }
-}
-
-#[test]
-fn graph_uis_eslint_config_reaches_the_preset_and_docs_mark_only_the_link_check() {
-    let r = run(&["eslint/src/preset.cjs"]);
-    assert!(r["eslint"] == true && r["ui"] == true);
+fn graph_docs_mark_only_the_link_check() {
     // Built, not quoted: a contracts test fails on a quoted repo markdown path no DOC_INPUTS entry declares.
     let adr = format!("docs/adr/{}", "0014-monorepo-under-paddock.md");
     let d = run(&[adr.as_str(), "crates/paddock-jobs/README.md", "README.md", "diagrams/paddock.xml"]);
@@ -193,7 +181,7 @@ fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_e
         })
         .collect();
     assert_eq!(main_legs, expected.iter().map(|a| (a.clone(), true, true)).collect::<Vec<_>>());
-    let md = paddock_dev::plan_ci::summary(&plan, "everything", &all);
+    let md = paddock_dev::plan_ci::summary(&plan, "everything", &all, &Default::default());
     for a in &expected {
         assert!(md.contains(&format!("| app {a} | rust + ui")), "{a}\n{md}");
     }
@@ -254,23 +242,11 @@ fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract()
 }
 
 #[test]
-fn graph_spotters_e2e_runs_in_shards_and_a_webkit_leg_without_lengthening_the_main_leg() {
-    let spotter = graph().config("spotter");
-    assert_eq!(spotter["e2eShards"], 2);
-    assert!(list(&spotter["e2e"]).join("\n").contains("--shard=$E2E_SHARD"));
-    assert!(list(&spotter["e2eWebkit"]).join("\n").contains("--project=webkit"));
-    assert!(
-        !list(&spotter["ui"]).iter().any(|l| l.contains("webkit")),
-        "WebKit does not lengthen the main leg"
-    );
-}
-
-#[test]
 fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
     let only = only_app(&plan_of(&[], true), "pitcrew");
     assert_eq!(only["apps"], json!(["pitcrew"]));
     assert_eq!(only["kinds"], json!({"pitcrew": ["rust", "ui"]}));
-    for k in ["crates", "ui", "eslint", "conformance", "tools", "icons", "all"] {
+    for k in ["crates", "ui", "conformance", "tools", "icons", "all"] {
         assert_eq!(only[k], false, "{k}");
     }
     let rows: Vec<(String, bool, bool, String)> = legs(
@@ -396,7 +372,7 @@ fn since_outputs() -> Vec<String> {
         full_ran: false,
         expected: Default::default(),
     };
-    plan.ci_outputs(&[], &[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
+    plan.ci_outputs(&[], &mut |_| {}).into_iter().map(|(k, _)| k).collect()
 }
 
 /// The longest Linux job starts first and the short checks share one job (user, 2026-11-25): Gitea gives a runner the waiting job
@@ -454,14 +430,6 @@ fn every_ci_yml_job_is_in_the_job_table_and_asks_rerun_jobs() {
             .find(|l| l.starts_with("    if: "))
             .unwrap_or_else(|| panic!("job {key} has no if"));
         assert!(cond.contains(&gate), "job {key}: its if asks rerun_jobs ({gate})");
-    }
-    // The reference e2e jobs run in a rerun of their failure even without the planner's webkit output.
-    for job in ["e2e-webkit", "e2e"] {
-        let text = &wf.jobs.iter().find(|(k, _)| k == job).unwrap().1;
-        assert!(
-            text.contains(&format!("|| contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), '{job}')")),
-            "{job}"
-        );
     }
     // The matrices read their legs from the plan step, which writes every OS itself when it plans no rerun of them.
     for (job, output) in [("crate", "crate_legs"), ("paddock-dev", "paddock_dev_legs")] {
@@ -681,31 +649,21 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
             "job {key} needs the plan"
         );
     }
-    for k in app.full_only.iter().chain(app.full_changes).chain(app.never_manual) {
+    // Not `full_changes`: it names the browser job of older runs (plan_since::APP_WORKFLOWS).
+    for k in app.full_only.iter().chain(app.never_manual) {
         assert!(
             wf.jobs.iter().any(|(j, _)| j == k),
             "APP_WORKFLOWS names {k}, which debrief.yml does not have"
         );
     }
     let plan = &wf.jobs.iter().find(|(k, _)| k == "plan").unwrap().1;
-    for out in [
-        "rerun_jobs",
-        "rust_test_filter",
-        "rust_test_macos_filter",
-        "frontend_include",
-        "e2e_shards",
-    ] {
+    for out in ["rerun_jobs", "rust_test_filter", "rust_test_macos_filter", "frontend_include"] {
         assert!(
             plan.contains(&format!("      {out}: ${{{{ steps.plan.outputs.{out} }}}}")),
             "plan output {out}"
         );
     }
     assert!(plan.contains("PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}"));
-    assert!(
-        plan.contains(r#"e2e_shards=[{"shard":1},{"shard":2},{"shard":3},{"shard":4}]"#),
-        "the plan step writes every shard when no rerun names some"
-    );
-    assert!(text.contains("include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}"));
     // The mode line a rerun reads (plan_since::read_full) prints the `full` output's own expression.
     let full = plan
         .lines()
@@ -743,15 +701,12 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
 /// action, which runs the same command), and no green mark is written for a run that was skipped.
 #[test]
 fn every_scheduled_workflow_skips_while_a_train_is_in_ci_and_never_marks_a_skipped_run() {
-    let dir = root().join(".gitea/workflows");
     let mut scheduled = std::collections::BTreeSet::new();
-    for e in std::fs::read_dir(&dir).unwrap() {
-        let path = e.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-        if !text.contains("\n  schedule:\n") {
+    for (name, text) in crate::workflow_steps::workflows() {
+        let events = paddock_dev::gates::ci::workflow_events(&name, &text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if !events.contains("schedule") {
             continue;
         }
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
         scheduled.insert(name.trim_end_matches(".yml").to_string());
         assert!(
             text.contains(&format!(
@@ -988,7 +943,39 @@ fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
     assert_eq!(leg["cargo"], "apps/shell-demo/src-tauri");
     assert_eq!(leg["nextest_config"], "crates/.config/nextest-demos.toml");
     assert!(leg["prepare"].as_str().unwrap().contains("npm run shell-demo:build -w ui"));
-    assert!(leg["checks"].as_str().unwrap().contains("demo-release.mjs shell-demo version"));
+}
+
+/// The demos left CI (23 December 2026): a shared crate that only a demo's app uses keeps its own tests, in the `crates` project,
+/// whatever the demo's state. `paddock-workbench` has no user among the apps but the workbench demo.
+#[test]
+fn graph_a_crate_only_a_demo_uses_still_runs_its_own_tests() {
+    let r = run(&["crates/paddock-workbench/src/lib.rs"]);
+    assert_eq!(r["crates"], true, "the crate's own tests run in the crates project: {r}");
+    assert!(
+        r["packages"]["crates"]
+            .as_array()
+            .is_none_or(|a| a.iter().any(|p| p == "paddock-workbench")),
+        "and a narrowed run holds the crate itself: {}",
+        r["packages"]
+    );
+}
+
+/// A command renamed where Rust reads it must run the specs that hold the page to the name (decision 938 of 2026-12-23): Debrief's
+/// dialog contracts are a data file inside `src-tauri`, so a change to it used to run the Rust half only. A rename in a Rust source
+/// reaches the page through its generated file (a Rust test fails until it is regenerated), and `ui` reads every Rust source.
+#[test]
+fn graph_a_renamed_command_runs_the_specs_that_hold_it() {
+    let r = run(&["apps/debrief/app/src-tauri/dialog-contracts.json"]);
+    assert_eq!(r["kinds"]["debrief"], json!(["rust", "ui"]), "the dialog contract file: {r}");
+    let r = run(&["apps/debrief/crates/debrief-plugin-api/units-cases.json"]);
+    assert_eq!(r["kinds"]["debrief"], json!(["rust", "ui"]), "the unit cases both sides read: {r}");
+    let r = run(&[
+        "apps/dyno/app/src-tauri/src/lib.rs",
+        "apps/dyno/app/src/app/generated/app-commands.ts",
+    ]);
+    assert_eq!(r["kinds"]["dyno"], json!(["rust", "ui"]), "a table and its generated names: {r}");
+    let r = run(&["crates/paddock-shell/src/lib.rs"]);
+    assert_eq!(r["ui"], true, "a shared crate's command table: {r}");
 }
 
 #[test]
@@ -1100,13 +1087,11 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
     for f in ["rust-toolchain.toml", "package.json", ".npmrc", "tsconfig/base.json"] {
         let r = run(&[f]);
         // `all` is the unowned-file flag: a global input reaches every project without it.
-        for k in ["crates", "ui", "eslint", "conformance", "tools"] {
+        for k in ["crates", "ui", "conformance", "tools"] {
             assert_eq!(r[k], true, "{f} {k}");
         }
         assert_eq!(names(&r["apps"]), apps(), "{f}");
     }
-    assert_eq!(run(&[".gitea/workflows/shell-demo-release.yml"])["apps"], json!(["shell-demo"]));
-    assert_eq!(run(&[".gitea/workflows/shell-demo-release.yml"])["crates"], false);
     assert_eq!(run(&["Makefile"])["all"], true);
     for files in [
         vec![".gitignore", "ui/.gitignore", ".editorconfig"],

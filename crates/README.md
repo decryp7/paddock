@@ -102,6 +102,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 
 | Crate(s) | Purpose | Three users today? |
 |---|---|---|
+| `devkit-roadmap` | one place for decisions, work and todos: one entry type in two TOML files, fixed states, links, the limits of building and review, one cleared commit, one writer (lock, whole-file check, atomic replace, commit, push) the page with its warnings (limits, branches without an entry, end dates, entries that stand still, decision records without an entry) the search before a question and the board (one HTML file, no script); worktrees, branches, files, landings and cleared commits come in through the port `Sight`, and what nobody answers is "not measured". Names no repository, server or person; [FORMAT.md](devkit-roadmap/FORMAT.md) describes the files | `paddock-dev` (`./dev roadmap`, `worktree add`/`drop`, `land`); built |
 | `paddock-jobs` | long operations: job/phase/progress model, throttled reporter, cancel token, hash-while-writing, parallel walk/map/pipeline, job pool (ADR 0008); `time`: the family's clock port, fake clock, deadlines, restart back-off (plan X20) | yes (all five apps); built |
 | `paddock-commands`, `-health`, `-dialogs`, `-startup`, `-download`, `-settings`, `-updater`, `-window`, `-menu`, `-shell` | the app shell (ADR 0012) | yes; all built (plan S1-S17), `paddock-shell` is the plugin that wires them |
 | `paddock-secrets` | credentials: `Secrets` port, `Secret` that never prints, keyring adapter, `MemorySecrets`, owner-only files (`FileSecrets`, `SecretFile`) and the file fallback, naming scheme (D6), one-time rename (plan X5) | yes (Debrief, Pitwall, Pitcrew, Spotter, Sighter PoC); built |
@@ -222,6 +223,7 @@ match b.failed(clock.monotonic()) { Retry::After(d) => clock.wait(d, &token)?, R
 - `FakeClock`: both readings move only with `advance`/`advance_ms` (`set_wall` moves the wall alone); waits block until
   the clock reaches their end. A test starts the work, `wait_for_waiters(n, guard)` until it is blocked on the clock,
   advances and asserts the outcome; the guard is a hang guard, never a timing assertion.
+  Where another wait can be on the clock, name the one you step by its limit: `wait_for_pending_due_in(limit, guard)`.
 - `Deadline::after(clock, limit)`: `passed()`, `remaining()`; a limit too large to represent never passes.
 - `Backoff` is a pure state machine over monotonic readings (`healthy(now)`, `failed(now) -> Retry`, `reset()`);
   `BackoffPolicy::retry_forever` for a reconnecting client.
@@ -1008,7 +1010,8 @@ new phase through. `Table` renders text, CSV or JSON with bounded cells and a tr
 uncovered `NotMeasured` 6 (report-only findings never mask it; an empty run, and `NotApplicable` in a whole-tree run, count as
 not measured), else 0. `Optional::parse` reads `docs/optional-measurements.toml`: an entry excuses a not-measured item only on
 its leg and OS, before it expires, and in a release run (`RunKind::detect`) only when a leg of its `measured_on` ran the same
-measurement green. `Verdict::exit`, `json` and `table` are the only ways out.
+measurement green. `Verdict::exit`, `json` and `table` are the only ways out. `Measured<T>` is the same rule for a number: a value, or the
+reason why there is none. A sum with a gap is the gap; `Measured::over` (a mean, a median) leaves the gaps out and says how many parts it covers.
 
 ## `cargo-paddock-plugin` (plan X51, ADR 0001)
 
@@ -1630,7 +1633,7 @@ browser.close();                                                    // Browser.c
   window, quit, drop the connection, stall loads) and answers page scripts from a file (`page_shows`). Apps refuse to start
   when `PADDOCK_FAKE_BROWSER` is set. `tests/real_browser.rs` drives a real Chrome for Testing headless when
   `CHROMIUM_TEST_PATH` is set and checks that nothing is left behind; with `PADDOCK_REQUIRE_TEST_BROWSER` set a missing browser
-  fails it (Paddock's Linux CI job, whose `paddock-ci` image carries the build `chromium.toml` pins).
+  fails it (CI's crate jobs on Linux, macOS and Windows). Without either, a push leaves them to CI and names them (rule 109).
 - Pins: `node conformance/ci/pin-runtime.mjs crates/paddock-chromium/src/chromium.toml --chrome-for-testing Stable` rewrites
   version, URLs, sizes and checksums (any `paddock-runtime` catalogue: `--version <v>` or as it is); the CI image's
   `CHROME_VERSION` must follow (`scripts/ci-image.test.mjs` checks it).
@@ -2155,7 +2158,7 @@ declared data are passed in; no file or process I/O), `publish = false`.
 The core of `throttle`, moved out of `tools/throttle` with every behaviour intact so that a second program can take a slot through
 the same code. Library name `paddock_throttle`; modules as in the tool's README (`lock` and `core` admission and the pure slot rule,
 `slotfile` the kernel locks, `gate` load, `runner` the run, `hang` and `waitfor` the stall and queue detectors, `log` and `capture` the
-logs, `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
+logs, `programs` the record of the programs a step ran (types and strict reader; ADR 0118's amendment of 2026-12-22), `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
 clock, fake process table and fake load. No Tauri, no feature flags.
 
 ## `paddock-shim` (user decision 77, 2026-11-26)

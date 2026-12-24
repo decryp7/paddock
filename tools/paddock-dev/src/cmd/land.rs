@@ -1,3 +1,4 @@
+use crate::cmd::roadmap::Here;
 use crate::cmd::{Flow, Io};
 use crate::land::events::Events;
 use crate::land::{self, Ended, StopKind};
@@ -15,14 +16,15 @@ pub const ORDER: u32 = 245;
 /// never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts
 /// with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end
 /// events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or
-/// planned), 4 some skipped or held by the quiet window and nothing red, 5 red or refused, 6 not measured. No branch starts inside the
-/// quiet window (`git config paddock.landQuietWindow`, HH:MM-HH:MM in UTC, default 20:15-22:30): the queue stops between branches.
+/// planned), 4 some skipped and nothing red, 5 red or refused, 6 not measured. A landing never waits for the nightly (decision 926 of
+/// 2026-12-23).
 /// Needs GITEA_TOKEN (write scope) in the environment.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The branches on origin, landed in this order. `BRANCH@SHA` names the head the branch was cleared at (7 to 40 hex digits): just
     /// before it starts, origin is fetched and the branch must still be at that head, else the queue stops there with nothing of it
-    /// started (decision 846 of 2026-12-21).
+    /// started (decision 846 of 2026-12-21). Where the repository has a roadmap (`./dev roadmap`), the head comes from the branch's
+    /// entry: another one named here is refused, and so is a branch whose entry is not cleared.
     #[arg(required = true, value_name = "BRANCH[@SHA]")]
     branches: Vec<String>,
     /// The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows),
@@ -47,6 +49,9 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 
 /// A branch name `./dev land` takes: not main, no option, no range or odd character (git's own rules are checked when it is read).
 fn check_branch(b: &str) -> Result<(), CliError> {
+    if let Some(why) = crate::trailers::measurement_refusal(b) {
+        return Err(CliError::usage(why));
+    }
     let bad = b.is_empty()
         || b == "main"
         || b.starts_with(['-', '+', '/'])
@@ -74,7 +79,6 @@ pub(crate) fn split_cleared(arg: &str) -> (String, Option<String>) {
 fn execute(a: &Args) -> Result<Report, CliError> {
     let parsed: Vec<(String, Option<String>)> = a.branches.iter().map(|b| split_cleared(b)).collect();
     let branches: Vec<String> = parsed.iter().map(|(b, _)| b.clone()).collect();
-    let cleared: Vec<(String, String)> = parsed.iter().filter_map(|(b, s)| s.clone().map(|s| (b.clone(), s))).collect();
     let a = &Args {
         branches,
         max: a.max.clone(),
@@ -96,6 +100,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("the current folder cannot be read: {e}")))?;
     let root = crate::ci_runs::find_root(&cwd)
         .ok_or_else(|| CliError::usage("not inside a checkout of the repository.").with_hint("Run it in a worktree of paddock."))?;
+    let roadmap = Here::for_landing(&root);
+    let (cleared, unlisted) = cleared_heads(&parsed, roadmap.as_ref())?;
     if !a.dry_run {
         crate::ci_runs::token()
             .map_err(|e| e.with_hint("`./dev land` dispatches, reruns and pushes: export GITEA_TOKEN with write scope."))?;
@@ -121,7 +127,8 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Box::new(now_us),
         (!a.dry_run).then(|| folder.join("events.clef")),
         Box::new(|l: &str| eprintln!("{l}")),
-    );
+    )
+    .with_records(land::records::file_of(&root));
     ev.note(&format!(
         "run {id} from {} with {} (max {} per long step); logs in {}",
         root.display(),
@@ -131,29 +138,25 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     ));
     // Held from the first step to the return (a crash or a signal frees it too): a dispatch of a trial or a stress run asks it, so it waits
     // for this landing before this landing's own CI run exists (`crate::land_hold`). A dry run changes nothing and holds nothing.
-    let _hold = match crate::land_hold::take(&root, &a.branches, a.dry_run) {
-        crate::land_hold::Taken::Held(h) => {
-            ev.note("holding the landing lock: trials and stress runs wait for this landing");
-            Some(h)
-        }
-        crate::land_hold::Taken::DryRun => None,
-        // One landing at a time on a machine (ER-24): a second one would race the first for the landing slot, main and the runners.
-        crate::land_hold::Taken::Other(who) => {
-            return Err(CliError::failure(format!(
-                "another `./dev land` is running on this machine ({who}); one landing at a time."
-            ))
-            .with_hint("Wait for it to end (`./dev land` prints its run folder), then run this again; nothing was started."));
-        }
-        crate::land_hold::Taken::Unavailable(why) => {
-            ev.note(&format!(
-                "::warning::the landing lock could not be taken ({why}); a dispatch will not see this landing before its CI run exists"
-            ));
-            None
-        }
-    };
+    let hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
+    unlisted.iter().for_each(|l| ev.note(l));
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
     let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);
+    // This landing is over: the roadmap's question "does a landing run?" must not see it.
+    drop(hold);
+    if let Some(here) = roadmap.filter(|_| !a.dry_run) {
+        let lines = here.after_land(&ended).unwrap_or_else(|e| {
+            vec![format!(
+                "::warning::roadmap: the landing is over, but the roadmap was not written: {}",
+                e.text()
+            )]
+        });
+        for l in lines {
+            r.text.push('\n');
+            r.text.push_str(&l);
+        }
+    }
     // One line of the machine's health (decision 805): read-only, it prunes nothing and never changes the exit.
     let s = crate::env_health::setup(paddock_env::vars().collect(), &cwd, None);
     r.text.push('\n');
@@ -161,6 +164,69 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &s, false, false, None,
     )));
     Ok(r)
+}
+
+/// The heads the branches land at (a branch and its cleared commit) and a line for each branch without an entry: the roadmap's cleared
+/// commit where the repository has a roadmap, else the one named by hand.
+type Heads = (Vec<(String, String)>, Vec<String>);
+
+fn cleared_heads(parsed: &[(String, Option<String>)], roadmap: Option<&Here>) -> Result<Heads, CliError> {
+    let seen = roadmap.and_then(|here| match here.store.read() {
+        Ok(seen) => Some(seen),
+        Err(e) => {
+            eprintln!("::warning::roadmap: the landing goes on without it: {e}");
+            None
+        }
+    });
+    if let Some(broken) = seen.as_ref().and_then(|s| s.broken.as_ref()) {
+        eprintln!(
+            "::warning::roadmap: {broken} The landing goes on: a cleared commit of the last good version counts, and nothing is refused."
+        );
+    }
+    let mut heads = Vec::new();
+    let mut lines = Vec::new();
+    for (branch, given) in parsed {
+        let head = match &seen {
+            Some(seen) => match (crate::roadmap::cleared_head(&seen.roadmap, branch, given.as_deref()), &seen.broken) {
+                (Ok((head, line)), _) => {
+                    lines.extend(line);
+                    head
+                }
+                // What an older version says must not stop a landing.
+                (Err(r), Some(_)) => {
+                    lines.push(format!("{branch} lands as named; the last good roadmap said: {}", r.why));
+                    given.clone()
+                }
+                (Err(r), None) => return Err(crate::roadmap::refused(r)),
+            },
+            None => given.clone(),
+        };
+        heads.extend(head.map(|h| (branch.clone(), h)));
+    }
+    Ok((heads, lines))
+}
+
+/// What the landing lock's answer means for this run: the hold to keep (none for a dry run, or when the lock cannot be taken, which is
+/// said), or a refusal when another landing holds it (one landing at a time on a machine, ER-24).
+fn landing_hold(taken: crate::land_hold::Taken, note: &mut dyn FnMut(&str)) -> Result<Option<crate::land_hold::Hold>, CliError> {
+    use crate::land_hold::Taken;
+    match taken {
+        Taken::Held(h) => {
+            note("holding the landing lock: trials and stress runs wait for this landing");
+            Ok(Some(h))
+        }
+        Taken::DryRun => Ok(None),
+        Taken::Other(who) => Err(CliError::failure(format!(
+            "another `./dev land` is running on this machine ({who}); one landing at a time."
+        ))
+        .with_hint("Wait for it to end (`./dev land` prints its run folder), then run this again; nothing was started.")),
+        Taken::Unavailable(why) => {
+            note(&format!(
+                "::warning::the landing lock could not be taken ({why}); a dispatch will not see this landing before its CI run exists"
+            ));
+            Ok(None)
+        }
+    }
 }
 
 /// The answer: one block per branch, the ones not started, and the exit.
@@ -203,8 +269,6 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
                 ));
                 exit = match kind {
                     StopKind::NotMeasured => Exit::NotMeasured,
-                    // The quiet window: nothing went wrong, the rest waits for a time it may run.
-                    StopKind::Held => Exit::Refused,
                     // A skip is its own `Ended`; a stop never carries the kind (kept for completeness).
                     StopKind::Red | StopKind::Refused | StopKind::Skipped => Exit::Findings,
                 };
@@ -253,6 +317,37 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
 mod tests {
     use super::*;
 
+    /// A second `./dev land` is refused with the holder named; a free lock is held, a dry run holds nothing, and an unavailable lock is said
+    /// and the landing goes on.
+    #[test]
+    fn a_second_land_is_refused_and_the_other_answers_are_kept_apart() {
+        use crate::land_hold::{Taken, take_at};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("land.lock");
+        let mut said = Vec::new();
+        let held = landing_hold(take_at(&path, &["fix/a".to_string()], false), &mut |l| said.push(l.to_string()));
+        let hold = held.expect("the first landing is let in").expect("and holds the lock");
+        assert!(said.iter().any(|l| l.contains("holding the landing lock")), "{said:?}");
+        let second = landing_hold(take_at(&path, &["fix/b".to_string()], false), &mut |_| ());
+        let Err(e) = second else { panic!("a second landing was let in") };
+        assert!(
+            e.to_string().contains("fix/a") && e.to_string().contains("one landing at a time"),
+            "{e}"
+        );
+        drop(hold);
+        assert!(
+            landing_hold(take_at(&path, &[], true), &mut |_| ()).unwrap().is_none(),
+            "a dry run holds nothing"
+        );
+        let mut said = Vec::new();
+        assert!(
+            landing_hold(Taken::Unavailable("no locks".into()), &mut |l| said.push(l.to_string()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(said[0].contains("::warning::") && said[0].contains("no locks"), "{said:?}");
+    }
+
     #[test]
     fn main_options_forcing_prefixes_ranges_and_odd_names_are_refused_as_branches() {
         // A leading `+` would make a forcing refspec of it.
@@ -262,6 +357,65 @@ mod tests {
         for good in ["fix/x", "ci/one-command-land", "feat/a_b-2"] {
             assert!(check_branch(good).is_ok(), "{good}");
         }
+    }
+
+    /// Decision 939: a measurement branch was pushed with the quick checks only, so `land` refuses it and says why.
+    #[test]
+    fn a_measurement_branch_is_refused_with_its_reason() {
+        for bad in ["measure/x", "origin/measure/x", "refs/heads/measure/x", "sync/measure/x/abc1234"] {
+            let e = check_branch(bad).unwrap_err();
+            assert!(
+                e.message.contains("is a measurement branch") && e.message.contains("never lands"),
+                "{bad}: {}",
+                e.message
+            );
+        }
+        for good in ["feat/measure", "fix/measure/x", "measured/x"] {
+            assert!(check_branch(good).is_ok(), "{good}");
+        }
+    }
+
+    fn roadmap(state: devkit_roadmap::State, head: Option<&str>) -> devkit_roadmap::Roadmap {
+        let day: devkit_roadmap::Datetime = "2026-03-02".parse().unwrap();
+        let mut e = devkit_roadmap::Entry::new(7, "x", state, day);
+        e.branch = vec!["fix/x".into()];
+        e.cleared = head.map(|h| devkit_roadmap::Cleared {
+            head: h.into(),
+            review: "r.md".into(),
+            at: day,
+        });
+        devkit_roadmap::Roadmap::new(vec![e], vec![])
+    }
+
+    /// The commit comes from the entry; the same commit named by hand is fine at any length, another one is refused, and so is a branch
+    /// that is not cleared, whatever is named by hand.
+    #[test]
+    fn a_landing_takes_the_cleared_commit_from_the_entry() {
+        use crate::roadmap::cleared_head;
+        use devkit_roadmap::State;
+        let map = roadmap(State::Landing, Some("98ecb7f4f8"));
+        for given in [None, Some("98ecb7f"), Some("98ecb7f4f8aaaaaaaaaa")] {
+            assert_eq!(
+                cleared_head(&map, "fix/x", given),
+                Ok((Some("98ecb7f4f8".into()), None)),
+                "{given:?}"
+            );
+        }
+        let no = cleared_head(&map, "fix/x", Some("1234567")).unwrap_err();
+        assert!(no.why.contains("entry 7 says 98ecb7f4f8"), "{no}");
+        let map = roadmap(State::Review, None);
+        for given in [None, Some("1234567")] {
+            let no = cleared_head(&map, "fix/x", given).unwrap_err();
+            assert!(no.why.contains("in review and not cleared"), "{no}");
+            let head = given.unwrap_or("<commit>");
+            assert_eq!(
+                no.next,
+                format!("After its review: `./dev roadmap cleared 7 --head {head} --review <file>`.")
+            );
+        }
+        // The control: a branch without an entry lands as it did, with a line that says so.
+        let (head, line) = cleared_head(&map, "fix/y", Some("1234567")).unwrap();
+        assert!(head.as_deref() == Some("1234567") && line.unwrap().contains("fix/y has no entry"));
     }
 
     #[test]

@@ -83,20 +83,6 @@ lock = "the cache's per-key kernel lock (deps_cache.rs), held by `./dev deps` fo
 owner = "tools/paddock-dev deps_cache; writes ui/dist and the css in the worktree and the cache (kept folder deps-cache)"
 
 [[prerequisite]]
-id = "ui-e2e-dist"
-what = "ui/dist/paddock-e2e (@decryp7/paddock-e2e), which `./dev deps ui` does not build and `packages publish` reads"
-scope = "worktree"
-when = "on-demand"
-cost = "fast"
-provides = ["ui/dist/paddock-e2e/package.json"]
-keys = ["ui/projects/paddock-e2e"]
-check = "files"
-requires = ["ui-dist"]
-setup = "npm run build:e2e -w ui"
-lock = "none beyond this register's per-worktree lock: it writes only ui/dist/paddock-e2e of its own worktree"
-owner = "ui/scripts/build-e2e.mjs; writes only the worktree's ui/dist/paddock-e2e"
-
-[[prerequisite]]
 id = "libduckdb"
 what = "the pinned libduckdb (fetch-libduckdb.sh, SHA-256 per platform) in the worktree's build folder, and apps/debrief/.cargo/dev-test.toml pointing cargo at it"
 scope = "worktree"

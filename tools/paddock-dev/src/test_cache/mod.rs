@@ -95,6 +95,33 @@ pub enum Decision {
     Run(Why),
 }
 
+/// What is told of each decision ([`crate::facts`]). `used` says whether a valid record really spared its target the run.
+pub fn facts<'a>(
+    of: impl IntoIterator<Item = (&'a Candidate, &'a Decision)>,
+    cfg: &Config,
+    class: &RunnerClass,
+    filter: &str,
+    used: bool,
+) -> Vec<paddock_throttle::programs::Fact> {
+    use paddock_throttle::programs::MissReason;
+    of.into_iter()
+        .filter_map(|(c, d)| {
+            let answer = match d {
+                Decision::Reuse(r) if used => Ok(Some(r.run.as_str())),
+                Decision::Reuse(_) | Decision::Run(Why::Off(_)) => Err(MissReason::SwitchedOff),
+                Decision::Run(why) => Err(match why {
+                    Why::Miss => MissReason::NoRecord,
+                    Why::TooOld => MissReason::TooOld,
+                    Why::Untrusted(_) | Why::Undecided(_) => MissReason::NotTrusted,
+                    Why::Never => MissReason::FreshOnPurpose,
+                    Why::Dirty | Why::Blind(_) | Why::Off(_) => MissReason::InputsUnknown,
+                }),
+            };
+            crate::facts::reuse("tests-of-a-package", &key_of(c, cfg, class, filter), answer)
+        })
+        .collect()
+}
+
 /// The key of a candidate under `cfg` on `class`, for a run narrowed to nextest filterset `filter` (empty: the whole package).
 pub fn key_of(c: &Candidate, cfg: &Config, class: &RunnerClass, filter: &str) -> String {
     key(

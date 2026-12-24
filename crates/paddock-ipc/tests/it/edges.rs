@@ -289,6 +289,7 @@ fn waits_without_a_limit_and_a_stream_cancel_the_callee_ignores() {
         },
     );
     let mut quick = PeerOptions::new("caller");
+    // clock: expires — the callee holds at its gate and ignores the cancel
     quick.cancel_grace = Duration::from_millis(1);
     let (a, _b) = pair_with(
         Arc::new(NoCalls),

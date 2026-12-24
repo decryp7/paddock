@@ -915,21 +915,6 @@ status = "built"
 # Release notes and screens: raw-text rules
 # =====================================================================================================================
 
-[[mechanism]]
-id = "raw-text-snake-case"
-title = "The SNAKE_CASE identifier rule a user must not read (screens and release notes)"
-canonical = "ui/projects/paddock-e2e"
-paths = ["ui/projects/paddock-e2e/src/screenshot-check.ts"]
-symbols = ["text:SNAKE_CASE"]
-status = "planned"
-
-  [[mechanism.copy]]
-  paths = ["apps/dyno/scripts/check-release-notes.mjs"]
-  symbols = ["text:SNAKE_CASE"]
-  owner = "dyno"
-  delete_by = "dyno-v1.1.1"
-  note = "The pattern is copied from RAW_TEXT_RULES of the VM harness's screenshot check, which is on test/dyno-release-vm-checks-v2 and not yet on this line. Import it from there once it lands."
-
 # =====================================================================================================================
 # Test waits (ADR 0041, rule 49)
 # =====================================================================================================================
@@ -1738,14 +1723,6 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "syn `is_test_attr`-style copy."
-
-  [[mechanism.copy]]
-  paths = ["tools/paddock-dev/src/check/c192.rs"]
-  symbols = ["item:cfg_test"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "syn `cfg_test` copy."
 
   [[mechanism.copy]]
   paths = ["tools/paddock-dev/src/ipc_endpoints.rs"]

@@ -1114,7 +1114,7 @@ impl Step<'_> {
             let mount = self.path_var(PADDOCK_SCCACHE_MOUNT.name).unwrap_or_else(|| "/sccache".to_string());
             let own = |s: &mut Self, why: &str| {
                 let temp = s.path_var("RUNNER_TEMP").unwrap_or_else(|| "/tmp".to_string());
-                s.say(format!("::notice::{why}; the compile cache lives and dies with the job."));
+                s.say(format!("::warning::{why}; the compile cache lives and dies with the job."));
                 s.say(format!("sccache: this job has no lane ({})", seen_by_the_job()));
                 let plain = format!("{temp}/sccache");
                 let tier = s3_tier_of(&plain);

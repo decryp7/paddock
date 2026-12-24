@@ -9,6 +9,7 @@
 use super::expr::{self, Lookup, Tri, Val};
 use super::shell;
 use super::yaml::{self, Node};
+use crate::ci_files;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,13 +238,11 @@ fn parse_matrix(n: &Node) -> Matrix {
                 {
                     m.axes.push(("shard".to_string(), vec!["1".to_string()]));
                 }
-                // The crate, paddock-dev and installer (`bundle`) legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows
-                // them (the planner writes the whole set otherwise: plan_ci::OS_LEGS; an app declares the runners it bundles on, never more
-                // than these three), so the model runs them on all three.
+                // The crate and paddock-dev legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
+                // planner writes the whole set otherwise: plan_ci::OS_LEGS), so the model runs them on all three.
                 Some(t)
                     if t.contains("fromJSON(needs.plan.outputs.crate_legs)")
-                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)")
-                        || t.contains("fromJSON(needs.plan.outputs.bundle_legs)") =>
+                        || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)") =>
                 {
                     m.axes.push(("os".to_string(), crate::plan_ci::os_legs()));
                 }
@@ -1006,14 +1005,13 @@ impl Walker<'_> {
                 ..base_scope_clone(scope)
             };
             if let Some(uses) = &step.uses {
-                let Some(dir) = uses.strip_prefix("./").map(|d| d.strip_prefix(".paddock/").unwrap_or(d)) else {
+                let Some(name) = ci_files::action_name(uses) else {
                     continue;
                 };
+                let dir = &format!("{}/{name}", ci_files::ACTIONS);
                 let Some(action) = self.actions.get(dir) else {
-                    if uses.starts_with("./.gitea/actions/") {
-                        self.problems
-                            .push((format!("{file}:{}", step.line), format!("`uses: {uses}` is not in the checkout")));
-                    }
+                    self.problems
+                        .push((format!("{file}:{}", step.line), format!("`uses: {uses}` is not in the checkout")));
                     continue;
                 };
                 let action = action.clone();
@@ -1781,5 +1779,14 @@ jobs:
         let m = build(&sources(&[(".gitea/workflows/bad.yml", "on: [push\njobs: {")]));
         assert_eq!(m.problems.len(), 1);
         assert!(m.problems[0].1.contains("YAML"), "{:?}", m.problems);
+    }
+
+    #[test]
+    fn a_shared_action_that_is_not_there_is_a_problem_in_any_checkout() {
+        for uses in ["./.gitea/actions/gone", "./.paddock/.gitea/actions/gone", "./tools/gone"] {
+            let wf = format!("on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: {uses}\n");
+            let m = build(&sources(&[(".gitea/workflows/ci.yml", &wf)]));
+            assert!(m.problems.iter().any(|(_, p)| p.contains(uses)), "{uses}: {:?}", m.problems);
+        }
     }
 }

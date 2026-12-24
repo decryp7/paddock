@@ -473,7 +473,7 @@ test('acquire sweeps the socket folders of jobs that were killed before their re
   assert.ok(existsSync(a.exported().PADDOCK_SOCKET_BASE), 'this job\'s own is made');
 });
 
-test('the declared port blocks never overlap each other or an end-to-end port, for every slot up to the default PADDOCK_CI_SLOTS', () => {
+test('the declared port blocks never overlap each other, for every slot up to the default PADDOCK_CI_SLOTS', () => {
   // The default number of slots: from the shell script's text, and for the Rust port from `slots` itself (no PADDOCK_CI_SLOTS set).
   const slots = RUST
     ? Number(isolation(['slots'], { PATH: '/usr/bin:/bin' }).stdout.trim())
@@ -487,29 +487,14 @@ test('the declared port blocks never overlap each other or an end-to-end port, f
   for (const [name, base, width, stride] of blocks) {
     for (let n = 1; n <= slots; n += 1) for (let i = 0; i < Number(width); i += 1) take(Number(base) + (n - 1) * Number(stride) + i, `${name} s${n}`);
   }
-  // Every app's end-to-end ports (paddock.ci.json) and the workflows' fixed ports.
-  for (const app of spawnSync('git', ['ls-files', 'apps/*/paddock.ci.json'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
-    const c = JSON.parse(read(join(PADDOCK, app)));
-    for (const line of [...(c.e2e ?? []), ...(c.e2eWebkit ?? [])]) {
-      const range = /PORT=\$\(\((\d+) \+ E2E_INDEX\)\)/.exec(line);
-      if (range) for (let i = 1; i <= (c.e2eShards ?? 1); i += 1) take(Number(range[1]) + i, `${app} shard ${i}`);
-      for (const m of line.matchAll(/PORT=(\d+)/g)) take(Number(m[1]), app);
-    }
-  }
-  for (const f of ['ci.yml', 'debrief.yml']) {
-    for (const m of read(join(WORKFLOWS, f)).matchAll(/^\s*\w*PORT: (.+)$/gm)) {
-      for (const n of m[1].matchAll(/['"](\d{4})['"]/g)) take(Number(n[1]), `${f} ${m[0].trim()}`);
-      for (const n of m[1].matchAll(/"(\d{3})\$\{\{ matrix\.shard \}\}"/g)) for (const sh of [1, 2]) take(Number(`${n[1]}${sh}`), `${f} shard ${sh}`);
-    }
-  }
-  assert.ok(used.size > slots * 4, `counted the ports (${used.size})`);
+  assert.ok(blocks.length > 0 && used.size >= slots * blocks.length, `counted the ports (${used.size})`);
 });
 
 // ---- The contract over every workflow: a host job takes a slot before any kept folder and gives it back last. ----
 
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
 const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup|prune-build-folder)\b|(?:job-isolation\.sh|kit\.sh isolation) path/;
-const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
 
 test('every job that may run on a host and uses a kept folder takes a slot first (after Git bash on Windows) and releases it as its last step (the result record apart), always', () => {
   let checked = 0;
@@ -523,7 +508,7 @@ test('every job that may run on a host and uses a kept folder takes a slot first
       const first = steps.findIndex((s) => KEPT.test(s.text));
       assert.ok(acquire >= 0, `${f} ${job.id}: no job-isolation step (it runs on ${runsOn})`);
       assert.ok(acquire < first, `${f} ${job.id}: the slot is taken before the first kept folder`);
-      const gitBash = steps.findIndex((s) => /Git bash on PATH/.test(s.text));
+      const gitBash = steps.findIndex((s) => /uses: \.\/\.gitea\/actions\/git-private/.test(s.text));
       if (gitBash >= 0) assert.ok(gitBash < acquire, `${f} ${job.id}: Git bash is on PATH before the slot's bash step`);
       // The job's result record (user decision 172) is written after the slot is back: it touches no slot folder (the runner's own temp folder and
       // the shared tools folder only), and it reads the job's status as the release step left it.
@@ -536,7 +521,7 @@ test('every job that may run on a host and uses a kept folder takes a slot first
 
 /** Every file that runs on a host runner: the workflows, the shared actions, the CI scripts of the kit, tools and apps. */
 function ciFiles() {
-  const listed = spawnSync('git', ['ls-files', '.gitea/workflows/*.yml', '.gitea/actions/*/action.yml', 'conformance/ci/*.sh', 'conformance/ci/host/*.sh', 'conformance/ci/*.mjs', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' });
+  const listed = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml', '.gitea/actions/*/action.y*ml', 'conformance/ci/*.sh', 'conformance/ci/host/*.sh', 'conformance/ci/*.mjs', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' });
   assert.equal(listed.status, 0, listed.stderr);
   return listed.stdout.split('\n').filter((f) => f && !f.endsWith('.test.mjs') && !['conformance/ci/ci-home.sh', 'conformance/ci/job-isolation.sh'].includes(f));
 }
@@ -604,7 +589,7 @@ test('value commands print only their value on stdout (messages go to stderr), a
   assert.equal(swept.stdout, '', `sweep-slot prints messages to stderr only: ${swept.stdout}`);
   assert.match(swept.stderr, /job-isolation: removed target-x-app-s7 \(slot s7 is above the 4 kept slots\)/);
   const found = [];
-  for (const f of spawnSync('git', ['ls-files', '.gitea/workflows/*.yml', '.gitea/actions/*/action.yml', 'conformance/ci/*.sh', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
+  for (const f of spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml', '.gitea/actions/*/action.y*ml', 'conformance/ci/*.sh', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
     for (const l of read(join(PADDOCK, f)).split('\n')) if (/\$\([^)]*(?:job-isolation|kit)\.sh[^)]*2>&1/.test(l)) found.push(`${f}: ${l.trim()}`);
   }
   assert.deepEqual(found, [], 'never fold the script\'s stderr into a captured value');

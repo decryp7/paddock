@@ -7,12 +7,14 @@
 //! worktree, dispatch, wait, fix-item and clean-up commands with this tool itself (the integrator starts `./dev land` from a checkout of
 //! main). What reads the merged tree's own registers runs with the MERGED TREE's tool, built or fetched through that tree's own `./dev`
 //! wrapper (`./dev --print-binary`): the self-check rows of the push check (`--tree-tool`: the gate register and the goldens, the check
-//! lists among them), rule 54 (its plan and its run) and `landing-held`. Each step's end event names the tools it ran with their hashes
+//! lists among them), rule 54 (its plan and its run) and `landing-held`. Main's tool judges the CI run and opens no register of the tree for
+//! it (run 11771: the branch had deleted one, and a green run was "not measured"); main's shared state is read from `origin/main`, by
+//! commit. Both must say yes: the tree's tool can only add a no. Each step's end event names the tools it ran with their hashes
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -62,6 +64,8 @@ pub struct Real {
     notes: Vec<String>,
     /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
     tree: Option<(String, PathBuf, String)>,
+    /// No line on the console for a step ([`Real::quietly`]).
+    quiet: bool,
 }
 
 /// A child's end: its exit code (`None` when it timed out) and its log.
@@ -296,7 +300,15 @@ impl Real {
             tools_used: Vec::new(),
             lock_wait: REMOTE_LOCK_WAIT,
             tree: None,
+            quiet: false,
         }
+    }
+
+    /// The same ports without a line on the console for every step: for a question asked outside a landing.
+    #[must_use]
+    pub fn quietly(mut self) -> Real {
+        self.quiet = true;
+        self
     }
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
@@ -367,14 +379,20 @@ impl Real {
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never");
-        eprintln!(
-            "land: {} {} (in {}, at most {}; log {})",
-            program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            args.join(" "),
-            cwd.display(),
-            crate::wait::fmt_duration(timeout),
-            log.display()
-        );
+        // What it starts belongs to this landing: the local logs of the push check's rows carry the id, and `runs log` finds them by it.
+        if let Some(id) = self.logs.file_name() {
+            cmd.env(paddock_throttle::programs::RUN_ID_VAR, id);
+        }
+        if !self.quiet {
+            eprintln!(
+                "land: {} {} (in {}, at most {}; log {})",
+                program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                args.join(" "),
+                cwd.display(),
+                crate::wait::fmt_duration(timeout),
+                log.display()
+            );
+        }
         let outcome = run_waited(cmd, timeout, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
         self.last_log = Some(log.clone());
         let code = match outcome {
@@ -529,6 +547,17 @@ impl Real {
     }
 }
 
+/// How long a landing waits for the warnings of its run: 0.2 to 1.7 s were measured (five runs of 1 to 20 jobs, 2026-12-23).
+const WARNINGS_MOST: Duration = Duration::from_secs(20);
+
+/// What a landing says of the warnings of its run. It is a text whatever happened: a summary that cannot be made stops no landing.
+fn warnings_shown(run: u64, said: Result<String, String>) -> String {
+    match said {
+        Ok(text) => text.trim_end().into(),
+        Err(why) => format!("land: not measured: the warnings of run {run} cannot be shown: {why}"),
+    }
+}
+
 impl Ports for Real {
     fn fetch(&mut self) -> Result<String, String> {
         let root = self.root.clone();
@@ -647,6 +676,44 @@ impl Ports for Real {
         }
     }
 
+    fn preflight(&mut self, branches: &[String]) -> Result<Vec<preflight::Line>, String> {
+        let main = self.fetch()?;
+        // A branch whose head cannot be read is a `not measured` line for it alone; the others are still merged.
+        let mut slots: Vec<Result<(String, String), preflight::Line>> = Vec::new();
+        // per-item: one rev-parse of a ref per branch; the refs are local after the one fetch
+        for b in branches {
+            slots.push(
+                self.head(b)
+                    .map(|h| (b.clone(), h))
+                    .map_err(|why| preflight::Line::NotMeasured { branch: b.clone(), why }),
+            );
+        }
+        let queue: Vec<(String, String)> = slots.iter().filter_map(|s| s.as_ref().ok().cloned()).collect();
+        let root = self.root.clone();
+        let git = crate::git::Git::new(&root);
+        let mut merge = |a: &str, b: &str| preflight::git_merge(&git, a, b);
+        let mut measured = preflight::pairwise(&main, &queue, &mut merge).into_iter();
+        // Back in queue order: the answer of each readable branch, the failure of each unreadable one.
+        Ok(slots
+            .into_iter()
+            .filter_map(|s| match s {
+                Ok(_) => measured.next(),
+                Err(line) => Some(line),
+            })
+            .collect())
+    }
+
+    fn record_start(&mut self, branch: &str) -> Result<RecordStart, String> {
+        let head = self.head(branch)?;
+        let root = self.root.clone();
+        let range = format!("refs/remotes/origin/main..{head}");
+        let log = self.git_list("first-commit", &root, &["log", "--reverse", "--format=%aI", &range])?;
+        Ok(RecordStart {
+            head,
+            first_commit_at: log.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()),
+        })
+    }
+
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
         use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan};
         let wt = self.wt()?.to_path_buf();
@@ -732,37 +799,13 @@ impl Ports for Real {
         let own_files = git
             .changed_paths(main, head)
             .map_err(|e| format!("the paths {head} changes against {main} could not be listed: {e}"))?;
-        // The merge check makes generators due by what the merge changed against its FIRST parent (the branch before main came in), so
-        // what main brought in counts too: a branch that touches no UI still has `i18n-paddock-ui` due when main moved the UI (landing
-        // 20261220084451: ui/dist was missing in the merge check). A head that is no merge (the branch already holds main) has one parent.
-        let parents = self.git_ok("parents", &wt, &["rev-list", "--parents", "-n", "1", head])?;
-        let first_files = match parents.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [_, first, _second] => git
-                .changed_paths(first, head)
-                .map_err(|e| format!("the paths the merge changed against its first parent {first} could not be listed: {e}"))?,
-            _ => Vec::new(),
-        };
         // What the generators the change makes due `need`, from the one register (docs/generators.toml `needs` naming ids of
-        // docs/prerequisites.toml). The branch's own change makes every generator due; the merge check defers a heavy one for what main
-        // brought in, so only the others count there. A register that cannot be read is no ready tree: not measured, never "ready".
+        // docs/prerequisites.toml): the generators of the push check's `goldens` row. A register that cannot be read is no ready tree: not measured, never "ready".
         let unreadable =
             |why: String| format!("what the checks need could not be read: {why}. Next step: run `./dev gen check` for the cause");
-        let (mut needs, why) = crate::generators::needs_of(&wt, &|| Ok(own_files.clone()));
+        let (needs, why) = crate::generators::needs_of(&wt, &|| Ok(own_files.clone()));
         if let Some(why) = why {
             return Err(unreadable(why));
-        }
-        if !first_files.is_empty() {
-            let keep =
-                |g: &crate::generators::registry::Generator| !(g.cost == crate::generators::registry::Cost::Heavy && g.manual.is_none());
-            let (more, why) = crate::generators::needs_where(&wt, &|| Ok(first_files.clone()), &keep);
-            if let Some(why) = why {
-                return Err(unreadable(why));
-            }
-            for n in more {
-                if !needs.contains(&n) {
-                    needs.push(n);
-                }
-            }
         }
         // The eager prerequisites go through main's tool, as `worktree add` makes them: the merged tree's own tool must not rewrite the
         // shared wt/.cargo/config.toml of every worktree for a branch that has not landed. Only the `--needs` of this tree go through its tool.
@@ -808,18 +851,12 @@ impl Ports for Real {
         Ok(Some(format!("record {}", reuse.id)))
     }
 
-    fn merge_check_only(&mut self, merges: &[String]) -> Result<(), String> {
+    fn merge_check(&mut self, merges: &[String]) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         let mut args = vec!["merge", "check"];
         args.extend(merges.iter().map(String::as_str));
         args.push("--no-generators");
         let ran = self.own("merge-check", &wt, &args, self.max)?;
-        if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
-    }
-
-    fn merge_check(&mut self, head: &str) -> Result<(), String> {
-        let wt = self.wt()?.to_path_buf();
-        let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
     }
 
@@ -1016,6 +1053,10 @@ impl Ports for Real {
         let max = crate::wait::fmt_duration(self.max);
         let args = super::dispatch_args(branch, &max, None);
         let ran = self.own("dispatch", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.max)?;
+        // The dispatch's output goes to its log file; the one warning that says the landing's base is old is also for this console.
+        for line in super::stale_base_lines(&ran.text()) {
+            eprintln!("land: {line}");
+        }
         run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
     }
 
@@ -1040,6 +1081,16 @@ impl Ports for Real {
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
         if ran.text().contains(&format!("run {run} finished:")) {
+            let args = ["runs", "log", &run.to_string(), "--warnings"];
+            let said = self.own(&format!("warnings-{run}"), &wt, &args, WARNINGS_MOST);
+            let said = said.and_then(|s| {
+                if s.code == Some(0) {
+                    Ok(s.text())
+                } else {
+                    Err(s.why("runs log --warnings"))
+                }
+            });
+            eprintln!("{}", warnings_shown(run, said));
             Ok(())
         } else {
             Err(ran.why("wait --ci-run"))
@@ -1062,34 +1113,11 @@ impl Ports for Real {
         }
     }
 
-    fn quiet_window(&mut self) -> Result<Option<String>, String> {
-        let root = self.root.clone();
-        let ran = self.git("quiet-window", &root, &["config", "--get", super::QUIET_WINDOW_KEY], GIT_MAX)?;
-        let text = match ran.code {
-            Some(0) => ran.text().trim().to_string(),
-            // Exit 1: the key is not set.
-            Some(1) => super::DEFAULT_QUIET_WINDOW_UTC.to_string(),
-            _ => return Err(ran.why(&format!("git config --get {}", super::QUIET_WINDOW_KEY))),
-        };
-        let window = super::parse_window(&text)?;
-        let now = crate::ci_runs::rule54::window::now_utc();
-        let said = super::window_refusal(window, now);
-        eprintln!(
-            "land: quiet window {text} UTC, now minute {now} of the UTC day: {}",
-            if said.is_some() { "inside" } else { "outside" }
-        );
-        Ok(said)
-    }
-
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
-        let git = crate::git::Git::new(&self.root);
-        let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
-        eprintln!(
-            "land: {} and the commits it differs from only by merges of main: {}",
-            &to[..9.min(to.len())],
-            chain.iter().map(|c| &c[..9.min(c.len())]).collect::<Vec<_>>().join(" ")
-        );
-        Ok(chain.iter().any(|c| c == from))
+        // The one answer, shared with the failed-first guard: the guard must let a full run go that this skips the round for.
+        let held = crate::ci_runs::dispatch_guards::only_main_merges(&self.root, from, to)?;
+        eprintln!("land: {}", held.as_deref().unwrap_or("the branch changed something of its own"));
+        Ok(held.is_some())
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
@@ -1258,6 +1286,18 @@ impl Ports for Real {
             Err(e) => return Held::NotHeld(e),
         };
         held_of(ran.code, ran.why("ci landing-held"))
+    }
+
+    fn nightly_hold(&mut self) -> Held {
+        use crate::ci_runs::nightly_hold::Hold;
+        match crate::ci_runs::landing_nightly_hold(&self.server, &self.repo, &self.root) {
+            Hold::Clear(seen) => {
+                self.notes.push(format!("nightly hold: {seen}"));
+                Held::Landable
+            }
+            hold @ Hold::Held { .. } => Held::Refused(hold.line()),
+            hold @ Hold::NotMeasured(_) => Held::NotHeld(hold.line()),
+        }
     }
 
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
@@ -1481,6 +1521,16 @@ mod tests {
         r
     }
 
+    #[test]
+    fn warnings_that_cannot_be_read_are_said_and_stop_no_landing() {
+        let failed = warnings_shown(7, Err("the server did not answer in 20 s".into()));
+        assert_eq!(
+            failed,
+            "land: not measured: the warnings of run 7 cannot be shown: the server did not answer in 20 s"
+        );
+        assert_eq!(warnings_shown(7, Ok("1 warning\n".into())), "1 warning");
+    }
+
     /// The end of a landing through the real `clean`: the slot is kept, the lines of what the cut of its build folders removed come back in
     /// the report (they were lost when the slot was only dropped), and a file saved while CI ran stays and is named by the next claim.
     #[cfg(unix)]
@@ -1522,6 +1572,33 @@ mod tests {
         );
         assert!(slot_dir.join("saved-during-the-wait.txt").exists());
         assert!(p.slot.is_none(), "the lock is let go");
+    }
+
+    /// The run ended; its warnings cannot be shown, because the command fails, or because it is not there any more.
+    #[cfg(unix)]
+    #[test]
+    fn a_landing_goes_on_when_the_warnings_of_its_run_cannot_be_shown() {
+        for then in ["exit 0", "rm \"$0\""] {
+            let d = tempfile::tempdir().unwrap();
+            let mut p = ports_at(d.path(), &d.path().join("logs"));
+            p.tool = d.path().join("tool");
+            let text = format!("#!/bin/sh\n[ \"$1\" = wait ] || exit 3\necho \"run 7 finished: success\"\n{then}\n");
+            std::fs::write(&p.tool, text).unwrap();
+            std::fs::set_permissions(&p.tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            assert_eq!(p.wait(7, Duration::from_secs(60)), Ok(()), "{then}");
+            assert_eq!(p.tool.exists(), then == "exit 0", "the second call had its tool or not");
+        }
+    }
+
+    /// `runs log` finds a landing's local logs by the id every command of it gets.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_landing_starts_carries_its_id() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), &d.path().join("land-20261223102424-1"));
+        let args = ["-c", "echo $DEVKIT_RUN_ID"];
+        let ran = p.child("id", Path::new("sh"), &args, d.path(), Duration::from_secs(60)).unwrap();
+        assert_eq!(ran.text().trim(), "land-20261223102424-1");
     }
 
     /// A cleared head the branch no longer has, because an earlier `land` run pushed the merge of main into it, is accepted only by content:
@@ -1891,6 +1968,27 @@ mod tests {
         (d, origin)
     }
 
+    /// The nightly ran on main, so its red jobs are sorted with main's apps, not with those of the tree that is about to land.
+    #[test]
+    fn the_nightly_hold_reads_the_apps_of_main_not_of_the_tree_it_stands_in() {
+        use crate::ci_runs::dispatch_guards::apps_on_main;
+        let (d, _origin) = repo_with_origin();
+        let dir = d.path();
+        let contract = dir.join("apps/spare/paddock.ci.json");
+        std::fs::create_dir_all(contract.parent().unwrap()).unwrap();
+        std::fs::write(&contract, "{}").unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "feat: an app"]);
+        git_in(dir, &["push", "-q", "origin", "main"]);
+        git_in(dir, &["checkout", "-q", "-b", "fix/no-app", "main"]);
+        git_in(dir, &["rm", "-q", "-r", "apps"]);
+        git_in(dir, &["commit", "-qm", "refactor: the app is gone"]);
+        assert_eq!(apps_on_main(dir), Ok(["spare".to_string()].into()));
+        // A commit that cannot be read is an error, never "no apps".
+        let bare = repo();
+        assert!(apps_on_main(bare.path()).unwrap_err().contains("origin/main"));
+    }
+
     /// Item 3 through the real path: the numbers another branch took are read live from the real remote with the existing bulk reader, so a
     /// preparation that numbered 130 is told it was taken; and the read and the landing thread's fetch take turns on one repository-wide
     /// lock, so while one holds it the other is not started (it stops naming the lock) and neither is refused with "cannot lock ref".
@@ -2080,72 +2178,6 @@ a7\trefs/heads/main
         ]});
         assert_eq!(rule54_targets(&plan).unwrap(), ["shell-demo"]);
         assert!(rule54_targets(&serde_json::json!({})).is_err());
-    }
-
-    /// Landing 20261220084451 (fix/dev-tool-publish-token): the branch touched nothing the UI generator marks, main had moved the UI, and the
-    /// merge check made `i18n-paddock-ui` due by what the merge changed against its first parent, so `ui/dist` was missing there. The
-    /// prerequisites are named from the same set: the branch against main AND the merge against its first parent. Control: a merge whose
-    /// main side touches nothing a generator marks needs nothing.
-    #[cfg(unix)]
-    #[test]
-    fn what_main_brought_into_the_merge_makes_its_generators_prerequisites_due() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = repo();
-        let logs = tempfile::tempdir().unwrap();
-        let dir = d.path();
-        let calls = dir.join("calls.log");
-        let tool = dir.join("stand-in-tool");
-        std::fs::write(
-            &tool,
-            format!(
-                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = self ]; then echo 'embedded abc123'; fi\nexit 0\n",
-                calls.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(dir.join("dev"), format!("#!/bin/sh\necho '{}'\nexit 0\n", tool.display())).unwrap();
-        std::fs::set_permissions(dir.join("dev"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let g = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n";
-        git_in(dir, &["checkout", "-q", "-b", "side", "main"]);
-        std::fs::create_dir_all(dir.join("docs")).unwrap();
-        std::fs::write(dir.join("docs/generators.toml"), g).unwrap();
-        std::fs::write(
-            dir.join("docs/prerequisites.toml"),
-            include_str!("../../../../docs/prerequisites.toml"),
-        )
-        .unwrap();
-        git_in(dir, &["add", "docs/generators.toml", "docs/prerequisites.toml"]);
-        git_in(dir, &["commit", "-q", "-m", "chore: registry"]);
-        for (what, main_file, wants_needs) in [
-            ("a marked file", "docs/g/new.txt", true),
-            ("an unmarked file", "elsewhere.txt", false),
-        ] {
-            git_in(dir, &["checkout", "-q", "-B", "work", "side"]);
-            std::fs::write(dir.join("branch-only.txt"), what).unwrap();
-            git_in(dir, &["add", "branch-only.txt"]);
-            git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
-            git_in(dir, &["checkout", "-q", "-B", "main-now", "main"]);
-            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
-            std::fs::write(dir.join(main_file), what).unwrap();
-            git_in(dir, &["add", main_file]);
-            git_in(dir, &["commit", "-q", "-m", "feat: main moves"]);
-            let main = git_in(dir, &["rev-parse", "HEAD"]);
-            git_in(dir, &["checkout", "-q", "work"]);
-            git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main-now"]);
-            let head = git_in(dir, &["rev-parse", "HEAD"]);
-            let _ = std::fs::remove_file(&calls);
-            let mut r = ports_at(dir, logs.path());
-            r.tool = tool.clone();
-            let said = r.prerequisites_ready(&main, &head).unwrap();
-            assert_eq!(said.contains("--needs ui-dist"), wants_needs, "{what}: {said}");
-            let log = std::fs::read_to_string(&calls).unwrap_or_default();
-            assert_eq!(
-                log.lines().any(|l| l.trim() == "worktree ready --needs ui-dist"),
-                wants_needs,
-                "{what}: {log}"
-            );
-        }
     }
 
     /// The merges of main in a branch, in a real scratch repository: two on its line, one in a merged sub-branch, a merge of
@@ -2400,39 +2432,6 @@ a7\trefs/heads/main
         assert!(!calls.exists(), "nothing was made: {:?}", std::fs::read_to_string(&calls));
     }
 
-    /// What main brought in counts only for the generators the merge check runs: a heavy one is deferred there, so its prerequisite is not
-    /// made for main's change, while the branch's own change makes every generator due (control).
-    #[cfg(unix)]
-    #[test]
-    fn a_heavy_generator_makes_its_prerequisite_due_for_the_branchs_own_change_not_for_what_main_brought() {
-        let logs = tempfile::tempdir().unwrap();
-        let heavy = GENERATOR_G.replace("cost = \"fast\"", "cost = \"heavy\"");
-        for (own_side, wants) in [(false, false), (true, true)] {
-            let d = repo();
-            let dir = d.path();
-            let (_calls, side) = prerequisites_fixture(dir, &heavy, &[]);
-            // main moves the marked folder; the branch touches it only when `own_side`
-            git_in(dir, &["checkout", "-q", "-B", "main-now", "main"]);
-            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
-            std::fs::write(dir.join("docs/g/main.txt"), "m").unwrap();
-            git_in(dir, &["add", "docs/g/main.txt"]);
-            git_in(dir, &["commit", "-q", "-m", "feat: main moves"]);
-            let main = git_in(dir, &["rev-parse", "HEAD"]);
-            git_in(dir, &["checkout", "-q", "-B", "work", &side]);
-            let file = if own_side { "docs/g/own.txt" } else { "other.txt" };
-            std::fs::create_dir_all(dir.join("docs/g")).unwrap();
-            std::fs::write(dir.join(file), "b").unwrap();
-            git_in(dir, &["add", file]);
-            git_in(dir, &["commit", "-q", "-m", "fix: branch"]);
-            git_in(dir, &["merge", "-q", "--no-ff", "-m", "Merge main", "main-now"]);
-            let head = git_in(dir, &["rev-parse", "HEAD"]);
-            let mut r = ports_at(dir, logs.path());
-            r.tool = dir.join("stand-in-tool");
-            let said = r.prerequisites_ready(&main, &head).unwrap();
-            assert_eq!(said.contains("--needs ui-dist"), wants, "own side {own_side}: {said}");
-        }
-    }
-
     /// The real path of the two new steps, with a stand-in `./dev` in the landing worktree (ER-14: nothing builds, nothing is installed):
     /// `--print-binary` names a stand-in tool, and that tool records every call it gets. The tool is asked before anything else, once, and
     /// `worktree ready` runs through it (the eager prerequisites); a wrapper that names no binary is the failure of the tool step, with
@@ -2497,26 +2496,19 @@ a7\trefs/heads/main
         );
     }
 
-    /// The arguments the two merge checks send to main's tool: the holds path reads a merge a commit may follow, so it passes
-    /// `--no-generators`; the merge path keeps the generator checks. A stand-in records what it is asked (ER-14: nothing builds).
+    /// The merge check reads git alone: the generators of the merged tree are judged by its own tool (the `goldens` row), never by
+    /// main's reader of a register the branch may have changed. A stand-in records what it is asked (ER-14: nothing builds).
     #[cfg(unix)]
     #[test]
-    fn the_holds_path_merge_check_passes_no_generators_and_the_merge_path_does_not() {
-        use std::os::unix::fs::PermissionsExt;
+    fn the_merge_check_leaves_the_generators_to_the_trees_own_tool() {
         let d = repo();
         let logs = tempfile::tempdir().unwrap();
-        let dir = d.path();
-        let calls = dir.join("merge-check-calls.log");
-        let tool = dir.join("stand-in-main-tool");
-        std::fs::write(&tool, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 0\n", calls.display())).unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut r = ports_at(dir, logs.path());
-        r.tool = tool;
-        r.merge_check_only(&["abc123".to_string(), "fed987".to_string()]).unwrap();
-        r.merge_check("def456").unwrap();
+        let (calls, _) = prerequisites_fixture(d.path(), GENERATOR_G, &[]);
+        let mut r = ports_at(d.path(), logs.path());
+        r.tool = d.path().join("stand-in-tool");
+        r.merge_check(&["abc123".to_string(), "fed987".to_string()]).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
-        let lines: Vec<&str> = log.lines().map(str::trim).collect();
-        assert_eq!(lines, ["merge check abc123 fed987 --no-generators", "merge check def456"], "{log}");
+        assert_eq!(log.trim(), "merge check abc123 fed987 --no-generators");
     }
 
     /// Decision 618: a landing's folder is kept 14 days whatever their number, so 21 folders with the oldest one day old lose none.
@@ -2539,5 +2531,122 @@ a7\trefs/heads/main
         claim_and_prune(&mine);
         assert!(made.iter().all(|d| d.exists()), "no folder under 14 days old is removed: {made:?}");
         assert!(mine.exists());
+    }
+
+    /// A clone with a local bare `origin` (ER-14: never a real service): `main` moved twice after `fix/a` left it, and `fix/a` merged main
+    /// both times (its own first commit is dated 2026-01-02); `fix/b` touches another file; `fix/c` touches `a.txt` like `fix/a`; `fix/d`
+    /// touches `m.txt` like main's first move. Built once per machine; each test copies it and points `origin` at its own copy.
+    fn queue_repo() -> tempfile::TempDir {
+        let t = paddock_testkit::git_fixture::template("land-preflight-queue", include_str!("real.rs"), |build, _ready| {
+            let (origin, work) = (build.join("origin.git"), build.join("work"));
+            git_in(build, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+            git_in(build, &["init", "-q", "-b", "main", work.to_str().unwrap()]);
+            paddock_testkit::git_fixture::lf_only(&work);
+            let cfg = work.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(
+                &cfg,
+                format!("{text}[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"),
+            )
+            .unwrap();
+            let commit = |date: &str, msg: &str| {
+                let out = crate::git_env::git()
+                    .args(["commit", "-qam", msg])
+                    .env("GIT_AUTHOR_DATE", date)
+                    .env("GIT_COMMITTER_DATE", date)
+                    .current_dir(&work)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            };
+            for f in ["a.txt", "b.txt", "m.txt", "n.txt"] {
+                std::fs::write(work.join(f), "base\n").unwrap();
+            }
+            git_in(&work, &["add", "-A"]);
+            git_in(&work, &["commit", "-qm", "chore: base"]);
+            let base = git_in(&work, &["rev-parse", "HEAD"]);
+            for (name, file, text) in [
+                ("fix/a", "a.txt", "from a\n"),
+                ("fix/b", "b.txt", "from b\n"),
+                ("fix/c", "a.txt", "from c\n"),
+                ("fix/d", "m.txt", "from d\n"),
+            ] {
+                git_in(&work, &["checkout", "-q", "-b", name, &base]);
+                std::fs::write(work.join(file), text).unwrap();
+                commit("2026-01-02T03:04:05+00:00", &format!("fix: {name}"));
+            }
+            git_in(&work, &["checkout", "-q", "main"]);
+            std::fs::write(work.join("m.txt"), "main one\n").unwrap();
+            commit("2026-01-03T00:00:00+00:00", "feat: main moves");
+            git_in(&work, &["checkout", "-q", "fix/a"]);
+            git_in(&work, &["merge", "-q", "--no-ff", "-m", "Merge main into fix/a", "main"]);
+            git_in(&work, &["checkout", "-q", "main"]);
+            std::fs::write(work.join("n.txt"), "main two\n").unwrap();
+            commit("2026-01-04T00:00:00+00:00", "feat: main moves again");
+            git_in(&work, &["checkout", "-q", "fix/a"]);
+            git_in(&work, &["merge", "-q", "--no-ff", "-m", "Merge main into fix/a again", "main"]);
+            git_in(&work, &["checkout", "-q", "main"]);
+            git_in(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+            git_in(&work, &["push", "-q", "origin", "main", "fix/a", "fix/b", "fix/c", "fix/d"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
+        git_in(
+            &d.path().join("work"),
+            &["remote", "set-url", "origin", d.path().join("origin.git").to_str().unwrap()],
+        );
+        d
+    }
+
+    /// The real preflight on a real queue: a clean branch that merged main twice, one that conflicts with an earlier queued branch, one
+    /// that conflicts with main, and one that does not exist (its line alone is `not measured`, the others are still judged).
+    #[test]
+    fn the_real_preflight_judges_each_branch_and_a_missing_one_only_for_itself() {
+        let d = queue_repo();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(&d.path().join("work"), logs.path());
+        let queue: Vec<String> = ["fix/a", "fix/missing", "fix/b", "fix/c", "fix/d"].map(String::from).to_vec();
+        let lines = p.preflight(&queue).unwrap();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], preflight::Line::Ok("fix/a".into()));
+        assert!(
+            matches!(&lines[1], preflight::Line::NotMeasured { branch, .. } if branch == "fix/missing"),
+            "{lines:?}"
+        );
+        assert_eq!(lines[2], preflight::Line::Ok("fix/b".into()));
+        assert_eq!(
+            lines[3],
+            preflight::Line::ConflictWith {
+                branch: "fix/c".into(),
+                other: "fix/a".into(),
+                paths: vec!["a.txt".into()]
+            }
+        );
+        assert_eq!(
+            lines[4],
+            preflight::Line::ConflictMain {
+                branch: "fix/d".into(),
+                paths: vec!["m.txt".into()]
+            }
+        );
+        // Nothing was written to a ref or the checkout.
+        let work = d.path().join("work");
+        assert_eq!(git_in(&work, &["status", "--porcelain"]), "");
+    }
+
+    /// The record's start: the head, and the author time of the branch's own first commit even after it merged main twice.
+    #[test]
+    fn the_real_record_start_is_the_branchs_own_first_commit_after_two_merges_of_main() {
+        let d = queue_repo();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(&d.path().join("work"), logs.path());
+        p.fetch().unwrap();
+        let start = p.record_start("fix/a").unwrap();
+        assert_eq!(
+            start.head,
+            git_in(&d.path().join("work"), &["rev-parse", "refs/remotes/origin/fix/a"])
+        );
+        assert_eq!(start.first_commit_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+        assert!(p.record_start("fix/missing").is_err());
     }
 }

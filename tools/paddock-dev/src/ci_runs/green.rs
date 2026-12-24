@@ -54,7 +54,8 @@ pub enum Scope {
     /// Less than that.
     Partial,
     /// Not complete, but it ran exactly its own diff's selection (some projects their smoke set or affected tests only) and every job
-    /// it declared: a landing may rest on it, never a base and never a tag (the user's decision of 2026-11-23, review round 2 P1-A).
+    /// it declared: a landing may rest on it, it is the base of the next landing and of a push to main (decision 884 of 2026-12-22), and never a tag
+    /// or a base of the strict readers (`find_base_in`).
     Landing,
 }
 
@@ -104,7 +105,8 @@ pub struct Outcome {
     pub note: String,
     /// Set when the run's mode could not be read: it might be a newer complete run, so it blocks the commit's decision.
     pub unreadable: bool,
-    /// For a [`Scope::Landing`] run: the commit its need was diffed from (a push to main reuses it only for the same diff).
+    /// The commit the run's need was diffed from, whatever its scope (a push to main reuses a landing run only for the same diff, and a
+    /// landing base stands only while this commit does, [`search_base`]).
     pub landing_base: Option<String>,
     /// Set when the run is graded but not granted: the newest attempt at a full run that did less than it declared, or whose fix
     /// items were refused. It is no base, and it decides the commit anyway: a newer full run is never passed over for an older green
@@ -134,7 +136,8 @@ impl Outcome {
 }
 
 impl Outcome {
-    /// Whether the commit may be a base for planning and may land: complete, and green with or without fix items.
+    /// Whether the commit may be a base for planning and may land: complete (it ran everything its own plan needed, which for a landing or a
+    /// push after a smoke landing is its diff, [`crate::run_scope::Declared::complete`]), and green with or without fix items.
     pub fn is_base(&self) -> bool {
         self.scope == Scope::Complete && matches!(self.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
     }
@@ -639,24 +642,13 @@ fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result
 /// The outcome of one run. A cancelled or skipped run is `Partial` times `NotMeasured`, and one still going is `NotMeasured` on
 /// the scope it declared: never a pass and never a failure (ER-33). The one function that grades a run: `ci verdict`, `ci reuse`,
 /// the landing queue and the planner's base all read its answer.
-pub fn grade_run(
-    client: &mut Client,
-    run: &RunInfo,
-    scope_decisive: bool,
-    touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
-) -> Outcome {
-    grade_run_for(client, run, scope_decisive, false, touched)
+pub fn grade_run(client: &mut Client, run: &RunInfo, touched: &mut dyn FnMut(&mut Client) -> Option<Touched>) -> Outcome {
+    grade_run_for(client, run, false, touched)
 }
 
 /// [`grade_run`] with the tag rule given: for a tag an OS-scoped run is partial (`verdict::read_mode_jobs_for`).
-pub fn grade_run_for(
-    client: &mut Client,
-    run: &RunInfo,
-    scope_decisive: bool,
-    tag: bool,
-    touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
-) -> Outcome {
-    grade_run_with(client, run, scope_decisive, tag, false, touched)
+pub fn grade_run_for(client: &mut Client, run: &RunInfo, tag: bool, touched: &mut dyn FnMut(&mut Client) -> Option<Touched>) -> Outcome {
+    grade_run_with(client, run, tag, false, touched)
 }
 
 /// [`grade_run_for`] with `base_search` given: the search for a base ([`find_base_in_for`]) only ever takes a [`Scope::Complete`] run
@@ -666,23 +658,19 @@ pub fn grade_run_for(
 pub fn grade_run_with(
     client: &mut Client,
     run: &RunInfo,
-    scope_decisive: bool,
     tag: bool,
     base_search: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Outcome {
     let mut landing_base = None;
-    let mut o = grade_run_inner(client, run, scope_decisive, tag, base_search, touched, &mut landing_base);
-    if o.scope == Scope::Landing {
-        o.landing_base = landing_base;
-    }
+    let mut o = grade_run_inner(client, run, tag, base_search, touched, &mut landing_base);
+    o.landing_base = landing_base;
     o
 }
 
 fn grade_run_inner(
     client: &mut Client,
     run: &RunInfo,
-    scope_decisive: bool,
     tag: bool,
     base_search: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
@@ -692,10 +680,8 @@ fn grade_run_inner(
         let why = format!("run {} was {}", run.id, run.conclusion);
         return Outcome::of(Scope::Partial, GradedResult::NotMeasured(why.clone())).noted(why);
     }
-    let read = verdict::read_mode_jobs_for(client, run, scope_decisive, tag);
-    if let Some(b) = &read.landing {
-        landing_base.clone_from(b);
-    }
+    let read = verdict::read_mode_jobs_for(client, run, tag);
+    landing_base.clone_from(&read.base);
     let (scope, why) = match read.mode {
         Mode::Full => (Scope::Complete, String::new()),
         // A narrowed run of its own diff's selection: graded in full, for a landing only.
@@ -826,10 +812,9 @@ pub struct CommitOutcome {
 pub fn commit_outcome(
     client: &mut Client,
     runs: &[&RunInfo],
-    scope_decisive: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Option<CommitOutcome> {
-    commit_outcome_for(client, runs, scope_decisive, false, false, touched)
+    commit_outcome_for(client, runs, false, false, touched)
 }
 
 /// [`commit_outcome`] with the tag rule given (`tag`: an OS-scoped run is partial, so an older every-OS run may decide).
@@ -838,31 +823,95 @@ pub fn commit_outcome(
 pub fn commit_outcome_for(
     client: &mut Client,
     runs: &[&RunInfo],
-    scope_decisive: bool,
     tag: bool,
     landing: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Option<CommitOutcome> {
-    commit_outcome_in(client, runs, scope_decisive, tag, landing, false, touched)
+    let take = if landing { Take::Landing } else { Take::Complete };
+    commit_outcome_in(client, runs, tag, take, touched)
 }
 
-/// [`commit_outcome_for`] with `base_search` given ([`grade_run_with`]): only [`find_base_in_for`] passes `true`.
+/// Which of a commit's runs may decide it (the one place that says it, decision 884 of 2026-12-22). `Complete` is the strict answer: only
+/// a run whose declared scope covers a push to main's. The others are named for who asks, so a reader cannot take the wider answer by
+/// accident: a landing's verdict, the base search that proves a commit complete, and the base search of a landing or a push to main.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Take {
+    /// A complete run only (a verdict, a tag).
+    Complete,
+    /// A complete run only, and a landing-scope run is left unread (its ~11 job logs would prove nothing this search can take).
+    CompleteBase,
+    /// A complete run or a landing-scope run (the landing queue's verdict and a push's reuse of the landing run).
+    Landing,
+    /// A complete run, or the landing-scope run of a landing or of main itself ([`landing_role`]): a base for the next landing.
+    LandingBase,
+}
+
+/// Whether a run may start the next landing: a landing's own counting run, or a push to main that tested its own diff. A run of any other
+/// role (a trial, a rule 54 throwaway, a manual dispatch, a scheduled run) never does, whatever its scope line says.
+fn landing_role(r: &RunInfo) -> bool {
+    match super::role::of_run(r) {
+        super::role::Role::Landing => true,
+        // A push to main only: a manual dispatch on main has the main role too, and ran what its typed inputs said.
+        super::role::Role::Main => r.event == "push",
+        _ => false,
+    }
+}
+
+/// [`commit_outcome_for`] with the [`Take`] given.
 fn commit_outcome_in(
     client: &mut Client,
     runs: &[&RunInfo],
-    scope_decisive: bool,
     tag: bool,
-    landing: bool,
-    base_search: bool,
+    take: Take,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Option<CommitOutcome> {
     let mut newest = runs.to_vec();
     newest.sort_by_key(|r| std::cmp::Reverse(r.id));
     let mut partial = Vec::new();
     let mut fallback: Option<(u64, Outcome)> = None;
-    for r in newest {
-        let o = grade_run_with(client, r, scope_decisive, tag, base_search, touched);
-        if o.unreadable || o.blocking || o.scope == Scope::Complete || (landing && o.scope == Scope::Landing) {
+    for r in &newest {
+        // An unfinished manual dispatch is passed over while an older, finished run of the commit is green: it says nothing yet, and the
+        // finished one is the evidence (run 11651, a manual full run of f6d835f0d, hid its green landing run 11644 while it ran). An
+        // unfinished push keeps deciding: it may run precisely because the landing did not cover the commit.
+        if take == Take::LandingBase
+            && r.event == "workflow_dispatch"
+            && !r.finished()
+            && runs.iter().any(|o| o.id < r.id && o.finished() && o.conclusion == "success")
+        {
+            partial.push(format!(
+                "{} (a dispatch still {}: passed over while an older run of the commit is green)",
+                r.id, r.status
+            ));
+            continue;
+        }
+        let o = grade_run_with(client, r, tag, take == Take::CompleteBase, touched);
+        let landing_decides = o.scope == Scope::Landing
+            && match take {
+                Take::Landing => true,
+                Take::LandingBase => landing_role(r),
+                Take::Complete | Take::CompleteBase => false,
+            };
+        if o.unreadable || o.blocking || o.scope == Scope::Complete {
+            return Some(CommitOutcome {
+                run: r.id,
+                outcome: o,
+                partial,
+            });
+        }
+        if landing_decides {
+            // A finished red complete run of the commit that ended after this landing run started stays decisive: run ids order the starts,
+            // not the ends (a manual full run, then a narrow push that went green, then the full run ending red). Only the failed ones are
+            // graded; a complete run newer than this one has already decided above.
+            for older in newest.iter().filter(|o| o.id < r.id && o.finished() && o.conclusion == "failure") {
+                let red = grade_run_with(client, older, tag, false, touched);
+                if red.scope == Scope::Complete && matches!(red.result, GradedResult::Red(_)) {
+                    return Some(CommitOutcome {
+                        run: older.id,
+                        outcome: red,
+                        partial,
+                    });
+                }
+            }
             return Some(CommitOutcome {
                 run: r.id,
                 outcome: o,
@@ -893,9 +942,95 @@ pub struct Base {
     pub outcome: Outcome,
 }
 
+impl Base {
+    /// What the base rests on: a complete run, or the landing run of a change that ran everything its own diff needed (decision 884).
+    pub fn kind(&self) -> BaseKind {
+        if self.outcome.scope == Scope::Landing {
+            BaseKind::Landing
+        } else {
+            BaseKind::Complete
+        }
+    }
+}
+
+/// What a [`Base`] rests on, in the words of the plan log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseKind {
+    /// A run that covered everything a push to main does for its tree.
+    Complete,
+    /// A green landing run that ran everything its own change needed (some projects their smoke set): never complete, never for a tag,
+    /// a release or the nightly's judgement (decision 884 of 2026-12-22).
+    Landing,
+}
+
+impl BaseKind {
+    /// The words the plan and the dispatch log use.
+    pub fn words(self) -> &'static str {
+        match self {
+            BaseKind::Complete => "a complete green ci run on main",
+            BaseKind::Landing => "a green landing run of its own diff on main",
+        }
+    }
+}
+
+/// A commit of main the base search passed over, and why: what makes the base older than main's tip (decision 884).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The commit main was at.
+    pub sha: String,
+    /// What its runs said (the deciding run and its outcome, or that it has none).
+    pub why: String,
+}
+
+/// What a base search found, and every landing it passed over on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseSearch {
+    /// The newest commit a run accepts.
+    pub base: Option<Base>,
+    /// The commits main was at (landings: the push runs of main name them) that are newer than `base` and were refused, newest first.
+    pub refused: Vec<Refusal>,
+}
+
+/// What every stale-base warning starts with ([`BaseSearch::stale_warning`]): `./dev land` finds the line in a dispatch's output by it.
+pub const STALE_BASE_MARK: &str = "::warning::the landing base is ";
+
+impl BaseSearch {
+    /// One `::warning::` when the base is not main's newest commit: how many landings old it is, why each newer one was refused and the
+    /// next step. `None` when the base is main's newest commit (or none was asked). Printed by the plan and the dispatch, never decided on.
+    pub fn stale_warning(&self) -> Option<String> {
+        let n = self.refused.len();
+        if n == 0 {
+            return None;
+        }
+        let shown = self
+            .refused
+            .iter()
+            .take(5)
+            .map(|r| format!("{}: {}", crate::git::short(&r.sha), r.why))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let more = if n > 5 { format!("; and {} more", n - 5) } else { String::new() };
+        let from = match &self.base {
+            Some(b) => format!("the base {} ({}, run {})", crate::git::short(&b.sha), b.kind().words(), b.run),
+            None => "no base at all (the run tests everything)".to_string(),
+        };
+        Some(format!(
+            "{STALE_BASE_MARK}{n} landing{} old: {from}; refused newer commits of main: {shown}{more}. The diff and the jobs \
+             of every landing grow until the base moves. Next step: read the first refused run named above, and if its refusal is a \
+             fault (a missing scope line, an unreadable log, a wrong role), fix that; if it is a red or partial run, land a green one",
+            if n == 1 { "" } else { "s" },
+        ))
+    }
+}
+
 /// The runs of one workflow, by the commit they tested: the run list read once (up to [`MAX_PAGES`] pages, all branches and events),
 /// so a search matches runs to commits in memory and never asks the server per commit.
-pub struct Runs(BTreeMap<String, Vec<RunInfo>>);
+pub struct Runs(
+    BTreeMap<String, Vec<RunInfo>>,
+    /// What the landing search decided about a commit, kept for the length of this run list (one search, its measures and the checks of the
+    /// bases it takes): the existing grader answers each commit once, whoever asks ([`decide_landing`]).
+    std::cell::RefCell<BTreeMap<String, Option<CommitOutcome>>>,
+);
 
 impl Runs {
     /// Reads the list.
@@ -930,7 +1065,7 @@ impl Runs {
                 break;
             }
         }
-        Ok(Runs(by_sha))
+        Ok(Runs(by_sha, Default::default()))
     }
 
     /// The commits main has been at, newest first: those of push runs on main (a train lands by fast-forward, so each landing is one push
@@ -951,15 +1086,6 @@ impl Runs {
             .map(|(_, sha)| sha.to_string())
             .collect()
     }
-
-    /// The commit main was at before `sha` landed, or is at now when `sha` has not landed: read from main's own push runs
-    /// ([`Runs::main_tips`]), which the server writes when main moves, so a branch's author cannot name another. A commit pushed to main
-    /// with no run of the workflow is not in the list: the one before it is taken, whose diff to `sha` holds that commit's change too.
-    pub fn main_before(&self, sha: &str) -> Option<String> {
-        let mut tips = self.main_tips();
-        let before = tips.iter().position(|t| t == sha).map_or(0, |landed| landed + 1);
-        (before < tips.len()).then(|| tips.swap_remove(before))
-    }
 }
 
 /// The last first-parent commit (`first_parent`: newest first, the asking commit itself left out) whose outcome is complete and green
@@ -969,10 +1095,9 @@ pub fn find_base(
     client: &mut Client,
     workflow: &str,
     first_parent: &[String],
-    scope_decisive: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Result<Option<Base>, String> {
-    find_base_for(client, workflow, first_parent, scope_decisive, false, touched)
+    find_base_for(client, workflow, first_parent, false, touched)
 }
 
 /// [`find_base`] with the tag rule given (`tag`): a commit counts only when a run of it is complete on every OS and green without fix
@@ -981,19 +1106,11 @@ pub fn find_base_for(
     client: &mut Client,
     workflow: &str,
     first_parent: &[String],
-    scope_decisive: bool,
     tag: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Result<Option<Base>, String> {
     let runs = Runs::read(client, workflow)?;
-    Ok(find_base_in_for(
-        client,
-        &runs,
-        first_parent,
-        scope_decisive,
-        tag,
-        &mut |c, _, s| touched(c, s),
-    ))
+    Ok(find_base_in_for(client, &runs, first_parent, tag, &mut |c, _, s| touched(c, s)))
 }
 
 /// [`find_base`] over runs already read; `touched` is given them too, so a measure of what a change touched searches the same list
@@ -1002,10 +1119,9 @@ pub fn find_base_in(
     client: &mut Client,
     runs: &Runs,
     first_parent: &[String],
-    scope_decisive: bool,
     touched: &mut dyn FnMut(&mut Client, &Runs, &str) -> Option<Touched>,
 ) -> Option<Base> {
-    find_base_in_for(client, runs, first_parent, scope_decisive, false, touched)
+    find_base_in_for(client, runs, first_parent, false, touched)
 }
 
 /// [`find_base_in`] with the tag rule given (see [`find_base_for`]).
@@ -1013,26 +1129,204 @@ fn find_base_in_for(
     client: &mut Client,
     runs: &Runs,
     first_parent: &[String],
-    scope_decisive: bool,
     tag: bool,
     touched: &mut dyn FnMut(&mut Client, &Runs, &str) -> Option<Touched>,
 ) -> Option<Base> {
+    complete_search(client, runs, first_parent, tag, touched).base
+}
+
+/// The search of a complete run only (what a tag, a release, the nightly and the verdict's hint read), with what it passed over.
+pub(crate) fn complete_search(
+    client: &mut Client,
+    runs: &Runs,
+    first_parent: &[String],
+    tag: bool,
+    touched: &mut dyn FnMut(&mut Client, &Runs, &str) -> Option<Touched>,
+) -> BaseSearch {
+    let take = Take::CompleteBase;
+    let mut decide = |c: &mut Client, sha: &str| {
+        let refs: Vec<&RunInfo> = runs.0.get(sha)?.iter().collect();
+        commit_outcome_in(c, &refs, tag, take, &mut |c| touched(c, runs, sha))
+    };
+    search_base(client, runs, first_parent, tag, take, &mut decide)
+}
+
+/// The base of a landing or of a push to main (decision 884 of 2026-12-22): the newest commit of `first_parent` (newest first) whose
+/// run is complete, or is the green landing run of a change that ran everything its own diff needed, with or without fix items. This
+/// is the only search that takes a landing run, and only the landing dispatch, the push's plan and the push's reuse call it
+/// (`tests/it/landing_base_single_reader.rs`): a tag, a release, the nightly and the verdict's hint stay on [`find_base_in`], which
+/// takes complete runs only. What a smoke set left out is not lost: the nightly plans the whole tree, so it runs it. A base nothing
+/// proves (no run, an unreadable scope line, a rerun, an `os` part, a run of another role, a red or unfinished one) is passed over to
+/// the next older commit, never to a wider pass (ER-33); [`BaseSearch::refused`] names each such landing. Each commit is decided once
+/// for the length of `runs` ([`decide_landing`]).
+pub fn find_landing_base_in(
+    client: &mut Client,
+    runs: &Runs,
+    first_parent: &[String],
+    touched: &mut dyn FnMut(&mut Client, &Runs, &str) -> Option<Touched>,
+) -> BaseSearch {
+    let mut decide = |c: &mut Client, sha: &str| decide_landing(c, runs, sha, &mut |c| touched(c, runs, sha));
+    search_base(client, runs, first_parent, false, Take::LandingBase, &mut decide)
+}
+
+/// The decision about commit `sha` for a landing's base: the existing grader's answer over the commit's runs, made once per `runs` and
+/// kept (the search, the measure of what a candidate touched and the check of a base all ask here, so a commit is graded once however
+/// many of them rest on it). `None`: no run of the workflow names the commit.
+fn decide_landing(
+    client: &mut Client,
+    runs: &Runs,
+    sha: &str,
+    touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
+) -> Option<CommitOutcome> {
+    let key = sha.to_string();
+    if let Some(known) = runs.1.borrow().get(&key) {
+        return known.clone();
+    }
+    let refs: Vec<&RunInfo> = runs.0.get(sha)?.iter().collect();
+    // The borrow is not held while grading: the measure of a candidate asks for the decisions of the commits below it. A commit asked
+    // again while it is being decided (a line that holds the commit itself) is answered "no run", so the search passes it over and ends.
+    runs.1.borrow_mut().insert(key.clone(), None);
+    let decided = commit_outcome_in(client, &refs, false, Take::LandingBase, touched);
+    runs.1.borrow_mut().insert(key, decided.clone());
+    decided
+}
+
+/// [`find_landing_base_in`] with the measure of what a candidate touched that every landing reader takes ([`touched_by_landing`], decision
+/// 863): the candidate's own diff, so a FLAKY test of an earlier landing in code this one does not reach is not held against it.
+pub fn find_landing_base_over(client: &mut Client, runs: &Runs, root: &std::path::Path, first_parent: &[String]) -> BaseSearch {
+    find_landing_base_with(client, runs, &Checkout { root, runs }, first_parent)
+}
+
+/// [`find_landing_base_over`] over any [`LandingRepo`] (a test gives its own).
+fn find_landing_base_with(client: &mut Client, runs: &Runs, repo: &dyn LandingRepo, first_parent: &[String]) -> BaseSearch {
+    find_landing_base_in(client, runs, first_parent, &mut |c, runs, s| touched_by_landing(c, runs, repo, s))
+}
+
+/// The one search: `take` says which runs may decide a commit and `decide` makes the decision of one commit (`None`: no run names it).
+/// A landing base also has to stand: the commit its run was diffed from is decided by the same `decide` and must itself be a base now
+/// (a run of it turned red since, or it was never main's), and a landing run that names no base proves nothing about what it rests on.
+fn search_base(
+    client: &mut Client,
+    runs: &Runs,
+    first_parent: &[String],
+    tag: bool,
+    take: Take,
+    decide: &mut dyn FnMut(&mut Client, &str) -> Option<CommitOutcome>,
+) -> BaseSearch {
+    let landings: BTreeSet<String> = runs.main_tips().into_iter().collect();
+    let mut refused = Vec::new();
     for sha in first_parent.iter().take(MAX_COMMITS) {
-        let Some(of_sha) = runs.0.get(sha) else { continue };
-        let refs: Vec<&RunInfo> = of_sha.iter().collect();
-        let mut t = |c: &mut Client| touched(c, runs, sha);
-        if let Some(CommitOutcome { run, outcome, .. }) = commit_outcome_in(client, &refs, scope_decisive, tag, false, true, &mut t)
-            && outcome.is_base()
-            && (!tag || outcome.result == GradedResult::Green)
-        {
-            return Some(Base {
-                sha: sha.clone(),
-                run,
-                outcome,
-            });
+        let Some(d) = decide(client, sha) else { continue };
+        let why = if !accepted(take, &d.outcome) || (tag && d.outcome.result != GradedResult::Green) {
+            Some(refusal_why(&d))
+        } else if take == Take::LandingBase {
+            standing(client, take, &landings, sha, &d, decide)
+        } else {
+            None
+        };
+        match why {
+            None => {
+                let base = Base {
+                    sha: sha.clone(),
+                    run: d.run,
+                    outcome: d.outcome,
+                };
+                return BaseSearch { base: Some(base), refused };
+            }
+            Some(why) if landings.contains(sha) => refused.push(Refusal { sha: sha.clone(), why }),
+            Some(_) => {}
         }
     }
-    None
+    BaseSearch { base: None, refused }
+}
+
+/// Why the run that decided `sha` (`d`) does not stand as the base of a landing (`None`: it does). A landing run (narrowed) must be of a
+/// commit main was at and must name the commit it was diffed from; any run that was diffed from a commit (a complete one as well) rests on
+/// it, and that commit, decided by the same `decide`, must be a base now. A base outside the run list is not known bad: the landing was
+/// planned from it when it was graded.
+fn standing(
+    client: &mut Client,
+    take: Take,
+    landings: &BTreeSet<String>,
+    sha: &str,
+    d: &CommitOutcome,
+    decide: &mut dyn FnMut(&mut Client, &str) -> Option<CommitOutcome>,
+) -> Option<String> {
+    let landing = d.outcome.scope == Scope::Landing;
+    if landing && !landings.contains(sha) {
+        return Some("main was never at it (no push of main names it)".to_string());
+    }
+    let Some(from) = d.outcome.landing_base.as_deref() else {
+        return landing.then(|| "its landing run names no base it was diffed from".to_string());
+    };
+    let below = decide(client, from)?;
+    (!accepted(take, &below.outcome)).then(|| {
+        format!(
+            "its run was diffed from {}, which is no base now: {}",
+            crate::git::short(from),
+            refusal_why(&below)
+        )
+    })
+}
+
+/// What the last look at a landing's base found ([`base_standing`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The base is still a base, or no run of it is listed (the landing was planned from it when it was graded).
+    Stands,
+    /// The base is no base now, and why.
+    Refused(String),
+    /// The base could not be looked at: its runs cannot be listed, or its decision cannot be read (ER-33: never a pass, never a red).
+    NotMeasured(String),
+}
+
+/// Whether `from`, the commit a landing run was diffed from, is still a base: the decision the base search makes of it, asked once for the
+/// verdict that lets the landing go.
+pub fn base_standing(client: &mut Client, workflow: &str, from: &str, touched: &mut dyn FnMut(&mut Client) -> Option<Touched>) -> Standing {
+    let page = match client.runs_page_where(1, &format!("head_sha={from}")) {
+        Ok(p) => p,
+        Err(e) => return Standing::NotMeasured(format!("the runs of {} could not be listed ({e})", crate::git::short(from))),
+    };
+    let refs: Vec<&RunInfo> = page
+        .runs
+        .iter()
+        .filter(|r| r.head_sha == from && workflow_file(&r.path) == workflow)
+        .collect();
+    let Some(below) = commit_outcome_in(client, &refs, false, Take::LandingBase, touched) else {
+        return Standing::Stands;
+    };
+    if below.outcome.unreadable || matches!(below.outcome.result, GradedResult::NotMeasured(_)) {
+        return Standing::NotMeasured(refusal_why(&below));
+    }
+    if accepted(Take::LandingBase, &below.outcome) {
+        Standing::Stands
+    } else {
+        Standing::Refused(refusal_why(&below))
+    }
+}
+
+/// Whether the search of `take` accepts this outcome as a base.
+fn accepted(take: Take, o: &Outcome) -> bool {
+    match take {
+        Take::LandingBase => o.lands(),
+        Take::Complete | Take::CompleteBase | Take::Landing => o.is_base(),
+    }
+}
+
+/// Why a commit's runs gave no base, in a few words (the deciding run, and what it was).
+fn refusal_why(d: &CommitOutcome) -> String {
+    // Every run passed over says why (a landing run's own scope note names the smoke set); the deciding one is among them when none was
+    // accepted.
+    if d.partial.iter().any(|p| p.starts_with(&format!("{} ", d.run))) {
+        return format!("runs {}", d.partial.join("; "));
+    }
+    let what = match &d.outcome.result {
+        GradedResult::Red(w) => format!("red ({w})"),
+        GradedResult::NotMeasured(w) => format!("not measured ({w})"),
+        GradedResult::Green | GradedResult::GreenWithFixItems(_) if d.outcome.note.is_empty() => "green but not accepted".into(),
+        GradedResult::Green | GradedResult::GreenWithFixItems(_) => format!("green but {}", d.outcome.note),
+    };
+    format!("run {}: {what}", d.run)
 }
 
 /// What the change since the last good commit touched (ADR 0117 WP-4): the plan from the base the one definition of green finds in
@@ -1045,12 +1339,11 @@ pub fn touched_since_base(
     runs: &Runs,
     first_parent: &[String],
     sha: &str,
-    scope_decisive: bool,
     plan_of: &mut dyn FnMut(&str, &str) -> Option<Touched>,
 ) -> Option<Touched> {
     // The candidates are graded without touched targets, so a commit with a FLAKY is not a base here (no recursion): the range only
     // grows, and a larger range reaches more, which is the safe side.
-    match find_base_in(client, runs, first_parent, scope_decisive, &mut |_, _, _| None) {
+    match find_base_in(client, runs, first_parent, &mut |_, _, _| None) {
         None => Some(Touched {
             all: true,
             ..Touched::default()
@@ -1070,103 +1363,56 @@ pub trait LandingRepo {
     fn plan(&self, base: &str, head: &str) -> Option<Touched>;
 }
 
-/// How many landings in a row that were green with fix items [`touched_by_landing`] follows: each one's FLAKY tests are graded on its
-/// own diff, from the landing before it. One further back is graded without what it touched, so a FLAKY test there makes it no base.
-pub const LANDING_LEVELS: usize = 4;
-
-/// What the change being landed touched (decision 863 of 2026-12-22; ER-12: a FLAKY test blocks only a change that reaches it): the
-/// diff of `sha` from the commit main was at before it ([`Runs::main_before`]), when that commit had its own green landing run, one
-/// that `sha` could land on ([`Outcome::lands`]: green, or green with fix items). Every landing reader takes this one measure.
+/// What the change being landed touched (decision 863 of 2026-12-22; ER-12: a FLAKY test blocks only a change that reaches it): the diff
+/// of `sha` from the base a landing takes ([`find_landing_base_with`], the search of the planner and the dispatch: the landing ran that
+/// diff). A FLAKY candidate of that search is measured the same way, through the same decisions ([`decide_landing`]), so each commit is
+/// graded once for the length of `runs` however deep the landings go. Every landing reader takes this one measure.
 ///
-/// Fail closed: with no such commit, one that is no ancestor of `sha`, one whose newest deciding run is red, unfinished or cannot be
-/// read, or a diff that cannot be planned, it is [`touched_since_base`], main's last complete green commit: a wider range, which holds
-/// this one. The run's own `landing_base` is not asked: it is an input of the dispatch, and it names that last complete commit.
-///
-/// [`Touched::measured`] says which commit was used and why.
-pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRepo, sha: &str, scope_decisive: bool) -> Option<Touched> {
-    let mut m = LandingMeasure {
-        runs,
-        repo,
-        scope_decisive,
-        wide_below: true,
-    };
-    let why = match m.own(client, sha, LANDING_LEVELS) {
-        Ok(t) => return Some(t),
-        Err(why) => why,
-    };
-    m.wide(client, sha, &why)
-}
-
-/// One measure of a landing's change ([`touched_by_landing`]).
-struct LandingMeasure<'a> {
-    runs: &'a Runs,
-    repo: &'a dyn LandingRepo,
-    scope_decisive: bool,
-    /// Whether the wide base may still be searched for a landing below the asked one: once, whatever the number of landings (rule 85).
-    wide_below: bool,
-}
-
-impl LandingMeasure<'_> {
-    /// The diff from main's commit before `sha`, or why it cannot be the measure.
-    fn own(&mut self, client: &mut Client, sha: &str, levels: usize) -> Result<Touched, String> {
-        let runs = self.runs;
-        let base = runs.main_before(sha).ok_or("the run list names no commit main was at before it")?;
-        let named = format!("main's commit {}, which it lands on,", crate::git::short(&base));
-        if !self.repo.is_ancestor(&base, sha) {
-            return Err(format!("{named} is not an ancestor of it"));
+/// Fail closed: with no base (none of the commits below `sha` is one), or one that is no ancestor of `sha`, every target counts as
+/// reached; a diff that cannot be planned is not measured. [`Touched::measured`] says which commit was used and why.
+pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRepo, sha: &str) -> Option<Touched> {
+    let found = find_landing_base_with(client, runs, repo, &repo.line(sha));
+    let refused = |found: &BaseSearch| {
+        let shown: Vec<String> = found
+            .refused
+            .iter()
+            .take(3)
+            .map(|r| format!("{}: {}", crate::git::short(&r.sha), r.why))
+            .collect();
+        if shown.is_empty() {
+            String::new()
+        } else {
+            format!("; newer commits of main refused as the base: {}", shown.join("; "))
         }
-        let of_base: Vec<&RunInfo> = runs.0.get(&base).into_iter().flatten().collect();
-        let scope = self.scope_decisive;
-        let graded = commit_outcome_in(client, &of_base, scope, false, true, false, &mut |c| self.below(c, &base, levels));
-        let Some(CommitOutcome { run, outcome, .. }) = graded else {
-            return Err(format!("{named} has no run"));
-        };
-        if !outcome.lands() {
-            let found = match &outcome.result {
-                GradedResult::Red(why) => format!("red: {why}"),
-                GradedResult::NotMeasured(why) => format!("not measured: {why}"),
-                GradedResult::Green | GradedResult::GreenWithFixItems(_) => format!("only partial: {}", outcome.note),
-            };
-            return Err(format!("{named} has no green landing run (run {run} is {found})"));
-        }
-        let mut t = self
-            .repo
-            .plan(&base, sha)
-            .ok_or_else(|| format!("the diff from {named} cannot be planned"))?;
-        t.measured = format!("the change is measured from {named} because its landing run {run} was green");
-        Ok(t)
-    }
-
-    /// What the landing of `sha`, a commit of main below the asked one, touched: the measure its own landing verdict takes, within the
-    /// bounds of one question. `None` past them: a FLAKY test there is not measured, so that commit is no base.
-    fn below(&mut self, client: &mut Client, sha: &str, levels: usize) -> Option<Touched> {
-        notice(&format!(
-            "landing base: main's commit {} has a FLAKY test; grading it on its own diff",
-            crate::git::short(sha)
+    };
+    let unbounded = |why: String| {
+        Some(Touched {
+            all: true,
+            measured: format!("the change cannot be bounded: {why}"),
+            ..Touched::default()
+        })
+    };
+    let Some(Base { sha: base, run, .. }) = found.base.clone() else {
+        return unbounded(format!("no commit of main below it is a base{}", refused(&found)));
+    };
+    if !repo.is_ancestor(&base, sha) {
+        return unbounded(format!(
+            "main's commit {}, the base a landing takes, is not an ancestor of it",
+            crate::git::short(&base)
         ));
-        let why = match self.own(client, sha, levels.checked_sub(1)?) {
-            Ok(t) => return Some(t),
-            Err(why) => why,
-        };
-        if !std::mem::take(&mut self.wide_below) {
-            return None;
-        }
-        self.wide(client, sha, &why)
     }
-
-    /// The diff from main's last complete green commit, because of `why`.
-    fn wide(&self, client: &mut Client, sha: &str, why: &str) -> Option<Touched> {
-        let mut from = None;
-        let mut t = touched_since_base(client, self.runs, &self.repo.line(sha), sha, self.scope_decisive, &mut |b, h| {
-            from = Some(crate::git::short(b).to_string());
-            self.repo.plan(b, h)
-        })?;
-        t.measured = match from {
-            Some(b) => format!("the change is measured from main's last complete green commit {b}, because {why}"),
-            None => format!("the change cannot be bounded: no complete green commit of main was found, and {why}"),
-        };
-        Some(t)
-    }
+    let Some(mut t) = repo.plan(&base, sha) else {
+        return unbounded(format!(
+            "the diff from main's commit {}, the base a landing takes, cannot be planned",
+            crate::git::short(&base)
+        ));
+    };
+    t.measured = format!(
+        "the change is measured from main's commit {}, the base a landing takes, because its landing run {run} was green{}",
+        crate::git::short(&base),
+        refused(&found)
+    );
+    Some(t)
 }
 
 /// The first-parent commits before `sha`, newest first, at most [`MAX_COMMITS`] (`git rev-list --first-parent`); empty when git cannot
@@ -1286,7 +1532,7 @@ pub fn plan_touched_range(root: &std::path::Path, base: &str, head: &str) -> Opt
 
 /// THE candidate bases of a commit's readers (ER-21, ER-44): main's own line below `sha` (the tips main has been at that are ancestors,
 /// newest push run first, then the first-parent line; every ancestor is searched, never the newest N). The push's reuse, the planner,
-/// a landing dispatch, the measure of what a commit touched and the verdict's "last fully tested commit" hint all read the base from
+/// a landing dispatch, the measure of what a commit touched and the verdict's "last commit of main with a complete green run" hint all read the base from
 /// this one line, so they name the same commit (run 9150: 62049e300 here and 3258361e7 for the landing, and the hint said 62049e300).
 /// A push's reuse and planner add the push's `before` through [`main_line`]; this form has none.
 pub fn candidate_line(root: &std::path::Path, sha: &str, runs: &Runs) -> Vec<String> {
@@ -1304,14 +1550,7 @@ pub fn candidate_line_of(client: &mut Client, workflow: &str, root: &std::path::
 /// first-parent history of `root`, planned by [`plan_touched_range`]; with no good base, everything counts as reached, and a range
 /// that cannot be planned is `None` (not measured). `runs` is the list the caller already read (the planner's base search); without
 /// it the list is read here, once.
-pub fn touched_in(
-    client: &mut Client,
-    workflow: &str,
-    root: &std::path::Path,
-    sha: &str,
-    scope_decisive: bool,
-    runs: Option<&Runs>,
-) -> Option<Touched> {
+pub fn touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str, runs: Option<&Runs>) -> Option<Touched> {
     let own;
     let runs = match runs {
         Some(r) => r,
@@ -1321,9 +1560,7 @@ pub fn touched_in(
         }
     };
     let first_parent = candidate_line(root, sha, runs);
-    touched_since_base(client, runs, &first_parent, sha, scope_decisive, &mut |b, h| {
-        plan_touched_range(root, b, h)
-    })
+    touched_since_base(client, runs, &first_parent, sha, &mut |b, h| plan_touched_range(root, b, h))
 }
 
 /// The [`LandingRepo`] of a checkout, over the runs already read.
@@ -1346,9 +1583,14 @@ impl LandingRepo for Checkout<'_> {
 
 /// The touched reader of every landing verdict (`ci verdict --landing`, `./dev land`, `ci landing-held`, `ci fix-items`, the queue, a
 /// push's reuse): [`touched_by_landing`] over the checkout at `root`. Every other reader keeps [`touched_in`].
-pub fn landing_touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str, scope_decisive: bool) -> Option<Touched> {
+pub fn landing_touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str) -> Option<Touched> {
     let runs = Runs::read(client, workflow).ok()?;
-    touched_by_landing(client, &runs, &Checkout { root, runs: &runs }, sha, scope_decisive)
+    landing_touched_with(client, &runs, root, sha)
+}
+
+/// [`landing_touched_in`] over a run list already read, so a reader that measures many commits keeps one memo of decisions for all of them.
+pub fn landing_touched_with(client: &mut Client, runs: &Runs, root: &std::path::Path, sha: &str) -> Option<Touched> {
+    touched_by_landing(client, runs, &Checkout { root, runs }, sha)
 }
 
 #[cfg(test)]

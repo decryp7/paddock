@@ -30,11 +30,15 @@ mod unix_peer;
 #[cfg(unix)]
 use unix as sys;
 #[cfg(windows)]
+mod pipe_name;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod windows_peer;
 #[cfg(windows)]
 use self::windows as sys;
+#[cfg(windows)]
+pub use pipe_name::PipeName;
 
 /// Who may open an endpoint: the file mode of a Unix socket, the access list (SDDL) of a Windows pipe. Each OS reads its
 /// own half.
@@ -79,6 +83,22 @@ impl Access {
             mode: 0o666,
             sddl: "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;IU)(D;;GA;;;NU)".into(),
         }
+    }
+}
+
+/// How long a client that is refused asks again: far longer than a server needs to claim a pipe's name.
+const CLAIM_MOMENT: Duration = Duration::from_millis(250);
+
+/// Whether a client that got `error` when it opened a Windows pipe, `waited` after its first try, should ask again: every instance
+/// is taken (`ERROR_PIPE_BUSY`), or it was refused (`ERROR_ACCESS_DENIED`) while the server may still be claiming the name
+/// (`PipeName::claim`). A client that may never open the pipe learns it after 250 ms.
+pub fn ask_again(error: &io::Error, waited: Duration) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_PIPE_BUSY: i32 = 231;
+    match error.raw_os_error() {
+        Some(ERROR_PIPE_BUSY) => true,
+        Some(ERROR_ACCESS_DENIED) => waited < CLAIM_MOMENT,
+        _ => false,
     }
 }
 

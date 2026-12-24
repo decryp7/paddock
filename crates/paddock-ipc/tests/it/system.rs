@@ -6,6 +6,7 @@ use paddock_ipc::identity::PeerSource;
 use paddock_ipc::{AccountId, Untrusted};
 use paddock_testkit::HANG_GUARD;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::time::Duration;
 
 #[test]
@@ -157,6 +158,7 @@ fn a_socket_in_a_folder_the_service_does_not_own_is_not_trusted() {
         );
         assert!(e.to_string().contains("not by the service's account"));
     }
+    // clock: expires — no client ever connects to the listener
     assert!(
         listener.accept(Duration::from_millis(20)).is_err(),
         "nothing connected"
@@ -239,12 +241,7 @@ fn a_pipe_not_owned_by_system_is_refused_before_anything_is_sent() {
     // The test's own account creates the pipe, so it owns it: the same thing a squatter's pipe looks like.
     let mut squatter = Listener::bind().unwrap();
     let name = squatter.name().to_string();
-    let t = std::thread::spawn(move || {
-        squatter
-            .accept(Duration::from_secs(2))
-            .err()
-            .map(|e| e.kind())
-    });
+    let t = std::thread::spawn(move || squatter.accept(HANG_GUARD).err().map(|e| e.kind()));
     match Stream::connect_system(&name, HANG_GUARD) {
         Err(e) => assert!(
             matches!(&e, SystemConnectError::Untrusted(Untrusted::PipeOwner { owner }) if owner != "S-1-5-18"),

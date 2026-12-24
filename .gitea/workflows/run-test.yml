@@ -6,9 +6,6 @@
 # printed by `./dev ci nextest-args` from the workspace's contract, as for CI's leg of the workspace (ER-62). The workspace's `ci` profile
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
-# With `app`, `spec` and `project` it repeats one browser test of an app instead (`./dev ci run-test --app dyno --spec e2e/flows.spec.ts:743
-# --project webkit --repeat 100 ..`), on Linux only: Playwright's browsers come with the CI image. The steps with `inputs.app` in their
-# condition are that mode's; `./dev ci browser-repeat` runs the app's own end-to-end commands (tools/paddock-dev/src/ci_runs/run_test/browser.rs).
 name: run-test
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
@@ -22,29 +19,17 @@ on:
         type: choice
         options: [linux, macos, windows]
       workspace:
-        description: "The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>). Empty for a browser test."
+        description: "The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)."
         required: false
         default: ""
       filter:
-        description: "The nextest filterset of the test(s), for example test(=module::tests::name). Empty for a browser test."
+        description: "The nextest filterset of the test(s), for example test(=module::tests::name)."
         required: false
         default: ""
       stress:
-        description: "How many times nextest runs the selection (--stress-count), 1 to 1000; a browser test 1 to 200."
+        description: "How many times nextest runs the selection (--stress-count), 1 to 1000."
         required: true
         default: "3"
-      app:
-        description: "A browser test instead: the app (its folder under apps/) with the Playwright config. Linux only."
-        required: false
-        default: ""
-      spec:
-        description: "The browser test's file, relative to apps/<app>/app, and line, for example e2e/flows.spec.ts:743."
-        required: false
-        default: ""
-      project:
-        description: "The browser test's Playwright project, for example webkit."
-        required: false
-        default: ""
       dispatch_id:
         description: "Set by ./dev ci run-test: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
@@ -87,9 +72,6 @@ jobs:
       WORKSPACE: ${{ inputs.workspace }}
       FILTER: ${{ inputs.filter }}
       STRESS: ${{ inputs.stress }}
-      APP: ${{ inputs.app }}
-      SPEC: ${{ inputs.spec }}
-      PROJECT: ${{ inputs.project }}
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders as a partial clone; the kept-clone step below brings
       # the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
@@ -113,12 +95,10 @@ jobs:
             docs/benchmarks
           filter: blob:none
 
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
 
       # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
       - name: Check the inputs
@@ -126,20 +106,6 @@ jobs:
         env:
           OS: ${{ inputs.os }}
         run: |
-          if [ -n "$APP$SPEC$PROJECT" ]; then
-            if [ -n "$WORKSPACE$FILTER" ]; then echo "::error::a browser test takes no workspace and no filter. Next: leave them empty, or leave app, spec and project empty"; exit 1; fi
-            if [ "$OS" != linux ]; then echo "::error::a browser test runs on linux only (the CI image holds Playwright's browsers), not '$OS'. Next: pass os linux"; exit 1; fi
-            case "$APP" in ''|[.-]*|*[!A-Za-z0-9._-]*) echo "::error::app '$APP' is not a folder name under apps/. Next: pass e.g. dyno"; exit 1;; esac
-            case "$PROJECT" in ''|[.-]*|*[!A-Za-z0-9._-]*) echo "::error::project '$PROJECT' is not a Playwright project name. Next: pass e.g. webkit"; exit 1;; esac
-            case "${SPEC%:*}" in ''|/*|[.-]*|*/[./-]*|*[!A-Za-z0-9._/-]*) echo "::error::spec '$SPEC' is not a test file and its line. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
-            # The ending by itself: the planner reads a pattern of file endings here as scripts this step runs (tree.rs, the graph_ tests).
-            ending="${SPEC%:*}"; ending="${ending##*.}"
-            case "$ending" in ts|js|mjs) ;; *) echo "::error::spec '$SPEC' names no .ts, .js or .mjs file. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
-            case "${SPEC##*:}" in ''|0*|*[!0-9]*) echo "::error::spec '$SPEC' names no line. Next: pass e.g. e2e/flows.spec.ts:743"; exit 1;; esac
-            case "$STRESS" in ''|0*|*[!0-9]*|????*) echo "::error::stress must be a whole number from 1 to 200 for a browser test, got '$STRESS'"; exit 1;; esac
-            if [ "$STRESS" -gt 200 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 200 for a browser test"; exit 1; fi
-            exit 0
-          fi
           case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
           case "$STRESS" in ''|*[!0-9]*) echo "::error::stress must be a whole number, got '$STRESS'. Next: pass 1 to 1000"; exit 1;; esac
           if [ "$STRESS" -lt 1 ] || [ "$STRESS" -gt 1000 ]; then echo "::error::stress $STRESS is out of range. Next: pass 1 to 1000"; exit 1; fi
@@ -166,13 +132,11 @@ jobs:
           profile: lean
 
       - uses: ./.gitea/actions/build-folder
-        if: inputs.app == ''
         with:
           workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
           name: run-test
 
       - uses: ./.gitea/actions/setup-rust
-        if: inputs.app == ''
         env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         with:
@@ -181,27 +145,19 @@ jobs:
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      # A browser run compiles nothing it would share, and runs an app's packages: no shared compile cache and no key of its store.
-      - uses: ./.gitea/actions/setup-rust
-        if: inputs.app != ''
-        env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        with:
-          sccache-backend: local
-
       - uses: ./.gitea/actions/host-tools
 
       # What the full run prepares before its tests (ci.yml's paddock-dev job): paddock-dev's tests read tools/throttle's cargo metadata offline
       # (run 11270 was red without it). The same action in both workflows (ER-22); a test compares them.
       - uses: ./.gitea/actions/fetch-tool-deps
-        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' && inputs.workspace == 'tools/paddock-dev' }}
+        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.workspace == 'tools/paddock-dev' }}
         with:
           root: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)
         id: tests
-        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app == '' }}
+        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
@@ -220,30 +176,6 @@ jobs:
           # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
           env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
 
-      # A browser test: the caches and the install of ci.yml's app legs, then the app's own end-to-end commands with the one test repeated.
-      - uses: ./.gitea/actions/node-caches
-        if: inputs.app != ''
-        with:
-          angular-dir: apps/${{ inputs.app }}/app
-          name: run-test-${{ inputs.app }}
-
-      - name: Install
-        if: inputs.app != ''
-        # The runner puts its cache token into every step; a package's install script has no use for it (`./dev ci browser-repeat` drops it itself).
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci
-
-      - name: Browser test (repeats)
-        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' && inputs.app != '' }}
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: |
-          mkdir -p "$RUNNER_TEMP/run-test-results"
-          echo "::notice::run-test: $STRESS repeats of $SPEC of $APP in $PROJECT on $RUNNER_OS at $(git rev-parse HEAD)"
-          set -o pipefail
-          ./dev ci browser-repeat --app "$APP" --spec "$SPEC" --project "$PROJECT" --repeats "$STRESS" --output "$RUNNER_TEMP/run-test-results/playwright" 2>&1 | tee "$RUNNER_TEMP/run-test-results/playwright.log"
-
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
       # is forbidden here, C-test ci-actions), so the report is looked for there and in the build folder's `nextest/ci`;
@@ -252,7 +184,7 @@ jobs:
       - name: Collect the results
         # Only after the input check passed (a bad `workspace` must not reach a path outside the checkout); a missing report is a warning
         # when the tests step ran (`--expect-report`), never a quiet notice.
-        if: always() && steps.inputs.outcome == 'success' && inputs.app == ''
+        if: always() && steps.inputs.outcome == 'success'
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           TESTS_RAN: ${{ steps.tests.outcome != 'skipped' && 'yes' || '' }}

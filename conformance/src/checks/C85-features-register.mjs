@@ -458,6 +458,7 @@ export default {
   title: 'Every feature has a row with its real-engine test and VM steps (features.toml, report-only)',
   rule: RULE,
   scope: 'apps',
+  // report-only: by design -- ADR 0052's amendment of 2026-11-12: a missing features row reports and never fails a tag
   mode: 'report-only',
   run(ctx) {
     const appDir = ctx.config.appDir;

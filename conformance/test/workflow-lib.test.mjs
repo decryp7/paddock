@@ -1,8 +1,12 @@
 // The workflow reader (lib/workflow.mjs): what it reads, and that an intended edit leaves a field assertion green while a real
 // change turns it red.
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { actionScript, conjuncts, expr, needsOf, parseOutputs, parseYaml, stepsOf, withs } from './lib/workflow.mjs';
+import { bashBeforeGitBash } from '../src/util/windows-bash.mjs';
+import { makeTempDir } from './helpers.mjs';
+import { actionNames, actionScript, conjuncts, expr, needsOf, parseOutputs, parseYaml, stepsOf, withs, workflowFiles } from './lib/workflow.mjs';
 
 const WF = `
 on:
@@ -67,4 +71,20 @@ test('an intended edit keeps a field assertion green; a real change turns it red
   check(WF.replace('needs: [x, y]', 'needs:\n      - y # reordered\n      - x').replace("&& needs.x.result == 'success'", "&& needs.x.result == 'success' && github.actor != 'bot'"));
   assert.throws(() => check(WF.replace('needs: [x, y]', 'needs: [x]')));
   assert.throws(() => check(WF.replace("needs.x.result == 'success'", 'true')));
+});
+
+test('the lists hold both spellings and every folder below, and refuse an action the tests would not read', () => {
+  const root = makeTempDir('workflow-lists');
+  const put = (f) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), 'x: y\n'); };
+  for (const f of ['workflows/a.yml', 'workflows/sub/b.yaml', 'workflows/sub/notes.md', 'actions/one/action.yml', 'actions/one/run.sh', 'actions/group/two/action.yml']) put(`.gitea/${f}`);
+  assert.deepEqual(workflowFiles(root), ['a.yml', 'sub/b.yaml']);
+  assert.deepEqual(actionNames(root), ['group/two', 'one']);
+  put('.gitea/actions/three/action.yaml');
+  assert.throws(() => actionNames(root), /three\/action\.yaml/);
+});
+
+test('a shared action before Git bash is seen in any checkout', () => {
+  const wf = (uses) => `jobs:\n  w:\n    runs-on: windows-latest\n    steps:\n      - uses: ${uses}\n`;
+  for (const uses of ['./.gitea/actions/x', './.paddock/.gitea/actions/x']) assert.equal(bashBeforeGitBash(wf(uses)).length, 1, uses);
+  assert.equal(bashBeforeGitBash(wf('actions/checkout@v4')).length, 0);
 });

@@ -927,7 +927,6 @@ dependencies = [
  "paddock-proc",
  "paddock-throttle",
  "paddock-workspace-hack",
- "serde_json",
 ]
 
 [[package]]
@@ -956,6 +955,7 @@ dependencies = [
 name = "paddock-throttle"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "libc",
  "paddock-env",
  "paddock-proc",

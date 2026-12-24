@@ -1,5 +1,6 @@
 # The test-result cache (ADR 0116): a test target whose inputs did not change reuses its pass. Read by one accessor,
-# tools/paddock-dev/src/test_cache/config.rs (ER-42). Review date 2026-12-26 (ER-41): delete the cache if it has caught nothing real.
+# tools/paddock-dev/src/test_cache/config.rs (ER-42). Review date 2027-01-31 (ER-41): delete the cache if it has caught nothing real.
+# Moved from 2026-12-26 by decision 901 of 2026-12-22: the shim comes first and shows what the cache saves.
 
 # Bumping this invalidates every record, in every store: the "clean cache" of Bazel's documentation, as reviewed data (§2).
 epoch = 1
@@ -24,7 +25,7 @@ profile = "ci"
 # (a weakening: it needs the user's approval in that change).
 no_test_cache = ["crate:tools/paddock-dev"]
 
-# The switch (ER-41): reuse is report-only (shadow) until the first two green train runs with zero soundness findings are recorded
+# The switch (ER-41): reuse is report-only (shadow) until the first two green landing runs with zero soundness findings are recorded (the cache stays off meanwhile: decision 901 of 2026-12-22; the count is of landing runs, decision 932 of 2026-12-23)
 # here by run id. In shadow mode every target still runs, and a target whose key matched a record and then failed is a soundness
 # finding that blocks the switch.
 [switch]

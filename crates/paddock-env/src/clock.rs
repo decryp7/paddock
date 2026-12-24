@@ -22,11 +22,6 @@ pub trait Clock: Send + Sync {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
     }
-
-    /// The UTC minute of the day, 0 to 1439 (the quiet window of a nightly is asked in it).
-    fn utc_minute_of_day(&self) -> u32 {
-        u32::try_from(self.unix_secs() % 86_400 / 60).unwrap_or(0)
-    }
 }
 
 /// The real clock: the only place that reads it.
@@ -103,7 +98,11 @@ mod tests {
     #[test]
     fn a_manual_clock_says_what_it_was_set_to_and_moves_only_when_told() {
         let c = ManualClock::at_utc(21, 8);
-        assert_eq!(c.utc_minute_of_day(), 21 * 60 + 8);
+        assert_eq!(
+            c.unix_secs(),
+            21 * 3600 + 8 * 60,
+            "at_utc sets the wall time"
+        );
         let (t0, i0) = (c.system_time(), c.instant());
         assert_eq!(
             (c.system_time(), c.instant()),
@@ -111,21 +110,18 @@ mod tests {
             "it does not move by itself"
         );
         c.advance(Duration::from_secs(90));
-        assert_eq!(c.utc_minute_of_day(), 21 * 60 + 9);
         assert_eq!(c.instant() - i0, Duration::from_secs(90));
-    }
-
-    #[test]
-    fn the_utc_minute_wraps_at_midnight() {
-        let c = ManualClock::at_utc(23, 59);
-        c.advance(Duration::from_secs(60));
-        assert_eq!(c.utc_minute_of_day(), 0);
+        assert_eq!(
+            c.system_time(),
+            t0 + Duration::from_secs(90),
+            "the wall time moves with it"
+        );
+        assert_eq!(c.unix_secs(), 21 * 3600 + 8 * 60 + 90);
     }
 
     #[test]
     fn the_system_clock_is_after_2020_and_a_dyn_clock() {
         let c: &dyn Clock = &SystemClock;
         assert!(c.unix_secs() > 1_577_836_800);
-        assert!(c.utc_minute_of_day() < 1440);
     }
 }

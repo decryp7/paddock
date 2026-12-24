@@ -1,20 +1,23 @@
 //! A whole `run`: home guard, queue, take, load gate, the command, release; every phase timed and logged.
 
-use crate::capture::{self, RunLog};
+use crate::capture::{self, RunLog, Stream};
 use crate::exit::{self, describe_exit, tail_text as tail_of};
 use crate::hang::{HangWatch, Verdict};
+use crate::launch::{By, Observer, Record};
 use crate::lock::{Acquirer, Poll, Request, Throttle};
-use crate::mask::mask_text;
+use crate::log::Field;
+use crate::programs::Id;
+use crate::safe::{Argv, Safe};
 use crate::status::Event;
 use crate::timefmt::clock_text;
 use paddock_proc::queue_stall::StallClock;
 use paddock_proc::{
     ProcessId, RunState, command, kill_tree, lower_priority, run_state, tree_progress,
 };
-use serde_json::json;
 #[cfg(unix)]
 use std::io::IsTerminal;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,6 +45,23 @@ pub struct RunOpts {
 pub type Stop<'a> = &'a (dyn Fn() -> Option<i32> + Sync);
 
 const TAIL_BYTES: usize = 16 * 1024;
+/// What is kept of the errors beyond the shown part, so that a secret that lies across its beginning is still found. As long as
+/// [`crate::mask`] holds back of a line.
+const TAIL_BEFORE: usize = 8 * 1024;
+
+/// The end of what a command wrote as errors, as it may be kept: masked first and cut afterwards. `kept` is the last of it, up to
+/// [`TAIL_BYTES`] and [`TAIL_BEFORE`]: when it is as long as that, it may begin with the rest of a secret, so its first part is only read.
+fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
+    let text = secrets.text(&String::from_utf8_lossy(kept));
+    let was_cut = kept.len() >= TAIL_BYTES + TAIL_BEFORE;
+    let text = text.as_str().as_bytes();
+    let from = if was_cut {
+        TAIL_BEFORE.min(text.len())
+    } else {
+        0
+    };
+    secrets.own(&tail_of(&text[from..], 40, TAIL_BYTES))
+}
 
 /// The variable throttle hands the command it runs: `<run id>:<pid>` of the run that holds the slot. A throttle run that inherits it (a throttle
 /// step of a command that is itself a heavy step: `./dev throttle -- ./dev gen check`) runs inside that slot instead of queuing for a
@@ -68,7 +88,7 @@ pub fn held_by_procs(procs: &dyn crate::procs::Procs, value: Option<&str>) -> Op
 pub fn run_nested(
     h: &Throttle,
     name: &str,
-    args: &[String],
+    args: &Argv,
     opts: RunOpts,
     stop: Stop<'_>,
     outer: &str,
@@ -80,9 +100,12 @@ pub fn run_nested(
         "throttle.run",
         "nested run inside a held slot",
         &[
-            ("Agent", json!(name)),
-            ("HeldBy", json!(outer)),
-            ("Command", json!(args.join(" "))),
+            ("Agent", Field::from(h.own(name))),
+            ("HeldBy", Field::from(h.own(outer))),
+            (
+                "Command",
+                Field::from(h.cfg.secrets.command(args).cut(MAX_CMD)),
+            ),
         ],
     );
     let t = Instant::now();
@@ -96,8 +119,8 @@ pub fn run_nested(
         h.log.event(
             crate::log::Level::Error,
             "throttle.run",
-            &format!("the nested command failed: {desc}"),
-            &[("ExitCode", json!(code))],
+            h.own(&format!("the nested command failed: {desc}")),
+            &[("ExitCode", Field::from(code))],
         );
     }
     code
@@ -120,9 +143,9 @@ pub fn report_light_over(h: &Throttle, req: &Request, secs: f64) -> bool {
         "throttle.light-over",
         "a light command ran over its class limit",
         &[
-            ("Command", json!(req.cmdline)),
-            ("RanSeconds", json!(secs)),
-            ("LimitSeconds", json!(crate::gate::LIGHT_LIMIT_SECS)),
+            ("Command", Field::from(&req.cmdline)),
+            ("RanSeconds", Field::from(secs)),
+            ("LimitSeconds", Field::from(crate::gate::LIGHT_LIMIT_SECS)),
         ],
     );
     true
@@ -327,11 +350,11 @@ fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
         "throttle.run",
         "admitted at once: no queue",
         &[
-            ("Agent", json!(req.name)),
-            ("Queue", json!(false)),
-            ("AvailableMemoryMb", json!(memory)),
-            ("RunningSteps", json!(running)),
-            ("Load", json!(h.load_now())),
+            ("Agent", Field::from(h.own(&req.name))),
+            ("Queue", Field::from(false)),
+            ("AvailableMemoryMb", Field::from(memory)),
+            ("RunningSteps", Field::from(running)),
+            ("Load", Field::from(h.own(&h.load_now()))),
         ],
     );
     if let Some(mb) = memory.filter(|m| *m < LOW_MEMORY_MB) {
@@ -346,9 +369,9 @@ fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
             "throttle.memory",
             "low memory at the start of a step",
             &[
-                ("AvailableMemoryMb", json!(mb)),
-                ("RunningSteps", json!(running)),
-                ("LimitMb", json!(LOW_MEMORY_MB)),
+                ("AvailableMemoryMb", Field::from(mb)),
+                ("RunningSteps", Field::from(running)),
+                ("LimitMb", Field::from(LOW_MEMORY_MB)),
             ],
         );
     }
@@ -374,7 +397,7 @@ fn admit_queue<'a>(
         Err(e) => {
             (h.say)(&e);
             h.log
-                .event(crate::log::Level::Error, "throttle.run", &e, &[]);
+                .event(crate::log::Level::Error, "throttle.run", h.own(&e), &[]);
             ci_error(
                 h,
                 exit::LOCK_NOT_TAKEN,
@@ -405,8 +428,11 @@ fn admit_queue<'a>(
         h.log.event(
             crate::log::Level::Error,
             "throttle.run",
-            &msg,
-            &[("QueuedSeconds", json!(q)), ("QueueMaxSeconds", json!(max))],
+            h.own(&msg),
+            &[
+                ("QueuedSeconds", Field::from(q)),
+                ("QueueMaxSeconds", Field::from(max)),
+            ],
         );
         ci_error(
             h,
@@ -434,11 +460,11 @@ fn admit_queue<'a>(
         h.log.event(
             crate::log::Level::Error,
             "throttle.run",
-            &msg,
+            h.own(&msg),
             &[
-                ("QueuedSeconds", json!(q)),
-                ("QuietSeconds", json!(quiet)),
-                ("HeldBy", json!(holders)),
+                ("QueuedSeconds", Field::from(q)),
+                ("QuietSeconds", Field::from(quiet)),
+                ("HeldBy", Field::from(h.own(holders))),
             ],
         );
         ci_error(
@@ -475,7 +501,7 @@ fn admit_queue<'a>(
             h.log.warn(
                 "throttle.run",
                 "stopped while waiting for the lock",
-                &[("ExitCode", json!(code))],
+                &[("ExitCode", Field::from(code))],
             );
             ci_error(
                 h,
@@ -498,10 +524,10 @@ fn admit_queue<'a>(
                 gate_logged = true;
                 h.log.info(
                     "throttle.gate",
-                    &format!("waiting: {msg}"),
+                    h.own(&format!("waiting: {msg}")),
                     &[
-                        ("Load", json!(h.load_now())),
-                        ("Threshold", json!(h.cfg.gate_load)),
+                        ("Load", Field::from(h.own(&h.load_now()))),
+                        ("Threshold", Field::from(h.cfg.gate_load)),
                     ],
                 );
             }
@@ -510,8 +536,8 @@ fn admit_queue<'a>(
                 h.note_wait(&name, w, &msg);
                 h.log.info(
                     "throttle.gate",
-                    &format!("still waiting: {msg}"),
-                    &[("Load", json!(h.load_now()))],
+                    h.own(&format!("still waiting: {msg}")),
+                    &[("Load", Field::from(h.own(&h.load_now())))],
                 );
                 gate_said = h.now();
             }
@@ -520,7 +546,7 @@ fn admit_queue<'a>(
                 h.log.warn(
                     "throttle.run",
                     "stopped at the load gate",
-                    &[("ExitCode", json!(code))],
+                    &[("ExitCode", Field::from(code))],
                 );
                 acq.release();
                 ci_error(
@@ -539,8 +565,8 @@ fn admit_queue<'a>(
                 "throttle.phase",
                 "gate over",
                 &[
-                    ("Phase", json!("gate_wait")),
-                    ("DurationMs", json!(gate_waited.as_millis() as u64)),
+                    ("Phase", Field::from("gate_wait")),
+                    ("DurationMs", Field::from(gate_waited.as_millis() as u64)),
                 ],
             );
         }
@@ -561,7 +587,7 @@ fn admit_queue<'a>(
             Poll::GaveUp(e) => {
                 (h.say)(&e);
                 h.log
-                    .event(crate::log::Level::Error, "throttle.run", &e, &[]);
+                    .event(crate::log::Level::Error, "throttle.run", h.own(&e), &[]);
                 ci_error(
                     h,
                     exit::LOCK_NOT_TAKEN,
@@ -585,7 +611,7 @@ fn admit_queue<'a>(
                     h.log.warn(
                         "throttle.run",
                         "stopped while waiting for the lock",
-                        &[("ExitCode", json!(code))],
+                        &[("ExitCode", Field::from(code))],
                     );
                     ci_error(
                         h,
@@ -629,20 +655,20 @@ fn admit_queue<'a>(
 }
 
 /// Runs `args` under the lock. Returns the exit code.
-pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Stop<'_>) -> i32 {
+pub fn run(h: &Throttle, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>) -> i32 {
     let name = req.name.clone();
     h.log.info(
         "throttle.run",
         "run starts",
         &[
-            ("Agent", json!(name)),
-            ("Command", json!(req.cmdline)),
-            ("Cwd", json!(req.cwd)),
-            ("High", json!(req.high)),
-            ("Gate", json!(opts.gate)),
-            ("GateLoad", json!(h.cfg.gate_load)),
-            ("Slots", json!(h.cfg.slots)),
-            ("Root", json!(h.cfg.root.to_string_lossy())),
+            ("Agent", Field::from(h.own(&name))),
+            ("Command", Field::from(&req.cmdline)),
+            ("Cwd", Field::from(h.own(&req.cwd))),
+            ("High", Field::from(req.high)),
+            ("Gate", Field::from(opts.gate)),
+            ("GateLoad", Field::from(h.cfg.gate_load)),
+            ("Slots", Field::from(h.cfg.slots)),
+            ("Root", Field::from(h.own(&h.cfg.root.to_string_lossy()))),
         ],
     );
     let Admitted {
@@ -693,13 +719,27 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         exit: code,
         seconds: t_run.elapsed().as_secs_f64(),
         hung,
-        class: Some(crate::quiet::classify(args).name().to_string()),
+        class: Some(crate::quiet::classify(args.raw()).name().to_string()),
         quiet_max_secs: quiet_max,
     };
     if let Some(l) = &run_log {
-        l.note(&format!("throttle: {summary}"));
         // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
-        l.finish(&end);
+        let lost = l.finish(&format!("throttle: {summary}"), &end);
+        if lost != capture::Lost::default() {
+            let why = lost
+                .why
+                .unwrap_or_else(|| "the log could not keep up with the command".into());
+            let msg = format!(
+                "{} bytes of output are not in the run log: {why}",
+                lost.bytes
+            );
+            (h.say)(&msg);
+            h.log.warn(
+                "throttle.capture",
+                h.own(&msg),
+                &[("Path", Field::from(h.own(&l.path().to_string_lossy())))],
+            );
+        }
     }
     // The caller's own copy of it (`THROTTLE_END_FILE`): how a caller learns "hung" without a queue line to read.
     if let Some(p) = &h.cfg.end_file {
@@ -715,7 +755,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         h.log.warn(
             "throttle.history",
             "could not record the run time; the next run has no history for it",
-            &[("Error", json!(e.to_string()))],
+            &[("Error", Field::from(h.own(&e.to_string())))],
         );
     }
     let t3 = h.now();
@@ -723,10 +763,10 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         "throttle.phase",
         "command ended",
         &[
-            ("Phase", json!("run")),
-            ("DurationMs", json!(ms(t_run))),
-            ("ExitCode", json!(code)),
-            ("Exit", json!(desc)),
+            ("Phase", Field::from("run")),
+            ("DurationMs", Field::from(ms(t_run))),
+            ("ExitCode", Field::from(code)),
+            ("Exit", Field::from(h.own(&desc))),
         ],
     );
     let t_rel = Instant::now();
@@ -737,8 +777,8 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         "throttle.phase",
         "released",
         &[
-            ("Phase", json!("release")),
-            ("DurationMs", json!(ms(t_rel))),
+            ("Phase", Field::from("release")),
+            ("DurationMs", Field::from(ms(t_rel))),
         ],
     );
     if h.cfg.queue {
@@ -766,20 +806,23 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         h.log.info(
             "throttle.run",
             "run ends",
-            &[("ExitCode", json!(0)), ("RanSeconds", json!(ran))],
+            &[
+                ("ExitCode", Field::from(0)),
+                ("RanSeconds", Field::from(ran)),
+            ],
         );
     } else {
         let tail_s = tail.unwrap_or_default();
         h.log.event(
             crate::log::Level::Error,
             "throttle.run",
-            &format!("the command failed: {desc}"),
+            h.own(&format!("the command failed: {desc}")),
             &[
-                ("Command", json!(req.cmdline)),
-                ("ExitCode", json!(code)),
-                ("Exit", json!(desc)),
-                ("StderrTail", json!(tail_s)),
-                ("RanSeconds", json!(ran)),
+                ("Command", Field::from(&req.cmdline)),
+                ("ExitCode", Field::from(code)),
+                ("Exit", Field::from(h.own(&desc))),
+                ("StderrTail", Field::from(tail_s)),
+                ("RanSeconds", Field::from(ran)),
             ],
         );
         ci_error(
@@ -795,62 +838,114 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
     code
 }
 
-/// Opens the run's log in `<runs>/<agent>/` after evicting old ones ([`crate::capture`]) and says where it is. `None` (said, never a
-/// failure of the run) when it cannot be written: the output still reaches the terminal.
-fn open_run_log(h: &Throttle, name: &str, args: &[String]) -> Option<Arc<RunLog>> {
-    let runs = h.cfg.runs_dir();
-    let agent = capture::clean_name(name, 64);
-    let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
-    let pruned = capture::prune(
-        &runs,
-        &agent,
-        capture::KEEP_PER_AGENT,
-        capture::MAX_AGE,
-        now,
-    );
-    if !pruned.removed.is_empty() || !pruned.failed.is_empty() {
-        h.log.info(
+/// The longest command line in the activity log, a ticket and a line.
+pub const MAX_CMD: usize = 500;
+/// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
+const LOCAL_CMD: usize = 1000;
+/// How often the machine's state is written into such a record.
+const SAMPLE: Duration = Duration::from_secs(5);
+
+/// The record of a command on this machine, beside its run log. `None` when it is off or cannot be made: the command runs without.
+fn observer(h: &Throttle, args: &Argv, log: &RunLog) -> Option<Observer> {
+    if !h.cfg.record {
+        return None;
+    }
+    let of = |k: &str| crate::boot::env_get(k);
+    let made = Id::new(h.log.run_id())
+        .ok_or_else(|| "the run's id cannot name a folder".to_string())
+        .and_then(|trace| {
+            let record = Record {
+                folder: capture::record_of(log.path()),
+                trace,
+                parent: crate::launch::parent(of),
+                job: None,
+                sample: SAMPLE,
+                // Every name may stand here: the record stays on this machine.
+                listed: Arc::new(|_| true),
+                key: None,
+                local: Some(h.cfg.secrets.command(args).cut(LOCAL_CMD)),
+            };
+            Observer::new(record, &args.raw()[0])
+        });
+    made.inspect_err(|why| {
+        h.log.warn(
+            "throttle.record",
+            h.own(&format!("this command is not recorded: {why}")),
+            &[],
+        );
+    })
+    .ok()
+}
+
+/// Cleans the folder of the run logs when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
+/// to the next.
+fn clean_run_logs(h: &Throttle, runs: PathBuf, now: std::time::SystemTime) {
+    let log = Arc::clone(&h.log);
+    let secrets = h.cfg.secrets.clone();
+    let clean = move || {
+        let Some(c) = capture::clean_when_due(&runs, now) else {
+            return;
+        };
+        log.info(
             "throttle.capture",
             "old run logs removed",
             &[
-                ("Removed", json!(pruned.removed.len())),
+                ("Removed", Field::from(c.logs)),
+                ("Folders", Field::from(c.folders)),
+                ("NotRemoved", Field::from(c.failed.len())),
                 (
-                    "Failed",
-                    json!(
-                        pruned
-                            .failed
-                            .iter()
-                            .map(|(p, e)| format!("{}: {e}", p.display()))
-                            .collect::<Vec<_>>()
+                    "FirstError",
+                    Field::from(
+                        c.failed
+                            .first()
+                            .map(|(p, e)| secrets.own(&format!("{}: {e}", p.display()))),
                     ),
                 ),
             ],
         );
-    }
+    };
+    // No thread, no clean-up this time.
+    let _ = std::thread::Builder::new()
+        .name("throttle-clean".into())
+        .spawn(clean);
+}
+
+/// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
+/// failure of the run) when it cannot be written: the output still reaches the terminal.
+fn open_run_log(h: &Throttle, name: &str, args: &Argv) -> Option<Arc<RunLog>> {
+    let runs = h.cfg.runs_dir();
+    let agent = h.cfg.secrets.folder_name(name);
+    let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
     let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
     match RunLog::create(
+        h.log.run_id(),
         &runs,
         &agent,
         &stamp,
-        &capture::short_name(args),
-        capture::MAX_LOG_BYTES,
+        &h.cfg.secrets.log_name(args),
+        if h.cfg.copy {
+            capture::Keep::Masked(h.cfg.secrets.clone())
+        } else {
+            capture::Keep::Off
+        },
     ) {
         Ok(l) => {
+            clean_run_logs(h, runs, now);
             (h.say)(&format!("{name} run log {}", l.path().display()));
             h.log.info(
                 "throttle.capture",
                 "run log opened",
-                &[("Path", json!(l.path().to_string_lossy()))],
+                &[("Path", Field::from(h.own(&l.path().to_string_lossy())))],
             );
             Some(Arc::new(l))
         }
         Err(e) => {
             let msg = format!(
                 "no run log in {}: {e}; the output goes to the terminal only. Next: set PADDOCK_DEV_TARGETS to a writable folder",
-                runs.join(&agent).display()
+                runs.join(agent.as_str()).display()
             );
             (h.say)(&msg);
-            h.log.warn("throttle.capture", &msg, &[]);
+            h.log.warn("throttle.capture", h.own(&msg), &[]);
             None
         }
     }
@@ -860,7 +955,7 @@ fn open_run_log(h: &Throttle, name: &str, args: &[String]) -> Option<Arc<RunLog>
 struct Ended {
     code: i32,
     desc: String,
-    tail: Option<String>,
+    tail: Option<Safe>,
     /// Ended by the hang detector.
     hung: bool,
     /// The longest stretch with no output and no CPU change, in seconds; `None` when the CPU could not be read (not measured).
@@ -894,14 +989,14 @@ fn pump(
                 let _ = out.flush();
             }
             if let Some(l) = &log {
-                l.write(chunk);
+                l.write(if to_stderr { Stream::Err } else { Stream::Out }, chunk);
             }
             bytes.fetch_add(n as u64, Ordering::SeqCst);
             if let Some(t) = &tail
                 && let Ok(mut t) = t.lock()
             {
                 t.extend_from_slice(chunk);
-                let over = t.len().saturating_sub(TAIL_BYTES);
+                let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
                 t.drain(..over);
             }
         }
@@ -912,7 +1007,7 @@ fn pump(
 /// Starts the command and waits for it.
 fn exec(
     h: &Throttle,
-    args: &[String],
+    args: &Argv,
     opts: RunOpts,
     stop: Stop<'_>,
     acq: Option<&mut Acquirer<'_>>,
@@ -921,17 +1016,18 @@ fn exec(
 ) -> Ended {
     // Set once the wait loop has ended; every later way out of this function carries it.
     let quiet_cell: std::cell::Cell<Option<f64>> = std::cell::Cell::new(None);
-    let ended = |code: i32, desc: String, tail: Option<String>| Ended {
+    let ended = |code: i32, desc: String, tail: Option<Safe>| Ended {
         quiet_max: quiet_cell.get(),
         code,
         desc,
         tail,
         hung: false,
     };
-    let mut cmd = command(&args[0]);
-    cmd.args(&args[1..]);
+    let words = args.raw();
+    let mut cmd = command(&words[0]);
+    cmd.args(&words[1..]);
     // The correlation id travels to the command, so its own logs can be matched to this run.
-    cmd.env("DEVKIT_RUN_ID", h.log.run_id());
+    cmd.env(crate::programs::RUN_ID_VAR, h.log.run_id());
     // The end file is this run's: a throttle run the command starts never writes it.
     cmd.env_remove(crate::capture::END_FILE_VAR);
     // A heavy step of this command runs inside this slot (run_nested); a nested run passes on the marker it was given.
@@ -964,6 +1060,10 @@ fn exec(
         )]
         cmd.process_group(0);
     }
+    let observer = run_log.as_ref().and_then(|l| observer(h, args, l));
+    if let Some(o) = &observer {
+        o.tell(&mut cmd);
+    }
     // Both streams are pipes: throttle copies them to its own and to the run log, and counts them for the hang detector.
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
@@ -974,7 +1074,10 @@ fn exec(
             } else {
                 exit::NOT_RUNNABLE
             };
-            let msg = format!("cannot run '{}': {e}", args[0]);
+            if let Some(o) = observer {
+                o.discard();
+            }
+            let msg = format!("cannot run '{}': {e}", h.own(&words[0]));
             (h.say)(&format!("throttle: {msg}"));
             if let Some(l) = &run_log {
                 l.note(&format!("throttle: {msg}"));
@@ -1021,8 +1124,25 @@ fn exec(
     h.log.info(
         "throttle.run",
         "command started",
-        &[("ChildPid", json!(child.id())), ("Slot", json!(slot))],
+        &[
+            ("ChildPid", Field::from(child.id())),
+            ("Slot", Field::from(slot)),
+        ],
     );
+    let class = crate::quiet::classify(args.raw());
+    let observing = match (observer, id) {
+        (Some(o), Some(root)) => {
+            let title = crate::programs::Title::given(Some(
+                &run_log.as_ref().map_or_else(String::new, |l| l.agent()),
+            ));
+            Some(o.start(root, title, class.work(), Arc::clone(&bytes)))
+        }
+        (Some(o), None) => {
+            o.discard();
+            None
+        }
+        (None, _) => None,
+    };
     let mut stopped: Option<i32> = None;
     let mut deadline: Option<Instant> = None;
     let run_end = opts.run_max.map(|m| Instant::now() + m);
@@ -1030,7 +1150,6 @@ fn exec(
     let t_start = Instant::now();
     let since_start = || u64::try_from(t_start.elapsed().as_micros()).unwrap_or(u64::MAX);
     // Always watched: with a limit it ends a hung command, without one it only measures the longest quiet stretch (decision 411).
-    let class = crate::quiet::classify(args);
     let mut hang = Some(match opts.stall {
         Some(d) => HangWatch::new(d, since_start()),
         None => HangWatch::measuring(since_start()),
@@ -1059,7 +1178,7 @@ fn exec(
             h.log.warn(
                 "throttle.run",
                 "stop requested: ending the command and everything it started",
-                &[("ExitCode", json!(code))],
+                &[("ExitCode", Field::from(code))],
             );
             if let Some(id) = id {
                 let _ = kill_tree(id);
@@ -1073,7 +1192,7 @@ fn exec(
                 opts.run_max.map_or(0, |m| m.as_secs())
             );
             (h.say)(&msg);
-            h.log.warn("throttle.run", &msg, &[]);
+            h.log.warn("throttle.run", h.own(&msg), &[]);
             if let Some(id) = id {
                 let _ = kill_tree(id);
             }
@@ -1122,12 +1241,12 @@ fn exec(
                         (h.say)(&msg);
                         h.log.warn(
                             "throttle.hang",
-                            &msg,
+                            h.own(&msg),
                             &[
-                                ("QuietSeconds", json!(quiet.as_secs_f64())),
-                                ("StallSeconds", json!(limit)),
-                                ("Class", json!(class.name())),
-                                ("OutputBytes", json!(bytes.load(Ordering::SeqCst))),
+                                ("QuietSeconds", Field::from(quiet.as_secs_f64())),
+                                ("StallSeconds", Field::from(limit)),
+                                ("Class", Field::from(class.name())),
+                                ("OutputBytes", Field::from(bytes.load(Ordering::SeqCst))),
                             ],
                         );
                         if let Some(l) = &run_log {
@@ -1150,6 +1269,20 @@ fn exec(
         hang.as_ref()
             .map(|w| w.longest_quiet(since_start()).as_secs_f64()),
     );
+    if let Some(o) = observing {
+        let by = match stopped {
+            Some(code) => By::Stop(code),
+            None if hung || over_run => By::Limit,
+            None => By::Itself,
+        };
+        if let Err(why) = o.finish(status, by) {
+            h.log.warn(
+                "throttle.record",
+                h.own(&format!("the record of this command is not whole: {why}")),
+                &[],
+            );
+        }
+    }
     // The command ended, but a background process it started may still hold an output pipe open. Never wait for that
     // for long: give the pipes `drain` to run dry, keep watching for a stop request, then leave the readers behind.
     let closed = || open.load(Ordering::SeqCst) == 0;
@@ -1158,7 +1291,7 @@ fn exec(
             h.log.info(
                 "throttle.run",
                 "command exited; draining its output",
-                &[("DrainMs", json!(h.cfg.drain.as_millis() as u64))],
+                &[("DrainMs", Field::from(h.cfg.drain.as_millis() as u64))],
             );
         }
         let end = Instant::now() + h.cfg.drain;
@@ -1170,7 +1303,7 @@ fn exec(
                 h.log.warn(
                     "throttle.run",
                     "stop requested while draining the command's output",
-                    &[("ExitCode", json!(code))],
+                    &[("ExitCode", Field::from(code))],
                 );
                 break;
             }
@@ -1191,8 +1324,8 @@ fn exec(
     let tail_str = tail
         .lock()
         .ok()
-        .map(|t| mask_text(&tail_of(&t, 40, TAIL_BYTES)))
-        .filter(|t| !t.is_empty());
+        .map(|t| safe_tail(&t, &h.cfg.secrets))
+        .filter(|t| !t.as_str().is_empty());
     if let Some(code) = stopped {
         return ended(code, "stopped by a signal to throttle".into(), tail_str);
     }
@@ -1227,4 +1360,67 @@ fn exec(
     let sig = None;
     let (code, desc) = describe_exit(status.code(), sig);
     ended(code, desc, if code == 0 { None } else { tail_str })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mask::Secrets;
+
+    /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
+    #[test]
+    fn the_tail_of_the_errors_is_masked_before_it_is_cut() {
+        let value = ["quiet", "Harbour", "of", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let all = TAIL_BYTES + TAIL_BEFORE;
+        for (behind, before) in [(TAIL_BYTES - 9, 100), (TAIL_BYTES - 9, all), (all - 9, all)] {
+            let mut said = [
+                vec![b'.'; before],
+                value.clone().into_bytes(),
+                vec![b'x'; behind],
+            ]
+            .concat();
+            said.drain(..said.len().saturating_sub(all));
+            let tail = safe_tail(&said, &secrets);
+            assert!(tail.as_str().ends_with("xxx"), "{behind} {before}");
+            for from in 0..value.len() - 4 {
+                assert!(
+                    !tail.as_str().contains(&value[from..from + 4]),
+                    "{behind} {before}: {}",
+                    &tail.as_str()[..40]
+                );
+            }
+        }
+    }
+
+    /// Many hidden values make the text shorter than what is shown, so the beginning of what is kept would come into view.
+    #[test]
+    fn a_tail_full_of_secrets_does_not_show_the_half_one_it_begins_with() {
+        let value = ["quiet", "Harbour", "of", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let mut said = format!("{value} ").repeat(2000).into_bytes();
+        let all = TAIL_BYTES + TAIL_BEFORE;
+        said.drain(..said.len() - all);
+        assert!(
+            !said.starts_with(value.as_bytes()),
+            "it begins inside a value"
+        );
+        let tail = safe_tail(&said, &secrets);
+        assert!(
+            !tail.as_str().contains("72 ")
+                && !tail.as_str().starts_with(|c: char| c.is_alphanumeric()),
+            "{tail}"
+        );
+    }
+
+    #[test]
+    fn a_known_value_of_no_shape_is_not_in_the_tail() {
+        let value = ["quiet", "Harbour", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let tail = safe_tail(
+            format!("could not sign in as {value}\nend").as_bytes(),
+            &secrets,
+        );
+        assert_eq!(tail.as_str(), "could not sign in as ***\nend");
+    }
 }

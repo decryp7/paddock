@@ -25,8 +25,9 @@ pub fn exists(pid: u32) -> bool {
 /// Whether `pid` names an existing process.
 #[cfg(not(unix))]
 pub fn exists(pid: u32) -> bool {
+    // A process that has ended exists no more, though a handle to it keeps it openable: a readable start time is no proof (Windows).
     // conformance: pid-liveness — existence of a lock record's pid; Unknown counts as existing, never as free
-    paddock_proc::presence(pid).may_be_alive() || paddock_proc::ProcessId::of(pid).is_some()
+    paddock_proc::presence(pid).may_be_alive()
 }
 
 /// Identity of a file or directory, to notice that it was replaced: (device or volume, inode or file index).
@@ -59,4 +60,23 @@ pub fn file_id(p: &std::path::Path) -> Option<(u64, u64)> {
         u64::from(info.dwVolumeSerialNumber),
         (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     ))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// A process that has ended exists no more, though the handle its parent keeps still opens it and still gives its start time.
+    #[test]
+    fn a_process_that_ended_while_its_handle_is_kept_does_not_exist() {
+        let mut c = paddock_proc::command("cmd");
+        c.args(["/C", "exit", "0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = c.spawn().expect("a child that exits at once");
+        let pid = child.id();
+        child.wait().expect("it ends");
+        // Not dropped: `child` still holds the process object.
+        assert!(!super::exists(pid), "pid {pid} ended");
+        drop(child);
+    }
 }

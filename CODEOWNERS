@@ -21,7 +21,6 @@ apps/workbench-demo/.* @decryp7
 # Shared code.
 crates/.* @decryp7
 ui/.* @decryp7
-eslint/.* @decryp7
 conformance/.* @decryp7
 tsconfig/.* @decryp7
 lint/.* @decryp7

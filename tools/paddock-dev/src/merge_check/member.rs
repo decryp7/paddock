@@ -51,6 +51,9 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
             .with_hint("Say why, for example --old-base-anyway \"hotfix, the newer main work is unrelated\"."));
     }
     refuse_flat_sync_ref(member)?;
+    if let Some(why) = crate::trailers::measurement_refusal(member) {
+        return Err(CliError::usage(why));
+    }
     let root = crate::repo_root::repo_root(root)?;
     let git = Git::new(&root);
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge member: {why}. Next step: {next}"));
@@ -470,6 +473,13 @@ mod tests {
             e.message
         );
         assert_eq!(git_in(r, &["rev-parse", "HEAD"]), before, "nothing was merged");
+    }
+
+    /// Decision 939: a measurement branch never joins a train; refused before anything is read or merged.
+    #[test]
+    fn a_measurement_branch_is_refused_as_a_member() {
+        let e = command_with(None, "measure/x", &OPTS, &Conformance::default()).unwrap_err();
+        assert!(e.message.contains("measure/x is a measurement branch"), "{}", e.message);
     }
 
     /// The control: the member re-applied the revert (`git revert` of it, which writes git's own line), so it joins.

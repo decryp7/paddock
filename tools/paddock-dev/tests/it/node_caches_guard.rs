@@ -3,11 +3,12 @@
 //! - every Actions-cache step of the action (`actions/cache`, `actions/cache/restore`) is guarded by the tag guard step's output;
 //! - the guard step exists, comes first, and reads `github.ref`;
 //! - no other workflow or action keeps npm or Angular caches through `actions/cache` on its own (it would need its own guard);
-//! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing), and
-//!   the ci.yml `bundle` job passes `node-caches` to `bundle-app`, which passes `key-scope: bundle` on to `node-caches`.
+//! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing).
 //!
 //! Each check has a red proof: the same function run on a planted text that breaks it.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use crate::workflow_steps::{actions, starts_on_a_tag, workflows};
+use paddock_dev::ci_files;
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -80,22 +81,11 @@ fn the_guard_check_goes_red_on_a_step_a_tag_could_reach() {
 fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() {
     let mut bad = Vec::new();
     let (mut scanned, mut cache_steps_seen) = (0, 0);
-    for dir in [".gitea/workflows", ".gitea/actions"] {
-        let base = root().join(dir);
-        let mut files = Vec::new();
-        collect(&base, &mut files);
-        for f in files {
-            let text = std::fs::read_to_string(&f).unwrap();
-            scanned += 1;
-            cache_steps_seen += text.matches("uses: actions/cache").count();
-            // `/` always: the Windows runner spells a path with `\`.
-            let rel = f.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/");
-            if rel.ends_with("actions/node-caches/action.yml") {
-                continue;
-            }
-            if keeps_node_cache(&text) {
-                bad.push(rel);
-            }
+    for (name, text) in ci_files::yaml_below(&root().join(".gitea")).unwrap() {
+        scanned += 1;
+        cache_steps_seen += text.matches("uses: actions/cache").count();
+        if name != "actions/node-caches/action.yml" && keeps_node_cache(&text) {
+            bad.push(name);
         }
     }
     assert!(
@@ -127,17 +117,6 @@ fn keeps_node_cache(text: &str) -> bool {
     })
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap().flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            collect(&p, out);
-        } else if p.extension().is_some_and(|x| x == "yml" || x == "yaml") {
-            out.push(p);
-        }
-    }
-}
-
 #[test]
 fn the_check_for_a_private_npm_cache_goes_red_on_a_planted_step() {
     let planted = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: actions/cache@abc\n        with:\n          path: ~/.npm\n          key: k\n";
@@ -149,8 +128,7 @@ fn the_check_for_a_private_npm_cache_goes_red_on_a_planted_step() {
 
 /// The inputs a local action declares.
 fn declared(action_name: &str) -> Vec<String> {
-    let doc = &YamlLoader::load_from_str(&action(action_name)).unwrap()[0];
-    doc["inputs"]
+    actions()[action_name]["inputs"]
         .as_hash()
         .map(|h| h.keys().filter_map(|k| k.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
@@ -169,13 +147,14 @@ fn undeclared(text: &str, jobs_or_runs: &str) -> Vec<(String, String)> {
     }
     let mut out = Vec::new();
     for s in all {
-        let Some(uses) = s["uses"].as_str().and_then(|u| u.strip_prefix("./.gitea/actions/")) else {
+        // An action that is not there is job_permissions' finding.
+        let Some(name) = s["uses"]
+            .as_str()
+            .and_then(ci_files::action_name)
+            .filter(|a| actions().contains_key(*a))
+        else {
             continue;
         };
-        let name = uses.trim_end_matches('/');
-        if !root().join(format!(".gitea/actions/{name}/action.yml")).is_file() {
-            continue;
-        }
         let ok = declared(name);
         if let Some(with) = s["with"].as_hash() {
             for k in with.keys().filter_map(|k| k.as_str()) {
@@ -192,16 +171,12 @@ fn undeclared(text: &str, jobs_or_runs: &str) -> Vec<(String, String)> {
 fn every_input_a_workflow_or_action_passes_to_a_local_action_is_declared_by_it() {
     let mut bad = Vec::new();
     let (mut files_read, mut passes) = (0, 0);
-    for (dir, kind) in [(".gitea/workflows", "jobs"), (".gitea/actions", "runs")] {
-        let mut files = Vec::new();
-        collect(&root().join(dir), &mut files);
-        for f in files {
-            let text = std::fs::read_to_string(&f).unwrap();
-            files_read += 1;
-            passes += text.matches("uses: ./.gitea/actions/").count();
-            for (a, k) in undeclared(&text, kind) {
-                bad.push(format!("{}: {a} has no input `{k}`", f.strip_prefix(root()).unwrap().display()));
-            }
+    let actions = ci_files::actions(&root()).unwrap().into_iter().map(|file| (file, "runs"));
+    for ((file, text), kind) in workflows().into_iter().map(|file| (file, "jobs")).chain(actions) {
+        files_read += 1;
+        passes += text.matches("uses: ./.gitea/actions/").count();
+        for (a, k) in undeclared(&text, kind) {
+            bad.push(format!("{file}: {a} has no input `{k}`"));
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
@@ -212,32 +187,8 @@ fn every_input_a_workflow_or_action_passes_to_a_local_action_is_declared_by_it()
 
 #[test]
 fn the_check_for_a_mistyped_input_goes_red_on_a_planted_one() {
-    let planted = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.gitea/actions/bundle-app\n        with:\n          node-cache: \"true\"\n";
-    assert_eq!(undeclared(planted, "jobs"), [("bundle-app".to_string(), "node-cache".to_string())]);
-}
-
-#[test]
-fn the_bundle_job_asks_for_the_caches_and_bundle_app_keeps_its_own_npm_key() {
-    let ci = std::fs::read_to_string(root().join(".gitea/workflows/ci.yml")).unwrap();
-    let doc = &YamlLoader::load_from_str(&ci).unwrap()[0];
-    let bundle = doc["jobs"]["bundle"]["steps"].as_vec().unwrap();
-    let step = bundle
-        .iter()
-        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/bundle-app"))
-        .expect("the bundle job uses bundle-app");
-    assert_eq!(step["with"]["node-caches"].as_str(), Some("true"));
-    assert!(declared("bundle-app").iter().any(|d| d == "node-caches"));
-    let inner = steps(&action("bundle-app"));
-    let call = inner
-        .iter()
-        .find(|s| s["uses"].as_str() == Some("./.gitea/actions/node-caches"))
-        .expect("bundle-app uses node-caches");
-    assert_eq!(
-        call["with"]["key-scope"].as_str(),
-        Some("bundle"),
-        "a bundle job installs a subset: it must not save under the shared key"
-    );
-    assert!(declared("node-caches").iter().any(|d| d == "key-scope"));
+    let planted = "jobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: ./.gitea/actions/node-caches\n        with:\n          node-cache: \"true\"\n";
+    assert_eq!(undeclared(planted, "jobs"), [("node-caches".to_string(), "node-cache".to_string())]);
 }
 
 /// The real command, on a tag and on a branch, over a workspace whose Angular cache is a link a branch run left.
@@ -296,7 +247,7 @@ const KEPT_NODE_CACHE_FOLDERS: [&str; 3] = ["isolation path npm", "isolation pat
 fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize, bool) {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
     let on = &doc["on"];
-    let reaches_a_tag = !on["push"]["tags"].is_badvalue() || !on["workflow_call"].is_badvalue();
+    let reaches_a_tag = starts_on_a_tag("the workflow", text) || !on["workflow_call"].is_badvalue();
     let (mut open, mut seen) = (Vec::new(), 0);
     if let Some(jobs) = doc["jobs"].as_hash() {
         for (id, job) in jobs {
@@ -325,16 +276,13 @@ fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize,
 fn no_step_of_a_workflow_a_tag_can_run_names_a_kept_node_cache_folder_unguarded() {
     let mut bad = Vec::new();
     let (mut files, mut steps_seen, mut tag_files) = (0, 0, 0);
-    let mut found = Vec::new();
-    collect(&root().join(".gitea/workflows"), &mut found);
-    for f in found {
-        let text = std::fs::read_to_string(&f).unwrap();
+    for (file, text) in workflows() {
         let (open, seen, tags) = kept_folder_steps_a_tag_can_run(&text);
         files += 1;
         steps_seen += seen;
         tag_files += usize::from(tags);
         for (job, step) in open {
-            bad.push(format!("{}: job {job}, step `{step}`", f.file_name().unwrap().to_string_lossy()));
+            bad.push(format!("{file}: job {job}, step `{step}`"));
         }
     }
     assert!(

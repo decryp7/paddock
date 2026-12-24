@@ -9,8 +9,8 @@
 //! Keys (the content of the inputs, never a time):
 //!  - `node_modules`: the hash of `package-lock.json`, the Node version and the platform (OS and architecture), because the
 //!    installed native binaries (esbuild, rollup) depend on both ([`node_modules_key`]);
-//!  - `ui/dist` and the generated css: the content hashes the e2e build guard already computes (`sourceHash` of
-//!    `@decryp7/paddock-e2e`'s `build-guard.ts`, asked from Node, not re-implemented here: ER-22), the `node_modules` key and
+//!  - `ui/dist` and the generated css: the content hashes of `ui/scripts/source-hash.ts` (`sourceHash`, asked from Node, not
+//!    re-implemented here: ER-22), the `node_modules` key and
 //!    the hash of the other files a build reads ([`ui_key`]).
 //!
 //! The cache is `<dev-targets>/cache/npm/` (ER-51):
@@ -33,6 +33,7 @@ use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEPS_CACHE_MAX_GIB;
 use paddock_cli::{CliError, Report};
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_throttle::programs::MissReason;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -462,7 +463,7 @@ mod tests;
 
 /// A file that a complete `npm ci` always leaves (npm's hidden lockfile).
 const NODE_MARKERS: Markers<'static> = &["node_modules/.package-lock.json"];
-/// Files a complete `ui` build always leaves: the dist stamp and the generated css (`build-guard.ts` reads both).
+/// Files a complete `ui` build always leaves: the dist stamp and the generated css (`source-hash.ts` writes both).
 const UI_MARKERS: Markers<'static> = &[
     "ui/dist/.source-hash",
     "ui/projects/paddock-ui/css/.source-hash",
@@ -512,6 +513,11 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
             "built, then stored in the shared cache"
         };
         eprintln!("deps: {what} {said} ({name}, {:.1} s)", started.elapsed().as_secs_f64());
+        // The entry's name ends with the hash of its inputs.
+        if let Some((kind, key)) = name.rsplit_once('-') {
+            let answer = if how == Fetched::Hit { Ok(None) } else { Err(MissReason::NoRecord) };
+            paddock_throttle::programs::tell(crate::facts::reuse(kind, key, answer));
+        }
         lines.push(format!("{what}: {said} ({name})"));
         data.insert(what.to_string(), json!({"name": name, "hit": how == Fetched::Hit}));
         Ok(())
@@ -660,9 +666,9 @@ pub fn install(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Res
     Ok((how, name))
 }
 
-/// The two content hashes of the build guard (dist, css), asked from Node so the one definition stays in `build-guard.ts`.
+/// The two content hashes of the ui build (dist, css), asked from Node so the one definition stays in `ui/scripts/source-hash.ts`.
 fn source_hashes(root: &Path, env: &HashMap<String, String>) -> Result<(String, String), String> {
-    const CODE: &str = "import { sourceHash } from './ui/projects/paddock-e2e/src/build-guard.ts'; \
+    const CODE: &str = "import { sourceHash } from './ui/scripts/source-hash.ts'; \
                         console.log(sourceHash('ui', 'dist')); console.log(sourceHash('ui', 'css'));";
     let ran = tool("node", root, HELPER_TIMEOUT)
         .args(["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", CODE])
@@ -671,7 +677,7 @@ fn source_hashes(root: &Path, env: &HashMap<String, String>) -> Result<(String, 
     match (ran.success, out.as_slice()) {
         (true, [d, c]) => Ok(((*d).to_string(), (*c).to_string())),
         _ => Err(format!(
-            "the build guard's hashes were not read ({}): {}",
+            "the ui source hashes were not read ({}): {}",
             ran.how,
             crate::ci_tool::tail(&ran.stderr, 3).trim()
         )),

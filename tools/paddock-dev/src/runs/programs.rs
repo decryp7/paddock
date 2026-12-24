@@ -1,0 +1,308 @@
+//! What the programs of a job did, from the records the launcher wrote ([`paddock_throttle::programs`]): the view behind
+//! `./dev runs log --program`. Pure: an artifact's bytes go in, steps come out. A step whose record is not whole keeps what was read and says
+//! what is missing; a number nobody could read is "not measured", never 0 (ER-33).
+
+use super::model::{Micros, human};
+use super::reused;
+use crate::ci_runs::artifact::{unzip_one, zip_names};
+use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
+use paddock_throttle::programs::read::{RunRecord, read_step};
+use paddock_throttle::programs::{End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Span, Unread};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// The programs of one name below a step. A program's processor time and memory hold everything it started, so the lines of a step are never
+/// added up: `cargo` holds its `rustc`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Group {
+    /// The program's name.
+    pub program: String,
+    /// How many ran.
+    pub count: u64,
+    /// How many are known to have failed. On Linux and macOS only a program's own parent learns its exit code, so most are not known.
+    pub failed: u64,
+    /// The longest one.
+    pub longest_ms: u64,
+    /// The processor time of all that could be read.
+    pub cpu_ms: u64,
+    /// For how many of them it could not.
+    pub cpu_unread: u64,
+    /// The most memory one of them held; `None` when it was read for none.
+    pub peak_bytes: Option<u64>,
+}
+
+/// A step and what ran below it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepView {
+    /// Its name.
+    pub title: String,
+    /// What it is for.
+    pub work: String,
+    /// When it began.
+    pub at: Micros,
+    /// How it ended; `None` when the record does not say.
+    pub end: Option<End>,
+    /// Its programs, the longest first.
+    pub groups: Vec<Group>,
+    /// What its tools told about their work.
+    pub facts: Vec<Fact>,
+    /// Why its record is not whole.
+    pub gap: Option<String>,
+    /// Lines the launcher left out on purpose.
+    pub dropped: u64,
+}
+
+/// The records of one job.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JobPrograms {
+    /// Its steps, by their start.
+    pub steps: Vec<StepView>,
+    /// Files nothing could be read from, and why.
+    pub refused: Vec<String>,
+    /// What the job kept at its end: its compile cache's answers, its build folder.
+    pub at_end: Vec<String>,
+    /// That the system ended programs of it because its memory was full.
+    pub out_of_memory: Option<String>,
+}
+
+/// The records in the zip of a job's artifact; the other files in it are left alone.
+pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
+    let mut run = RunRecord::default();
+    let names = zip_names(zip)?;
+    let files = names.iter().filter_map(|n| {
+        let (trace, file) = n.split_once('/')?;
+        let span = file.strip_prefix("programs-")?.strip_suffix(".clef")?;
+        Some((n, Id::new(trace), Span::read(span)))
+    });
+    for (name, trace, span) in files {
+        let (Some(trace), Some(span)) = (trace, span) else {
+            // says-none: the reason why a file is refused
+            run.refused.push(format!("{name}: no usable name"));
+            continue;
+        };
+        let step = unzip_one(zip, name, MAX_BYTES as u64).and_then(|b| read_step(&trace, &span, &b));
+        match step {
+            Ok(step) => run.steps.push(step),
+            Err(e) => run.refused.push(format!("{}: {e}", span.as_str())),
+        }
+    }
+    let mut out = view(&run);
+    let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).ok();
+    let record = record.and_then(|text| JobRecord::parse(&String::from_utf8_lossy(&text)).ok());
+    if let Some(m) = record.and_then(|r| r.metrics) {
+        out.out_of_memory = reused::out_of_memory(&m);
+        out.at_end = [reused::compile_cache(&m), reused::build_folder(&m)]
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+    Ok(out)
+}
+
+/// The steps of a record with their programs, each counted once, in the innermost step.
+pub fn view(run: &RunRecord) -> JobPrograms {
+    let mut of_step: BTreeMap<&Span, BTreeMap<&str, Group>> = BTreeMap::new();
+    for p in run.programs() {
+        let groups = of_step.entry(&p.step.span).or_default();
+        let name = p.start.program.as_str();
+        let g = groups.entry(name).or_insert_with(|| Group {
+            program: name.into(),
+            ..Group::default()
+        });
+        g.count += 1;
+        g.failed += u64::from(p.end.outcome == Outcome::Failed);
+        g.longest_ms = g.longest_ms.max(p.end.duration_ms);
+        match p.end.used.cpu_ms {
+            Ok(ms) => g.cpu_ms += ms,
+            Err(_) => g.cpu_unread += 1,
+        }
+        g.peak_bytes = g.peak_bytes.max(p.end.used.peak_bytes.ok());
+    }
+    let mut steps: Vec<StepView> = run
+        .steps
+        .iter()
+        .filter_map(|s| {
+            let place = s.place()?;
+            let (at, work) = s.lines.iter().find_map(|l| match &l.event {
+                Event::StepStart(_, work) => Some((l.at, work.word())),
+                _ => None,
+            })?;
+            let end: Option<End> = s.lines.iter().find_map(|l| match &l.event {
+                Event::StepEnd(end) => Some(end.clone()),
+                _ => None,
+            });
+            let mut groups: Vec<Group> = of_step.remove(&place.span).unwrap_or_default().into_values().collect();
+            // On Linux a start is counted from a boot time in whole seconds, so a program can seem older than its step.
+            let whole = end.as_ref().map_or(u64::MAX, |e| e.duration_ms);
+            groups.iter_mut().for_each(|g| g.longest_ms = g.longest_ms.min(whole));
+            groups.sort_by(|a, b| b.longest_ms.cmp(&a.longest_ms).then(a.program.cmp(&b.program)));
+            Some(StepView {
+                title: place.step.as_str().into(),
+                work: work.into(),
+                at: Micros::try_from(at).unwrap_or(Micros::MAX),
+                end,
+                groups,
+                facts: s
+                    .lines
+                    .iter()
+                    .filter_map(|l| match &l.event {
+                        Event::Fact(f) => Some(f.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                gap: s.why.clone(),
+                dropped: s.dropped,
+            })
+        })
+        .collect();
+    steps.sort_by_key(|s| s.at);
+    let unplaced = run.steps.len() - steps.len();
+    let mut refused = run.refused.clone();
+    if unplaced > 0 {
+        refused.push(format!("{unplaced} records do not say which step they are"));
+    }
+    JobPrograms {
+        steps,
+        refused,
+        at_end: Vec::new(),
+        out_of_memory: None,
+    }
+}
+
+pub(super) fn time(ms: u64) -> String {
+    human(Micros::try_from(ms.saturating_mul(1000)).unwrap_or(Micros::MAX))
+}
+
+fn read_time(ms: &Reading<u64>) -> String {
+    match ms {
+        Ok(ms) => time(*ms),
+        Err(why) => unread(*why),
+    }
+}
+
+fn unread(why: Unread) -> String {
+    format!("not measured ({})", why.word())
+}
+
+pub(super) fn size(bytes: u64) -> String {
+    let mib = bytes as f64 / f64::from(1 << 20);
+    if mib < 1.0 {
+        "under 1 MiB".into()
+    } else if mib < 1024.0 {
+        format!("{mib:.0} MiB")
+    } else {
+        format!("{:.1} GiB", mib / 1024.0)
+    }
+}
+
+/// How something ended, for a person: `ok`, `failed, exit 101`, `cancelled`.
+pub fn ending(end: &End) -> String {
+    let word = end.outcome.word();
+    match (end.outcome, end.left) {
+        (Outcome::Ok, _) => word.into(),
+        (_, Left::Code(code)) => format!("{word}, {}", crate::log_text::describe_code(code)),
+        (_, Left::Signal(n)) => format!("{word}, signal {n}"),
+        (_, Left::Unread(why)) => format!("{word}, exit code {}", unread(why)),
+    }
+}
+
+impl StepView {
+    /// The step in one line.
+    fn head(&self) -> String {
+        let Some(end) = &self.end else {
+            return format!("{} ({}): its end is not in the record", self.title, self.work);
+        };
+        let peak = match end.used.peak_bytes {
+            Ok(b) => size(b),
+            Err(why) => unread(why),
+        };
+        format!(
+            "{} ({}): {}, {}; processor {}, idle {}, most memory {peak}",
+            self.title,
+            self.work,
+            time(end.duration_ms),
+            ending(end),
+            read_time(&end.used.cpu_ms),
+            read_time(&end.used.idle_ms)
+        )
+    }
+}
+
+impl Group {
+    fn text(&self) -> String {
+        let cpu = match (self.cpu_ms, self.cpu_unread) {
+            (_, n) if n == self.count => "not measured".into(),
+            (ms, 0) => time(ms),
+            (ms, n) => format!("{} (not measured for {n})", time(ms)),
+        };
+        let failed = if self.failed > 0 {
+            format!(", {} failed", self.failed)
+        } else {
+            String::new()
+        };
+        format!(
+            "{} x{}{failed}: longest {}, processor {cpu}, most memory {}",
+            self.program,
+            self.count,
+            time(self.longest_ms),
+            self.peak_bytes.map_or_else(|| "not measured".into(), size)
+        )
+    }
+}
+
+impl JobPrograms {
+    /// How long its steps took that compile, tests that build first included.
+    pub fn compile_ms(&self) -> u64 {
+        let compiles = |s: &&StepView| s.work == "compile" || s.facts.iter().any(|f| matches!(f, Fact::Build(_)));
+        let ends = self.steps.iter().filter(compiles).filter_map(|s| s.end.as_ref());
+        ends.map(|e| e.duration_ms).sum()
+    }
+
+    /// The steps and their programs as lines, the programs indented.
+    pub fn text(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.out_of_memory.iter().chain(&self.at_end).cloned().collect();
+        // One reason for all of them stands once, above.
+        let first = self.steps.first().and_then(|s| s.gap.as_ref());
+        let common = first.filter(|g| self.steps.len() > 1 && self.steps.iter().all(|s| s.gap.as_ref() == Some(g)));
+        if let Some(gap) = common {
+            out.push(format!(
+                "the programs of its steps are not measured, the record is not whole: {gap}"
+            ));
+        }
+        for s in &self.steps {
+            out.push(s.head());
+            if let Some(gap) = s.gap.as_ref().filter(|_| common.is_none()) {
+                out.push(format!("  its programs are not measured, the record is not whole: {gap}"));
+            }
+            out.extend(reused::lines(&s.facts).into_iter().map(|l| format!("  {l}")));
+            out.extend(s.groups.iter().map(|g| format!("  {}", g.text())));
+            if s.dropped > 0 {
+                out.push(format!(
+                    "  {} lines are not in this record (the disk was too slow, or a tool wrote one that cannot be read)",
+                    s.dropped
+                ));
+            }
+        }
+        out.extend(self.refused.iter().map(|r| format!("not measured: {r}")));
+        out
+    }
+
+    /// The same for a program.
+    pub fn json(&self) -> Value {
+        json!({
+            "steps": self.steps.iter().map(|s| json!({
+                "step": s.title, "kind": s.work, "atMicros": s.at, "notWhole": s.gap, "dropped": s.dropped, "facts": reused::lines(&s.facts),
+                "end": s.end.as_ref().map(|e| json!({
+                    "outcome": e.outcome.word(), "durationMs": e.duration_ms, "cpuMs": e.used.cpu_ms.ok(), "idleMs": e.used.idle_ms.ok(),
+                    "peakBytes": e.used.peak_bytes.ok(),
+                    "exitCode": match e.left { Left::Code(c) => Some(c), _ => None },
+                })),
+                "programs": s.groups.iter().map(|g| json!({
+                    "program": g.program, "count": g.count, "failed": g.failed, "longestMs": g.longest_ms, "cpuMs": g.cpu_ms,
+                    "cpuNotMeasured": g.cpu_unread, "peakBytes": g.peak_bytes,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
+        })
+    }
+}

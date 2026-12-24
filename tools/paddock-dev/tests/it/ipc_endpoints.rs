@@ -40,6 +40,7 @@ fn expected() -> Vec<(&'static str, &'static str)> {
         ("paddock_listener.rs", "paddock_ipc::endpoint::Listener::bind*"),
         ("paddock_listener.rs", "paddock_ipc::endpoint::Listener::bind*"),
         ("paddock_listener.rs", "paddock_ipc::endpoint::Listener::bind*"),
+        ("paddock_pipe_name.rs", "paddock_ipc::endpoint::PipeName::claim"),
         ("socket2_listen.rs", "socket2::Socket::listen"),
         ("std_tcp.rs", "std::net::TcpListener::bind"),
         ("std_unix.rs", "std::os::unix::net::UnixListener::bind"),
@@ -110,7 +111,7 @@ fn copy_tree(from: &Path, to: &Path, without: &str) {
 fn removing_any_fixture_file_makes_the_scan_differ() {
     let mut files: Vec<&str> = expected().iter().map(|(f, _)| *f).collect();
     files.dedup();
-    assert_eq!(files.len(), 20, "the fixture files with sites");
+    assert_eq!(files.len(), 21, "the fixture files with sites");
     for file in files {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(&fixtures(), dir.path(), file);
