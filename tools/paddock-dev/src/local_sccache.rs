@@ -4244,6 +4244,10 @@ mod tests {
             ensure_machine_config(&root, &mine, Move::WhenBroken).unwrap(),
             MachineConfig::Other(theirs.clone())
         );
+        // A gate and a typed step prepare too.
+        for install in [Install::Never, Install::ServerOnly] {
+            assert!(matches!(prepare(&e, install), Outcome::Ready(_)), "{install:?}");
+        }
         let after = (shared(&config), shared(&theirs), shared(&launch), shared(&run.join("launcher")));
         assert_eq!(before, after);
         // Its own builds use its own wrapper, which has a launcher of its own.
