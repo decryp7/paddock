@@ -10,6 +10,7 @@ use crate::looked::Looked;
 use paddock_proc::ProcessId;
 use paddock_run::capture::{Found, record_of, running};
 use paddock_run::launch::{LocalFacts, read_local};
+use paddock_run::programs::read::{RunRecord, file_bytes};
 use paddock_run::programs::{Event, Line};
 use paddock_run::timefmt::parse_rfc3339_micros;
 use serde_json::{Value, json};
@@ -38,6 +39,8 @@ pub struct Local {
     pub facts: LocalFacts,
     /// The programs below it that run now, by name with their number.
     pub programs: BTreeMap<String, usize>,
+    /// What of it is not recorded.
+    pub missing: Vec<String>,
     /// The cores it uses with everything below it; `None` before the second look and when it cannot be read.
     pub cores: Option<f64>,
     /// When something was last written into its log, and the last line there.
@@ -107,14 +110,31 @@ fn is_local(file: &Path) -> bool {
 /// The line that does the command of the log at `log` again, in its folder; or, in words that no shell would run by mistake, why there is
 /// none. `None` when it was not recorded.
 pub fn again(log: &Path) -> Option<String> {
-    let file = files_of(log).find(|f| is_local(f))?;
+    let Some(file) = files_of(log).find(|f| is_local(f)) else {
+        let none = not_recorded(files_of(log));
+        return none.first().map(|why| format!("no line to repeat it: not measured, {why}"));
+    };
     let facts = read_local(&std::fs::read_to_string(file).ok()?);
     let folder = facts.folder?.replace('\'', r"'\''");
     Some(match facts.again {
         Some(Ok(line)) => format!("(cd '{folder}' && {line})"),
+        // says-none: the record itself says why it holds no line
         Some(Err(why)) => format!("no line to repeat it: {why}"),
         None => "no line to repeat it: not measured, the record does not hold one".to_string(),
     })
+}
+
+/// What the notes among `files` say is not recorded.
+fn not_recorded(files: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    let mut record = RunRecord::default();
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Only the notes: a record that is still being written is not whole, and is not to be called so.
+        if !name.ends_with(".clef") {
+            record.take(None, &name, || file_bytes(&file));
+        }
+    }
+    record.parts().1.to_vec()
 }
 
 /// A running command from its files, and its process.
@@ -128,6 +148,7 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
         said,
         ..Local::default()
     };
+    out.missing = not_recorded(files_of(&f.path));
     let mut root = None;
     for file in files_of(&f.path) {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -311,6 +332,7 @@ impl View {
                     let cores = l.cores.map_or_else(|| "cores not measured".into(), |c| format!("{c:.1} cores"));
                     let what = l.facts.command.as_deref().map_or("its command is not recorded".into(), cut);
                     out.push(format!("  {}  {}  {cores}  {what}", l.agent, since(l.start)));
+                    out.extend(l.missing.iter().map(|m| format!("    not measured: {}", cut(m))));
                     if !l.programs.is_empty() {
                         let name = |(n, c): (&String, &usize)| if *c > 1 { format!("{n} x{c}") } else { n.clone() };
                         let names: Vec<String> = l.programs.iter().map(name).collect();
@@ -362,7 +384,7 @@ impl View {
         let local = |l: &Local| {
             json!({
                 "agent": l.agent, "run": l.run, "startMicros": l.start, "log": l.log, "command": l.facts.command,
-                "programs": l.programs, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
+                "programs": l.programs, "notMeasured": l.missing, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
                 "said": l.said.as_ref().map(|s| &s.1), "otherCores": l.facts.cores, "otherBytes": l.facts.bytes,
             })
         };

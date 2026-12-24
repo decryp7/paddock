@@ -54,15 +54,15 @@ impl Job {
 
     /// The steps of every record, each file whole.
     fn steps(&self) -> Vec<Vec<Line>> {
-        self.run().steps.into_iter().map(|s| s.lines).collect()
+        self.run().parts().0.iter().map(|s| s.lines.clone()).collect()
     }
 
     /// The record of the job, all of it whole.
     fn run(&self) -> read::RunRecord {
         let trace = Id::new("ci-77-1-quick-checks").unwrap();
         let run = read::read_folder(&self.records(), &trace).unwrap();
-        assert_eq!(run.refused, Vec::<String>::new());
-        for step in &run.steps {
+        assert_eq!(run.parts().1, [""; 0]);
+        for step in run.parts().0 {
             assert!(step.whole(), "{:?}", step.why);
         }
         run
@@ -289,7 +289,13 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
         change(&mut c);
         let out = c.output().unwrap();
         assert_eq!((out.status.code(), text(&out.stdout)), (Some(3), "out".into()));
-        assert!(!job.records().join("ci-77-1-quick-checks").is_dir());
+        // No step has a record: at most a note beside the others says so.
+        let beside = std::fs::read_dir(job.records().join("ci-77-1-quick-checks"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let names: Vec<String> = beside.map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| n.starts_with(read::UNRECORDED)), "{names:?}");
         text(&out.stderr)
     };
     let one_line = |said: String, why: &str| {
@@ -306,7 +312,7 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     let job = Job::new();
     std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
     std::fs::write(job.records(), "a file where the folder should be").unwrap();
-    one_line(run(&job, &|_| {}), "job-record");
+    one_line(run(&job, &|_| {}), ".clef");
     // Switched off in the settings: nothing to say.
     let job = Job::new();
     std::fs::write(
@@ -350,7 +356,8 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         Event::Fact(Fact::Service(s)) => Some(s.service.as_str().to_string()),
         _ => None,
     });
-    assert_eq!(waits.collect::<Vec<_>>(), ["room-memory"]);
+    // `git` takes no number of threads, and the record says that the late step got none.
+    assert_eq!(waits.collect::<Vec<_>>(), ["room-memory", "room-threads"]);
     forget();
     assert!(waited("E", "test", ""), "control: without the mark it waits again");
     forget();
@@ -505,7 +512,8 @@ mod processes {
         let pid: u32 = text(&out.stdout).trim().parse().unwrap();
         let run = job.run();
         let place = |name: &str| {
-            run.steps
+            run.parts()
+                .0
                 .iter()
                 .filter_map(|s| s.place())
                 .find(|p| p.step.as_str() == name)

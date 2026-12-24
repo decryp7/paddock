@@ -136,16 +136,61 @@ fn stop_requests() -> impl Fn() -> Option<i32> {
     }
 }
 
-/// `front install <dir>`: one line per tool, and a non-zero exit when one was refused.
-fn front_install(dir: &str) -> i32 {
-    use crate::front::install::{Installed, install};
+/// Starts the copy of the front at `copy` under a tool's name, as a call of the tool would, to see that it starts.
+fn front_starts(copy: &Path) -> Result<(), String> {
+    use crate::front::shim::{CHECK_ARG, CHECK_SAID};
+    let beside = copy
+        .parent()
+        .unwrap_or(copy)
+        .join(format!(".front-check-{}", std::process::id()));
+    let name = beside.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(&beside).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(copy, &name);
+    #[cfg(not(unix))]
+    let made = paddock_env::program_file::place(copy, &name).map(drop);
+    let said = made.and_then(|()| paddock_proc::command(&name).arg(CHECK_ARG).output());
+    let _ = std::fs::remove_file(&name);
+    let _ = std::fs::remove_dir(&beside);
+    let out = said.map_err(|e| e.to_string())?;
+    let answered =
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == CHECK_SAID;
+    answered
+        .then_some(())
+        .ok_or_else(|| format!("it ended with {} and did not answer", out.status))
+}
+
+/// `front install <dir> [names]`: one line per name, and a non-zero exit when one was refused or no copy starts.
+fn front_install(dir: &str, names: &[String], around: &Around) -> i32 {
+    use crate::front::install::{DEFAULT_NAMES, Installed, install};
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
         .unwrap_or_default();
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
+    let given: Vec<&str> = names.iter().map(String::as_str).collect();
+    let names = if given.is_empty() {
+        DEFAULT_NAMES
+    } else {
+        &given
+    };
+    let done = match install(&dir, &exe, names, &front_starts) {
+        Ok(done) => done,
+        Err(why) => {
+            eprintln!("run: {why}");
+            return exit::REFUSED;
+        }
+    };
+    let (cfg, _) = boot::config(around);
+    if let Err(e) = crate::front::settings::write(&dir, &cfg.root, &cfg.runs_dir()) {
+        eprintln!(
+            "run: {e}: typed commands are recorded in this user's own folder, where `{} ` shows none",
+            around.called
+        );
+    }
     let mut refused = false;
-    for (name, r) in install(Path::new(dir), &exe, crate::front::FRONTED) {
+    for (name, r) in done.names {
         match r {
-            Installed::Made(p) => println!("{name}: linked {}", p.display()),
+            Installed::Made(p) => println!("{name}: now {}", p.display()),
             Installed::Present(p) => println!("{name}: already {}", p.display()),
             Installed::Refused(why) => {
                 refused = true;
@@ -153,7 +198,30 @@ fn front_install(dir: &str) -> i32 {
             }
         }
     }
+    println!(
+        "Put {} first on PATH. Not seen: a tool called by its full path, one a tool manager puts before that folder, and npm on Windows (a .cmd file).",
+        dir.display()
+    );
     if refused { exit::REFUSED } else { 0 }
+}
+
+/// `front remove <dir>`: what the install wrote goes, and nothing else.
+fn front_remove(dir: &str) -> i32 {
+    let dir = Path::new(dir);
+    match crate::front::install::remove(dir, crate::front::FRONTED) {
+        Ok(gone) => {
+            for file in gone {
+                println!("removed {}", file.display());
+            }
+            let _ = std::fs::remove_file(dir.join(crate::front::settings::FILE));
+            let _ = std::fs::remove_dir(dir);
+            0
+        }
+        Err(why) => {
+            eprintln!("run: {why}");
+            exit::REFUSED
+        }
+    }
 }
 
 /// Runs the command line `args` (without the program's name): the exit code to leave with.
@@ -189,7 +257,8 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             println!("run {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        Cli::FrontInstall { dir } => return front_install(dir),
+        Cli::FrontInstall { dir, names } => return front_install(dir, names, around),
+        Cli::FrontRemove { dir } => return front_remove(dir),
         _ => {}
     }
     let (mut cfg, warnings) = boot::config(around);

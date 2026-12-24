@@ -50,9 +50,8 @@ pub fn run_serve(a: &ServeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32
     };
     let log_path = a.log.clone();
     let log: Log = Arc::new(move |line: &str| {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
-            let _ = writeln!(f, "s3-guard: {line}");
-        }
+        // Each connection has its thread: a line goes in whole.
+        let _ = paddock_env::append_line(&log_path, format_args!("s3-guard: {line}"));
     });
     // The starter reads this one line and lets go of the pipe; the guard writes nothing more to it.
     let _ = writeln!(out, "PORT {}", guard.port());

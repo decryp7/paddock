@@ -152,7 +152,7 @@ fn a_short_command_costs_little_more_than_the_command() {
             ),
             0
         );
-        // clock: data — the subject is this cost: the least of up to 200 starts, so load makes the test longer
+        // clock: data — the subject is this cost and the verdict is a time: the least of up to 200 starts, red only when all of them are slow
         least = least.min(from.elapsed().saturating_sub(took));
         if least < MORE {
             return;

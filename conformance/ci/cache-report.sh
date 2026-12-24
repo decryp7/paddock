@@ -9,7 +9,8 @@
 # not run. <saved> is yes | no | pending | n/a: `pending` is a save in actions/cache's post step at the end of the job (its result cannot be
 # known here; `ci cache-audit` reads whether the key ever got saved), `n/a` is a cache that is never saved by this job.
 #   cache-report.sh save <name> <key> <outcome>                a save step's own result (success or not): outcome=save, saved yes | no
-#   cache-report.sh skipped <name>                             the cache was not asked: said, never left out (ER-33)
+#                                                              An empty <key>: the cache was not asked, and that is said, never left
+#                                                              out and never a miss (ER-33).
 #   cache-report.sh note <name> <outcome> <saved> <key>        only the `cache-report:` line, for a step that words its own summary
 # The `cache-report:` line is the fixed format `ci cache-audit` (tools/paddock-dev) reads from a job log: change both together.
 set -euo pipefail
@@ -34,14 +35,14 @@ note() {
 case "${1:-}" in
   outcome) shift; outcome "$@" ;;
   note) shift; note "${1:?name}" "${2:?outcome}" "${3:?saved}" "${4:-none}" ;;
-  skipped)
-    shift
-    echo "- ${1:?name} cache: skipped (the Actions cache service did not answer, or the step did not run)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-    note "$1" skipped n/a none
-    ;;
   line)
     shift
     name="${1:?name}" key="${2:-}" hit="${3:-}" matched="${4:-}" saved="${5:-n/a}"
+    if [ -z "$key" ]; then
+      echo "- $name cache: skipped (the Actions cache service did not answer, or the step did not run)" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      note "$name" skipped n/a none
+      exit 0
+    fi
     o="$(outcome "$hit" "$matched")"
     case "$o" in
       exact) what="restored: exact hit" ;;
@@ -65,5 +66,5 @@ case "${1:-}" in
     note "$name" save "$sv" "$key"
     [ "$sv" = yes ] || echo "::warning::cache-report: the save of cache \`$key\` did not succeed. Next step: read the save step's log (cache server, size limit)."
     ;;
-  *) echo "usage: cache-report.sh outcome <hit> <matched> | skipped <name> | note <name> <outcome> <saved> <key> | line <name> <key> <hit> <matched> <saved> | save <name> <key> <outcome>" >&2; exit 2 ;;
+  *) echo "usage: cache-report.sh outcome <hit> <matched> | note <name> <outcome> <saved> <key> | line <name> <key> <hit> <matched> <saved> | save <name> <key> <outcome>" >&2; exit 2 ;;
 esac

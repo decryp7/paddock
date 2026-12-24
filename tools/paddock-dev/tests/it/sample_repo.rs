@@ -44,9 +44,9 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(out.status.success() && said.contains("this step made no file out/none-*"), "{said}");
     let run = read::read_folder(&dir.path().join("temp/job-record"), &Id::new("ci-3-1-parts").unwrap()).unwrap();
-    assert_eq!((run.steps.len(), run.refused.len()), (3, 0));
+    assert_eq!((run.parts().0.len(), run.parts().1.len()), (3, 0));
     let mut made = Vec::new();
-    for step in &run.steps {
+    for step in run.parts().0 {
         let Event::StepStart(start, _, about) = &step.lines[0].event else {
             panic!("not a start")
         };
@@ -75,7 +75,8 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
     let sum = "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5";
     assert_eq!(made, [("part-1.0.bin".to_string(), 5, sum.to_string())]);
     let missed: Vec<(&str, Missing)> = run
-        .steps
+        .parts()
+        .0
         .iter()
         .flat_map(|s| &s.lines)
         .filter_map(|l| match &l.event {
@@ -109,7 +110,8 @@ fn a_late_step_that_saw_no_other_job_says_so_in_its_record() {
     let run = read::read_folder(&dir.path().join("temp/job-record"), &Id::new("ci-3-1-parts").unwrap());
     let run = run.unwrap_or_else(|why| panic!("{why}: {out:?}"));
     let said: Vec<&str> = run
-        .steps
+        .parts()
+        .0
         .iter()
         .flat_map(|s| &s.lines)
         .filter_map(|l| match &l.event {
@@ -137,7 +139,7 @@ fn a_step_that_is_not_recorded_is_named_beside_the_records() {
     assert!(out.status.success(), "{out:?}");
     let run = read::read_folder(&dir.path().join("temp/job-record"), &Id::new("ci-3-1-parts").unwrap());
     let run = run.unwrap_or_else(|why| panic!("{why}: {out:?}"));
-    let [line] = &run.refused[..] else { panic!("{:?}", run.refused) };
+    let [line] = run.parts().1 else { panic!("{:?}", run.parts().1) };
     assert!(
         line.starts_with("a step is not recorded: Test the parts: ") && line.contains("runs.toml"),
         "{line}"
