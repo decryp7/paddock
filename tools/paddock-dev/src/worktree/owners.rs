@@ -10,6 +10,7 @@
 //! "nobody owns anything" would let the next claim take over a worktree that an agent holds.
 
 use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use paddock_proc::{Presence, ProcessId};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -53,6 +54,9 @@ pub struct OwnerMap {
     /// Paths an `add` is making right now (path to seconds since the epoch). `add` reserves the path under the lock, makes
     /// the worktree without it, then confirms; a reservation older than [`PENDING_TTL`] is a crashed `add` and is ignored.
     pending: BTreeMap<String, u64>,
+    /// Worktrees a removal is taking away now (path to the removing process). Git takes long for a large tree and the map's lock is
+    /// not held over it; this says so instead. An entry whose process is gone counts for nothing.
+    removing: BTreeMap<String, ProcessId>,
 }
 
 /// How long a reservation counts.
@@ -133,6 +137,27 @@ impl OwnerMap {
         self.entries.remove(&key)
     }
 
+    /// The process removing `path` now, while it lives.
+    pub fn removal_of(&self, path: &str) -> Option<ProcessId> {
+        self.removing
+            .iter()
+            .find(|(k, _)| same_path(k, path))
+            .map(|(_, by)| *by)
+            // A process table that cannot be read says nothing is gone.
+            .filter(|by| by.presence() != Presence::Gone)
+    }
+
+    /// Says `by` removes `path`.
+    pub fn begin_removal(&mut self, path: &str, by: ProcessId) {
+        self.end_removal(path);
+        self.removing.insert(path.to_string(), by);
+    }
+
+    /// Takes the entry of `path` off.
+    pub fn end_removal(&mut self, path: &str) {
+        self.removing.retain(|k, _| !same_path(k, path));
+    }
+
     /// Every entry, ordered by path.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Entry)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
@@ -157,7 +182,16 @@ impl OwnerMap {
             );
         }
         let pending: Map<String, Value> = self.pending.iter().map(|(k, t)| (k.clone(), json!(t))).collect();
-        json!({"version": VERSION, "owners": Value::Object(owners), "pending": Value::Object(pending)})
+        let mut out = json!({"version": VERSION, "owners": Value::Object(owners), "pending": Value::Object(pending)});
+        if !self.removing.is_empty() {
+            let removing: Map<String, Value> = self
+                .removing
+                .iter()
+                .map(|(k, p)| (k.clone(), json!(format!("{}@{}", p.pid(), p.started().as_micros()))))
+                .collect();
+            out["removing"] = Value::Object(removing);
+        }
+        out
     }
 
     fn from_json(v: &Value) -> Result<OwnerMap, String> {
@@ -186,7 +220,20 @@ impl OwnerMap {
             .and_then(Value::as_object)
             .map(|o| o.iter().filter_map(|(k, t)| t.as_u64().map(|t| (k.clone(), t))).collect())
             .unwrap_or_default();
-        Ok(OwnerMap { entries, pending })
+        let removing = v
+            .get("removing")
+            .and_then(Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, t)| t.as_str().and_then(super::note::parse_session).map(|p| (k.clone(), p)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(OwnerMap {
+            entries,
+            pending,
+            removing,
+        })
     }
 }
 

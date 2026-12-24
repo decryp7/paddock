@@ -50,6 +50,15 @@ pub struct Prefix {
     pub max_gib: u64,
     /// An entry younger than this is never removed.
     pub min_age_hours: u64,
+    /// The names our helpers give, when the prefix claims other names too; `None`: every entry of the prefix is a fixture.
+    pub fixtures: Option<Vec<String>>,
+}
+
+impl Prefix {
+    /// Whether `name` is test scratch by declaration, so no repository in it is asked for.
+    pub fn is_fixture(&self, name: &str) -> bool {
+        self.fixtures.as_ref().is_none_or(|f| f.iter().any(|p| name.starts_with(p)))
+    }
 }
 
 /// What follows the prefix in a name we claim.
@@ -88,7 +97,7 @@ pub fn parse(text: &str) -> Result<Decl, String> {
         .ok_or_else(|| bad("no `[[prefix]]`".into()))?
     {
         let m = item.as_table().ok_or_else(|| bad("a `[[prefix]]` that is not a table".into()))?;
-        let known = ["name", "owner", "suffix", "max_count", "max_gib", "min_age_hours"];
+        let known = ["name", "owner", "suffix", "max_count", "max_gib", "min_age_hours", "fixtures"];
         if let Some(k) = m.keys().find(|k| !known.contains(&k.as_str())) {
             return Err(bad(format!("unknown key `{k}` in a prefix")));
         }
@@ -97,8 +106,22 @@ pub fn parse(text: &str) -> Result<Decl, String> {
             "any" => Suffix::Any,
             other => return Err(bad(format!("suffix `{other}` is neither `mkdtemp` nor `any`"))),
         };
+        let name = text_of(m, "name")?;
+        let fixtures = match m.get("fixtures") {
+            None => None,
+            Some(v) => Some(
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| f.as_str().filter(|f| f.starts_with(&name)).map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|f| !f.is_empty())
+                    .ok_or_else(|| bad(format!("`fixtures` must list names that start with `{name}`")))?,
+            ),
+        };
         prefix.push(Prefix {
-            name: text_of(m, "name")?,
+            fixtures,
+            name,
             owner: text_of(m, "owner")?,
             suffix,
             max_count: usize::try_from(num(m, "max_count")?).map_err(|e| bad(e.to_string()))?,
@@ -319,6 +342,7 @@ fn run_seeing(
                 open: &open,
                 now: crate::worktree::note::now_secs(),
                 looked: &|| {},
+                removing: &|| {},
             };
             // The one removal's questions, in the dry run too, so the list names only what would go.
             if readable && let Err(e) = safe_remove::check_kind(&kind, &path, &[], &seen) {
@@ -369,6 +393,7 @@ mod tests {
                 max_count,
                 max_gib,
                 min_age_hours,
+                fixtures: None,
             }],
         }
     }
@@ -571,6 +596,55 @@ mod tests {
             assert!(p.exists() && r.json()["removed"].as_array().unwrap().is_empty(), "{}", r.json());
             assert_eq!(r.json()["kept"][0]["name"], "x9-fixture-old001", "{}", r.json());
         }
+    }
+
+    /// Review P2-11: `paddock-` claims any name, so only the names our helpers give are fixtures; any other entry is asked for
+    /// unsaved work.
+    #[test]
+    fn a_clone_with_unpushed_work_stays_unless_a_helper_of_ours_made_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(dir.path()).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+        fn age(p: &std::path::Path, at: SystemTime) {
+            if p.is_dir() {
+                for e in std::fs::read_dir(p).unwrap().flatten() {
+                    age(&e.path(), at);
+                }
+            }
+            paddock_testkit::file_time::set_folder_time(p, at);
+        }
+        let names = ["paddock-notes", "paddock-test-cmd-Ab12Cd"];
+        for name in names {
+            let clone = root.join(name).join("clone");
+            std::fs::create_dir_all(&clone).unwrap();
+            assert!(crate::git::git_text(&clone, &["init", "-q"]).is_some());
+            paddock_testkit::git_fixture::lf_only(&clone);
+            let commit = [
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "only copy",
+            ];
+            assert!(crate::git::git_text(&clone, &commit).is_some());
+            age(&root.join(name), old);
+        }
+        let mut d = declared().unwrap();
+        for p in &mut d.prefix {
+            p.max_count = 0;
+        }
+        let args = TempArgs {
+            apply: true,
+            dry_run: false,
+            root: Some(root.clone()),
+        };
+        let r = run_with(&args, &d, &|_| None, Ok(Vec::new()), &mut |_| {}).unwrap();
+        assert!(root.join(names[0]).exists(), "{}", r.text);
+        assert!(!root.join(names[1]).exists(), "a fixture goes: {}", r.json());
     }
 
     #[test]

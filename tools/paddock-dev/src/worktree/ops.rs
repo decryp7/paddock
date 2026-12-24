@@ -354,6 +354,7 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
                 return Err(CliError::refused(format!("{k} is being made by another `worktree add` right now."))
                     .with_hint("Pick another name, or run it again once that command has finished."));
             }
+            refuse_while_removed(map, &k)?;
             check_nesting(repo, &k, map)?;
             if Path::new(&k).symlink_metadata().is_ok() {
                 return Err(
@@ -560,6 +561,7 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path, session: Option<paddock_
     let (k, outcome) = store
         .update(|map| -> Result<(String, Claim), CliError> {
             let (w, k) = find_secondary(repo, path)?;
+            refuse_while_removed(map, &k)?;
             require_locked(&w, &k)?;
             let c = map.claim(&k, &agent.id, &agent.kind, &format_utc(now_secs()));
             if let (Claim::Granted | Claim::Already, Some(session)) = (&c, session) {
@@ -596,6 +598,13 @@ fn renew_session(path: &Path, session: paddock_proc::ProcessId) -> Result<(), Cl
     paddock_env::write_atomic(&file, note.render().as_bytes(), false).map_err(|e| cannot(&e))
 }
 
+/// A worktree that is being removed takes no claim, add, release, reassign or drop.
+fn refuse_while_removed(map: &OwnerMap, k: &str) -> Result<(), CliError> {
+    safe_remove::not_being_removed(map, k).map_err(|why| {
+        CliError::refused(format!("{k}: {why}.")).with_hint("Wait for that removal to end; `./dev worktree list` shows what is left.")
+    })
+}
+
 /// `reassign`: the coordinator clears the owner entry and keeps the lock.
 pub fn reassign(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliError> {
     if caller.agent.is_some() {
@@ -613,6 +622,7 @@ pub fn reassign(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
                 return Err(CliError::refused(format!("{k} is not a worktree and has no owner entry."))
                     .with_hint("`./dev worktree list` shows the worktrees."));
             }
+            refuse_while_removed(map, &k)?;
             map.remove(&k);
             Ok((prev, w.is_some_and(|w| w.locked.is_some())))
         })
@@ -632,6 +642,7 @@ pub fn release(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliE
     let k = store
         .update(|map| -> Result<String, CliError> {
             let (w, k) = find_secondary(repo, path)?;
+            refuse_while_removed(map, &k)?;
             require_locked(&w, &k)?;
             authorize_owner(map, caller, &k, "release")?;
             repo.git().text(&["worktree", "unlock", &k]).map_err(git_failure)?;
@@ -701,9 +712,11 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
         }
     };
     let store = OwnerStore::open(&repo.common_dir);
-    let (k, _lane) = store
-        .update(|map| -> Result<(String, Option<super::pool::Removed>), CliError> {
+    // 1. Under the lock: check, then mark it as being removed. 2. Without the lock: git, which takes long for a large tree.
+    let (k, free) = store
+        .update(|map| -> Result<(String, Option<bool>), CliError> {
             let (w, k) = find_secondary(repo, path)?;
+            refuse_while_removed(map, &k)?;
             let mut free = false;
             match (map.get(&k), &caller.agent) {
                 (Some(e), Some(a)) if e.agent_id == a.id => {}
@@ -761,28 +774,38 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if opts.dry_run {
                 return Ok((k, None));
             }
-            // The one removal: it asks every question again and holds the lane or slot lock. The lock and the claim are the caller's
-            // own, checked above under the owner map's lock.
+            safe_remove::mark_removing(map, &k).map_err(|why| CliError::refused(format!("{k}: {why}.")))?;
+            Ok((k, Some(free)))
+        })
+        .map_err(owner_failure)??;
+    // The lane or slot lock goes on being held past the eviction of the kept folders below.
+    let _lane = match free {
+        None => None,
+        Some(free) => {
+            // The one removal: it asks every question again and holds the lane or slot lock. The lock and the claim are the
+            // caller's own, checked above under the owner map's lock.
             let kind = safe_remove::Kind::Worktree {
                 repo,
                 allow: safe_remove::Allow {
                     lock: true,
                     claim: true,
-                    owners_held: true,
+                    marked: true,
                     current_folder: !free,
                     covered_head: covered.as_ref().map(|c| c.head.clone()),
                 },
             };
             let folders = if free { procs::process_folders() } else { Ok(Vec::new()) };
-            let (_, held) = safe_remove::remove_kind(&kind, Path::new(&k), &[], &safe_remove::Seen::with(folders)).map_err(|why| {
+            let removed = safe_remove::remove_kind(&kind, Path::new(&k), &[], &safe_remove::Seen::with(folders));
+            if let Some(warning) = safe_remove::done_removing(&repo.common_dir, &k, removed.is_ok()) {
+                eprintln!("{warning}");
+            }
+            let (_, held) = removed.map_err(|why| {
                 CliError::failure(format!("{k} was not removed: {why}."))
                     .with_hint("Nothing was removed; read the reason, then drop again.")
             })?;
-            map.remove(&k);
-            // The lane or slot lock goes on being held past the eviction of the kept folders below.
-            Ok((k, held))
-        })
-        .map_err(owner_failure)??;
+            held
+        }
+    };
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
     let kept_in = covered.as_ref().map(|c| {
         json!({

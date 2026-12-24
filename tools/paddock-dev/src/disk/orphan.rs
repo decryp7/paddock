@@ -120,8 +120,11 @@ pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), String> {
     rec.last_used = last_activity(path);
     rec.created = rec.last_used;
     super::record::write(path, &rec)?;
-    crate::safe_remove::remove(path, roots).map(|_| ()).inspect_err(|_| {
-        let _ = std::fs::remove_file(super::record::path_of(path));
+    crate::safe_remove::remove(path, roots).map(|_| ()).inspect_err(|why| {
+        // A partly removed one keeps its record: the next clean takes it by that.
+        if !why.starts_with(crate::safe_remove::PARTLY) {
+            let _ = std::fs::remove_file(super::record::path_of(path));
+        }
     })
 }
 

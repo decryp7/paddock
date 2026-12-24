@@ -145,7 +145,9 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   removed with no git proof, so nothing that must be kept belongs there.
 - **One removal for folders that may hold work** (`safe_remove::remove_kind`): the caller names the class (worktree, run temp folder, build
   output, temp entry, agent build folder, or a recorded folder) and the table in `tools/paddock-dev/src/safe_remove/rules.rs` says what is
-  asked; an unknown answer keeps. A worktree's lock and claim are read again after the walk, under the owner map's lock.
+  asked; an unknown answer keeps. A worktree's lock and claim are read again after the walk, under the owner map's lock. That lock is not held over git: the map
+  then says the worktree is being removed, by which process (pid and start), and every command that writes the map refuses it while
+  that process lives.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,

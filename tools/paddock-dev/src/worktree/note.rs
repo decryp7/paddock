@@ -108,7 +108,7 @@ impl Note {
 }
 
 /// `<pid>@<micros>` as [`Note::render`] writes it; `None` for any other text (the note then has no session: an unknown owner).
-fn parse_session(text: &str) -> Option<ProcessId> {
+pub(super) fn parse_session(text: &str) -> Option<ProcessId> {
     let (pid, started) = text.split_once('@')?;
     Some(ProcessId::new(pid.parse().ok()?, StartTime::from_micros(started.parse().ok()?)))
 }

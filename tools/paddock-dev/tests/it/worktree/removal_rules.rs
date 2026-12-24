@@ -66,6 +66,8 @@ struct Subject {
     held: Vec<InstanceLock>,
     /// What another agent does while the removal looks.
     meanwhile: fn(&Subject),
+    /// What another agent does while git removes the worktree.
+    during: fn(&Subject),
 }
 
 fn held_lock(path: &Path) -> InstanceLock {
@@ -154,6 +156,7 @@ fn subject(class: &'static str) -> Subject {
         run_lock,
         held: Vec::new(),
         meanwhile: |_| {},
+        during: |_| {},
     }
 }
 
@@ -178,6 +181,7 @@ impl Subject {
             open: &open,
             now: paddock_dev::worktree::note::now_secs(),
             looked: &|| (self.meanwhile)(self),
+            removing: &|| (self.during)(self),
         };
         safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen).map(|_| ())
     }
@@ -471,4 +475,148 @@ fn what_another_agent_writes_while_the_removal_looks_keeps_the_worktree() {
             "{class}, {what}: {got:?}"
         );
     }
+}
+
+/// Review P2-10: git takes 26 s for a large tree, and a claim gives up after 15 s; the map's lock is not held over it.
+#[test]
+fn while_git_removes_the_map_is_free_and_a_claim_is_refused_with_the_reason() {
+    let mut s = subject("worktree");
+    s.during = |s| {
+        let repo = Repo::discover(&s.fx.primary).unwrap();
+        let store = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir).with_wait(Duration::ZERO);
+        store.update(|_| ()).expect("the map's lock is free while git removes");
+        let got = s.fx.dev(&["worktree", "claim", s.worktree.to_str().unwrap(), "--agent", "agent-2"]);
+        assert!(
+            got.code != 0 && got.err.contains("being removed"),
+            "{}: {}{}",
+            got.code,
+            got.json,
+            got.err
+        );
+    };
+    let repo = Repo::discover(&s.fx.primary).unwrap();
+    s.remove().unwrap();
+    assert!(!s.path.exists());
+    let store = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir);
+    assert!(store.read().unwrap().removal_of(&key(&s.path)).is_none(), "the entry is taken off");
+}
+
+/// A live remover keeps the worktree from a second one; one that died does not.
+#[test]
+fn an_entry_of_a_dead_remover_holds_nothing() {
+    let gone = paddock_proc::ProcessId::new(999_999_999, paddock_proc::StartTime::from_micros(1));
+    let live = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    for (by, goes) in [(live, false), (gone, true)] {
+        let s = subject("worktree");
+        let repo = Repo::discover(&s.fx.primary).unwrap();
+        paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir)
+            .update(|m| m.begin_removal(&key(&s.path), by))
+            .unwrap();
+        let got = s.remove();
+        assert_eq!((got.is_ok(), s.path.exists()), (goes, !goes), "{got:?}");
+    }
+}
+
+/// Every command that writes the owner map refuses a worktree that is being removed: `add` too, or the remover would take its
+/// new entry off with its own.
+#[test]
+fn every_owner_command_refuses_a_worktree_that_is_being_removed() {
+    let s = subject("worktree");
+    let repo = Repo::discover(&s.fx.primary).unwrap();
+    let store = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir);
+    let live = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+    let new = s.fx.path("later");
+    store
+        .update(|m| {
+            m.begin_removal(&key(&s.path), live);
+            m.begin_removal(&key(&new), live);
+        })
+        .unwrap();
+    let w = s.path.to_str().unwrap();
+    for args in [
+        &["worktree", "claim", w, "--agent", "a"][..],
+        &["worktree", "release", w],
+        &["worktree", "reassign", w],
+        &["worktree", "drop", w],
+        &["worktree", "drop", w, "--dry-run"],
+        &["worktree", "add", "later", "--base", "origin/main", "--owner", "implementer:later"],
+    ] {
+        let got = s.fx.dev(args);
+        assert!(
+            got.code != 0 && got.err.contains("being removed"),
+            "{args:?} {}: {}{}",
+            got.code,
+            got.json,
+            got.err
+        );
+    }
+    assert!(s.path.is_dir() && !new.exists());
+}
+
+/// Both halves ask: the questions (so a dry run does not list one being removed) and the last look under the lock (a removal that
+/// began while this one looked).
+#[test]
+fn a_live_removal_is_seen_by_the_dry_run_and_by_the_last_look() {
+    fn begin(s: &Subject) {
+        let repo = Repo::discover(&s.fx.primary).unwrap();
+        let live = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+        paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir)
+            .update(|m| m.begin_removal(&key(&s.path), live))
+            .unwrap();
+    }
+    let mut s = subject("worktree");
+    s.meanwhile = begin;
+    let why = s.remove().unwrap_err();
+    assert!(why.contains("being removed") && s.path.is_dir(), "{why}");
+    let repo = Repo::discover(&s.fx.primary).unwrap();
+    let open = || Ok(Vec::new());
+    let seen = Seen {
+        processes: Ok(Vec::new()),
+        open: &open,
+        now: paddock_dev::worktree::note::now_secs(),
+        looked: &|| {},
+        removing: &|| {},
+    };
+    let kind = Kind::Worktree {
+        repo: &repo,
+        allow: Allow::default(),
+    };
+    let dry = safe_remove::check_kind(&kind, &s.path, &s.roots, &seen);
+    assert!(dry.as_ref().is_err_and(|e| e.contains("being removed")), "{}", dry.is_ok());
+}
+
+/// `drop` does not hold the owner map's lock over git either: a claim meanwhile is answered at once, with the reason.
+#[test]
+fn a_drop_does_not_hold_the_map_while_git_removes() {
+    let fx = Fixture::new();
+    let w = fx.add("w");
+    let w_arg = w.to_str().unwrap();
+    assert_eq!(fx.dev(&["worktree", "release", w_arg]).code, 0);
+    let held = fx.fake_held("drop", "worktree remove");
+    let dropping = fx
+        .cmd(&fx.primary, &["worktree", "drop", w_arg])
+        .path_first(&held.path_env)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    held.wait_reached();
+    let got = fx.dev(&["worktree", "claim", w_arg, "--agent", "a"]);
+    held.release();
+    let dropped = dropping.wait_with_output().unwrap();
+    assert!(
+        got.code != 0 && got.err.contains("being removed"),
+        "{}: {}{}",
+        got.code,
+        got.json,
+        got.err
+    );
+    assert!(
+        dropped.status.success() && !w.exists(),
+        "{}",
+        String::from_utf8_lossy(&dropped.stderr)
+    );
+    let repo = Repo::discover(&fx.primary).unwrap();
+    let map = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir).read().unwrap();
+    assert!(map.removal_of(&key(&w)).is_none() && map.get(&key(&w)).is_none());
 }

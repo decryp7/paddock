@@ -210,7 +210,7 @@ pub fn run_probed(
         .and_then(|i| i.latest_sizes())
         .unwrap_or_default();
     let mut text = String::new();
-    let (mut removed, mut kept) = (Vec::new(), Vec::new());
+    let (mut removed, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let mut total = 0u64;
     note(&format!(
         "disk clean: {} (state is worked out fresh; {} thread(s))",
@@ -261,11 +261,7 @@ pub fn run_probed(
                     removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": ""}));
                     total += bytes;
                 }
-                Err(why) => {
-                    note(&format!("disk clean: kept {p} ({why})"));
-                    text.push_str(&format!("keep {p} ({why})\n"));
-                    kept.push(json!({"path": p, "reason": why}));
-                }
+                Err(why) => refused(&p, &why, note, &mut text, &mut kept, &mut failed),
             }
             continue;
         }
@@ -325,17 +321,14 @@ pub fn run_probed(
                 removed.push(json!({"path": p, "bytes": bytes, "state": state.word(), "kind": kind, "owner": owner}));
                 total += bytes;
             }
-            Err(why) => {
-                note(&format!("disk clean: kept {p} ({why})"));
-                text.push_str(&format!("keep {p} ({why})\n"));
-                kept.push(json!({"path": p, "reason": why}));
-            }
+            Err(why) => refused(&p, &why, note, &mut text, &mut kept, &mut failed),
         }
     }
     phase("folders", &mut since, note);
     let idle = idle_build_output(a.apply, &s, &found, &gone, &mut cached, &seen, &opened, probes, before_remove, note);
     text.push_str(&idle.text);
     total += idle.bytes;
+    failed.extend(idle.failed.iter().cloned());
     phase("idle build output", &mut since, note);
     text.push_str(&format!(
         "{} {} folder(s), {}\n",
@@ -343,6 +336,12 @@ pub fn run_probed(
         removed.len() + idle.removed.len(),
         gib(total)
     ));
+    if !failed.is_empty() {
+        text.push_str(&format!(
+            "::warning::disk clean: {} folder(s) were partly removed; each line above says what to do\n",
+            failed.len()
+        ));
+    }
     // ER-24: the disk stays under 70% full. Said after a real clean (a dry run changes nothing), with the next step when it is not.
     if a.apply
         && let Some(root) = s.roots.iter().find(|r| r.is_dir())
@@ -405,10 +404,29 @@ pub fn run_probed(
     };
     phase("temp folder", &mut since, note);
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released,
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "failed": failed, "bytes": total, "temp": temp, "released_locks": released,
                "gen_check": capped, "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
         text,
     ))
+}
+
+/// A folder that did not go: `kept` when nothing of it was touched, `failed` when the removal stopped part way.
+fn refused(
+    p: &str,
+    why: &str,
+    note: &mut dyn FnMut(&str),
+    text: &mut String,
+    kept: &mut Vec<serde_json::Value>,
+    failed: &mut Vec<serde_json::Value>,
+) {
+    let (word, done, list) = if why.starts_with(safe_remove::PARTLY) {
+        ("failed", "failed on", failed)
+    } else {
+        ("keep", "kept", kept)
+    };
+    note(&format!("disk clean: {done} {p} ({why})"));
+    text.push_str(&format!("{word} {p} ({why})\n"));
+    list.push(json!({"path": p, "reason": why}));
 }
 
 /// What the pass over idle worktrees did.
@@ -416,6 +434,7 @@ pub fn run_probed(
 struct IdleOut {
     removed: Vec<serde_json::Value>,
     kept: Vec<serde_json::Value>,
+    failed: Vec<serde_json::Value>,
     bytes: u64,
     text: String,
 }
@@ -423,8 +442,13 @@ struct IdleOut {
 impl IdleOut {
     fn keep(&mut self, path: &Path, why: &str, bytes: u64) {
         let p = path.display().to_string();
-        self.text.push_str(&format!("keep {p} ({}, build output: {why})\n", gib(bytes)));
-        self.kept.push(json!({"path": p, "reason": why, "bytes": bytes}));
+        let (word, list) = if why.starts_with(safe_remove::PARTLY) {
+            ("failed", &mut self.failed)
+        } else {
+            ("keep", &mut self.kept)
+        };
+        self.text.push_str(&format!("{word} {p} ({}, build output: {why})\n", gib(bytes)));
+        list.push(json!({"path": p, "reason": why, "bytes": bytes}));
     }
 }
 
@@ -470,6 +494,7 @@ fn idle_build_output(
                     processes: (probes.processes)(),
                     open: &open,
                     looked: &|| {},
+                    removing: &|| {},
                     now: crate::worktree::note::now_secs(),
                 };
                 safe_remove::remove_kind(&kind, &path, roots, &fresh).map(|_| ())
@@ -478,6 +503,7 @@ fn idle_build_output(
                     processes: seen.clone(),
                     open: opened,
                     looked: &|| {},
+                    removing: &|| {},
                     now,
                 };
                 safe_remove::check_kind(&kind, &path, roots, &seen_now).map(|_| ())
@@ -723,6 +749,22 @@ mod tests {
 
     // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
     #[cfg(not(windows))]
+    #[test]
+    fn a_partly_removed_folder_is_counted_as_failed_not_kept() {
+        let (mut text, mut kept, mut failed) = (String::new(), Vec::new(), Vec::new());
+        for why in ["partly removed: /a/b refused (denied)", "it is in use"] {
+            refused("/a", why, &mut |_| {}, &mut text, &mut kept, &mut failed);
+        }
+        assert_eq!((kept.len(), failed.len()), (1, 1), "{text}");
+        assert!(
+            text.starts_with("failed /a (partly removed") && text.contains("\nkeep /a (it is in use)"),
+            "{text}"
+        );
+        let mut idle = IdleOut::default();
+        idle.keep(Path::new("/a"), "partly removed: x", 1);
+        assert_eq!((idle.kept.len(), idle.failed.len()), (0, 1), "{}", idle.text);
+    }
+
     #[test]
     fn a_folder_used_after_it_was_judged_removable_is_judged_again_and_kept() {
         let (d, mut a) = setup();

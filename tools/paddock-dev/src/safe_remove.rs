@@ -112,8 +112,9 @@ pub struct Allow {
     pub claim: bool,
     /// Current folders are not asked: the claimant drops its own worktree.
     pub current_folder: bool,
-    /// The caller holds the owner map's lock and forgets the owner itself (`drop`), so the removal takes no lock of it.
-    pub owners_held: bool,
+    /// The caller has written the worktree's "being removed" entry ([`mark_removing`]) and takes it off itself, with
+    /// [`done_removing`].
+    pub marked: bool,
     /// The HEAD a `--kept-in` bundle holds: its commits need not be on a remote.
     pub covered_head: Option<String>,
 }
@@ -128,6 +129,8 @@ pub struct Seen<'a> {
     pub now: u64,
     /// Called once between the questions and the removal (tests: what happens meanwhile); nothing on a machine.
     pub looked: &'a dyn Fn(),
+    /// Called while git removes a worktree (tests); nothing on a machine.
+    pub removing: &'a dyn Fn(),
 }
 
 impl Seen<'static> {
@@ -138,6 +141,7 @@ impl Seen<'static> {
             open: &procs::open_paths,
             now: crate::worktree::note::now_secs(),
             looked: &|| {},
+            removing: &|| {},
         }
     }
 }
@@ -173,13 +177,12 @@ fn judge(
 ) -> Result<Proof, Refusal> {
     // Ours.
     let mut min_age = Duration::ZERO;
+    let mut fixture = false;
     let (class, real) = match kind {
         Kind::TempEntry { root, decl } => {
-            let prefix = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| decl.claim(n))
-                .ok_or("no declared prefix claims its name")?;
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let prefix = decl.claim(name).ok_or("no declared prefix claims its name")?;
+            fixture = prefix.is_fixture(name);
             min_age = Duration::from_secs(prefix.min_age_hours.saturating_mul(3600));
             (Class::TempEntry, listed_in(root, path)?)
         }
@@ -277,7 +280,7 @@ fn judge(
         }
     }
     // Repositories inside. Removing a link removes nothing it points at.
-    let repos = if rule.repositories && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+    let repos = if rule.repositories && !fixture && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         find_repos(&real, limit, entries)?
     } else {
         Vec::new()
@@ -351,11 +354,14 @@ fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>, 
         return Err(format!("it is locked and {}", l.describe()));
     }
     // A released lock releases the claim of the same gone owner.
-    if rule.holder && !allow.claim && !released {
+    if rule.holder {
         let owners = OwnerStore::open(&repo.common_dir)
             .read()
             .map_err(|e| format!("the owner map cannot be read ({e})"))?;
-        if owners.get(&me).is_some() {
+        if !allow.marked {
+            not_being_removed(&owners, &me)?;
+        }
+        if !allow.claim && !released && owners.get(&me).is_some() {
             return Err("an agent has claimed it".into());
         }
     }
@@ -586,16 +592,54 @@ fn holders_to_recheck(kind: &Kind<'_>, path: &Path) -> Result<Option<Standing>, 
 
 /// Runs `act` under the owner map's lock, when the worktree `k` still stands as `before`: a lock or claim written while the removal
 /// looked keeps it.
-fn unchanged<T>(repo: &Repo, k: &str, before: Option<&Standing>, act: impl FnOnce(&Standing) -> Result<T, Refusal>) -> Result<T, Refusal> {
+fn unchanged<T>(
+    repo: &Repo,
+    k: &str,
+    before: Option<&Standing>,
+    act: impl FnOnce(&mut crate::worktree::owners::OwnerMap, Standing) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
     OwnerStore::open(&repo.common_dir)
         .update_as("remove", |map| {
             let now = standing(repo, k, map)?;
             if before != Some(&now) {
                 return Err("its lock or its claim changed while it was looked at".to_string());
             }
-            act(&now)
+            act(map, now)
         })
         .map_err(|e| format!("the owner map cannot be locked ({e})"))?
+}
+
+/// Refuses while another process removes the worktree `k`.
+pub(crate) fn not_being_removed(map: &crate::worktree::owners::OwnerMap, k: &str) -> Result<(), Refusal> {
+    match map.removal_of(k) {
+        Some(by) => Err(format!("it is being removed by pid {}", by.pid())),
+        None => Ok(()),
+    }
+}
+
+/// Writes into `map` that this process removes the worktree `k`, so the map's lock need not be held over git. Refused while another
+/// process does.
+pub(crate) fn mark_removing(map: &mut crate::worktree::owners::OwnerMap, k: &str) -> Result<(), Refusal> {
+    let me = paddock_proc::ProcessId::of(std::process::id()).ok_or("this process's start time cannot be read")?;
+    not_being_removed(map, k)?;
+    map.begin_removal(k, me);
+    Ok(())
+}
+
+/// [`unchanged`] for a removal through git, which takes long: under the map's lock the worktree is marked as being removed, the
+/// lock is let go for `act`, and the entry is taken off again, with the owner's when `act` removed the worktree.
+fn remove_marked<T>(
+    repo: &Repo,
+    k: &str,
+    before: Option<&Standing>,
+    act: impl FnOnce(&Standing) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let now = unchanged(repo, k, before, |map, now| mark_removing(map, k).map(|()| now))?;
+    let done = act(&now);
+    if let Some(warning) = done_removing(&repo.common_dir, k, done.is_ok()) {
+        eprintln!("{warning}");
+    }
+    done
 }
 
 /// Removes `path` if, and only if, [`check`] passes now.
@@ -624,7 +668,7 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
     let mut lane = None;
     match kind {
         // The caller holds the owner map's lock from its own checks to here.
-        Kind::Worktree { repo, allow } if allow.owners_held => {
+        Kind::Worktree { repo, allow } if allow.marked => {
             let k = key(path);
             let now = standing(
                 repo,
@@ -637,55 +681,46 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         }
         Kind::Worktree { repo, .. } => {
             let k = key(path);
-            lane = Some(unchanged(repo, &k, held.as_ref(), |now| {
+            lane = Some(remove_marked(repo, &k, held.as_ref(), |now| {
+                (seen.removing)();
                 crate::worktree::pool::remove(repo, &k, now.lock.as_deref()).map_err(|e| e.0)
             })?);
-            if let Some(warning) = forget_owner(&repo.common_dir, &k) {
-                eprintln!("{warning}");
-            }
         }
         Kind::Recorded if proof.linked_worktree => {
             let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
             let k = key(path);
-            let _held = unchanged(&repo, &k, held.as_ref(), |_| {
+            let _held = remove_marked(&repo, &k, held.as_ref(), |_| {
+                (seen.removing)();
                 crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)
             })?;
-            if let Some(warning) = forget_owner(&repo.common_dir, &k) {
-                eprintln!("{warning}");
-            }
         }
         // A direct child of the listed folder (asked above); a link goes as a link.
         Kind::TempEntry { .. } | Kind::AgentBuild { .. } => {
-            let gone = match std::fs::symlink_metadata(path) {
-                Ok(m) if m.is_dir() => std::fs::remove_dir_all(path), // a deleting call of the one removal
-                _ => std::fs::remove_file(path),
-            };
-            gone.map_err(|e| e.to_string())?;
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+                delete_folder(path, false)?;
+            } else {
+                std::fs::remove_file(path).map_err(|e| format!("it could not be removed: {e}"))?;
+            }
         }
         _ => {
             // A build output's delete is long, so the map's lock is not held over it: asked again right before.
             if let Kind::BuildOutput { worktree, over_cap: false } = kind {
                 let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
-                unchanged(&repo, &key(worktree), held.as_ref(), |_| Ok(()))?;
+                unchanged(&repo, &key(worktree), held.as_ref(), |_, _| Ok(()))?;
             }
-            let delete = || std::fs::remove_dir_all(path); // the one deleting call
+            // Decided before anything is deleted: it is read from the owner record.
+            let scratch = match kind {
+                Kind::RunTmp(_) => true,
+                Kind::Recorded => class_of_record(path).is_ok_and(|c| matches!(c, Class::Scratch | Class::TestTmp)),
+                _ => false,
+            };
             // Our own delete is no use of the worktree: the folder that held the output keeps its time, so the next output of the
             // same idle worktree is still judged by what others wrote.
             let held_in = match kind {
                 Kind::BuildOutput { .. } => path.parent().and_then(|p| Some((p, p.metadata().ok()?.modified().ok()?))),
                 _ => None,
             };
-            let mut gone = delete();
-            let scratch = match kind {
-                Kind::RunTmp(_) => true,
-                Kind::Recorded => class_of_record(path).is_ok_and(|c| matches!(c, Class::Scratch | Class::TestTmp)),
-                _ => false,
-            };
-            if gone.is_err() && scratch {
-                unlock(path);
-                gone = delete();
-            }
-            gone.map_err(|e| format!("it could not be removed: {e}"))?;
+            let gone = delete_folder(path, scratch);
             if let Some((parent, was)) = held_in
                 && let Err(e) = paddock_env::file_time::set_modified(parent, was)
             {
@@ -694,6 +729,7 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
                     parent.display()
                 );
             }
+            gone?;
         }
     }
     let removed = Removed {
@@ -701,6 +737,125 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         proof,
     };
     Ok((removed, lane))
+}
+
+/// How a refusal begins when some of the folder is already gone: it is counted as failed, not as kept.
+pub const PARTLY: &str = "partly removed";
+
+/// The files that say what a folder is: its owner record and cargo's marks. They go last, so a removal that stops, or is killed,
+/// leaves a folder the next clean still knows.
+const PROOFS: [&str; 3] = [record::FILE, "CACHEDIR.TAG", ".rustc_info.json"];
+
+/// Deletes the folder `dir`, the one deleting code for a folder that is no worktree. A `scratch` folder that denies it is unlocked
+/// and tried once more. A failure names the path that refused and what is left.
+fn delete_folder(dir: &Path, scratch: bool) -> Result<(), Refusal> {
+    let mut done = delete_once(dir);
+    if done.is_err() && scratch {
+        unlock(dir);
+        done = delete_once(dir);
+    }
+    done.map_err(|(at, e)| {
+        let left = crate::disk::measure::folder_size(dir, Duration::from_secs(20)).bytes;
+        let record = if record::path_of(dir).is_file() {
+            "its owner record remains"
+        } else {
+            "it has no owner record"
+        };
+        format!(
+            "{PARTLY}: {} refused ({e}); {left} bytes are left in {} and {record}, so a later clean takes it again. Next step: lift \
+             what denies the path (`ls -le` shows an access list, `chmod -N` and `chmod u+w` lift it), then run the clean again",
+            at.display(),
+            dir.display()
+        )
+    })
+}
+
+/// One try: everything but the proofs, then the proofs and the folder.
+fn delete_once(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
+    let at = |p: &Path| {
+        let p = p.to_path_buf();
+        move |e| (p, e)
+    };
+    let mut first = None;
+    for entry in std::fs::read_dir(dir).map_err(at(dir))? {
+        let entry = entry.map_err(at(dir))?;
+        if PROOFS.iter().any(|p| entry.file_name() == *p) {
+            continue;
+        }
+        let path = entry.path();
+        // `remove_dir_all` removes a link to a folder as a link, on Windows too; `remove_file` there does not.
+        let gone = match entry.file_type() {
+            Ok(t) if t.is_dir() || t.is_symlink() => std::fs::remove_dir_all(&path), // a deleting call of the one removal
+            _ => remove_leaf(&path),
+        };
+        if let Err(e) = gone {
+            // `remove_dir_all` stops at its first failure and does not name it.
+            let refused = delete_what_can_be(&path).unwrap_or((path, e));
+            first.get_or_insert(refused);
+        }
+    }
+    if let Some(refused) = first {
+        return Err(refused);
+    }
+    let proofs: Vec<(PathBuf, Vec<u8>)> = PROOFS
+        .iter()
+        .map(|p| dir.join(p))
+        .filter_map(|p| std::fs::read(&p).ok().map(|bytes| (p, bytes)))
+        .collect();
+    let done = proofs
+        .iter()
+        .try_for_each(|(p, _)| std::fs::remove_file(p).map_err(at(p)))
+        .and_then(|()| std::fs::remove_dir(dir).map_err(at(dir)));
+    if done.is_err() {
+        // The folder stayed, so what says what it is goes back.
+        for (p, bytes) in &proofs {
+            if !p.exists()
+                && let Err(e) = std::fs::write(p, bytes)
+            {
+                eprintln!(
+                    "::warning::{} could not be written back ({e}); remove the folder by hand",
+                    p.display()
+                );
+            }
+        }
+    }
+    done
+}
+
+/// Removes one file. Windows refuses a read-only one until the mark is taken off (`remove_dir_all` does that by itself).
+fn remove_leaf(path: &Path) -> std::io::Result<()> {
+    let gone = std::fs::remove_file(path);
+    #[cfg(windows)]
+    if gone.is_err()
+        && let Ok(m) = std::fs::symlink_metadata(path)
+        && m.permissions().readonly()
+    {
+        let mut p = m.permissions();
+        p.set_readonly(false);
+        std::fs::set_permissions(path, p)?;
+        return std::fs::remove_file(path);
+    }
+    gone
+}
+
+/// Deletes everything below and at `path` that lets itself be deleted and gives the first that did not. Links are not followed.
+fn delete_what_can_be(path: &Path) -> Option<(PathBuf, std::io::Error)> {
+    let kind = std::fs::symlink_metadata(path).map(|m| m.file_type());
+    if !kind.as_ref().is_ok_and(std::fs::FileType::is_dir) {
+        let gone = if kind.is_ok_and(|t| t.is_symlink()) {
+            std::fs::remove_dir_all(path) // a deleting call of the one removal
+        } else {
+            remove_leaf(path)
+        };
+        return gone.err().map(|e| (path.to_path_buf(), e));
+    }
+    let mut first = None;
+    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        let refused = delete_what_can_be(&entry.path());
+        first = first.or(refused);
+    }
+    let own = std::fs::remove_dir(path).err().map(|e| (path.to_path_buf(), e));
+    first.or(own)
 }
 
 /// Lifts what a test left at or below `dir` that denies its removal: a folder its owner may not write, and on macOS an access
@@ -734,12 +889,20 @@ fn owner_may_write(dir: &Path) {
     }
 }
 
-/// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which
-/// is returned as the `::warning::` line to print (the removal itself already happened).
-fn forget_owner(common_dir: &Path, key: &str) -> Option<String> {
-    OwnerStore::open(common_dir).update(|m| m.remove(key)).err().map(|e| {
-        format!("::warning::the worktree {key} was removed but its owner-map entry could not be dropped ({e}); `./dev worktree list` shows it until the map is repaired")
-    })
+/// Takes the "being removed" entry of `key` off, and the owner's entry when the worktree is `removed`. A map that cannot be updated
+/// leaves them behind, which is returned as the `::warning::` line to print (the entry stops counting when this process ends).
+pub(crate) fn done_removing(common_dir: &Path, key: &str, removed: bool) -> Option<String> {
+    OwnerStore::open(common_dir)
+        .update(|m| {
+            m.end_removal(key);
+            if removed {
+                m.remove(key);
+            }
+        })
+        .err()
+        .map(|e| {
+            format!("::warning::the owner-map entries of the worktree {key} could not be updated ({e}); `./dev worktree list` shows it until the map is repaired")
+        })
 }
 
 #[cfg(test)]
@@ -886,10 +1049,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let not_a_folder = d.path().join("file");
         std::fs::write(&not_a_folder, b"x").unwrap();
-        let w = forget_owner(&not_a_folder, "/some/worktree").expect("a warning");
+        let w = done_removing(&not_a_folder, "/some/worktree", true).expect("a warning");
         assert!(w.starts_with("::warning::"), "{w}");
         assert!(w.contains("/some/worktree"), "{w}");
-        assert!(forget_owner(d.path(), "/some/worktree").is_none());
+        assert!(done_removing(d.path(), "/some/worktree", true).is_none());
     }
 
     /// Lines of a source file's TEST code (its `#[cfg(test)]` items, read item by item) that call the real process scan: `real_process_folders`, or
@@ -1184,5 +1347,112 @@ mod listed_entries {
         assert_eq!(later(&link), Ok(()));
         assert!(!file.exists() && std::fs::symlink_metadata(&link).is_err());
         assert!(a.path.join("sub/f").is_file(), "behind the link");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod partly_removed {
+    use super::*;
+    use crate::disk::record::{Kind as RecordKind, Record};
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A recorded folder of `owner`, 30 days old, with cargo's mark, a file and a folder that denies the removal of its file.
+    fn folder(dir: &Path, owner: &str, locked: &str) -> PathBuf {
+        std::fs::create_dir_all(dir.join(locked)).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::write(dir.join(locked).join("held"), "x").unwrap();
+        std::fs::write(dir.join("other/free"), "x").unwrap();
+        std::fs::write(dir.join("CACHEDIR.TAG"), "Signature").unwrap();
+        let mut r = Record::new(RecordKind::Build, owner);
+        (r.created, r.last_used) = (1_000_000, 1_000_000);
+        record::write(dir, &r).unwrap();
+        std::fs::set_permissions(dir.join(locked), std::fs::Permissions::from_mode(0o500)).unwrap();
+        dir.to_path_buf()
+    }
+
+    fn later(root: &Path, dir: &Path) -> Result<(), String> {
+        let seen = Seen {
+            open: &|| Ok(Vec::new()),
+            now: crate::worktree::note::now_secs() + 60 * 86_400,
+            ..Seen::with(Ok(Vec::new()))
+        };
+        remove_kind(&super::Kind::Recorded, dir, std::slice::from_ref(&root.to_path_buf()), &seen).map(|_| ())
+    }
+
+    /// The folder itself cannot go (its parent denies it): what says what it is goes back.
+    #[test]
+    fn a_folder_that_cannot_go_itself_gets_its_record_and_mark_back() {
+        let d = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
+        let dir = folder(&root.join("build-x"), "dev:worktree-build", "locked");
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let got = later(&root, &dir);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(got.as_ref().is_err_and(|e| e.contains("owner record remains")), "{got:?}");
+        assert!(record::path_of(&dir).is_file() && dir.join("CACHEDIR.TAG").is_file(), "{got:?}");
+    }
+
+    /// Review P1-4: the second try was decided from the record the first one may already have deleted. Many folders, because
+    /// whether it did depends on the order the system lists them in.
+    #[test]
+    fn a_scratch_folder_that_denies_a_removal_goes_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
+        let left: Vec<String> = (0..40)
+            .map(|i| {
+                folder(
+                    &root.join(format!("tt/{i:08x}")),
+                    crate::kept_folders::TEST_TMP_OWNER,
+                    &format!("locked{i}"),
+                )
+            })
+            .filter_map(|p| later(&root, &p).err())
+            .collect();
+        assert!(left.is_empty(), "{} stayed, the first: {}", left.len(), left[0]);
+    }
+
+    /// A removal that stops keeps what says what the folder is, names the path and is taken again.
+    #[test]
+    fn a_removal_that_stops_keeps_the_record_and_says_what_is_left() {
+        let d = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
+        let dir = folder(&root.join("build-x"), "dev:worktree-build", "locked");
+        let why = later(&root, &dir).unwrap_err();
+        for said in [
+            "partly removed",
+            "locked/held",
+            "denied",
+            "bytes are left",
+            "owner record remains",
+            "Next step",
+        ] {
+            assert!(why.contains(said), "{said}: {why}");
+        }
+        assert!(record::path_of(&dir).is_file() && dir.join("CACHEDIR.TAG").is_file(), "{why}");
+        assert!(!dir.join("other").exists(), "the rest is gone: {why}");
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(later(&root, &dir), Ok(()), "the next clean takes it");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_partly_removed_orphan_keeps_the_record_it_was_given() {
+        let d = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
+        let dir = root.join("orphan");
+        std::fs::create_dir_all(dir.join("locked")).unwrap();
+        std::fs::write(dir.join("locked/held"), "x").unwrap();
+        std::fs::write(dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
+        for p in [dir.join("locked/held"), dir.join("locked"), dir.join("CACHEDIR.TAG"), dir.clone()] {
+            paddock_testkit::file_time::set_folder_time(&p, old);
+        }
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let got = crate::disk::orphan::remove(&dir, std::slice::from_ref(&root), crate::worktree::note::now_secs());
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(got.as_ref().is_err_and(|e| e.contains("partly removed")), "{got:?}");
+        assert!(record::path_of(&dir).is_file() && dir.join("CACHEDIR.TAG").is_file(), "{got:?}");
+        assert_eq!(later(&root, &dir), Ok(()), "the next clean takes it by that record");
     }
 }

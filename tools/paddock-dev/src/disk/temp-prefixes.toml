@@ -24,6 +24,20 @@ suffix = "any"
 max_count = 500
 max_gib = 20
 min_age_hours = 24
+# The names our test helpers give: scratch by declaration, whatever repositories they hold. Every other `paddock-` entry is asked for
+# unsaved work before it goes.
+fixtures = [
+    "paddock-test-cmd-",
+    "paddock-private-",
+    "paddock-testkit-",
+    "paddock-git-fixture-templates",
+    "paddock-isolation-",
+    "paddock-job-tmpdir-",
+    "paddock-cb-",
+    "paddock-hs-",
+    "paddock-new-app-test-",
+    "paddock-i18n-",
+]
 
 [[prefix]]
 name = "x9-fixture-"
