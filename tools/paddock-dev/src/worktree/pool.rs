@@ -272,7 +272,49 @@ pub(crate) fn forget(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use super::*;
+
+    /// A worktree is set aside with the commit in its note. One made right after that was read stays its HEAD, on a branch or on none:
+    /// a commit without changes shows in no `git status`, so only HEAD says that somebody worked in it.
+    #[test]
+    fn a_commit_made_while_it_was_renamed_stays_its_head() {
+        let d = tempfile::tempdir().unwrap();
+        let base = paddock_env::winpath::real(d.path()).unwrap();
+        let primary = base.join("primary");
+        std::fs::create_dir_all(&primary).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let who = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"];
+            let all: Vec<&str> = who.iter().chain(args).copied().collect();
+            crate::git::git_text(dir, &all).unwrap_or_else(|| panic!("git {args:?} in {dir:?}"))
+        };
+        git(&primary, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&primary);
+        git(&primary, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let repo = Repo::discover(&primary).unwrap();
+        for branch in ["", "feat/x"] {
+            let dir = base.join(format!("w{}", branch.len()));
+            let to = dir.to_str().unwrap();
+            match branch {
+                "" => git(&primary, &["worktree", "add", "-q", "--detach", to]),
+                b => git(&primary, &["worktree", "add", "-q", "-b", b, to]),
+            };
+            let head = || git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+            let noted = head();
+            // Nothing was committed: it lets go of its branch, and HEAD is the noted commit.
+            let slot = base.join("slot-1");
+            let_go(&repo, &dir, &slot, &noted);
+            assert_eq!((head(), git(&dir, &["branch", "--show-current"]).trim()), (noted.clone(), ""));
+            if !branch.is_empty() {
+                git(&dir, &["switch", "-q", branch]);
+            }
+            git(&dir, &["commit", "-q", "--allow-empty", "-m", "meanwhile"]);
+            let made = head();
+            let_go(&repo, &dir, &slot, &noted);
+            assert_eq!(head(), made, "branch `{branch}`: the commit is off HEAD");
+            let back = branch_back(&repo, &dir, branch, &noted);
+            assert_eq!(back, Ok(()), "it has its branch, with the commit on it");
+        }
+    }
 
     fn rs(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
