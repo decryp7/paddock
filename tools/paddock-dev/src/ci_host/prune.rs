@@ -357,7 +357,11 @@ pub fn run_agent(env: &HashMap<String, String>, a: &AgentArgs, out: &mut dyn Wri
         let keep = is_kept(&name, &a.app, &a.keep);
         // The one removal's questions, asked for each folder right before it goes.
         let kind = safe_remove::Kind::AgentBuild { root: &root };
-        let seen = safe_remove::Seen::with(if a.remove && !keep { procs::process_folders() } else { Ok(Vec::new()) });
+        let seen = safe_remove::Seen::with(if a.remove && !keep {
+            procs::process_folders()
+        } else {
+            Ok(Vec::new())
+        });
         let refused = (a.remove && !keep)
             .then(|| safe_remove::check_kind(&kind, &dir, &[], &seen).err())
             .flatten();

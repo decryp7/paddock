@@ -435,7 +435,17 @@ fn every_question_of_every_class_keeps_the_folder() {
 
 #[test]
 fn a_subject_with_nothing_wrong_goes() {
-    for class in ["recorded", "test-tmp", "scratch", "run-tmp", "build-output", "lane-output", "lane-cap", "worktree", "recorded-worktree"] {
+    for class in [
+        "recorded",
+        "test-tmp",
+        "scratch",
+        "run-tmp",
+        "build-output",
+        "lane-output",
+        "lane-cap",
+        "worktree",
+        "recorded-worktree",
+    ] {
         let s = subject(class);
         let got = s.remove();
         assert!(got.is_ok() && !s.path.exists(), "{class}: {got:?}");
@@ -456,6 +466,9 @@ fn what_another_agent_writes_while_the_removal_looks_keeps_the_worktree() {
         let mut s = subject(class);
         s.meanwhile = meanwhile;
         let got = s.remove();
-        assert!(got.as_ref().is_err_and(|e| e.contains("while it was looked at")) && s.path.exists(), "{class}, {what}: {got:?}");
+        assert!(
+            got.as_ref().is_err_and(|e| e.contains("while it was looked at")) && s.path.exists(),
+            "{class}, {what}: {got:?}"
+        );
     }
 }

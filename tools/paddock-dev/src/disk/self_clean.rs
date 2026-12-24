@@ -33,7 +33,9 @@ pub const OLD_HOLD_SECS: u64 = 30 * 86_400;
 /// Keeps a checkout with the old rules from starting its scheduled clean on this machine (review P2-6): a gone session freed a lock
 /// at once there, and it ignores claims. Written at most once a day; a failure is left to the next heavy step.
 fn hold_old_checkouts(index: &Path, now: u64) {
-    let held = Index::open_read_only(index).ok().and_then(|i| i.meta(KEY_OLD_CHECKOUTS).ok().flatten());
+    let held = Index::open_read_only(index)
+        .ok()
+        .and_then(|i| i.meta(KEY_OLD_CHECKOUTS).ok().flatten());
     if held.is_some_and(|t| t >= now + OLD_HOLD_SECS - 86_400) {
         return;
     }
@@ -243,9 +245,7 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
     });
     let Ok(index) = s.index_file().map(Path::to_path_buf) else {
         let why = s.unlocated.unwrap_or_default();
-        return warn_once(Outcome::Failed(format!(
-            "the dev-targets folder cannot be derived ({why})"
-        )));
+        return warn_once(Outcome::Failed(format!("the dev-targets folder cannot be derived ({why})")));
     };
     let df = get(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
     let disk_path = s

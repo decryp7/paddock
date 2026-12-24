@@ -586,12 +586,7 @@ fn holders_to_recheck(kind: &Kind<'_>, path: &Path) -> Result<Option<Standing>, 
 
 /// Runs `act` under the owner map's lock, when the worktree `k` still stands as `before`: a lock or claim written while the removal
 /// looked keeps it.
-fn unchanged<T>(
-    repo: &Repo,
-    k: &str,
-    before: Option<&Standing>,
-    act: impl FnOnce(&Standing) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
+fn unchanged<T>(repo: &Repo, k: &str, before: Option<&Standing>, act: impl FnOnce(&Standing) -> Result<T, Refusal>) -> Result<T, Refusal> {
     OwnerStore::open(&repo.common_dir)
         .update_as("remove", |map| {
             let now = standing(repo, k, map)?;
@@ -631,7 +626,13 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         // The caller holds the owner map's lock from its own checks to here.
         Kind::Worktree { repo, allow } if allow.owners_held => {
             let k = key(path);
-            let now = standing(repo, &k, &OwnerStore::open(&repo.common_dir).read().map_err(|e| format!("the owner map cannot be read ({e})"))?)?;
+            let now = standing(
+                repo,
+                &k,
+                &OwnerStore::open(&repo.common_dir)
+                    .read()
+                    .map_err(|e| format!("the owner map cannot be read ({e})"))?,
+            )?;
             lane = Some(crate::worktree::pool::remove(repo, &k, now.lock.as_deref()).map_err(|e| e.0)?);
         }
         Kind::Worktree { repo, .. } => {
@@ -971,7 +972,20 @@ mod worktree_row {
         std::fs::create_dir_all(&primary).unwrap();
         git(&primary, &["init", "-q", "-b", "main"]);
         paddock_testkit::git_fixture::lf_only(&primary);
-        git(&primary, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        git(
+            &primary,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
         let dir = base.join("w");
         git(&primary, &["worktree", "add", "-q", "--detach", dir.to_str().unwrap()]);
         git(&primary, &["worktree", "lock", "--reason", "mine", dir.to_str().unwrap()]);
@@ -1046,7 +1060,12 @@ mod listed_entries {
         let decl = crate::disk::temp::declared().unwrap();
         type Break = fn(&Path, &mut Asked);
         let rows: [(&str, &str, Break, &str); 9] = [
-            ("temp", "ours: a declared name", |root, a| a.path = root.join("someone-elses"), "no declared prefix"),
+            (
+                "temp",
+                "ours: a declared name",
+                |root, a| a.path = root.join("someone-elses"),
+                "no declared prefix",
+            ),
             (
                 "temp",
                 "ours: directly in the folder",
@@ -1059,7 +1078,12 @@ mod listed_entries {
                 |_, a| std::fs::write(a.path.join("sub/now"), "x").unwrap(),
                 "written in the last",
             ),
-            ("temp", "process", |_, a| a.processes = Ok(vec![a.path.join("sub")]), "current folder"),
+            (
+                "temp",
+                "process",
+                |_, a| a.processes = Ok(vec![a.path.join("sub")]),
+                "current folder",
+            ),
             (
                 "temp",
                 "open file",
@@ -1078,7 +1102,12 @@ mod listed_entries {
                 |_, a| std::fs::write(a.path.join("sub/now"), "x").unwrap(),
                 "written in the last",
             ),
-            ("agent", "unknown processes", |_, a| a.processes = Err("no list".into()), "cannot be read"),
+            (
+                "agent",
+                "unknown processes",
+                |_, a| a.processes = Err("no list".into()),
+                "cannot be read",
+            ),
             (
                 "agent",
                 "repository",
@@ -1120,7 +1149,10 @@ mod listed_entries {
             let mut a = made();
             break_it(&root, &mut a);
             let got = ask(class, &a.path, &a);
-            assert!(got.as_ref().is_err_and(|e| e.contains(word)) && a.path.exists(), "{class} / {question}: {got:?}");
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains(word)) && a.path.exists(),
+                "{class} / {question}: {got:?}"
+            );
         }
         // The controls: a folder, an old file and a link go; what a link points at is not looked at and stays.
         for class in ["temp", "agent"] {

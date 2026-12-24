@@ -1024,7 +1024,20 @@ mod walk_budget {
         std::fs::create_dir_all(&primary).unwrap();
         git(&primary, &["init", "-q", "-b", "main"]);
         paddock_testkit::git_fixture::lf_only(&primary);
-        git(&primary, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        git(
+            &primary,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "one",
+            ],
+        );
         for name in ["a", "b", "c"] {
             let dir = base.join(name);
             git(&primary, &["worktree", "add", "-q", "--detach", dir.to_str().unwrap()]);

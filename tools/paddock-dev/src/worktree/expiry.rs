@@ -131,7 +131,12 @@ pub fn held_reason_in(dir: &std::path::Path, processes: &crate::safe_remove::Pro
         return None;
     }
     // A `merge ready-check` lane a run holds keeps everything, whatever its git lock says (user decision 368): the run builds in it.
-    match (!lane_taken).then(|| crate::kept_folders::lanes::hold(dir)).unwrap_or(Ok(crate::kept_folders::lanes::Hold::NotALane)) {
+    let lane = if lane_taken {
+        Ok(crate::kept_folders::lanes::Hold::NotALane)
+    } else {
+        crate::kept_folders::lanes::hold(dir)
+    };
+    match lane {
         Ok(crate::kept_folders::lanes::Hold::Held) => return Some("a `merge ready-check` or `land` run holds this lane".to_string()),
         Err(why) => return Some(format!("whether a `merge ready-check` run holds this lane is not known ({why})")),
         Ok(_) => {}
