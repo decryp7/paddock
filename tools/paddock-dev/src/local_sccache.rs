@@ -4278,12 +4278,12 @@ mod tests {
     /// Each text of the wrapper has a place of its own, so two tools never write the same file with different words.
     #[test]
     fn the_wrappers_place_follows_from_its_text() {
-        let bin = Path::new("/t/sccache/0.22.0/sccache");
+        let bin = Path::new("tools/sccache/0.22.0/sccache");
         let place = shim_at(bin, "one");
         assert_eq!(place, shim_at(bin, "one"));
         assert_ne!(place, shim_at(bin, "two"));
         assert!(
-            place.starts_with("/t/sccache/0.22.0") && place.ends_with("shim/sccache"),
+            place.starts_with("tools/sccache/0.22.0") && place.ends_with("shim/sccache"),
             "{}",
             place.display()
         );

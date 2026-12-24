@@ -1047,36 +1047,32 @@ mod tests {
         assert!(reg.pids().is_empty());
     }
 
-    #[cfg(unix)]
-    /// On every system: a step whose programs each start the next one and end is ended whole (a job on Windows, a group elsewhere).
+    /// On every system: a step whose programs each start the next one and end is ended whole (a job on Windows, a group elsewhere). Every
+    /// link holds the step's output, so that closes when nobody is left; a chain that goes on closes it after its last link.
     #[test]
     fn a_chain_of_programs_ends_with_the_step_that_started_it() {
-        for round in 0..10 {
-            let dir = tempfile::tempdir().unwrap();
-            let at = dir.path().join("left");
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..=10 {
+            let at = dir.path().join(format!("left-{round}"));
             let mut first = crate::testchild::with_ready_file(Mode::Chain, &at);
             first
                 .env(crate::testchild::LEFT, "200")
-                .stdout(Stdio::null());
+                .stdout(Stdio::piped());
             let left = || std::fs::read_to_string(&at).ok()?.parse::<u32>().ok();
             let mut s = Supervised::spawn(first).unwrap();
+            let mut output = s.take_stdout().unwrap();
             paddock_testkit::wait_for("the chain to run", || left().filter(|n| *n < 198));
-            s.kill();
-            let then = left();
-            // pace: time for several links of a chain that goes on; a chain that ended shows the same number whatever the load
-            std::thread::sleep(Duration::from_millis(500));
-            assert_eq!(
-                left(),
-                then,
-                "round {round}: the chain goes on after its step was ended"
-            );
-            assert!(
-                then.is_none_or(|n| n > 0),
-                "positive control: the chain was still long"
-            );
+            // Positive control: the last round ends nothing, and its chain reaches its end.
+            let ended = round < 10;
+            if ended {
+                s.kill();
+            }
+            std::io::copy(&mut output, &mut std::io::sink()).unwrap();
+            assert_eq!(left() != Some(0), ended, "round {round}: {:?} left", left());
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn terminate_ends_a_polite_process_without_waiting_for_the_grace_period() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Polite), None).unwrap();
