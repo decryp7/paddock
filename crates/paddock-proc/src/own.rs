@@ -17,7 +17,7 @@
 use crate::identity::{ProcessId, StartTime};
 pub use crate::owner::{Member, Owned, Unit, Waited, Why, members};
 use std::process::Command;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 /// One process as [`look`] saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +55,9 @@ pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
     let Ok(mut sys) = System::new() else {
         return Vec::new();
     };
-    crate::usage::read_all(
-        &mut sys,
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
         ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
             .with_environ(UpdateKind::Always)
