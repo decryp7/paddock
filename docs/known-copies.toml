@@ -1157,7 +1157,7 @@ status = "built"
 adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
 
   [[mechanism.copy]]
-  paths = ["conformance/ci/build-jobs.sh", "conformance/ci/job-isolation.sh", "conformance/ci/kit.sh"]
+  paths = ["conformance/ci/job-isolation.sh", "conformance/ci/kit.sh"]
   symbols = ["text:build-jobs", "text:job-isolation"]
   owner = "paddock"
   delete_by = "v0.5.0"

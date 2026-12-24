@@ -96,7 +96,7 @@ Commands:
   dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
-  build-jobs           The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
+  build-jobs           The host's load at the start of the job, logged (its shell twin build-jobs.sh is deleted). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
@@ -111,7 +111,7 @@ Commands:
   guardian-as-user     Runs the orphan guardian's acting tests as a non-root user (Linux crates job; the port of conformance/ci/guardian-as-user.sh)
   sccache-stats        Prints sccache's statistics and stops the job's own server (the port of the sccache-stats action)
   boot-volume          Is a folder on an external volume (macOS), and the boot volume's temp folder for programs that are their own responsible process (the port of conformance/ci/boot-volume.sh)
-  build-folder         A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the port of conformance/ci/build-folder.sh)
+  build-folder         A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone)
   prune-build-folder   Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder (the port of tools/prune-ci-build-folder.sh). Always exits 0
   prune-folder         Caps one folder: over the cap the incremental caches go, still over the folder goes (the port of tools/prune-build-folders.sh)
   prune-agent-builds   Lists, or with --remove deletes, the build folders agents left (`~/.<app>-target*`, `<repo>/target/agent-*`; the port of tools/prune-build-folders.ps1)
@@ -457,7 +457,7 @@ Options:
   -h, --help         Print help
 
 === ci build-jobs
-The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
+The host's load at the start of the job, logged (its shell twin build-jobs.sh is deleted). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
 
 Usage: dev ci build-jobs [OPTIONS] [SPLIT]
 
@@ -673,7 +673,7 @@ Options:
   -h, --help  Print help
 
 === ci build-folder
-A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the port of conformance/ci/build-folder.sh)
+A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone)
 
 Usage: dev ci build-folder [OPTIONS] <WORKSPACE> <NAME>
 

@@ -22,7 +22,7 @@
 //!   reruns only what failed in a finished run ([`plan_since`]).
 //! - `ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the setup-rust action's shell steps
 //!   ([`ci_setup_rust`]), over [`ci_tool`], the wrapper contract for third-party programs a CI step runs (docs/plans/ci-in-rust.md);
-//! - `ci build-jobs [<split>]`: logs the load at the start of a job and sets no job, thread or worker number (the port of `conformance/ci/build-jobs.sh`)
+//! - `ci build-jobs [<split>]`: logs the load at the start of a job and sets no job, thread or worker number (its shell twin is deleted)
 //!   ([`ci_build_jobs`]).
 //! - `audit nightly|compare`: advisory audits of every lockfile, main's nightly and a change's new findings only ([`audit`], ER-41).
 //! - `locks sync`: the command that regenerates every lockfile and the workspace hack ([`locks`]).

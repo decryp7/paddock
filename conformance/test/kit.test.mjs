@@ -26,7 +26,6 @@ function checkout({ tools = true, rustc = true } = {}) {
   exe(join(root, 'dev'), `${note('dev')}\ncase "$*" in "--print-binary") echo "${root}/pinned-tool" ;; esac`);
   exe(join(root, 'pinned-tool'), note('pinned'));
   exe(join(root, 'conformance', 'ci', 'job-isolation.sh'), `${note('job-isolation.sh')}\ncase "$*" in "path tools") echo "${root}/ci-home/tools" ;; esac`);
-  exe(join(root, 'conformance', 'ci', 'build-jobs.sh'), note('build-jobs.sh'));
   if (rustc) exe(join(root, 'bin', 'rustc'), 'exit 0');
   if (tools) {
     mkdirSync(join(root, 'tools', 'paddock-dev'), { recursive: true });
@@ -112,18 +111,18 @@ test('another repository using the actions (its checkout has no tools/paddock-de
   }
 });
 
-test('build-jobs: Rust with no core limit for the tool\'s own first build, the script on the release path', () => {
+test('build-jobs: Rust with no core limit for the tool\'s own first build, on a release run too (no shell twin)', () => {
   const c = checkout();
   try {
     let r = c.run(['build-jobs', '3'], { GITHUB_TOKEN: 't' });
     assert.match(r.log, /^dev ci build-jobs 3 .* jobs= /m, r.log);
     r = c.run(['build-jobs'], { CARGO_BUILD_JOBS: '7', GITHUB_TOKEN: 't' });
     assert.match(r.log, /jobs=7 /, 'a variable the caller set reaches the tool\'s build as it is');
-    // The script starts no tool, so the shell route sets none up: no tool home, no core limit.
+    // A release run builds the tool from source and runs the step in Rust as well: no download, no core limit.
     r = c.run(['build-jobs', '2'], { PADDOCK_DEV_DOWNLOAD: '0' });
-    assert.match(r.log, /^build-jobs\.sh 2 home= target= dl=0 jobs= /m, r.log);
+    assert.match(r.log, /^dev ci build-jobs 2 home=.* dl=0 jobs= /m, r.log);
     r = c.run(['build-jobs'], { GITHUB_REF: 'refs/tags/x-v1' });
-    assert.match(r.log, /^build-jobs\.sh .*home= .*jobs= /m, r.log);
+    assert.match(r.log, /^dev ci build-jobs .*jobs= /m, r.log);
   } finally {
     c.done();
   }
@@ -216,7 +215,7 @@ test('PADDOCK_CI_KIT=shell is the fallback switch: every step runs its script, a
   const c = checkout();
   try {
     let r = c.run(['build-jobs', '2'], { PADDOCK_CI_KIT: 'shell' });
-    assert.match(r.log, /^build-jobs\.sh 2 /m, r.log);
+    assert.match(r.log, /^dev ci build-jobs 2 /m, r.log, 'build-jobs has no shell route');
     assert.match(r.stderr, /^kit: shell \(PADDOCK_CI_KIT=shell\)$/m, r.stderr);
     r = c.run(['isolation', 'acquire'], { PADDOCK_CI_KIT: 'shell' });
     assert.match(r.log, /^job-isolation\.sh acquire /, r.log);
@@ -356,7 +355,7 @@ test('kit.sh host runs the shell a step had on a tag run, a run that never downl
       assert.match(sh(['host-tools']), /^host\/host-tools\.sh /);
       assert.equal(sh(['kept-clone', 'org/repo-job', 'lean', 'true']), 'kept-clone.sh  name=org/repo-job angular=unset', 'NAME, PROFILE and FRESH are the script\'s inputs');
       assert.match(sh(['guardian-as-user'], { RUNNER_OS: 'Linux' }), /^guardian-as-user\.sh /);
-      assert.match(sh(['build-folder', '/ws', 'app-job']), /^build-folder\.sh \/ws app-job /);
+      assert.match(sh(['build-folder', '/ws', 'app-job']), /^dev ci build-folder \/ws app-job /m, 'build-folder has no shell twin: Rust on every run');
       assert.match(sh(['prune-folder', '/x', '7']), /^prune-build-folders\.sh \/x 7 /);
       assert.match(sh(['host-cleanup', '--id', 'x']), /^host-cleanup\.sh --id x /);
       assert.match(sh(['prune-build-folder', '5', 'true'], { PADDOCK_BUILD_FOLDER: '/ci/target-x-s1' }), /^prune-ci-build-folder\.sh \/ci\/target-x-s1 5 --drop-bundles /);
@@ -453,12 +452,12 @@ test('after a failed toolchain install the job is marked, later steps neither re
     exe(join(c.root, 'dev'), `echo "dev $*" >> "${join(c.root, 'log')}"; case "$1" in --ensure-toolchain) exit 2 ;; esac`);
     let r = c.run(['build-jobs'], { GITHUB_ENV: env, GITHUB_TOKEN: 't' });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(readFileSync(env, 'utf8'), 'PADDOCK_TOOLCHAIN_FAILED=1\nPADDOCK_CI_KIT=shell\n');
+    assert.ok(readFileSync(env, 'utf8').startsWith('PADDOCK_TOOLCHAIN_FAILED=1\nPADDOCK_CI_KIT=shell\n'), 'the failure is written first; the step itself then ran ./dev and wrote its own lines');
     assert.match(r.log, /^dev --ensure-toolchain/m);
-    assert.match(r.log, /^build-jobs\.sh /m, 'the step itself ran in shell');
+    assert.match(r.log, /^dev ci build-jobs$/m, 'the step itself ran in Rust (build-jobs has no shell twin)');
     // The next steps of the job see the variables the runner took from GITHUB_ENV.
     const later = { PADDOCK_TOOLCHAIN_FAILED: '1', PADDOCK_CI_KIT: 'shell', GITHUB_ENV: env };
-    for (const args of [['build-jobs'], ['isolation', 'release'], ['host', 'sccache-stats'], ['host', 'host-cleanup', '--id', 'x']]) {
+    for (const args of [['isolation', 'release'], ['host', 'host-cleanup', '--id', 'x']]) {
       r = c.run(args, later);
       assert.doesNotMatch(r.log, /ensure-toolchain|^dev/m, `${args}: no second install attempt, no ./dev: ${r.log}`);
     }
@@ -551,7 +550,7 @@ function linuxJob(t, { os = 'Linux', cargoBuilds = false } = {}) {
   mkdirSync(join(repo, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(repo, 'tools', 'paddock-dev'), { recursive: true });
   copyFileSync(join(PADDOCK, 'dev'), join(repo, 'dev'));
-  for (const s of ['kit.sh', 'dev-tool-cache.sh', 'cache-report.sh', 'job-isolation.sh', 'build-jobs.sh', 'kept-folders.txt', 'ci-home.sh']) {
+  for (const s of ['kit.sh', 'dev-tool-cache.sh', 'cache-report.sh', 'job-isolation.sh', 'kept-folders.txt', 'ci-home.sh']) {
     copyFileSync(join(PADDOCK, 'conformance', 'ci', s), join(repo, 'conformance', 'ci', s));
   }
   writeFileSync(join(repo, '.gitignore'), 'target/\n');

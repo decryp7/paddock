@@ -2155,35 +2155,7 @@ test('every release workflow whose app imports @decryp7/paddock-ui builds the sh
 // No machine numbers (user decisions 605 to 607, 612, 613, 652): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
 // each runner class spelled its own number. Now no job, thread or worker number is set by our tooling in any environment: each tool
 // uses its own default, the operating system shares the machine, and the runner's own capacity is the only number of jobs.
-// conformance/ci/build-jobs.sh (and `./dev ci build-jobs`, held equal by tools/paddock-dev/tests/it/build_jobs.rs) only logs the load.
-const buildJobs = (env, args = []) =>
-  spawnSync('bash', [join(PADDOCK, 'conformance/ci/build-jobs.sh'), ...args], {
-    encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
-  });
-
-test('build-jobs sets no job, thread or worker number for any runner class, split or caller variable', () => {
-  const cases = [
-    {},
-    { RUNNER_OS: 'Linux' },
-    { RUNNER_OS: 'macOS' },
-    { RUNNER_OS: 'Windows' },
-    { RUNNER_OS: 'Linux', CARGO_BUILD_JOBS: '3' },
-    { PADDOCK_CI_BUILD_JOBS: '9', PADDOCK_CI_TEST_THREADS: '9', PADDOCK_CI_TEST_WORKERS: '9' },
-  ];
-  for (const env of cases) {
-    for (const args of [[], ['3']]) {
-      const dir = makeTempDir('build-jobs-');
-      const envFile = join(dir, 'github-env');
-      const r = buildJobs({ ...env, GITHUB_ENV: envFile }, args);
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stdout, '', `no assignment is printed: ${JSON.stringify(env)}`);
-      assert.equal(existsSync(envFile) ? read(envFile) : '', '', `nothing is appended to GITHUB_ENV: ${JSON.stringify(env)}`);
-      assert.match(r.stderr, /^build-jobs: host at the start of the job: .*No job, thread or worker number is set/, r.stderr);
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-});
+// `./dev ci build-jobs` only logs the load; its cases are tools/paddock-dev/tests/it/build_jobs.rs (the shell twin is gone, 670).
 
 test('no nextest profile sets test-threads: nextest uses its own default (every core) in every environment', () => {
   // Every nextest config of the repository, found through git (the demos included), never from a hand list.

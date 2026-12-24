@@ -8,7 +8,7 @@
 #   kit.sh release-path              prints true on a release or tag run, else false (the trigger goes to stderr): the compile
 #                                    cache never reads the shared S3 store on one
 #   kit.sh isolation <args>          `./dev ci isolation <args>` (or job-isolation.sh <args>)
-#   kit.sh build-jobs [<split>]      `./dev ci build-jobs [<split>]` (or build-jobs.sh [<split>])
+#   kit.sh build-jobs [<split>]      `./dev ci build-jobs [<split>]` (always Rust)
 #   kit.sh build-env                 `./dev ci build-env` (or node build-env.mjs): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE
 #   kit.sh host <step> <args>        a host-runner step (WP-4), in Rust or in the shell it had:
 #     stable-workspace <name>                     ci stable-workspace --name | host/stable-workspace.sh (NAME)
@@ -314,13 +314,11 @@ case "${1:-}" in
     ;;
   build-jobs)
     shift
-    if [ "$kit" = dev ]; then
-      dev_env
-      tools_home
-      job_setup bash "$root/dev" ci build-jobs "$@"
-    fi
-    # The script starts no tool: the Mac and Windows release legs have none built, and a ./dev call here would build it from source in this step.
-    job_setup bash "$here/build-jobs.sh" "$@"
+    # No shell twin any more (670, part 11): this step runs in Rust on every run, a release run included, so a release job builds ./dev
+    # from source here (once, the `dev` script keeps it) and a machine without a toolchain stops at this first step.
+    dev_env
+    tools_home
+    job_setup bash "$root/dev" ci build-jobs "$@"
     ;;
   build-env)
     if [ "$kit" = dev ]; then dev_run build-env; fi

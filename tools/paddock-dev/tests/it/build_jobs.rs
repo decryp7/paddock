@@ -1,11 +1,9 @@
-//! `dev ci build-jobs` and its shell twin `conformance/ci/build-jobs.sh` set no job, thread or worker number (user decisions 605 to 607,
-//! 612, 613, 652): whatever the environment says (a runner class, a split, the caller's own `CARGO_BUILD_JOBS`), nothing is appended
-//! to `$GITHUB_ENV`, nothing goes to standard output, and one line on standard error says what the host looked like. Both run on the
-//! same inputs, as the runner runs the script (`bash -e -o pipefail`; the shell side is Unix only, the Rust command runs everywhere).
+//! `dev ci build-jobs` sets no job, thread or worker number (user decisions 605 to 607, 612, 613, 652): whatever the environment says
+//! (a runner class, a split or none, the caller's own `CARGO_BUILD_JOBS`), nothing is appended to `$GITHUB_ENV`, nothing goes to
+//! standard output, and one line on standard error says what the host looked like. Its shell twin `build-jobs.sh` is deleted (670); the
+//! rule is held by [`broken`], which every case below must pass, on every OS, and by the controls at the end.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[cfg(unix)]
-use paddock_testkit::TestCommand;
 use std::path::{Path, PathBuf};
 
 fn repo() -> PathBuf {
@@ -56,16 +54,6 @@ fn seen(dir: &Path, out: std::process::Output) -> Seen {
     }
 }
 
-#[cfg(unix)]
-#[allow(clippy::disallowed_methods)]
-fn shell(dir: &Path, split: Option<&str>, vars: &[(&str, &str)]) -> Seen {
-    let mut cmd = TestCommand::new("bash");
-    cmd.args(["-e", "-o", "pipefail"])
-        .arg(repo().join("conformance/ci/build-jobs.sh"))
-        .args(split);
-    seen(dir, cmd.envs(base_env(dir, vars)).output().unwrap())
-}
-
 #[allow(clippy::disallowed_methods)]
 fn rust(dir: &Path, split: Option<&str>, vars: &[(&str, &str)]) -> Seen {
     let mut cmd = crate::dev_bin::command();
@@ -92,14 +80,11 @@ const CASES: &[(&str, &[(&str, &str)])] = &[
 #[test]
 fn no_job_thread_or_worker_number_is_set_in_any_environment() {
     for (split, vars) in CASES {
-        #[cfg(unix)]
-        let runs = [("shell", shell as fn(&Path, Option<&str>, &[(&str, &str)]) -> Seen), ("rust", rust)];
-        #[cfg(not(unix))]
-        let runs = [("rust", rust as fn(&Path, Option<&str>, &[(&str, &str)]) -> Seen)];
-        for (name, run) in runs {
+        // With a split and without one (the step takes it and ignores it).
+        for split in [Some(*split), None] {
             let dir = tempfile::tempdir().unwrap();
-            let r = run(dir.path(), Some(split), vars);
-            assert_eq!(broken(&r), None, "{name}, split {split}, vars {vars:?}: {r:?}");
+            let r = rust(dir.path(), split, vars);
+            assert_eq!(broken(&r), None, "split {split:?}, vars {vars:?}: {r:?}");
         }
     }
 }
