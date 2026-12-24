@@ -8,7 +8,7 @@
 use paddock_proc::helper::use_register;
 use paddock_proc::{OsSource, ProcessId, command, kill_tree, tree_progress_from};
 use paddock_testkit::stand_in::Spawn;
-use paddock_testkit::wait::{poll_for, wait_for, wait_until};
+use paddock_testkit::wait::{wait_for, wait_until};
 use paddock_testkit::{Scratch, StandIn};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -339,7 +339,7 @@ fn a_stuck_client_beside_a_busy_server_is_still_found() {
 fn the_real_server_leaves_the_group_of_its_starter() {
     let server = server_or_not_measured!();
     let ours = paddock_proc::own::group_of(std::process::id());
-    let found = poll_for(paddock_testkit::wait::HANG_GUARD, || {
+    let found = paddock_testkit::wait::poll_for(paddock_testkit::wait::HANG_GUARD, || {
         paddock_proc::snapshot().keys().copied().find_map(|pid| {
             let id = ProcessId::of(pid)?;
             let cmd = paddock_proc::helper::read(id)?;
