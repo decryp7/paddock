@@ -24,6 +24,16 @@
 //! A fact that cannot be established is a refusal, never a pass: an unreadable process list (every process list on Windows),
 //! a git error, a repository without any remote, a walk that hit its limit. `tests/it/safe_remove_lint.rs` fails when other
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
+//!
+//! What this does not see, or leaves to another place:
+//!
+//! - `pre_push::sweep_stale` deletes the worktrees of its own dead runs itself, by the run's pid and start time in their name.
+//! - A linked worktree inside a temp entry or an agent's build folder goes with it, and git keeps its entry as prunable: `git worktree
+//!   prune` is a person's step, because it also drops the entries of worktrees whose disk is away.
+//! - A process of root or of a system account that this user may not look at ([`crate::worktree::procs`] says why).
+//! - On Windows what other processes use is not known, so every folder that asks for it stays, and a delete goes by path (`held`).
+//! - A record names what a recorded folder is: a copy of a folder is noticed by the path in its record, but not when the record is older
+//!   than that field.
 
 mod guard;
 mod held;
