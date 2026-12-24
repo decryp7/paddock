@@ -371,7 +371,11 @@ fn a_tag_run_on_linux_keeps_its_cache_in_the_job_and_never_touches_the_mount() {
         &[("PADDOCK_TAG_REHEARSAL", "1")][..],
         &[("PADDOCK_DEV_DOWNLOAD", "0")][..],
     ] {
-        let mut env = vec![("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", mount_text.as_str()), ("PADDOCK_CI_SLOT", "s1")];
+        let mut env = vec![
+            ("RUNNER_OS", "Linux"),
+            ("PADDOCK_SCCACHE_MOUNT", mount_text.as_str()),
+            ("PADDOCK_CI_SLOT", "s1"),
+        ];
         env.extend_from_slice(tag);
         let rs = same(&r, &LOCAL, &env);
         assert_eq!(rs.code, 0, "{tag:?}: {}", rs.out);
@@ -387,7 +391,11 @@ fn a_tag_run_on_linux_keeps_its_cache_in_the_job_and_never_touches_the_mount() {
             "{tag:?}: nothing is written to the mount: {:?}",
             std::fs::read_dir(&mount).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>()
         );
-        assert!(!rs.env.contains(&format!("{mount_text}/cargo")), "{tag:?}: cargo's downloads are not linked to the mount: {}", rs.env);
+        assert!(
+            !rs.env.contains(&format!("{mount_text}/cargo")),
+            "{tag:?}: cargo's downloads are not linked to the mount: {}",
+            rs.env
+        );
     }
 }
 

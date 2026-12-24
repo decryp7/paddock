@@ -218,10 +218,18 @@ fn tree(fx: &Fx) -> Vec<String> {
                 // by design and the test failed only for a longer `$TMPDIR` (the dev volume's, WP-1 of fseventsd-growth-2026-11-30).
                 // A compiled program (a stand-in the fixture made) has the size of this toolchain and this system, and a git hook
                 // sample the text of this git: neither is a value of the step, so a recorded answer holds a name for them (ER-62).
-                let head = std::fs::read(&p).map(|b| b.into_iter().take(4).collect::<Vec<u8>>()).unwrap_or_default();
-                let program = [&[0xcf, 0xfa, 0xed, 0xfe][..], &[0xfe, 0xed, 0xfa, 0xcf], &[0xca, 0xfe, 0xba, 0xbe], b"\x7fELF", b"MZ"]
-                    .iter()
-                    .any(|m| head.starts_with(m));
+                let head = std::fs::read(&p)
+                    .map(|b| b.into_iter().take(4).collect::<Vec<u8>>())
+                    .unwrap_or_default();
+                let program = [
+                    &[0xcf, 0xfa, 0xed, 0xfe][..],
+                    &[0xfe, 0xed, 0xfa, 0xcf],
+                    &[0xca, 0xfe, 0xba, 0xbe],
+                    b"\x7fELF",
+                    b"MZ",
+                ]
+                .iter()
+                .any(|m| head.starts_with(m));
                 let content = if program {
                     "<program>".to_string()
                 } else if rel.contains("/hooks/") && rel.ends_with(".sample") {
