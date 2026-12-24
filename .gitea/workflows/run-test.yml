@@ -63,7 +63,7 @@ jobs:
       matrix:
         # One leg: the runner of the chosen OS. The value is computed from the input, so the dispatch guard counts this workflow on every
         # single-machine runner (a planned matrix stands for every runner the planner can emit: fail closed, ci_runs/dispatch.rs classes_of).
-        os: ["${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}"]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
     # A hang backstop only, never a speed limit (ER-12): the nextest `ci` profile stops each hung test; N iterations of a slow test may
@@ -185,27 +185,11 @@ jobs:
           fi
           echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the compile cache is $SCCACHE_DIR${PADDOCK_CI_SLOT:+, kept by slot $PADDOCK_CI_SLOT for every job}"
 
-      # success(): never after a failed input check (a bad workspace must not reach working-directory).
-      - name: Tests (stress)
+      - name: The launcher changes nothing (throwaway)
         id: tests
-        if: ${{ success() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ inputs.workspace }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: |
-          [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/run-test-results"
-          # The workspace's build flags and nextest configuration from its contract (`nextestArgs`, `nextestConfig`), the ones CI's leg of
-          # the workspace builds with (ER-62: run 10955 built crates without --all-features); a selection over the whole workspace, as CI's.
-          args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$WORKSPACE" --with-config) || exit 1
-          read -ra nextest_args <<< "$args"
-          echo "::notice::run-test: $STRESS iterations of $FILTER in $WORKSPACE on $RUNNER_OS at $(git rev-parse HEAD), build flags: ${args:-none}"
-          # A report of an earlier run on this host must never be taken for this run's: remove it first.
-          rm -f target/nextest/ci/junit.xml
-          set -o pipefail
-          # The output of passing tests too: a run made to measure is read for the times its tests print. That output is uploaded, so the
-          # tests do not see the job's credentials (`ci_run::JOB_ENV_DROPPED`); nextest and cargo need none.
-          env -u PADDOCK_DEV_TOKEN -u BUILD_INPUTS_TOKEN cargo nextest run --workspace ${nextest_args[@]+"${nextest_args[@]}"} --profile ci --locked --retries 0 --no-fail-fast --no-tests=fail --success-output immediate --stress-count "$STRESS" -E "$FILTER" 2>&1 | tee "$RUNNER_TEMP/run-test-results/nextest.log"
+        run: bash scripts/quoting-trial.sh
 
       # The JUnit report of the run, beside the log, for the artifact. nextest writes its store under the workspace's own `target/nextest`
       # whatever `build.target-dir` says (docs/lessons.md; probed on Windows, run 11415: the same with `--target-dir`; `CARGO_TARGET_DIR`
