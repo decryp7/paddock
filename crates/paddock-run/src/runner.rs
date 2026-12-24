@@ -13,6 +13,7 @@ use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
 pub(crate) use log::LOCAL_CMD;
+pub(crate) use log::{CLEANER, clean_run_logs};
 use log::{Passed, not_recorded, open_run_log, record, safe_tail};
 use paddock_proc::{ProcessId, command, lower_priority};
 use std::io::IsTerminal;

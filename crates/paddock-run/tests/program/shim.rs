@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 /// A shims folder (written by `run front install`), a folder with the stand-in `cargo`, and a project folder with a `.git`.
 struct Rig {
@@ -448,6 +449,12 @@ fn a_stopped_front_passes_the_signal_on_and_the_tool_cleans_up() {
 /// A front that is killed takes the tool with it, as `run` does: nobody waits for that tool any more.
 #[test]
 fn a_front_that_is_killed_leaves_no_tool_behind() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!(
+            "the guard of a step's programs does not run as root",
+            "run this test as another user"
+        );
+    }
     let r = rig();
     let pidfile = r.w.path("tool.pid");
     exe(
@@ -484,12 +491,15 @@ fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
             "\nexit 5\n"
         ),
     );
-    // `script` gives the command a terminal of its own and leaves with its exit code.
+    // `script` gives the command a terminal of its own and leaves with its exit code. On Linux it starts a shell for it: the shell becomes the
+    // command (`exec`), or it would hear the Ctrl-C too and end by it.
     let cargo = r.shims.join("cargo");
     let mut c = TestCommand::new("script");
     base_env(&mut c, &r.w);
     if cfg!(target_os = "linux") {
-        c.arg("-qec").arg(&cargo).arg("/dev/null");
+        c.arg("-qec")
+            .arg(format!("exec '{}'", cargo.display()))
+            .arg("/dev/null");
     } else {
         c.args(["-q", "/dev/null"]).arg(&cargo);
     }
@@ -514,7 +524,8 @@ fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
     keys.write_all(b"\x03").unwrap();
     wait_until("the tool hears the key", || shows("heard"));
     r.w.release();
-    assert_eq!(g.finish().code(), Some(5), "its own exit code");
+    let said = || std::fs::read_to_string(&shown).unwrap_or_default();
+    assert_eq!(g.finish().code(), Some(5), "its own exit code: {}", said());
     assert!(shows(
         "front: `cargo` ran as usual, but it is not on record"
     ));
@@ -710,4 +721,35 @@ fn the_shim_sets_no_thread_number() {
         text.contains("jobs=unset nextest=unset rust=unset held=set"),
         "{text}"
     );
+}
+
+/// On a machine that only types its commands, nothing else removes what the front has written.
+#[test]
+fn a_typed_command_removes_the_logs_that_are_too_old() {
+    let r = rig();
+    let folder = r.w.path("dev-targets/runs/cargo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let of = |day: &str| folder.join(format!("{day}T080000.000Z-cargo.log"));
+    let (old, young) = (of("20200101"), of("20200102"));
+    for log in [&old, &young] {
+        std::fs::write(log, "x").unwrap();
+    }
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        // clock: data — the age a file is given
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(15 * 86_400))
+        .unwrap();
+    let flag = r.w.flag();
+    let on = [
+        ("WAIT_FLAG", flag.to_str().unwrap()),
+        ("DEVKIT_RECORD", "1"),
+    ];
+    let g = r.start(&["build"], &on);
+    wait_until("the old log goes, beside the command", || !old.exists());
+    r.w.release();
+    let (code, _, err) = Rig::ended(g);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(young.exists());
 }

@@ -9,7 +9,7 @@ use crate::capture::{self, Keep, RunEnd, RunLog};
 use crate::launch::{self, LocalCommand};
 use crate::log::Field;
 use crate::programs::{Id, Span};
-use crate::runner::LOCAL_CMD;
+use crate::runner::{CLEANER, LOCAL_CMD, clean_run_logs};
 use crate::safe::{Argv, Repeat};
 use crate::session::Session;
 use crate::timefmt::stamp_text;
@@ -104,11 +104,12 @@ impl Beside {
     }
 }
 
-/// Keeps a panic of the record's thread off the command's errors: [`Beside::finish`] tells it in plain words.
+/// Keeps a panic of the record's threads off the command's errors: [`Beside::finish`] tells the record's own in plain words, and the clean-up
+/// is done again by the next command.
 pub fn quiet_panics() {
     let others = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() != Some(THREAD) {
+        if !matches!(std::thread::current().name(), Some(THREAD | CLEANER)) {
             others(info);
         }
     }));
@@ -176,6 +177,7 @@ impl Typed {
             Keep::Off,
         )
         .map_err(|e| format!("no run log: {e}"))?;
+        clean_run_logs(h, now);
         let path =
             launch::local_file_of(&capture::record_of(log.path()), &trace, &Span::step(own, 1));
         launch::write_command(&path, &command, cwd, now)

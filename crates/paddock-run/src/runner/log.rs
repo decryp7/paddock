@@ -7,7 +7,6 @@ use crate::log::Field;
 use crate::programs::Id;
 use crate::safe::{Argv, Safe};
 use crate::session::Session;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,9 +50,14 @@ pub(super) fn not_recorded(h: &Session, why: &str) {
     );
 }
 
-/// Cleans the folders of the run logs and of the troubleshooting log when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
-/// to the next.
-fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
+/// The thread of the clean-up.
+pub(crate) const CLEANER: &str = "run-clean";
+
+/// Cleans the folders of the run logs and of the troubleshooting log when that is due, beside the command: nothing waits for it, and a
+/// command that ends first leaves the rest to the next. Whoever adds a log starts it: a run, and the front of a tool.
+pub(crate) fn clean_run_logs(h: &Session, now_micros: u64) {
+    let runs = h.cfg.runs_dir();
+    let now = std::time::UNIX_EPOCH + Duration::from_micros(now_micros);
     let log = Arc::clone(&h.log);
     let secrets = h.cfg.secrets.clone();
     let own_logs = h.cfg.logs_dir();
@@ -82,7 +86,7 @@ fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
     };
     // No thread, no clean-up this time.
     let _ = std::thread::Builder::new()
-        .name("run-clean".into())
+        .name(CLEANER.into())
         .spawn(clean);
 }
 
@@ -91,8 +95,8 @@ fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
 pub(super) fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<RunLog>> {
     let runs = h.cfg.runs_dir();
     let agent = h.cfg.secrets.folder_name(name.as_str());
-    let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
-    let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
+    let now = h.clock.now_micros();
+    let stamp = crate::timefmt::stamp_text(now);
     match RunLog::create(
         h.log.run_id(),
         &runs,
@@ -106,7 +110,7 @@ pub(super) fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<
         },
     ) {
         Ok(l) => {
-            clean_run_logs(h, runs, now);
+            clean_run_logs(h, now);
             (h.say)(&format!("{name} run log {}", l.path().display()));
             h.log.info(
                 "run.capture",
