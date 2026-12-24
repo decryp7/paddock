@@ -101,7 +101,7 @@ All in one branch, one landing (928). Each part is one or more commits, moves ap
 | 8 | **The judge,** section 7: counts looks, a spin in processor time; reports | `paddock-proc/hang.rs`, `launch/tree.rs` | every fixed limit of section 7; `classify` and `DEFAULT_SECS` in `quiet.rs` | 13 to 15 |
 | 9 | **The two old judges go** | – | `stall.rs`, `history.rs`, their switch, `step-history.jsonl` | 2 to 3 |
 | 10 | **The test watcher,** section 8. **Its first hour is the try on Windows** | the seven `.config/nextest.toml` left after part 2 and their generator, C114, amendment to ADR 0121 | `terminate-after` in all seven files | 18 |
-| 11 | **The remaining CI steps,** and a check that a step which starts a program named in `[kinds]` goes through the launcher; section 7 (10 to 12). **The five shell twins go** with their parity tests (670), section 7a (22 to 28) | workflows, shared actions, a new check; the `dev` script, `ci_isolation/`, `ci_setup_rust.rs`, Debrief's two CI scripts | `build-jobs.sh`, `sccache-stats.sh`, `build-folder.sh`, `job-isolation.sh`, `kit.sh` (1,013 lines) and what only `kit.sh` chooses (about 1,000 more), `kit.test.mjs`, `job-isolation.test.mjs`, `parity-twins.test.mjs` | 32 to 40 |
+| 11 | **The remaining CI steps,** and a test that a step which starts a program named in `[kinds]` goes through the launcher; section 7 (10 to 12). **The five shell twins go** with their parity tests (670), section 7a (22 to 28) | workflows, shared actions; the `dev` script, `ci_isolation/`, `ci_setup_rust.rs`, Debrief's two CI scripts | `build-jobs.sh`, `sccache-stats.sh`, `build-folder.sh`, `job-isolation.sh`, `kit.sh` (1,013 lines) and what only `kit.sh` chooses (about 1,000 more), `kit.test.mjs`, `job-isolation.test.mjs`, `parity-twins.test.mjs` | 32 to 40 |
 | 12 | **C201 reads product code,** about 170 places, with 1090 | `check/c201.rs`, `conformance/c201.toml` | – | 8 to 9 |
 | 13 | **Trials, their fixes, three reviews, the landing** | – | – | 12 to 20 |
 | | **Sum** | | **about 13,000 lines and the tests of the twins** | **174 to 205** |
@@ -257,7 +257,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 ## 10. No longer needed
 
 Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev load`'s look at slots, the second build before a push with its release workflow and installer, the "heavy tool" CI steps, `row-timings.tsv`, `step-history.jsonl`, two judges, the limits per kind of command, `terminate-after`.
-**One in, one out:** new are the short wait, the register, and the test wrapper.
+**One in, one out:** new are the short wait, the register and the test wrapper.
 
 ## 11. Risks
 
