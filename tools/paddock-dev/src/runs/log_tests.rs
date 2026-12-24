@@ -350,7 +350,7 @@ fn the_programs_of_a_step_stand_under_it_by_name() {
         \x20 Build (compile): 1m11s, failed, exit 101; processor 1m05s, idle 1.5s, most memory 2.0 GiB\n\
         \x20   node-modules: 1 of 1 reused\n\
         \x20   least memory free 3.0 GiB, least disk free 40.0 GiB; at most: programs 3, their threads 7, threads of the machine 900\n\
-        \x20   rustc x2, 1 failed: longest 1m11s, processor 3.0s (not measured for 1), most memory 2.0 GiB\n\
+        \x20   rustc x2, 1 failed: longest 1m11s, processor not measured: gone before a look, most memory 2.0 GiB\n\
         crate (windows)\n\
         \x20 not measured: it sent no record, and the server has no log of it\n";
     assert!(text.starts_with(want), "{text}");
@@ -475,6 +475,107 @@ fn a_job_with_a_step_that_is_not_recorded_does_not_count_as_wholly_read() {
         f.zip(&format!("{API}/artifacts/90/zip"), zip_of_all(&files, false));
         let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
         assert!(text.contains("crate (linux): only its steps"), "{text}");
+    }
+}
+
+/// Why a run is red is asked of the records too: a step nobody has a record of may be the one that failed.
+#[test]
+fn a_failed_job_with_a_step_that_is_not_recorded_says_so_where_its_failure_is_shown() {
+    let mut f = red_run();
+    let whole = record(None);
+    let note: &[u8] = b"Test the parts: no thread";
+    f.zip(
+        &format!("{API}/artifacts/90/zip"),
+        zip_of_all(
+            &[(&file_name(), whole.as_bytes()), ("ci-7-1-crate/unrecorded-7-9.txt", note)],
+            false,
+        ),
+    );
+    let (_, text) = errors(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
+    assert!(
+        text.contains("not measured: a step is not recorded: Test the parts: no thread"),
+        "{text}"
+    );
+}
+
+/// Every kind of gap against every total: a total is a number, or it is not measured; never a number that leaves something out.
+#[test]
+fn no_total_is_a_number_when_a_gap_reaches_it() {
+    use super::{programs, reused};
+    use crate::facts;
+    use paddock_cli::outcome::Measured;
+    use paddock_run::programs::MissReason;
+    use paddock_run::programs::read::{RunRecord, StepRecord, read_step};
+
+    let step = || {
+        let mut step = read_step(&Id::new("ci-7-1-crate").unwrap(), &step_span(), record(None).as_bytes()).unwrap();
+        for line in &mut step.lines {
+            if let Event::ProgramEnd(end) = &mut line.event {
+                (end.used.cpu_ms, end.used.peak_bytes) = (Ok(10), Ok(1 << 20));
+            }
+        }
+        let mut reuse = step.lines[0].clone();
+        reuse.event = Event::Fact(facts::reuse("tree", "aa", Err(MissReason::NoRecord)).unwrap());
+        step.lines.push(reuse);
+        step
+    };
+    let unread_end = || {
+        let mut step = step();
+        let first = step.lines.iter_mut().find_map(|l| match &mut l.event {
+            Event::ProgramEnd(end) => Some(end),
+            _ => None,
+        });
+        first.unwrap().left = Left::Unread(Unread::Failed);
+        step
+    };
+    // compile time, work done twice; then of the program group: count, longest, processor time, memory. `true` is a number.
+    let none = Vec::new;
+    let cut = StepRecord {
+        why: Some("cut".into()),
+        ..step()
+    };
+    let dropped = StepRecord { dropped: 1, ..step() };
+    let table = [
+        (
+            "nothing is missing",
+            RunRecord::new(vec![step()], none()),
+            [true, true],
+            Some([true, true, true, true]),
+        ),
+        (
+            "a step is not recorded",
+            RunRecord::new(vec![step()], vec!["a step".into()]),
+            [false, true],
+            Some([true, true, true, true]),
+        ),
+        // A record that is not whole lists no programs at all.
+        ("the record is cut", RunRecord::new(vec![cut], none()), [false, true], None),
+        (
+            "a line was left out",
+            RunRecord::new(vec![dropped], none()),
+            [false, true],
+            Some([false, false, false, false]),
+        ),
+        (
+            "a program's end was not read",
+            RunRecord::new(vec![unread_end()], none()),
+            [true, true],
+            Some([true, false, false, false]),
+        ),
+    ];
+    for (name, run, [compiles, twice], group) in table {
+        let job = programs::view(&run);
+        assert_eq!(matches!(job.compile_ms(), Measured::Value(_)), compiles, "{name}: compile time");
+        assert_eq!(job.whole(), compiles, "{name}: whole");
+        let again = reused::again(&[("a", &job), ("b", &job)]);
+        assert_eq!(matches!(again[0].ms, Some(Measured::Value(_))), twice, "{name}: done twice");
+        let programs = job.json()["steps"][0]["programs"].clone();
+        let numbers = programs
+            .as_array()
+            .unwrap()
+            .first()
+            .map(|g| ["count", "longestMs", "cpuMs", "peakBytes"].map(|k| g[k].is_u64()));
+        assert_eq!(numbers, group, "{name}: {programs}");
     }
 }
 

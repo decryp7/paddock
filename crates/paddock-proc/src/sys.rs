@@ -531,6 +531,39 @@ pub fn identity_in_job(
     }
 }
 
+/// A read of a process's start that gave none: the system's error number (0: it answered, with nothing to use) and the bytes it gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedStart {
+    /// The process asked about.
+    pub pid: u32,
+    /// The error number.
+    pub errno: i32,
+    /// The length of the answer.
+    pub len: usize,
+}
+
+/// How many of them a thread keeps until they are taken.
+pub const FAILED_STARTS: usize = 64;
+
+thread_local! {
+    static FAILED: std::cell::RefCell<Vec<FailedStart>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The failed reads of a start that this thread has made since this was asked last, the first [`FAILED_STARTS`]. On Windows, whose
+/// looks do not rest on this read, none.
+pub fn take_failed_starts() -> Vec<FailedStart> {
+    FAILED.with_borrow_mut(std::mem::take)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn note_failed_start(pid: u32, errno: i32, len: usize) {
+    FAILED.with_borrow_mut(|f| {
+        if f.len() < FAILED_STARTS {
+            f.push(FailedStart { pid, errno, len });
+        }
+    });
+}
+
 /// When `pid` started (Windows: its creation time), or `None` when there is no such process or it cannot be opened.
 #[cfg(windows)]
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
@@ -731,7 +764,16 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
             0,
         )
     };
-    start_from_kinfo(rc, len, &buf)
+    let start = start_from_kinfo(rc, len, &buf);
+    if start.is_none() {
+        let errno = if rc == 0 {
+            0
+        } else {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        };
+        note_failed_start(pid.unsigned_abs(), errno, len);
+    }
+    start
 }
 
 /// The start time in a `kinfo_proc` the sysctl answered with `rc` and `len` bytes: `kp_proc` comes first, and its first
@@ -804,10 +846,19 @@ pub(crate) fn listing_clock() -> crate::StartTime {
 /// When `pid` started: the boot time plus its start tick (`/proc/<pid>/stat`), or `None` when there is no such process.
 #[cfg(target_os = "linux")]
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
-    let ticks = crate::identity::parse_stat_start(
-        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
-    )?;
-    start_from_ticks(ticks)
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+    let text = match &stat {
+        Ok(text) => text,
+        Err(e) => {
+            note_failed_start(pid, e.raw_os_error().unwrap_or(0), 0);
+            return None;
+        }
+    };
+    let start = crate::identity::parse_stat_start(text).and_then(start_from_ticks);
+    if start.is_none() {
+        note_failed_start(pid, 0, text.len());
+    }
+    start
 }
 
 /// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`).
@@ -1588,5 +1639,25 @@ mod io_tests {
         for t in all {
             t.join().unwrap();
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod failed_start_tests {
+    use super::*;
+
+    #[test]
+    fn a_read_of_a_start_that_gives_none_is_kept_with_what_the_system_said() {
+        let _ = take_failed_starts();
+        // No system hands out this number.
+        let nobody = 999_999_999;
+        assert_eq!(start_time(nobody), None);
+        let failed = take_failed_starts();
+        assert_eq!(
+            failed.iter().map(|f| f.pid).collect::<Vec<_>>(),
+            [nobody],
+            "{failed:?}"
+        );
+        assert!(take_failed_starts().is_empty());
     }
 }

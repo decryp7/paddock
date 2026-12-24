@@ -45,8 +45,8 @@ use machine::Machine;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
 use paddock_proc::{
-    Looker, ProcessId, RunState, Supervised, TreeRow, TreeTotals, kill_tree, pass_on, program_name,
-    run_state, tree_progress,
+    FailedStart, Looker, ProcessId, RunState, Supervised, TreeRow, TreeTotals, kill_tree, pass_on,
+    program_name, run_state, tree_progress,
 };
 use record::Writer;
 use std::io::Read;
@@ -577,6 +577,22 @@ fn next_span(own: ProcessId) -> Span {
     Span::step(own, STEPS.fetch_add(1, Ordering::SeqCst) + 1)
 }
 
+/// What the line of a missed program says of the read of its start: `failed` are the failed reads of this look, `kept` whether this
+/// system keeps them at all.
+fn start_read(failed: &[FailedStart], pid: u32, kept: bool) -> String {
+    match failed.iter().find(|f| f.pid == pid) {
+        Some(f) => format!(
+            "the read of its start failed with error {} and length {}",
+            f.errno, f.len
+        ),
+        // A full list may have left it out.
+        None if kept && failed.len() < paddock_proc::FAILED_STARTS => {
+            "no read of its start failed".into()
+        }
+        None => "whether the read of its start failed is not known".into(),
+    }
+}
+
 /// The tree's part of one look, over what the system says of the programs the look did not hold.
 fn one_look(tree: &mut Tree<'_>, rows: &[TreeRow], passed_ms: u64, output: u64) -> Vec<Said> {
     tree.look(&Look {
@@ -1031,6 +1047,15 @@ impl Watcher {
         }
         let at = SystemClock.now_micros();
         let output = self.printed.bytes();
+        if tree.misses_left_out() > 0 {
+            say_to(
+                &*self.printed.target,
+                &format!(
+                    "{} more misses of a program are not said",
+                    tree.misses_left_out()
+                ),
+            );
+        }
         let rest = Rest {
             left: &end.left,
             outcome: end.left_as,
@@ -1060,7 +1085,21 @@ impl Watcher {
     }
 
     fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {
-        let rows = self.looker.look(&tree.known());
+        self.look_with(tree, looked, wait, &Looker::look);
+    }
+
+    /// [`Watcher::look`] over what gives the rows.
+    fn look_with(
+        &mut self,
+        tree: &mut Tree<'_>,
+        looked: &mut Instant,
+        wait: Duration,
+        rows: &dyn Fn(&Looker, &[ProcessId]) -> Vec<TreeRow>,
+    ) {
+        // Only the reads of this look say why it missed one.
+        let _ = paddock_proc::take_failed_starts();
+        let rows = rows(&self.looker, &tree.known());
+        let failed = paddock_proc::take_failed_starts();
         // A machine that slept, or was too busy to look, was not quiet for that long.
         let passed = looked.elapsed().min(wait.max(LOOK) * 2);
         *looked = Instant::now();
@@ -1068,10 +1107,15 @@ impl Watcher {
         for id in tree.take_missed() {
             // What is needed to find why: the number, the start, and what reads under the number now.
             let now = ProcessId::of(id.pid()).map(ProcessId::started);
+            let read = start_read(
+                &failed,
+                id.pid(),
+                cfg!(any(target_os = "linux", target_os = "macos")),
+            );
             say_to(
                 &*self.printed.target,
                 &format!(
-                    "a look missed a program that is not confirmed gone: pid {}, started {:?}, reads {now:?} now",
+                    "a look missed a program that is not confirmed gone: pid {}, started {:?}, {read}, reads {now:?} now",
                     id.pid(),
                     id.started()
                 ),

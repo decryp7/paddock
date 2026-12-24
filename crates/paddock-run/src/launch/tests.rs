@@ -159,7 +159,9 @@ fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read
     };
     let (_, said) = tree.finish(4_000_000, 0, None, &good(), &rest);
     assert!(
-        matches!(&said[..], [s] if matches!(&s.event, Event::ProgramEnd(e) if e.left == Left::Unread(Unread::Failed))),
+        // The look that missed it is one in which it was not measured.
+        matches!(&said[..], [s] if matches!(&s.event, Event::ProgramEnd(e)
+            if e.left == Left::Unread(Unread::Failed) && (e.looks.taken, e.looks.not_measured) == (3, 1))),
         "{said:?}"
     );
 }
@@ -1620,4 +1622,101 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
             .any(|m| m.contains("step is not recorded: true: ")),
         "{missing:?}"
     );
+}
+
+/// The launcher says each miss where its own lines go, a program that comes and goes only so often, and counts the look against it.
+#[cfg(unix)]
+#[test]
+fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
+    #[derive(Default)]
+    struct Said(std::sync::Mutex<Vec<u8>>);
+    impl Target for Said {
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().extend_from_slice(piece);
+            Ok(())
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let said = Arc::new(Said::default());
+    let target: Arc<dyn Target> = said.clone();
+    let (output, _ends) = Output::start(&target).unwrap();
+    let record = Record {
+        folder: dir.path().into(),
+        trace: Id::new("miss").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        listed: Arc::new(|_| false),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let files = files(&record, "sh").unwrap();
+    let root = ProcessId::of(std::process::id()).unwrap();
+    let mut watcher = Watcher::of(
+        Looker::of(root),
+        record,
+        files,
+        title("t"),
+        Work::Other,
+        Arc::new(output),
+        dir.path().into(),
+    );
+    let mut live = me("sleep").spawn().unwrap();
+    let live_id = ProcessId::of(live.id()).unwrap();
+    let listed = |_: &str| false;
+    let name = |_: ProcessId| None;
+    let mut tree = Tree::new(root, a_step(), Program::of("sh", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(live_id, Some(root), 20, Some(0), 7),
+    ];
+    let mut looked = Instant::now();
+    for _ in 0..=tree::MISSES_SAID {
+        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, &|_, _| {
+            both.to_vec()
+        });
+        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, &|_, _| {
+            both[..1].to_vec()
+        });
+    }
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    live.kill().unwrap();
+    live.wait().unwrap();
+    let lines = text
+        .matches(&format!(
+            "a look missed a program that is not confirmed gone: pid {}",
+            live_id.pid()
+        ))
+        .count();
+    assert_eq!(lines, tree::MISSES_SAID as usize, "{text}");
+    assert_eq!(tree.misses_left_out(), 1);
+}
+
+/// "No read failed" is said only where it is known: a system that keeps no failed reads, or a full list, knows nothing.
+#[test]
+fn the_line_of_a_miss_says_what_is_known_of_the_read_of_its_start() {
+    let failed = |pid| FailedStart {
+        pid,
+        errno: 3,
+        len: 0,
+    };
+    let full: Vec<FailedStart> = (0..paddock_proc::FAILED_STARTS as u32)
+        .map(failed)
+        .collect();
+    assert_eq!(start_read(&[], 7, true), "no read of its start failed");
+    assert_eq!(
+        start_read(&[failed(7)], 7, true),
+        "the read of its start failed with error 3 and length 0"
+    );
+    for unknown in [start_read(&full, 1000, true), start_read(&[], 7, false)] {
+        assert_eq!(unknown, "whether the read of its start failed is not known");
+    }
 }
