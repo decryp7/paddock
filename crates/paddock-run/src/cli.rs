@@ -13,12 +13,15 @@ pub enum Cli {
         /// Wait this many seconds for a yes.
         max_wait: Option<f64>,
     },
-    /// `front install <dir> [names]`: put the front (`cargo`, `git`, ... as this program) into `<dir>` ([`crate::front::install`]).
+    /// `front install <dir> [names] [--rules <checkout>]`: put the front (`cargo`, `git`, ... as this program) into `<dir>`
+    /// ([`crate::front::install`]).
     FrontInstall {
         /// The folder of the front.
         dir: String,
         /// The tools to put there; none: the usual ones.
         names: Vec<String>,
+        /// The repository, by one of its checkouts, whose command rules are put in force as well ([`crate::rules::copy`]).
+        rules: Option<String>,
     },
     /// `front remove <dir>`: take the front out of `<dir>` again.
     FrontRemove {
@@ -67,7 +70,7 @@ pub fn usage(called: &str) -> String {
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
-         {called} front install <dir> [names]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running)
+         {called} front install <dir> [names] [--rules <checkout>]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running. --rules puts the command rules of that repository in force for coding agents, as they stand on the default branch of its `origin`)
        \
          {called} front remove <dir>
 \
@@ -131,6 +134,10 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ["front", "install", dir, ref names @ ..]
             if !dir.starts_with('-') && !words.contains(&"--") =>
         {
+            let (names, rules) = match names {
+                [names @ .., "--rules", checkout] => (names, Some(checkout.to_string())),
+                _ => (names, None),
+            };
             if let Some(unknown) = names.iter().find(|n| !crate::front::FRONTED.contains(n)) {
                 return Err(format!(
                     "front install: no front for `{unknown}`; there is one for {}",
@@ -141,13 +148,17 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             return Ok(Cli::FrontInstall {
                 dir: dir.into(),
                 names,
+                rules,
             });
         }
         ["front", "remove", dir] if !dir.starts_with('-') => {
             return Ok(Cli::FrontRemove { dir: dir.into() });
         }
         ["front", ..] if !words.contains(&"--") => {
-            return Err("usage: front install <dir> [names] | front remove <dir>".into());
+            return Err(
+                "usage: front install <dir> [names] [--rules <checkout>] | front remove <dir>"
+                    .into(),
+            );
         }
         _ => {}
     }
@@ -228,8 +239,15 @@ mod tests {
         let install = |names: &[&str]| Cli::FrontInstall {
             dir: "/x/shims".into(),
             names: names.iter().map(ToString::to_string).collect(),
+            rules: None,
         };
         assert_eq!(p("front install /x/shims"), Ok(install(&[])));
+        let with_rules = Cli::FrontInstall {
+            dir: "/x".into(),
+            names: vec!["ng".into()],
+            rules: Some("/repo".into()),
+        };
+        assert_eq!(p("front install /x ng --rules /repo"), Ok(with_rules));
         assert_eq!(
             p("front install /x/shims git ng"),
             Ok(install(&["git", "ng"]))
@@ -244,6 +262,7 @@ mod tests {
             "front install",
             "front install a b",
             "front install a run",
+            "front install a --rules",
             "front remove",
             "front",
             "front install --x",

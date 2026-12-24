@@ -360,6 +360,17 @@ eviction = "a waiter removes its own per-target lock file and its own worktrees/
 sites = []
 
 [[entry]]
+id = "command-rules"
+path = "<git common dir>/devkit/agent-commands.toml (one file)"
+shared_by = "every worktree of the repository, by design: all of them obey the rules of the default branch, however old their files are"
+key = "one file per repository; its first line names the commit it is from"
+lock = "none needed: it is written beside its place and renamed, always from what origin's default branch says at that moment, so the last writer is right and a reader sees a whole file"
+owner = "`run front install <folder> --rules <checkout>` (crates/paddock-run/src/rules/copy.rs: renew)"
+cap = "256 KiB, the largest rules file that is read"
+eviction = "each renewal replaces it; it dies with the clone"
+sites = []
+
+[[entry]]
 id = "land-lock"
 path = "<git common dir>/paddock-pre-push/land.lock and land.lock.info (the state folder, `git::state_dir`); PADDOCK_PREPUSH_STATE in a test"
 shared_by = "every `./dev land` and every dispatch of a trial, a member or a stress run on this machine, by design (the dispatch must see the landing)"

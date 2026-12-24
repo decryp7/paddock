@@ -162,8 +162,9 @@ fn front_starts(copy: &Path) -> Result<(), String> {
         .ok_or_else(|| format!("it ended with {} and did not answer", out.status))
 }
 
-/// `front install <dir> [names]`: one line per name, and a non-zero exit when one was refused or no copy starts.
-fn front_install(dir: &str, names: &[String], around: &Around) -> i32 {
+/// `front install <dir> [names] [--rules <checkout>]`: one line per name, and a non-zero exit when one was refused, no copy starts or the rules
+/// of the checkout's repository could not be put in force. The program lies there under its own name too: a hook starts it by that.
+fn front_install(dir: &str, names: &[String], rules: Option<&str>, around: &Around) -> i32 {
     use crate::front::install::{DEFAULT_NAMES, Installed, install};
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
@@ -175,7 +176,8 @@ fn front_install(dir: &str, names: &[String], around: &Around) -> i32 {
     } else {
         &given
     };
-    let done = match install(&dir, &exe, names, &front_starts) {
+    let names = [names, &[NAME]].concat();
+    let done = match install(&dir, &exe, &names, &front_starts) {
         Ok(done) => done,
         Err(why) => {
             eprintln!("run: {why}");
@@ -200,6 +202,19 @@ fn front_install(dir: &str, names: &[String], around: &Around) -> i32 {
             }
         }
     }
+    match rules.map(|checkout| crate::rules::copy::renew(Path::new(checkout))) {
+        None => {}
+        Some(Ok((copy, now))) => println!(
+            "{} command rules in force, from commit {}: {}",
+            now.rules.len(),
+            now.commit,
+            copy.display()
+        ),
+        Some(Err(why)) => {
+            refused = true;
+            eprintln!("run: the command rules are as they were: {why}");
+        }
+    }
     println!(
         "Put {} first on PATH. Not seen: a tool called by its full path, one a tool manager puts before that folder, and npm on Windows (a .cmd file).",
         dir.display()
@@ -210,7 +225,7 @@ fn front_install(dir: &str, names: &[String], around: &Around) -> i32 {
 /// `front remove <dir>`: what the install wrote goes, and nothing else.
 fn front_remove(dir: &str) -> i32 {
     let dir = Path::new(dir);
-    match crate::front::install::remove(dir, crate::front::FRONTED) {
+    match crate::front::install::remove(dir, &[crate::front::FRONTED, &[NAME]].concat()) {
         Ok(gone) => {
             for file in gone {
                 println!("removed {}", file.display());
@@ -260,7 +275,9 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             println!("run {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        Cli::FrontInstall { dir, names } => return front_install(dir, names, around),
+        Cli::FrontInstall { dir, names, rules } => {
+            return front_install(dir, names, rules.as_deref(), around);
+        }
         Cli::FrontRemove { dir } => return front_remove(dir),
         _ => {}
     }

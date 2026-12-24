@@ -76,6 +76,25 @@ fn git_gets_a_front_only_by_its_name() {
     assert!(git.exists());
 }
 
+/// The names and the rules are two things: what cannot be done for one is done for the other, and the exit code tells.
+#[test]
+fn rules_that_cannot_be_put_in_force_leave_the_names_there_and_say_why() {
+    let w = World::new();
+    let (dir, nowhere) = (w.path("shims"), w.path("no-checkout"));
+    std::fs::create_dir_all(&nowhere).unwrap();
+    let (dir_word, nowhere) = (dir.to_str().unwrap(), nowhere.to_str().unwrap());
+    let (code, _, err) = run_out(&w, &["front", "install", dir_word, "--rules", nowhere], &[]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("rules are as they were") && err.contains("no git checkout"),
+        "{err}"
+    );
+    for name in ["cargo", "run"] {
+        let file = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        assert!(file.exists(), "{name}");
+    }
+}
+
 #[test]
 fn no_real_tool_is_127() {
     let f = front(None);

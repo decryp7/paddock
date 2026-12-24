@@ -17,8 +17,9 @@
 //! # Structure
 //!
 //! [`input`] parses an agent's tool call, [`lex`] reads a command line, one file per coded rule stands behind the `Rule` trait (a new
-//! rule is a new file and one line in `built_in`), [`decision`] is the answer and [`hook`] the program an agent's hook starts.
+//! rule is a new file and one line in `built_in`), [`copy`] is the file in force, [`decision`] is the answer and [`hook`] the program an agent's hook starts.
 
+pub mod copy;
 pub mod decision;
 pub mod file;
 pub mod hook;
