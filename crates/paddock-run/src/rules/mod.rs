@@ -34,6 +34,8 @@ mod no_unscoped_cleanup;
 
 #[cfg(test)]
 mod oracle_tests;
+#[cfg(test)]
+mod samples;
 
 use decision::Denial;
 use file::DataRule;
