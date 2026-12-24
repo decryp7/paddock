@@ -1,8 +1,7 @@
-# The five open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs).
+# The four open places (decision 829 of 2026-12-20; why, and what closes each, is OPEN in write_jobs.rs).
 # `holds`: what each can publish or write with, names only. The places and these lines never grow.
 holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY
 holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-holds app-release.yml release: RELEASE_TOKEN
 holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY
 holds debrief.yml bundle: PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD
@@ -32,8 +31,6 @@ app-release.yml bundle: ./.gitea/actions/macos-verify > foreign code beside the 
 app-release.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending
-app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r skipped Angular
-app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r skipped npm
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../dev ci node-caches --angular-dir $ANGULAR_DIR --name $NAME
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: node --version
 app-release.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: tee -a $GITHUB_STEP_SUMMARY
@@ -62,27 +59,6 @@ app-release.yml bundle: foreign code beside the credential: node --version
 app-release.yml bundle: foreign code beside the credential: node -p require('./$CONF').version
 app-release.yml bundle: sets GITHUB_PATH, which decides what a later command starts
 app-release.yml bundle: sets PATH, which decides what a later command starts
-app-release.yml release: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/restore@PINNED
-app-release.yml release: ./.gitea/actions/dev-tool-cache > an action this test does not know: actions/cache/save@PINNED
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh key
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh probe
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh store-restore EXPRESSION
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh summary EXPRESSION EXPRESSION EXPRESSION EXPRESSION EXPRESSION
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/dev-tool-cache.sh verify EXPRESSION EXPRESSION
-app-release.yml release: ./.gitea/actions/dev-tool-cache > foreign code beside the credential: bash ACTION_PATH/../../../dev ci dev-tool-store publish --hash EXPRESSION --from EXPRESSION $REPLACE
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: $PADDOCK_DEV ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: ${DEVCMD[@]} start-check --needs $NEEDS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: awk {print $2}
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci build-jobs
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --help
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: bash ACTION_PATH/../../../dev ci setup-rust --sccache-backend $BACKEND --sccache-redis-db $REDIS_DB --tauri-linux-deps $TAURI_LINUX_DEPS
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: cargo --version
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustc --version
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup component list --installed
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup default $TOOLCHAIN
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: rustup toolchain list
-app-release.yml release: ./.paddock/.gitea/actions/setup-rust > foreign code beside the credential: sh $PADDOCK_DEV_SCRIPT --install-toolchain $TOOLCHAIN $COMPONENTS $TARGETS
-app-release.yml release: foreign code beside the credential: cargo install git-cliff --locked
 ci.yml dev-tool-prebuild: ./.gitea/actions/git-private > foreign code beside the credential: powershell -NoProfile -Command Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))
 ci.yml dev-tool-prebuild: ./.gitea/actions/job-tmpdir > foreign code beside the credential: bash ACTION_PATH/../../../conformance/ci/job-tmpdir.sh $MODE
 ci.yml dev-tool-prebuild: foreign code beside the credential: ./dev --print-binary
@@ -106,8 +82,6 @@ debrief.yml bundle: ./.gitea/actions/job-tmpdir > foreign code beside the creden
 debrief.yml bundle: ./.gitea/actions/node-caches > an action this test does not know: actions/cache@PINNED
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line Angular $NG_KEY $NG_HIT $NG_MATCHED pending
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r line npm $NPM_KEY $NPM_HIT $NPM_MATCHED pending
-debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r skipped Angular
-debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash $r skipped npm
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: bash ACTION_PATH/../../../dev ci node-caches --angular-dir $ANGULAR_DIR --name $NAME
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: node --version
 debrief.yml bundle: ./.gitea/actions/node-caches > foreign code beside the credential: tee -a $GITHUB_STEP_SUMMARY
