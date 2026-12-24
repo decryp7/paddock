@@ -118,6 +118,11 @@ fn lock_life_from(w: &WorktreeInfo, now: u64, walk: bool) -> Option<Life> {
     Some(life(note.as_ref(), &idle, &ProcessId::presence))
 }
 
+/// Whether nothing is at `dir`. A folder that cannot be looked at (a right that is missing) is not known to be gone.
+pub fn is_gone(dir: &std::path::Path) -> bool {
+    matches!(dir.try_exists(), Ok(false))
+}
+
 /// Why the worktree at `dir` must not lose its kept folders (a build folder serving it): `None` when it is gone, or when nobody holds it
 /// (not locked, or its lock's owner is released) and no process works inside. A worktree that cannot be read counts as held (ER-33), as
 /// does an unreadable process list.
@@ -127,7 +132,7 @@ pub fn held_reason(dir: &std::path::Path, processes: &crate::safe_remove::Proces
 
 /// [`held_reason`] for a caller that holds the lane or slot lock itself (`lane_taken`), so the lock is not asked.
 pub fn held_reason_in(dir: &std::path::Path, processes: &crate::safe_remove::ProcessFolders, lane_taken: bool) -> Option<String> {
-    if !dir.exists() {
+    if is_gone(dir) {
         return None;
     }
     // A `merge ready-check` lane a run holds keeps everything, whatever its git lock says (user decision 368): the run builds in it.
@@ -243,6 +248,17 @@ mod tests {
             by: "coordinator".into(),
             session,
         }
+    }
+
+    /// A path below a file answers with an error that is not "not found", as a folder without the right to look into it does.
+    #[test]
+    fn a_worktree_that_cannot_be_looked_at_is_held_and_one_that_is_gone_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        let (unknown, gone) = (d.path().join("file/w"), d.path().join("w"));
+        assert!(!is_gone(&unknown) && is_gone(&gone));
+        assert!(held_reason(&unknown, &Ok(Vec::new())).is_some());
+        assert_eq!(held_reason(&gone, &Ok(Vec::new())), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! record, the clock). Anything that cannot be established counts against removal: a missing answer is never "safe".
 
 use super::record::{self, Kind, Record};
-use crate::worktree::git::{Repo, git_at, key, worktrees};
+use crate::worktree::git::{Repo, WorkState, git_at, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use std::path::{Path, PathBuf};
 
@@ -151,22 +151,11 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
     // Locked, claimed by an agent (an unreadable owner map counts as claimed), or a train: never touched.
     let owned = OwnerStore::open(&repo.common_dir).read().map_or(true, |m| m.get(&me).is_some());
     f.live = entry.locked.is_some() || owned || branch.starts_with("train/") || rec.owner.starts_with("integrator");
-    f.dirty = git
-        .text(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--",
-            ".",
-            &format!(":(exclude){}", record::FILE),
-        ])
-        .ok()
-        .map(|s| !s.trim().is_empty());
-    f.unpushed = git
-        .text(&["rev-list", "--count", "HEAD", "--not", "--remotes"])
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|n| n > 0);
+    // Nothing known about its work is `None` for both. A stash is the removal's question: its refusal is a line of the report.
+    if let Ok(work) = WorkState::of(dir) {
+        f.dirty = Some(!work.uncommitted().is_empty());
+        f.unpushed = Some(work.unpushed > 0);
+    }
     f.merged = git
         .text(&[
             "for-each-ref",
@@ -213,7 +202,7 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
     let judged: Option<PathBuf> = match rec.kind {
         _ if scratch => None,
         Kind::Worktree => Some(dir.to_path_buf()),
-        _ if !rec.link.is_empty() && Path::new(&rec.link).is_dir() => Some(PathBuf::from(&rec.link)),
+        _ if !rec.link.is_empty() && !crate::worktree::expiry::is_gone(Path::new(&rec.link)) => Some(PathBuf::from(&rec.link)),
         _ => None,
     };
     match judged {
@@ -308,6 +297,24 @@ mod tests {
             paddock_testkit::file_time::set_folder_time(&p, std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - 30 * day));
         }
         assert_eq!(state(&written, Vec::new()), State::Live);
+    }
+
+    /// A build folder whose worktree cannot be looked at is not one whose worktree is gone.
+    #[test]
+    fn a_build_folder_whose_worktree_cannot_be_looked_at_is_unsaved() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        let ctx = Context {
+            now: 4_000_000_000,
+            live_secs: 48 * 3600,
+            process_folders: Some(Vec::new()),
+        };
+        for (link, want) in [("file/w", State::Unsaved), ("w", State::StalePushed)] {
+            let mut r = Record::new(Kind::Build, "implementer:t");
+            (r.created, r.last_used) = (1_000_000, 1_000_000);
+            r.link = d.path().join(link).to_string_lossy().into_owned();
+            assert_eq!(inspect(d.path(), Some(&r), &ctx).state, want, "{link}");
+        }
     }
 
     #[test]

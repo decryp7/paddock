@@ -131,7 +131,8 @@ pub fn is_under(child: &str, parent: &str) -> bool {
     c == p || c.starts_with(&format!("{p}/"))
 }
 
-/// What a worktree holds that no remote has: the work `drop` and `clean` must never remove.
+/// What a checkout holds that no remote has: the work no removal may take. **The one reader of it** (ER-22): `worktree drop` and
+/// `clean`, `disk`'s states and the one removal ([`crate::safe_remove`]) all ask here.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WorkState {
     /// Files with a change in the index.
@@ -140,16 +141,50 @@ pub struct WorkState {
     pub modified: u64,
     /// Files git does not track and does not ignore.
     pub untracked: u64,
-    /// Commits reachable from HEAD that no remote-tracking branch has.
+    /// Commits no remote-tracking branch has: of a linked worktree those of its HEAD, of a repository of its own those of its HEAD
+    /// and of every ref but the tags.
     pub unpushed: u64,
+    /// A repository of its own without any remote branch: nothing in it is known to be pushed.
+    pub no_remote: bool,
+    /// The stash that counts, as a sentence. `refs/stash` is one for all worktrees of a repository, so of a linked worktree only a
+    /// stash that names its branch counts; of a repository of its own every stash does.
+    pub stash: Option<String>,
 }
 
 impl WorkState {
-    /// Reads the worktree at `dir` with two git calls; an error is an unknown state, which callers treat as not removable.
+    /// Reads the checkout at `dir`; an error is an unknown state, which callers treat as not removable.
     pub fn of(dir: &Path) -> Result<WorkState, GitError> {
         let git = git_at(dir);
+        let mut s = WorkState::files(dir)?;
+        let linked = is_linked(&git)?;
+        s.stash = stash_of(&git, linked)?;
+        s.no_remote = !linked
+            && git
+                .text(&["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"])?
+                .trim()
+                .is_empty();
+        // `--all` is every ref and HEAD, a detached one too; a repository without a commit has no HEAD and counts 0.
+        let mut count = vec!["rev-list", "--count"];
+        count.extend(if linked {
+            &["HEAD"][..]
+        } else {
+            &["--exclude=refs/tags/*", "--all"]
+        });
+        count.extend(["--not", "--remotes"]);
+        let ahead = git.text(&count)?;
+        s.unpushed = ahead.trim().parse().map_err(|_| GitError {
+            args: count.join(" "),
+            stderr: format!("its count of unpushed commits was no number ({})", ahead.trim()),
+        })?;
+        Ok(s)
+    }
+
+    /// Only the files that are in no commit, with one git call. The owner record is ours and does not count.
+    pub fn files(dir: &Path) -> Result<WorkState, GitError> {
         let mut s = WorkState::default();
-        for line in git.text(&["status", "--porcelain"])?.lines() {
+        let not_the_record = format!(":(exclude){}", crate::disk::record::FILE);
+        let args = ["status", "--porcelain", "--untracked-files=normal", "--", ".", &not_the_record];
+        for line in git_at(dir).text(&args)?.lines() {
             let b = line.as_bytes();
             if b.len() < 2 {
                 // skip-ok: `git status --porcelain` v1 never prints a line under 4 bytes; only a blank line could be shorter.
@@ -162,17 +197,22 @@ impl WorkState {
             s.staged += u64::from(b[0] != b' ');
             s.modified += u64::from(b[1] != b' ');
         }
-        s.unpushed = git
-            .text(&["rev-list", "--count", "HEAD", "--not", "--remotes"])?
-            .trim()
-            .parse()
-            .unwrap_or(1);
         Ok(s)
     }
 
-    /// Nothing that only this folder has.
-    pub fn is_clean(&self) -> bool {
-        *self == WorkState::default()
+    /// The first thing only this folder has, as a sentence about it; `None` when there is nothing.
+    pub fn holds(&self) -> Option<String> {
+        let uncommitted = self.uncommitted();
+        if !uncommitted.is_empty() {
+            return Some(format!("it has uncommitted changes ({uncommitted})"));
+        }
+        if self.stash.is_some() {
+            return self.stash.clone();
+        }
+        if self.no_remote {
+            return Some("it has no remote branch, so nothing in it is known to be pushed".to_string());
+        }
+        (self.unpushed > 0).then(|| format!("it has {} commit(s) that are on no remote", self.unpushed))
     }
 
     /// The uncommitted part, for a message: `1 staged, 2 modified, 3 untracked`; empty when there is none.
@@ -183,6 +223,74 @@ impl WorkState {
             .map(|(n, w)| format!("{n} {w}"))
             .collect();
         parts.join(", ")
+    }
+}
+
+/// Whether the checkout is a linked worktree, as git says it: its own git folder is not the repository's. A submodule and a
+/// repository made with `--separate-git-dir` have a `.git` file too and are repositories of their own.
+fn is_linked(git: &Git<'_>) -> Result<bool, GitError> {
+    let out = git.text(&["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])?;
+    match out.lines().collect::<Vec<_>>()[..] {
+        [own, common] => Ok(own != common),
+        _ => Err(GitError {
+            args: "rev-parse --git-dir --git-common-dir".into(),
+            stderr: format!("it did not name two folders ({})", out.trim()),
+        }),
+    }
+}
+
+fn stash_of(git: &Git<'_>, linked: bool) -> Result<Option<String>, GitError> {
+    let stashes = Stashes::read(git)?;
+    if !linked {
+        return Ok((!stashes.is_empty()).then(|| "it holds a stash".to_string()));
+    }
+    if stashes.is_empty() {
+        return Ok(None);
+    }
+    let branch = git.text(&["branch", "--show-current"])?;
+    Ok(stashes.naming(branch.trim()))
+}
+
+/// The stashes of a repository, by their subjects.
+#[derive(Debug, Default)]
+pub struct Stashes(Vec<String>);
+
+impl Stashes {
+    /// Reads them. **`git stash list` alone cannot be believed:** it prints nothing and succeeds when the stash's log is missing or
+    /// unreadable (tried with git 2.98), so the ref is asked first, and a ref with no entry is an error, not "no stash".
+    pub fn read(git: &Git<'_>) -> Result<Stashes, GitError> {
+        let ask = ["for-each-ref", "--format=%(refname)", "refs/stash"];
+        let found = git.output(&ask)?;
+        // A broken ref is left out with a warning and exit 0.
+        if !found.ok || !found.stderr.trim().is_empty() {
+            return Err(GitError {
+                args: ask.join(" "),
+                stderr: found.stderr.trim().to_string(),
+            });
+        }
+        if found.stdout.trim().is_empty() {
+            return Ok(Stashes::default());
+        }
+        let list = ["stash", "list", "--format=%gs"];
+        let subjects: Vec<String> = git.text(&list)?.lines().map(str::to_string).collect();
+        if subjects.is_empty() {
+            return Err(GitError {
+                args: list.join(" "),
+                stderr: "refs/stash exists and git lists no stash".into(),
+            });
+        }
+        Ok(Stashes(subjects))
+    }
+
+    /// There is no stash.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The sentence when a stash names `branch` (git writes `WIP on <branch>:` or `On <branch>:`): its work is in no commit.
+    pub fn naming(&self, branch: &str) -> Option<String> {
+        let named = |s: &String| s.starts_with(&format!("WIP on {branch}:")) || s.starts_with(&format!("On {branch}:"));
+        (!branch.is_empty() && self.0.iter().any(named)).then(|| format!("a stash names branch {branch} (its work is in no commit)"))
     }
 }
 

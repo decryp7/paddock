@@ -404,3 +404,23 @@ fn a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_
         again.json
     );
 }
+
+/// D4: with stashes git cannot read, whether one names the branch is not known, so the sync branch stays.
+#[test]
+fn a_sync_branch_stays_while_the_stashes_cannot_be_read() {
+    for damaged in [true, false] {
+        let fx = Fixture::new();
+        let m1 = member(&fx, "m1");
+        landed_train(&fx, "train-bh", &["m1"]);
+        fx.git(&fx.primary, &["branch", "sync/m1", "origin/main"]);
+        assert!(m1.exists());
+        if damaged {
+            std::fs::write(fx.primary.join("README.md"), "stashed\n").unwrap();
+            fx.git(&fx.primary, &["stash", "push", "-q"]);
+            std::fs::remove_file(fx.primary.join(".git/logs/refs/stash")).unwrap();
+        }
+        let r = landing(&fx, "train-bh", &["m1"], &[]);
+        assert_eq!(branches_left(&fx, &["sync/m1"]).len(), usize::from(damaged), "{} {}", r.json, r.err);
+        assert_eq!(r.json["kept_branches"].to_string().contains("not known"), damaged, "{}", r.json);
+    }
+}

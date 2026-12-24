@@ -31,6 +31,15 @@ pub fn land_slot_index(dir: &Path) -> Option<usize> {
     dir.file_name()?.to_str()?.strip_prefix(LAND_PREFIX)?.parse().ok()
 }
 
+/// Whether the worktree at `dir` with the lock reason `locked` is a landing slot or the landing's own checkout (known by the owner its
+/// lock names). Both are kept by design and never expire by the age of their lock: the next landing uses them again.
+pub fn is_landing(dir: &Path, locked: Option<&str>) -> bool {
+    land_slot_index(dir).is_some()
+        || locked
+            .and_then(crate::worktree::note::Note::parse)
+            .is_some_and(|n| n.is_landing_checkout())
+}
+
 /// The lock file of landing slot `k`: beside the lanes', under the git folder every worktree shares.
 pub fn land_lock_path(repo: &Repo, k: usize) -> PathBuf {
     repo.common_dir.join("paddock").join("land").join(format!("slot-{k}.lock"))

@@ -9,7 +9,7 @@
 //! | agent scratch | owner record | 14 days | | current folder, open file | declared scratch: not asked |
 //! | run temp folder | run name below `tt` | the run ended: its lock is the caller's | the run's lock | the lock is the proof | declared scratch: not asked |
 //! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
-//! | worktree | git lists it as a linked one | a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved |
+//! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
 //! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
 //! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
 

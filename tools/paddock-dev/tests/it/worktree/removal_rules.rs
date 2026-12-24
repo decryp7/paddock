@@ -437,6 +437,163 @@ fn every_question_of_every_class_keeps_the_folder() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// D1: `worktree clean` hands a linked worktree in as [`Kind::Worktree`], `disk clean` as a recorded folder. Both are asked the same
+/// questions in the same words, and by git's answer: what the folder's record says it is does not matter.
+#[test]
+fn a_linked_worktree_is_asked_the_same_whoever_asks() {
+    let mut wrong = Vec::new();
+    let rows = ROWS
+        .iter()
+        .filter(|(class, q, _, _)| *class == "worktree" && *q != "ours: not the primary");
+    for (_, question, break_it, word) in rows {
+        for record_kind in [RecordKind::Worktree, RecordKind::Build] {
+            let mut s = subject("recorded-worktree");
+            let mut r = record::read(&s.path).unwrap().unwrap();
+            r.kind = record_kind;
+            record::write(&s.path, &r).unwrap();
+            unused(&s.fx, &s.worktree);
+            break_it(&mut s);
+            let got = s.remove();
+            if !(got.as_ref().is_err_and(|e| e.contains(word)) && s.path.exists()) {
+                wrong.push(format!("{question}, {record_kind:?}: {got:?}, exists: {}", s.path.exists()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A stash of another branch in the shared repository: it holds nothing of this worktree.
+fn stash_on_main(fx: &Fixture) {
+    std::fs::write(fx.primary.join("README.md"), "stashed\n").unwrap();
+    fx.git(&fx.primary, &["stash", "push", "-q"]);
+}
+
+/// D1: `refs/stash` is one for all worktrees, so one forgotten stash kept every worktree from `disk clean`. It asks by branch.
+#[test]
+fn a_stash_of_another_branch_keeps_no_worktree_whoever_asks() {
+    for class in ["worktree", "recorded-worktree"] {
+        let s = subject(class);
+        stash_on_main(&s.fx);
+        let got = s.remove();
+        assert!(got.is_ok() && !s.path.exists(), "{class}: {got:?}");
+    }
+}
+
+/// D4: git cannot say which branch a stash names. The first way fails with an error; with the second, git prints nothing and says
+/// it succeeded.
+#[test]
+fn a_stash_that_cannot_be_read_keeps_the_worktree_whoever_asks() {
+    type Damage = fn(&Path);
+    let ways: [(&str, Damage); 2] = [
+        ("its commit is gone", |git| {
+            std::fs::write(git.join("refs/stash"), format!("{}\n", "1".repeat(40))).unwrap();
+        }),
+        ("its log is gone", |git| std::fs::remove_file(git.join("logs/refs/stash")).unwrap()),
+    ];
+    for class in ["worktree", "recorded-worktree"] {
+        for (what, damage) in ways {
+            let s = subject(class);
+            stash_on_main(&s.fx);
+            damage(&s.fx.primary.join(".git"));
+            let got = s.remove();
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains("could not say")) && s.path.exists(),
+                "{class}, {what}: {got:?}"
+            );
+        }
+    }
+}
+
+/// A repository inside a folder keeps its stricter rule: any stash of a repository of its own, a commit on a detached HEAD, a
+/// worktree of it that stands elsewhere; a linked worktree by any lock, one whose owner is gone too.
+#[test]
+fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
+    type Inside = fn(&Subject, &Path);
+    let clone = |s: &Subject| {
+        let inner = s.path.join("a/clone");
+        s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", inner.to_str().unwrap()]);
+        inner
+    };
+    let rows: [(&str, Inside, &str); 4] = [
+        ("nothing", |_, _| {}, ""),
+        (
+            "a stash of another branch",
+            |s, inner| {
+                std::fs::write(inner.join("README.md"), "stashed\n").unwrap();
+                s.fx.git(inner, &["stash", "push", "-q"]);
+                s.fx.git(inner, &["checkout", "-q", "-b", "other"]);
+            },
+            "stash",
+        ),
+        (
+            "a commit on a detached HEAD",
+            |s, inner| {
+                s.fx.git(inner, &["checkout", "-q", "--detach"]);
+                s.fx.commit_in(inner, "mine.txt");
+            },
+            "no remote",
+        ),
+        (
+            "a worktree of it elsewhere",
+            |s, inner| {
+                let away = s.fx.root.join("away");
+                s.fx.git(inner, &["worktree", "add", "-q", "--detach", away.to_str().unwrap()]);
+            },
+            "worktree",
+        ),
+    ];
+    for (what, inside, word) in rows {
+        let s = subject("recorded");
+        let inner = clone(&s);
+        inside(&s, &inner);
+        let got = s.remove();
+        if word.is_empty() {
+            assert!(got.is_ok() && !s.path.exists(), "control: {got:?}");
+        } else {
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains(word) && e.contains("a/clone")) && s.path.exists(),
+                "{what}: {got:?}"
+            );
+        }
+    }
+    // A linked worktree inside, whose lock names a session that is gone and was unused for 20 days.
+    for (locked, goes) in [(false, true), (true, false)] {
+        let s = subject("recorded");
+        let inner = s.path.join("a/linked");
+        s.fx.git(
+            &s.fx.primary,
+            &["worktree", "add", "-q", "--detach", inner.to_str().unwrap(), "origin/main"],
+        );
+        stash_on_main(&s.fx);
+        if locked {
+            let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
+            s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, inner.to_str().unwrap()]);
+            age_tree(&s.path, long_ago());
+        }
+        let got = s.remove();
+        assert_eq!((got.is_ok(), s.path.exists()), (goes, !goes), "locked: {locked}: {got:?}");
+    }
+}
+
+/// A landing's checkout is kept by design. `worktree clean` looked at that before it asked; the removal itself did not.
+#[test]
+fn a_landing_checkout_is_kept_by_the_removal_itself() {
+    for class in ["worktree", "recorded-worktree"] {
+        let mut s = subject(class);
+        let slot = s.fx.path("land-0");
+        s.fx.git(
+            &s.fx.primary,
+            &["worktree", "move", s.path.to_str().unwrap(), slot.to_str().unwrap()],
+        );
+        (s.path, s.worktree) = (slot.clone(), slot);
+        let got = s.remove();
+        assert!(
+            got.as_ref().is_err_and(|e| e.contains("kept by design")) && s.path.exists(),
+            "{class}: {got:?}"
+        );
+    }
+}
+
 #[test]
 fn a_subject_with_nothing_wrong_goes() {
     for class in [
@@ -583,6 +740,25 @@ fn a_live_removal_is_seen_by_the_dry_run_and_by_the_last_look() {
     };
     let dry = safe_remove::check_kind(&kind, &s.path, &s.roots, &seen);
     assert!(dry.as_ref().is_err_and(|e| e.contains("being removed")), "{}", dry.is_ok());
+}
+
+/// `drop --dry-run` says what `drop` would do: it asks the removal, so a question `drop` itself does not ask refuses here too.
+#[test]
+fn a_dry_run_of_drop_refuses_what_the_drop_would_refuse() {
+    for args in [&["--dry-run"][..], &[]] {
+        let s = subject("worktree");
+        std::fs::write(s.path.join("s.txt"), "y").unwrap();
+        s.fx.git(&s.path, &["add", "s.txt"]);
+        s.fx.git(&s.path, &["stash", "push", "-q"]);
+        let got = s.fx.dev(&[&["worktree", "drop", s.path.to_str().unwrap()], args].concat());
+        assert!(
+            got.code != 0 && got.err.contains("stash names branch") && s.path.is_dir(),
+            "{args:?} {}: {}{}",
+            got.code,
+            got.json,
+            got.err
+        );
+    }
 }
 
 /// `drop` does not hold the owner map's lock over git either: a claim meanwhile is answered at once, with the reason.

@@ -714,7 +714,7 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
     let store = OwnerStore::open(&repo.common_dir);
     // 1. Under the lock: check, then mark it as being removed. 2. Without the lock: git, which takes long for a large tree.
     let (k, free) = store
-        .update(|map| -> Result<(String, Option<bool>), CliError> {
+        .update(|map| -> Result<(String, bool), CliError> {
             let (w, k) = find_secondary(repo, path)?;
             refuse_while_removed(map, &k)?;
             let mut free = false;
@@ -771,40 +771,40 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if free {
                 not_in_use(&k, procs::process_folders())?;
             }
-            if opts.dry_run {
-                return Ok((k, None));
+            if !opts.dry_run {
+                safe_remove::mark_removing(map, &k).map_err(|why| CliError::refused(format!("{k}: {why}.")))?;
             }
-            safe_remove::mark_removing(map, &k).map_err(|why| CliError::refused(format!("{k}: {why}.")))?;
-            Ok((k, Some(free)))
+            Ok((k, free))
         })
         .map_err(owner_failure)??;
+    // The one removal: it asks every question again and holds the lane or slot lock. The lock and the claim are the caller's own, checked
+    // above under the owner map's lock.
+    let kind = safe_remove::Kind::Worktree {
+        repo,
+        allow: safe_remove::Allow {
+            lock: true,
+            claim: true,
+            marked: true,
+            current_folder: !free,
+            covered_head: covered.as_ref().map(|c| c.head.clone()),
+        },
+    };
+    let folders = if free { procs::process_folders() } else { Ok(Vec::new()) };
+    let seen = safe_remove::Seen::with(folders);
     // The lane or slot lock goes on being held past the eviction of the kept folders below.
-    let _lane = match free {
-        None => None,
-        Some(free) => {
-            // The one removal: it asks every question again and holds the lane or slot lock. The lock and the claim are the
-            // caller's own, checked above under the owner map's lock.
-            let kind = safe_remove::Kind::Worktree {
-                repo,
-                allow: safe_remove::Allow {
-                    lock: true,
-                    claim: true,
-                    marked: true,
-                    current_folder: !free,
-                    covered_head: covered.as_ref().map(|c| c.head.clone()),
-                },
-            };
-            let folders = if free { procs::process_folders() } else { Ok(Vec::new()) };
-            let removed = safe_remove::remove_kind(&kind, Path::new(&k), &[], &safe_remove::Seen::with(folders));
-            if let Some(warning) = safe_remove::done_removing(&repo.common_dir, &k, removed.is_ok()) {
-                eprintln!("{warning}");
-            }
-            let (_, held) = removed.map_err(|why| {
-                CliError::failure(format!("{k} was not removed: {why}."))
-                    .with_hint("Nothing was removed; read the reason, then drop again.")
-            })?;
-            held
+    let _lane = if opts.dry_run {
+        safe_remove::check_kind(&kind, Path::new(&k), &[], &seen)
+            .map_err(|why| CliError::refused(format!("{k} would not be removed: {why}.")).with_hint("Settle the reason, then drop."))?;
+        None
+    } else {
+        let removed = safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen);
+        if let Some(warning) = safe_remove::done_removing(&repo.common_dir, &k, removed.is_ok()) {
+            eprintln!("{warning}");
         }
+        let (_, held) = removed.map_err(|why| {
+            CliError::failure(format!("{k} was not removed: {why}.")).with_hint("Nothing was removed; read the reason, then drop again.")
+        })?;
+        held
     };
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
     let kept_in = covered.as_ref().map(|c| {

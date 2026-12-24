@@ -7,9 +7,11 @@
 //!   below the real root);
 //! - no process has its current folder at or below it;
 //! - and whatever else the row of its class in [`rules`] asks (age, holder, open files);
-//! - every git repository or worktree at any depth below it (a `.git` file or folder) is clean (no modified or untracked
-//!   files), has no stash, has a remote, and has no commit that is on no remote; a linked worktree is also not locked and not
-//!   claimed by an agent. The one exception: a folder that is scratch by declaration ([`crate::kept_folders::declared_scratch`]:
+//! - every git repository or worktree at any depth below it (a `.git` file or folder) holds nothing of its own ([`WorkState`]).
+//!   A linked worktree has one door: whoever asks, and whatever its record calls it, git must list it and `worktree_questions` asks
+//!   its lock, claim, processes, files, commits and a stash that names its branch. Inside a folder that goes the rule is stricter:
+//!   any lock keeps a linked worktree, and any stash, no remote or a worktree elsewhere keeps a repository of its own. The one
+//!   exception: a folder that is scratch by declaration ([`crate::kept_folders::declared_scratch`]:
 //!   a worktree's test temp folder and its agent scratch folder; roadmap 1116 and 1683) needs no git proof and the walk for
 //!   repositories is not made (landings and the scheduled clean kept 478 of them with "no remote branch" and "N commits that are
 //!   on no remote").
@@ -26,7 +28,7 @@ mod guard;
 pub mod rules;
 
 use crate::disk::record;
-use crate::worktree::git::{Repo, WorkState, git_at, key, worktrees};
+use crate::worktree::git::{Repo, WorkState, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use crate::worktree::procs;
 use paddock_env::winpath;
@@ -148,12 +150,61 @@ impl Seen<'static> {
 
 /// [`check_with`] with the walk's limits given.
 pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
-    judge(&Kind::Recorded, path, roots, &Seen::with(processes), limit, entries, false)
+    let kind = Kind::Recorded;
+    judge(
+        &kind,
+        linked_target(&kind, path)?.as_ref(),
+        path,
+        roots,
+        &Seen::with(processes),
+        limit,
+        entries,
+        false,
+    )
 }
 
 /// Every question of the class, and no delete: what [`remove_kind`] would answer now.
 pub fn check_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Proof, Refusal> {
-    judge(kind, path, roots, seen, WALK_LIMIT, WALK_ENTRIES, false)
+    judge(
+        kind,
+        linked_target(kind, path)?.as_ref(),
+        path,
+        roots,
+        seen,
+        WALK_LIMIT,
+        WALK_ENTRIES,
+        false,
+    )
+}
+
+/// A linked worktree a removal is about, with what the caller established.
+struct Linked {
+    repo: Repo,
+    allow: Allow,
+}
+
+/// The linked worktree at `path`, when the removal is about one. The caller says so ([`Kind::Worktree`]), or a recorded folder has a
+/// `.git` file: that one is asked the same questions ([`worktree_questions`]) and removed the same way, whatever its record calls it.
+/// Whether git lists it is the first of those questions.
+fn linked_target(kind: &Kind<'_>, path: &Path) -> Result<Option<Linked>, Refusal> {
+    match kind {
+        Kind::Worktree { repo, allow } => Ok(Some(Linked {
+            repo: (*repo).clone(),
+            allow: allow.clone(),
+        })),
+        Kind::Recorded if has_git_file(path) => {
+            let repo = Repo::discover(path).map_err(|e| git_fail(path, "a repository it belongs to", e))?;
+            Ok(Some(Linked {
+                repo,
+                allow: Allow::default(),
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn has_git_file(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_file())
 }
 
 fn class_of_record(path: &Path) -> Result<Class, Refusal> {
@@ -166,8 +217,10 @@ fn class_of_record(path: &Path) -> Result<Class, Refusal> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn judge(
     kind: &Kind<'_>,
+    linked: Option<&Linked>,
     path: &Path,
     roots: &[PathBuf],
     seen: &Seen<'_>,
@@ -189,7 +242,19 @@ fn judge(
         Kind::AgentBuild { root } => (Class::AgentBuild, listed_in(root, path)?),
         Kind::Recorded => {
             let real = under_root(path, roots, home_dir().as_deref())?;
-            (class_of_record(path)?, real)
+            let class = class_of_record(path)?;
+            if let Some(l) = linked {
+                worktree_questions(path, l, seen, rules::rule(Class::Worktree))?;
+            }
+            // A folder that is scratch by declaration is asked its own row as well.
+            (
+                if linked.is_some() && class == Class::Recorded {
+                    Class::Worktree
+                } else {
+                    class
+                },
+                real,
+            )
         }
         Kind::RunTmp(_) => {
             // No home here: the roots are the worktree's own folder, and a test's HOME lies inside a run's folder below it.
@@ -207,19 +272,20 @@ fn judge(
             crate::disk::idle::ours(worktree, path, *over_cap)?;
             (Class::BuildOutput, real)
         }
-        Kind::Worktree { repo, allow } => {
+        Kind::Worktree { .. } => {
             let real = winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))?;
-            worktree_questions(path, repo, allow, seen, rules::rule(Class::Worktree))?;
+            let l = linked.ok_or("it is not a linked worktree")?;
+            worktree_questions(path, l, seen, rules::rule(Class::Worktree))?;
             (Class::Worktree, real)
         }
     };
     let rule = rules::rule(class);
-    let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
+    let linked_worktree = has_git_file(&real);
     // The worktree's own questions are asked above, with what the caller established.
     if class == Class::Worktree && rule.repositories {
         let mut repos = find_repos(&real, limit, entries)?;
         for r in repos.iter().filter(|r| **r != real) {
-            repo_proof(r, &real)?;
+            repo_proof(r, &real, seen)?;
         }
         repos.retain(|r| *r != real);
         repos.insert(0, real);
@@ -286,7 +352,7 @@ fn judge(
         Vec::new()
     };
     for r in &repos {
-        repo_proof(r, &real)?;
+        repo_proof(r, &real, seen)?;
     }
     Ok(Proof { linked_worktree, repos })
 }
@@ -317,7 +383,7 @@ fn worktree_is_gone(path: &Path) -> bool {
     record::read(path)
         .ok()
         .flatten()
-        .is_some_and(|r| !r.link.is_empty() && matches!(Path::new(&r.link).try_exists(), Ok(false)))
+        .is_some_and(|r| !r.link.is_empty() && crate::worktree::expiry::is_gone(Path::new(&r.link)))
 }
 
 /// Refuses while a run holds a lock file directly in `dir` (`<run>.lock` of [`crate::kept_folders::RunTmp`]).
@@ -336,18 +402,22 @@ fn no_live_run(dir: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The questions of a worktree removal about the worktree itself: listed, linked, not held, no process inside, nothing unsaved.
-fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>, rule: rules::Rule) -> Result<(), Refusal> {
+/// The questions about a linked worktree itself, the same whoever asks: listed, linked, not held, no process inside, nothing unsaved.
+fn worktree_questions(path: &Path, linked: &Linked, seen: &Seen<'_>, rule: rules::Rule) -> Result<(), Refusal> {
+    let Linked { repo, allow } = linked;
     let me = key(path);
     let list = worktrees(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
     let at = list
         .iter()
         .position(|w| key(Path::new(&w.path)) == me)
         .ok_or("git does not list it as a worktree")?;
-    if at == 0 || !std::fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_file()) {
+    if at == 0 || !has_git_file(path) {
         return Err("it is not a linked worktree".into());
     }
     let entry = &list[at];
+    if rule.holder && !allow.lock && crate::kept_folders::lanes::is_landing(path, entry.locked.as_deref()) {
+        return Err(LANDING.into());
+    }
     let life = crate::worktree::expiry::lock_life(entry, seen.now).filter(|_| rule.holder);
     let released = life.is_some_and(|l| l.releasable());
     if let Some(l) = life.filter(|l| !allow.lock && !l.releasable()) {
@@ -377,21 +447,12 @@ fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>, 
     if !rule.repositories {
         return Ok(());
     }
-    if let Some(branch) = entry.branch.as_deref()
-        && crate::worktree::inventory::stash_names(repo, branch)
-    {
-        return Err(format!("a stash names branch {branch} (its work is in no commit)"));
+    let mut state =
+        WorkState::of(path).map_err(|e| format!("git could not say whether it holds unsaved work ({}: {})", e.args, e.stderr.trim()))?;
+    if allow.covered_head.as_deref() == Some(entry.head.as_str()) {
+        state.unpushed = 0;
     }
-    let state = WorkState::of(path).map_err(|e| format!("git could not say whether it holds unsaved work ({})", e.stderr.trim()))?;
-    let uncommitted = state.uncommitted();
-    if !uncommitted.is_empty() {
-        return Err(format!("it has uncommitted changes ({uncommitted})"));
-    }
-    let covered = allow.covered_head.as_deref().is_some_and(|c| c == entry.head);
-    if state.unpushed > 0 && !covered {
-        return Err(format!("it has {} commit(s) that are on no remote", state.unpushed));
-    }
-    Ok(())
+    state.holds().map_or(Ok(()), Err)
 }
 
 /// The home folder as the environment names it, when it does.
@@ -468,79 +529,53 @@ fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Refusal {
     format!("git could not say whether {} has {what} ({e})", repo.display())
 }
 
-/// The proof for one repository or worktree: clean, no stash, a remote, nothing unpushed; a linked worktree is also unlocked and
-/// unclaimed.
-fn repo_proof(repo_dir: &Path, top: &Path) -> Result<(), Refusal> {
-    let git = git_at(repo_dir);
-    let named = |m: &str| {
-        format!(
-            "{}{m}",
-            if repo_dir == top {
-                String::new()
-            } else {
-                format!("{}: ", repo_dir.display())
-            }
-        )
+/// The proof for one repository or worktree inside a folder that goes. A repository of its own holds nothing of its own anywhere: no
+/// file, no stash, no commit that is on no remote, and no worktree that stands outside the folder. A linked worktree is asked what
+/// every linked worktree is asked, and any lock keeps it, one whose owner is gone too.
+fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Refusal> {
+    let named = |m: String| {
+        if repo_dir == top {
+            m
+        } else {
+            format!("{}: {m}", repo_dir.display())
+        }
     };
-    let status = git
-        .text(&[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--",
-            ".",
-            &format!(":(exclude){}", record::FILE),
-        ])
-        .map_err(|e| named(&git_fail(repo_dir, "uncommitted work", e)))?;
-    if !status.trim().is_empty() {
-        return Err(named("it holds uncommitted or untracked files"));
-    }
-    let stash = git
-        .output(&["rev-parse", "--verify", "--quiet", "refs/stash"])
-        .map_err(|e| named(&git_fail(repo_dir, "a stash", e)))?;
-    if stash.ok {
-        return Err(named("it holds a stash"));
-    }
-    let remotes = git
-        .text(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
-        .map_err(|e| named(&git_fail(repo_dir, "a remote", e)))?;
-    if remotes.trim().is_empty() {
-        return Err(named("it has no remote branch, so nothing in it is known to be pushed"));
-    }
-    let linked = std::fs::symlink_metadata(repo_dir.join(".git")).is_ok_and(|m| m.is_file());
-    // A linked worktree shares its branches with the primary: only its HEAD is its own. A full repository answers for all its branches.
-    let scope = if linked { "HEAD" } else { "--branches" };
-    let ahead = git
-        .text(&["rev-list", "--count", scope, "--not", "--remotes"])
-        .map_err(|e| named(&git_fail(repo_dir, "unpushed commits", e)))?;
-    match ahead.trim().parse::<u64>() {
-        Ok(0) => {}
-        Ok(n) => return Err(named(&format!("it has {n} commit(s) that are on no remote"))),
-        Err(_) => return Err(named("git's count of unpushed commits was not a number")),
-    }
-    if linked {
-        let repo = Repo::discover(repo_dir).map_err(|e| named(&git_fail(repo_dir, "its repository", e)))?;
-        let me = key(repo_dir);
-        let list = worktrees(&repo).map_err(|e| named(&git_fail(repo_dir, "its worktrees", e)))?;
-        let entry = list
-            .iter()
-            .find(|w| key(Path::new(&w.path)) == me)
-            .ok_or_else(|| named("git does not list it as a worktree"))?;
+    let repo = Repo::discover(repo_dir).map_err(|e| git_fail(repo_dir, "a repository", e))?;
+    let list = worktrees(&repo).map_err(|e| git_fail(repo_dir, "worktrees", e))?;
+    let me = key(repo_dir);
+    let at = list.iter().position(|w| key(Path::new(&w.path)) == me);
+    if let Some(entry) = at.filter(|at| *at > 0).map(|at| &list[at]) {
         if entry.locked.is_some() {
-            return Err(named("it is a locked worktree"));
+            return Err(named("it is a locked worktree".into()));
         }
-        let claimed = OwnerStore::open(&repo.common_dir)
-            .read()
-            .map_err(|e| named(&format!("the owner map cannot be read ({e})")))?
-            .get(&me)
-            .is_some();
-        if claimed {
-            return Err(named("an agent has claimed it"));
-        }
+        let linked = Linked {
+            repo,
+            // Whether a process is inside was asked of the whole folder.
+            allow: Allow {
+                current_folder: true,
+                ..Allow::default()
+            },
+        };
+        return worktree_questions(repo_dir, &linked, seen, rules::rule(Class::Worktree)).map_err(named);
     }
-    Ok(())
+    if at.is_none() && has_git_file(repo_dir) {
+        return Err(named("git does not list it as a worktree".into()));
+    }
+    let inside = key(top);
+    if let Some(away) = list
+        .iter()
+        .skip(1)
+        .find(|w| !crate::worktree::git::is_under(&key(Path::new(&w.path)), &inside))
+        && !crate::worktree::expiry::is_gone(Path::new(&away.path))
+    {
+        return Err(named(format!("its worktree {} needs it", away.path)));
+    }
+    let state = WorkState::of(repo_dir).map_err(|e| git_fail(repo_dir, "unsaved work", e))?;
+    state.holds().map_or(Ok(()), |why| Err(named(why)))
 }
+
+/// Why a landing's checkout is kept: `worktree drop` takes one, and `clean --landed` when the landing names it.
+pub(crate) const LANDING: &str = "a landing slot or checkout is kept by design";
 
 /// What [`remove`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -571,15 +606,11 @@ fn standing(repo: &Repo, k: &str, map: &crate::worktree::owners::OwnerMap) -> Re
 
 /// The standing of the worktree a removal of `path` depends on, when it has one. A map that cannot be read gives none: the
 /// questions say so.
-fn holders_to_recheck(kind: &Kind<'_>, path: &Path) -> Result<Option<Standing>, Refusal> {
-    let (repo, dir) = match kind {
-        Kind::Worktree { repo, .. } => ((*repo).clone(), path),
-        Kind::BuildOutput { worktree, over_cap: false } => match Repo::discover(worktree) {
+fn holders_to_recheck(kind: &Kind<'_>, linked: Option<&Linked>, path: &Path) -> Result<Option<Standing>, Refusal> {
+    let (repo, dir) = match (kind, linked) {
+        (_, Some(l)) => (l.repo.clone(), path),
+        (Kind::BuildOutput { worktree, over_cap: false }, _) => match Repo::discover(worktree) {
             Ok(r) => (r, *worktree),
-            Err(_) => return Ok(None),
-        },
-        Kind::Recorded if path.join(".git").is_file() => match Repo::discover(path) {
-            Ok(r) => (r, path),
             Err(_) => return Ok(None),
         },
         _ => return Ok(None),
@@ -661,39 +692,20 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         _ => None,
     };
     // The lock and the claim as they are before the questions; a walk takes seconds, so both are read again after it.
-    let held = holders_to_recheck(kind, path)?;
+    let linked = linked_target(kind, path)?;
+    let held = holders_to_recheck(kind, linked.as_ref(), path)?;
     let lane_taken = matches!(_build_lane, Some(crate::kept_folders::lanes::Hold::Taken(_)));
-    let proof = judge(kind, path, roots, seen, WALK_LIMIT, WALK_ENTRIES, lane_taken)?;
+    let proof = judge(kind, linked.as_ref(), path, roots, seen, WALK_LIMIT, WALK_ENTRIES, lane_taken)?;
     (seen.looked)();
-    let mut lane = None;
+    if let Some(l) = linked {
+        let lane = remove_linked(&l, &key(path), held.as_ref(), seen)?;
+        let removed = Removed {
+            path: path.to_path_buf(),
+            proof,
+        };
+        return Ok((removed, Some(lane)));
+    }
     match kind {
-        // The caller holds the owner map's lock from its own checks to here.
-        Kind::Worktree { repo, allow } if allow.marked => {
-            let k = key(path);
-            let now = standing(
-                repo,
-                &k,
-                &OwnerStore::open(&repo.common_dir)
-                    .read()
-                    .map_err(|e| format!("the owner map cannot be read ({e})"))?,
-            )?;
-            lane = Some(crate::worktree::pool::remove(repo, &k, now.lock.as_deref()).map_err(|e| e.0)?);
-        }
-        Kind::Worktree { repo, .. } => {
-            let k = key(path);
-            lane = Some(remove_marked(repo, &k, held.as_ref(), |now| {
-                (seen.removing)();
-                crate::worktree::pool::remove(repo, &k, now.lock.as_deref()).map_err(|e| e.0)
-            })?);
-        }
-        Kind::Recorded if proof.linked_worktree => {
-            let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
-            let k = key(path);
-            let _held = remove_marked(&repo, &k, held.as_ref(), |_| {
-                (seen.removing)();
-                crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)
-            })?;
-        }
         // A direct child of the listed folder (asked above); a link goes as a link.
         Kind::TempEntry { .. } | Kind::AgentBuild { .. } => {
             if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
@@ -736,7 +748,22 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         path: path.to_path_buf(),
         proof,
     };
-    Ok((removed, lane))
+    Ok((removed, None))
+}
+
+/// The one way a linked worktree goes: through git, with its "being removed" entry in the owner map over the whole call.
+fn remove_linked(l: &Linked, k: &str, before: Option<&Standing>, seen: &Seen<'_>) -> Result<crate::worktree::pool::Removed, Refusal> {
+    let act = |now: &Standing| {
+        (seen.removing)();
+        crate::worktree::pool::remove(&l.repo, k, now.lock.as_deref()).map_err(|e| e.0)
+    };
+    if !l.allow.marked {
+        return remove_marked(&l.repo, k, before, act);
+    }
+    let map = OwnerStore::open(&l.repo.common_dir)
+        .read()
+        .map_err(|e| format!("the owner map cannot be read ({e})"))?;
+    act(&standing(&l.repo, k, &map)?)
 }
 
 /// How a refusal begins when some of the folder is already gone: it is counted as failed, not as kept.
@@ -1168,7 +1195,11 @@ mod worktree_row {
             open_files: false,
             repositories: false,
         };
-        let ask = |rule| worktree_questions(&dir, &repo, &Allow::default(), &seen, rule);
+        let linked = Linked {
+            repo,
+            allow: Allow::default(),
+        };
+        let ask = |rule| worktree_questions(&dir, &linked, &seen, rule);
         assert_eq!(ask(none), Ok(()));
         for (column, rule, word) in [
             ("holder", rules::Rule { holder: true, ..none }, "locked"),

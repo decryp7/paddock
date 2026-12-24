@@ -5,7 +5,7 @@
 //! mistake in these checks still cannot delete one. Locked ones are listed with their owner note and kept.
 
 use super::expiry::Life;
-use super::git::{Repo, WorkState, WorktreeInfo, git_at, worktrees};
+use super::git::{Repo, Stashes, WorkState, WorktreeInfo, worktrees};
 use super::note::{Note, format_utc, now_secs};
 use super::ops::{git_failure, owner_failure};
 use super::owners::{Entry, OwnerStore};
@@ -118,10 +118,7 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
         let dirty = if w.prunable {
             None
         } else {
-            git_at(Path::new(&w.path))
-                .text(&["status", "--porcelain"])
-                .ok()
-                .map(|s| !s.trim().is_empty())
+            WorkState::files(Path::new(&w.path)).ok().map(|s| !s.uncommitted().is_empty())
         };
         let in_use = match &folders {
             Some(Ok(f)) if !w.prunable => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
@@ -362,18 +359,16 @@ fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_
         }
     };
     let unpushed: std::collections::HashSet<&str> = unpushed.lines().map(str::trim).collect();
-    let stashes = git.text(&["stash", "list", "--format=%gs"]).unwrap_or_default();
+    let stashes = Stashes::read(&git);
     // per-item: one `update-ref -d` per branch, each naming the tip read above so git refuses a branch that moved since.
     for (b, sha) in &found {
         let why = if unpushed.contains(sha.as_str()) {
             Some(format!("its tip {} is a commit on no remote branch", &sha[..sha.len().min(9)]))
-        } else if stashes
-            .lines()
-            .any(|s| s.starts_with(&format!("WIP on {b}:")) || s.starts_with(&format!("On {b}:")))
-        {
-            Some(format!("a stash names branch {b} (its work is in no commit)"))
         } else {
-            None
+            match &stashes {
+                Ok(s) => s.naming(b),
+                Err(e) => Some(format!("whether a stash names it is not known: {}", e.stderr.trim())),
+            }
         };
         if let Some(why) = why {
             text.push_str(&format!("keep branch {b} ({why})\n"));
@@ -438,14 +433,6 @@ fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &
     }
 }
 
-/// Whether a stash names `branch` (git writes `WIP on <branch>:` or `On <branch>:`): its work is in no commit, so the worktree stays.
-pub(crate) fn stash_names(repo: &Repo, branch: &str) -> bool {
-    let subjects = repo.git().text(&["stash", "list", "--format=%gs"]).unwrap_or_default();
-    subjects
-        .lines()
-        .any(|l| l.starts_with(&format!("WIP on {branch}:")) || l.starts_with(&format!("On {branch}:")))
-}
-
 /// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch. With `landed`, only the worktrees that landing
 /// names are looked at, and a lock does not keep them (git still unlocks and removes without `--force`, and puts the lock back
 /// when it refuses).
@@ -502,20 +489,13 @@ fn clean_rows(
         .filter(|r| !only_expired || (r.info.locked.is_some() && r.life.is_some_and(Life::releasable)))
     {
         let k = r.key();
-        // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it); a `merge ready-check` lane
-        // expires like any worktree (user decision 380). A run that holds either keeps it: `pool::remove` takes the lock for the removal.
-        // The landing's own checkout is the same thing as a slot, known by the owner its lock names.
-        let landing = crate::kept_folders::lanes::land_slot_index(Path::new(&k)).is_some()
-            || r.info
-                .locked
-                .as_deref()
-                .and_then(Note::parse)
-                .is_some_and(|n| n.is_landing_checkout());
-        if landing && landed.is_none() {
-            text.push_str(&format!(
-                "keep {k} (a landing slot or checkout is kept by design; `worktree drop` removes it)\n"
-            ));
-            kept.push(json!({"path": k, "reason": "a landing slot or checkout is kept by design"}));
+        // A landing slot or checkout is kept by design ([`crate::kept_folders::lanes::is_landing`]; the removal says so too, this is the
+        // shorter way); a `merge ready-check` lane expires like any worktree (user decision 380). A run that holds either keeps it:
+        // `pool::remove` takes the lock for the removal.
+        if landed.is_none() && crate::kept_folders::lanes::is_landing(Path::new(&k), r.info.locked.as_deref()) {
+            let why = crate::safe_remove::LANDING;
+            text.push_str(&format!("keep {k} ({why}; `worktree drop` removes it)\n"));
+            kept.push(json!({"path": k, "reason": why}));
             continue;
         }
         let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
@@ -529,12 +509,7 @@ fn clean_rows(
             // is the whole "pushed" test (HEAD is on some remote branch, user decision 380).
             None => match WorkState::of(Path::new(&k)) {
                 Ok(s) if s.unpushed > 0 => Some(format!("{} commit(s) on no remote branch", s.unpushed)),
-                Ok(_) => r
-                    .info
-                    .branch
-                    .as_deref()
-                    .filter(|b| stash_names(repo, b))
-                    .map(|b| format!("a stash names branch {b} (its work is in no commit)")),
+                Ok(s) => s.holds(),
                 Err(e) => Some(format!("its state is unknown: {}", e.stderr.trim())),
             },
         };
