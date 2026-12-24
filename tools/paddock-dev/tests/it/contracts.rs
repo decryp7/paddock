@@ -2,7 +2,6 @@
 //! apps' CI contracts (`paddock.ci.json`) and the host-cleanup process patterns they hand to `job-isolation.sh`, the markdown
 //! that code reads (declared doc inputs), CODEOWNERS, Renovate and the one npm workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_testkit::TestCommand;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;

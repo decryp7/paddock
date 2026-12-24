@@ -819,7 +819,8 @@ fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly
 fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_and_the_jobs_env() {
     let r = Runner::new(Some(Fail::Never));
     let rs = same(&r, &LOCAL, &[]);
-    for res in [&rs] {
+    {
+        let res = &rs;
         let conf = res
             .env
             .lines()
