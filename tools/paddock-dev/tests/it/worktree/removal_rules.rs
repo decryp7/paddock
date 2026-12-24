@@ -504,11 +504,15 @@ fn a_stash_of_another_branch_keeps_no_worktree_whoever_asks() {
 #[test]
 fn a_stash_that_cannot_be_read_keeps_the_worktree_whoever_asks() {
     type Damage = fn(&Path);
-    let ways: [(&str, Damage); 2] = [
+    let ways: [(&str, Damage); 3] = [
         ("its commit is gone", |git| {
             std::fs::write(git.join("refs/stash"), format!("{}\n", "1".repeat(40))).unwrap();
         }),
         ("its log is gone", |git| std::fs::remove_file(git.join("logs/refs/stash")).unwrap()),
+        // git leaves a broken ref out, says so on its error output only and succeeds.
+        ("its ref is no commit", |git| {
+            std::fs::write(git.join("refs/stash"), "damaged\n").unwrap()
+        }),
     ];
     for class in ["worktree", "recorded-worktree"] {
         for (what, damage) in ways {
@@ -596,8 +600,8 @@ fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
             );
         }
     }
-    // A linked worktree inside, whose lock names a session that is gone and was unused for 20 days.
-    for (locked, goes) in [(false, true), (true, false)] {
+    // A linked worktree inside, unused for 20 days: any lock keeps it, one whose session is gone too, and so does what is only in it.
+    for (what, goes) in [("nothing", true), ("a lock", false), ("a commit", false)] {
         let s = subject("recorded");
         let inner = s.path.join("a/linked");
         s.fx.git(
@@ -605,13 +609,16 @@ fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
             &["worktree", "add", "-q", "--detach", inner.to_str().unwrap(), "origin/main"],
         );
         stash_on_main(&s.fx);
-        if locked {
+        if what == "a commit" {
+            s.fx.commit_in(&inner, "mine.txt");
+        }
+        if what == "a lock" {
             let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
             s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, inner.to_str().unwrap()]);
-            age_tree(&s.path, long_ago());
         }
+        unused(&s.fx, &inner);
         let got = s.remove();
-        assert_eq!((got.is_ok(), s.path.exists()), (goes, !goes), "locked: {locked}: {got:?}");
+        assert_eq!((got.is_ok(), s.path.exists()), (goes, !goes), "{what}: {got:?}");
     }
 }
 
@@ -924,7 +931,13 @@ fn a_worktree_git_removes_half_is_reported_so_and_named_again() {
         paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
     }
     let mode = |dir: &Path, m: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
-    for (command, recorded) in [("clean", true), ("clean", false), ("drop", true), ("disk", true)] {
+    for (command, recorded) in [
+        ("clean", true),
+        ("clean", false),
+        ("drop", true),
+        ("disk", true),
+        ("disk, locked", true),
+    ] {
         let s = subject("worktree");
         let (w, dir) = (s.path.to_str().unwrap(), &s.path);
         let locked = dir.join("node_modules/locked");
@@ -933,6 +946,11 @@ fn a_worktree_git_removes_half_is_reported_so_and_named_again() {
         // Merged work, which is what `worktree clean` takes.
         s.fx.commit_in(dir, "merged.txt");
         s.fx.land("w");
+        if command == "disk, locked" {
+            // The pass that frees the lock of a gone session comes first, and what it leaves half done counts as failed too.
+            let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
+            s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, w]);
+        }
         unused(&s.fx, dir);
         if !recorded {
             // As when git came to the record before it came to what stopped it.
@@ -996,5 +1014,12 @@ fn a_worktree_git_removes_half_is_reported_so_and_named_again() {
         let roots = std::slice::from_ref(&s.fx.wt);
         let refused = safe_remove::remove_with(dir, roots, Ok(Vec::new()));
         assert!(refused.is_err() && dir.is_dir(), "a person decides about the rest: {refused:?}");
+        // Nor when git had deleted the `.git` file with the rest: then the record alone says what it was.
+        let _ = std::fs::remove_file(dir.join(".git"));
+        let refused = safe_remove::remove_with(dir, roots, Ok(Vec::new()));
+        assert!(
+            refused.as_ref().is_err_and(|e| e.to_string().contains("git lists none there")) && dir.is_dir(),
+            "{refused:?}"
+        );
     }
 }

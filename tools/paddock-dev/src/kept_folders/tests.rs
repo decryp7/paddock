@@ -479,6 +479,29 @@ fn deny_delete(file: &Path) {
     assert!(status.success());
 }
 
+/// The dry run of the gen-check cap names only what the clean would take: a folder a process works in is kept there too.
+#[test]
+fn a_dry_run_of_the_gen_check_cap_asks_the_removal() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let dir = dt.join("gen-check/alpha-1111");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("artifact"), vec![7u8; 4096]).unwrap();
+    let mut r = Record::new(Kind::Build, "dev:gen-check");
+    r.link = key(&dt.join("worktrees/alpha"));
+    record::write(&dir, &r).unwrap();
+    let roots = std::slice::from_ref(&dt);
+    for (processes, goes) in [(vec![dir.clone()], false), (Vec::new(), true)] {
+        let out = gen_check::enforce(roots, 0, true, &Ok(processes));
+        assert_eq!(
+            (out.removed.len(), out.kept.len()),
+            (usize::from(goes), usize::from(!goes)),
+            "{out:?}"
+        );
+        assert!(dir.is_dir(), "a dry run removes nothing");
+    }
+}
+
 /// Whether a run holds a lane that cannot be looked at is not known; one that is gone holds nothing.
 #[test]
 fn a_lane_that_cannot_be_looked_at_is_not_free() {
