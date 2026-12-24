@@ -30,11 +30,11 @@ use crate::local_sccache::server_env;
 use crate::log_text::error_line;
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
-use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
+use paddock_ci_config::settings::sccache::{S3Ci, S3Off, release_run};
 use paddock_ci_config::settings::{
-    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_RELEASE,
-    PADDOCK_CI_SCCACHE_GB, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT,
-    PADDOCK_SCCACHE_REDIS_ENDPOINT, PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
+    PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
+    PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
@@ -428,8 +428,8 @@ pub const ALLOW_INCREMENTAL: &str = "SCCACHE_ALLOW_INCREMENTAL=1";
 
 /// Whether this job builds incrementally: its build folder is kept between runs (`ci build-folder` says so) and it is no release or
 /// rule 54 run, whose builds are never incremental (the profile's own release setting and a build the installers are made from).
-pub fn wants_incremental(kept_folder: Option<&str>, release_run: Option<&str>) -> bool {
-    kept_folder == Some("1") && release_run != Some("true")
+pub fn wants_incremental(kept_folder: Option<&str>, release_run: bool) -> bool {
+    kept_folder == Some("1") && !release_run
 }
 
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
@@ -1012,7 +1012,7 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), self.get(PADDOCK_CI_RELEASE.name));
+        let incremental = wants_incremental(self.get(PADDOCK_BUILD_FOLDER_KEPT.name), release_run(&CtxVars(&self.ctx)).is_some());
         if incremental {
             self.say("setup-rust: the build folder is kept between runs, so cargo builds incrementally (CARGO_INCREMENTAL=1, sccache lets it through).");
         }
@@ -1650,7 +1650,8 @@ mod tests {
         for (extra, named) in [
             (("GITHUB_REF", "refs/tags/dyno-v1.2.0"), "GITHUB_REF is refs/tags/dyno-v1.2.0"),
             (("PADDOCK_TAG_REHEARSAL", "1"), "PADDOCK_TAG_REHEARSAL=1"),
-            (("PADDOCK_CI_RELEASE", "true"), "PADDOCK_CI_RELEASE=true"),
+            (("PADDOCK_DEV_DOWNLOAD", "0"), "PADDOCK_DEV_DOWNLOAD=0"),
+            (("PADDOCK_DEV_DOWNLOAD", "x"), "unknown value counts as 0"),
         ] {
             let off = with(&[extra]).unwrap_err();
             assert!(
@@ -1658,15 +1659,13 @@ mod tests {
                 "{extra:?}: {off:?}"
             );
         }
-        // PADDOCK_DEV_DOWNLOAD=0 is not a release signal: setup-rust sets it for any job without a read token (ER-33: one flag, one meaning).
-        assert!(
-            with(&[("PADDOCK_DEV_DOWNLOAD", "0")]).is_ok(),
-            "a job with no read token still uses the store"
-        );
-        assert!(
-            with(&[("PADDOCK_CI_RELEASE", "false")]).is_ok(),
-            "the release flag false is a branch run"
-        );
+        // `local` and `1` are no release (ADR 0022 amendment "local"); a job with no read token sets nothing: ./dev decides that for itself.
+        for v in ["local", "1", ""] {
+            assert!(
+                with(&[("PADDOCK_DEV_DOWNLOAD", v)]).is_ok(),
+                "PADDOCK_DEV_DOWNLOAD={v:?} is a branch run"
+            );
+        }
         assert!(with(&[("GITHUB_REF", "refs/heads/main")]).is_ok(), "main is not a tag");
     }
 
@@ -1764,11 +1763,10 @@ mod tests {
 
     #[test]
     fn only_a_kept_folder_of_a_run_that_is_no_release_builds_incrementally() {
-        assert!(wants_incremental(Some("1"), None));
-        assert!(wants_incremental(Some("1"), Some("false")));
-        assert!(!wants_incremental(Some("1"), Some("true")), "a release or rule 54 run");
-        assert!(!wants_incremental(None, None), "a fresh folder (a Linux container)");
-        assert!(!wants_incremental(Some("0"), Some("false")));
+        assert!(wants_incremental(Some("1"), false));
+        assert!(!wants_incremental(Some("1"), true), "a release run");
+        assert!(!wants_incremental(None, false), "a fresh folder (a Linux container)");
+        assert!(!wants_incremental(Some("0"), false));
     }
 
     // Run 8027 (job 37099): under cargo 1.100's build-dir layout, rustc for spotter_app_lib had 313 `-L dependency=` arguments, about

@@ -340,7 +340,7 @@ fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it
     };
     assert_eq!(others(&kept.env), others(&fresh.env), "nothing else differs");
     assert!(kept.out.contains("builds incrementally"), "the job log says so: {}", kept.out);
-    let release = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1"), ("PADDOCK_CI_RELEASE", "true")]);
+    let release = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1"), ("PADDOCK_DEV_DOWNLOAD", "0")]);
     assert!(
         release.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
         "a release run is never incremental: {}",
@@ -1336,7 +1336,7 @@ fn the_default_without_a_secret_falls_back_to_the_disk_with_a_notice() {
 /// A release or tag run with the default backend: the local disk, whatever key it holds.
 #[test]
 fn the_default_on_a_tag_or_release_run_is_the_plain_local_disk() {
-    for extra in [("GITHUB_REF", "refs/tags/dyno-v1.2.0"), ("PADDOCK_CI_RELEASE", "true")] {
+    for extra in [("GITHUB_REF", "refs/tags/dyno-v1.2.0"), ("PADDOCK_DEV_DOWNLOAD", "0")] {
         let r = Runner::new(Some(Fail::Never));
         health_curl(&r, 0);
         let mut env = S3_ENV.to_vec();

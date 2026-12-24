@@ -3,7 +3,7 @@
 //! `tools/paddock-dev` apply what these return.
 
 use super::declared::{
-    PADDOCK_CI_RELEASE, PADDOCK_SCCACHE_S3_ACCESS_KEY_ID, PADDOCK_SCCACHE_S3_BUCKET,
+    PADDOCK_DEV_DOWNLOAD, PADDOCK_SCCACHE_S3_ACCESS_KEY_ID, PADDOCK_SCCACHE_S3_BUCKET,
     PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_REGION, PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY,
     PADDOCK_SCCACHE_S3_SSL, PADDOCK_TAG_REHEARSAL, PADDOCK_TEST_CACHE_KEY_ID,
     PADDOCK_TEST_CACHE_SECRET,
@@ -99,6 +99,33 @@ pub struct S3Off {
     pub why: String,
 }
 
+/// Why this run is a release or tag run, or `None` on a branch run: the one definition (670; it was the shell function `release_reason` of
+/// the kit script). A tag ref, a tag rehearsal (which takes the tag's path), or a workflow that sets `PADDOCK_DEV_DOWNLOAD=0` (the release
+/// workflows do, on a tag only, and the publish jobs, which run only for a tag or its rehearsal). `local` is no release (ADR 0022
+/// amendment "local"); `0` and every value this function does not know are: the strict side. A rule 54 run is a branch run of the release
+/// workflows and sets no `0` on Linux. A job with no read token is no release: `./dev` decides that for itself and never exports it.
+pub fn release_run(vars: &dyn Vars) -> Option<String> {
+    let s = Settings::new(vars);
+    let tag_ref = vars
+        .get("GITHUB_REF")
+        .and_then(|r| r.into_string().ok())
+        .map(|r| r.trim().to_string())
+        .filter(|r| r.starts_with("refs/tags/"));
+    if let Some(r) = tag_ref {
+        return Some(format!("a tag run (GITHUB_REF is {r})"));
+    }
+    if s.is_on(PADDOCK_TAG_REHEARSAL) {
+        return Some("a tag rehearsal (PADDOCK_TAG_REHEARSAL=1)".to_string());
+    }
+    match s.get(PADDOCK_DEV_DOWNLOAD).as_deref() {
+        None | Some("1" | "local") => None,
+        Some("0") => Some("PADDOCK_DEV_DOWNLOAD=0 (a release run)".to_string()),
+        Some(v) => Some(format!(
+            "PADDOCK_DEV_DOWNLOAD={v} (an unknown value counts as 0: a release run)"
+        )),
+    }
+}
+
 impl S3Ci {
     /// The S3 level from the step's environment, or why it cannot be used. The endpoint is a URL, `http://host:port` or
     /// `https://host:port` (a bare `host:port` is read as http).
@@ -107,25 +134,8 @@ impl S3Ci {
         let warn = |why: String| S3Off { warn: true, why };
         // A release or tag build never reads the shared store: one key serves every branch, so a branch could write the entries a
         // release build then trusts (review of 534918839, P2: cache poisoning). Release workflows hold no key either (C141's
-        // NO_SECRET list); this is the second wall, for a key that reaches such a job by another way. The trigger is the release
-        // condition itself: a tag ref, a tag rehearsal, or `PADDOCK_CI_RELEASE` (setup-rust sets it from `kit.sh release-path`, the one
-        // definition). Never PADDOCK_DEV_DOWNLOAD: setup-rust sets that one for any job with no read token too.
-        let git_ref = vars
-            .get("GITHUB_REF")
-            .and_then(|r| r.into_string().ok())
-            .map(|r| r.trim().to_string());
-        let trigger = if let Some(r) = git_ref.filter(|r| r.starts_with("refs/tags/")) {
-            Some(format!("a tag run (GITHUB_REF is {r})"))
-        } else if s.is_on(PADDOCK_TAG_REHEARSAL) {
-            Some("a tag rehearsal (PADDOCK_TAG_REHEARSAL=1)".to_string())
-        } else if s.is_on(PADDOCK_CI_RELEASE) {
-            Some(format!(
-                "a release or rule 54 run (PADDOCK_CI_RELEASE={})",
-                s.get(PADDOCK_CI_RELEASE).unwrap_or_default()
-            ))
-        } else {
-            None
-        };
+        // NO_SECRET list); this is the second wall, for a key that reaches such a job by another way. The trigger is [`release_run`].
+        let trigger = release_run(vars);
         if let Some(trigger) = trigger {
             return Err(S3Off {
                 warn: false,
