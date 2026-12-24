@@ -469,6 +469,7 @@ fn idle_build_output(
                 let fresh = safe_remove::Seen {
                     processes: (probes.processes)(),
                     open: &open,
+                    looked: &|| {},
                     now: crate::worktree::note::now_secs(),
                 };
                 safe_remove::remove_kind(&kind, &path, roots, &fresh).map(|_| ())
@@ -476,6 +477,7 @@ fn idle_build_output(
                 let seen_now = safe_remove::Seen {
                     processes: seen.clone(),
                     open: opened,
+                    looked: &|| {},
                     now,
                 };
                 safe_remove::check_kind(&kind, &path, roots, &seen_now).map(|_| ())

@@ -33,10 +33,11 @@ pub const MAX_TEMPLATE_BYTES: u64 = 4 * 1024 * 1024;
 /// How old a half-built `building-*` folder must be before a later builder removes it (an interrupted builder left it).
 pub const STALE_BUILDING: Duration = Duration::from_secs(60 * 60);
 
-/// The settings every fixture repository carries, so its files check out with LF on every OS whatever the machine's git says (ER-61:
+/// The settings every fixture repository carries. Its files check out with LF on every OS whatever the machine's git says (ER-61:
 /// the Windows runner's git converts to CRLF by default, and a template's `checkout` wrote `a\r\n` where the test wanted `a\n`, run
-/// 9143). Appended to a repository's own config file: it outranks the global and system ones, and no process starts.
-pub const LF_CONFIG: &str = "[core]\n\tautocrlf = false\n\teol = lf\n";
+/// 9143), and git starts no detached maintenance, which writes into the repository after the test has arranged it. Appended to a repository's own config file: it outranks the global and system ones, and no process starts.
+pub const LF_CONFIG: &str =
+    "[core]\n\tautocrlf = false\n\teol = lf\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
 const READY: &str = ".ready";
 const BUILDING: &str = "building-";
@@ -210,7 +211,7 @@ fn keyed(
     ready
 }
 
-/// Makes the repository at `repo` (a working tree with `.git`, or a bare repository) check its files out with LF: appends
+/// Gives the repository at `repo` (a working tree with `.git`, or a bare repository) the fixture settings (LF, no maintenance): appends
 /// [`LF_CONFIG`] to its config file once. A builder calls it right after `git init`, before anything is checked out.
 ///
 /// # Panics
@@ -329,6 +330,24 @@ pub fn copy_tree(from: &Path, to: &Path) {
             copy_tree(&e.path(), &target);
         } else {
             std::fs::copy(e.path(), &target).expect("cannot copy a template file");
+        }
+    }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    /// Git's detached maintenance writes into a repository after the test has arranged it (the idle-output test was red in 133 of 150
+    /// runs from it).
+    #[test]
+    fn a_fixture_repository_starts_no_maintenance() {
+        let d = crate::private_temp::private_tempdir().unwrap();
+        let repo = d.path().join("r");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/config"), "").unwrap();
+        super::lf_only(&repo);
+        let text = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+        for setting in ["[maintenance]\n\tauto = false", "[gc]\n\tauto = 0"] {
+            assert!(text.contains(setting), "{setting}: {text}");
         }
     }
 }

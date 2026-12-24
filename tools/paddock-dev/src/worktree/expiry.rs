@@ -82,8 +82,18 @@ pub fn life(note: Option<&Note>, idle: &dyn Fn() -> Option<u64>, look: &dyn Fn(P
 }
 
 /// The owner of a locked worktree as git lists it (`None` when it is not locked): its note and, for a gone or unnamed owner, the last
-/// sign of life, over the real process table. The one reader `clean`, `list`, the removal and the kept-folder cap use (ER-22).
+/// sign of life, over the real process table. The one reader the removal and the kept-folder cap use (ER-22); it walks the tree.
 pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
+    lock_life_from(w, now, true)
+}
+
+/// [`lock_life`] without the walk: what a list of many worktrees reads. A file written lately is not seen, so a lock it calls released
+/// is only a candidate, which the removal asks again.
+pub fn lock_life_by_marks(w: &WorktreeInfo, now: u64) -> Option<Life> {
+    lock_life_from(w, now, false)
+}
+
+fn lock_life_from(w: &WorktreeInfo, now: u64, walk: bool) -> Option<Life> {
     let reason = w.locked.as_deref()?;
     let note = Note::parse(reason);
     let idle = || {
@@ -96,7 +106,13 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
         if w.prunable {
             return made.map(|c| now.saturating_sub(c));
         }
-        let used = crate::safe_remove::rules::last_sign(std::path::Path::new(&w.path), since + 1).ok()?;
+        let dir = std::path::Path::new(&w.path);
+        let used = if walk {
+            crate::safe_remove::rules::last_sign(dir, since + 1)
+        } else {
+            crate::safe_remove::rules::last_mark(dir)
+        }
+        .ok()?;
         Some(now.saturating_sub(used.max(made.unwrap_or(0))))
     };
     Some(life(note.as_ref(), &idle, &ProcessId::presence))
@@ -106,11 +122,16 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
 /// (not locked, or its lock's owner is released) and no process works inside. A worktree that cannot be read counts as held (ER-33), as
 /// does an unreadable process list.
 pub fn held_reason(dir: &std::path::Path, processes: &crate::safe_remove::ProcessFolders) -> Option<String> {
+    held_reason_in(dir, processes, false)
+}
+
+/// [`held_reason`] for a caller that holds the lane or slot lock itself (`lane_taken`), so the lock is not asked.
+pub fn held_reason_in(dir: &std::path::Path, processes: &crate::safe_remove::ProcessFolders, lane_taken: bool) -> Option<String> {
     if !dir.exists() {
         return None;
     }
     // A `merge ready-check` lane a run holds keeps everything, whatever its git lock says (user decision 368): the run builds in it.
-    match crate::kept_folders::lanes::hold(dir) {
+    match (!lane_taken).then(|| crate::kept_folders::lanes::hold(dir)).unwrap_or(Ok(crate::kept_folders::lanes::Hold::NotALane)) {
         Ok(crate::kept_folders::lanes::Hold::Held) => return Some("a `merge ready-check` or `land` run holds this lane".to_string()),
         Err(why) => return Some(format!("whether a `merge ready-check` run holds this lane is not known ({why})")),
         Ok(_) => {}

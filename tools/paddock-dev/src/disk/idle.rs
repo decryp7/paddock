@@ -69,9 +69,9 @@ pub fn ours(worktree: &Path, output: &Path, over_cap: bool) -> Result<(), String
     }
 }
 
-/// Who holds the worktree of a build output: a lock that still holds, a claim in the owner map, or (unless `lane_held`, the caller
-/// holds it) a `merge ready-check` or `land` run.
-pub fn holder(worktree: &Path, processes: &ProcessFolders, lane_held: bool) -> Result<(), String> {
+/// Who holds the worktree of a build output: a lock that still holds, a claim in the owner map, or a `merge ready-check` or `land`
+/// run (not asked when `lane_taken`: the caller holds that lock). `over_cap`, the lane's size cap, asks only that it is a lane.
+pub fn holder(worktree: &Path, processes: &ProcessFolders, over_cap: bool, lane_taken: bool) -> Result<(), String> {
     let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
     let me = key(worktree);
     let list = worktrees(&repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
@@ -79,7 +79,7 @@ pub fn holder(worktree: &Path, processes: &ProcessFolders, lane_held: bool) -> R
         return Err("git does not list its worktree".to_string());
     }
     // The lane's size cap: the caller holds the lane's lock, which is what says nobody else is in it.
-    if lane_held {
+    if over_cap {
         return match lanes::lane_index(worktree) {
             Some(_) => Ok(()),
             None => Err("it is not a lane".to_string()),
@@ -91,7 +91,7 @@ pub fn holder(worktree: &Path, processes: &ProcessFolders, lane_held: bool) -> R
     if owners.get(&me).is_some() {
         return Err("an agent has claimed the worktree".to_string());
     }
-    crate::worktree::expiry::held_reason(worktree, processes).map_or(Ok(()), Err)
+    crate::worktree::expiry::held_reason_in(worktree, processes, lane_taken).map_or(Ok(()), Err)
 }
 
 /// The lane or landing slot lock of `worktree`, taken for a removal: while the returned value lives, no `ready-check` or `land` run

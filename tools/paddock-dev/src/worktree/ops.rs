@@ -562,14 +562,14 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path, session: Option<paddock_
             let (w, k) = find_secondary(repo, path)?;
             require_locked(&w, &k)?;
             let c = map.claim(&k, &agent.id, &agent.kind, &format_utc(now_secs()));
+            if let (Claim::Granted | Claim::Already, Some(session)) = (&c, session) {
+                renew_session(Path::new(&k), session)?;
+            }
             Ok((k, c))
         })
         .map_err(owner_failure)??;
     match outcome {
         Claim::Granted | Claim::Already => {
-            if let Some(session) = session {
-                renew_session(Path::new(&k), session)?;
-            }
             crate::disk::record::touch(Path::new(&k)); // last use for `./dev disk`
             Ok(Report::new(
                 json!({"path": k, "agent_id": agent.id, "already": outcome == Claim::Already}),
@@ -768,6 +768,7 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
                 allow: safe_remove::Allow {
                     lock: true,
                     claim: true,
+                    owners_held: true,
                     current_folder: !free,
                     covered_head: covered.as_ref().map(|c| c.head.clone()),
                 },

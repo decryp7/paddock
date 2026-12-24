@@ -109,6 +109,11 @@ outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns on
 `git config paddock.worktreeRoot`; a new or moved machine needs only that. Run `./dev disk clean --apply` by hand any time; a finished clean
 moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targets folder any more.
 
+A worktree whose checkout is older than roadmap 1116 still has the old removal rules (a gone session freed a lock at once, claims were
+not read), and `./dev` runs the code of the checkout it is called from. So every heavy step of the newer code writes the time the older
+trigger reads (`meta` key `last_clean_started`) 30 days ahead: that trigger then starts nothing, until 30 days after the last such step.
+The newer code keeps its own start under `scheduled_clean_started`. A clean started by hand in such a checkout still uses the old rules.
+
 Beside merged and pushed folders with an owner record, a clean removes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
 linked worktree nothing has written in for 7 days, where git ignores them and tracks nothing in them, and no live lock, lane or process holds
 the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git

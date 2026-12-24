@@ -22,7 +22,25 @@ pub const RETRY_AFTER_SECS: u64 = 6 * 3_600;
 /// The `meta` key of the time the last clean finished (written by every `disk clean --apply`).
 pub const KEY_DONE: &str = "last_clean_done";
 /// The `meta` key of the time the last scheduled clean started.
-pub const KEY_STARTED: &str = "last_clean_started";
+pub const KEY_STARTED: &str = "scheduled_clean_started";
+/// The name [`KEY_STARTED`] had before the removal rules of roadmap 1116. A checkout with that code still reads it: its trigger
+/// starts nothing while it is under [`RETRY_AFTER_SECS`] old, and a time ahead of the clock is under it.
+const KEY_OLD_CHECKOUTS: &str = "last_clean_started";
+/// How far ahead of the clock each heavy step of this code puts that time: the old trigger stays off this long after the last one.
+/// It runs out by itself, so a machine that goes back to the old code gets its clean again.
+pub const OLD_HOLD_SECS: u64 = 30 * 86_400;
+
+/// Keeps a checkout with the old rules from starting its scheduled clean on this machine (review P2-6): a gone session freed a lock
+/// at once there, and it ignores claims. Written at most once a day; a failure is left to the next heavy step.
+fn hold_old_checkouts(index: &Path, now: u64) {
+    let held = Index::open_read_only(index).ok().and_then(|i| i.meta(KEY_OLD_CHECKOUTS).ok().flatten());
+    if held.is_some_and(|t| t >= now + OLD_HOLD_SECS - 86_400) {
+        return;
+    }
+    if let Err(why) = Index::open(index).and_then(|i| i.set_meta(KEY_OLD_CHECKOUTS, now + OLD_HOLD_SECS)) {
+        eprintln!("::warning::disk clean (scheduled): an older checkout may still start its own clean: {why}.");
+    }
+}
 
 /// Why a clean is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,20 +227,25 @@ pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
 pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
+    let test_run = crate::ci_server::under_test(&|k: &str| env.get(k).cloned());
+    Some(on_heavy_step_as(root, env, test_run))
+}
+
+/// [`on_heavy_step`] with "is this a test run" given.
+fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>, test_run: bool) -> Outcome {
     let get = |k: &str| env.get(k).cloned();
-    let test_run = crate::ci_server::under_test(&get);
     // The cheap refusals first: nothing is derived or read for a CI job or a test.
     if let Some(why) = skip_reason(&get, test_run) {
-        return Some(Outcome::Skipped(why));
+        return Outcome::Skipped(why);
     }
     let s = Settings::resolve_with(&CommonArgs::default(), &get, &|| {
         crate::places::dev_targets(root, &get).map_err(|e| e.message.clone())
     });
     let Ok(index) = s.index_file().map(Path::to_path_buf) else {
         let why = s.unlocated.unwrap_or_default();
-        return Some(warn_once(Outcome::Failed(format!(
+        return warn_once(Outcome::Failed(format!(
             "the dev-targets folder cannot be derived ({why})"
-        ))));
+        )));
     };
     let df = get(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
     let disk_path = s
@@ -244,6 +267,7 @@ pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String
         lock_free: &free,
         spawn: &spawn,
     };
+    hold_old_checkouts(&index, d.now);
     let outcome = trigger(&get, test_run, &d);
     match &outcome {
         Outcome::Started(pid, why) => eprintln!(
@@ -251,11 +275,11 @@ pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String
             log.display()
         ),
         Outcome::Failed(_) => {
-            return Some(warn_once(outcome));
+            return warn_once(outcome);
         }
         _ => {}
     }
-    Some(outcome)
+    outcome
 }
 
 /// The file the scheduled clean writes its log to (overwritten by the next one), in the folder the index lives in.
@@ -694,6 +718,32 @@ mod tests {
         let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
         assert!(matches!(on_heavy_step(d.path(), &env), Some(Outcome::Skipped(_))));
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "nothing was created");
+    }
+
+    /// Review P2-6: a checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts
+    /// nothing while that is under six hours old, so a heavy step of this code puts it ahead of the clock.
+    #[cfg(unix)]
+    #[test]
+    fn a_heavy_step_keeps_an_older_checkout_from_starting_its_clean() {
+        let d = tempfile::tempdir().unwrap();
+        let dt = d.path().display().to_string();
+        let index = d.path().join(crate::disk::config::INDEX_FILE);
+        let now = crate::worktree::note::now_secs();
+        Index::open(&index).unwrap().set_meta(KEY_DONE, now).unwrap();
+        let env = std::collections::HashMap::from([
+            ("PADDOCK_DEV_TARGETS".to_string(), dt),
+            (PADDOCK_DF.name.to_string(), d.path().join("no-df").display().to_string()),
+        ]);
+        assert_eq!(on_heavy_step_as(d.path(), &env, false), Outcome::NotDue);
+        // What the old code reads, by the name it has there.
+        let old = Stamps {
+            done: None,
+            started: Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap(),
+        };
+        let later = now + 29 * DAY;
+        assert_eq!(decide(later, &old, &used(99)), Verdict::RecentAttempt, "{old:?}");
+        // This code does not take the hold for a start of its own.
+        assert_eq!(read_stamps(&index).unwrap().started, None);
     }
 
     #[cfg(unix)]

@@ -3,13 +3,14 @@
 //! [`temp-prefixes.toml`](temp-prefixes.toml) names every prefix this project makes directly in the OS temp folder, its owner, and a
 //! count and size limit. Past a limit the prefix's entries go oldest first (by modification time), but never one younger than the
 //! prefix's `min_age_hours`, never one a running process stands in (its current folder at or below it), and never a name the file does
-//! not claim: the sweep only ever touches our own leftovers. Removal goes through [`crate::safe_remove::remove_in_mount`] (strictly
-//! below the temp folder, no link on the way). The whole folder's entry count, ours or not, is reported, with a warning past
+//! not claim: the sweep only ever touches our own leftovers. Removal goes through the one removal ([`crate::safe_remove::remove_kind`], the
+//! temp entry row: nothing written at any depth for the prefix's age, no process inside and no file of it open). The whole folder's entry count, ours or not, is reported, with a warning past
 //! `warn_entries`: a process standing in a deleted folder there makes macOS's getcwd read every entry (2026-11-23).
 //!
 //! Dry run unless `--apply`. With `--apply` a process list that cannot be read is a refusal, as in `disk clean`. The decision is the
 //! pure [`plan`]; [`run`] does the reading and removing.
 
+use crate::safe_remove::{self, Kind, Seen};
 use crate::worktree::procs;
 use clap::Args;
 use paddock_cli::{CliError, Report};
@@ -238,11 +239,24 @@ pub fn run_with(
     processes: Result<Vec<PathBuf>, String>,
     note: &mut dyn FnMut(&str),
 ) -> Result<Report, CliError> {
+    run_seeing(a, decl, env, processes, &procs::open_paths, note)
+}
+
+/// [`run_with`] with the reader of the processes' open files given.
+fn run_seeing(
+    a: &TempArgs,
+    decl: &Decl,
+    env: &dyn Fn(&str) -> Option<String>,
+    processes: Result<Vec<PathBuf>, String>,
+    open_files: &dyn Fn() -> Result<Vec<PathBuf>, String>,
+    note: &mut dyn FnMut(&str),
+) -> Result<Report, CliError> {
     let root = a
         .root
         .clone()
         .or_else(|| temp_root(env))
         .ok_or_else(|| CliError::usage("No temp folder is known.").with_hint("Pass --root <folder> or set TMPDIR."))?;
+    let readable = processes.is_ok();
     let folders = match (processes, a.apply) {
         (Ok(f), _) => f,
         (Err(why), true) => {
@@ -284,8 +298,10 @@ pub fn run_with(
             decl.warn_entries
         ));
     }
-    let home = env("HOME").map(PathBuf::from);
-    let (mut removed, mut failed, mut per_prefix) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut removed, mut kept, mut failed, mut per_prefix) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // One look for the pass: each takes a fraction of a second, and there may be hundreds of entries.
+    let opened = std::cell::OnceCell::new();
+    let open = || opened.get_or_init(open_files).clone();
     for (p, entries) in decl.prefix.iter().zip(ours) {
         let count = entries.len();
         let mut size = |name: &str| super::measure::folder_size(&root.join(name), SIZE_LIMIT).bytes;
@@ -296,13 +312,26 @@ pub fn run_with(
                 Why::Count => "count",
                 Why::Size => "size",
             };
+            let path = root.join(&name);
+            let kind = Kind::TempEntry { root: &root, decl };
+            let seen = Seen {
+                processes: Ok(folders.clone()),
+                open: &open,
+                now: crate::worktree::note::now_secs(),
+                looked: &|| {},
+            };
+            // The one removal's questions, in the dry run too, so the list names only what would go.
+            if readable && let Err(e) = safe_remove::check_kind(&kind, &path, &[], &seen) {
+                kept.push(json!({"name": name, "why": e}));
+                continue;
+            }
             if !a.apply {
                 removed.push(json!({"name": name, "why": why, "removed": false}));
                 continue;
             }
-            match crate::safe_remove::remove_in_mount(&root, &root.join(&name), home.as_deref()) {
+            match safe_remove::remove_kind(&kind, &path, &[], &seen) {
                 Ok(_) => removed.push(json!({"name": name, "why": why, "removed": true})),
-                Err(e) => failed.push(json!({"name": name, "why": e.to_string()})),
+                Err(e) => failed.push(json!({"name": name, "why": e})),
             }
         }
     }
@@ -320,7 +349,7 @@ pub fn run_with(
     );
     Ok(Report::new(
         json!({"root": root.display().to_string(), "apply": a.apply, "entries": total, "warn_entries": decl.warn_entries, "warn": warn,
-            "prefixes": per_prefix, "removed": removed, "failed": failed}),
+            "prefixes": per_prefix, "removed": removed, "kept": kept, "failed": failed}),
         text,
     ))
 }
@@ -449,6 +478,7 @@ mod tests {
             std::fs::create_dir(&p).unwrap();
             std::fs::write(p.join("f"), "x").unwrap();
             if let Some(t) = age {
+                paddock_testkit::file_time::set_folder_time(&p.join("f"), t);
                 paddock_testkit::file_time::set_folder_time(&p, t);
             }
             p
@@ -491,6 +521,56 @@ mod tests {
         assert_eq!(v["entries"], 7);
         assert_eq!(v["warn"], true);
         assert!(notes.iter().any(|n| n.starts_with("::warning::disk temp:")), "{notes:?}");
+    }
+
+    /// The age is the newest file at any depth, not the top folder's time (the review's P2-9: an agent's notes edited deep inside).
+    #[test]
+    fn an_entry_written_deep_inside_stays_however_old_its_top_folder_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+        let plant = |name: &str| {
+            let p = dir.path().join(name);
+            std::fs::create_dir_all(p.join("a/b")).unwrap();
+            std::fs::write(p.join("a/b/f"), "x").unwrap();
+            for inner in [p.join("a/b/f"), p.join("a/b"), p.join("a"), p.clone()] {
+                paddock_testkit::file_time::set_folder_time(&inner, old);
+            }
+            p
+        };
+        let (edited, stale) = (plant("x9-fixture-deep01"), plant("x9-fixture-old001"));
+        std::fs::write(edited.join("a/b/f"), "now").unwrap();
+        let args = TempArgs {
+            apply: true,
+            dry_run: false,
+            root: Some(dir.path().to_path_buf()),
+        };
+        let r = run_with(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &mut |_| {}).unwrap();
+        assert!(edited.exists(), "{}", r.text);
+        assert!(!stale.exists(), "the control: {}", r.text);
+    }
+
+    /// A file held open in an old entry means something still uses it; the list and the removal agree.
+    #[test]
+    fn an_entry_with_a_file_held_open_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x9-fixture-old001");
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("log"), "x").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+        paddock_testkit::file_time::set_folder_time(&p.join("log"), old);
+        paddock_testkit::file_time::set_folder_time(&p, old);
+        let held = paddock_env::winpath::real_verbatim(&p.join("log")).unwrap();
+        for apply in [false, true] {
+            let args = TempArgs {
+                apply,
+                dry_run: !apply,
+                root: Some(dir.path().to_path_buf()),
+            };
+            let open = || Ok(vec![held.clone()]);
+            let r = run_seeing(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &open, &mut |_| {}).unwrap();
+            assert!(p.exists() && r.json()["removed"].as_array().unwrap().is_empty(), "{}", r.json());
+            assert_eq!(r.json()["kept"][0]["name"], "x9-fixture-old001", "{}", r.json());
+        }
     }
 
     #[test]

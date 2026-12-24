@@ -24,6 +24,7 @@ fn world() -> World {
     let primary = base.join("primary");
     std::fs::create_dir_all(&primary).unwrap();
     git(&primary, &["init", "-q", "-b", "main"]);
+    paddock_testkit::git_fixture::lf_only(&primary);
     git(&primary, &["config", "user.email", "t@t"]);
     git(&primary, &["config", "user.name", "t"]);
     std::fs::write(primary.join(".gitignore"), "target/\nnode_modules\n.paddock-owner.toml\n").unwrap();
@@ -318,6 +319,7 @@ fn an_output_holding_a_repository_with_unsaved_work_is_kept() {
     let mine = target_of(&dir).join("copies/mine");
     std::fs::create_dir_all(&mine).unwrap();
     git(&mine, &["init", "-q"]);
+    paddock_testkit::git_fixture::lf_only(&mine);
     std::fs::write(mine.join("a.rs"), "work").unwrap();
     git(&mine, &["add", "a.rs"]);
     git(
@@ -342,4 +344,55 @@ fn a_claimed_worktree_keeps_its_build_output() {
     let (r, _) = clean(&w, true, &[], &[]);
     assert!(target_of(&dir).is_dir() && dir.join("node_modules").is_dir(), "{}", r.text);
     assert!(r.text.contains("claimed"), "{}", r.text);
+}
+
+// The guards a later question seems to cover, each asked for by its own answer (review P2-4).
+
+#[test]
+fn the_main_checkout_has_no_build_output_that_is_ours() {
+    let w = world();
+    std::fs::create_dir_all(w.primary.join("node_modules")).unwrap();
+    record::write(&w.primary, &Record::new(Kind::Worktree, "implementer:t")).unwrap();
+    let got = ours(&w.primary, &w.primary.join("node_modules"), false);
+    assert_eq!(got, Err("it is not in a linked worktree".to_string()));
+}
+
+#[test]
+fn only_a_worktree_record_makes_a_build_output_ours() {
+    let w = world();
+    let dir = worktree(&w, "recorded", 30);
+    assert_eq!(ours(&dir, &dir.join("node_modules"), false), Ok(()), "control");
+    record::write(&dir, &Record::new(Kind::Build, "dev:worktree-build")).unwrap();
+    let got = ours(&dir, &dir.join("node_modules"), false);
+    assert_eq!(got, Err("its worktree has no worktree record".to_string()));
+}
+
+/// Without git's answer on what it tracks, nothing is known to be made again by a build.
+#[test]
+fn a_git_that_cannot_say_what_it_tracks_keeps_the_output() {
+    let w = world();
+    let dir = worktree(&w, "broken", 30);
+    std::fs::write(w.primary.join(".git/worktrees/broken/index"), "not an index").unwrap();
+    let got = regenerable(&dir, &[dir.join("node_modules")]);
+    assert_eq!(got, Err("git could not say what it tracks in them".to_string()));
+}
+
+#[test]
+fn apply_is_refused_as_a_whole_where_the_processes_cannot_be_read() {
+    let w = world();
+    let dir = worktree(&w, "idle", 30);
+    let processes = || Err("no list".to_string());
+    let open = || Ok(Vec::new());
+    let got = run_probed(
+        &args(&w, true),
+        &|_| None,
+        &mut |_| {},
+        &mut |_| {},
+        &Probes {
+            processes: &processes,
+            open: &open,
+        },
+    );
+    assert!(got.is_err(), "{:?}", got.map(|r| r.text));
+    assert!(dir.join("node_modules").is_dir());
 }

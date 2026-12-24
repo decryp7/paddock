@@ -82,6 +82,18 @@ pub enum Kind<'a> {
         /// A size cap takes it, under the lane lock the caller holds: neither the age nor the lane is asked.
         over_cap: bool,
     },
+    /// An entry of the temp folder `root` that `decl` claims; a folder, a file or a link.
+    TempEntry {
+        /// The temp folder.
+        root: &'a Path,
+        /// The declared prefixes.
+        decl: &'a crate::disk::temp::Decl,
+    },
+    /// A build folder directly in `root` that an agent left.
+    AgentBuild {
+        /// The folder the command lists.
+        root: &'a Path,
+    },
     /// A linked worktree of `repo`.
     Worktree {
         /// Its repository.
@@ -100,6 +112,8 @@ pub struct Allow {
     pub claim: bool,
     /// Current folders are not asked: the claimant drops its own worktree.
     pub current_folder: bool,
+    /// The caller holds the owner map's lock and forgets the owner itself (`drop`), so the removal takes no lock of it.
+    pub owners_held: bool,
     /// The HEAD a `--kept-in` bundle holds: its commits need not be on a remote.
     pub covered_head: Option<String>,
 }
@@ -112,6 +126,8 @@ pub struct Seen<'a> {
     pub open: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
     /// Seconds since the epoch.
     pub now: u64,
+    /// Called once between the questions and the removal (tests: what happens meanwhile); nothing on a machine.
+    pub looked: &'a dyn Fn(),
 }
 
 impl Seen<'static> {
@@ -121,18 +137,19 @@ impl Seen<'static> {
             processes,
             open: &procs::open_paths,
             now: crate::worktree::note::now_secs(),
+            looked: &|| {},
         }
     }
 }
 
 /// [`check_with`] with the walk's limits given.
 pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
-    judge(&Kind::Recorded, path, roots, &Seen::with(processes), limit, entries)
+    judge(&Kind::Recorded, path, roots, &Seen::with(processes), limit, entries, false)
 }
 
 /// Every question of the class, and no delete: what [`remove_kind`] would answer now.
 pub fn check_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Proof, Refusal> {
-    judge(kind, path, roots, seen, WALK_LIMIT, WALK_ENTRIES)
+    judge(kind, path, roots, seen, WALK_LIMIT, WALK_ENTRIES, false)
 }
 
 fn class_of_record(path: &Path) -> Result<Class, Refusal> {
@@ -145,9 +162,28 @@ fn class_of_record(path: &Path) -> Result<Class, Refusal> {
     }
 }
 
-fn judge(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
+fn judge(
+    kind: &Kind<'_>,
+    path: &Path,
+    roots: &[PathBuf],
+    seen: &Seen<'_>,
+    limit: Duration,
+    entries: u64,
+    lane_taken: bool,
+) -> Result<Proof, Refusal> {
     // Ours.
+    let mut min_age = Duration::ZERO;
     let (class, real) = match kind {
+        Kind::TempEntry { root, decl } => {
+            let prefix = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| decl.claim(n))
+                .ok_or("no declared prefix claims its name")?;
+            min_age = Duration::from_secs(prefix.min_age_hours.saturating_mul(3600));
+            (Class::TempEntry, listed_in(root, path)?)
+        }
+        Kind::AgentBuild { root } => (Class::AgentBuild, listed_in(root, path)?),
         Kind::Recorded => {
             let real = under_root(path, roots, home_dir().as_deref())?;
             (class_of_record(path)?, real)
@@ -170,14 +206,14 @@ fn judge(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>, limit
         }
         Kind::Worktree { repo, allow } => {
             let real = winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))?;
-            worktree_questions(path, repo, allow, seen)?;
+            worktree_questions(path, repo, allow, seen, rules::rule(Class::Worktree))?;
             (Class::Worktree, real)
         }
     };
     let rule = rules::rule(class);
     let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
     // The worktree's own questions are asked above, with what the caller established.
-    if class == Class::Worktree {
+    if class == Class::Worktree && rule.repositories {
         let mut repos = find_repos(&real, limit, entries)?;
         for r in repos.iter().filter(|r| **r != real) {
             repo_proof(r, &real)?;
@@ -187,7 +223,7 @@ fn judge(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>, limit
         return Ok(Proof { linked_worktree, repos });
     }
     // Age.
-    if let Some(age) = rule.age {
+    if let Some(age) = rule.age.map(|a| a.max(min_age)) {
         let young = match kind {
             Kind::BuildOutput { over_cap: true, .. } => false,
             Kind::BuildOutput { worktree, .. } => {
@@ -212,7 +248,7 @@ fn judge(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>, limit
                     return Err("the run holds no lock on it, so whether the run ended is not known".into());
                 }
             }
-            Kind::BuildOutput { worktree, over_cap } => crate::disk::idle::holder(worktree, &seen.processes, *over_cap)?,
+            Kind::BuildOutput { worktree, over_cap } => crate::disk::idle::holder(worktree, &seen.processes, *over_cap, lane_taken)?,
             _ => no_live_run(&real)?,
         }
     }
@@ -240,8 +276,8 @@ fn judge(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>, limit
             return Err("a process has a folder or file inside".into());
         }
     }
-    // Repositories inside.
-    let repos = if rule.repositories {
+    // Repositories inside. Removing a link removes nothing it points at.
+    let repos = if rule.repositories && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         find_repos(&real, limit, entries)?
     } else {
         Vec::new()
@@ -259,6 +295,18 @@ fn span(age: Duration) -> String {
     } else {
         format!("{} days", hours / 24)
     }
+}
+
+/// The real path of `path` when it lies directly in `root`: a link keeps its own path, so nothing behind it is looked at.
+fn listed_in(root: &Path, path: &Path) -> Result<PathBuf, Refusal> {
+    if path.parent() != Some(root) {
+        return Err("it is not directly in the folder that was listed".into());
+    }
+    let meta = path.symlink_metadata().map_err(|e| format!("it cannot be read ({e})"))?;
+    if meta.file_type().is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))
 }
 
 /// Whether the folder's record names a worktree that is no longer there.
@@ -286,7 +334,7 @@ fn no_live_run(dir: &Path) -> Result<(), Refusal> {
 }
 
 /// The questions of a worktree removal about the worktree itself: listed, linked, not held, no process inside, nothing unsaved.
-fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>) -> Result<(), Refusal> {
+fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>, rule: rules::Rule) -> Result<(), Refusal> {
     let me = key(path);
     let list = worktrees(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
     let at = list
@@ -297,13 +345,13 @@ fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>) 
         return Err("it is not a linked worktree".into());
     }
     let entry = &list[at];
-    let life = crate::worktree::expiry::lock_life(entry, seen.now);
+    let life = crate::worktree::expiry::lock_life(entry, seen.now).filter(|_| rule.holder);
     let released = life.is_some_and(|l| l.releasable());
     if let Some(l) = life.filter(|l| !allow.lock && !l.releasable()) {
         return Err(format!("it is locked and {}", l.describe()));
     }
     // A released lock releases the claim of the same gone owner.
-    if !allow.claim && !released {
+    if rule.holder && !allow.claim && !released {
         let owners = OwnerStore::open(&repo.common_dir)
             .read()
             .map_err(|e| format!("the owner map cannot be read ({e})"))?;
@@ -311,7 +359,7 @@ fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>) 
             return Err("an agent has claimed it".into());
         }
     }
-    if !allow.current_folder {
+    if rule.current_folder && !allow.current_folder {
         let folders = seen
             .processes
             .as_ref()
@@ -319,6 +367,9 @@ fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>) 
         if procs::any_inside(folders, path) {
             return Err("a process has its current folder inside".into());
         }
+    }
+    if !rule.repositories {
+        return Ok(());
     }
     if let Some(branch) = entry.branch.as_deref()
         && crate::worktree::inventory::stash_names(repo, branch)
@@ -497,6 +548,61 @@ pub struct Removed {
 /// The lane or landing slot lock held over a removal; keep it while anything else of the worktree is removed.
 pub type LaneHeld = Option<crate::worktree::pool::Removed>;
 
+/// Who holds a worktree: its lock note and its claim.
+#[derive(PartialEq, Eq)]
+struct Standing {
+    lock: Option<String>,
+    claim: Option<crate::worktree::owners::Entry>,
+}
+
+fn standing(repo: &Repo, k: &str, map: &crate::worktree::owners::OwnerMap) -> Result<Standing, Refusal> {
+    let list = worktrees(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
+    Ok(Standing {
+        lock: list.into_iter().find(|w| key(Path::new(&w.path)) == k).and_then(|w| w.locked),
+        claim: map.get(k).cloned(),
+    })
+}
+
+/// The standing of the worktree a removal of `path` depends on, when it has one. A map that cannot be read gives none: the
+/// questions say so.
+fn holders_to_recheck(kind: &Kind<'_>, path: &Path) -> Result<Option<Standing>, Refusal> {
+    let (repo, dir) = match kind {
+        Kind::Worktree { repo, .. } => ((*repo).clone(), path),
+        Kind::BuildOutput { worktree, over_cap: false } => match Repo::discover(worktree) {
+            Ok(r) => (r, *worktree),
+            Err(_) => return Ok(None),
+        },
+        Kind::Recorded if path.join(".git").is_file() => match Repo::discover(path) {
+            Ok(r) => (r, path),
+            Err(_) => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let Ok(map) = OwnerStore::open(&repo.common_dir).read() else {
+        return Ok(None);
+    };
+    standing(&repo, &key(dir), &map).map(Some)
+}
+
+/// Runs `act` under the owner map's lock, when the worktree `k` still stands as `before`: a lock or claim written while the removal
+/// looked keeps it.
+fn unchanged<T>(
+    repo: &Repo,
+    k: &str,
+    before: Option<&Standing>,
+    act: impl FnOnce(&Standing) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    OwnerStore::open(&repo.common_dir)
+        .update_as("remove", |map| {
+            let now = standing(repo, k, map)?;
+            if before != Some(&now) {
+                return Err("its lock or its claim changed while it was looked at".to_string());
+            }
+            act(&now)
+        })
+        .map_err(|e| format!("the owner map cannot be locked ({e})"))?
+}
+
 /// Removes `path` if, and only if, [`check`] passes now.
 pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<Removed, Refusal> {
     remove_with(path, roots, procs::process_folders())
@@ -515,27 +621,52 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         Kind::BuildOutput { worktree, over_cap: false } => Some(crate::disk::idle::hold_for_removal(worktree)?),
         _ => None,
     };
-    let proof = check_kind(kind, path, roots, seen)?;
+    // The lock and the claim as they are before the questions; a walk takes seconds, so both are read again after it.
+    let held = holders_to_recheck(kind, path)?;
+    let lane_taken = matches!(_build_lane, Some(crate::kept_folders::lanes::Hold::Taken(_)));
+    let proof = judge(kind, path, roots, seen, WALK_LIMIT, WALK_ENTRIES, lane_taken)?;
+    (seen.looked)();
     let mut lane = None;
     match kind {
+        // The caller holds the owner map's lock from its own checks to here.
+        Kind::Worktree { repo, allow } if allow.owners_held => {
+            let k = key(path);
+            let now = standing(repo, &k, &OwnerStore::open(&repo.common_dir).read().map_err(|e| format!("the owner map cannot be read ({e})"))?)?;
+            lane = Some(crate::worktree::pool::remove(repo, &k, now.lock.as_deref()).map_err(|e| e.0)?);
+        }
         Kind::Worktree { repo, .. } => {
             let k = key(path);
-            let locked = worktrees(repo)
-                .map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?
-                .into_iter()
-                .find(|w| key(Path::new(&w.path)) == k)
-                .and_then(|w| w.locked);
-            lane = Some(crate::worktree::pool::remove(repo, &k, locked.as_deref()).map_err(|e| e.0)?);
-        }
-        Kind::Recorded if proof.linked_worktree => {
-            let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
-            let k = key(path);
-            let _held = crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
+            lane = Some(unchanged(repo, &k, held.as_ref(), |now| {
+                crate::worktree::pool::remove(repo, &k, now.lock.as_deref()).map_err(|e| e.0)
+            })?);
             if let Some(warning) = forget_owner(&repo.common_dir, &k) {
                 eprintln!("{warning}");
             }
         }
+        Kind::Recorded if proof.linked_worktree => {
+            let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
+            let k = key(path);
+            let _held = unchanged(&repo, &k, held.as_ref(), |_| {
+                crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)
+            })?;
+            if let Some(warning) = forget_owner(&repo.common_dir, &k) {
+                eprintln!("{warning}");
+            }
+        }
+        // A direct child of the listed folder (asked above); a link goes as a link.
+        Kind::TempEntry { .. } | Kind::AgentBuild { .. } => {
+            let gone = match std::fs::symlink_metadata(path) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(path), // a deleting call of the one removal
+                _ => std::fs::remove_file(path),
+            };
+            gone.map_err(|e| e.to_string())?;
+        }
         _ => {
+            // A build output's delete is long, so the map's lock is not held over it: asked again right before.
+            if let Kind::BuildOutput { worktree, over_cap: false } = kind {
+                let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
+                unchanged(&repo, &key(worktree), held.as_ref(), |_| Ok(()))?;
+            }
             let delete = || std::fs::remove_dir_all(path); // the one deleting call
             // Our own delete is no use of the worktree: the folder that held the output keeps its time, so the next output of the
             // same idle worktree is still judged by what others wrote.
@@ -820,5 +951,202 @@ mod tests {
         assert_eq!(real_scan_lines(&sample), [4]);
         let exempt = sample.replace("fn a()", "// conformance: real-scan — the scan's own test\n    fn a()");
         assert!(real_scan_lines(&exempt).is_empty());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod worktree_row {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        assert!(crate::git::git_text(dir, args).is_some(), "git {args:?} in {dir:?}");
+    }
+
+    /// Review P2-4: the table's row is what the questions come from, not a second copy of it beside them.
+    #[test]
+    fn the_worktree_row_decides_which_questions_are_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let base = paddock_env::winpath::real(d.path()).unwrap();
+        let primary = base.join("primary");
+        std::fs::create_dir_all(&primary).unwrap();
+        git(&primary, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&primary);
+        git(&primary, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        let dir = base.join("w");
+        git(&primary, &["worktree", "add", "-q", "--detach", dir.to_str().unwrap()]);
+        git(&primary, &["worktree", "lock", "--reason", "mine", dir.to_str().unwrap()]);
+        std::fs::write(dir.join("new"), "x").unwrap();
+        let repo = Repo::discover(&primary).unwrap();
+        // Locked, worked in and holding an uncommitted file: each column of the row asks about one of them.
+        let seen = Seen::with(Ok(vec![dir.clone()]));
+        let none = rules::Rule {
+            age: None,
+            holder: false,
+            current_folder: false,
+            open_files: false,
+            repositories: false,
+        };
+        let ask = |rule| worktree_questions(&dir, &repo, &Allow::default(), &seen, rule);
+        assert_eq!(ask(none), Ok(()));
+        for (column, rule, word) in [
+            ("holder", rules::Rule { holder: true, ..none }, "locked"),
+            (
+                "current folder",
+                rules::Rule {
+                    current_folder: true,
+                    ..none
+                },
+                "current folder",
+            ),
+            (
+                "repositories",
+                rules::Rule {
+                    repositories: true,
+                    ..none
+                },
+                "uncommitted",
+            ),
+        ] {
+            let got = ask(rule);
+            assert!(got.as_ref().is_err_and(|e| e.contains(word)), "{column}: {got:?}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod listed_entries {
+    use super::*;
+
+    /// Everything at and below `path` as old as 20 days; a link is left.
+    fn age(path: &Path) {
+        let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+        if meta.is_symlink() {
+            return;
+        }
+        if meta.is_dir() {
+            for e in std::fs::read_dir(path).unwrap().flatten() {
+                age(&e.path());
+            }
+        }
+        let then = std::time::SystemTime::now() - Duration::from_secs(20 * 86_400);
+        paddock_testkit::file_time::set_folder_time(path, then);
+    }
+
+    struct Asked {
+        path: PathBuf,
+        processes: ProcessFolders,
+        open: Result<Vec<PathBuf>, String>,
+    }
+
+    /// The temp entry and agent build rows, one line per question: each fails only that one.
+    #[test]
+    fn every_question_of_a_temp_entry_and_an_agent_build_keeps_it() {
+        let d = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(d.path()).unwrap().join("listed");
+        let decl = crate::disk::temp::declared().unwrap();
+        type Break = fn(&Path, &mut Asked);
+        let rows: [(&str, &str, Break, &str); 9] = [
+            ("temp", "ours: a declared name", |root, a| a.path = root.join("someone-elses"), "no declared prefix"),
+            (
+                "temp",
+                "ours: directly in the folder",
+                |_, a| a.path = a.path.join("paddock-inner"),
+                "not directly in",
+            ),
+            (
+                "temp",
+                "age",
+                |_, a| std::fs::write(a.path.join("sub/now"), "x").unwrap(),
+                "written in the last",
+            ),
+            ("temp", "process", |_, a| a.processes = Ok(vec![a.path.join("sub")]), "current folder"),
+            (
+                "temp",
+                "open file",
+                |_, a| a.open = Ok(vec![a.path.join("sub/f")]),
+                "folder or file inside",
+            ),
+            (
+                "agent",
+                "ours: directly in the folder",
+                |_, a| a.path = a.path.join("sub"),
+                "not directly in",
+            ),
+            (
+                "agent",
+                "age",
+                |_, a| std::fs::write(a.path.join("sub/now"), "x").unwrap(),
+                "written in the last",
+            ),
+            ("agent", "unknown processes", |_, a| a.processes = Err("no list".into()), "cannot be read"),
+            (
+                "agent",
+                "repository",
+                |_, a| {
+                    let clone = a.path.join("sub/clone");
+                    assert!(crate::git::git_text(&a.path, &["init", "-q", clone.to_str().unwrap()]).is_some());
+                    age(&a.path);
+                },
+                "no remote",
+            ),
+        ];
+        let ask = |class: &str, path: &Path, a: &Asked| {
+            let kind = match class {
+                "temp" => Kind::TempEntry { root: &root, decl: &decl },
+                _ => Kind::AgentBuild { root: &root },
+            };
+            let open = || a.open.clone();
+            let seen = Seen {
+                open: &open,
+                ..Seen::with(a.processes.clone())
+            };
+            remove_kind(&kind, path, &[], &seen).map(|_| ())
+        };
+        let made = || {
+            let _ = std::fs::remove_dir_all(&root);
+            let path = root.join("paddock-entry");
+            std::fs::create_dir_all(path.join("sub")).unwrap();
+            std::fs::create_dir_all(path.join("paddock-inner")).unwrap();
+            std::fs::write(path.join("sub/f"), "x").unwrap();
+            std::fs::create_dir_all(root.join("someone-elses")).unwrap();
+            age(&root);
+            Asked {
+                path,
+                processes: Ok(Vec::new()),
+                open: Ok(Vec::new()),
+            }
+        };
+        for (class, question, break_it, word) in rows {
+            let mut a = made();
+            break_it(&root, &mut a);
+            let got = ask(class, &a.path, &a);
+            assert!(got.as_ref().is_err_and(|e| e.contains(word)) && a.path.exists(), "{class} / {question}: {got:?}");
+        }
+        // The controls: a folder, an old file and a link go; what a link points at is not looked at and stays.
+        for class in ["temp", "agent"] {
+            let a = made();
+            assert_eq!(ask(class, &a.path, &a), Ok(()), "{class}");
+            assert!(!a.path.exists(), "{class}");
+        }
+        let a = made();
+        let (file, link) = (root.join("paddock-file"), root.join("paddock-link"));
+        std::fs::write(&file, "x").unwrap();
+        age(&file);
+        std::os::unix::fs::symlink(&a.path, &link).unwrap();
+        // A link's time cannot be set back, so it is asked from 30 days on.
+        let later = |path: &Path| {
+            let kind = Kind::TempEntry { root: &root, decl: &decl };
+            let open = || Ok(Vec::new());
+            let seen = Seen {
+                open: &open,
+                now: crate::worktree::note::now_secs() + 30 * 86_400,
+                ..Seen::with(Ok(Vec::new()))
+            };
+            remove_kind(&kind, path, &[], &seen).map(|_| ())
+        };
+        assert_eq!(later(&file), Ok(()));
+        assert_eq!(later(&link), Ok(()));
+        assert!(!file.exists() && std::fs::symlink_metadata(&link).is_err());
+        assert!(a.path.join("sub/f").is_file(), "behind the link");
     }
 }

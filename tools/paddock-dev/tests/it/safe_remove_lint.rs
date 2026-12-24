@@ -246,7 +246,6 @@ const LIGHTER_CALLERS: &[(&str, &str)] = &[
     ),
     ("tools/paddock-dev/src/ci_setup_rust.rs", "the toolchain mount on a runner"),
     ("tools/paddock-dev/src/deps_cache.rs", "entries of the shared npm cache"),
-    ("tools/paddock-dev/src/disk/temp.rs", "the declared leftovers in the OS temp folder"),
     (
         "tools/paddock-dev/src/env_health/folders.rs",
         "kept build folders, after their own judgement (`in_use`)",

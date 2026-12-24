@@ -128,8 +128,8 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
             _ => None,
         };
         let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
-        // per-item: one process look (and, for an old free-text lock, one git call) per locked worktree; the owners differ per row.
-        let life = super::expiry::lock_life(&w, now);
+        // per-item: one process look and a few file reads per locked worktree, no walk (the owners differ per row); a removal walks.
+        let life = super::expiry::lock_life_by_marks(&w, now);
         out.push(Row {
             life,
             primary: i == 0,
@@ -493,7 +493,6 @@ fn clean_rows(
     rows: &[Row],
     folders: &Result<Vec<PathBuf>, String>,
 ) -> Result<Report, CliError> {
-    let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
     for r in rows
@@ -544,7 +543,22 @@ fn clean_rows(
             kept.push(json!({"path": k, "reason": why}));
             continue;
         }
+        let kind = crate::safe_remove::Kind::Worktree {
+            repo,
+            allow: crate::safe_remove::Allow {
+                lock: landed.is_some(),
+                claim: landed.is_some(),
+                ..crate::safe_remove::Allow::default()
+            },
+        };
+        let seen = crate::safe_remove::Seen::with(folders.clone());
         if dry_run {
+            // The same questions as the removal, the walk included, so the list names only what would go.
+            if let Err(why) = crate::safe_remove::check_kind(&kind, Path::new(&k), &[], &seen) {
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
             let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
@@ -558,16 +572,6 @@ fn clean_rows(
         // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it or its owner is released:
         // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a lane's or slot's lock throughout.
         // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
-        let kind = crate::safe_remove::Kind::Worktree {
-            repo,
-            allow: crate::safe_remove::Allow {
-                lock: landed.is_some(),
-                claim: landed.is_some(),
-                current_folder: false,
-                covered_head: None,
-            },
-        };
-        let seen = crate::safe_remove::Seen::with(folders.clone());
         let _lane = match crate::safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen) {
             Ok((_, held)) => held,
             Err(why) => {
@@ -576,7 +580,6 @@ fn clean_rows(
                 continue;
             }
         };
-        let _ = store.update(|m| m.remove(&k));
         let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
@@ -1000,5 +1003,56 @@ mod tests {
             "the control: an idle merged worktree of another name goes: {}",
             report.text
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod walk_budget {
+    use super::*;
+    use crate::safe_remove::rules::WALKS;
+
+    fn git(dir: &Path, args: &[&str]) {
+        assert!(crate::git::git_text(dir, args).is_some(), "git {args:?} in {dir:?}");
+    }
+
+    /// Rule 85 (review P2-8): `list` walks no tree, however many locks a gone owner left (56.6 s for 50 worktrees on this Mac).
+    #[test]
+    fn listing_walks_no_tree_and_cleaning_walks_only_what_it_may_remove() {
+        let d = tempfile::tempdir().unwrap();
+        let base = paddock_env::winpath::real(d.path()).unwrap();
+        let primary = base.join("primary");
+        std::fs::create_dir_all(&primary).unwrap();
+        git(&primary, &["init", "-q", "-b", "main"]);
+        paddock_testkit::git_fixture::lf_only(&primary);
+        git(&primary, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        for name in ["a", "b", "c"] {
+            let dir = base.join(name);
+            git(&primary, &["worktree", "add", "-q", "--detach", dir.to_str().unwrap()]);
+            std::fs::write(dir.join("uncommitted"), "x").unwrap();
+            // A session that is gone, on a lock made long ago: the case that needs the last sign of life.
+            let note = "owner=implementer:x; branch=x; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
+            git(&primary, &["worktree", "lock", "--reason", note, dir.to_str().unwrap()]);
+            // git's own marks are old too: a commit or checkout made lately would answer without a walk.
+            for mark in ["HEAD", "logs/HEAD"] {
+                let mark = primary.join(".git/worktrees").join(name).join(mark);
+                paddock_testkit::file_time::set_folder_time(&mark, std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
+            }
+        }
+        let repo = Repo::discover(&primary).unwrap();
+        let before = WALKS.with(std::cell::Cell::get);
+        let listed = list(&repo, "main").unwrap();
+        assert_eq!(WALKS.with(std::cell::Cell::get) - before, 0, "{}", listed.text);
+        // Every one is kept for its uncommitted file, which git says without a walk.
+        let cleaned = clean_in(&repo, "main", true, None, &crate::worktree::ops::Caller::default(), Ok(Vec::new())).unwrap();
+        assert_eq!(WALKS.with(std::cell::Cell::get) - before, 0, "{}", cleaned.text);
+        // A clean one with an ignored file written just now: only the walk sees it, and the dry run asks as the removal does.
+        std::fs::write(primary.join(".git/info/exclude"), "ignored\n").unwrap();
+        std::fs::write(base.join("a/ignored"), "new").unwrap();
+        std::fs::remove_file(base.join("a/uncommitted")).unwrap();
+        git(&primary, &["remote", "add", "origin", "."]);
+        git(&primary, &["update-ref", "refs/remotes/origin/main", "main"]);
+        let again = clean_in(&repo, "main", true, None, &crate::worktree::ops::Caller::default(), Ok(Vec::new())).unwrap();
+        assert_eq!(WALKS.with(std::cell::Cell::get) - before, 1, "{}", again.text);
+        assert!(!again.text.contains("would remove"), "{}", again.text);
     }
 }

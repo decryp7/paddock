@@ -64,6 +64,8 @@ struct Subject {
     run_lock: Option<InstanceLock>,
     /// Locks and children that live as long as the row.
     held: Vec<InstanceLock>,
+    /// What another agent does while the removal looks.
+    meanwhile: fn(&Subject),
 }
 
 fn held_lock(path: &Path) -> InstanceLock {
@@ -116,18 +118,18 @@ fn subject(class: &'static str) -> Subject {
             run_lock = Some(held_lock(&dir.with_extension("lock")));
             (dir, vec![fx.root.join("tt/abc")])
         }
-        "build-output" | "worktree" => {
-            worktree = fx.add("w");
+        "build-output" | "lane-output" | "worktree" | "recorded-worktree" => {
+            worktree = fx.add(if class == "lane-output" { "ready-check-lane-0" } else { "w" });
             assert_eq!(fx.dev(&["worktree", "release", worktree.to_str().unwrap()]).code, 0);
             std::fs::create_dir_all(worktree.join("node_modules/pkg")).unwrap();
             std::fs::write(worktree.join("node_modules/pkg/index.js"), "x\n").unwrap();
             unused(&fx, &worktree);
-            let path = if class == "worktree" {
-                worktree.clone()
-            } else {
-                worktree.join("node_modules")
-            };
-            (path, vec![worktree.clone()])
+            match class {
+                "worktree" => (worktree.clone(), vec![worktree.clone()]),
+                // A whole worktree as `disk clean` removes it: a recorded folder below a work root.
+                "recorded-worktree" => (worktree.clone(), vec![worktree.parent().unwrap().to_path_buf()]),
+                _ => (worktree.join("node_modules"), vec![worktree.clone()]),
+            }
         }
         // A `merge ready-check` lane's own build folder, which its size cap may take while it is new.
         "lane-cap" => {
@@ -151,6 +153,7 @@ fn subject(class: &'static str) -> Subject {
         open: Ok(Vec::new()),
         run_lock,
         held: Vec::new(),
+        meanwhile: |_| {},
     }
 }
 
@@ -159,7 +162,7 @@ impl Subject {
         let repo = Repo::discover(&self.fx.primary).unwrap();
         let kind = match self.class {
             "run-tmp" => Kind::RunTmp(self.run_lock.as_ref()),
-            "build-output" | "lane-cap" => Kind::BuildOutput {
+            "build-output" | "lane-output" | "lane-cap" => Kind::BuildOutput {
                 worktree: &self.worktree,
                 over_cap: self.class == "lane-cap",
             },
@@ -174,6 +177,7 @@ impl Subject {
             processes: self.processes.clone(),
             open: &open,
             now: paddock_dev::worktree::note::now_secs(),
+            looked: &|| (self.meanwhile)(self),
         };
         safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen).map(|_| ())
     }
@@ -333,6 +337,17 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         "no remote",
     ),
     (
+        "lane-output",
+        "holder: a run holds the lane",
+        |s| {
+            let paddock_dev::kept_folders::lanes::Hold::Taken(l) = paddock_dev::kept_folders::lanes::hold(&s.worktree).unwrap() else {
+                panic!("the lane was not free");
+            };
+            s.held.push(l);
+        },
+        "holds this lane",
+    ),
+    (
         "lane-cap",
         "process in the lane",
         |s| s.processes = Ok(vec![s.worktree.clone()]),
@@ -420,9 +435,27 @@ fn every_question_of_every_class_keeps_the_folder() {
 
 #[test]
 fn a_subject_with_nothing_wrong_goes() {
-    for class in ["recorded", "test-tmp", "scratch", "run-tmp", "build-output", "lane-cap", "worktree"] {
+    for class in ["recorded", "test-tmp", "scratch", "run-tmp", "build-output", "lane-output", "lane-cap", "worktree", "recorded-worktree"] {
         let s = subject(class);
         let got = s.remove();
         assert!(got.is_ok() && !s.path.exists(), "{class}: {got:?}");
+    }
+}
+
+/// Review P2-5: the questions include a walk of the whole tree, which takes seconds; what is written meanwhile still counts.
+#[test]
+fn what_another_agent_writes_while_the_removal_looks_keeps_the_worktree() {
+    type Meanwhile = fn(&Subject);
+    let rows: [(&str, &str, Meanwhile); 4] = [
+        ("worktree", "a claim", |s| s.claim()),
+        ("worktree", "a new lock note", |s| s.lock()),
+        ("build-output", "a claim", |s| s.claim()),
+        ("recorded-worktree", "a claim", |s| s.claim()),
+    ];
+    for (class, what, meanwhile) in rows {
+        let mut s = subject(class);
+        s.meanwhile = meanwhile;
+        let got = s.remove();
+        assert!(got.as_ref().is_err_and(|e| e.contains("while it was looked at")) && s.path.exists(), "{class}, {what}: {got:?}");
     }
 }

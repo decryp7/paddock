@@ -369,12 +369,15 @@ fn a_run_removes_the_leftover_of_a_run_that_is_gone_and_not_that_of_one_that_liv
     std::fs::write(parent.join("rdead01.lock"), b"").unwrap();
     // A folder that is no run's (an older run's left-over, named otherwise) is the scheduled clean's, not this sweep's.
     std::fs::create_dir_all(parent.join("full-checkout-old")).unwrap();
+    // A lock file that is no run's, with no folder beside it: it is not the sweep's to remove.
+    std::fs::write(parent.join("cargo.lock"), b"").unwrap();
     let next = run_tmp_capped(&wt, &env, usize::MAX).unwrap().unwrap();
     assert!(
         !dead.exists() && !parent.join("rdead01.lock").exists(),
         "the dead run's folder and lock file are gone"
     );
     assert!(live.path().is_dir(), "control: a run that holds its lock keeps its folder");
+    assert!(parent.join("cargo.lock").is_file(), "a lock that is not a run's stays");
     assert!(
         parent.join("full-checkout-old").is_dir(),
         "a folder that is not a run's is not touched here"

@@ -10,6 +10,8 @@
 //! | run temp folder | run name below `tt` | the run ended: its lock is the caller's | the run's lock | the lock is the proof | declared scratch: not asked |
 //! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
 //! | worktree | git lists it as a linked one | a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved |
+//! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | declared scratch: not asked |
+//! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
 
 use super::{Refusal, WALK_ENTRIES, WALK_LIMIT};
 use crate::disk::record;
@@ -37,6 +39,10 @@ pub enum Class {
     BuildOutput,
     /// A linked worktree.
     Worktree,
+    /// An entry our tools and tests leave in the OS temp folder ([`crate::disk::temp`]).
+    TempEntry,
+    /// A build folder an agent left beside the repository or in the home folder (`dev ci prune-agent-builds`).
+    AgentBuild,
 }
 
 /// What one class asks beside whether the folder is ours.
@@ -64,6 +70,9 @@ pub const fn rule(class: Class) -> Rule {
         Class::BuildOutput => (Some(IDLE), true, true, true, true),
         // Its age is part of whether its lock still holds (`worktree::expiry`), so it is asked with the holder.
         Class::Worktree => (None, true, true, false, true),
+        // The age is the floor; a prefix may ask for more. Test fixtures hold repositories of their own, so none is asked for.
+        Class::TempEntry => (Some(Duration::from_secs(24 * 60 * 60)), false, true, true, false),
+        Class::AgentBuild => (Some(IDLE), false, true, true, true),
     };
     Rule {
         age,
@@ -72,6 +81,12 @@ pub const fn rule(class: Class) -> Rule {
         open_files,
         repositories,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tree walks this test's thread has started (the budget tests, rule 85).
+    pub(crate) static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn secs(meta: &std::fs::Metadata) -> u64 {
@@ -91,10 +106,16 @@ pub fn newest_write(dir: &Path, enough: u64) -> Result<u64, Refusal> {
 
 /// [`newest_write`] with its limits given.
 pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entries: u64) -> Result<u64, Refusal> {
+    #[cfg(test)]
+    WALKS.with(|w| w.set(w.get() + 1));
     let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
     let deadline = Instant::now() + limit;
     let mut newest = secs(&std::fs::symlink_metadata(dir).map_err(|e| unread(dir, e))?);
+    // A file or a link is its own newest write: nothing below it is looked at.
     let mut stack = vec![dir.to_path_buf()];
+    if !std::fs::symlink_metadata(dir).map_err(|e| unread(dir, e))?.is_dir() {
+        stack.clear();
+    }
     let mut seen = 0u64;
     while newest < enough
         && let Some(d) = stack.pop()
@@ -122,9 +143,9 @@ pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entrie
     Ok(newest)
 }
 
-/// The last sign of life of the worktree at `dir`: its record's last use, the last commit or checkout (the git folder's `HEAD` and its
-/// log; not the index, which any `git status` may rewrite) and the newest file at any depth. `enough` as in [`newest_write`].
-pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Refusal> {
+/// What says without a walk when the worktree at `dir` was last used: its record's last use and the last commit or checkout (the git
+/// folder's `HEAD` and its log; not the index, which any `git status` may rewrite).
+pub fn last_mark(dir: &Path) -> Result<u64, Refusal> {
     let mut newest = record::read(dir)
         .map_err(|e| format!("its owner record is unreadable ({e})"))?
         .map_or(0, |r| r.last_used);
@@ -136,6 +157,12 @@ pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Refusal> {
             newest = newest.max(std::fs::symlink_metadata(git_dir.join(f)).map_or(0, |m| secs(&m)));
         }
     }
+    Ok(newest)
+}
+
+/// The last sign of life of the worktree at `dir`: [`last_mark`] and the newest file at any depth. `enough` as in [`newest_write`].
+pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Refusal> {
+    let newest = last_mark(dir)?;
     if newest >= enough {
         return Ok(newest);
     }
