@@ -14,13 +14,6 @@
       "measured": "one 12 s stall of the Windows host ended four healthy tests; the same tests take 0.3 to 0.7 s (run 10218)",
       "basis": "docs/benchmarks.md, 2026-12-12, hang-detector limits",
       "constant": "apps/dyno/crates/dyno-platform/src/hardware.rs TEST_TOOL_TIMEOUT, held to 30 s by its test"
-    },
-    "e2e-expect": {
-      "ms": 15000,
-      "applies": "the auto-retrying expect (toHaveText, toBeVisible, expect.poll) of every Playwright config of the repository (the app configs, ui's, the screenshot tools')",
-      "measured": "Playwright's default 5 s ended a healthy wait once (Debrief context-actions.e2e.ts:33, expect.poll of the total after a drop step, 40420 against 40418, FLAKY); the whole test took 12.3 s (Chromium) and 16.5 s (WebKit) in the passing runs and the slowest whole test 50.6 s (run 10269)",
-      "basis": "docs/benchmarks.md, 2026-12-13, hang-detector limits of the Playwright expect",
-      "constant": "ui/projects/paddock-e2e/src/limits.ts E2E_EXPECT_LIMIT_MS, held to this value by ui/projects/paddock-e2e/src/limits.test.ts"
     }
   }
 }

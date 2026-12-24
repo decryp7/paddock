@@ -271,6 +271,7 @@ uses it, results in
 - **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
   the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
   value or basis. The next limit adds a class there with its measurement here.
+  *(2026-12-24: `script-phase` left the register with `stable-workspace.sh` and its hang test, the class's only user (670, part 11); the spec checks each class it finds, not a list of names.)*
 - **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
 
 ### 2026-12-21, hang-detector limits of two conformance tests (perf/conformance-tests-fast)
