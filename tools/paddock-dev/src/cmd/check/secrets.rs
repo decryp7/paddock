@@ -4,18 +4,24 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 36;
 
-/// Searches commits for secrets with the gitleaks version and settings of CI's job, before they are pushed. Exit 1: something was found;
-/// 6: this machine does not have that version (nothing is downloaded).
+/// Searches the tree and commits for secrets with the gitleaks version of CI's job: the search of a push and of that job. Exit 5:
+/// something was found; 6: not measured (not that version here, which is never downloaded, or gitleaks did not read everything).
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The commits, as `<base>..<tip>`.
     #[arg(long)]
-    range: String,
+    range: Option<String>,
+    /// Every file in the folder, too, ignored build output included: for a clean checkout, as CI's job has one.
+    #[arg(long)]
+    tree: bool,
+    /// First show, on a planted value, that the search can find one.
+    #[arg(long)]
+    control: bool,
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
-    Flow::Report(crate::secrets::command(args.root, &args.range))
+    Flow::Report(crate::secrets::command(args.root, args.tree, args.range.as_deref(), args.control))
 }

@@ -1,8 +1,8 @@
-//! `./dev check secrets` (roadmap 703): the commits of a branch searched for secrets before they are pushed, with the program, the version and
-//! the settings of CI's gitleaks job. `.gitea/actions/gitleaks/action.yml` owns both: the version is read from it, and a test holds the options
-//! equal. A machine without that version has not looked (exit 6); nothing is downloaded.
+//! `./dev check secrets` (roadmap 703): the one search for secrets with gitleaks, for a push and for CI's gitleaks job (ER-62).
+//! `.gitea/actions/gitleaks/action.yml` owns the version: the action fetches that release, this command reads the version from it, and a
+//! machine without it has not looked (exit 6); nothing is downloaded here.
 //!
-//! CI also searches the whole tree. A push does not: what is new stands in its commits.
+//! CI searches the whole tree and the branch's commits. A push searches the commits, also what a merge commit adds itself.
 
 use crate::ci_tool::{Ran, ToolCall};
 use paddock_cli::{CliError, Exit, Report};
@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// The action that names the version and the settings.
+/// The action that names the version.
 pub const ACTION: &str = ".gitea/actions/gitleaks/action.yml";
-/// The options of each search, as the action has them.
+/// The options of each search. With `-l error` the program writes to its error output only what went wrong.
 pub const OPTIONS: &[&str] = &[
     "--config",
     ".gitleaks.toml",
@@ -20,6 +20,8 @@ pub const OPTIONS: &[&str] = &[
     "--no-banner",
     "--exit-code",
     "1",
+    "-l",
+    "error",
     "-f",
     "json",
 ];
@@ -56,14 +58,32 @@ pub fn parse(report: &str) -> Result<Vec<Found>, String> {
             file: text(r, "File"),
             line: r["StartLine"].as_u64().unwrap_or(0),
             rule: text(r, "RuleID"),
-            commit: text(r, "Commit").chars().take(10).collect(),
+            commit: match r["Commit"].as_str() {
+                Some(c) if !c.is_empty() => c.chars().take(10).collect(),
+                _ => "none, in the tree".to_string(),
+            },
         })
         .collect())
 }
 
-/// What one search came to. gitleaks ends with 0 when it found nothing and with 1 when it did; anything else, or an end that its report
-/// does not match, has not looked.
+/// What is searched.
+#[derive(Debug, Clone, Copy)]
+pub enum Part<'a> {
+    /// The files as they are checked out.
+    Tree,
+    /// The commits `<base>..<tip>`.
+    Commits(&'a str),
+}
+
+/// What one search came to. gitleaks ends with 0 when it found nothing and with 1 when it did; anything else, an end that its report does
+/// not match, or anything on its error output has not looked: where git fails or warns, gitleaks stops reading and still ends well with an
+/// empty report.
 pub fn judge(ran: &Result<Ran, String>, report: Option<&str>) -> Result<Vec<Found>, String> {
+    if let Ok(said) = ran.as_ref().map(|r| r.stderr.trim())
+        && let Some(line) = said.lines().next()
+    {
+        return Err(format!("gitleaks did not read all of it: {line}"));
+    }
     if let Some(why) = crate::ci_tool::probe_failure("gitleaks", ran) {
         let found = report.and_then(|r| parse(r).ok()).unwrap_or_default();
         return if found.is_empty() { Err(why) } else { Ok(found) };
@@ -91,44 +111,124 @@ fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut 
     ))
 }
 
-/// Searches the commits of `range` (`<base>..<tip>`).
-pub fn search(root: &Path, range: &str, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+/// Searches `part` of the repository at `root`.
+pub fn search(root: &Path, part: Part<'_>, env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
     let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
     let version = pinned(&action).ok_or_else(|| format!("{ACTION} names no VERSION="))?;
     let mut log = Vec::new();
     let tool = program(root, version, env, &mut log)?;
     let dir = tempfile::tempdir().map_err(|e| format!("no folder for the report: {e}"))?;
     let report = dir.path().join("report.json");
+    let (mode, commits) = match part {
+        Part::Tree => ("dir", None),
+        // `remerge`: what a merge commit holds beyond git's own merge of its parents, which a plain log never shows.
+        Part::Commits(range) => ("git", Some(format!("--log-opts=--diff-merges=remerge {range}"))),
+    };
     let ran = ToolCall::new(tool)
-        .args(["git", "."])
+        .args([mode, "."])
         .args(OPTIONS.iter().copied())
-        .args([
-            "-r".to_string(),
-            report.to_string_lossy().into_owned(),
-            format!("--log-opts={range}"),
-        ])
+        .args(["-r".to_string(), report.to_string_lossy().into_owned()])
+        .args(commits)
         .cwd(root)
         .run(env, &mut log);
     judge(&ran, std::fs::read_to_string(&report).ok().as_deref())
 }
 
-/// `./dev check secrets --range <base>..<tip>`.
-pub fn command(root: Option<PathBuf>, range: &str) -> Result<Report, CliError> {
+/// A line with a value that looks like a token, built from parts so that no file of this repository holds one.
+fn planted() -> String {
+    format!("token = \"{}{}\"\n", "glpat", "-abcdefghijklmnopqrst")
+}
+
+/// The positive control (ER-33): in a repository of its own, a planted value is found in the tree and in a commit, and a range that is not
+/// there is not called clean. Run by CI's job before its search.
+pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String> {
+    let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
+    let dir = tempfile::tempdir().map_err(|e| format!("no folder for the control: {e}"))?;
+    let there = dir.path();
+    let git = |args: &[&str]| {
+        let settings = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "core.hooksPath=no-hooks",
+        ];
+        let all: Vec<&str> = settings.iter().chain(args).copied().collect();
+        crate::worktree::git::git_at(there)
+            .text(&all)
+            .map_err(|e| format!("the control's repository: {e}"))
+    };
+    let write = |file: &str, text: &str| std::fs::write(there.join(file), text).map_err(|e| format!("the control's file {file}: {e}"));
+    git(&["init", "-q"])?;
+    std::fs::create_dir_all(there.join(ACTION).parent().unwrap_or(there)).map_err(|e| e.to_string())?;
+    write(ACTION, &action)?;
+    write(".gitleaks.toml", "[extend]\nuseDefault = true\n")?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-q", "-m", "start"])?;
+    write("planted.txt", &planted())?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-q", "-m", "planted"])?;
+    // The kept program belongs to this repository; the control's own has no folder for it.
+    let mut env = env.clone();
+    let get = |k: &str| env.get(k).cloned();
+    if let Ok(kept) = crate::places::dev_targets(root, &get) {
+        env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
+    }
+    for part in [Part::Tree, Part::Commits("HEAD~1..HEAD")] {
+        // per-item: the two ways of searching.
+        let found = search(there, part, &env)?;
+        if found.len() != 1 {
+            return Err(format!("the control's planted value was not found once in {part:?}: {found:?}"));
+        }
+    }
+    match search(there, Part::Commits("no-such-branch..HEAD"), &env) {
+        Err(_) => Ok(()),
+        Ok(found) => Err(format!("the control's missing range was searched: {found:?}")),
+    }
+}
+
+/// `./dev check secrets [--control] [--tree] [--range <base>..<tip>]`.
+pub fn command(root: Option<PathBuf>, tree: bool, range: Option<&str>, with_control: bool) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
+    let parts: Vec<Part<'_>> = tree.then_some(Part::Tree).into_iter().chain(range.map(Part::Commits)).collect();
+    if parts.is_empty() {
+        return Err(CliError::new(
+            Exit::Usage,
+            "check secrets: nothing to search. Next: give --tree, --range <base>..<tip> or both",
+        ));
+    }
     let env: HashMap<String, String> = paddock_env::vars().collect();
-    let found = search(&root, range, &env).map_err(|why| {
+    let not_measured = |why: String| {
         CliError::new(
             Exit::NotMeasured,
-            format!("::error::check secrets: not measured: {why}. Next: put the gitleaks release that {ACTION} pins there (check its SHA-256); it is never downloaded here"),
+            format!(
+                "::error::check secrets: not measured: {why}. Next: a missing program: put the gitleaks release that {ACTION} pins there (check its SHA-256; it is never downloaded here); else read the message"
+            ),
         )
-    })?;
+    };
+    if with_control {
+        control(&root, &env).map_err(not_measured)?;
+    }
+    let mut found = Vec::new();
+    for part in parts {
+        // per-item: at most the tree and one range.
+        found.extend(search(&root, part, &env).map_err(not_measured)?);
+    }
     let rows: Vec<Value> = found
         .iter()
         .map(|f| json!({ "file": f.file, "line": f.line, "rule": f.rule, "commit": f.commit }))
         .collect();
-    let json = json!({ "range": range, "found": rows });
+    let json = json!({ "tree": tree, "range": range, "found": rows });
     if found.is_empty() {
-        return Ok(Report::new(json, format!("gitleaks: nothing in the commits {range}")));
+        let what = tree
+            .then_some("the tree".to_string())
+            .into_iter()
+            .chain(range.map(|r| format!("the commits {r}")));
+        return Ok(Report::new(
+            json,
+            format!("gitleaks: nothing in {}", what.collect::<Vec<_>>().join(" and ")),
+        ));
     }
     let lines: Vec<String> = found
         .iter()
@@ -174,55 +274,116 @@ mod tests {
         }
     }
 
-    /// The positive control on the real program: a value in a commit is found even after a later commit removes it, and the range
-    /// without it is clean. The value is built from parts, so this file holds nothing that looks like one.
-    #[test]
-    fn the_pinned_gitleaks_finds_a_value_in_the_commits_of_a_range() {
-        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let env: HashMap<String, String> = paddock_env::vars().collect();
-        let action = std::fs::read_to_string(real.join(ACTION)).unwrap();
-        let repo = tempfile::tempdir().unwrap();
-        let root = repo.path();
-        let git = |args: &[&str]| crate::worktree::git::git_at(root).text(args).unwrap().trim().to_string();
-        git(&["init", "-q"]);
-        let commit = |file: &str, text: &str| {
-            std::fs::write(root.join(file), text).unwrap();
-            git(&["add", "-A"]);
-            git(&[
+    /// A repository of its own with this one's action and the default rules, and the environment in which the search there finds this
+    /// repository's kept program.
+    struct Sample {
+        dir: tempfile::TempDir,
+        start: String,
+        env: HashMap<String, String>,
+    }
+
+    impl Sample {
+        fn new() -> Sample {
+            let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let mut env: HashMap<String, String> = paddock_env::vars().collect();
+            let action = std::fs::read_to_string(real.join(ACTION)).unwrap();
+            let get = |k: &str| env.get(k).cloned();
+            if let Ok(dt) = crate::places::dev_targets(&real, &get) {
+                env.insert(crate::places::DEV_TARGETS_ENV.into(), dt.display().to_string());
+            }
+            let mut sample = Sample {
+                dir: tempfile::tempdir().unwrap(),
+                start: String::new(),
+                env,
+            };
+            sample.git(&["init", "-q", "-b", "main"]);
+            std::fs::create_dir_all(sample.root().join(ACTION).parent().unwrap()).unwrap();
+            std::fs::write(sample.root().join(".gitleaks.toml"), "[extend]\nuseDefault = true\n").unwrap();
+            sample.start = sample.commit(ACTION, &action);
+            sample
+        }
+
+        fn root(&self) -> &Path {
+            self.dir.path()
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let settings = [
                 "-c",
                 "user.name=t",
                 "-c",
                 "user.email=t@example.invalid",
-                "commit",
-                "-q",
-                "--no-verify",
-                "-m",
-                file,
-            ]);
-            git(&["rev-parse", "HEAD"])
-        };
-        std::fs::create_dir_all(root.join(ACTION).parent().unwrap()).unwrap();
-        std::fs::write(root.join(".gitleaks.toml"), "[extend]\nuseDefault = true\n").unwrap();
-        let start = commit(ACTION, &action);
-        let version = pinned(&action).unwrap();
-        // The kept program of this repository, told to the search in the temp repository, which has no dev-targets folder of its own.
-        let mut env_there = env.clone();
-        let get = |k: &str| env.get(k).cloned();
-        if let Ok(dt) = crate::places::dev_targets(&real, &get) {
-            env_there.insert(crate::places::DEV_TARGETS_ENV.into(), dt.display().to_string());
+                "-c",
+                "core.hooksPath=no-hooks",
+            ];
+            let all: Vec<&str> = settings.iter().chain(args).copied().collect();
+            crate::worktree::git::git_at(self.root()).text(&all).unwrap().trim().to_string()
         }
-        if let Err(why) = program(root, version, &env_there, &mut Vec::new()) {
+
+        fn commit(&self, file: &str, text: &str) -> String {
+            std::fs::write(self.root().join(file), text).unwrap();
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", file]);
+            self.git(&["rev-parse", "HEAD"])
+        }
+
+        /// Why the pinned program cannot be run here, if it cannot.
+        fn without_the_program(&self) -> Option<String> {
+            let action = std::fs::read_to_string(self.root().join(ACTION)).unwrap();
+            program(self.root(), pinned(&action).unwrap(), &self.env, &mut Vec::new()).err()
+        }
+    }
+
+    /// The positive control on the real program: a value in a commit is found even after a later commit removes it, and the range
+    /// without it is clean.
+    #[test]
+    fn the_pinned_gitleaks_finds_a_value_in_the_commits_of_a_range() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
             paddock_testkit::not_measured!(&why);
         }
-        let clean = commit("a.txt", "nothing here\n");
-        let added = commit("token.txt", &format!("token = \"{}{}\"\n", "glpat", "-abcdefghijklmnopqrst"));
-        std::fs::remove_file(root.join("token.txt")).unwrap();
-        let removed = commit("b.txt", "gone again\n");
-        assert_eq!(search(root, &format!("{start}..{clean}"), &env_there), Ok(vec![]));
-        let found = search(root, &format!("{start}..{removed}"), &env_there).unwrap();
+        let clean = s.commit("a.txt", "nothing here\n");
+        let added = s.commit("token.txt", &planted());
+        std::fs::remove_file(s.root().join("token.txt")).unwrap();
+        let removed = s.commit("b.txt", "gone again\n");
+        assert_eq!(
+            search(s.root(), Part::Commits(&format!("{}..{clean}", s.start)), &s.env),
+            Ok(vec![])
+        );
+        let found = search(s.root(), Part::Commits(&format!("{}..{removed}", s.start)), &s.env).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].file.as_str(), found[0].rule.as_str()), ("token.txt", "gitlab-pat"));
         assert!(added.starts_with(&found[0].commit), "{found:?} {added}");
+    }
+
+    /// git ends a range it cannot read with a message, and gitleaks then ends well with an empty report, having read nothing.
+    #[test]
+    fn a_range_that_is_not_there_has_not_looked() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let looked = search(s.root(), Part::Commits("no-such-branch..HEAD"), &s.env);
+        assert!(looked.is_err(), "{looked:?}");
+    }
+
+    /// What is typed while a conflict is resolved stands in no commit of either side.
+    #[test]
+    fn a_value_that_a_merge_commit_adds_itself_is_found() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        s.git(&["checkout", "-q", "-b", "side"]);
+        s.commit("line.txt", "of the side\n");
+        s.git(&["checkout", "-q", "main"]);
+        s.commit("line.txt", "of main\n");
+        let conflict = crate::worktree::git::git_at(s.root()).text(&["merge", "-q", "side"]);
+        assert!(conflict.is_err(), "the two lines conflict");
+        let merge = s.commit("line.txt", &planted());
+        let found = search(s.root(), Part::Commits(&format!("{}..{merge}", s.start)), &s.env).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(merge.starts_with(&found[0].commit), "{found:?} {merge}");
     }
 
     /// Another version than CI's is not the check: the machine has not looked, and says where the right one belongs.
@@ -246,15 +407,39 @@ mod tests {
         assert!(why.contains("no gitleaks 8.30.1") && why.contains("tools-local"), "{why}");
     }
 
-    /// The push searches with the version and the options of CI's action.
+    /// Anything on the error output is a search that did not read everything, whatever its end and report say.
     #[test]
-    fn the_version_and_the_options_are_those_of_ci() {
+    fn a_word_on_the_error_output_is_not_looked() {
+        for (success, report) in [(true, "[]"), (false, ONE)] {
+            let mut said = ran(success, "exit").unwrap();
+            said.stderr = "ERR stderr is not empty\n".into();
+            let judged = judge(&Ok(said), Some(report));
+            assert!(judged.as_ref().is_err_and(|why| why.contains("stderr is not empty")), "{judged:?}");
+        }
+    }
+
+    /// The control of CI's job passes with the pinned program.
+    #[test]
+    fn the_control_finds_what_it_planted() {
+        let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        if let Some(why) = Sample::new().without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        assert_eq!(control(&real, &paddock_env::vars().collect()), Ok(()));
+    }
+
+    /// CI's job searches with this command, and the version it fetches is the one read here.
+    #[test]
+    fn the_action_pins_the_version_and_searches_with_this_command() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let action = std::fs::read_to_string(root.join(ACTION)).unwrap();
         assert!(pinned(&action).unwrap().split('.').count() == 3);
-        let line = format!("gitleaks\" \"$@\" {} -r ", OPTIONS.join(" "));
-        assert!(action.contains(&line), "{line}");
-        assert!(action.contains("scan history git . --log-opts="), "the form of the search");
+        assert!(
+            action.contains("./dev check secrets --control --tree --range origin/main..HEAD\n"),
+            "the one search"
+        );
+        assert!(!action.contains("--log-opts"), "no second copy of the search");
+        assert!(OPTIONS.contains(&"--redact=100"), "a secret value never reaches a log");
         assert_eq!(pinned("x\n"), None);
     }
 }
