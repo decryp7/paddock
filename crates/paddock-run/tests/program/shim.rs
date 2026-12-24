@@ -472,7 +472,8 @@ fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
     let mut c = TestCommand::new("script");
     base_env(&mut c, &r.w);
     if cfg!(target_os = "linux") {
-        c.arg("-qec").arg(&cargo).arg("/dev/null");
+        let line = format!("exec {}", cargo.display());
+        c.arg("-qec").arg(line).arg("/dev/null");
     } else {
         c.args(["-q", "/dev/null"]).arg(&cargo);
     }
