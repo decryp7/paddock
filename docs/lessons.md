@@ -6107,8 +6107,10 @@ Rule: a check's positive control (the case where the signal must show) is run on
   up: with 3,400 to 55,000 of them `Supervised::kill`, which reads the process table before it signals, took 0.2 to 2.9 s, and the short
   chain had reached its own end by then. After the end nobody was left, so the product was right and the tests were wrong.
 - **Hidden behind it:** `dash` nests no function deeper than 1000, so the shell chain of 1500 had never reached its last link on Linux.
+- **And after it:** the first repair left its zombies too, until the container had no process number left (`EAGAIN`, run 11989).
 - **What let it through:** the tests ran on a Mac only, where `launchd` reaps orphans and `sh` is another shell.
 - **Rule:** judge a group by who runs, not by who is listed, and an end by what goes on after it, not by how far the step had got.
+  A test that starts many programs makes itself their reaper on Linux (`own::become_child_subreaper`) and collects them.
 - **Check:** `testchild::chains_end_whole` counts the links after the end. If every chain was over before that, it says "not measured".
 
 ## A file that all worktrees share changed with an unlanded branch (2026-12-24; ER-21)
