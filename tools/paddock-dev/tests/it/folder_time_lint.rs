@@ -117,6 +117,10 @@ struct Analysis {
     calls: Vec<(usize, bool, bool)>,
     /// `(module name, test, off Windows)` of each `mod name;` whose body is another file.
     children: Vec<(String, bool, bool)>,
+    /// Calls `.created()`, the creation time of a file.
+    reads_created: bool,
+    /// Sets a file's time: `.set_modified(..)`, `set_modified(..)` or `set_folder_time(..)`.
+    sets_time: bool,
 }
 
 struct Scan {
@@ -193,7 +197,19 @@ impl<'ast> Visit<'ast> for Scan {
     fn visit_expr_block(&mut self, i: &'ast syn::ExprBlock) {
         self.within(&i.attrs, |s| syn::visit::visit_expr_block(s, i));
     }
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*c.func {
+            self.found.sets_time |= p
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "set_folder_time" || s.ident == "set_modified");
+        }
+        syn::visit::visit_expr_call(self, c);
+    }
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        self.found.reads_created |= m.method == "created" && m.args.is_empty();
+        self.found.sets_time |= m.method == "set_modified";
         // An attribute on the statement's expression (`#[cfg(unix)] File::open(..)...;`) stands on its outermost call.
         self.within(&m.attrs, |s| {
             let on_kept_handle = m.method == "set_modified"
@@ -223,6 +239,12 @@ fn analyse(text: &str) -> Result<Analysis, String> {
     };
     s.within(&file.attrs, |s| syn::visit::visit_file(s, &file));
     Ok(s.found)
+}
+
+/// Whether a file both reads creation times and ages files by hand: macOS moves the creation time back with the changed one and Linux
+/// and Windows do not, so such a test is green on a Mac and red elsewhere (2026-12-24, four tests of `ci_isolation::git_copies`).
+fn ages_what_it_reads_by_creation(a: &Analysis) -> bool {
+    a.reads_created && a.sets_time
 }
 
 /// The findings of `a` as `(line, in test code)`, given what the file's parent modules say: it is test code (`test`) or gated off
@@ -311,6 +333,48 @@ fn scan(root: &Path) -> (Vec<(String, usize, bool)>, usize) {
         out.extend(findings(a, *test, *off).into_iter().map(|(l, t)| (rel(f), l, t)));
     }
     (out, files.len())
+}
+
+/// The files of `root` that read a creation time and set a file time. The setters' own files define, and do not read, so none is left out.
+fn aging_beside_creation(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for dir in ["tools", "crates", "apps"] {
+        rust_files(&root.join(dir), &mut files);
+    }
+    let rel = |f: &Path| paddock_testkit::path::text(f.strip_prefix(root).unwrap());
+    files
+        .iter()
+        .filter(|f| {
+            let a = analyse(&std::fs::read_to_string(f).unwrap()).unwrap_or_else(|e| panic!("{} does not parse: {e}", rel(f)));
+            ages_what_it_reads_by_creation(&a)
+        })
+        .map(|f| rel(f))
+        .collect()
+}
+
+#[test]
+fn no_file_that_reads_a_creation_time_ages_files_by_hand() {
+    let found = aging_beside_creation(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    assert!(
+        found.is_empty(),
+        "these read a creation time and set a file time: {found:?}. Next step: judge the times as values with a passed-in `now`"
+    );
+    // The positive control, and the two halves alone, which are fine.
+    let reads = "fn f(m: &Metadata) { m.created(); }\n";
+    for (text, want) in [
+        (
+            format!("{reads}#[cfg(test)]\nmod tests {{ #[test] fn t() {{ set_folder_time(&p, t); }} }}\n"),
+            true,
+        ),
+        (format!("{reads}fn g(f: &File) {{ f.set_modified(t); }}\n"), true),
+        (reads.to_string(), false),
+        (
+            "#[test]\nfn t() { paddock_testkit::file_time::set_folder_time(&p, t); }\n".to_string(),
+            false,
+        ),
+    ] {
+        assert_eq!(ages_what_it_reads_by_creation(&analyse(&text).unwrap()), want, "{text}");
+    }
 }
 
 #[test]

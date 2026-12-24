@@ -6076,3 +6076,12 @@ Rule: a check's positive control (the case where the signal must show) is run on
   whose client asks without a pause, were cut off on every round (run 11782, Windows). The first instance now lets nobody in until it is disconnected,
   and `ask_again` tells a client to repeat a refusal for 250 ms.
 - **Check:** a listener outside `paddock-ipc` needs an entry in docs/ipc-endpoints.toml (C102), which now also sees `PipeName::claim`.
+
+## Git bash's `/tmp` is one table for all jobs of a Windows runner (2026-12-24, nightly 11848; run 11070; ER-21)
+
+- The first bash of an installed Git builds the mount table from its own `TMP`; every later bash shares it. A job folder as `TMP` is deleted
+  with the job, and the other jobs' bash then warns `could not find /tmp`.
+- A copy of Git has its own table (ADR NEW-windows-private-git). The first fix after run 11070, a temp folder per job, caused the second case.
+- A test about file times passes values and a `now`: a Mac moves a file's creation time with its changed time, Linux and Windows do not.
+- **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
+  creation time and also sets file times.

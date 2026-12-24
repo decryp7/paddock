@@ -6,10 +6,15 @@
 //! Owner file `paddock-git-owner` (the one declaration of the format; the writer is the marked lines of git-private.ps1, and a Windows
 //! test reads a file that those lines really wrote): line 1 `paddock-git-copy 1`, then `key=<folder name>` and more `key=value` lines.
 //!
-//! Two jobs: (1) a copy that is not this job's (`PADDOCK_GIT_PRIVATE`), whose `used` file (its time is set by the action at each job start)
-//! is older than `UNUSED_DAYS` and that can be renamed (Windows refuses while a program runs in it) is removed; (2) the entries of this
-//! job's copy's `tmp` whose newest time (the later of made and changed, for the entry and all inside it) is older than `TMP_DAYS` are removed,
-//! the folder itself stays.
+//! Two jobs: (1) a copy that is not this job's (`PADDOCK_GIT_PRIVATE`), last used more than `UNUSED_DAYS` ago and that can be renamed
+//! (Windows refuses while a program runs in it) is removed, under the copy's lock, which the action holds while it takes a copy; an
+//! unfinished or set-aside copy (`git-<16 hex>.part-*`, `.broken-*`, `.removing-*`), with or without an owner file, goes the same way once
+//! everything in it is that old. (2) The entries of this job's copy's `tmp` whose newest time (the later of made and changed, for the
+//! entry and all inside it) is older than `TMP_DAYS` are removed, the folder itself stays.
+//!
+//! The last use of a copy is the TEXT of its `used` file (else `made_utc` of its owner file), never a file time. The file system's times
+//! are read once into [`Stamp`] values and judged by pure functions, so no test ages a file by hand (a Mac moves the creation time with
+//! the changed one, Linux and Windows do not: runs 7904 and 8976, nightly 9727).
 
 use super::{Ctx, R, Sinks};
 use paddock_ci_config::settings::declared;
@@ -49,8 +54,34 @@ fn copies_root(ctx: &Ctx) -> Option<PathBuf> {
     Some(p.join("paddock-git"))
 }
 
-fn made_or_changed(m: &std::fs::Metadata) -> Option<SystemTime> {
-    [m.modified().ok(), m.created().ok()].into_iter().flatten().max()
+/// The file system's two times of one entry, as values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            modified: m.modified().ok(),
+            created: m.created().ok(),
+        }
+    }
+
+    /// The later of the two: a copy and an unpacked archive keep an old changed time, and only the creation time says they are new.
+    fn newest(self) -> Option<SystemTime> {
+        [self.modified, self.created].into_iter().flatten().max()
+    }
+}
+
+fn older_than(t: SystemTime, now: SystemTime, days: u64) -> bool {
+    now.duration_since(t).is_ok_and(|d| d > Duration::from_secs(days * 86_400))
+}
+
+/// Whether everything is older than `days`: nothing looked at, or an entry with no time, keeps.
+fn expired(stamps: &[Stamp], now: SystemTime, days: u64) -> bool {
+    !stamps.is_empty() && stamps.iter().all(|s| s.newest().is_some_and(|t| older_than(t, now, days)))
 }
 
 fn is_link(m: &std::fs::Metadata) -> bool {
@@ -64,34 +95,92 @@ fn is_link(m: &std::fs::Metadata) -> bool {
     m.file_type().is_symlink()
 }
 
-/// The newest of made and changed time of `p` and everything inside it; a link counts as its own time and is not entered; a folder that
-/// cannot be read, or too many entries, count as `now` (kept).
-fn newest(p: &Path, now: SystemTime, budget: &mut usize) -> SystemTime {
-    let Ok(m) = std::fs::symlink_metadata(p) else { return now };
-    let mut t = made_or_changed(&m).unwrap_or(now);
-    if !m.is_dir() || is_link(&m) {
-        return t;
-    }
-    let Ok(rd) = std::fs::read_dir(p) else { return now };
-    for e in rd.flatten() {
-        if *budget == 0 {
-            return now;
+/// The times of `p` and everything inside it; a link counts as itself and is not entered. `None` (keep) when something cannot be read or
+/// there are more than `budget` entries.
+fn stamps_below(p: &Path, budget: usize) -> Option<Vec<Stamp>> {
+    let mut out = Vec::new();
+    let mut todo = vec![p.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        if out.len() >= budget {
+            return None;
         }
-        *budget -= 1;
-        t = t.max(newest(&e.path(), now, budget));
+        let m = std::fs::symlink_metadata(&at).ok()?;
+        out.push(Stamp::of(&m));
+        if m.is_dir() && !is_link(&m) {
+            for e in std::fs::read_dir(&at).ok()? {
+                todo.push(e.ok()?.path());
+            }
+        }
     }
-    t
+    Some(out)
 }
 
-fn older_than(t: SystemTime, now: SystemTime, days: u64) -> bool {
-    now.duration_since(t).is_ok_and(|d| d > Duration::from_secs(days * 86_400))
+/// The time of the last job that took a copy: the text of its `used` file, else the `made_utc` line of its owner file.
+fn last_use(used: Option<&str>, owner: Option<&str>) -> Option<SystemTime> {
+    let time = |t: &str| t.trim().parse::<jiff::Timestamp>().ok().map(SystemTime::from);
+    used.and_then(time)
+        .or_else(|| owner?.lines().find_map(|l| l.trim().strip_prefix("made_utc=")).and_then(time))
 }
 
-/// The time of the last job that took a copy: its `used` file, else its owner file.
-fn last_used(copy: &Path) -> Option<SystemTime> {
-    [copy.join("used"), copy.join(OWNER_FILE)]
-        .iter()
-        .find_map(|f| std::fs::metadata(f).ok().and_then(|m| made_or_changed(&m)))
+/// The `git-<16 hex>` a folder of the action's naming starts with, and what follows it.
+fn split_name(name: &str) -> Option<(&str, &str)> {
+    let (head, rest) = (name.get(..20)?, name.get(20..)?);
+    let hex = head.strip_prefix("git-")?;
+    hex.bytes().all(|b| b.is_ascii_hexdigit()).then_some((head, rest))
+}
+
+/// An unfinished, broken or half removed copy, known by its name alone.
+fn is_leftover(name: &str) -> bool {
+    split_name(name).is_some_and(|(_, rest)| [".part-", ".broken-", ".removing-"].iter().any(|m| rest.starts_with(m)))
+}
+
+/// The lock file of a folder: the one the action opens for that key.
+fn lock_name(name: &str) -> String {
+    format!("{}.lock", split_name(name).map_or(name, |(key, _)| key))
+}
+
+/// The action's lock (git-private.ps1 opens it with no sharing, so this open fails while a job holds it, and a job waits while it is
+/// held here); `None` while it is held. The script runs on Windows only, so other systems have nobody to share with.
+fn try_lock(path: &Path) -> Option<std::fs::File> {
+    let mut o = std::fs::File::options();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(0);
+    }
+    o.open(path).ok()
+}
+
+/// What a look at a copy that may go ends in.
+#[derive(Debug, PartialEq, Eq)]
+enum Claim<L> {
+    /// Used not long ago.
+    InUse,
+    /// A job holds its lock.
+    Held,
+    /// Unused and locked: it may go while the lock is kept.
+    Free(L),
+}
+
+/// Looks, takes the lock without waiting, and looks again: a job may have taken the copy between the first look and the lock.
+fn claim<L>(mut unused: impl FnMut() -> bool, lock: impl FnOnce() -> Option<L>) -> Claim<L> {
+    if !unused() {
+        return Claim::InUse;
+    }
+    let Some(held) = lock() else { return Claim::Held };
+    if unused() { Claim::Free(held) } else { Claim::InUse }
+}
+
+/// Whether nothing used the folder `d` for `UNUSED_DAYS`.
+fn unused(d: &Path, leftover: bool, now: SystemTime) -> bool {
+    let read = |f: &str| std::fs::read_to_string(d.join(f)).ok();
+    if leftover {
+        // Everything in it, and its last use if it was ever taken.
+        return stamps_below(d, BUDGET).is_some_and(|s| expired(&s, now, UNUSED_DAYS))
+            && last_use(read("used").as_deref(), None).is_none_or(|t| older_than(t, now, UNUSED_DAYS));
+    }
+    last_use(read("used").as_deref(), read(OWNER_FILE).as_deref()).is_some_and(|t| older_than(t, now, UNUSED_DAYS))
 }
 
 /// Cleans the copies and this job's `tmp`; every outcome of a look is one line.
@@ -110,7 +199,9 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     for d in dirs {
-        if owner_key(&d).is_none() {
+        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let leftover = is_leftover(&name);
+        if !leftover && owner_key(&d).is_none() {
             continue;
         }
         let is_mine = mine.as_ref().is_some_and(|m| m == &d);
@@ -118,10 +209,14 @@ fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
             sweep_tmp(&d, home.as_deref(), io, now);
             continue;
         }
-        let Some(used) = last_used(&d) else { continue };
-        if !older_than(used, now, UNUSED_DAYS) {
-            continue;
-        }
+        let _lock = match claim(|| unused(&d, leftover, now), || try_lock(&root.join(lock_name(&name)))) {
+            Claim::InUse => continue,
+            Claim::Held => {
+                io.say(format!("git-private: kept {} (a job holds its lock)", d.display()));
+                continue;
+            }
+            Claim::Free(lock) => lock,
+        };
         let gone = PathBuf::from(format!("{}.removing-{}", d.display(), std::process::id()));
         if let Err(e) = std::fs::rename(&d, &gone) {
             io.say(format!(
@@ -150,8 +245,7 @@ fn sweep_tmp(copy: &Path, home: Option<&Path>, io: &mut Sinks<'_>, now: SystemTi
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for e in entries {
-        let mut budget = BUDGET;
-        if !older_than(newest(&e, now, &mut budget), now, TMP_DAYS) {
+        if !stamps_below(&e, BUDGET).is_some_and(|s| expired(&s, now, TMP_DAYS)) {
             continue;
         }
         // A link is removed as a link, never followed.
@@ -166,7 +260,6 @@ fn sweep_tmp(copy: &Path, home: Option<&Path>, io: &mut Sinks<'_>, now: SystemTi
 mod tests {
     use super::*;
     use crate::ci_isolation::testkit::ctx;
-    use paddock_testkit::file_time::set_folder_time;
 
     const DAY: Duration = Duration::from_secs(86_400);
 
@@ -184,20 +277,25 @@ mod tests {
         if owner {
             std::fs::write(c.join(OWNER_FILE), format!("{OWNER_HEADER}\nkey={name}\ngit_version=x\n")).unwrap();
         }
-        std::fs::write(c.join("used"), "t").unwrap();
+        std::fs::write(c.join("used"), jiff::Timestamp::now().to_string()).unwrap();
         c
     }
 
+    /// A copy whose last job was long ago.
+    fn long_unused(c: &Path) {
+        std::fs::write(c.join("used"), "2020-01-01T00:00:00.0000000Z").unwrap();
+    }
+
     fn run(temp: &Path, mine: Option<&Path>) -> String {
+        run_at(temp, mine, SystemTime::now())
+    }
+
+    fn run_at(temp: &Path, mine: Option<&Path>, now: SystemTime) -> String {
         let mine_s = mine.map(|m| m.display().to_string()).unwrap_or_default();
         let c = ctx(&[("RUNNER_TEMP", &temp.display().to_string()), ("PADDOCK_GIT_PRIVATE", &mine_s)]);
         let (mut o, mut e) = (Vec::new(), Vec::new());
-        sweep(&c, &mut Sinks { out: &mut o, err: &mut e }).unwrap();
+        sweep_at(&c, &mut Sinks { out: &mut o, err: &mut e }, now);
         String::from_utf8(e).unwrap()
-    }
-
-    fn old(p: &Path, days: u64) {
-        set_folder_time(p, SystemTime::now() - DAY * days as u32);
     }
 
     #[test]
@@ -221,7 +319,7 @@ mod tests {
         let fresh = copy(&r, "git-2222", true);
         let mine = copy(&r, "git-3333", true);
         for c in [&stale, &mine] {
-            old(&c.join("used"), 3);
+            long_unused(c);
         }
         let said = run(&temp, Some(&mine));
         assert!(!stale.exists(), "{said}");
@@ -234,7 +332,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (r, temp) = runner(d.path());
         let other = copy(&r, "somebody-elses", false);
-        old(&other.join("used"), 30);
+        long_unused(&other);
         run(&temp, None);
         assert!(other.exists());
     }
@@ -245,7 +343,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (r, temp) = runner(d.path());
         let stale = copy(&r, "git-4444", true);
-        old(&stale.join("used"), 5);
+        long_unused(&stale);
         let taken = format!("{}.removing-{}", stale.display(), std::process::id());
         std::fs::write(&taken, "x").unwrap();
         let said = run(&temp, None);
@@ -254,25 +352,150 @@ mod tests {
     }
 
     #[test]
-    fn this_jobs_tmp_loses_only_entries_old_in_made_and_changed_time_and_keeps_its_folder() {
+    fn this_jobs_tmp_loses_its_old_entries_and_keeps_its_folder() {
         let d = tempfile::tempdir().unwrap();
         let (r, temp) = runner(d.path());
         let mine = copy(&r, "git-5555", true);
         let t = mine.join("tmp");
-        let stale = t.join("stale");
-        std::fs::create_dir_all(&stale).unwrap();
-        std::fs::write(stale.join("f"), "x").unwrap();
-        // An old folder holding a file that is new (a copy or an unpacked archive keeps old times; here the file is simply new).
-        let held = t.join("held");
-        std::fs::create_dir_all(&held).unwrap();
-        std::fs::write(held.join("new"), "x").unwrap();
-        for p in [&stale.join("f"), &stale, &held] {
-            old(p, 9);
-        }
+        std::fs::create_dir_all(t.join("folder")).unwrap();
+        std::fs::write(t.join("folder/f"), "x").unwrap();
+        std::fs::write(t.join("file"), "x").unwrap();
         let said = run(&temp, Some(&mine));
-        assert!(!stale.exists(), "{said}");
-        assert!(held.join("new").exists(), "{said}");
+        assert!(t.join("folder/f").exists() && t.join("file").exists(), "new entries stay: {said}");
+        let said = run_at(&temp, Some(&mine), SystemTime::now() + DAY * 8);
+        assert!(!t.join("folder").exists() && !t.join("file").exists(), "{said}");
         assert!(t.is_dir() && mine.join(OWNER_FILE).is_file());
+    }
+
+    fn at(days: u64) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH + DAY * days as u32)
+    }
+
+    fn stamp(modified: u64, created: u64) -> Stamp {
+        Stamp {
+            modified: at(modified),
+            created: at(created),
+        }
+    }
+
+    #[test]
+    fn the_time_of_an_entry_is_the_later_of_made_and_changed() {
+        let none = Stamp {
+            modified: None,
+            created: None,
+        };
+        // (entry, its time): the first is a file copied or unpacked today, which keeps an old changed time.
+        for (entry, want) in [(stamp(1, 90), at(90)), (stamp(90, 1), at(90)), (none, None)] {
+            assert_eq!(entry.newest(), want, "{entry:?}");
+        }
+        let now = at(100).unwrap();
+        for (entries, want) in [
+            (vec![stamp(1, 1), stamp(2, 2)], true),
+            (vec![stamp(1, 1), stamp(1, 99)], false),
+            (vec![stamp(1, 1), stamp(99, 1)], false),
+            (vec![stamp(1, 1), none], false),
+            (vec![], false),
+        ] {
+            assert_eq!(expired(&entries, now, TMP_DAYS), want, "{entries:?}");
+        }
+    }
+
+    #[test]
+    fn the_times_read_are_the_file_systems_own_for_the_entry_and_all_inside_it() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("f"), "x").unwrap();
+        let m = std::fs::metadata(d.path().join("f")).unwrap();
+        let read = Stamp::of(&m);
+        assert_eq!((read.modified, read.created), (m.modified().ok(), m.created().ok()));
+        assert_eq!(stamps_below(d.path(), 10).map(|s| s.len()), Some(2));
+        assert_eq!(stamps_below(d.path(), 1), None, "too many entries keep");
+        assert_eq!(stamps_below(&d.path().join("gone"), 10), None, "what cannot be read keeps");
+    }
+
+    #[test]
+    fn the_owner_file_is_written_before_the_copy() {
+        let ps1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/git-private/git-private.ps1");
+        let text = std::fs::read_to_string(&ps1).unwrap();
+        let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} is missing"));
+        assert!(
+            at("# owner-end") < at("robocopy $root"),
+            "a copy that is cut off must already be known as ours"
+        );
+    }
+
+    #[test]
+    fn the_last_use_comes_from_text() {
+        let (used, owner) = ("2026-01-02T00:00:00.1234567Z\r\n", "x\nmade_utc=2025-01-02T00:00:00.0000000Z\n");
+        let time = |t: &str| SystemTime::from(t.parse::<jiff::Timestamp>().unwrap());
+        assert_eq!(last_use(Some(used), Some(owner)), Some(time("2026-01-02T00:00:00.1234567Z")));
+        assert_eq!(last_use(None, Some(owner)), Some(time("2025-01-02T00:00:00Z")));
+        assert_eq!(last_use(Some("t"), Some("x")), None, "a use that is not known keeps the copy");
+    }
+
+    #[test]
+    fn only_our_naming_is_a_leftover_and_it_has_its_keys_lock() {
+        for (name, leftover) in [
+            ("git-0123456789abcdef.part-7", true),
+            ("git-0123456789abcdef.broken-20260101000000", true),
+            ("git-0123456789abcdef.removing-7", true),
+            ("git-0123456789abcdef", false),
+            ("git-0123456789abcdef.old", false),
+            ("git-0123456789abcdeg.part-7", false),
+            ("git-backup.part-7", false),
+        ] {
+            assert_eq!(is_leftover(name), leftover, "{name}");
+        }
+        assert_eq!(lock_name("git-0123456789abcdef.part-7"), "git-0123456789abcdef.lock");
+    }
+
+    #[test]
+    fn a_copy_taken_between_the_look_and_the_lock_is_kept() {
+        let mut looks = [true, false].into_iter();
+        assert_eq!(claim(|| looks.next().unwrap(), || Some(())), Claim::InUse);
+        assert_eq!(claim(|| true, || None::<()>), Claim::Held);
+        assert_eq!(claim(|| true, || Some(())), Claim::Free(()));
+        assert_eq!(claim::<()>(|| false, || panic!("no lock is taken for a copy in use")), Claim::InUse);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_whose_lock_a_job_holds_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let stale = copy(&r, "git-8888", true);
+        long_unused(&stale);
+        let held = try_lock(&r.join("paddock-git/git-8888.lock")).expect("free");
+        let said = run(&temp, None);
+        assert!(stale.exists() && said.contains("holds its lock"), "{said}");
+        drop(held);
+        let said = run(&temp, None);
+        assert!(!stale.exists(), "{said}");
+    }
+
+    #[test]
+    fn the_last_use_is_the_text_of_the_used_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let stale = copy(&r, "git-7777", true);
+        std::fs::write(stale.join("used"), "2020-01-01T00:00:00.0000000Z").unwrap();
+        let said = run(&temp, None);
+        assert!(!stale.exists(), "{said}");
+    }
+
+    #[test]
+    fn an_unfinished_copy_without_an_owner_file_is_removed_after_the_same_days() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, temp) = runner(d.path());
+        let left = [".part-42", ".broken-20260101000000", ".removing-7"].map(|end| copy(&r, &format!("git-0123456789abcdef{end}"), false));
+        let other = copy(&r, "git-backup.part-1", false);
+        for c in left.iter().chain([&other]) {
+            std::fs::remove_file(c.join("used")).unwrap();
+        }
+        let said = run(&temp, None);
+        assert!(left.iter().all(|c| c.exists()), "a copy being made stays: {said}");
+        let said = run_at(&temp, None, SystemTime::now() + DAY * 3);
+        assert!(left.iter().all(|c| !c.exists()), "{said}");
+        assert!(other.exists(), "not our naming: {said}");
     }
 
     #[test]
@@ -288,7 +511,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (r, temp) = runner(d.path());
         let stale = copy(&r, "git-6666", true);
-        old(&stale.join("used"), 4);
+        long_unused(&stale);
         let c = ctx(&[("RUNNER_TEMP", &temp.display().to_string()), ("RUNNER_OS", "Windows")]);
         let (code, _, err) = crate::ci_isolation::testkit::go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{err}");
@@ -364,34 +587,51 @@ mod tests {
         assert!(fixed.1.ends_with("\\tmp") && fixed.1.contains("copy"), "{fixed:?}");
     }
 
+    /// The Git these tests run under.
+    #[cfg(windows)]
+    fn installed_git() -> PathBuf {
+        // <root>/mingw64/libexec/git-core
+        let exec = crate::git_env::git().arg("--exec-path").output().unwrap();
+        let exec = PathBuf::from(String::from_utf8_lossy(&exec.stdout).trim());
+        exec.ancestors().nth(3).expect("the Git root above --exec-path").to_path_buf()
+    }
+
+    /// The two lines of an installed Git's etc\fstab (read on the runner, run 11853).
+    #[cfg(windows)]
+    const FSTAB: &str = "none / cygdrive binary,posix=0,noacl,user 0 0\nnone /tmp usertemp binary,posix=0,noacl 0 0\n";
+
+    /// A small Git that the action takes for an installed one: bash and cygpath, `cmd\git.exe` with the program it starts, their DLLs
+    /// and the installed fstab.
+    #[cfg(windows)]
+    fn small_git(installed: &Path, at: &Path) {
+        for (folder, programs) in [
+            ("usr\\bin", &["bash.exe", "cygpath.exe"][..]),
+            ("mingw64\\bin", &["git.exe"][..]),
+            ("cmd", &["git.exe"][..]),
+        ] {
+            std::fs::create_dir_all(at.join(folder)).unwrap();
+            for e in std::fs::read_dir(installed.join(folder)).unwrap().flatten() {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                if name.ends_with(".dll") || programs.contains(&name.as_str()) {
+                    std::fs::copy(e.path(), at.join(folder).join(&name)).unwrap();
+                }
+            }
+        }
+        std::fs::create_dir_all(at.join("etc")).unwrap();
+        std::fs::write(at.join("etc\\fstab"), FSTAB).unwrap();
+    }
+
     /// A holder bash (job A) with TMP on a folder, that folder removed, then a second bash (job B): B's stderr and its `/tmp`.
     #[cfg(windows)]
     fn run_the_two_jobs(with_the_action: bool) -> (String, String) {
         use std::io::{BufRead, Write};
         use std::process::Stdio;
 
-        // <root>/mingw64/libexec/git-core
-        let exec = crate::git_env::git().arg("--exec-path").output().unwrap();
-        let exec = PathBuf::from(String::from_utf8_lossy(&exec.stdout).trim());
-        let installed = exec.ancestors().nth(3).expect("the Git root above --exec-path");
-
+        let installed = installed_git();
         let d = tempfile::tempdir().unwrap();
         let copy = d.path().join("copy");
-        for folder in ["usr\\bin", "etc", "tmp"] {
-            std::fs::create_dir_all(copy.join(folder)).unwrap();
-        }
-        for e in std::fs::read_dir(installed.join("usr\\bin")).unwrap().flatten() {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            if name.ends_with(".dll") || name == "bash.exe" || name == "cygpath.exe" {
-                std::fs::copy(e.path(), copy.join("usr\\bin").join(&name)).unwrap();
-            }
-        }
-        // The two lines of an installed Git's etc\fstab (read on the runner, run 11853).
-        std::fs::write(
-            copy.join("etc\\fstab"),
-            "none / cygdrive binary,posix=0,noacl,user 0 0\nnone /tmp usertemp binary,posix=0,noacl 0 0\n",
-        )
-        .unwrap();
+        small_git(&installed, &copy);
+        std::fs::create_dir_all(copy.join("tmp")).unwrap();
         if with_the_action {
             let script = format!(
                 "$ErrorActionPreference='Stop'; $part='{}'\n{}",
@@ -444,26 +684,32 @@ mod tests {
         )
     }
 
-    /// The action's script as the action runs it, on the real installed Git (one copy of about 400 MB in a scratch folder): a copy is made,
-    /// the next job finds it, and a copy found whose bash no longer keeps its own `/tmp` is one warning and the job goes on with the
-    /// installed Git. The control runs the script without that check at every job start: it takes the broken copy.
+    /// The action's script as the action runs it, on a small Git first on PATH: a copy is made, the next job finds it, a copy found whose
+    /// bash no longer keeps its own `/tmp` is one warning and the job goes on with the installed Git (the control runs the script without
+    /// that check and takes the broken copy), and a new copy that fails its check leaves nothing behind.
     #[cfg(windows)]
     #[test]
     fn the_action_makes_a_copy_finds_it_and_refuses_one_that_fails_its_check() {
         let ps1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/git-private/git-private.ps1");
         let text = std::fs::read_to_string(&ps1).unwrap();
         let d = tempfile::tempdir().unwrap();
-        let temp = d.path().join("work\\0123456789abcdef\\tmp");
-        std::fs::create_dir_all(&temp).unwrap();
-        // One job start: what the script said, and what it gave the job's later steps.
-        let job = |script: &Path, n: u32| {
+        let installed = installed_git();
+        let small = d.path().join("small");
+        small_git(&installed, &small);
+        // One job start of the runner folder `runner` with the Git at `git`: what the script said, and what it gave the later steps.
+        let job = |runner: &str, git: &Path, script: &Path, n: u32| {
+            let temp = d.path().join(runner).join("work\\0123456789abcdef\\tmp");
+            std::fs::create_dir_all(&temp).unwrap();
             let (path, env) = (d.path().join(format!("path-{n}")), d.path().join(format!("env-{n}")));
+            let before = std::env::var_os("PATH").unwrap_or_default();
+            let first = std::iter::once(git.join("cmd")).chain(std::env::split_paths(&before));
             let out = paddock_proc::command("powershell")
                 .args([
                     "-NoProfile",
                     "-Command",
                     "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))",
                 ])
+                .env("PATH", std::env::join_paths(first).unwrap())
                 .env("GIT_PRIVATE_PS", script)
                 .env("PADDOCK_GIT_SCOPE", "kept")
                 .env("RUNNER_TEMP", &temp)
@@ -474,9 +720,10 @@ mod tests {
             let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             println!("job {n}: {said}");
             assert!(out.status.success(), "{said}");
-            (said, std::fs::read_to_string(env).unwrap(), std::fs::read_to_string(path).unwrap())
+            let read = |f: PathBuf| std::fs::read_to_string(f).unwrap_or_default();
+            (said, read(env), read(path))
         };
-        let (said, env, path) = job(&ps1, 1);
+        let (said, env, path) = job("runner", &small, &ps1, 1);
         assert!(said.contains("git-private: made "), "{said}");
         let copy = PathBuf::from(
             env.lines()
@@ -484,25 +731,39 @@ mod tests {
                 .expect("a private copy"),
         );
         assert!(path.trim().ends_with("\\bin") && path.contains("paddock-git"), "{path}");
-        assert!(owner_key(&copy).is_some() && copy.join("used").is_file() && copy.join("tmp").is_dir());
-        let (said, _, _) = job(&ps1, 2);
+        let owner = std::fs::read_to_string(copy.join(OWNER_FILE)).unwrap();
+        assert!(
+            owner_key(&copy).is_some() && owner.contains("small"),
+            "made from the small Git: {owner}"
+        );
+        assert!(last_use(std::fs::read_to_string(copy.join("used")).ok().as_deref(), None).is_some() && copy.join("tmp").is_dir());
+        let (said, _, _) = job("runner", &small, &ps1, 2);
         assert!(said.contains("git-private: found "), "{said}");
         // Broken after it was made: the usertemp line is back, so its bash's /tmp is the job's TMP again.
-        std::fs::write(
-            copy.join("etc\\fstab"),
-            "none / cygdrive binary,posix=0,noacl,user 0 0\nnone /tmp usertemp binary,posix=0,noacl 0 0\n",
-        )
-        .unwrap();
-        let (said, env, _) = job(&ps1, 3);
+        std::fs::write(copy.join("etc\\fstab"), FSTAB).unwrap();
+        let (said, env, _) = job("runner", &small, &ps1, 3);
         assert!(said.contains("::warning::") && said.contains("did not pass its check"), "{said}");
         assert!(!env.contains("PADDOCK_GIT_PRIVATE="), "{env}");
         let without = d.path().join("without-the-check.ps1");
         assert!(text.contains("Assert-Copy $dst"), "the check at the job's start");
         std::fs::write(&without, text.replace("Assert-Copy $dst", "")).unwrap();
-        let (said, env, _) = job(&without, 4);
+        let (said, env, _) = job("runner", &small, &without, 4);
         assert!(
             env.contains("PADDOCK_GIT_PRIVATE="),
             "the control: without the check the broken copy is taken: {said}"
         );
+        // A new copy that cannot pass (its /tmp is mounted elsewhere) is removed again.
+        std::fs::write(small.join("etc\\fstab"), "C:/Windows /tmp ntfs binary,posix=0,noacl 0 0\n").unwrap();
+        let (said, env, _) = job("second", &small, &ps1, 5);
+        assert!(
+            said.contains("did not pass its check") && !env.contains("PADDOCK_GIT_PRIVATE="),
+            "{said}"
+        );
+        let left: Vec<_> = std::fs::read_dir(d.path().join("second\\paddock-git"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert!(left.is_empty(), "a failed copy is left behind: {left:?}");
     }
 }

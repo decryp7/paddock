@@ -37,24 +37,18 @@ if (-not $root) {
   exit 1
 }
 
+# UTF-8 without a BOM: a folder name outside ASCII stays itself.
+function Add-Line($file, $line) { [IO.File]::AppendAllText($file, "$line`n") }
+
+$part = $null
 function Use-Installed($why) {
+  # An unfinished copy of this run is not left behind (about 400 MB). One that was cut off is removed later by its name.
+  if ($part -and (Test-Path $part)) { Remove-Item -LiteralPath "$dst.part-$PID" -Recurse -Force -ErrorAction SilentlyContinue }
   Write-Host "::warning::git-private: the job goes on with the installed Git ($root), not a private copy: $why"
-  Add-Content -Encoding ASCII -Path $env:GITHUB_PATH -Value (Join-Path $root 'bin')
+  Add-Line $env:GITHUB_PATH (Join-Path $root 'bin')
   exit 0
 }
 
-$gitExe = Join-Path $root 'cmd\git.exe'
-$ver = (& $gitExe --version)
-$dll = Get-Item (Join-Path $root 'usr\bin\msys-2.0.dll')
-$exe = Get-Item $gitExe
-$text = "$ver|$($dll.Length)|$($dll.LastWriteTimeUtc.Ticks)|$($exe.Length)|$($exe.LastWriteTimeUtc.Ticks)|$fstabTag"
-$sha = [Security.Cryptography.SHA256]::Create()
-$name = 'git-' + ((($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 16))
-
-# <runner folder>\paddock-git (kept), or <job folder>\paddock-git (job). RUNNER_TEMP is <runner folder>\<work>\<job>\tmp (the job folder is its parent).
-$jobFolder = Split-Path $env:RUNNER_TEMP
-$parent = if ($scope -eq 'job') { Join-Path $jobFolder 'paddock-git' } else { Join-Path (Split-Path (Split-Path $jobFolder)) 'paddock-git' }
-$dst = Join-Path $parent $name
 $ownerName = 'paddock-git-owner'
 
 function Test-Copy($dir) {
@@ -73,6 +67,20 @@ function Assert-Copy($dir) {
 
 $lock = $null
 try {
+  $gitExe = Join-Path $root 'cmd\git.exe'
+  $ver = (& $gitExe --version)
+  $dll = Get-Item (Join-Path $root 'usr\bin\msys-2.0.dll')
+  $exe = Get-Item $gitExe
+  # The system settings and certificates of the installed Git are part of a copy, so a change there makes a new one.
+  $cfg = Get-Item (Join-Path $root 'etc\gitconfig') -ErrorAction SilentlyContinue
+  $text = "$ver|$($dll.Length)|$($dll.LastWriteTimeUtc.Ticks)|$($exe.Length)|$($exe.LastWriteTimeUtc.Ticks)|$($cfg.Length)|$($cfg.LastWriteTimeUtc.Ticks)|$fstabTag"
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $name = 'git-' + ((($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 16))
+  # <runner folder>\paddock-git (kept), or this job's own temp folder (job), which no other job shares on any runner layout.
+  # RUNNER_TEMP is <runner folder>\<work>\<job>\tmp.
+  $parent = if ($scope -eq 'job') { Join-Path $env:RUNNER_TEMP 'paddock-git' } else { Join-Path (Split-Path (Split-Path (Split-Path $env:RUNNER_TEMP))) 'paddock-git' }
+  $dst = Join-Path $parent $name
+
   New-Item -ItemType Directory -Force $parent | Out-Null
   $lockPath = Join-Path $parent ($name + '.lock')
   $deadline = (Get-Date).AddSeconds(300)
@@ -85,7 +93,7 @@ try {
   }
   $how = 'found'
   if ((Test-Path $dst) -and -not (Test-Copy $dst)) {
-    # A broken or half copy is never used: set it aside (the clean-up of tools/paddock-dev removes it) and make a new one.
+    # A broken copy is never used: set it aside (the clean-up of tools/paddock-dev removes it by its name) and make a new one.
     [IO.Directory]::Move($dst, $dst + '.broken-' + (Get-Date -Format 'yyyyMMddHHmmss'))
   }
   if (-not (Test-Path $dst)) {
@@ -94,18 +102,24 @@ try {
     $free = (New-Object IO.DriveInfo (Split-Path -Qualifier $parent)).AvailableFreeSpace
     if ($free -lt (2 * $size)) { Use-Installed "the disk has $([int]($free / 1MB)) MB free, a copy needs $([int](2 * $size / 1MB)) MB" }
     $part = $dst + '.part-' + $PID
+    # The owner file comes first, so that a cut-off copy is known as ours.
+    New-Item -ItemType Directory -Force $part | Out-Null
+    # owner-begin (a Windows test of tools/paddock-dev runs these lines and reads the file with git_copies::owner_key)
+    [IO.File]::WriteAllLines((Join-Path $part $ownerName), @('paddock-git-copy 1', "key=$name", "git_version=$ver", "installed=$root", ('made_utc=' + (Get-Date).ToUniversalTime().ToString('o'))))
+    # owner-end
     robocopy $root $part /E /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { Use-Installed "robocopy failed with code $LASTEXITCODE" }
-    # owner-begin (a Windows test of tools/paddock-dev runs these lines and reads the file with git_copies::owner_key)
-    [IO.File]::WriteAllLines((Join-Path $part $ownerName), @('paddock-git-copy 1', "key=$name", "git_version=$ver", "installed=$root", ('made_utc=' + (Get-Date).ToUniversalTime().ToString('o'))), [Text.Encoding]::ASCII)
-    # owner-end
     # fstab-begin (a Windows test of tools/paddock-dev runs these lines on a small copy and starts its bash)
     $fstab = Join-Path $part 'etc\fstab'
     [IO.File]::WriteAllLines($fstab, @(Get-Content $fstab | Where-Object { $_ -notmatch 'usertemp' }), [Text.Encoding]::ASCII)
     # fstab-end
     New-Item -ItemType Directory -Force (Join-Path $part 'tmp') | Out-Null
     Assert-Copy $part
-    [IO.Directory]::Move($part, $dst)
+    # A virus scan can hold a new file for a moment after its programs ran.
+    for ($n = 1; ; $n++) {
+      try { [IO.Directory]::Move($part, $dst); break } catch { if ($n -ge 5) { throw }; Start-Sleep -Seconds 1 }
+    }
+    $part = $null
   }
   # At every job's start, for a copy found too: this job's bash and git come from it and its /tmp lies in it.
   Assert-Copy $dst
@@ -116,6 +130,6 @@ try {
 } finally {
   if ($lock) { $lock.Dispose() }
 }
-Add-Content -Encoding ASCII -Path $env:GITHUB_PATH -Value (Join-Path $dst 'bin')
-Add-Content -Encoding ASCII -Path $env:GITHUB_ENV -Value ('PADDOCK_GIT_PRIVATE=' + $dst)
+Add-Line $env:GITHUB_PATH (Join-Path $dst 'bin')
+Add-Line $env:GITHUB_ENV ('PADDOCK_GIT_PRIVATE=' + $dst)
 Write-Host "git-private: $how $dst ($scope; $ver) in $([int]((Get-Date) - $started).TotalMilliseconds) ms"
