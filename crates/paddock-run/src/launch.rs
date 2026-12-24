@@ -18,8 +18,9 @@
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
-//! step it is ended. Both are written down. One that is let go and still holds the step's output has no reader there any more: on Unix it
-//! ends by its next line (`SIGPIPE`) unless it handles that, so what is meant to stay writes to a file or to nothing.
+//! step it is ended. Both are written down. What a command leaves that runs as from a shell ([`Step::target`]) is let go whatever the result,
+//! unless it was stopped. One that is let go and still holds the step's output has no reader there any more: on Unix it ends by its next line
+//! (`SIGPIPE`) unless it handles that, so what is meant to stay writes to a file or to nothing.
 //!
 //! **Its own cost.** One look at the step's processes a second, and never more than a hundredth of the time; a look is as long as the
 //! tree is large. The record is written on a thread of its own.
@@ -80,8 +81,9 @@ pub const MADE_TIME: Duration = Duration::from_secs(60);
 pub struct Step {
     /// The command with its arguments, folder and environment.
     pub command: Command,
-    /// Where its output goes, and the launcher's lines about it.
-    pub target: Arc<dyn Target>,
+    /// Where its output goes, and the launcher's lines about it. `None`: the command runs as from a shell. It keeps the three streams of
+    /// this process, the launcher says nothing, and what the command leaves running goes on however it ended by itself.
+    pub target: Option<Arc<dyn Target>>,
     /// The command's name as it was typed.
     pub program: String,
     /// The step's title.
@@ -121,7 +123,7 @@ impl Step {
     pub fn new(command: Command, program: impl Into<String>, title: Title, work: Work) -> Step {
         Step {
             command,
-            target: Arc::new(Own),
+            target: Some(Arc::new(Own)),
             program: program.into(),
             title,
             work,
@@ -271,9 +273,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         Ok(ready) => ready,
         Err(why) => return Err(NotRun::Unrecorded(Box::new(step), why)),
     };
+    let as_from_a_shell = step.target.is_none();
     let Step {
         mut command,
-        target,
+        target: _,
         program,
         title,
         work,
@@ -290,7 +293,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         ends,
         record,
     } = ready;
-    ends.give(&mut command);
+    let target = Arc::clone(&output.target);
+    if let Some(ends) = ends {
+        ends.give(&mut command);
+    }
     let folder = command.get_current_dir().map(PathBuf::from);
     let folder = folder
         .or_else(|| std::env::current_dir().ok())
@@ -358,7 +364,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
     let peeked = looped.ok().flatten();
     let took = begun.elapsed();
-    let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
+    let well = peeked.is_some_and(|s| s.success() || as_from_a_shell) && by == By::Itself;
     let watched = eyes.as_ref().and_then(Watch::last_look);
     let peak = watched.as_ref().and_then(|w| w.peak);
     let mut left: Vec<ProcessId> = Vec::new();
@@ -519,13 +525,18 @@ fn files(record: &Record, program: &str) -> Result<Files, String> {
 /// What a step needs before anything of it is touched.
 struct Ready {
     output: Arc<Output>,
-    ends: Ends,
+    /// What the command gets for its streams.
+    ends: Option<Ends>,
     record: Option<(Record, Files)>,
 }
 
 fn prepare(record: Option<Record>, step: &Step) -> Result<Ready, String> {
-    let (output, ends) = Output::start(&step.target)
-        .map_err(|e| format!("no pipe or thread for its output: {e}"))?;
+    let (output, ends) = match &step.target {
+        Some(target) => Output::start(target)
+            .map(|(output, ends)| (output, Some(ends)))
+            .map_err(|e| format!("no pipe or thread for its output: {e}"))?,
+        None => (Output::not_ours(), None),
+    };
     // Last, so that a step that is not recorded leaves no file behind.
     let with_files = |record: Record| Ok::<_, String>((files(&record, &step.program)?, record));
     let record = record.map(with_files).transpose()?;

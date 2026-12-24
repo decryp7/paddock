@@ -76,6 +76,21 @@ impl Target for Own {
     }
 }
 
+/// Nobody: the launcher says nothing beside a command that has this process's own streams.
+struct Nobody;
+
+impl Target for Nobody {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn err(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn one_place(&self) -> bool {
+        true
+    }
+}
+
 /// A file of the step's own. A write that fails costs the log and not the step, and the first fault is kept ([`LogFile::fault`]).
 pub struct LogFile(Mutex<(File, Option<std::io::Error>)>);
 
@@ -223,6 +238,15 @@ pub(super) struct Output {
 }
 
 impl Output {
+    /// The output of a command that keeps this process's own streams: nothing of it comes by here.
+    pub fn not_ours() -> Output {
+        Output {
+            streams: Vec::new(),
+            builds: Arc::default(),
+            target: Arc::new(Nobody),
+        }
+    }
+
     /// Makes the pipes and the threads that pass them on: before the command starts, so that a machine without room for them costs the
     /// record and not the step.
     pub fn start(target: &Arc<dyn Target>) -> std::io::Result<(Output, Ends)> {

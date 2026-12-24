@@ -1,28 +1,29 @@
-//! One shim run: decide, run the real tool with the same arguments and streams, report events.
+//! One typed command: find the real tool, run it through the launcher ([`crate::launch`]) with the same arguments and streams, and record it
+//! beside.
 
 use crate::boot::{self, env_get};
-use crate::clock::{Clock, SystemClock};
-use crate::exit::{self, describe_exit};
-use crate::front::event::{RunEvent, Sinks};
-use crate::front::project::{self, Project};
-use crate::front::record::Typed;
+use crate::clock::SystemClock;
+use crate::exit;
+use crate::front::project;
+use crate::front::record::{self, Beside, Ended, Typed};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
-use crate::front::sinks::{RunLogSink, StallReport};
-use crate::hang::{HangWatch, Verdict};
-use crate::launch::TURN;
-use crate::log::Field;
+use crate::launch::{self, By, NotRun, Step};
 use crate::mask::Secrets;
 use crate::procs::OsProcs;
-use crate::program::Around;
-use crate::runner::{HELD_VAR, Stop, begin, held_by_procs, held_value};
-use crate::session::{Request, Session};
-use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
+use crate::program::Signals;
+use crate::programs::{RUN_ID_VAR, Title, Work};
+use crate::runner::{HELD_VAR, begin, each_once, held_by_procs, held_value};
+use paddock_proc::command;
 use std::ffi::{OsStr, OsString};
+use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(not(unix))]
+use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 /// The tools that have a shim. Adding one is adding its name here (open/closed).
 pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "git", "playwright", "ng"];
@@ -32,10 +33,6 @@ pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "git", "playwright
 pub const CHECK_ARG: &str = "--devkit-front-check";
 /// What it answers.
 pub const CHECK_SAID: &str = "front: ok";
-
-/// The default stall limit: a quarter of an hour of a tool tree using no CPU is unusual for a build; a long link or a network wait is
-/// reported, never ended (observe-by-default).
-const DEFAULT_STALL_SECS: u64 = 600;
 
 /// The tool a program was called as (`/x/shims/cargo`, `cargo.exe`, `cargo`), when it is one that has a shim.
 pub fn called_as(argv0: Option<&OsStr>) -> Option<&'static str> {
@@ -67,8 +64,8 @@ fn off(get: &dyn Fn(&str) -> Option<String>) -> bool {
 enum Plan {
     /// Run the real tool at once: nothing is taken or recorded.
     Straight,
-    /// Run it supervised and report it.
-    Supervise,
+    /// Run it through the launcher and record it.
+    Record,
 }
 
 fn plan(opted_out: bool, switched_off: bool, nested: Option<&str>) -> Plan {
@@ -76,12 +73,12 @@ fn plan(opted_out: bool, switched_off: bool, nested: Option<&str>) -> Plan {
     if switched_off || opted_out || nested.is_some() {
         Plan::Straight
     } else {
-        Plan::Supervise
+        Plan::Record
     }
 }
 
-/// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with. `stop` is the caller's signal flags.
-pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>) -> i32 {
+/// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with.
+pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     if args == [OsStr::new(CHECK_ARG)] {
         println!("{CHECK_SAID}");
         return 0;
@@ -104,30 +101,26 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>)
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
-    let project = project::detect(&cwd, &|p| p.exists());
+    let opted_out = project::opted_out(&cwd, &|p| p.exists());
     let nested = held_by_procs(&OsProcs, held_value(&env_get).as_deref());
-    match plan(project.opted_out, off(&env_get), nested.as_deref()) {
-        Plan::Straight => straight(real_command(&real, args, &own)),
-        Plan::Supervise => {
-            // What the program that installed this folder told it of itself.
-            let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
-            let around = here
-                .ok()
-                .and_then(|e| e.parent().map(settings::read))
-                .unwrap_or_default();
-            let typed: Vec<String> = args
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            supervised(
-                tool,
-                &typed,
-                real_command(&real, args, &own),
-                &cwd,
-                &project,
-                &around,
-                stop,
-            )
+    let real = real_command(&real, args, &own);
+    // A rule that refuses a command (part 6b) is asked here, before anything starts. A refusal is an answer and ends the front with its own
+    // code and a next step. A rule that cannot be asked is a fault of ours like one of the record, and lets the command run.
+    match plan(opted_out, off(&env_get), nested.as_deref()) {
+        Plan::Straight => straight(real),
+        Plan::Record => {
+            let typed = args.iter().map(|a| a.to_string_lossy().into_owned());
+            let run_id = boot::run_id(&env_get, &SystemClock, std::process::id());
+            let record = record_of(tool, typed.collect(), cwd, run_id.clone());
+            let (code, recorded) = recorded(tool, real, &run_id, record, &Signals::hear());
+            // Only to a person: a program that reads the errors finds what the tool wrote and nothing else.
+            if let Err(why) = recorded
+                && std::io::stderr().is_terminal()
+            {
+                // One that cannot be written is no reason to fail either.
+                let _ = writeln!(std::io::stderr(), "{}", record::unrecorded(tool, &why));
+            }
+            code
         }
     }
 }
@@ -157,7 +150,7 @@ fn straight(mut cmd: Command) -> i32 {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         match cmd.status() {
-            Ok(s) => describe_exit(s.code(), None).0,
+            Ok(s) => exit::describe_status(Some(s)).0,
             Err(e) => {
                 eprintln!(
                     "front: cannot run {}: {e}. Next: check that the file is executable",
@@ -169,190 +162,93 @@ fn straight(mut cmd: Command) -> i32 {
     }
 }
 
-fn stall_limit(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
-    let secs = get("DEVKIT_FRONT_STALL")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_STALL_SECS);
-    (secs > 0).then(|| Duration::from_secs(secs))
+/// Whether `tool` is a step that others wait for and that is shown while it runs. git is none: what it starts (a hook) waits for room and is
+/// recorded as its own.
+fn is_step(tool: &str) -> bool {
+    tool != "git"
 }
 
-fn supervised(
+/// Everything about the record of `tool args`, for the thread beside the command: the settings, the session, the note that it runs, the
+/// record itself.
+fn record_of(
     tool: &'static str,
-    typed: &[String],
-    mut cmd: Command,
-    cwd: &Path,
-    project: &Project,
-    around: &Around,
-    stop: Stop<'_>,
-) -> i32 {
-    // git is no heavy step: what it starts (a hook) waits for room and is recorded as its own, and nothing about it is watched.
-    let heavy = tool != "git";
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let run_id = boot::run_id(&boot::env_get, clock.as_ref(), std::process::id());
-    let (cfg, warnings) = boot::config(around);
-    let runs = cfg.runs_dir();
-    // The shim is silent: the tool's own output is all the user sees.
-    let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
-    let h: Session = boot::session_with(cfg, &warnings, &run_id, say);
-    // The record names the tool and the project, never the arguments (ER-27).
-    let req = Request {
-        name: tool.into(),
-        cwd: h.own(&crate::timefmt::oneline(&cwd.to_string_lossy())),
-        cmdline: tool.into(),
-        row: None,
-    };
-    let _mark = heavy.then(|| begin(&h, &req.name));
-    let mut sinks = Sinks::new();
-    sinks.add(Box::new(RunLogSink::new(
-        &runs,
-        Arc::clone(&clock),
-        Arc::clone(&h.log),
-        h.cfg.secrets.clone(),
-    )));
-    sinks.add(Box::new(StallReport::new(
-        Box::new(|m| eprintln!("front: {m}")),
-        Arc::clone(&h.log),
-        h.cfg.secrets.clone(),
-    )));
+    args: Vec<String>,
+    cwd: PathBuf,
+    run_id: String,
+) -> impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static {
+    move |ended| {
+        // What the program that installed this folder told it of itself.
+        let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
+        let around = here
+            .ok()
+            .and_then(|e| e.parent().map(settings::read))
+            .unwrap_or_default();
+        let (cfg, warnings) = boot::config(&around);
+        // The front is silent: the tool's own output is all there is to see.
+        let h = boot::session_with(cfg, &warnings, &run_id, Arc::new(|_: &str| {}));
+        let _mark = is_step(tool).then(|| begin(&h, &tool.into()));
+        let typed = Typed::begin(&h, tool, &args, &cwd);
+        // Nobody sends an end when the front itself fails; then there is none to write.
+        let end = ended.recv().map_err(|_| "the front has stopped")?;
+        typed?.map_or(Ok(()), |typed| typed.end(&end))
+    }
+}
 
-    cmd.env(crate::programs::RUN_ID_VAR, &run_id);
-    if heavy {
-        cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
+/// Runs `command` through the launcher, with `record` beside it: the exit code, and why it is not on record. The command waits for nothing
+/// of the record before it starts.
+fn recorded(
+    tool: &str,
+    mut command: Command,
+    run_id: &str,
+    record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+    signals: &Signals,
+) -> (i32, Result<(), String>) {
+    record::quiet_panics();
+    let beside = Beside::start(record);
+    command.env(RUN_ID_VAR, run_id);
+    if is_step(tool) {
+        command.env(HELD_VAR, format!("{run_id}:{}", std::process::id()));
     }
-    // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
-    cmd.stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    #[cfg(unix)]
-    {
-        use std::io::IsTerminal;
-        use std::os::unix::process::CommandExt;
-        // A terminal user keeps Ctrl-C going straight to the tool; otherwise it has its own group so a stop reaches its whole tree.
-        if heavy && !std::io::stdin().is_terminal() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the shim waits for the tool and passes its stop on"
-            )]
-            cmd.process_group(0);
-        }
-    }
-    let start_us = clock.now_micros();
-    let t0 = Instant::now();
-    let record = Typed::begin(&h, tool, typed, cwd);
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!(
-                "front: cannot run {}: {e}. Next: check that the file is executable",
-                cmd.get_program().display()
-            );
-            return if e.kind() == std::io::ErrorKind::NotFound {
-                exit::NOT_FOUND
-            } else {
-                exit::NOT_RUNNABLE
-            };
-        }
+    let terminal = std::io::stdin().is_terminal();
+    let program = command.get_program().display().to_string();
+    let step = Step {
+        target: None,
+        // In the group the terminal talks to when there is one. git always: it is short, and a group of its own costs it more than it gives.
+        at_terminal: terminal || !is_step(tool),
+        ..Step::new(command, program, Title::given(None), Work::Other)
     };
-    sinks.emit(&RunEvent::Started {
-        tool,
-        project: &project.name,
-        start_us,
-    });
-    h.log.info(
-        "run.shim",
-        "tool started",
-        &[("ChildPid", Field::from(child.id()))],
+    // A Ctrl-C at a terminal goes to the tool as well, and what it means is the tool's to say: an editor under `git commit` goes on.
+    let stop = || match terminal {
+        true => signals.code_but_for_ctrl_c(),
+        false => signals.code(),
+    };
+    let begun = Instant::now();
+    let ran = launch::run(
+        step,
+        None,
+        &mut each_once(&stop, || signals.further(), |_| {}),
     );
-    let id = ProcessId::of(child.id());
-    let end_on_stall =
-        env_get("DEVKIT_FRONT_STALL_ACTION").is_some_and(|v| v.eq_ignore_ascii_case("end"));
-    let limit = stall_limit(&env_get).filter(|_| heavy);
-    let since = || u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let mut watch = limit.zip(id).map(|(l, _)| HangWatch::new(l, since()));
-    let (mut stopped, mut ended_by_stall, mut deadline) = (None, false, None::<Instant>);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) => {}
-            Err(_) => break None,
+    let code = match ran {
+        Ok(ended) => match ended.by {
+            By::Stop(signal) => exit::SIGNAL + signal,
+            _ => exit::describe_status(ended.status).0,
+        },
+        Err(NotRun::NoStart(code, why)) => {
+            eprintln!("front: {why}. Next: check that the file is executable");
+            code
         }
-        if stopped.is_none()
-            && let Some(code) = stop()
-        {
-            stopped = Some(code);
-            if let Some(id) = id {
-                let _ = kill_tree(id);
-            }
-            deadline = Some(Instant::now() + Duration::from_secs(10));
-        }
-        if stopped.is_none()
-            && !ended_by_stall
-            && let (Some(w), Some(id)) = (watch.as_mut(), id)
-        {
-            let now = since();
-            // Nothing is piped, so the byte count stays 0: only the CPU time and I/O of the tool's tree can show life.
-            if let Verdict::Hung(quiet) = w.observe(now, 0, || tree_progress(id)) {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a production read after the event that settles it: the hang verdict means the whole stall window passed with no CPU, and a stop lasts until the tool is resumed, so the read follows the window instead of racing a change; it only excuses a paused tool (App Tamer) and any other state ends it, as before"
-                )]
-                let paused = run_state(id) == RunState::Stopped;
-                if paused {
-                    w.touch(now);
-                } else {
-                    sinks.emit(&RunEvent::Stalled {
-                        tool,
-                        project: &project.name,
-                        quiet,
-                        pid: child.id(),
-                        ends: end_on_stall,
-                    });
-                    if end_on_stall {
-                        ended_by_stall = true;
-                        let _ = kill_tree(id);
-                        deadline = Some(Instant::now() + Duration::from_secs(10));
-                    } else {
-                        // Reported once per limit, not once per poll.
-                        w.touch(now);
-                    }
-                }
-            }
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            let _ = child.kill();
-            deadline = None;
-        }
-        std::thread::sleep(TURN);
+        // The launcher failed before it began: the tool runs without it.
+        Err(NotRun::Unrecorded(step, _)) => straight(step.command),
     };
-    let code = if let Some(c) = stopped {
-        c
-    } else if ended_by_stall {
-        exit::HUNG
-    } else if let Some(s) = status {
-        #[cfg(unix)]
-        let sig = std::os::unix::process::ExitStatusExt::signal(&s);
-        #[cfg(not(unix))]
-        let sig = None;
-        describe_exit(s.code(), sig).0
-    } else {
-        1
-    };
-    if let Some(record) = record {
-        record.end(code, t0.elapsed(), ended_by_stall);
-    }
-    sinks.emit(&RunEvent::Ended {
-        tool,
-        project: &project.name,
-        start_us,
-        duration: t0.elapsed(),
-        code,
-    });
-    code
+    let took = begun.elapsed();
+    (code, beside.finish(Ended { code, took }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn a_program_is_a_shim_by_the_name_it_was_called_as() {
@@ -366,24 +262,10 @@ mod tests {
 
     #[test]
     fn the_plan_passes_straight_through_when_off_opted_out_or_nested() {
-        assert_eq!(plan(false, false, None), Plan::Supervise);
+        assert_eq!(plan(false, false, None), Plan::Record);
         assert!(plan(true, false, None) == Plan::Straight);
         assert!(plan(false, true, None) == Plan::Straight);
         assert!(plan(false, false, Some("r:1")) == Plan::Straight);
-    }
-
-    #[test]
-    fn the_stall_limit_has_a_default_and_zero_turns_it_off() {
-        assert_eq!(stall_limit(&|_| None), Some(Duration::from_secs(600)));
-        assert_eq!(stall_limit(&|_| Some("0".into())), None);
-        assert_eq!(
-            stall_limit(&|_| Some("5".into())),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(
-            stall_limit(&|_| Some("x".into())),
-            Some(Duration::from_secs(600))
-        );
     }
 
     #[test]
@@ -397,5 +279,68 @@ mod tests {
     fn an_explicit_path_names_the_shim_folder_and_a_bare_name_does_not() {
         assert!(explicit_dir(OsStr::new("cargo")).is_none());
         assert!(explicit_dir(OsStr::new("/x/shims/cargo")).is_some_and(|d| d.ends_with("shims")));
+    }
+
+    /// Runs `sh -c script` with `record` beside it: the exit code, what it wrote into its file, and why it is not on record.
+    #[cfg(unix)]
+    fn ran(
+        script: &str,
+        record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+    ) -> (i32, String, Result<(), String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut real = command("sh");
+        real.args(["-c", script]).current_dir(dir.path());
+        let (code, why) = recorded("cargo", real, "run-1", record, &Signals::hear());
+        let said = std::fs::read_to_string(dir.path().join("said")).unwrap_or_default();
+        (code, said, why)
+    }
+
+    /// Whatever happens to the record, the command starts, and its own exit code comes back.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_panics_or_never_answers_costs_the_command_nothing() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        let others = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let here = std::thread::current().name() == Some(record::THREAD);
+            SAID.fetch_or(here, Ordering::SeqCst);
+            others(info);
+        }));
+        let script = "echo it ran > said; exit 7";
+        let (code, said, why) = ran(script, |_| panic!("the test's own panic"));
+        assert_eq!((code, said.as_str()), (7, "it ran\n"));
+        assert!(why.unwrap_err().contains("failed"));
+        // Only once the command has ended: then the panic is at the end of the record.
+        let (code, said, why) = ran(script, |ended| {
+            let _ = ended.recv();
+            panic!("the test's own panic")
+        });
+        assert_eq!((code, said.as_str()), (7, "it ran\n"));
+        assert!(why.is_err());
+        // The words of a panic are for who mends it, not for who reads what the command wrote.
+        assert!(!SAID.load(Ordering::SeqCst));
+        let (answer, asked) = std::sync::mpsc::channel::<()>();
+        let (code, said, why) = ran(script, move |_| {
+            let _ = asked.recv();
+            Ok(())
+        });
+        assert_eq!((code, said.as_str()), (7, "it ran\n"));
+        assert!(why.unwrap_err().contains("does not answer"));
+        drop(answer);
+        // The control: a record that is made hears the end.
+        let (code, _, why) = ran(script, |ended| match ended.recv() {
+            Ok(end) if end.code == 7 => Ok(()),
+            _ => Err("another end".into()),
+        });
+        assert_eq!((code, why), (7, Ok(())));
+    }
+
+    #[test]
+    fn a_person_reads_what_is_missing_and_what_to_do() {
+        let said = record::unrecorded("cargo", "the disk of the run logs does not answer");
+        assert!(
+            said.contains("`cargo` ran as usual") && said.contains("Next: "),
+            "{said}"
+        );
     }
 }

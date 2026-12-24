@@ -403,12 +403,7 @@ pub fn run(args: &StepArgs) -> i32 {
 
 /// The code a shell reports for how a step ended.
 fn code_of(ended: &Ended) -> i32 {
-    let Some(status) = ended.status else { return 1 };
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-    #[cfg(not(unix))]
-    let signal = None;
-    paddock_run::exit::describe_exit(status.code(), signal).0
+    paddock_run::exit::describe_status(ended.status).0
 }
 
 /// The command of `argv`. On Windows a bare name is looked up as the shell does it: `npm` is `npm.cmd`, which the system alone does not find.

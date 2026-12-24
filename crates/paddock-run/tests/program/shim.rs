@@ -22,8 +22,7 @@ const STAND_IN: &str = concat!(
     "#!/bin/sh\necho \"real-cargo $*\"\necho \"held=${DEVKIT_RUN_HELD:-none}\"\nif [ -n \"$WAIT_FLAG\" ]; then ",
     crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
     "; fi\n",
-    r#"if [ -n "$STAND_SLEEP" ]; then exec sleep "$STAND_SLEEP"; fi
-exit "${STAND_EXIT:-0}"
+    r#"exit "${STAND_EXIT:-0}"
 "#
 );
 
@@ -113,15 +112,6 @@ impl Rig {
             let _ = s.read_to_string(&mut e);
         }
         (st.code().unwrap_or(-1), o, e)
-    }
-
-    fn run_log(&self) -> String {
-        let dir = self.w.path("dev-targets/runs/front");
-        let mut all = String::new();
-        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            all.push_str(&std::fs::read_to_string(f.path()).unwrap_or_default());
-        }
-        all
     }
 }
 
@@ -254,86 +244,32 @@ fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
     );
     wait_until("H runs", || r.w.running() == 1);
     let marker = format!("run-1:{}", hold.pid());
-    let (code, o, err) = r.run(&["check"], &[("DEVKIT_RUN_HELD", &marker)]);
+    let env = [("DEVKIT_RUN_HELD", marker.as_str()), ("DEVKIT_RECORD", "1")];
+    let (code, o, err) = r.run(&["check"], &env);
     assert_eq!(code, 0, "{err}");
     assert!(o.contains("real-cargo check"), "{o}");
     assert!(
         o.contains(&format!("held={marker}")),
         "the marker passes through unchanged: {o}"
     );
-    assert_eq!(r.run_log(), "", "a nested run is part of its holder's run");
+    assert_eq!(
+        typed(&r),
+        [""; 0],
+        "a nested run is part of its holder's run"
+    );
     r.w.release();
-}
-
-#[test]
-fn each_run_is_one_line_in_the_run_log_without_its_arguments() {
-    let r = rig();
-    let (code, _, err) = r.run(
-        &["publish", "--token", "SECRET-VALUE"],
-        &[("STAND_EXIT", "3")],
-    );
-    assert_eq!(code, 3, "{err}");
-    let log = r.run_log();
-    assert_eq!(log.lines().count(), 1, "{log}");
-    assert!(
-        log.contains(" front tool=cargo project=proj start="),
-        "{log}"
-    );
-    assert!(
-        log.contains("exit=3") && log.contains("duration_ms="),
-        "{log}"
-    );
-    assert!(
-        !log.contains("SECRET") && !log.contains("publish"),
-        "the command line is not recorded (ER-27): {log}"
-    );
-}
-
-#[test]
-fn a_stalled_tool_is_reported_and_logged_and_not_ended_by_default() {
-    let r = rig();
-    let (code, _, err) = r.run(
-        &["slow"],
-        &[("DEVKIT_FRONT_STALL", "1"), ("STAND_SLEEP", "4")],
-    );
-    assert_eq!(code, 0, "observe-by-default never ends the tool: {err}");
-    assert!(
-        err.contains("may be stuck") && err.contains("not ending it"),
-        "{err}"
-    );
-    let log = r.run_log();
-    assert!(
-        log.contains("front-stall tool=cargo project=proj") && log.contains("ends=false"),
-        "{log}"
-    );
-    assert!(log.contains("exit=0"), "{log}");
-}
-
-#[test]
-fn a_stalled_tool_is_ended_only_when_the_action_says_so() {
-    let r = rig();
-    let (code, _, err) = r.run(
-        &["slow"],
-        &[
-            ("DEVKIT_FRONT_STALL", "1"),
-            ("DEVKIT_FRONT_STALL_ACTION", "end"),
-            ("STAND_SLEEP", "60"),
-        ],
-    );
-    assert_eq!(code, 81, "{err}");
-    assert!(r.run_log().contains("ends=true"), "{}", r.run_log());
 }
 
 #[test]
 fn a_project_marker_or_the_switch_runs_the_tool_with_no_record() {
     let r = rig();
-    let (code, o, err) = r.run(&["a"], &[("DEVKIT_FRONT", "off")]);
+    let (code, o, err) = r.run(&["a"], &[("DEVKIT_FRONT", "off"), ("DEVKIT_RECORD", "1")]);
     assert_eq!((code, o.contains("held=none")), (0, true), "{err}\n{o}");
     // The marker in the project folder.
     std::fs::write(r.proj.join(".devkit-front-off"), "").unwrap();
-    let (code, _, err) = r.run(&["b"], &[]);
+    let (code, _, err) = r.run(&["b"], &[("DEVKIT_RECORD", "1")]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(r.run_log(), "");
+    assert_eq!(typed(&r), [""; 0]);
 }
 
 #[test]
@@ -419,6 +355,177 @@ fn a_pruned_half_written_or_older_front_does_not_stand_in_the_tools_way() {
     );
 }
 
+/// Nothing that keeps the record from being made reaches the typed command: it starts, and its own exit code comes back.
+#[test]
+fn a_record_that_cannot_be_made_costs_the_command_nothing() {
+    let r = rig();
+    // A file that is opened and never answers, as on a disk that is gone: the open waits for the other side, which never comes.
+    let never_answers = |at: &Path| {
+        let made = paddock_proc::command("mkfifo").arg(at).status();
+        assert!(made.unwrap().success());
+    };
+    let log = r.w.path("silent");
+    never_answers(&log);
+    let own_settings = r.shims.join(paddock_run::front::settings::FILE);
+    let build = |env: &[(&str, &str)]| {
+        let (code, out, err) = r.run(&["build"], env);
+        assert_eq!(code, 7, "{env:?}: {err}");
+        assert!(out.contains("real-cargo build"), "{env:?}: {out}");
+        assert_eq!(err, "", "who reads the errors finds only the command's");
+    };
+    let on = [("DEVKIT_RECORD", "1"), ("STAND_EXIT", "7")];
+    let log = [on[0], on[1], ("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
+    build(&log);
+    let settings = std::fs::read(&own_settings).unwrap();
+    std::fs::remove_file(&own_settings).unwrap();
+    never_answers(&own_settings);
+    build(&on);
+    std::fs::remove_file(&own_settings).unwrap();
+    std::fs::write(&own_settings, settings).unwrap();
+}
+
+/// A full disk: every write of the front fails, and only of the front (the tool prints into a pipe).
+#[test]
+fn a_full_disk_costs_the_command_its_record_only() {
+    let r = rig();
+    let build = |before: &str| {
+        let mut c = TestCommand::new("/bin/sh");
+        base_env(&mut c, &r.w);
+        c.current_dir(&r.proj)
+            .env("PATH", r.path_var())
+            .env("DEVKIT_RECORD", "1")
+            .env("STAND_EXIT", "7")
+            .args(["-c", &format!("{before}exec cargo build")]);
+        let done = c.output().unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(done.status.code(), Some(7), "{out}");
+        assert!(out.contains("real-cargo build"), "{out}");
+        let files = crate::capture::below(&r.w.path("dev-targets/runs"));
+        files.iter().any(|(_, text)| text.contains("\"run-end\""))
+    };
+    assert!(!build("trap '' XFSZ; ulimit -f 0; "), "the disk was full");
+    // The control: the same call is on record when the disk takes it.
+    assert!(build(""));
+}
+
+/// Told to stop, the tool gets the signal and its time to clean up, as under `run`.
+#[test]
+fn a_stopped_front_passes_the_signal_on_and_the_tool_cleans_up() {
+    let r = rig();
+    let cleaned = r.w.path("cleaned");
+    exe(
+        &r.w.path("real/cargo"),
+        "#!/bin/sh\ntrap 'echo done > \"$CLEANED\"; exit 0' TERM\necho ready\nwhile [ -d \"${CLEANED%/*}\" ]; do sleep 0.05; done\n",
+    );
+    let mut g = r.start(&["build"], &[("CLEANED", cleaned.to_str().unwrap())]);
+    let mut ready = [0u8; 6];
+    let out = g.child.stdout.as_mut().unwrap();
+    out.read_exact(&mut ready).unwrap();
+    assert!(paddock_proc::ask(
+        paddock_proc::ProcessId::of(g.pid()).unwrap()
+    ));
+    assert_eq!(g.finish().code(), Some(143));
+    assert!(cleaned.exists(), "it was ended before it could clean up");
+}
+
+/// A front that is killed takes the tool with it, as `run` does: nobody waits for that tool any more.
+#[test]
+fn a_front_that_is_killed_leaves_no_tool_behind() {
+    let r = rig();
+    let pidfile = r.w.path("tool.pid");
+    exe(
+        &r.w.path("real/cargo"),
+        concat!(
+            "#!/bin/sh\necho $$ > \"$PIDFILE\"\n",
+            crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
+            "\n"
+        ),
+    );
+    let flag = r.w.flag();
+    let env = [
+        ("WAIT_FLAG", flag.to_str().unwrap()),
+        ("PIDFILE", pidfile.to_str().unwrap()),
+    ];
+    let mut g = r.start(&["build"], &env);
+    let tool = paddock_testkit_start::recorded::read_pid_file(&pidfile, "the tool");
+    let tool = tool.expect_running("the tool");
+    let _ = paddock_proc::end(paddock_proc::ProcessId::of(g.pid()).unwrap());
+    assert_eq!(g.finish().code(), None, "it was killed");
+    wait_until("the tool ends too", || tool.has_ended());
+}
+
+/// At a terminal a Ctrl-C reaches the tool directly, and what it means is the tool's to say: an editor under `git commit` goes on. A person
+/// there is told when the command is not on record (its log folder is a file here).
+#[test]
+fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
+    let r = rig();
+    exe(
+        &r.w.path("real/cargo"),
+        concat!(
+            "#!/bin/sh\ntrap 'echo heard' INT\n[ -t 0 ] && echo at a terminal\n",
+            crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
+            "\nexit 5\n"
+        ),
+    );
+    // `script` gives the command a terminal of its own and leaves with its exit code.
+    let cargo = r.shims.join("cargo");
+    let mut c = TestCommand::new("script");
+    base_env(&mut c, &r.w);
+    if cfg!(target_os = "linux") {
+        c.arg("-qec").arg(&cargo).arg("/dev/null");
+    } else {
+        c.args(["-q", "/dev/null"]).arg(&cargo);
+    }
+    let shown = r.w.path("shown");
+    let taken = r.w.path("taken");
+    std::fs::write(&taken, "").unwrap();
+    c.current_dir(&r.proj)
+        .env("PATH", r.path_var())
+        .env("WAIT_FLAG", r.w.flag())
+        .env("DEVKIT_RECORD", "1")
+        .env("DEVKIT_RUN_LOGS", &taken)
+        .stdin(Stdio::piped())
+        .stdout(std::fs::File::create(&shown).unwrap())
+        .stderr(Stdio::null());
+    let mut g = Guard {
+        child: Held::start(c),
+        label: "cargo at a terminal".into(),
+    };
+    let shows = |what: &str| std::fs::read_to_string(&shown).is_ok_and(|text| text.contains(what));
+    wait_until("the tool runs", || shows("at a terminal"));
+    let mut keys = g.child.stdin.take().unwrap();
+    keys.write_all(b"\x03").unwrap();
+    wait_until("the tool hears the key", || shows("heard"));
+    r.w.release();
+    assert_eq!(g.finish().code(), Some(5), "its own exit code");
+    assert!(shows(
+        "front: `cargo` ran as usual, but it is not on record"
+    ));
+}
+
+/// A helper that a tool leaves for later goes on, however the tool ended, as it does without the front.
+#[test]
+fn what_a_failed_tool_leaves_running_goes_on() {
+    let r = rig();
+    let (flag, after) = (r.w.flag(), r.w.path("after"));
+    exe(
+        &r.w.path("real/cargo"),
+        concat!(
+            "#!/bin/sh\n( ",
+            crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
+            "; echo on > \"$AFTER\" ) >/dev/null 2>&1 &\nexit 3\n"
+        ),
+    );
+    let env = [
+        ("WAIT_FLAG", flag.to_str().unwrap()),
+        ("AFTER", after.to_str().unwrap()),
+    ];
+    let (code, _, err) = r.run(&["build"], &env);
+    assert_eq!(code, 3, "{err}");
+    r.w.release();
+    wait_until("the helper goes on", || after.exists());
+}
+
 /// A front that cannot record (here: its log folder is a file) still runs the tool.
 #[test]
 fn a_front_that_cannot_record_runs_the_real_tool() {
@@ -434,7 +541,7 @@ fn a_front_that_cannot_record_runs_the_real_tool() {
 #[test]
 fn the_front_records_where_the_program_that_installed_it_looks() {
     let r = rig();
-    let mut c = r.command(&["build"], &[]);
+    let mut c = r.command(&["build"], &[("DEVKIT_RECORD", "1")]);
     c.env_remove("DEVKIT_RUN_LOGS").env_remove("DEVKIT_RUN_DIR");
     let out = c.output().unwrap();
     assert!(
@@ -442,11 +549,7 @@ fn the_front_records_where_the_program_that_installed_it_looks() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(
-        r.run_log().contains(" front tool=cargo "),
-        "{}",
-        r.run_log()
-    );
+    assert_eq!(typed(&r), ["cargo build"]);
 }
 
 /// git is a front like the others, and no step is opened around it: what a hook of it starts waits and is recorded as its own.
@@ -506,16 +609,20 @@ fn typed(r: &Rig) -> Vec<String> {
         .collect()
 }
 
-/// A typed command is on record with its masked line while it runs and afterwards, in the run log that `./dev runs` reads.
+/// A typed command is on record with its masked line and its exit code, in the run log that `./dev runs` reads.
 #[test]
 fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
     let r = rig();
     let secret = "planted-value-0001";
     // The secret also as an argument that crosses the last character the record keeps.
     let long = format!("{}{secret}", "x".repeat(985));
-    let env = [("DEVKIT_RECORD", "1"), ("PLANTED_TOKEN", secret)];
+    let env = [
+        ("DEVKIT_RECORD", "1"),
+        ("PLANTED_TOKEN", secret),
+        ("STAND_EXIT", "3"),
+    ];
     let (code, _, err) = r.run(&["publish", secret, &long], &env);
-    assert_eq!(code, 0, "{err}");
+    assert_eq!(code, 3, "{err}");
     let lines = typed(&r);
     let [line] = &lines[..] else {
         panic!("{lines:?}")
@@ -534,12 +641,13 @@ fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
         );
     }
     let runs = r.w.path("dev-targets/runs");
-    assert!(
-        everything
-            .iter()
-            .any(|(p, t)| p.starts_with(runs.join("cargo")) && t.contains("\"run-end\"")),
-        "{everything:?}"
-    );
+    let of_cargo = |p: &Path| p.starts_with(runs.join("cargo"));
+    let ends: Vec<_> = everything
+        .iter()
+        .filter(|(p, _)| of_cargo(p))
+        .filter_map(|(p, _)| paddock_run::capture::read_end_of(p))
+        .collect();
+    assert_eq!(ends.iter().map(|e| e.exit).collect::<Vec<_>>(), [3]);
 }
 
 /// Of git only the subcommand is kept.
@@ -565,19 +673,6 @@ fn of_git_only_the_subcommand_is_recorded() {
     for (path, text) in crate::capture::below(&r.w.path("dev-targets")) {
         assert!(!text.contains("not-for-any-record"), "{}", path.display());
     }
-}
-
-// ER-33: the control of the stall test above. The same rig sees the opposite, so its green result means something.
-#[test]
-fn control_with_the_detector_off_the_same_quiet_tool_is_not_reported() {
-    let r = rig();
-    let (code, _, err) = r.run(
-        &["slow"],
-        &[("DEVKIT_FRONT_STALL", "0"), ("STAND_SLEEP", "4")],
-    );
-    assert_eq!(code, 0, "{err}");
-    assert!(!err.contains("may be stuck"), "{err}");
-    assert!(!r.run_log().contains("front-stall"), "{}", r.run_log());
 }
 
 /// The shim sets no thread number and gives the held marker.
