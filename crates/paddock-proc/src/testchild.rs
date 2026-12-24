@@ -134,6 +134,8 @@ pub fn chains_end_whole(
     mut chain: impl FnMut(u32, &std::path::Path) -> crate::Supervised,
 ) -> usize {
     const LINKS: u32 = 900;
+    // In a container nobody else may reap the links, and they fill the process table.
+    crate::own::become_child_subreaper();
     let dir = tempfile::tempdir().unwrap();
     let mut start = |name: &str| {
         let file = dir.path().join(name);
@@ -148,9 +150,11 @@ pub fn chains_end_whole(
     for round in 0..rounds {
         let (mut step, closed, links) = start(&round.to_string());
         paddock_testkit::wait_for("the chain to run", || (links() > 1).then_some(()));
+        let group = step.group_leader().unwrap().pid();
         step.kill();
         let then = links();
         closed.join().unwrap().unwrap();
+        reap_group(group);
         let last = links();
         // One that wrote while it was ended.
         assert!(
@@ -161,11 +165,27 @@ pub fn chains_end_whole(
         cut += usize::from(last < u64::from(LINKS));
     }
     // Positive control: a chain that nobody ends gets to its last link.
-    let (_step, _, links) = start("control");
+    let (mut step, closed, links) = start("control");
     paddock_testkit::wait_for("the last link", || {
         (links() == u64::from(LINKS)).then_some(())
     });
+    let group = step.group_leader().unwrap().pid();
+    step.kill();
+    closed.join().unwrap().unwrap();
+    reap_group(group);
     cut
+}
+
+/// Linux: collects the ended orphans of the group `group`, which are this process's since it became their reaper.
+fn reap_group(group: u32) {
+    #[cfg(target_os = "linux")]
+    for id in crate::sys::group_pids(group).unwrap() {
+        if let Some(id) = crate::ProcessId::of(id) {
+            crate::own::reap_zombie(id);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _: u32 = group;
 }
 
 /// The payload of the lines a child printed.
