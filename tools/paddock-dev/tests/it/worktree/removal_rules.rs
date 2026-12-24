@@ -1110,6 +1110,30 @@ fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A link inside a folder that goes is deleted as a link, and an empty folder that takes the name while the delete runs is not ours.
+#[cfg(unix)]
+#[test]
+fn a_link_inside_goes_as_a_link_and_an_empty_folder_put_there_stays() {
+    for swap in [false, true] {
+        let mut s = subject("recorded");
+        let precious = s.fx.root.join("precious");
+        std::fs::create_dir(&precious).unwrap();
+        std::fs::write(precious.join("thesis.md"), "the only one\n").unwrap();
+        std::os::unix::fs::symlink(&precious, s.path.join("link")).unwrap();
+        age_tree(&s.path, long_ago());
+        if swap {
+            s.during = |s| {
+                std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
+                std::fs::create_dir(&s.path).unwrap();
+            };
+        }
+        let got = s.remove();
+        assert_eq!(got.is_err(), swap, "{got:?}");
+        assert_eq!(s.path.is_dir(), swap, "{got:?}");
+        assert!(precious.join("thesis.md").is_file());
+    }
+}
+
 /// The same while the delete runs: it goes on in the folder it holds, never through the name.
 #[cfg(unix)]
 #[test]

@@ -48,9 +48,8 @@ impl Looked {
         self.folder.as_ref()
     }
 
-    /// Gives the folder the name `aside`, when it still stands at its path. Everything after goes on under that name.
+    /// Gives the folder the name `aside`; what turns out to be another one goes back. Everything after goes on under the new name.
     pub(super) fn set_aside(&mut self, aside: &Path) -> Result<(), Reason> {
-        self.still_there()?;
         std::fs::rename(&self.path, aside).map_err(|e| format!("it could not be set aside ({e}); nothing was removed"))?;
         let was = std::mem::replace(&mut self.path, aside.to_path_buf());
         if let Err(why) = self.still_there() {
@@ -243,5 +242,45 @@ impl Folder {
 
     pub(super) fn make(&self, name: &OsStr) -> io::Result<()> {
         std::fs::create_dir(self.path.join(name))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// A folder with a file, beside a link to it.
+    fn folder_and_link() -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("precious")).unwrap();
+        std::fs::write(d.path().join("precious/thesis.md"), "x").unwrap();
+        symlink(d.path().join("precious"), d.path().join("link")).unwrap();
+        let link = d.path().join("link");
+        (d, link)
+    }
+
+    /// The listing says "folder" and a link stands there a moment later: opening it is refused.
+    #[test]
+    fn a_link_is_never_opened_as_a_folder() {
+        let (d, link) = folder_and_link();
+        assert!(Folder::open(&link).is_err());
+        let top = Folder::open(d.path()).unwrap();
+        assert!(top.child(OsStr::new("link")).is_err());
+        assert!(top.child(OsStr::new("precious")).is_ok(), "control");
+        assert_eq!(top.what(OsStr::new("link")).unwrap(), Some(What::Other));
+    }
+
+    /// Another folder that took the name right before the rename goes back to it.
+    #[test]
+    fn what_is_set_aside_by_mistake_goes_back() {
+        let (d, _) = folder_and_link();
+        let (path, aside) = (d.path().join("build"), d.path().join("aside"));
+        std::fs::create_dir(&path).unwrap();
+        let mut looked = Looked::at(&path).unwrap();
+        std::fs::rename(&path, d.path().join("moved")).unwrap();
+        std::fs::rename(d.path().join("precious"), &path).unwrap();
+        assert!(looked.set_aside(&aside).is_err());
+        assert!(path.join("thesis.md").is_file() && !aside.exists());
     }
 }

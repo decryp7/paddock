@@ -297,6 +297,25 @@ mod tests {
         assert_eq!(held_reason(&gone, &Ok(Vec::new())), None);
     }
 
+    /// The folder that held the worktree is there and may not be looked into: that it does not show the worktree says nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_in_a_shut_folder_that_cannot_be_looked_at_is_held() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::denied::modes_bind() {
+            paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+        }
+        let d = tempfile::tempdir().unwrap();
+        let shut = d.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let mode = |m: u32| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let got = place(&shut.join("w"));
+        mode(0o700);
+        assert!(matches!(got, Place::Unknown(_)), "{got:?}");
+        assert_eq!(place(&shut.join("w")), Place::Gone, "control: open again, it says so");
+    }
+
     /// The answer Windows gives for a path through a file (CI run 11944), asked on every system.
     #[test]
     fn a_not_found_below_a_file_does_not_say_that_nothing_is_there() {
