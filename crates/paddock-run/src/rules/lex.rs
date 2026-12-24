@@ -31,8 +31,7 @@ const MAX_LEX_NEST: usize = 64;
 pub enum LexError {
     /// A quote, `$(`, backtick or `${` was never closed.
     Unterminated(&'static str),
-    /// The text is over `MAX_SOURCE`, or the scans for `((` ... `))` did more work than `MAX_ARITH_WORK` allows. The raw text gets
-    /// the text check.
+    /// The text is over `MAX_SOURCE`, or the scans for `((` ... `))` did more work than `MAX_ARITH_WORK` allows.
     TooLarge,
     /// More than `MAX_DEPTH` levels of nested shell text. No ordinary command has that; the hook denies it.
     TooDeep,

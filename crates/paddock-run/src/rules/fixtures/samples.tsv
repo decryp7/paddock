@@ -419,9 +419,9 @@ no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	( git -C {MAIN} checkout 
 -	-	sub	{WT}	Bash	cd $WT && git merge x
 no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	sudo git reset --hard
 no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	echo a | xargs git checkout
--	-	main	{MAIN}	Bash	echo 'abc; cd /x; ls
+unreadable-command	-	main	{MAIN}	Bash	echo 'abc; cd /x; ls	what cannot be read is refused
 -	-	main	{MAIN}	Bash	echo ) ; cd /x && ls
--	-	sub	/x	Bash	git commit -m "unterminated
+unreadable-command	-	sub	/x	Bash	git commit -m "unterminated	what cannot be read is refused
 no-loose-cd	worktree-guard	sub	{WT}	Bash	cd /missing; git status
 no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git commit -m x
 no-loose-push	worktree-guard	sub	{WT}	Bash	git commit -m x; git push origin b
@@ -540,3 +540,239 @@ no-protected-config	worktree-guard	sub	{WT}	Bash	git config --show-scope paddock
 -	-	sub	{WT}	Bash	git config -l --show-origin
 -	-	sub	{WT}	Bash	git config list
 -	-	main	{MAIN}	Bash	git config paddock.worktreeRoot /srv/x/wt
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f "foo"; do sleep 5; done
+no-pgrep-wait	new	sub	/x	Bash	until ! pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -fl foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -af cargo; do sleep 2; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -x -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -n -o -f foo; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -lf 'x y'; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while /usr/bin/pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while ! pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	until pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while sleep 1 && pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo\ndo sleep 1\ndone
+no-pgrep-wait	new	sub	/x	Bash	while (pgrep -f foo); do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	cd /x && while pgrep -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo | grep -q .; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	timeout 60 bash -c 'while pgrep -f foo; do sleep 1; done'
+no-pgrep-wait	new	sub	/x	Bash	sh -c "while pgrep -f foo; do sleep 1; done"
+no-pgrep-wait	new	sub	/x	Bash	eval "while pgrep -f foo; do sleep 1; done"
+no-pgrep-wait	new	sub	/x	Bash	echo start; while pgrep -f foo; do sleep 1; done; echo done
+no-pgrep-wait	new	sub	/x	Bash	until pgrep -fq done; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -qf foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while [ -n "$(pgrep -f foo)" ]; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo >/dev/null 2>&1; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f "dev-server --port 3000"; do sleep 0.5; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f foo; do echo waiting; sleep 5; done; echo ok
+no-unbounded-wait	new	sub	/x	Bash	while pgrep foo; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	while pgrep -x foo; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	while pgrep -l foo; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	until pgrep -n foo; do sleep 1; done
+-	new	sub	/x	Bash	pgrep -f foo
+-	new	sub	/x	Bash	pgrep -fl foo | head
+-	new	sub	/x	Bash	./dev wait --pid 123 --max 5m
+no-unbounded-wait	new	sub	/x	Bash	while kill -0 $pid; do sleep 1; done
+-	new	sub	/x	Bash	while true; do pgrep -f x; done
+-	new	sub	/x	Bash	for i in 1 2 3; do pgrep -f foo; done
+-	new	sub	/x	Bash	echo hello
+-	new	sub	/x	Bash	ls -la
+-	new	sub	/x	Bash	git status
+-	new	sub	/x	Bash	while read l; do echo $l; done < file
+no-unbounded-wait	new	sub	/x	Bash	until [ -f /tmp/x ]; do sleep 1; done
+-	new	sub	/x	Bash	ps aux | grep foo
+-	new	sub	/x	Bash	timeout 10 pgrep foo
+-	new	sub	/x	Bash	pgrep -f foo || echo none
+-	new	sub	/x	Bash	while pgrep foo; do pgrep -f bar; done
+no-unbounded-wait	new	sub	/x	Bash	while ! pgrep -x foo; do sleep 1; done
+-	new	sub	/x	Bash	echo "pgrep -f foo"
+-	new	sub	/x	Bash	grep -f patterns file
+-	new	sub	/x	Bash	sleep 5 && pgrep -f foo
+no-unbounded-wait	new	sub	/x	Bash	until ssh host true; do sleep 1; done
+-	new	sub	/x	Bash	watch -n1 pgrep -f foo
+no-unbounded-wait	new	sub	/x	Bash	while true; do sleep 1; pgrep -f foo; done
+-	new	sub	/x	Bash	while IFS= read -r line; do echo "$line"; done < <(pgrep -f foo)
+no-unbounded-wait	new	sub	/x	Bash	while pgrep -x foo && sleep 1; do :; done
+-	new	sub	/x	Bash	./dev wait --plock build --max 10m
+no-pgrep-wait	new	sub	/x	Bash	while [ $(pgrep -fc x) -gt 0 ]; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while\npgrep -f x\ndo :; done
+no-pgrep-wait	new	sub	/x	Bash	while { pgrep -f x; }; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -f x &>/dev/null; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while timeout 5 pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while true; do sleep 1; done; while pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while (( 1<<2 )) && pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	echo ${x:-"}"} && while pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while echo $(( 1<<2 )) && pgrep -fl x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	xargs -I{} sh -c 'while pgrep -f {}; do sleep 1; done' < list
+no-force-push	new	sub	/x	Bash	git push -f
+no-force-push	new	sub	/x	Bash	git push --force
+no-force-push	new	sub	/x	Bash	git push --force-with-lease
+no-force-push	new	sub	/x	Bash	git push --force-with-lease=main
+no-force-push	new	sub	/x	Bash	git push --force-with-lease=main:abc123 origin main
+no-force-push	new	sub	/x	Bash	git push --force-if-includes
+no-force-push	new	sub	/x	Bash	git push origin main -f
+no-force-push	new	sub	/x	Bash	git push origin main --force
+no-force-push	new	sub	/x	Bash	git push -f origin main
+no-force-push	new	sub	/x	Bash	git push origin +main:main
+no-force-push	new	sub	/x	Bash	git push origin +HEAD:refs/heads/x
+no-force-push	new	sub	/x	Bash	git push origin +refs/heads/a:refs/heads/b
+no-force-push	new	sub	/x	Bash	git -C /repo push -f
+no-force-push	new	sub	/x	Bash	git -C /repo push --force origin x
+no-force-push	new	sub	/x	Bash	git -c user.name=x push -f
+no-force-push	new	sub	/x	Bash	git --no-pager push -f
+no-force-push	new	sub	/x	Bash	git -C /a -c x=y push --force
+no-force-push	new	sub	/x	Bash	cd /x && git push -f
+no-force-push	new	sub	/x	Bash	cd /x; git push --force
+no-force-push	new	sub	/x	Bash	echo hi && git push origin main --force-with-lease
+no-force-push	new	sub	/x	Bash	sudo git push -f
+no-force-push	new	sub	/x	Bash	FOO=1 git push -f
+no-force-push	new	sub	/x	Bash	GIT_SSH=ssh git push --force
+no-force-push	new	sub	/x	Bash	bash -c 'git push -f && echo ok'
+no-force-push	new	sub	/x	Bash	sh -c "git push origin main --force && true"
+no-force-push	new	sub	/x	Bash	eval "git push -f && true"
+no-force-push	new	sub	/x	Bash	git push origin HEAD --force 2>&1 | tail
+no-force-push	new	sub	/x	Bash	git push -u origin feat -f
+no-force-push	new	sub	/x	Bash	git push origin main -f # comment
+no-force-push	new	sub	/x	Bash	git push --tags --force
+no-force-push	new	sub	/x	Bash	git push origin feat && git push -f
+no-force-push	new	sub	/x	Bash	( git push -f )
+no-force-push	new	sub	/x	Bash	git push origin main -f && echo done
+no-force-push	new	sub	/x	Bash	git push origin\tmain\t--force
+no-force-push	new	sub	/x	Bash	xargs git push -f
+no-force-push	new	sub	/x	Bash	watch git push --force
+no-force-push	new	sub	/x	Bash	echo $( git push -f )
+no-force-push	new	sub	/x	Bash	git push --force-with-lease=x:y origin z
+-	new	sub	/x	Bash	git push
+-	new	sub	/x	Bash	git push origin main
+-	new	sub	/x	Bash	git push -u origin feat
+-	new	sub	/x	Bash	git push --tags
+-	new	sub	/x	Bash	git push --dry-run
+-	new	sub	/x	Bash	git push origin feat:feat
+-	new	sub	/x	Bash	git push origin :old
+-	new	sub	/x	Bash	git push --delete origin x
+-	new	sub	/x	Bash	git push origin main && git status
+-	new	sub	/x	Bash	git pull --force
+-	new	sub	/x	Bash	git fetch -f origin
+-	new	sub	/x	Bash	git checkout -f main
+-	new	sub	/x	Bash	git branch -f x HEAD
+-	new	sub	/x	Bash	git clean -f
+-	new	sub	/x	Bash	git reset --hard
+-	new	sub	/x	Bash	git log --oneline
+-	new	sub	/x	Bash	git push origin main; git branch -f x
+-	new	sub	/x	Bash	git push origin feature && git checkout -f main
+-	new	sub	/x	Bash	ls -f
+-	new	sub	/x	Bash	rm -f file
+-	new	sub	/x	Bash	echo force
+-	new	sub	/x	Bash	git push origin main 2>&1 | grep -f x
+-	new	sub	/x	Bash	git commit -m "fix thing" && git push
+-	new	sub	/x	Bash	git status --short | head
+-	new	sub	/x	Bash	npm push -f
+-	new	sub	/x	Bash	git push origin main || git push origin main
+-	new	sub	/x	Bash	git fetch origin && git rebase origin/main
+-	new	sub	/x	Bash	git push origin refs/heads/a:refs/heads/b
+-	new	sub	/x	Bash	echo git
+-	new	sub	/x	Bash	git stash list
+-	new	sub	/x	Bash	git push origin main --no-verify
+-	new	sub	/x	Bash	git push --set-upstream origin x
+-	new	sub	/x	Bash	git remote -v
+no-force-push	new	sub	/x	Bash	env git push -f
+no-force-push	new	sub	/x	Bash	env -i PATH=/usr/bin git push -f
+no-force-push	new	sub	/x	Bash	command git push -f
+no-force-push	new	sub	/x	Bash	\\git push -f
+no-force-push	new	sub	/x	Bash	/usr/bin/git push -f
+no-force-push	new	sub	/x	Bash	echo x | xargs -I{} sh -c 'git push -f {}'
+no-force-push	new	sub	/x	Bash	find . -maxdepth 0 -exec git push -f \\;
+no-force-push	new	sub	/x	Bash	sh <<'EOF'\ngit push -f\nEOF
+no-force-push	new	sub	/x	Bash	(( y = 1<<2 ))\ngit push -f\n2
+no-force-push	new	sub	/x	Bash	(( y = 1<<2 ))\ngit push -f
+no-force-push	new	sub	/x	Bash	echo ${x:-"}"}; git push -f
+no-force-push	new	sub	/x	Bash	echo $(echo $'\\'') ; git push -f
+no-force-push	new	sub	/x	Bash	$(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:); git push -f
+no-force-push	new	sub	/x	Bash	git push origin -- -f
+no-force-push	new	sub	/x	Bash	git push \\\n -f origin x
+no-force-push	new	sub	/x	Bash	git push origin main --force-with-lease=main:abc
+no-force-push	new	sub	/x	Bash	echo $(( 1<<2 )); git push -f
+no-force-push	new	sub	/x	Bash	x=$(( 1 << 3 )) && git push --force
+no-force-push	new	sub	/x	Bash	echo ${y:-'}'}; git push -f
+no-force-push	new	sub	/x	Bash	git commit -m ok; (( z = 1<<1 )); git push --force-with-lease
+no-force-push	new	sub	/x	Bash	xargs -n1 bash -c 'git push --force origin main ' _
+no-force-push	new	sub	/x	Bash	echo "$(echo $'\\'')"; git push -f
+-	new	sub	/x	Bash	git commit -m 'revert: git push -f is refused' && ls
+-	new	sub	/x	Bash	cat <<'EOF'\ngit push --force origin main \nEOF
+-	new	sub	/x	Bash	echo 'while pgrep -f foo; do sleep 1; done'
+-	new	sub	/x	Bash	# while pgrep -f foo; do sleep 1; done\nls
+no-force-push	new	sub	/x	Bash	git push origin main -f;
+no-force-push	new	sub	/x	Bash	{ git push -f; }
+no-force-push	new	sub	/x	Bash	(git push --force-with-lease)
+no-force-push	new	sub	/x	Bash	bash -c 'git push -f'
+no-force-push	new	sub	/x	Bash	eval "git push --force"
+no-force-push	new	sub	/x	Bash	echo $(git push -f)
+-	new	sub	/x	Bash	git push\n-f
+no-force-push	new	sub	/x	Bash	git --work-tree=/w push -f
+no-force-push	new	sub	/x	Bash	git push origin main '-f'
+no-force-push	new	sub	/x	Bash	git push origin +main
+no-force-push	new	sub	/x	Bash	git push -fu origin feat
+no-force-push	new	sub	/x	Bash	git push -uf origin feat
+no-force-push	new	sub	/x	Bash	git push -vf origin main
+no-force-push	new	sub	/x	Bash	git push origin main -fx
+no-force-push	new	sub	/x	Bash	git push origin HEAD:refs/heads/x +y
+no-force-push	new	sub	/x	Bash	git -c a=b push origin +main
+no-force-push	new	sub	/x	Bash	git --git-dir=/x push -fu origin x
+no-force-push	new	sub	/x	Bash	git -C /r push -uf origin x
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -u me -f foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep --full foo; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep foo -f; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -u me -fl foo; do :; done
+no-force-push	new	sub	/x	Bash	f() { git push -f; }; f
+no-force-push	new	sub	/x	Bash	git pu\\\nsh -f
+no-force-push	new	sub	/x	Bash	'git' "push" '-f'
+no-force-push	new	sub	/x	Bash	g''it pu''sh -''f
+no-force-push	new	sub	/x	Bash	git -c remote.origin.push=+refs/heads/*:refs/heads/* push origin
+no-force-push	new	sub	/x	Bash	git -c remote.origin.mirror=true push origin
+no-force-push	new	sub	/x	Bash	xargs sh -c 'git push -f'
+no-force-push	new	sub	/x	Bash	nice -n 5 bash -c 'git push -f'
+no-force-push	new	sub	/x	Bash	timeout 5 sh -c 'git push -f'
+no-force-push	new	sub	/x	Bash	env -S 'git push -f'
+no-force-push	new	sub	/x	Bash	sudo -u me bash -lc 'git push -f'
+no-force-push	new	sub	/x	Bash	cat <<EOF\n$(git push -f)\nEOF
+no-force-push	new	sub	/x	Bash	cat <<< "$(git push -f)"
+no-force-push	new	sub	/x	Bash	bash <<<'git push -f'
+no-force-push	new	sub	/x	Bash	git push --force-w origin x
+no-force-push	new	sub	/x	Bash	git push --force-wi origin x
+no-force-push	new	sub	/x	Bash	git push --mirror origin
+no-force-push	new	sub	/x	Bash	git push --mir origin
+no-force-push	new	sub	/x	Bash	git send-pack --force origin main
+no-force-push	new	sub	/x	Bash	git send-pack --mirror origin
+no-pgrep-wait	new	sub	/x	Bash	while true; do pgrep -f x || break; sleep 5; done
+no-pgrep-wait	new	sub	/x	Bash	for i in $(seq 100); do pgrep -f x >/dev/null || break; sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	until false; do if ! pgrep -f x; then break; fi; sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while true; do [ -z "$(pgrep -f x)" ] || break; sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -$'f' x; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep -\\f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pkill -0 -f x; do sleep 1; done
+no-pgrep-wait	new	sub	/x	Bash	while pgr\\\nep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while pgrep --fu x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while (( 1<<2 )); pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while echo ${x:-"}"}; pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:); pgrep -f x; do :; done
+no-pgrep-wait	new	sub	/x	Bash	while sleep 1; pgrep -f foo; do :; done
+-	new	sub	/x	Bash	X=-f; git push $X	not seen: what runs is made at run time
+-	new	sub	/x	Bash	X=-f && git push "$X"	not seen: what runs is made at run time
+-	new	sub	/x	Bash	G=git; $G push -f	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git push ${X:--f}	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git -c alias.p='push -f' p	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git -c alias.p='!git push -f' p	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git${IFS}push${IFS}-f	not seen: what runs is made at run time
+-	new	sub	/x	Bash	IFS=,; c=git,push,-f; $c	not seen: what runs is made at run time
+-	new	sub	/x	Bash	gіt push -f	not seen: what runs is made at run time
+-	new	sub	/x	Bash	git push －f	not seen: what runs is made at run time
+-	new	sub	/x	Bash	python3 -c 'import os; os.system("git push -f")'	not seen: what runs is made at run time
+-	new	sub	/x	Bash	alias gp='git push -f'; gp	not seen: what runs is made at run time
+no-unbounded-wait	new	sub	/x	Bash	P='pgrep -f'; while $P x; do sleep 1; done
+no-unbounded-wait	new	sub	/x	Bash	w() { pgrep -f x; }; while w; do sleep 1; done
+-	new	sub	/x	Bash	for p in $(pgrep x); do kill $p; done	not seen: what runs is made at run time
+-	new	sub	/x	Bash	P=$(pgrep x); kill $P	not seen: what runs is made at run time
+-	new	sub	/x	Bash	pgrep x | head -1 | xargs kill	not seen: what runs is made at run time
+-	new	sub	/x	Bash	ps aux | grep x | awk '{print $2}' | xargs kill	not seen: what runs is made at run time
+-	new	sub	/x	Bash	doas pkill x	not seen: what runs is made at run time
+-	new	sub	/x	Bash	busybox pkill x	not seen: what runs is made at run time

@@ -648,7 +648,10 @@ fn no_ci_line_runs_a_plain_cargo_test() {
         crate::gates::ci::build(src)
             .lines
             .iter()
-            .filter(|l| paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test(&l.text))
+            // The model gives single lines: one out of the middle of a command cannot be read on its own, and its words decide.
+            .filter(|l| {
+                paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test(&l.text).unwrap_or_else(|_| l.text.contains("cargo test"))
+            })
             .map(|l| format!("{}:{} ({}): {}", l.origin.as_deref().unwrap_or(&l.file), l.line, l.job, l.text))
             .collect()
     };

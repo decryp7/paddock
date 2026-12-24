@@ -16,7 +16,7 @@ fn repo_root() -> PathBuf {
 /// plain `cargo test` line, which it refuses.
 #[test]
 fn every_regenerate_command_of_the_registry_passes_the_guard_hook() {
-    use paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test;
+    let runs_plain_cargo_test = |line: &str| paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test(line).unwrap();
     let reg = Registry::parse(&fs::read_to_string(repo_root().join("docs/generators.toml")).unwrap())
         .unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let blocked: Vec<String> = reg

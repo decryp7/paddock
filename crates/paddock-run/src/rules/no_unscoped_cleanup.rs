@@ -7,7 +7,7 @@
 //! `-f` or `--filter` (also `--filter=`), and `git worktree remove --force`/`-f` inside a loop or under `xargs` (the 2026-11-10 shape). The next step is named in the refusal: `./dev worktree clean`
 //! for worktrees, a container's own name or label for containers. The same patterns in committed code are conformance check C115
 //! (this folder is outside its scan, since the rule names the patterns to refuse them). Like the other rules it answers every caller
-//! and reads commands, not text; a command the lexer cannot read gets the text check ([`Rule::legacy`]).
+//! and reads commands, not text.
 
 use crate::rules::Rule;
 use crate::rules::decision::Denial;
@@ -221,24 +221,6 @@ impl Rule for NoUnscopedCleanup {
         }
         None
     }
-
-    fn legacy(&self, text: &str) -> Option<Denial> {
-        static PATTERNS: OnceLock<Option<(Regex, Regex, Regex)>> = OnceLock::new();
-        let (worktree, docker, dry) = PATTERNS
-            .get_or_init(|| {
-                Some((
-                    // The whole command that holds the prune, so a dry-run flag counts only when it is this command's.
-                    Regex::new(r"\bgit\b[^;&|\n]*\bworktree\s+prune\b[^;&|\n]*").ok()?,
-                    Regex::new(r"\b(?:docker|podman)\s+(?:system|container|volume|image|network|builder|buildx)\s+prune\b").ok()?,
-                    Regex::new(r"(?:^|\s)(?:-n|--dry-run)\b").ok()?,
-                ))
-            })
-            .as_ref()?;
-        if worktree.find_iter(text).any(|m| !dry.is_match(m.as_str())) {
-            return Some(self.denial(WORKTREE_REASON));
-        }
-        docker.is_match(text).then(|| self.denial(DOCKER_REASON))
-    }
 }
 
 #[cfg(test)]
@@ -330,39 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn a_command_the_lexer_cannot_read_gets_the_text_check() {
-        let legacy = |t: &str| NoUnscopedCleanup.legacy(t).is_some();
-        assert!(legacy("echo 'x; git worktree prune"));
-        assert!(legacy("docker system prune -f # '"));
-        assert!(!legacy("git worktree prune --dry-run # '"));
-        assert!(!legacy("git worktree list # '"));
-    }
-
-    #[test]
-    fn decide_refuses_it_end_to_end_with_the_rule_id() {
-        let call = ToolCall::parse(
-            r#"{"tool_name":"Bash","tool_input":{"command":"git worktree prune"}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            crate::rules::decide(&call, &[]).denial.map(|d| d.rule),
-            Some("no-unscoped-cleanup")
-        );
-        let ok =
-            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"git worktree list"}}"#)
-                .unwrap();
-        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
-        let unread = ToolCall::parse(
-            r#"{"tool_name":"Bash","tool_input":{"command":"git worktree prune; echo 'x"}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            crate::rules::decide(&unread, &[]).denial.map(|d| d.rule),
-            Some("no-unscoped-cleanup")
-        );
-    }
-
-    #[test]
     fn it_agrees_with_the_shared_corpus_that_conformance_check_c115_reads_too() {
         let corpus = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -385,31 +334,6 @@ mod tests {
             assert_eq!(verdict(cmd).is_some(), expect == "deny", "{expect}: {cmd}");
         }
         assert!(rows >= 30, "only {rows} rows read");
-    }
-
-    #[test]
-    fn a_dry_run_is_allowed_in_the_text_check_too() {
-        assert!(
-            NoUnscopedCleanup
-                .legacy("echo 'x; git worktree prune -n")
-                .is_none()
-        );
-        // an `-n` or `--dry-run` of another command is no dry run of the prune
-        assert!(
-            NoUnscopedCleanup
-                .legacy("echo 'x; git worktree prune; ls -n")
-                .is_some()
-        );
-        assert!(
-            NoUnscopedCleanup
-                .legacy("git worktree prune; git clean --dry-run # '")
-                .is_some()
-        );
-        assert!(
-            NoUnscopedCleanup
-                .legacy("git worktree prune --dry-run; echo '")
-                .is_none()
-        );
     }
 
     #[test]

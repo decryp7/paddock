@@ -3,117 +3,54 @@
 //! The answer is Claude Code's documented one: nothing on standard output allows, a `hookSpecificOutput` object with
 //! `permissionDecision: "deny"` refuses and gives the reason to the agent.
 //!
-//! Input that is not JSON, or has no `tool_input`, is allowed; one line on standard error names the cause (never the command text). An
-//! input over 8 MiB gets the text check on the bytes read. Every refusal also writes one line to standard error naming the rule.
+//! Input that cannot be read (no JSON, no `tool_input`, over 8 MiB) is refused too: what is not known is not allowed. Every refusal also
+//! writes one line to standard error with the rule and the cause, never the command.
 
+use super::decision::Denial;
 use super::file::DataRule;
 use super::input::ToolCall;
-use super::{decide, refuse_text};
+use super::{UNREADABLE, decide};
 use std::io::{Read, Write};
 
-/// The most standard input read: a tool call larger than this is not read further and passes with a log line.
+/// The most standard input read.
 pub const MAX_INPUT: u64 = 8 << 20;
 
-/// The text of a JSON string's escapes (`\n`, `\t`, `\"`, `\\`) decoded, in one pass, for the text check of an input too large to
-/// parse as JSON. Other escapes stay as they are.
-fn unescape_json(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('"') => out.push('"'),
-            Some('\\') => out.push('\\'),
-            Some('/') => out.push('/'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
-}
-
-/// Reads the call from `stdin`, writes the decision to `out` and log lines to `err`. Returns the exit
-/// code, always 0: a refusal is the JSON, not the code (exit 2 would make Claude Code treat it as a blocking error).
+/// Reads the call from `stdin`, writes the decision to `out` and why it was refused to `err`. Returns the exit code, always 0: a refusal is
+/// the JSON, not the code.
 pub fn pre_tool_use(
     stdin: &mut dyn Read,
     out: &mut dyn Write,
     err: &mut dyn Write,
     project: &[DataRule],
 ) -> i32 {
-    let mut text = String::new();
-    let mut raw = Vec::new();
-    if let Err(e) = stdin.take(MAX_INPUT + 1).read_to_end(&mut raw) {
-        let _ = writeln!(
-            err,
-            "command rules: allowed, standard input could not be read ({})",
-            e.kind()
-        );
-        return 0;
-    }
-    if raw.len() as u64 > MAX_INPUT {
-        // Too large to parse as JSON: the old text patterns (linear) run on the bytes read, escapes decoded.
-        let text = unescape_json(&String::from_utf8_lossy(&raw));
-        match refuse_text(&text, project) {
-            Some(denial) => {
-                let _ = writeln!(
-                    err,
-                    "command rules: denied by {}, by the text check because the input is larger than {MAX_INPUT} bytes",
-                    denial.rule
-                );
-                let _ = writeln!(out, "{}", denial.json());
-            }
-            None => {
-                let _ = writeln!(
-                    err,
-                    "command rules: allowed, the input is larger than {MAX_INPUT} bytes"
-                );
-            }
-        }
-        return 0;
-    }
-    text.push_str(&String::from_utf8_lossy(&raw));
-    let call = match ToolCall::parse(&text) {
-        Ok(c) => c,
-        Err(why) => {
-            let _ = writeln!(err, "command rules: allowed, malformed input ({why})");
-            return 0;
-        }
+    let denial = match read(stdin) {
+        Ok(call) => decide(&call, project),
+        Err(why) => Some(Denial {
+            rule: UNREADABLE,
+            reason: format!(
+                "The hook could not read this call ({why}), so no rule could judge it. Try it once more; if it comes back, stop and tell the \
+                 user what stands here."
+            ),
+        }),
     };
-    let outcome = decide(&call, project);
-    match (outcome.denial, outcome.unread) {
-        (None, None) => {}
-        (None, Some(why)) => {
-            let _ = writeln!(
-                err,
-                "command rules: allowed, the command could not be read ({why})"
-            );
-        }
-        (Some(denial), unread) => {
-            let how = match unread {
-                Some(why) if denial.rule != "command-too-complex" => {
-                    format!(", by the text check because the command could not be read ({why})")
-                }
-                Some(_) => String::new(),
-                None => String::new(),
-            };
-            let _ = writeln!(
-                err,
-                "command rules: denied by {} ({}){how}",
-                denial.rule, call.tool_name
-            );
-            let _ = writeln!(out, "{}", denial.json());
-        }
+    if let Some(denial) = denial {
+        let _ = writeln!(err, "command rules: refused by {}", denial.rule);
+        let _ = writeln!(out, "{}", denial.json());
     }
     0
+}
+
+/// The call on `stdin`, or why there is none; the cause never holds the input.
+fn read(stdin: &mut dyn Read) -> Result<ToolCall, String> {
+    let mut raw = Vec::new();
+    stdin
+        .take(MAX_INPUT + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("standard input: {}", e.kind()))?;
+    if raw.len() as u64 > MAX_INPUT {
+        return Err(format!("it is larger than {} MiB", MAX_INPUT >> 20));
+    }
+    ToolCall::parse(&String::from_utf8_lossy(&raw))
 }
 
 #[cfg(test)]
@@ -131,69 +68,39 @@ mod tests {
         )
     }
 
-    #[test]
-    fn malformed_input_is_allowed_with_one_log_line_that_does_not_echo_it() {
-        for bad in [
-            "",
-            "garbage SECRET-TEXT",
-            "[1]",
-            "{}",
-            r#"{"tool_name":"Bash"}"#,
-            r#"{"tool_name":"Bash","tool_input":5}"#,
-        ] {
-            let (code, out, err) = run(bad.as_bytes());
-            assert_eq!((code, out.as_str()), (0, ""), "{bad}");
-            assert_eq!(err.lines().count(), 1, "{bad}");
-            assert!(
-                err.starts_with("command rules: allowed, malformed input"),
-                "{err}"
-            );
-            assert!(!err.contains("SECRET"), "{err}");
-        }
+    fn refused(stdin: &[u8]) -> String {
+        let (code, out, err) = run(stdin);
+        assert_eq!(code, 0);
+        assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(!format!("{out}{err}").contains("SECRET"), "{out}{err}");
+        out
     }
 
     #[test]
-    fn invalid_utf8_input_is_allowed() {
-        let (code, out, err) = run(&[0xff, 0xfe, b'{']);
-        assert_eq!((code, out.as_str()), (0, ""));
-        assert!(err.contains("malformed input"));
-    }
-
-    #[test]
-    fn input_over_the_limit_is_allowed_with_a_log_line() {
+    fn a_call_that_cannot_be_read_is_refused_and_not_repeated() {
         let big = vec![b' '; MAX_INPUT as usize + 1];
-        let (code, out, err) = run(&big);
-        assert_eq!((code, out.as_str()), (0, ""));
-        assert!(err.contains("larger than"), "{err}");
-    }
-
-    #[test]
-    fn a_failing_stdin_is_allowed() {
+        for bad in [
+            &b""[..],
+            b"garbage SECRET-TEXT",
+            b"[1]",
+            b"{}",
+            br#"{"tool_name":"Bash"}"#,
+            br#"{"tool_name":"Bash","tool_input":5}"#,
+            &[0xff, 0xfe, b'{'],
+            &big,
+        ] {
+            assert!(refused(bad).contains("could not read this call"));
+        }
         struct Broken;
         impl Read for Broken {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
                 Err(std::io::Error::other("boom"))
             }
         }
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(pre_tool_use(&mut Broken, &mut out, &mut err, &[]), 0);
-        assert!(out.is_empty());
-        assert!(
-            String::from_utf8(err)
-                .unwrap()
-                .contains("could not be read")
-        );
-    }
-
-    #[test]
-    fn a_command_that_cannot_be_read_is_allowed_with_a_log_line() {
-        let (code, out, err) =
-            run(br#"{"tool_name":"Bash","tool_input":{"command":"echo 'unclosed"}}"#);
-        assert_eq!((code, out.as_str()), (0, ""));
-        assert!(
-            err.contains("could not be read") && !err.contains("echo"),
-            "{err}"
-        );
+        let mut out = Vec::new();
+        pre_tool_use(&mut Broken, &mut out, &mut Vec::new(), &[]);
+        assert!(!out.is_empty());
     }
 
     #[test]
@@ -211,101 +118,23 @@ mod tests {
         }
     }
 
-    fn denies_in(cmd: &str) -> (i32, String, String) {
-        let input =
-            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string();
-        run(input.as_bytes())
-    }
-
     #[test]
-    fn a_command_the_lexer_cannot_read_is_checked_as_text_before_it_is_allowed() {
-        let (code, out, err) = denies_in("echo 'unclosed; git push -f");
-        assert_eq!(code, 0);
-        assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
-        assert!(
-            err.contains("denied by no-force-push")
-                && err.contains("text check")
-                && !err.contains("echo"),
-            "{err}"
-        );
-        let (_, out, err) = denies_in("echo 'unclosed; while pgrep -f x; do sleep 1; done");
-        assert!(
-            out.contains("no-pgrep-wait") || out.contains("pgrep -f"),
-            "{out}"
-        );
-        assert!(err.contains("denied by no-pgrep-wait"));
-        // harmless unreadable text is still allowed, with the log line
-        let (code, out, err) = denies_in("echo 'unclosed; git push origin main");
-        assert_eq!((code, out.as_str()), (0, ""));
-        assert!(err.contains("could not be read"), "{err}");
-    }
-
-    #[test]
-    fn exhausting_a_limit_falls_back_to_the_text_check_too() {
-        // the arithmetic scan's work limit (`TooLarge`) takes the text path, as the size limit does
-        let parens = "(".repeat(MAX_SOURCE - 20);
-        let (_, out, err) = denies_in(&format!("{parens}\ngit push -f"));
-        assert!(out.contains("deny") && err.contains("text check"), "{err}");
-        let big = format!("{}; git push -f", "x".repeat(MAX_SOURCE + 10));
-        let (_, out, err) = denies_in(&big);
-        assert!(out.contains("deny") && err.contains("text check"), "{err}");
-        let (_, out, _) = denies_in(&format!(
-            "{}; git push origin main",
-            "x".repeat(MAX_SOURCE + 10)
-        ));
-        assert_eq!(out, "");
-    }
-
-    #[test]
-    fn nesting_no_command_has_is_denied_by_the_limit_rule() {
+    fn a_command_that_cannot_be_read_is_refused_with_the_way_out() {
         let eval17 = format!("{}ls", "eval ".repeat(17));
         let sub17 = format!("echo {}:{}", "$(".repeat(17), ")".repeat(17));
-        let many = format!("echo {}", vec!["$(:)"; 10_001].join(" "));
-        for cmd in [eval17, sub17, many] {
-            let (code, out, err) = denies_in(&cmd);
-            assert_eq!(code, 0);
-            assert!(
-                out.contains("\"permissionDecision\":\"deny\"") && out.contains("nests shell text"),
-                "{out}"
-            );
-            assert!(
-                err.contains("denied by command-too-complex") && !err.contains("echo"),
-                "{err}"
-            );
+        for cmd in [
+            "echo 'unclosed SECRET".to_string(),
+            "x".repeat(MAX_SOURCE + 10),
+            "(".repeat(MAX_SOURCE - 20),
+            format!("echo {}", vec!["$(:)"; 10_001].join(" ")),
+            eval17,
+            sub17,
+        ] {
+            let call = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}});
+            let out = refused(call.to_string().as_bytes());
+            assert!(out.contains("write it into a file"), "{out}");
         }
-        // 16 levels are fine, and an unclosed quote still only gets the text check
-        let (_, out, _) = denies_in(&format!("{}ls", "eval ".repeat(16)));
-        assert_eq!(out, "");
-        let (_, out, err) = denies_in("echo 'unclosed");
-        assert_eq!(out, "");
-        assert!(err.contains("could not be read"));
-    }
-
-    #[test]
-    fn input_over_the_read_limit_gets_the_text_check_on_the_bytes_read() {
-        // Only the first MAX_INPUT bytes are read, so what is to be seen sits inside them and the rest makes the input too large.
-        let pad = "x".repeat(MAX_INPUT as usize - 1000);
-        let after = "y".repeat(2000);
-        let line = |tail: &str| {
-            format!(
-                r#"{{"tool_name":"Bash","tool_input":{{"command":"echo {pad}\n{tail}\n{after}"}}}}"#
-            )
-        };
-        let (code, out, err) = run(line("git push -f\\n").as_bytes());
-        assert_eq!(code, 0);
-        assert!(out.contains("deny"), "{}", &out[..out.len().min(200)]);
-        assert!(
-            err.contains("denied by no-force-push") && err.contains("text check"),
-            "{err}"
-        );
-        // a force push at the start of the oversized command is seen too
-        let head = format!(
-            r#"{{"tool_name":"Bash","tool_input":{{"command":"git push --force origin x; echo {pad}{after}"}}}}"#
-        );
-        assert!(run(head.as_bytes()).1.contains("deny"));
-        // harmless oversized input is allowed with the log line
-        let (code, out, err) = run(line("git status").as_bytes());
-        assert_eq!((code, out.as_str()), (0, ""));
-        assert!(err.contains("larger than"), "{err}");
+        let call = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": format!("{}ls", "eval ".repeat(16))}});
+        assert_eq!(run(call.to_string().as_bytes()).1, "", "16 levels are read");
     }
 }

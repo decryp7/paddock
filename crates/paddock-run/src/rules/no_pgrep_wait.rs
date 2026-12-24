@@ -11,8 +11,6 @@ use crate::rules::decision::Denial;
 use crate::rules::input::ToolCall;
 use crate::rules::lex::{Item, Script, Sep, Simple, basename};
 use crate::rules::loops::{Loop, loops};
-use regex::Regex;
-use std::sync::OnceLock;
 
 /// Refuses a wait loop that polls `pgrep -f` (it matches the loop's own command line and never ends).
 pub struct NoPgrepWait;
@@ -58,25 +56,6 @@ impl Rule for NoPgrepWait {
             .any(polls_the_loop)
             .then(|| self.denial())
     }
-
-    fn legacy(&self, text: &str) -> Option<Denial> {
-        legacy_pattern()
-            .is_some_and(|p| p.is_match(text))
-            .then(|| self.denial())
-    }
-}
-
-/// The shell hook's pattern, on text.
-fn legacy_pattern() -> Option<&'static Regex> {
-    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
-    PATTERN
-        .get_or_init(|| {
-            Regex::new(
-                r"(while|until)[^;]*pgrep[[:space:]]+(-[[:alnum:]]*[[:space:]]+)*-[[:alnum:]]*f",
-            )
-            .ok()
-        })
-        .as_ref()
 }
 
 const LEAVES: &[&str] = &["break", "exit", "return"];
@@ -335,26 +314,6 @@ mod tests {
             "while pgrep --f x; do :; done",
         ] {
             assert!(!denies(line), "{line}");
-        }
-    }
-
-    #[test]
-    fn the_text_fallback_decides_what_the_lexer_cannot_read() {
-        let legacy = |t: &str| NoPgrepWait.legacy(t).is_some();
-        for yes in [
-            "while pgrep -f x; do sleep 1; done",
-            "until ! pgrep -af x; do :; done",
-            "x'; while pgrep -f y",
-            "while\npgrep -f x\ndo :",
-        ] {
-            assert!(legacy(yes), "{yes}");
-        }
-        for no in [
-            "pgrep -f x",
-            "while pgrep x; do :; done",
-            "while a; do pgrep -f x; done",
-        ] {
-            assert!(!legacy(no), "{no}");
         }
     }
 

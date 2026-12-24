@@ -101,9 +101,7 @@ fn answer(s: &Sample) -> String {
         call["agent_id"] = json!("a1");
     }
     let call = ToolCall::parse(&call.to_string()).unwrap();
-    decide(&call, &[])
-        .denial
-        .map_or("-".to_string(), |d| d.rule.to_string())
+    decide(&call, &[]).map_or("-".to_string(), |d| d.rule.to_string())
 }
 
 #[test]

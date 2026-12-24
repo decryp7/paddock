@@ -61,7 +61,7 @@ mod tests {
 
     fn answer(cmd: &str) -> Option<Denial> {
         let input = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string();
-        decide(&ToolCall::parse(&input).unwrap(), &parse(EMBEDDED).unwrap()).denial
+        decide(&ToolCall::parse(&input).unwrap(), &parse(EMBEDDED).unwrap())
     }
 
     #[test]
@@ -90,6 +90,6 @@ mod tests {
             msg.starts_with("BLOCKED: nothing in this command ran (not even the parts before"),
             "{msg}"
         );
-        assert!(String::from_utf8(err).unwrap().contains("denied by no-dev-pipe"));
+        assert!(String::from_utf8(err).unwrap().contains("refused by no-dev-pipe"));
     }
 }

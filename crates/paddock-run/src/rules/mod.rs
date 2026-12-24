@@ -2,15 +2,14 @@
 //!
 //! The engine is generic: it reads a command, asks every rule and gives one answer. The rules a project adds are data ([`file`]).
 //!
-//! A command the [`lex`] cannot read (an unclosed quote, over 1 MiB, or more `((` scanning than its work limit) is not allowed
-//! blindly: every rule runs its text pattern on the raw text first ([`Rule::legacy`]). A command that nests shell text more than 16
-//! levels deep or has more than 10,000 nested pieces is refused (rule `command-too-complex`): no ordinary command does.
+//! A command the [`lex`] cannot read is refused with the way out: an unclosed quote, over 1 MiB, shell text nested more than 16 levels deep.
+//! No ordinary command is among them: of 48,143 recorded ones it read every one.
 //!
 //! # What it does not see (the engine reads commands, it is not a shell)
 //!
 //! What runs is built at run time: variables and `$IFS` that make up a command (`X=-f; git push $X`, `git${IFS}push`), aliases and
 //! functions defined in the same line and called there, `git -c alias.x=...` that expands to a push, an interpreter
-//! (`python3 -c 'os.system(...)'`), and look-alike characters (`gіt`). `oracle_tests::RESIDUAL` lists them, so that a change that starts
+//! (`python3 -c 'os.system(...)'`), and look-alike characters (`gіt`). The table of samples has them, so that a change that starts
 //! refusing one is a decision. Quoting, line continuations, `$(...)`, backticks, `bash -c` and `eval` (after any wrapper word), and
 //! heredoc bodies are read.
 //!
@@ -33,8 +32,6 @@ mod no_unbounded_wait;
 mod no_unscoped_cleanup;
 
 #[cfg(test)]
-mod oracle_tests;
-#[cfg(test)]
 mod samples;
 
 use decision::Denial;
@@ -48,11 +45,6 @@ pub trait Rule {
     fn id(&self) -> &'static str;
     /// Decides the call. `script` is the parsed command of a Bash call, `None` for any other tool.
     fn check(&self, call: &ToolCall, script: Option<&Script>) -> Option<Denial>;
-    /// The old shell hook's text patterns, run on the raw command when it could not be read (an unclosed quote, a limit): the
-    /// hook then keeps the decisions the shell hooks gave instead of failing open on text they would have refused.
-    fn legacy(&self, _text: &str) -> Option<Denial> {
-        None
-    }
 }
 
 /// The rules that are code, in the order they are asked.
@@ -75,52 +67,23 @@ fn first<T>(project: &[DataRule], mut ask: impl FnMut(&dyn Rule) -> Option<T>) -
         .or_else(|| project.iter().find_map(|r| ask(r)))
 }
 
-/// The refusal of `text` by the rules' text patterns, for text that could not be read as commands.
-fn refuse_text(text: &str, project: &[DataRule]) -> Option<Denial> {
-    first(project, |r| r.legacy(text))
-}
+/// The id of the refusal of a command that could not be read.
+pub const UNREADABLE: &str = "unreadable-command";
 
-/// What deciding one tool call gave.
-#[derive(Debug)]
-pub struct Outcome {
-    /// The refusal, if a rule refused.
-    pub denial: Option<Denial>,
-    /// Why the command could not be read, when it could not: the rules then ran their text patterns on it.
-    pub unread: Option<lex::LexError>,
-}
-
-/// Decides one tool call: the first rule that refuses wins. A command the lexer cannot read (an unclosed quote, a limit) gets the
-/// rules' text patterns before it is allowed.
-pub fn decide(call: &ToolCall, project: &[DataRule]) -> Outcome {
+/// Decides one tool call: the first rule that refuses wins.
+pub fn decide(call: &ToolCall, project: &[DataRule]) -> Option<Denial> {
     let command = match (call.tool_name.as_str(), call.command.as_deref()) {
         ("Bash", Some(cmd)) => cmd,
-        _ => {
-            return Outcome {
-                denial: first(project, |r| r.check(call, None)),
-                unread: None,
-            };
-        }
+        _ => return first(project, |r| r.check(call, None)),
     };
     match lex::Script::parse(command) {
-        Ok(script) => Outcome {
-            denial: first(project, |r| r.check(call, Some(&script))),
-            unread: None,
-        },
-        // No ordinary command nests more than 16 levels or has 10,000 substitutions: refuse it.
-        Err(why @ (lex::LexError::TooDeep | lex::LexError::TooMany)) => Outcome {
-            denial: Some(Denial {
-                rule: "command-too-complex",
-                reason: format!(
-                    "Blocked: this command nests shell text too deeply or too often ({why}); no ordinary command does. Split it into \
-                     separate steps."
-                ),
-            }),
-            unread: Some(why),
-        },
-        // An unclosed quote or a size limit: the text patterns decide.
-        Err(why) => Outcome {
-            denial: refuse_text(command, project),
-            unread: Some(why),
-        },
+        Ok(script) => first(project, |r| r.check(call, Some(&script))),
+        Err(why) => Some(Denial {
+            rule: UNREADABLE,
+            reason: format!(
+                "This command could not be read ({why}), so no rule could judge it. Check its quotes and brackets. If they are right, \
+                 split it, or write it into a file and run the file."
+            ),
+        }),
     }
 }

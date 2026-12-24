@@ -10,8 +10,7 @@
 //! The rule reads each loop through [`crate::rules::loops`]: a `sleep` in the condition or the body of a `while` or `until` loop
 //! (including its substitutions, backticks and nested shells, and after a `for` loop inside it), when the loop is not
 //! [`Loop::timeout_wrapped`]. A loop that a `timeout` wraps inside this loop ends by itself, so its `sleep` is not this loop's
-//! ([`Loop::wrapped_inside`]). A command the lexer cannot read gets the text check ([`Rule::legacy`]): a `while` or `until` before a
-//! `sleep` and no `timeout`/`gtimeout` word, which may refuse a harmless line but never lets a loop through for a stray quote.
+//! ([`Loop::wrapped_inside`]).
 //!
 //! Known gap (the lexer reads a heredoc as data unless the command is a shell): `cat <<EOF | bash` with a sleeping loop in the body
 //! is allowed. Variables and functions that build the loop are not read either (ADR 0083 D7).
@@ -21,8 +20,6 @@ use crate::rules::decision::Denial;
 use crate::rules::input::ToolCall;
 use crate::rules::lex::{Item, Script, basename};
 use crate::rules::loops::{Kind, Loop, loops};
-use regex::Regex;
-use std::sync::OnceLock;
 
 /// Refuses a sleeping `while` or `until` loop that no `timeout` wraps.
 pub struct NoUnboundedWait;
@@ -65,19 +62,6 @@ impl Rule for NoUnboundedWait {
             .iter()
             .any(sleeps_unbounded)
             .then(|| self.denial())
-    }
-
-    fn legacy(&self, text: &str) -> Option<Denial> {
-        static PATTERNS: OnceLock<Option<(Regex, Regex)>> = OnceLock::new();
-        let (sleeping_loop, bound) = PATTERNS
-            .get_or_init(|| {
-                Some((
-                    Regex::new(r"(?s)\b(while|until)\b.*\bsleep\b").ok()?,
-                    Regex::new(r"\bg?timeout\b").ok()?,
-                ))
-            })
-            .as_ref()?;
-        (sleeping_loop.is_match(text) && !bound.is_match(text)).then(|| self.denial())
     }
 }
 
@@ -165,38 +149,6 @@ mod tests {
         ] {
             assert!(!denies(line), "{line}");
         }
-    }
-
-    #[test]
-    fn a_command_the_lexer_cannot_read_gets_the_text_check() {
-        let legacy = |t: &str| NoUnboundedWait.legacy(t).is_some();
-        assert!(legacy("echo 'x; until a; do sleep 1; done"));
-        assert!(legacy("while a; do sleep 1; done # '"));
-        assert!(!legacy("timeout 60 bash -c 'until a; do sleep 1; done"));
-        assert!(!legacy("echo 'x; sleep 1"));
-        assert!(!legacy("until a; do :; done # '"));
-    }
-
-    #[test]
-    fn decide_refuses_it_end_to_end_with_the_rule_id() {
-        let call = ToolCall::parse(
-            r#"{"tool_name":"Bash","tool_input":{"command":"until test -f y; do sleep 1; done"}}"#,
-        )
-        .unwrap();
-        let out = crate::rules::decide(&call, &[]);
-        assert_eq!(out.denial.map(|d| d.rule), Some("no-unbounded-wait"));
-        let ok =
-            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"timeout 60 bash -c 'until test -f y; do sleep 1; done'"}}"#)
-                .unwrap();
-        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
-        let unread = ToolCall::parse(
-            r#"{"tool_name":"Bash","tool_input":{"command":"until a; do sleep 1; done; echo 'x"}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            crate::rules::decide(&unread, &[]).denial.map(|d| d.rule),
-            Some("no-unbounded-wait")
-        );
     }
 
     #[test]

@@ -7,8 +7,7 @@
 //! other users' processes and other agents' tests (an agent ended its stress-test processes with `pkill` on 2026-11-12). Plain
 //! `kill <pid>` with explicit numbers stays allowed: in practice it is the agent's own child. The refusal names the scoped way: the
 //! pid you started yourself, by pid plus start time through `./dev` or `paddock_proc`. Like the other rules it answers every caller
-//! and reads commands, not text (`bash -c`, `sudo`, `xargs` wrappers are seen through); a command the lexer cannot read gets the
-//! text check ([`Rule::legacy`]).
+//! and reads commands, not text (`bash -c`, `sudo`, `xargs` wrappers are seen through).
 
 use crate::rules::Rule;
 use crate::rules::decision::Denial;
@@ -262,19 +261,6 @@ impl Rule for NoKillByName {
         }
         None
     }
-
-    fn legacy(&self, text: &str) -> Option<Denial> {
-        static RE: OnceLock<Option<Regex>> = OnceLock::new();
-        RE.get_or_init(|| {
-            Regex::new(
-                r"(?i)(?:^|[\s;|&(`'\x22/])(?:pkill|killall5?)\b|taskkill[^;&|\n]*\s[/-](?:im\b|fi\s+\S*imagename)|stop-process[^;&|\n]*\s-n(?:a(?:me?)?)?\b",
-            )
-            .ok()
-        })
-        .as_ref()
-        .is_some_and(|re| re.is_match(text))
-        .then(|| self.denial())
-    }
 }
 
 #[cfg(test)]
@@ -394,39 +380,6 @@ mod tests {
         ] {
             assert!(verdict(line).is_none(), "refused: {line}");
         }
-    }
-
-    #[test]
-    fn a_command_the_lexer_cannot_read_gets_the_text_check() {
-        let legacy = |t: &str| NoKillByName.legacy(t).is_some();
-        assert!(legacy("echo 'x; pkill foo"));
-        assert!(legacy("killall node # '"));
-        assert!(legacy("taskkill /F /IM node.exe # '"));
-        assert!(legacy("Stop-Process -Name x # '")); // conformance: pid-kill — a command text the rule must refuse or allow; nothing here ends a process
-        assert!(!legacy("kill 12 # '"));
-        assert!(!legacy("taskkill /PID 12 # '"));
-        assert!(!legacy("echo spkill # '"));
-    }
-
-    #[test]
-    fn decide_refuses_it_end_to_end_with_the_rule_id() {
-        let call =
-            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"pkill stress"}}"#)
-                .unwrap();
-        assert_eq!(
-            crate::rules::decide(&call, &[]).denial.map(|d| d.rule),
-            Some("no-kill-by-name")
-        );
-        let ok =
-            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"kill 123"}}"#).unwrap();
-        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
-        let unread =
-            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"pkill x; echo 'x"}}"#)
-                .unwrap();
-        assert_eq!(
-            crate::rules::decide(&unread, &[]).denial.map(|d| d.rule),
-            Some("no-kill-by-name")
-        );
     }
 
     #[test]

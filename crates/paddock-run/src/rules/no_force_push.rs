@@ -12,8 +12,6 @@ use crate::rules::Rule;
 use crate::rules::decision::Denial;
 use crate::rules::input::ToolCall;
 use crate::rules::lex::{Script, Word, basename};
-use regex::Regex;
-use std::sync::OnceLock;
 
 /// Refuses a force push.
 pub struct NoForcePush;
@@ -44,13 +42,6 @@ impl Rule for NoForcePush {
                 .any(|(k, _)| force_pushes(&cmd.words[k + 1..]))
         });
         forced.then(|| self.denial())
-    }
-
-    fn legacy(&self, text: &str) -> Option<Denial> {
-        legacy_patterns()
-            .iter()
-            .any(|p| p.is_match(text))
-            .then(|| self.denial())
     }
 }
 
@@ -107,21 +98,6 @@ fn is_force_flag(t: &str) -> bool {
 /// `+src`, `+src:dst` or `+:dst`: a leading plus forces that ref.
 fn is_force_refspec(t: &str) -> bool {
     t.starts_with('+') && t.len() > 1
-}
-
-/// The shell hook's patterns, on text.
-fn legacy_patterns() -> &'static [Regex] {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        [
-            // The flag may end at any shell punctuation, not only a space (the shell hook needed a space: `-f;` and `-f)` passed).
-            r#"git([[:space:]]+-[[:alnum:]-]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*[[:space:]]+push([[:space:]]+[^;&|]*)?[[:space:]](-f|--force|--force-with-lease(=[^[:space:]]*)?|--force-if-includes)([[:space:];&|)'"`]|$)"#,
-            r"git[[:space:]]+push[^;&|]*[[:space:]]\+[[:alnum:]_./-]+:",
-        ]
-        .iter()
-        .filter_map(|p| Regex::new(p).ok())
-        .collect()
-    })
 }
 
 #[cfg(test)]
@@ -359,56 +335,6 @@ mod tests {
             "'git' \"push\" '-f'",
         ] {
             assert!(denies(line), "{line}");
-        }
-    }
-
-    #[test]
-    fn the_text_fallback_decides_what_the_lexer_cannot_read() {
-        let legacy = |t: &str| NoForcePush.legacy(t).is_some();
-        for yes in [
-            "git push -f",
-            "git -C x push --force origin",
-            "git push origin +a:b",
-            "x'; git push -f",
-            "git push --force-with-lease=a:b ",
-            "git\npush\n-f",
-        ] {
-            assert!(legacy(yes), "{yes}");
-        }
-        for no in [
-            "git push",
-            "git push origin main",
-            "echo force",
-            "git push origin main; git branch -f x",
-            "git status -f",
-        ] {
-            assert!(!legacy(no), "{no}");
-        }
-    }
-
-    #[test]
-    fn the_text_fallback_sees_a_flag_followed_by_any_shell_punctuation() {
-        let legacy = |t: &str| NoForcePush.legacy(t).is_some();
-        for yes in [
-            "git push -f;",
-            "git push -f)",
-            "git push -f'",
-            "git push -f\"",
-            "git push -f`",
-            "git push -f&",
-            "git push -f|cat",
-            "(git push --force)",
-            "x'; git push --force-with-lease;",
-        ] {
-            assert!(legacy(yes), "{yes}");
-        }
-        for no in [
-            "git push -fx",
-            "git push -x -fl",
-            "git push origin; git branch -f",
-        ] {
-            // `-fx` is not a flag the old pattern knew; the lexer path denies it, the text path stays as it was
-            assert!(!legacy(no), "{no}");
         }
     }
 }
