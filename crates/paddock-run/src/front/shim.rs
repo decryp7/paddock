@@ -138,7 +138,9 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
             note("a command rule refused a typed command", &what);
             return exit::NOT_ALLOWED;
         }
-        Err(why) => note("no command rule judged a typed command", &[("Error", &why)]),
+        Err(why) => aside(move || {
+            note("no command rule judged a typed command", &[("Error", &why)]);
+        }),
     }
     let mut real = real_command(&real, argv0, args, &own);
     let plan = plan(
@@ -243,6 +245,15 @@ fn record_of(
         // Nobody sends an end when the front itself fails; then there is none to write.
         typed.end(&ended.recv().map_err(|_| "the front has stopped")?)
     }
+}
+
+/// Does `work` beside this process: a typed command does not wait for a line of ours, and on Unix the process stays one thread, without
+/// which it gets no helper for its record.
+fn aside(work: impl FnOnce() + Send + 'static) {
+    #[cfg(unix)]
+    let _ = crate::front::helper::beside(move |_| work());
+    #[cfg(not(unix))]
+    let _ = crate::front::record::on_its_thread(work).recv_timeout(LAST_LINES);
 }
 
 /// Keeps in the troubleshooting log what the command rules did.

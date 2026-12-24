@@ -1143,16 +1143,76 @@ fn a_typed_command_removes_the_logs_that_are_too_old() {
     assert!(young.exists());
 }
 
+/// The copy of the command rules in force in the project of `r`.
+fn in_force(r: &Rig, copy: &str) {
+    std::fs::create_dir_all(r.proj.join(".git/devkit")).unwrap();
+    std::fs::write(r.proj.join(".git/devkit/agent-commands.toml"), copy).unwrap();
+}
+
+const NO_CARGO_TEST: &str = "# In force. Written from commit abc of x\n[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n";
+
+/// Rules that cannot be read: an agent's command runs, is on record all the same, and the log says that nobody judged it.
+#[test]
+fn a_command_that_no_rule_could_judge_keeps_its_record() {
+    let r = rig();
+    in_force(&r, "damaged");
+    let agent = [("DEVKIT_RECORD", "1"), ("CLAUDE_CODE_CHILD_SESSION", "1")];
+    let (code, out, err) = r.run(&["test"], &agent);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("real-cargo test"), "{out}");
+    assert_eq!(ends(&r, 1), [0]);
+    wait_until("the log says that no rule judged it", || {
+        let logs = crate::capture::below(&r.w.root().join("logs"));
+        let said = "no command rule judged a typed command";
+        logs.iter().any(|(_, text)| text.contains(said))
+    });
+}
+
+/// What an agent's settings start: the rules in force judge the call, wherever its command runs; without them nothing is allowed, and the line
+/// that is named puts them back.
+#[test]
+fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
+    let r = rig();
+    let ask = |tool: &str, command: &str| {
+        let mut c = TestCommand::new(r.shims.join("run"));
+        base_env(&mut c, &r.w);
+        c.env("CLAUDE_PROJECT_DIR", &r.proj).current_dir(r.w.root());
+        c.args(["hook", "pre-tool-use"]);
+        let call =
+            serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command}});
+        let input = r.w.path("call.json");
+        std::fs::write(&input, call.to_string()).unwrap();
+        c.stdin(std::fs::File::open(&input).unwrap());
+        let out = c.output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let line = format!(
+        "{}' front install '{}' --rules '{}'",
+        r.shims.join("run").canonicalize().unwrap().display(),
+        r.shims.canonicalize().unwrap().display(),
+        r.proj.display()
+    );
+    for (tool, copy) in [("Bash", None), ("Write", None), ("Bash", Some("damaged"))] {
+        if let Some(copy) = copy {
+            in_force(&r, copy);
+        }
+        let said = ask(tool, "ls");
+        assert!(
+            said.contains("\"deny\"") && said.contains(&line),
+            "{tool} {copy:?}: {said}"
+        );
+    }
+    in_force(&r, NO_CARGO_TEST);
+    assert_eq!(ask("Bash", "ls"), "");
+    assert!(ask("Bash", "cargo test").contains("no-plain-cargo-test"));
+}
+
 /// What a script starts is judged like a typed command, also inside `run`.
 #[test]
 fn an_agents_script_is_refused_too() {
     let r = rig();
-    std::fs::create_dir_all(r.proj.join(".git/devkit")).unwrap();
-    std::fs::write(
-        r.proj.join(".git/devkit/agent-commands.toml"),
-        "# In force. Written from commit abc of x\n[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n",
-    )
-    .unwrap();
+    in_force(&r, NO_CARGO_TEST);
     exe(&r.proj.join("t.sh"), "#!/bin/sh\ncargo test\n");
     let started = |program: &Path, args: &[&str], agent: &str| {
         let mut c = TestCommand::new(program);

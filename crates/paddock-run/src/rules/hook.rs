@@ -6,26 +6,79 @@
 //! Input that cannot be read (no JSON, no `tool_input`, over 8 MiB) is refused too: what is not known is not allowed. Every refusal also
 //! writes one line to standard error with the rule and the cause, never the command.
 
+use super::copy;
 use super::decision::Denial;
 use super::file::Rules;
 use super::input::ToolCall;
+use super::see::Machine;
 use super::{See, UNREADABLE, decide};
 use std::io::{Read, Write};
+use std::path::Path;
 
 /// The most standard input read.
 pub const MAX_INPUT: u64 = 8 << 20;
 
-/// Reads the call from `stdin`, writes the decision to `out` and why it was refused to `err`. Returns the exit code, always 0: a refusal is
-/// the JSON, not the code.
-pub fn pre_tool_use(
+/// The id of the refusal where no rules can be read.
+const NO_RULES: &str = "no-command-rules";
+
+/// The rules in force for the session that asks, and the machine they ask about. The session's project is `project`, else the folder of the
+/// call. `repair` puts the rules in force again; the project's folder is added to it.
+///
+/// # Errors
+///
+/// Why there are none, with the next step: the hook is set up here, so no rules is a fault and not a permission.
+pub fn of_the_session(
+    project: Option<&str>,
+    call: &ToolCall,
+    repair: &str,
+) -> Result<(Rules, Machine), String> {
+    let next = |root: &Path| {
+        format!(
+            "Stop and give the user this line for a normal terminal: `{repair} {}`",
+            copy::quoted(root)
+        )
+    };
+    let folder = Path::new(project.or(call.cwd.as_deref()).unwrap_or(""));
+    let here = copy::Checkout::of(folder)
+        .and_then(|found| found.ok_or_else(|| "it is in no git checkout".into()))
+        .map_err(|why| {
+            format!(
+                "The project of this session is not known (`{}`: {why}), so nobody can say which rules hold. {}",
+                folder.display(),
+                next(folder)
+            )
+        })?;
+    let file = here.copy();
+    match copy::read(&file) {
+        Ok(Some(now)) => Ok((now.rules, Machine)),
+        Ok(None) => Err(format!(
+            "The rules in force are not there ({}). {}",
+            file.display(),
+            next(&here.root)
+        )),
+        Err(why) => Err(format!(
+            "The rules in force cannot be read ({why}). {}",
+            next(&here.root)
+        )),
+    }
+}
+
+/// Reads the call from `stdin`, asks `in_force` for the rules that hold for it, writes the decision to `out` and why it was refused to `err`.
+/// Returns the exit code, always 0: a refusal is the JSON, not the code.
+pub fn pre_tool_use<S: See>(
     stdin: &mut dyn Read,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    rules: &Rules,
-    see: &dyn See,
+    in_force: &dyn Fn(&ToolCall) -> Result<(Rules, S), String>,
 ) -> i32 {
     let denial = match read(stdin) {
-        Ok(call) => decide(&call, rules, see),
+        Ok(call) => match in_force(&call) {
+            Ok((rules, see)) => decide(&call, &rules, &see),
+            Err(reason) => Some(Denial {
+                rule: NO_RULES.into(),
+                reason,
+            }),
+        },
         Err(why) => Some(Denial {
             rule: UNREADABLE.into(),
             reason: format!(
@@ -62,13 +115,9 @@ mod tests {
 
     fn run(stdin: &[u8]) -> (i32, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = pre_tool_use(
-            &mut &stdin[..],
-            &mut out,
-            &mut err,
-            &Rules::default(),
-            &Nothing,
-        );
+        let code = pre_tool_use(&mut &stdin[..], &mut out, &mut err, &|_| {
+            Ok((Rules::default(), Nothing))
+        });
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -107,13 +156,9 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        pre_tool_use(
-            &mut Broken,
-            &mut out,
-            &mut Vec::new(),
-            &Rules::default(),
-            &Nothing,
-        );
+        pre_tool_use(&mut Broken, &mut out, &mut Vec::new(), &|_| {
+            Ok((Rules::default(), Nothing))
+        });
         assert!(!out.is_empty());
     }
 

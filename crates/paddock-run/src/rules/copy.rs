@@ -89,6 +89,11 @@ fn plain(path: &Path) -> PathBuf {
     out
 }
 
+/// `path` as one word of a line that a person pastes into a shell.
+pub fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
 /// The rules in force, and the commit they are from.
 pub struct InForce {
     /// The rules.
@@ -219,6 +224,11 @@ mod tests {
         let why = renew(&tree).err().unwrap();
         assert!(why.contains("of-tomorrow") && why.contains(SOURCE), "{why}");
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+    }
+
+    #[test]
+    fn a_path_is_one_word_of_a_shell_line() {
+        assert_eq!(quoted(Path::new("/a b/it's")), r"'/a b/it'\''s'");
     }
 
     #[test]

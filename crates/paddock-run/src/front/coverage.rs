@@ -59,11 +59,8 @@ impl Coverage {
             gaps: gaps(cfg, days),
         };
         for tool in FRONTED.iter().filter(|t| super::shim::records(t)) {
-            let first = std::env::split_paths(path).find(|dir| tool_in(dir, tool).is_some());
-            match first {
-                Some(dir) if out.off.is_none() && dir.join(settings::FILE).is_file() => {
-                    out.fronted.push((*tool).into())
-                }
+            match has_front(path, tool) {
+                Some(true) if out.off.is_none() => out.fronted.push((*tool).into()),
                 Some(_) => out.bare.push((*tool).into()),
                 // Not on this machine: nobody can type it.
                 None => {}
@@ -123,6 +120,13 @@ impl Coverage {
             "missingNotMeasured": self.gaps.as_ref().err(),
         })
     }
+}
+
+/// Whether `tool`, looked for along `path`, is a front of it; `None`: it is nowhere there.
+pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<bool> {
+    let mut dirs = std::env::split_paths(path);
+    let first = dirs.find(|dir| tool_in(dir, tool).is_some())?;
+    Some(first.join(settings::FILE).is_file())
 }
 
 /// Why nothing is recorded: the machine's setting before the switch of the front.

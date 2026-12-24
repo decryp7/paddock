@@ -222,6 +222,35 @@ fn front_install(dir: &str, names: &[String], rules: Option<&str>, around: &Arou
     if refused { exit::REFUSED } else { 0 }
 }
 
+/// The line that puts the command rules of a checkout in force again, up to that checkout: by the program in the folder of the fronts, where
+/// this is one, else as a person calls it.
+fn repair(around: &Around) -> String {
+    use crate::rules::copy::quoted;
+    let exe = std::env::current_exe()
+        .map(|e| paddock_env::winpath::real_or_given(&e))
+        .unwrap_or_default();
+    let dir = exe.parent().unwrap_or(&exe);
+    if dir.join(crate::front::settings::FILE).is_file() {
+        format!("{} front install {} --rules", quoted(&exe), quoted(dir))
+    } else {
+        let called = &around.called;
+        format!("{called} front install <folder of the fronts> --rules")
+    }
+}
+
+/// `hook pre-tool-use`: one tool call on standard input, the answer on standard output.
+fn hook(around: &Around) -> i32 {
+    use crate::rules::hook::{of_the_session, pre_tool_use};
+    // Claude Code names the project of the session (<https://code.claude.com/docs/en/hooks>).
+    let project = env_get("CLAUDE_PROJECT_DIR");
+    pre_tool_use(
+        &mut std::io::stdin(),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+        &|call| of_the_session(project.as_deref(), call, &repair(around)),
+    )
+}
+
 /// `front remove <dir>`: what the install wrote goes, and nothing else.
 fn front_remove(dir: &str) -> i32 {
     let dir = Path::new(dir);
@@ -279,6 +308,14 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             return front_install(dir, names, rules.as_deref(), around);
         }
         Cli::FrontRemove { dir } => return front_remove(dir),
+        Cli::Hook => return hook(around),
+        Cli::RulesStatus => {
+            let (lines, whole) = crate::rules::status::here(&repair(around));
+            for line in lines {
+                println!("{line}");
+            }
+            return i32::from(!whole);
+        }
         _ => {}
     }
     let (mut cfg, warnings) = boot::config(around);

@@ -33,6 +33,7 @@ pub mod no_plain_cargo_test;
 mod no_unbounded_wait;
 mod no_unscoped_cleanup;
 pub mod see;
+pub mod status;
 pub mod walk;
 
 use decision::Denial;

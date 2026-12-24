@@ -28,6 +28,10 @@ pub enum Cli {
         /// The folder of the front.
         dir: String,
     },
+    /// `hook pre-tool-use`: what a coding agent's hook starts before each tool call ([`crate::rules::hook`]).
+    Hook,
+    /// `rules status`: which command rules hold here and what sees to them ([`crate::rules::status`]).
+    RulesStatus,
     /// `--help`.
     Help,
     /// `--version`.
@@ -73,6 +77,10 @@ pub fn usage(called: &str) -> String {
          {called} front install <dir> [names] [--rules <checkout>]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running. --rules puts the command rules of that repository in force for coding agents, as they stand on the default branch of its `origin`)
        \
          {called} front remove <dir>
+\
+         {called} rules status   (which command rules hold for coding agents here, and what sees to them: 0 all is in place, 1 something is not)
+\
+         {called} hook pre-tool-use   (for the settings of a coding agent: reads one tool call from standard input and refuses it or says nothing)
 \
          {called} --look [--max-wait S]   (whether a build or a test run would start now: 0 yes, 1 no, 2 not measured)
        \
@@ -129,6 +137,8 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             return Ok(Cli::Look { max_wait });
         }
         ["--look", ..] => return Err("usage: --look [--max-wait S]".into()),
+        ["hook", "pre-tool-use"] => return Ok(Cli::Hook),
+        ["rules", "status"] => return Ok(Cli::RulesStatus),
         ["--help" | "-h"] => return Ok(Cli::Help),
         ["--version" | "-V"] => return Ok(Cli::Version),
         ["front", "install", dir, ref names @ ..]

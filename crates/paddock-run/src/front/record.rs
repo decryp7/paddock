@@ -88,7 +88,9 @@ pub struct Beside {
 }
 
 /// Runs `work` on the thread of the record; what it answers comes back, or nothing when it fails or there is no thread.
-fn on_its_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+pub(super) fn on_its_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
     let (say, done) = channel();
     let thread = std::thread::Builder::new().name(THREAD.into());
     drop(thread.spawn(move || say.send(work())));

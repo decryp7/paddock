@@ -18,7 +18,9 @@ const EMBEDDED: &str = include_str!("../../../../.agent-commands.toml");
 /// (Claude Code's exit code 2); a test keeps it readable.
 pub fn pre_tool_use(stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match Rules::parse(EMBEDDED) {
-        Ok(rules) => paddock_run::rules::hook::pre_tool_use(stdin, out, err, &rules, &Machine),
+        Ok(_) => paddock_run::rules::hook::pre_tool_use(stdin, out, err, &|_| {
+            Ok((Rules::parse(EMBEDDED).map_err(|e| e.to_string())?, Machine))
+        }),
         Err(e) => {
             let _ = writeln!(err, "{e}. Nothing runs until .agent-commands.toml is right.");
             2
