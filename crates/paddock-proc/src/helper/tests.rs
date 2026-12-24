@@ -802,6 +802,7 @@ fn a_compile_the_server_gave_an_output_name_still_counts_for_the_client_that_did
     assert!(!CommandLine::new(["sccache", "cc", "-c", "a.c"]).names_a_unit());
 }
 
+#[cfg(unix)]
 #[test]
 fn the_saved_executable_path_names_a_program_whose_file_is_gone() {
     // KERN_PROCARGS2: an int count, the executable path saved at exec, padding NULs, then the arguments (argument 0 is the starter's).

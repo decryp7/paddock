@@ -60,11 +60,18 @@ mod unix {
         if crate::helper::without_helpers(listed.clone()).len() == listed.len() {
             return None;
         }
-        Some(end_in_passes(
+        let sent = end_in_passes(
             pgid,
             || group_members_now(pgid).map(crate::helper::without_helpers),
             |m| group_of(m.pid()) == Some(pgid) && signal_one(m, signal),
-        ))
+        );
+        // A helper found stopped (this process died between two signals of an earlier ending, or somebody stopped it) runs again.
+        for m in group_members_now(pgid).unwrap_or_default() {
+            if crate::helper::is_helper(m) && group_of(m.pid()) == Some(pgid) {
+                signal_one(m, SIGCONT);
+            }
+        }
+        Some(sent)
     }
 
     /// Ends what `list` names, again and again until a pass names nobody (at most [`GROUP_PASSES`] passes), the group's leader last in each
@@ -88,8 +95,25 @@ mod unix {
         sent
     }
 
+    /// The group signal, as one `killpg`, for the measurement of the ways to end a group (`helper::group_measure`).
+    #[cfg(test)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a measurement of the ways to end a group: the group is one the measurement started itself, with stand-ins only"
+    )]
+    pub(crate) fn signal_group_raw(pgid: u32, signal: i32) -> bool {
+        // SAFETY: killpg takes two integers; the group is one this measurement started.
+        unsafe { libc::killpg(libc::pid_t::try_from(pgid).unwrap_or(0), signal) == 0 }
+    }
+
+    /// The current way ([`signal_all_but_helpers`]) with the signal KILL, for the measurement.
+    #[cfg(test)]
+    pub(crate) fn end_in_passes_for_measure(pgid: u32) {
+        signal_all_but_helpers(pgid, SIGKILL);
+    }
+
     /// The members of the group `pgid` that run (zombies left out), each with its identity.
-    fn group_members_now(pgid: u32) -> Option<Vec<crate::ProcessId>> {
+    pub(crate) fn group_members_now(pgid: u32) -> Option<Vec<crate::ProcessId>> {
         Some(
             group_pids(pgid)?
                 .into_iter()
@@ -101,7 +125,7 @@ mod unix {
     }
 
     /// Sends `signal` to the process `id` if its pid still belongs to it (a pidfd on Linux, a start-time check elsewhere).
-    fn signal_one(id: crate::ProcessId, signal: i32) -> bool {
+    pub(crate) fn signal_one(id: crate::ProcessId, signal: i32) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(end) = super::signal_by_pidfd(id, signal) {
             return end == crate::Ending::Ended;
@@ -209,6 +233,7 @@ mod unix {
 
     pub const SIGTERM: i32 = libc::SIGTERM;
     pub const SIGKILL: i32 = libc::SIGKILL;
+    pub const SIGCONT: i32 = libc::SIGCONT;
 
     /// Makes the child lead its own process group, so the whole tree can be signalled at once.
     #[expect(
@@ -1525,7 +1550,7 @@ pub fn exec_path_of(pid: u32) -> Option<std::path::PathBuf> {
 }
 
 /// See [`exec_path_of`].
-#[cfg(any(target_os = "macos", test))]
+#[cfg(all(unix, any(target_os = "macos", test)))]
 pub(crate) fn exec_path_in(buf: &[u8]) -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let rest = buf.get(4..)?;

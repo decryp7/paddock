@@ -10,7 +10,6 @@
 )]
 
 use crate::identity::ProcessId;
-use crate::tree::kill_tree;
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -664,7 +663,7 @@ mod tests {
                 || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, ended));
         if !ok {
             if let Some(id) = id {
-                kill_tree(id);
+                crate::tree::kill_tree(id);
             }
             panic!(
                 "the child did not do its first work (ready file {ready:?}, ended: {})",

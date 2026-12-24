@@ -50,7 +50,7 @@ use crate::run::{Limits, Outcome, Output, RunError, program_name, run_bounded_no
 use crate::supervised::{Registry, Supervised};
 #[cfg(unix)]
 use crate::tree::kill_tree_with;
-use crate::tree::{self, OnceRead, kill_tree};
+use crate::tree::{self, OnceRead};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -913,7 +913,7 @@ mod unix_tests {
         while line.trim() != "ready" {
             line.clear();
             if out.read_line(&mut line).unwrap() == 0 {
-                kill_tree(owner_id);
+                tree::kill_tree(owner_id);
                 panic!("the owner ended before its children were ready");
             }
             match line.trim().split_once(' ') {
@@ -941,7 +941,7 @@ mod unix_tests {
                 .map(|id| id.pid())
                 .collect();
             for id in &ids {
-                kill_tree(*id);
+                tree::kill_tree(*id);
             }
             panic!(
                 "the killed owner's scope left processes {left:?} or its folder (there: {}); guardian log:\n{}",

@@ -586,3 +586,34 @@ fn terminating_a_found_helper_says_spared_and_ends_nothing() {
     assert!(id.confirmed_running());
     end_on_purpose(id);
 }
+
+/// B: a registered helper that is found stopped (our own death between two signals of an ending left it so) runs again at the next
+/// ending of its group. The stand-in is stopped by hand.
+#[cfg(unix)]
+#[test]
+fn a_helper_found_stopped_runs_again_when_its_group_is_ended() {
+    let mut g = group(false);
+    wait_until("the leader has exited", || {
+        g.leader.try_wait().expect("the leader is ours").is_some()
+    });
+    // The stand-in of this test only, by its pid just read from the group this test started.
+    let stopped = paddock_proc::command("kill")
+        .arg("-STOP")
+        .arg(g.helper.pid().to_string())
+        .status();
+    assert!(stopped.is_ok_and(|s| s.success()));
+    assert!(paddock_proc::statewait::wait_state(
+        g.helper,
+        paddock_testkit::wait::HANG_GUARD,
+        |s| s == paddock_proc::RunState::Stopped
+    ));
+    kill_tree(g.leader_id);
+    assert!(paddock_proc::statewait::wait_state(
+        g.helper,
+        paddock_testkit::wait::HANG_GUARD,
+        |s| s != paddock_proc::RunState::Stopped
+    ));
+    // conformance: ordered — the helper left the stopped state by the signal of the ending, and was never ended
+    assert!(g.helper.confirmed_running());
+    end_on_purpose(g.helper);
+}

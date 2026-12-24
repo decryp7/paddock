@@ -11,7 +11,7 @@
 )]
 
 use crate::identity::ProcessId;
-use crate::tree::{self, Terminated, kill_tree};
+use crate::tree::{self, Terminated};
 use crate::usage;
 use crate::watch::{MemoryEvent, MemoryListener, MemoryWatch, Verdict};
 use std::collections::BTreeSet;
