@@ -36,10 +36,6 @@ on:
 permissions:
   contents: read
 
-# The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-env:
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
-
 # A newer push to main supersedes the run still going; a tag has its own ref, so a release is never cancelled by a later push. The group differs from ci.yml's (that
 # one is called below and names this workflow too), or the called workflow would cancel its caller.
 concurrency:

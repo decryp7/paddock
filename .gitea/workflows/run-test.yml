@@ -40,8 +40,6 @@ permissions:
   contents: read
 
 env:
-  # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
   # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).

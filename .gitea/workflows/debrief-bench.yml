@@ -23,8 +23,6 @@ permissions:
   contents: read
 
 env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   CARGO_TERM_COLOR: always
 
 # A newer push to the same branch (or pull request) supersedes the run still going; tags have their own ref,
@@ -124,7 +122,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       # Restore and save separately, with the run id in the saved key: a fixed key can never be updated once it
@@ -230,7 +228,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       # The store crates link the official prebuilt libduckdb (ADR 0014): fetched once per version, SHA-256 pinned,

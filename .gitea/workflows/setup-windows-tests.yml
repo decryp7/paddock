@@ -38,8 +38,6 @@ permissions:
   contents: read
 
 env:
-  # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}

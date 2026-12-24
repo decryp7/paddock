@@ -15,8 +15,6 @@ permissions:
   contents: read
 
 env:
-  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
   CARGO_TERM_COLOR: always
   # The test is off unless this is set; the verified archive (about 6 MB, pinned by commit and SHA-256) is cached.
   DEBRIEF_EVTX_CORPUS: "1"
@@ -113,7 +111,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
+      # build-jobs logs the host's load (`./dev ci build-jobs`); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

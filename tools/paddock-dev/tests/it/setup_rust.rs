@@ -1,38 +1,18 @@
-//! `dev ci setup-rust` against the shell it replaces: the "Install sccache" and "sccache" steps are read from
-//! `.gitea/actions/setup-rust/action.yml` and run as the runner runs them (`bash -e -o pipefail`), then the Rust command runs on
-//! the same inputs, the same folders and the same shim `sccache`. What both wrote to `$GITHUB_ENV` and `$GITHUB_PATH`, the exit
-//! code and every call of sccache (its arguments and the variables that decide its server) must be identical. Cases: the
-//! host runner's slots and budgets, a container with and without the `/sccache` mount, Redis, a server that does not start or
-//! answer, wrong inputs, no sccache at all, and a pinned copy already in the tool cache. Unix only: the Windows runner runs the
-//! real thing on every run (the shell's cygpath branch has no Unix stand-in).
-// windows-twin: none: waived until 2026-12-31; the shim sccache is a shell script and a Windows twin needs a compiled shim (WP-11 removes the shell steps it compares with)
+//! `dev ci setup-rust` on a scratch runner: the host runner's slots and budgets, a container with and without the `/sccache` mount, Redis,
+//! a server that does not start or answer, wrong inputs, no sccache at all, and a pinned copy already in the tool cache. What the command
+//! wrote to `$GITHUB_ENV` and `$GITHUB_PATH`, its exit code and every call of the shim sccache (its arguments and the variables that
+//! decide its server) are recorded in `tests/golden/setup-rust/<test>.txt` (see [`record`]): they are what the command and the shell
+//! steps it replaced (670, part 11: deleted) agreed on while both existed. Unix only: the Windows runner runs the real thing on every run.
+// windows-twin: none: waived until 2026-12-31; the shim sccache is a shell script and a Windows twin needs a compiled shim
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, Exec, StandIn, TestCommand};
+use paddock_testkit::{Actions, Exec, StandIn};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 
 fn repo() -> PathBuf {
     paddock_env::winpath::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
-}
-
-/// The `run: |` body of a step of the action, unindented, with the action's path filled in.
-fn step_body(name: &str) -> String {
-    let action = repo().join(".gitea/actions/setup-rust");
-    let text = std::fs::read_to_string(action.join("action.yml")).unwrap();
-    let at = text
-        .find(&format!("- name: {name}\n"))
-        .unwrap_or_else(|| panic!("step {name} is in the action"));
-    let rest = &text[at..];
-    let end = rest[1..].find("\n    - ").map_or(rest.len(), |e| e + 1);
-    let block = &rest[..end];
-    let body = &block[block.find("run: |\n").unwrap() + "run: |\n".len()..];
-    body.lines()
-        .map(|l| l.get(8..).unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace("${{ github.action_path }}", &action.to_string_lossy())
 }
 
 /// One case: a scratch runner (home, temp, tool cache, the job's env and path files) and a shim sccache.
@@ -142,41 +122,6 @@ impl Runner {
         }
     }
 
-    /// The shell steps, in the action's order, as separate steps (a failed step stops the job).
-    #[allow(clippy::disallowed_methods)]
-    fn shell(&self, input: &Input, extra: &[(&str, &str)], with_install: bool) -> Result {
-        self.reset();
-        let mut steps = Vec::new();
-        if with_install {
-            steps.push(step_body("Install sccache"));
-        }
-        steps.push(step_body("sccache"));
-        if input.tauri {
-            steps.push(step_body("Linux dependencies for Tauri"));
-        }
-        let (mut code, mut out) = (0, String::new());
-        for body in steps {
-            let script = self.root.join("step.sh");
-            std::fs::write(&script, body).unwrap();
-            let r = TestCommand::new("bash")
-                .args(["-e", "-o", "pipefail"])
-                .arg(&script)
-                .envs(self.base_env(extra))
-                .env("BACKEND", input.backend)
-                .env("REDIS_ENDPOINT", input.endpoint)
-                .env("REDIS_DB", input.db)
-                .output()
-                .unwrap();
-            out.push_str(&String::from_utf8_lossy(&r.stdout));
-            out.push_str(&String::from_utf8_lossy(&r.stderr));
-            code = r.status.code().unwrap_or(-1);
-            if code != 0 {
-                break;
-            }
-        }
-        self.collect(code, out)
-    }
-
     #[allow(clippy::disallowed_methods)]
     fn rust(&self, input: &Input, extra: &[(&str, &str)]) -> Result {
         self.reset();
@@ -246,24 +191,71 @@ const LOCAL: Input = Input {
     tauri: false,
 };
 
-/// The two implementations agree on everything that reaches the job: exit code, `$GITHUB_ENV`, `$GITHUB_PATH`, sccache calls.
-fn same(runner: &Runner, input: &Input, extra: &[(&str, &str)], with_install: bool) -> (Result, Result) {
-    let sh = runner.shell(input, extra, with_install);
+thread_local! {
+    /// How many answers this test has recorded so far (one section per call of [`same`] or [`record`]).
+    static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs the command on `input` and checks what reaches the job (exit code, `$GITHUB_ENV`, `$GITHUB_PATH`, sccache calls) against the
+/// recorded answer of this test (`tests/golden/setup-rust/<test>.txt`, one `== call N` section per call, the scratch folder written
+/// `<root>`). A changed answer is a reviewed edit made with `PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(setup_rust::)'` (refused
+/// in CI), never by hand.
+fn same(runner: &Runner, input: &Input, extra: &[(&str, &str)]) -> Result {
     let rs = runner.rust(input, extra);
+    record(runner, &rs);
+    rs
+}
+
+fn record(runner: &Runner, rs: &Result) {
+    let root = runner.root.display().to_string();
+    let seen = format!(
+        "code: {}\nenv:\n{}path:\n{}calls:\n{}",
+        rs.code,
+        rs.env.replace(&root, "<root>"),
+        rs.path.replace(&root, "<root>"),
+        rs.calls.replace(&root, "<root>")
+    );
+    let name = std::thread::current().name().unwrap_or("unnamed").replace("::", "-");
+    let n = CALLS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/setup-rust/{name}.txt"));
+    let section = format!("== call {n}\n{seen}");
+    if crate::golden::bless() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut all = if n == 1 {
+            String::new()
+        } else {
+            std::fs::read_to_string(&path).unwrap_or_default()
+        };
+        all.push_str(&section);
+        std::fs::write(&path, all).unwrap();
+        return;
+    }
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no recorded answer {} ({e}): record it with PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(setup_rust::)'",
+            path.display()
+        )
+    });
+    let want = file
+        .split("== call ")
+        .find(|part| part.starts_with(&format!("{n}\n")))
+        .unwrap_or_else(|| panic!("{} has no call {n}", path.display()));
     assert_eq!(
-        (sh.code, &sh.env, &sh.path, &sh.calls),
-        (rs.code, &rs.env, &rs.path, &rs.calls),
-        "shell output:\n{}\nrust output:\n{}",
-        sh.out,
+        want.trim_end(),
+        section.strip_prefix("== call ").unwrap().trim_end(),
+        "the command's answer differs from {} (call {n}); its output was:\n{}",
+        path.display(),
         rs.out
     );
-    (sh, rs)
 }
 
 #[test]
 fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
     let r = Runner::new(Some(Fail::Never));
-    let (_, rs) = same(&r, &LOCAL, &[], true);
+    let rs = same(&r, &LOCAL, &[]);
     assert!(rs.env.contains("RUSTC_WRAPPER=sccache\nCARGO_INCREMENTAL=0\n"), "{}", rs.env);
     // The variables sccache hashes into every key, as CI's key class and the local shim have them (local_sccache::CI_KEY_ENV).
     for (k, v) in paddock_ci_config::settings::sccache::CI_KEY_ENV {
@@ -289,7 +281,7 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
     assert!(!rs.env.contains("SCCACHE_SERVER_PORT"), "no fixed or slot port is left: {}", rs.env);
     assert!(rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"), "{}", rs.env);
     assert!(rs.calls.contains(&format!("--start-server port= uds={socket} ")), "{}", rs.calls);
-    let (_, rs) = same(
+    let rs = same(
         &r,
         &LOCAL,
         &[
@@ -297,19 +289,13 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
             ("PADDOCK_CI_SLOTS", "3"),
             ("PADDOCK_CI_SCCACHE_GB", "60"),
         ],
-        true,
     );
     assert!(
         rs.env.contains("SCCACHE_SERVER_UDS=") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
         "{}",
         rs.env
     );
-    same(
-        &r,
-        &LOCAL,
-        &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")],
-        true,
-    );
+    same(&r, &LOCAL, &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")]);
 }
 
 /// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base
@@ -321,7 +307,7 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
 #[test]
 fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
     let r = Runner::new(Some(Fail::Never));
-    let (_, fresh) = same(&r, &LOCAL, &[], true);
+    let fresh = same(&r, &LOCAL, &[]);
     assert!(
         fresh.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
         "a fresh folder: {}",
@@ -357,7 +343,7 @@ fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_p
         ("PADDOCK_WORKSPACE", "/ci/src/paddock-checkout-macOS-s1"),
         ("PADDOCK_BUILD_FOLDER", "/ci/target-crates-s1"),
     ];
-    let (_, rs) = same(&r, &LOCAL, &extra, true);
+    let rs = same(&r, &LOCAL, &extra);
     assert!(
         rs.env.contains(
             "SCCACHE_BASEDIRS=/ci/src/paddock-checkout-macOS-s1:/w/job-1234:/ci/target-crates-s1\n\
@@ -367,7 +353,7 @@ fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_p
         rs.env
     );
     // Without a checkout variable there is nothing to name: no variable, no empty base.
-    let (_, rs) = same(&r, &LOCAL, &[], true);
+    let rs = same(&r, &LOCAL, &[]);
     assert!(!rs.env.contains("SCCACHE_BASEDIRS"), "{}", rs.env);
 }
 
@@ -378,11 +364,10 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
     std::fs::create_dir_all(&mount).unwrap();
     let mount = mount.display().to_string();
     // Both implementations, the lane an earlier step took: its folder and its fixed size (10 GB).
-    let (_, rs) = same(
+    let rs = same(
         &r,
         &LOCAL,
         &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &mount), ("PADDOCK_CI_SLOT", "s3")],
-        true,
     );
     assert!(
         rs.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s3\n")) && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
@@ -395,7 +380,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
         rs.env
     );
     // A lane's size is fixed: no count of slots or budget variable divides it (a number the machine knows is never typed here).
-    let (_, rs) = same(
+    let rs = same(
         &r,
         &LOCAL,
         &[
@@ -405,7 +390,6 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
             ("PADDOCK_CI_SLOTS", "3"),
             ("PADDOCK_CI_SCCACHE_GB", "60"),
         ],
-        true,
     );
     assert!(
         rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
@@ -413,16 +397,16 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
         rs.env
     );
     let absent = r.root.join("absent").display().to_string();
-    let (sh, rs) = same(&r, &LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &absent)], true);
+    let rs = same(&r, &LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &absent)]);
     assert!(rs.env.contains("/temp/sccache\n"), "{}", rs.env);
-    // A job without a lane says what it saw as well, in both twins (the log is how the next run is understood).
-    for (who, out) in [("shell", &sh.out), ("rust", &rs.out)] {
-        assert!(
-            out.lines()
-                .any(|l| l.starts_with("sccache: this job has no lane (cores ") && l.contains("memory")),
-            "{who}: {out}"
-        );
-    }
+    // A job without a lane says what it saw as well (the log is how the next run is understood).
+    assert!(
+        rs.out
+            .lines()
+            .any(|l| l.starts_with("sccache: this job has no lane (cores ") && l.contains("memory")),
+        "{}",
+        rs.out
+    );
     assert!(rs.out.contains("::warning::no /sccache mount in this container"), "{}", rs.out);
 }
 
@@ -653,28 +637,6 @@ fn without_any_lockfile_nothing_is_linked_the_lane_is_left_alone_and_the_warning
     assert!(kept.join("a-1.0.0.crate").is_file(), "the lane is not wiped for want of a lockfile");
 }
 
-/// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and
-/// `LANE_SCCACHE_SIZE` are what a Linux job would otherwise show as two sizes for one lane (ER-22). The step is read by `step_body`.
-#[test]
-fn the_shell_twin_uses_the_lane_bound_and_the_lane_size_of_the_rust_command() {
-    let body = step_body("sccache");
-    let value = |name: &str| {
-        body.lines()
-            .find_map(|l| l.trim().strip_prefix(&format!("{name}=")))
-            .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
-    };
-    assert_eq!(value("LANES"), Some(paddock_dev::ci_setup_rust::LANE_BOUND.to_string()), "{body}");
-    let sizes: Vec<_> = body
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("SIZE="))
-        .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
-        .collect();
-    assert!(
-        sizes.iter().any(|s| s == paddock_dev::ci_setup_rust::LANE_SCCACHE_SIZE),
-        "no SIZE= of the lane in {sizes:?}"
-    );
-}
-
 #[test]
 fn with_more_jobs_than_any_earlier_count_each_job_gets_its_own_lane_and_says_what_it_saw() {
     // No count of lanes exists: the first free lane by lock, else the next one. Twelve jobs at once (more than any count this
@@ -817,7 +779,7 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
         db: "",
         tauri: false,
     };
-    let (_, rs) = same(&r, &auto, &[], true);
+    let rs = same(&r, &auto, &[]);
     assert!(
         rs.env.contains("SCCACHE_REDIS_ENDPOINT=redis://h:6379\nSCCACHE_REDIS_DB=5\n"),
         "{}",
@@ -830,17 +792,17 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
         db: "7",
         tauri: false,
     };
-    let (_, rs) = same(&r, &redis, &[("RUNNER_OS", "Linux")], true);
+    let rs = same(&r, &redis, &[("RUNNER_OS", "Linux")]);
     assert!(rs.env.contains("SCCACHE_REDIS_DB=7\n"), "{}", rs.env);
     assert!(!rs.out.contains(":pw@"), "the password is never printed: {}", rs.out);
-    same(&r, &Input { endpoint: "", ..auto }, &[], true);
+    same(&r, &Input { endpoint: "", ..auto }, &[]);
 }
 
 #[test]
 fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly_uncached_and_says_why() {
     for (shim, cause) in [("--start-server", "start-failed-twice"), ("--show-stats", "no-answer-after-start")] {
         let r = Runner::new(Some(Fail::On(shim)));
-        let (_, rs) = same(&r, &LOCAL, &[], true);
+        let rs = same(&r, &LOCAL, &[]);
         // No wrapper, no port, no conf: only the state, so the stats step reads "not measured", never the default port's numbers (ER-33, ER-51).
         assert_eq!(
             (rs.code, rs.env.as_str()),
@@ -856,8 +818,8 @@ fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly
 #[test]
 fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_and_the_jobs_env() {
     let r = Runner::new(Some(Fail::Never));
-    let (sh, rs) = same(&r, &LOCAL, &[], true);
-    for res in [&sh, &rs] {
+    let rs = same(&r, &LOCAL, &[]);
+    for res in [&rs] {
         let conf = res
             .env
             .lines()
@@ -876,7 +838,7 @@ fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_
 #[test]
 fn wrong_inputs_fail_the_step_with_the_shells_message() {
     let r = Runner::new(Some(Fail::Never));
-    let (_, rs) = same(
+    let rs = same(
         &r,
         &Input {
             backend: "disk",
@@ -885,7 +847,6 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
             tauri: false,
         },
         &[],
-        true,
     );
     assert_eq!(rs.code, 1);
     assert!(
@@ -894,7 +855,7 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
         "{}",
         rs.out
     );
-    let (_, rs) = same(
+    let rs = same(
         &r,
         &Input {
             backend: "redis",
@@ -903,7 +864,6 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
             tauri: false,
         },
         &[],
-        true,
     );
     assert!(
         rs.out
@@ -918,7 +878,7 @@ fn without_sccache_the_job_builds_without_the_cache() {
     // The shell's download cannot be pointed away from GitHub, so only its sccache step runs here; the Rust download goes to
     // a folder that has no release and fails, which is a warning.
     let r = Runner::new(None);
-    let (_, rs) = same(&r, &LOCAL, &[], false);
+    let rs = same(&r, &LOCAL, &[]);
     assert_eq!((rs.code, rs.env.as_str(), rs.path.as_str()), (0, "", ""));
     // The runner class of these cases is macOS: on an arm64 host it has a pin and the download fails; on another host there is
     // no pin. Both are a warning, in the shell and here.
@@ -966,13 +926,9 @@ fn a_runner_without_a_pinned_release_is_the_same_warning_in_both() {
     }
     let r = Runner::new(None);
     let win = [("RUNNER_OS", "Windows"), ("PADDOCK_CI_ASSUME_WINDOWS", "1")];
-    let sh = r.shell(&LOCAL, &win, true);
     let rs = r.rust(&LOCAL, &win);
-    assert_eq!((sh.code, &sh.path), (rs.code, &rs.path), "{}\n{}", sh.out, rs.out);
-    assert_eq!(rs.path, "", "nothing is put on PATH");
-    for out in [&sh.out, &rs.out] {
-        assert!(out.contains("::warning::no pinned sccache release for Windows"), "{out}");
-    }
+    assert_eq!((rs.code, rs.path.as_str()), (0, ""), "nothing is put on PATH: {}", rs.out);
+    assert!(rs.out.contains("::warning::no pinned sccache release for Windows"), "{}", rs.out);
 }
 
 #[test]
@@ -983,21 +939,21 @@ fn a_pinned_copy_in_the_tool_cache_is_put_on_path_and_used() {
     write_shim(&pinned.join("sccache"), &r.calls, Fail::Never);
     let (os, has_pin) = host_runner();
     let host = [("RUNNER_OS", os)];
-    let sh = r.shell(&LOCAL, &host, true);
     let rs = r.rust(&LOCAL, &host);
-    assert_eq!((sh.code, &sh.env, &sh.path), (rs.code, &rs.env, &rs.path), "{}\n{}", sh.out, rs.out);
+    assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(rs.env.contains("RUSTC_WRAPPER=sccache\n"), "{}", rs.env);
     if !has_pin {
-        // No release for this host's architecture: both warn before the tool cache, and use the pinned copy all the same.
-        assert_eq!((rs.path.as_str(), rs.calls.as_str()), ("", sh.calls.as_str()));
+        // No release for this host's architecture: the command warns before the tool cache, and uses the pinned copy all the same.
+        assert_eq!(rs.path, "");
         return;
     }
     assert_eq!(rs.path, format!("{}\n", pinned.display()));
-    // The one deliberate difference: the port asks the cached copy for its version before trusting it (the shell trusted
-    // any executable file there); every other call is the shell's.
+    // The command asks the cached copy for its version before trusting it (the shell it replaced trusted any executable file there),
+    // then starts the server and asks for statistics.
     let (first, rest) = rs.calls.split_once('\n').unwrap();
     assert!(first.starts_with("--version "), "{}", rs.calls);
-    assert_eq!(rest, sh.calls);
+    assert!(rest.contains("--start-server ") && rest.contains("--show-stats "), "{rest}");
+    record(&r, &rs);
 }
 
 #[test]
@@ -1030,7 +986,7 @@ fn a_download_with_the_wrong_checksum_fails_the_step() {
 fn the_tauri_libraries_are_installed_through_sudo_as_the_shell_did() {
     let r = Runner::new(Some(Fail::Never));
     let tauri = Input { tauri: true, ..LOCAL };
-    let (_, rs) = same(&r, &tauri, &[("RUNNER_OS", "Linux")], true);
+    let rs = same(&r, &tauri, &[("RUNNER_OS", "Linux")]);
     assert!(rs.calls.contains("sudo apt-get update\napt-get update\n"), "{}", rs.calls);
     assert!(
         rs.calls
@@ -1046,12 +1002,7 @@ fn the_tauri_libraries_are_installed_through_sudo_as_the_shell_did() {
 #[test]
 fn a_token_of_the_job_never_reaches_sccache() {
     let r = Runner::new(Some(Fail::Never));
-    let (sh, rs) = same(&r, &LOCAL, &[], true);
-    assert!(
-        sh.tokens.contains("tok=tok-secret"),
-        "the probe sees what the shell passed on: {}",
-        sh.tokens
-    );
+    let rs = same(&r, &LOCAL, &[]);
     assert!(!rs.tokens.is_empty() && !rs.tokens.contains("tok-secret"), "{}", rs.tokens);
 }
 
@@ -1124,9 +1075,8 @@ fn in_a_container_a_pinned_copy_in_the_tool_cache_is_put_on_path() {
     let mount = r.root.join("mount");
     std::fs::create_dir_all(&mount).unwrap();
     let linux = [("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", mount.to_str().unwrap())];
-    let sh = r.shell(&LOCAL, &linux, true);
     let rs = r.rust(&LOCAL, &linux);
-    assert_eq!((sh.code, &sh.env, &sh.path), (rs.code, &rs.env, &rs.path), "{}\n{}", sh.out, rs.out);
+    assert_eq!(rs.code, 0, "{}", rs.out);
     assert_eq!(rs.path, format!("{}\n", pinned.display()));
     let (first, rest) = rs.calls.split_once('\n').unwrap();
     assert!(
@@ -1134,7 +1084,8 @@ fn in_a_container_a_pinned_copy_in_the_tool_cache_is_put_on_path() {
         "the port checks the cached copy's version first: {}",
         rs.calls
     );
-    assert_eq!(rest, sh.calls);
+    assert!(rest.contains("--start-server ") && rest.contains("--show-stats "), "{rest}");
+    record(&r, &rs);
 }
 
 const S3_INPUT: Input = Input {
@@ -1361,25 +1312,6 @@ fn the_default_on_a_tag_or_release_run_is_the_plain_local_disk() {
     }
 }
 
-/// The shell steps a release, rule 54 or tag run keeps until the release-path lane never use S3, whatever the default or the key
-/// (the cache-poisoning guard: any branch could have written to the shared store). Positive control: without the guard in the
-/// action's `sccache` step this run fails on `s3` as an unknown backend.
-#[test]
-fn the_release_paths_shell_steps_never_use_s3() {
-    let r = Runner::new(Some(Fail::Never));
-    let rs = r.shell(&S3_INPUT, &S3_ENV, true);
-    assert_eq!(rs.code, 0, "{}", rs.out);
-    assert!(
-        rs.out.contains("::notice::sccache-backend s3 is not used by this shell path"),
-        "{}",
-        rs.out
-    );
-    for gone in ["MULTILEVEL", "SCCACHE_BUCKET", "AWS_ACCESS", "AWS_SECRET", "PADDOCK_S3_GUARD_PORT"] {
-        assert!(!rs.env.contains(gone), "$GITHUB_ENV holds `{gone}`:\n{}", rs.env);
-    }
-    assert!(rs.env.contains("SCCACHE_DIR="), "{}", rs.env);
-}
-
 /// A store whose health check fails is not used: the job warns and runs on its local disk (never fails the build).
 #[test]
 fn a_store_that_fails_its_health_check_leaves_the_job_on_its_local_disk() {
@@ -1489,4 +1421,20 @@ fn the_guard_command_announces_its_port_and_ends_on_the_stop_request() {
     stop_guard(port);
     let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}");
+}
+
+/// No script sits between cargo and rustc (run 6365: a `rustc-wrapper.cmd` broke every Windows build, `cmd.exe`'s command line is 8191
+/// characters at most): the wrapper is sccache itself, whatever build folder the job names. (Moved from a JS test of the shell step.)
+#[test]
+fn the_wrapper_is_sccache_itself_whatever_build_folder_the_job_has() {
+    for extra in [
+        vec![],
+        vec![("CARGO_TARGET_DIR", "/work/abc/.paddock-ci-target")],
+        vec![("CARGO_BUILD_TARGET_DIR", "/x")],
+    ] {
+        let r = Runner::new(Some(Fail::Never));
+        let rs = r.rust(&LOCAL, &extra);
+        assert_eq!(rs.code, 0, "{extra:?}: {}", rs.out);
+        assert!(rs.env.lines().any(|l| l == "RUSTC_WRAPPER=sccache"), "{extra:?}: {}", rs.env);
+    }
 }

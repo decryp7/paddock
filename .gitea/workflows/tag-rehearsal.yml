@@ -47,7 +47,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 jobs:
   # Only main: a rehearsal never runs from a tag or another ref.

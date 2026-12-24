@@ -106,7 +106,7 @@ An app on the kit has no gates workflow of its own and no copy of a kit script. 
 Any number of jobs may run on one host at once: Pitcrew's pool of capacity-1 runners (Pitcrew ADR 0021: `mac-1` ...
 `mac-N`, each its own runner folder and `.runner`), all running as one user and so sharing **one CI home**. No job may
 touch another's folders, processes or ports; the job's slot derives its folders and ports. `./dev ci isolation` (run through
-`conformance/ci/kit.sh isolation`, which keeps `conformance/ci/job-isolation.sh` for tag and release runs until the release-path lane)
+`bash dev ci isolation`; the `dev` script (ADR 0022) builds or finds the tool first)
 is the one way to them; a conformance test (`conformance/test/job-isolation.test.mjs`) fails when a workflow, action or CI
 script spells a CI-home path itself, or when a host job does not take and release a slot. Do not raise a runner's
 `capacity` instead: add runners to the pool.
@@ -132,17 +132,17 @@ Windows runner's `runner.timeout` is not verified. Linux jobs run in a container
 | Test temp folders, the clean-up's temp sweep, `{tmp}` process patterns | the job's `$RUNNER_TEMP` (acquire sets `TMPDIR`, and `TMP`/`TEMP` on Windows, and `PADDOCK_JOB_TEMP` to it through `conformance/ci/job-tmpdir.sh`, and a short socket folder `PADDOCK_SOCKET_BASE` that release removes) | it need not outlive the job; the runner gives each job its own and deletes it after |
 | Build folder (`target`), stable checkout (`src`), Angular cache, npm's cache, test browser, libduckdb, Debrief's Windows `node_modules`, sccache's disk cache | kept folders of the job's **slot**: `<ci-home>/<layout>-s<n>` (process patterns name one as `[/\\]<kept folder name>-{slot}`, at the end of the pattern; `{slot}` becomes `s<n>([^0-9]\|$)`) | a stable absolute path keeps them warm (cargo fingerprints and sccache keys hold absolute paths); one slot per concurrent job means no two jobs write one. sccache's local storage takes one server at a time ([docs/Local.md](https://github.com/mozilla/sccache/blob/main/docs/Local.md): "Multiple concurrent servers will race and cause spurious build failures"), so each slot has its own, sized `PADDOCK_CI_SCCACHE_GB` (40) / `PADDOCK_CI_SLOTS` |
 | pinned tools, the paddock-dev binary | **shared** kept folders | safe for concurrent writers (renamed into place) |
-| sccache server port, the WebKit job's ports | `kit.sh isolation port <name>`, declared in `conformance/ci/ports.txt` (base, width, stride) | one block per slot; a test checks no two blocks overlap each other or any end-to-end port, for every slot up to `PADDOCK_CI_SLOTS` |
+| sccache server port, the WebKit job's ports | `./dev ci isolation port <name>`, declared in `conformance/ci/ports.txt` (base, width, stride) | one block per slot; a test checks no two blocks overlap each other or any end-to-end port, for every slot up to `PADDOCK_CI_SLOTS` |
 
 **Host steps in Rust (WP-4).** `stable-workspace`, `node-caches`, `host-tools`, `sccache-stats`, `build-folder`, `prune-build-folder` and
-`host-cleanup` run `./dev ci <step>` (`tools/paddock-dev/src/ci_host`) through `bash conformance/ci/kit.sh host <step> <args>`, which keeps
-the shell they had (`conformance/ci/host/*.sh`, `build-folder.sh`, `tools/prune-*.sh`, `tools/host-cleanup.sh`) for tag, release and rule 54
-runs until the release-path lane deletes it; `tools/paddock-dev/tests/it/host_steps.rs` runs both on the same inputs. Every deletion in
+`host-cleanup` run `./dev ci <step>` (`tools/paddock-dev/src/ci_host`) through `bash dev ci <step> <args>` on every run, a tag and a release included (670: the shell
+twins and the shim `kit.sh` are gone; the release jobs build `./dev` from source once, which the `dev` script keeps); the answers `tools/paddock-dev/tests/it/host_steps.rs`
+records are in `tests/golden/host-steps`. Every deletion in
 them goes through one guarded remove (`ci_host/safe_remove.rs`): under an explicit root, never a home folder or a drive root, a link
 removed as a link. A process is ended through `paddock_proc` after the identity check.
 
 The kept folders are declared once, in `conformance/ci/kept-folders.txt` (kind, layout, `slot` or `shared`). A new cache is
-one line there and `bash conformance/ci/kit.sh isolation path <kind> [<name>]` where it is used.
+one line there and `bash dev ci isolation path <kind> [<name>]` where it is used.
 
 **Slots.** The `job-isolation` action (`acquire`, the first bash step of a host job: after Git bash on Windows, before
 `stable-workspace`, `build-folder` and any kept folder) runs `./dev ci slot acquire` (ADR 0022's `paddock-dev`, built once
@@ -156,7 +156,7 @@ isolation was then not guaranteed). A full house waits about 2 minutes, then fai
 take no slot (one job per Linux host today): acquire and release do nothing there and everything uses `s1`. Without a slot
 a host job's `build-folder`, `setup-rust` and `node-caches` fail and `stable-workspace` builds in place with a warning.
 
-**Stalled holder.** `bash conformance/ci/job-isolation.sh status` (or `./dev ci slot status --max N --root <ci-home>`)
+**Stalled holder.** `./dev ci slot status --max N --root <ci-home>`
 lists each slot, the job folder its holder watches and the holder's pid. A holder whose job folder still exists after its
 job ended (the runner did not delete it) keeps its slot until its cap (`DEFAULT_MAX_HOLD_SECS`: the 3 h job timeout plus 30
 minutes): delete that job folder (the holder ends within a second) or end the holder's pid to free it sooner. Never delete `slots/*.lock` by hand while a holder runs.

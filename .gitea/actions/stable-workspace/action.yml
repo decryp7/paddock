@@ -11,4 +11,6 @@ runs:
       shell: bash
       env:
         NAME: ${{ inputs.name }}
-      run: bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" host stable-workspace "$NAME"
+      run: |
+        [ "${RUNNER_OS:-}" != Linux ] || exit 0
+        bash "${{ github.action_path }}/../../../dev" ci stable-workspace --name "$NAME"
