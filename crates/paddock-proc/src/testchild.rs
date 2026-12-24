@@ -198,7 +198,13 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
     for round in 0..rounds {
         let (chain, mut step, closed) = begin(&round.to_string());
         let group = step.group_leader().unwrap().pid();
+        let (before, asked) = (chain.links(), std::time::Instant::now());
         let left = step.kill();
+        let took = asked.elapsed();
+        println!(
+            "round {round}: the end took {took:?}, from {before} links to {}",
+            chain.links()
+        );
         let missed = on(&chain, &closed);
         std::fs::write(&chain.stop, "").unwrap();
         closed.join().unwrap().unwrap();
