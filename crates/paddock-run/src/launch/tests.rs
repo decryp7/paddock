@@ -1789,6 +1789,11 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
         ))
         .count();
     assert_eq!(lines, tree::MISSES_SAID as usize, "{text}");
+    // Each line says what is known of the read of that program's start, as this system can know it.
+    let kept = cfg!(any(target_os = "linux", target_os = "macos"));
+    let read = start_read(&[], live_id.pid(), kept);
+    let told = format!("started {:?}, {read}, reads ", live_id.started());
+    assert_eq!(text.matches(&told).count(), lines, "{text}");
     assert_eq!(tree.misses_left_out(), 1);
 }
 
