@@ -89,6 +89,8 @@ pub fn listening(env: &HashMap<String, String>) -> bool {
 pub enum Install {
     /// `./dev sccache env`: install the pinned release when it is not there.
     OnDemand,
+    /// A typed step: only the server matters, for the step's cargo goes through the wrapper that the machine's configuration names.
+    ServerOnly,
     /// A tool that starts builds (the push gates, `gen check`): use the installed release; never fetch anything in a gate's path.
     Never,
 }
@@ -140,27 +142,34 @@ pub fn declined(env: &HashMap<String, String>) -> Option<String> {
         Some("PADDOCK_SCCACHE=off".into())
     } else if set("CI") || set("GITHUB_ACTIONS") {
         Some("this is a CI run (CI keeps its own setup-rust)".into())
-    } else if set("RUSTC_WRAPPER") {
+    } else if set("RUSTC_WRAPPER") && !names_our_shim(env) {
         let wrapper = &env["RUSTC_WRAPPER"];
-        let path = Path::new(wrapper);
-        // Our own shim (a nested `./dev` in a shell that loaded `sccache env`) is also named `sccache`, and is the fix, not the cause.
-        let ours = path.parent().and_then(Path::file_name).is_some_and(|d| d == SHIM_DIR);
-        let sccache = !ours && path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("sccache"));
-        Some(if sccache {
-            format!(
-                "RUSTC_WRAPPER is already set ({wrapper}) to sccache itself: cc-rs wraps clang-cl in it and sccache 0.19 cannot probe clang-cl, so every `cargo xwin` lint that compiles C fails. Next: remove it from the shell profile and run `eval \"$(./dev sccache env)\"`, whose shim leaves clang-cl alone"
-            )
-        } else {
-            format!("RUSTC_WRAPPER is already set ({wrapper})")
-        })
+        Some(
+            if Path::new(wrapper).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("sccache")) {
+                format!(
+                    "RUSTC_WRAPPER is already set ({wrapper}) to sccache itself: cc-rs wraps clang-cl in it and sccache 0.19 cannot probe clang-cl, so every `cargo xwin` lint that compiles C fails. Next: remove it from the shell profile and run `eval \"$(./dev sccache env)\"`, whose shim leaves clang-cl alone"
+                )
+            } else {
+                format!("RUSTC_WRAPPER is already set ({wrapper})")
+            },
+        )
     } else {
         None
     }
 }
 
-/// The cache folder: the caller's `SCCACHE_DIR` (the machine's profile), else `<tool cache>/sccache`.
+/// Whether the caller's `RUSTC_WRAPPER` is a shim of ours: a build script and every row of a gate have it, and so has a shell that loaded
+/// `sccache env`. This tool set it, so it is no choice of a person.
+fn names_our_shim(env: &HashMap<String, String>) -> bool {
+    let folder = env.get("RUSTC_WRAPPER").and_then(|w| Path::new(w).parent()?.file_name());
+    folder.is_some_and(|d| d == SHIM_DIR)
+}
+
+/// The cache folder: the caller's `SCCACHE_DIR` (the machine's profile), else `<tool cache>/sccache`. Beside a wrapper of ours it is the one
+/// that [`Backend::build_vars`] gave the build, which can be the first level's.
 pub fn cache_dir(env: &HashMap<String, String>) -> Result<String, String> {
     match env.get("SCCACHE_DIR").filter(|d| !d.is_empty()) {
+        Some(d) if names_our_shim(env) => Ok(crate::ci_setup_rust::plain_of(d).to_string()),
         Some(d) => Ok(d.clone()),
         None => Ok(tool_cache::home(env)?.join("sccache").display().to_string()),
     }
@@ -652,12 +661,19 @@ pub fn start_server(
     ran
 }
 
-/// Before a typed step: starts our server when none listens. One that a compile starts in the middle of a step is below that step for a
-/// moment, and a failed step ends what was seen below it. Where none is installed nothing is said either; [`prepare`] starts none where
-/// the cache is declined.
+/// Before a typed step: starts our server when none listens, and asks one that does with a test compile, as every gate does; one that
+/// doesn't answer is passed by for a while ([`probe`]), and a person reads why. A server that a compile starts in the middle of a step is
+/// below that step for a moment, and a failed step ends what was seen below it. Where none is installed nothing is said either;
+/// [`prepare`] asks none where the cache is declined. A step has one word of it, why the cache is off; what else there is to say about a
+/// server that works (other base folders, another release) is left to the gates and to `sccache env`.
 pub fn start_before_step(env: &HashMap<String, String>) {
-    if !listening(env) && install_path(env).is_ok_and(|bin| bin.is_file()) {
-        let _ = prepare_and_say(env, Install::Never);
+    if install_path(env).is_ok_and(|bin| bin.is_file()) {
+        let _ = say_off(prepare_in(
+            env,
+            Install::ServerOnly,
+            std::env::current_dir().ok().as_deref(),
+            &|_| {},
+        ));
     }
 }
 
@@ -910,13 +926,13 @@ fn shim_text(bin: &Path) -> String {
 # dated in the future counts as none, and one line says so per window (decision 815 of 2026-12-20).\n\
 port=${{SCCACHE_SERVER_PORT:-4226}}\n\
 run=\"${{0%/*}}/../../../../../sccache-run\"\n\
+# cargo's first calls (`rustc -vV`, `--print ...`) drop stderr: what is to be said waits for a compile.\n\
+probing() {{ for a in \"$@\"; do case \"$a\" in -vV|--print|--print=*) return 0 ;; esac; done; return 1; }}\n\
 # No `dirname`, `basename` or `find` per compile unless a bypass file exists (measured: 25 ms against 9 ms a call).\n\
 fresh=\n\
 if [ -e \"$run/bypass-$port\" ]; then fresh=$(find \"$run/bypass-$port\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null); fi\n\
 if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$fresh\" ]; then\n\
-  # cargo's first calls (`rustc -vV`, `--print ...`) drop stderr: the line waits for a compile, and the window is not marked said by them.\n\
-  probing=0; for a in \"$@\"; do case \"$a\" in -vV|--print|--print=*) probing=1 ;; esac; done\n\
-  if [ -n \"$fresh\" ] && [ \"$probing\" = 0 ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
+  if [ -n \"$fresh\" ] && ! probing \"$@\" && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
   exec \"$@\"\n\
 fi\n\
 vars=c\n\
@@ -928,6 +944,13 @@ case \"${{1##*/}}\" in\n\
   *) for a in \"$@\"; do case \"$a\" in --target=*-windows-msvc) exec \"$@\" ;; esac; done ;;\n\
 esac\n\
 up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
+# Says why no server came up, once in {bypass} minutes.\n\
+said=\"$run/down-$port.said\"\n\
+tell() {{\n\
+  why=$1; shift\n\
+  if probing \"$@\" || [ -n \"$(find \"$said\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null)\" ]; then return; fi\n\
+  : 2>/dev/null >\"$said\"; echo \"sccache shim: no cache server listens on port $port and none could be started ($why); compiles run without the cache. Next: run \\`./dev sccache env\\`\" >&2\n\
+}}\n\
 if ! up; then\n\
   dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
   own=\"${{0%/*}}/../launch\"\n\
@@ -940,10 +963,13 @@ if ! up; then\n\
   fi\n\
   if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
     echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
-    \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
+    \"$dev\" sccache env >/dev/null 2>\"$run/start.out\" </dev/null\n\
+    why=$(grep . \"$run/start.out\" 2>/dev/null | tail -n 1)\n\
     rm -f \"$lock/pid\" \"$lock/pid.$$\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null\n\
+    if up; then rm -f \"$said\"; else tell \"${{why:-the launcher gave no reason}}\" \"$@\"; exec \"$@\"; fi\n\
   elif [ -f \"$lock/pid\" ] && [ ! -e \"$lock/said\" ] && [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +2 2>/dev/null)\" ]; then\n\
     : >\"$lock/said\" && echo \"sccache shim: the cache server start lock has been held for over 2 minutes by pid $(cat \"$lock/pid\" 2>/dev/null); compiles run uncached until it ends\" >&2\n\
+  elif [ ! -x \"$dev\" ]; then tell 'there is no launcher' \"$@\"; exec \"$@\"\n\
   fi\n\
   up || exec \"$@\"\n\
 fi\n\
@@ -1317,7 +1343,7 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
     if bin.is_file() && version_of(&bin, env).as_deref() == Some(SCCACHE_VERSION) {
         return Ok(bin);
     }
-    if install == Install::Never {
+    if install != Install::OnDemand {
         return Err(format!(
             "it is not installed at {}. Next: run `./dev sccache env` once on this machine (it installs the pinned release)",
             bin.display()
@@ -1346,15 +1372,14 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
 /// Makes the wrapper ready: the pinned binary, one server on the default port for the chosen backend (started when none runs). Never
 /// fails a build: every problem is an [`Outcome::Off`] with its cause and next step.
 pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
-    prepare_in(env, install, std::env::current_dir().ok().as_deref())
+    prepare_in(env, install, std::env::current_dir().ok().as_deref(), &|l| eprintln!("{l}"))
 }
 
 /// [`prepare`] for the repository `cwd` is in: its worktrees are the server's base folders. The tests pass a folder of their own,
 /// so no test reads the machine's real worktree list (ER-14, ER-46).
-fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>) -> Outcome {
+fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>, say: &dyn Fn(&str)) -> Outcome {
     let real = listener_command;
     let kids = listener_has_children;
-    let say = |l: &str| eprintln!("{l}");
     prepare_look(
         env,
         install,
@@ -1362,7 +1387,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
         &Look {
             program_of: &real,
             has_children: &kids,
-            say: &say,
+            say,
             idle_window: Duration::from_secs(1),
             listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
@@ -1385,11 +1410,11 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         }
     };
     if let Some(f) = &fallback {
-        eprintln!(
+        (look.say)(&format!(
             "::{}::local-sccache: the shared S3 cache is not used: {}; this build uses the local disk cache only. Next: docs/dev-setup.md, \"Local sccache\"",
             if f.warn { "warning" } else { "notice" },
             f.why
-        );
+        ));
     }
     let creds = match &backend {
         Backend::S3(_) | Backend::Tiered { .. } => match read_creds(env) {
@@ -1449,7 +1474,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         return off(bypass_text(&port_text, Some(age)), true);
     }
     let log = error_log(&run);
-    let basedirs = basedir_vars(&cwd.map(worktree_roots).unwrap_or_default(), cfg!(windows));
+    let mut roots = cwd.map(worktree_roots).unwrap_or_default();
+    if roots.is_empty() && !listening(env) {
+        // A compile that finds no server may stand in a crate's own folder, outside every repository: the new server gets the last one's.
+        let last = std::fs::read_to_string(stamp_file(&run)).unwrap_or_default();
+        roots = stamp_bases(&last).into_iter().map(String::from).collect();
+    }
+    let basedirs = basedir_vars(&roots, cfg!(windows));
     let server = Server {
         bin: &bin,
         run: &run,
@@ -1575,7 +1606,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
         // - a server started with other base folders or another key prefix (a worktree came or went, or the prefix changed).
         let plain_for_chain = matches!(&backend, Backend::Tiered { dir, .. }
-            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", dir.strip_suffix("-s3").unwrap_or(dir))));
+            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
         let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
         let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
         let ours_by_stats = backend.matches_stats(&stats.stdout)
@@ -1682,13 +1713,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             }
         }
     }
-    eprintln!(
+    (look.say)(&format!(
         "local-sccache: sccache {SCCACHE_VERSION} on, {}{}, ready in {:.1} s; server log {}",
         backend.describe(),
         creds.as_ref().map_or(String::new(), |c| format!(", credentials {}", c.status())),
         started.elapsed().as_secs_f64(),
         log.display()
-    );
+    ));
     let shim = match install {
         Install::OnDemand => write_shim(&bin).map_err(|e| {
             format!(
@@ -1697,6 +1728,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             )
         }),
         Install::Never => check_shim(&bin),
+        Install::ServerOnly => Ok(()),
     };
     if let Err(why) = shim {
         return off(why, true);
@@ -2137,7 +2169,11 @@ fn already_running_read_only_warning(env: &HashMap<String, String>, log: &Path) 
 
 /// [`prepare`], and the warning for a failure (once per call), as the tools that start builds use it.
 pub fn prepare_and_say(env: &HashMap<String, String>, install: Install) -> Option<Ready> {
-    match prepare(env, install) {
+    say_off(prepare(env, install))
+}
+
+fn say_off(outcome: Outcome) -> Option<Ready> {
+    match outcome {
         Outcome::Ready(r) => Some(r),
         Outcome::Off { reason, warn } => {
             if warn {
@@ -2205,7 +2241,7 @@ pub fn apply(call: ToolCall, ready: &Ready) -> ToolCall {
 
 /// A build that runs without the cache because the server did not answer or cannot be used: `PADDOCK_SCCACHE=off`, which the shim
 /// honours (the worktree's cargo configuration names the shim even when this tool sets no `RUSTC_WRAPPER`). A choice ([`declined`]: CI,
-/// `PADDOCK_SCCACHE=off`, a wrapper the caller set, our own shim in a shell that loaded `sccache env` included) is left as it is.
+/// `PADDOCK_SCCACHE=off`, another wrapper that the caller set) is left as it is.
 pub fn apply_off(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
     if declined(env).is_some() {
         return call;
@@ -2296,7 +2332,7 @@ mod tests {
     fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
         static HERE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         let here = HERE.get_or_init(|| tempfile::tempdir().unwrap());
-        prepare_in(env, install, Some(here.path()))
+        prepare_in(env, install, Some(here.path()), &|_| {})
     }
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -2596,10 +2632,11 @@ mod tests {
         assert_eq!(calls(&bin), Vec::<String>::new(), "no --start-server, no --stop-server");
     }
 
-    /// A typed step finds our server up; nothing is started where one listens, where the cache is declined or where none is installed.
+    /// A typed step finds our server up: one that listens is asked whether it answers, and none is started beside it. Nothing at all is asked
+    /// where the cache is declined or where none is installed.
     #[cfg(unix)]
     #[test]
-    fn a_typed_step_starts_the_server_only_when_none_listens_and_it_is_wanted_and_installed() {
+    fn a_typed_step_asks_the_server_that_listens_and_starts_one_only_where_none_does() {
         let (_h, e, bin) = fake(0, None);
         let with = |k: &str, v: &str| {
             let mut e = e.clone();
@@ -2609,9 +2646,14 @@ mod tests {
         start_before_step(&with("PADDOCK_SCCACHE", "off"));
         start_before_step(&with("CI", "true"));
         start_before_step(&with("PADDOCK_DEV_HOME", "/nowhere"));
+        assert_eq!(bin.calls().unwrap(), Vec::<Vec<String>>::new(), "nothing is asked of it");
         let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         start_before_step(&with("SCCACHE_SERVER_PORT", &up.local_addr().unwrap().port().to_string()));
-        assert_eq!(bin.calls().unwrap(), Vec::<Vec<String>>::new(), "nothing is asked of it");
+        assert!(
+            bin.calls().unwrap().iter().any(|c| c[0] == "--show-adv-stats"),
+            "the server that listens is asked"
+        );
+        assert_eq!(calls(&bin), Vec::<String>::new(), "none is started beside it");
         start_before_step(&e);
         assert_eq!(calls(&bin), ["--start-server"]);
     }
@@ -2690,6 +2732,10 @@ mod tests {
             Outcome::Off { reason, warn } => assert!(warn && reason.contains("Next: run `./dev sccache env`"), "{reason}"),
             Outcome::Ready(_) => panic!("no shim"),
         }
+        assert!(
+            matches!(prepare_in(&e, Install::ServerOnly, None, &|_| {}), Outcome::Ready(_)),
+            "a typed step does without: its cargo has the machine's wrapper"
+        );
         assert!(!rustc_wrapper_for(bin.program()).exists());
         assert!(
             matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)),
@@ -3231,6 +3277,25 @@ mod tests {
             assert_eq!(f.sccache.calls().unwrap(), [compile]);
         }
 
+        /// When no server comes up, a person reads once why, and not in a call whose words cargo drops.
+        #[test]
+        fn a_server_that_does_not_come_up_is_said_once_with_the_launchers_reason() {
+            let f = fresh_with_dev(|dev| dev.stderr("starting\nthe cache folder is not writable\n"));
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let down = super::free_port();
+            assert_eq!(
+                f.call(down, &[&f.rustc.program().to_string_lossy(), "-vV"]).stderr,
+                "",
+                "cargo drops these words"
+            );
+            let first = f.compile_output(down).stderr;
+            assert!(
+                first.contains("the cache folder is not writable") && first.contains("./dev sccache env") && first.lines().count() == 1,
+                "{first}"
+            );
+            assert_eq!(f.compile_output(down).stderr, "", "said once");
+        }
+
         /// What a person asks of `sccache` itself is no compile: it reaches the program with nobody listening too, and starts nothing.
         #[test]
         fn an_option_of_sccache_itself_is_handed_on_without_a_server() {
@@ -3291,7 +3356,8 @@ mod tests {
         fn with_no_server_and_no_launcher_the_compile_runs_plain_rustc() {
             let f = fresh();
             let down = super::free_port(); // a port nothing listens on and nobody else is given
-            assert!(f.compile(down));
+            let ran = f.compile_output(down);
+            assert!(ran.success && ran.stderr.contains("there is no launcher"), "{}", ran.stderr);
             assert_eq!(f.rustc.calls().unwrap().len(), 1);
             assert_eq!(f.sccache.calls().unwrap().len(), 0);
         }
@@ -3415,11 +3481,49 @@ mod tests {
             why.contains("cc-rs") && why.contains("clang-cl") && why.contains("./dev sccache env"),
             "{why}"
         );
-        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.20.1/shim/sccache")])).unwrap();
-        assert!(!ours.contains("cc-rs"), "our own shim is not the cause: {ours}");
+        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.20.1/shim/sccache")]));
+        assert_eq!(ours, None, "our own shim is what this tool sets itself");
         // Positive control: another wrapper gets the short message.
         let other = declined(&env(&[("RUSTC_WRAPPER", "/opt/bin/other")])).unwrap();
         assert!(!other.contains("cc-rs"), "{other}");
+    }
+
+    /// A compile that finds no server hands the launcher what its step was given: [`Backend::build_vars`] names the folder of the first level,
+    /// which is not the folder that this tool derives the levels from.
+    #[test]
+    fn a_step_that_names_our_wrapper_asks_for_the_same_cache_as_the_tool_that_prepared_it() {
+        let ours = ("RUSTC_WRAPPER", "/t/sccache/0.22.0/0123456789ab/shim/sccache");
+        let tier = crate::ci_setup_rust::s3_tier_of("/c/sccache");
+        for dir in ["/c/sccache", tier.as_str()] {
+            assert_eq!(cache_dir(&env(&[ours, ("SCCACHE_DIR", dir)])).unwrap(), "/c/sccache");
+        }
+        // Positive control: a folder that the person named is taken as it is.
+        assert_eq!(cache_dir(&env(&[("SCCACHE_DIR", tier.as_str())])).unwrap(), tier);
+    }
+
+    /// The compile that finds no server may stand in a crate's own folder, which is no repository: the server gets the base folders that the last
+    /// one had, or its entries would fit no other worktree for as long as it lives.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_from_outside_a_repository_keeps_the_base_folders_of_the_last_one() {
+        let (h, e, _bin) = fake(0, None);
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(stamp_file(&run), "prefix=x\nbases=/v/wt/a:/v/wt/b\n").unwrap();
+        let outside = h.path().join("registry");
+        std::fs::create_dir_all(&outside).unwrap();
+        let Outcome::Ready(ready) = prepare_in(&e, Install::Never, Some(&outside), &|_| {}) else {
+            panic!("the fake server is ready")
+        };
+        assert!(
+            ready.vars.contains(&("SCCACHE_BASEDIRS".into(), "/v/wt/a:/v/wt/b".into())),
+            "{:?}",
+            ready.vars
+        );
+        assert_eq!(
+            stamp_bases(&std::fs::read_to_string(stamp_file(&run)).unwrap()),
+            ["/v/wt/a", "/v/wt/b"]
+        );
     }
 
     /// The shim policy was written for cc-rs 1.8 to 1.11 ([`CC_RANGE`]); a lockfile outside it needs its behaviour re-read first.
@@ -3943,7 +4047,7 @@ mod tests {
             &main,
             &["worktree", "add", "-q", "-b", "old-shots", root.join("old-shots").to_str().unwrap()],
         );
-        assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main)), Outcome::Ready(_)));
+        assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main), &|_| {}), Outcome::Ready(_)));
         assert_eq!(
             calls(&bin),
             ["--start-server"],

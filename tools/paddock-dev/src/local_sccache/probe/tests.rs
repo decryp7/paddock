@@ -972,7 +972,7 @@ fn the_shim_uses_a_server_that_accepts_unless_off_or_bypassed() {
 }
 
 #[test]
-fn a_build_without_the_cache_leaves_a_choice_alone_our_own_shim_in_a_shell_included() {
+fn a_build_without_the_cache_leaves_a_persons_choice_alone_and_our_own_shim_is_none() {
     use crate::ci_tool::ToolCall;
     let home = tempfile::tempdir().unwrap();
     let shim = home.path().join("shim").join("sccache");
@@ -988,8 +988,8 @@ fn a_build_without_the_cache_leaves_a_choice_alone_our_own_shim_in_a_shell_inclu
         "positive control: no choice, so an unusable server turns it off"
     );
     assert!(
-        !off_in(&env_of(&[("RUSTC_WRAPPER", shim.display().to_string())])),
-        "a shell that loaded `sccache env` keeps its cache"
+        off_in(&env_of(&[("RUSTC_WRAPPER", shim.display().to_string())])),
+        "in a shell that loaded `sccache env` an unusable server is passed by too"
     );
     assert!(
         !off_in(&env_of(&[("RUSTC_WRAPPER", "other-wrapper".into())])),

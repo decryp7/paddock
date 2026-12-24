@@ -230,6 +230,11 @@ pub(crate) fn s3_tier_of(plain: &str) -> String {
     format!("{plain}{S3_TIER_SUFFIX}")
 }
 
+/// The folder that `dir` is the S3 tier of ([`s3_tier_of`]); any other `dir` itself.
+pub(crate) fn plain_of(dir: &str) -> &str {
+    dir.strip_suffix(S3_TIER_SUFFIX).unwrap_or(dir)
+}
+
 /// The longest the timeout guard may take to report its port.
 const GUARD_START: Duration = Duration::from_secs(5);
 

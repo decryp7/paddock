@@ -232,10 +232,11 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   never exits on its own (`SCCACHE_IDLE_TIMEOUT=0`; stop it with `sccache --stop-server`), so a build that finds none cannot replace it
   with one that has the build's environment. It is started before a step (the gates, `./dev run`, in CI setup-rust) and carries no mark of
   who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. The shim asks for it before
-  every compile, a C compile too, and with none up runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
+  every compile, a C compile too, also in a build script and in a gate's row, where `RUSTC_WRAPPER` names the shim already. With none up it
+  starts one, and when that fails it says once why and runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
   server's whole life: no compile is stored) the tool stops it, starts it once more, and if it is still read-only turns the wrapper off
   and names the log in the warning. It is off without a warning in CI (`CI`, `GITHUB_ACTIONS`), with
-  `PADDOCK_SCCACHE=off`, or when `RUSTC_WRAPPER` is already set.
+  `PADDOCK_SCCACHE=off`, or when `RUSTC_WRAPPER` names a wrapper that is not ours.
 - The build folder goes in as `--config build.target-dir=...` in every tool (see AGENTS.md, "Build folders").
 - **One setting picks the backend, `PADDOCK_SCCACHE_BACKEND`:** `auto` (the default, user decision 2026-11-21: the local disk first
   with the shared RustFS store behind it, as CI's `s3` backend, when `~/.config/paddock/sccache-s3.env` (below) is there and the store

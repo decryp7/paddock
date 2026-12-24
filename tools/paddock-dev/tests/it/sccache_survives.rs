@@ -123,3 +123,63 @@ fn control_a_server_started_inside_a_step_ends_with_it() {
         wait_until("the step's server ended with the step", || cache.asked().is_none());
     }
 }
+
+/// A server that is lost in the middle of a step comes back with the next compile, a C compile of a build script too: cargo gives a build
+/// script `RUSTC_WRAPPER`, a gate's row has it as well, and it names our own wrapper. The launcher is the real tool.
+#[cfg(unix)]
+#[test]
+fn a_lost_server_comes_back_with_the_next_compile_of_a_step_that_names_our_wrapper() {
+    // Short names: sccache makes a socket below its work folder.
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path();
+    let cache = Cache::start(&scratch.join("cache"), &scratch.join("work"));
+    let home = scratch.join("home");
+    // The program the tool installs: the real one, whose server ends by itself soon when this test is killed.
+    let installed = home.join("tools").join("sccache").join(paddock_dev::ci_setup_rust::SCCACHE_VERSION);
+    std::fs::create_dir_all(&installed).unwrap();
+    let version = format!("sccache {}", paddock_dev::ci_setup_rust::SCCACHE_VERSION);
+    let real = cache.program().display().to_string();
+    let text = format!("#!/bin/sh\n[ \"$1\" = --version ] && exec echo '{version}'\nSCCACHE_IDLE_TIMEOUT=60 exec '{real}' \"$@\"\n");
+    paddock_testkit::exe::write_program(&installed.join("sccache"), text.as_bytes()).unwrap();
+    let command = |program: &str| {
+        let mut c = cache.command(program);
+        c.env("PADDOCK_DEV_HOME", &home).env("PADDOCK_SCCACHE_BACKEND", "local");
+        c.env_remove("CI").env_remove("GITHUB_ACTIONS").env_remove("RUSTC_WRAPPER");
+        c
+    };
+    let lose_the_server = || {
+        cache.stop();
+        wait_until("nobody answers for a stopped server", || cache.asked().is_none());
+    };
+    lose_the_server();
+    let out = command(crate::dev_bin::PATH).args(["sccache", "env"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let exports = String::from_utf8(out.stdout).unwrap();
+    let vars: Vec<(&str, &str)> = exports
+        .lines()
+        .filter_map(|l| l.strip_prefix("export ")?.split_once('='))
+        .map(|(k, v)| (k, v.trim_matches('\'')))
+        .collect();
+    let wrapper = vars
+        .iter()
+        .find(|(k, _)| *k == "RUSTC_WRAPPER")
+        .unwrap_or_else(|| panic!("no wrapper: {said}"))
+        .1;
+
+    let source = scratch.join("x.c");
+    std::fs::write(&source, "int f(void) { return 1; }\n").unwrap();
+    let c_compile = [
+        "cc",
+        "-c",
+        &source.display().to_string(),
+        "-o",
+        &scratch.join("x.o").display().to_string(),
+    ]
+    .map(String::from);
+    for compile in [c_compile.to_vec(), cache.one_crate()] {
+        lose_the_server();
+        let out = command(wrapper).envs(vars.iter().copied()).args(&compile).output().unwrap();
+        assert!(out.status.success(), "{compile:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(cache.asked(), Some(1), "{compile:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
