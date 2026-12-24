@@ -77,12 +77,17 @@ and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns i
 
 `run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`
 by itself: put it first to use the front, take it off to stop. The front passes arguments, streams and exit code through and says nothing of its
-own. It records tool, project, start, duration and exit code in `<runs>/front/<day>.log`, never the command line.
+own. Where this machine records commands (`record = true` in its `config.toml`), a typed command is kept with its masked line, its time and its
+exit code, never its output; of git only the subcommand.
+
+- **The record can never stop or hold the command.** It is made beside it, on a thread of its own. When that fails, or its disk does not answer
+  within a second of the command's end, the command is not on record and nothing else changes. A person at a terminal reads one line about it.
+- A stop reaches the tool as a signal, and it has 10 s to end by itself. A front that is killed takes the tool with it. git, and a tool that
+  reads from a terminal, stay in the caller's own group: there a Ctrl-C reaches them directly and is left to them.
+- What a tool leaves running goes on, whatever its exit code, as without the front.
 
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
-- After `DEVKIT_FRONT_STALL` seconds without CPU (600; 0 for never) it says so; it ends the tool only with
-  `DEVKIT_FRONT_STALL_ACTION=end`.
 
 ## The short wait
 

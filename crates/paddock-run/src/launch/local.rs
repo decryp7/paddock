@@ -49,6 +49,8 @@ pub struct LocalCommand {
 impl Local {
     /// Makes the file and writes the command into it; `None` when it cannot.
     pub fn start(path: &Path, command: &LocalCommand, folder: &Path, at: u64) -> Option<Local> {
+        #[cfg(test)]
+        faults::at(path);
         let mut new = File::options();
         let mut local = Local {
             file: new.write(true).create_new(true).open(path).ok()?,
@@ -228,6 +230,29 @@ pub fn read_local(text: &str) -> LocalFacts {
         }
     }
     out
+}
+
+/// A disk that a test makes: files below a folder of one of these names.
+#[cfg(test)]
+pub(super) mod faults {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// What is done there panics.
+    pub const PANICS: &str = "a-folder-that-panics";
+    /// Nothing there answers until [`ANSWER`].
+    pub const STALLS: &str = "a-folder-that-stalls";
+    pub static ANSWER: AtomicBool = AtomicBool::new(false);
+
+    pub fn at(path: &Path) {
+        let below = |name: &str| path.iter().any(|part| part == name);
+        assert!(!below(PANICS), "the test's own panic");
+        if below(STALLS) {
+            paddock_testkit::wait::wait_until("the test lets the folder answer", || {
+                ANSWER.load(Ordering::SeqCst)
+            });
+        }
+    }
 }
 
 #[cfg(test)]

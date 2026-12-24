@@ -1,6 +1,9 @@
 //! The record of a typed command (decision 1677 of 2026-12-23): a run log that holds no output, and beside it the local record with the
 //! command line, masked. `./dev runs` reads both, as it does for a command run through `run`. It stays on this machine: a front writes
-//! none in CI, where the machine's settings record nothing. A record that cannot be made costs the command nothing.
+//! none in CI, where the machine's settings record nothing.
+//!
+//! **A record never stops a typed command.** Everything that reads or writes for it is done [`Beside`] the command, on a thread of its own:
+//! a panic there, a disk that does not answer or a full one costs the record, and the command starts and ends as it would without.
 
 use crate::capture::{self, Keep, RunEnd, RunLog};
 use crate::launch::{self, LocalCommand};
@@ -12,6 +15,7 @@ use crate::session::Session;
 use crate::timefmt::stamp_text;
 use paddock_proc::ProcessId;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 /// The options of git that take the next word, so that it is not taken for the subcommand.
@@ -51,26 +55,101 @@ fn words(tool: &str, args: &[String]) -> Vec<String> {
     std::iter::once(tool.to_string()).chain(kept).collect()
 }
 
+/// What the end of a typed command may wait for its record.
+const LAST_LINES: Duration = Duration::from_secs(1);
+/// The thread of the record.
+pub(super) const THREAD: &str = "front-record";
+
+/// How a typed command ended.
+pub struct Ended {
+    /// The exit code the front leaves with.
+    pub code: i32,
+    /// How long it ran.
+    pub took: Duration,
+}
+
+/// The record in the making, beside the command.
+pub struct Beside {
+    end: Sender<Ended>,
+    done: Receiver<Result<(), String>>,
+}
+
+impl Beside {
+    /// Runs `record` on a thread of its own. It is handed the command's end when that comes, and answers why there is no whole record.
+    pub fn start(
+        record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+    ) -> Beside {
+        let (end, ended) = channel();
+        let (say, done) = channel();
+        // Without the thread nobody answers, and the end says so.
+        let thread = std::thread::Builder::new().name(THREAD.into());
+        drop(thread.spawn(move || say.send(record(&ended))));
+        Beside { end, done }
+    }
+
+    /// Tells the end, and waits [`LAST_LINES`] at most until it is written.
+    ///
+    /// # Errors
+    ///
+    /// Why the command is not on record.
+    pub fn finish(self, end: Ended) -> Result<(), String> {
+        // Whoever is not there any more says so below.
+        let _ = self.end.send(end);
+        self.done
+            .recv_timeout(LAST_LINES)
+            .unwrap_or_else(|e| match e {
+                RecvTimeoutError::Timeout => Err("the disk of the run logs does not answer".into()),
+                RecvTimeoutError::Disconnected => Err("the part that writes it failed".into()),
+            })
+    }
+}
+
+/// Keeps a panic of the record's thread off the command's errors: [`Beside::finish`] tells it in plain words.
+pub fn quiet_panics() {
+    let others = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some(THREAD) {
+            others(info);
+        }
+    }));
+}
+
+/// The line to a person whose typed command is not on record.
+pub fn unrecorded(tool: &str, why: &str) -> String {
+    format!(
+        "front: `{tool}` ran as usual, but it is not on record: {why}. Next: check that the disk of the run logs is there and has room; DEVKIT_FRONT=off runs the tools without a record"
+    )
+}
+
 /// The record of one typed command, from its start to its end.
 pub struct Typed {
     log: RunLog,
 }
 
 impl Typed {
-    /// Writes the start of `tool args` in `cwd`. `None` when this machine records nothing, or it cannot be written (logged).
-    pub fn begin(h: &Session, tool: &str, args: &[String], cwd: &Path) -> Option<Typed> {
+    /// Writes the start of `tool args` in `cwd`. `None` when this machine records nothing.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be written, with the secrets of the environment taken out (logged too).
+    pub fn begin(
+        h: &Session,
+        tool: &str,
+        args: &[String],
+        cwd: &Path,
+    ) -> Result<Option<Typed>, String> {
         if !h.cfg.record {
-            return None;
+            return Ok(None);
         }
-        Typed::make(h, tool, args, cwd)
-            .inspect_err(|why| {
-                h.log.warn(
-                    "run.shim",
-                    "this command is not recorded",
-                    &[("Error", Field::from(h.own(why)))],
-                );
-            })
-            .ok()
+        Typed::make(h, tool, args, cwd).map(Some).map_err(|why| {
+            let why = h.own(&why);
+            h.log.warn(
+                "run.front",
+                "this command is not recorded",
+                &[("Error", Field::from(why.clone()))],
+            );
+            why.to_string()
+        })
     }
 
     fn make(h: &Session, tool: &str, args: &[String], cwd: &Path) -> Result<Typed, String> {
@@ -105,17 +184,23 @@ impl Typed {
     }
 
     /// Writes the end.
-    pub fn end(self, code: i32, took: Duration, hung: bool) {
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be written.
+    pub fn end(self, end: &Ended) -> Result<(), String> {
         let end = RunEnd {
-            exit: code,
-            seconds: took.as_secs_f64(),
-            hung,
+            exit: end.code,
+            seconds: end.took.as_secs_f64(),
+            hung: false,
             class: None,
             quiet_max_secs: None,
             held_secs: None,
         };
-        // What it could not take is output, and none is kept.
-        let _ = self.log.finish(&Default::default(), &end);
+        let lost = self.log.finish(&Default::default(), &end);
+        lost.why.map_or(Ok(()), |why| {
+            Err(format!("its end could not be written: {why}"))
+        })
     }
 }
 
@@ -137,5 +222,29 @@ mod tests {
         assert_eq!(said("--version"), "git");
         // What stands where a subcommand would, and is none.
         assert_eq!(said("ghp_NotACommand1234"), "git");
+    }
+
+    /// A disk that is full by the time the command ends.
+    #[test]
+    fn an_end_that_cannot_be_written_is_said() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let end = Ended {
+            code: 0,
+            took: Duration::ZERO,
+        };
+        let ends_on = |disk: Box<dyn std::io::Write + Send>| {
+            let log = RunLog::over("x.log".into(), false, disk, Default::default()).unwrap();
+            Typed { log }.end(&end)
+        };
+        assert!(ends_on(Box::new(Full)).unwrap_err().contains("end"));
+        assert_eq!(ends_on(Box::new(std::io::sink())), Ok(()));
     }
 }

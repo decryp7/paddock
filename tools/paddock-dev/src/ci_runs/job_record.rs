@@ -746,7 +746,7 @@ mod tests {
             _ => None,
         };
         let trace = super::super::step::trace(&get).unwrap();
-        paddock_run::launch::not_recorded(dir.path(), &trace, "Test B", "no thread");
+        paddock_run::launch::not_recorded(dir.path(), &trace, "Test B", "no thread", &Default::default());
         let log = format!(
             "::group::{RECORD_STEP}\n{WRITTEN}x (artifact {}; job y)\n{}",
             artifact_name(JOB, 1),

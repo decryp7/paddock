@@ -4,7 +4,6 @@ use crate::programs::{
     Slug, Unread,
     read::{StepRecord, read_folder},
 };
-use crate::room::Room;
 use paddock_env::lifeline;
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
 use paddock_testkit::HANG_GUARD;
@@ -1206,12 +1205,16 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
     );
     record.trace = Id::new("room").unwrap();
     let mut step = Step::new(me("facts"), "cc", title("build"), Work::Test);
-    let mut room = Room::default();
     // clock: data — how long the record says the wait was
-    room.waited = Duration::from_secs(3);
-    room.alone = Some("no shared folder".into());
-    step.waited = Some(Box::leak(Box::new(room)));
-    step.unthreaded = true;
+    let held = Duration::from_secs(3);
+    step.facts = [
+        ("room-others", AnswerWord::Unreachable),
+        ("room-threads", AnswerWord::Unchanged),
+    ]
+    .into_iter()
+    .filter_map(|(service, word)| Service::waited_for(service, held, word))
+    .map(Fact::Service)
+    .collect();
     let Ok(_) = run(step, Some(record), &mut || None) else {
         panic!("it did not run")
     };
@@ -1299,7 +1302,7 @@ fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own()
         record.trace = Id::new(&trace).unwrap();
         // Over at once, but for the time that is not the step's.
         let step = Step {
-            target: Arc::new(Slow(held)),
+            target: Some(Arc::new(Slow(held))),
             limit: Some(Duration::ZERO),
             ..step
         };
@@ -1361,7 +1364,7 @@ fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<Log
     let target = Arc::new(LogFile::new(log));
     let command = me(&format!("talk {what}"));
     let step = Step {
-        target: Arc::clone(&target) as Arc<dyn Target>,
+        target: Some(Arc::clone(&target) as Arc<dyn Target>),
         ..Step::new(command, "cc", title(what), Work::Test)
     };
     let record = Record {
@@ -1519,6 +1522,52 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
     }
 }
 
+/// What the launcher does for the record once the command runs neither ends the command nor keeps its time limit from it.
+#[test]
+fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
+    // clock: absence — the limit is served although the folder never answers; load makes that later, not different
+    let limit = Duration::from_millis(200);
+    for (disk, what, limit, code, by) in [
+        (local::faults::PANICS, "three", None, Some(3), By::Itself),
+        (local::faults::STALLS, "sleep", Some(limit), None, By::Limit),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let step = Step {
+            limit,
+            target: Some(Arc::new(LogFile::new(std::fs::File::create(&log).unwrap()))),
+            ..Step::new(me(what), "cc", title("build"), Work::Test)
+        };
+        let record = Record {
+            folder: dir.path().join(disk),
+            trace: Id::new("one").unwrap(),
+            parent: None,
+            job: None,
+            sample: HANG_GUARD,
+            listed: Arc::new(|_| true),
+            key: None,
+            local: Some(LocalCommand {
+                shown: "cc".into(),
+                repeat: crate::safe::Repeat::Masked,
+            }),
+            about: About::default(),
+            made: None,
+        };
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("{disk}: it did not run")
+        };
+        assert_eq!(ended.by, by, "{disk}");
+        if code.is_some() {
+            assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
+        }
+        let said = std::fs::read_to_string(&log).unwrap();
+        let why = "the record of this step is not whole: its first lines could not be written";
+        assert!(said.contains(why), "{disk}: {said}");
+    }
+    // The thread that still waits there ends.
+    local::faults::ANSWER.store(true, Ordering::SeqCst);
+}
+
 /// Each look below a stopped command reads every process of the machine: seldom, and once more when the command has ended.
 #[test]
 fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() {
@@ -1553,17 +1602,21 @@ fn a_note_for_a_step_without_a_record_holds_no_path() {
         "{why}"
     );
     let id = Id::new("one").unwrap();
+    // A value that only the step's own environment knows, not this process's.
+    let value = ["quiet", "Harbour", "72"].concat();
     not_recorded(
         dir.path(),
         &id,
         "Test",
-        r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z",
+        &format!(r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z as {value}"),
+        &Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]),
     );
     let note = read_folder(dir.path(), &id).unwrap().parts().1.join(" ");
     assert!(
         !note.contains("secret-folder") && note.contains("y.toml: denied"),
         "{note}"
     );
+    assert!(!note.contains(&value), "{note}");
 }
 
 /// A step whose record cannot be made runs without one, and where its records would be stands that it has none (ER-33).
@@ -1584,7 +1637,7 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
     }
     let step = Step {
         command: paddock_env::command::command("true"),
-        target: Arc::new(Own),
+        target: Some(Arc::new(Own)),
         program: "true".into(),
         title: title("true"),
         work: Work::Other,
@@ -1593,8 +1646,7 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
         low: false,
         at_terminal: false,
         started: None,
-        waited: None,
-        unthreaded: false,
+        facts: Vec::new(),
     };
     let record = Record {
         folder: dir.path().into(),
@@ -1609,9 +1661,9 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
         made: None,
     };
     let said = std::cell::RefCell::new(Vec::new());
-    let ran = run_or_unrecorded(step, Some(record), &mut || None, &|why| {
-        said.borrow_mut().push(why.to_string())
-    });
+    let tell = |why: &str| said.borrow_mut().push(why.to_string());
+    let none = Secrets::default();
+    let ran = run_or_unrecorded(step, Some(record), &mut || None, &tell, &none);
     assert!(ran.is_ok_and(|e| e.status.is_some_and(|s| s.success())));
     assert_eq!(said.borrow().len(), 1, "{said:?}");
     let steps = crate::programs::read::read_folder(dir.path(), &trace).unwrap();
