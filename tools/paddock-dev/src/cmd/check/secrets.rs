@@ -1,4 +1,6 @@
 use crate::cmd::{Flow, Io};
+use paddock_cli::Exit;
+use std::io::Write as _;
 use std::path::PathBuf;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
@@ -22,6 +24,13 @@ pub(crate) struct Args {
     root: Option<PathBuf>,
 }
 
-pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
-    Flow::Report(crate::secrets::command(args.root, args.tree, args.range.as_deref(), args.control))
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
+    let done = crate::secrets::command(args.root, args.tree, args.range.as_deref(), args.control);
+    // CI shows a line as an annotation only when `::error::` begins it.
+    if let Err(e) = &done
+        && e.exit == Exit::NotMeasured
+    {
+        let _ = writeln!(io.err, "::error::{}", e.message);
+    }
+    Flow::Report(done)
 }

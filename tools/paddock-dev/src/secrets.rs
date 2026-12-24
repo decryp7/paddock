@@ -134,9 +134,14 @@ pub fn search(root: &Path, part: Part<'_>, env: &HashMap<String, String>) -> Res
     judge(&ran, std::fs::read_to_string(&report).ok().as_deref())
 }
 
-/// A line with a value that looks like a token, built from parts so that no file of this repository holds one.
+/// A value that looks like a token, built from parts so that no file of this repository holds one.
+fn planted_value() -> String {
+    ["glpat", "-abcdefghijklmnopqrst"].concat()
+}
+
+/// A line that holds it.
 fn planted() -> String {
-    format!("token = \"{}{}\"\n", "glpat", "-abcdefghijklmnopqrst")
+    format!("token = \"{}\"\n", planted_value())
 }
 
 /// The positive control (ER-33): in a repository of its own, a planted value is found in the tree and in a commit, and a range that is not
@@ -175,45 +180,55 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String>
     if let Ok(kept) = crate::places::dev_targets(root, &get) {
         env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
     }
-    for part in [Part::Tree, Part::Commits("HEAD~1..HEAD")] {
+    // To the exit code, on the path of the command: a search that finds and a command that ends well would be a green job with a secret.
+    for (tree, range) in [(true, None), (false, Some("HEAD~1..HEAD"))] {
         // per-item: the two ways of searching.
-        let found = search(there, part, &env)?;
-        if found.len() != 1 {
-            return Err(format!("the control's planted value was not found once in {part:?}: {found:?}"));
+        let ran = report(there, tree, range, &env).map_err(|e| format!("the control: {}", e.message))?;
+        if ran.exit != Exit::Findings || ran.text.lines().count() != 1 || ran.text.contains(planted_value().as_str()) {
+            return Err(format!(
+                "the control's planted value did not fail the search once, unshown (tree: {tree}, range: {range:?}): exit {}",
+                ran.exit.code()
+            ));
         }
     }
-    match search(there, Part::Commits("no-such-branch..HEAD"), &env) {
-        Err(_) => Ok(()),
-        Ok(found) => Err(format!("the control's missing range was searched: {found:?}")),
+    match report(there, false, Some("no-such-branch..HEAD"), &env) {
+        Err(e) if e.exit == Exit::NotMeasured => Ok(()),
+        _ => Err("the control's missing range was not said to be unsearched".into()),
     }
 }
 
 /// `./dev check secrets [--control] [--tree] [--range <base>..<tip>]`.
 pub fn command(root: Option<PathBuf>, tree: bool, range: Option<&str>, with_control: bool) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
-    let parts: Vec<Part<'_>> = tree.then_some(Part::Tree).into_iter().chain(range.map(Part::Commits)).collect();
-    if parts.is_empty() {
+    if !tree && range.is_none() {
         return Err(CliError::new(
             Exit::Usage,
             "check secrets: nothing to search. Next: give --tree, --range <base>..<tip> or both",
         ));
     }
     let env: HashMap<String, String> = paddock_env::vars().collect();
-    let not_measured = |why: String| {
-        CliError::new(
-            Exit::NotMeasured,
-            format!(
-                "::error::check secrets: not measured: {why}. Next: a missing program: put the gitleaks release that {ACTION} pins there (check its SHA-256; it is never downloaded here); else read the message"
-            ),
-        )
-    };
     if with_control {
         control(&root, &env).map_err(not_measured)?;
     }
+    report(&root, tree, range, &env)
+}
+
+fn not_measured(why: String) -> CliError {
+    CliError::new(
+        Exit::NotMeasured,
+        format!(
+            "check secrets: not measured: {why}. Next: a missing program: put the gitleaks release that {ACTION} pins there (check its SHA-256; it is never downloaded here); else read the message"
+        ),
+    )
+}
+
+/// The search of the tree, of `range` or of both, with the exit that says what it came to.
+fn report(root: &Path, tree: bool, range: Option<&str>, env: &HashMap<String, String>) -> Result<Report, CliError> {
+    let parts: Vec<Part<'_>> = tree.then_some(Part::Tree).into_iter().chain(range.map(Part::Commits)).collect();
     let mut found = Vec::new();
     for part in parts {
         // per-item: at most the tree and one range.
-        found.extend(search(&root, part, &env).map_err(not_measured)?);
+        found.extend(search(root, part, env).map_err(not_measured)?);
     }
     let rows: Vec<Value> = found
         .iter()
