@@ -355,7 +355,7 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(dir.join("npm")).unwrap(), "mine");
-    for tool in ["cargo", "npx", "node", "playwright", "ng"] {
+    for tool in ["cargo", "npx", "node", "git"] {
         assert!(
             std::fs::symlink_metadata(dir.join(tool))
                 .unwrap()
@@ -374,6 +374,122 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
         String::from_utf8_lossy(&again.stdout).contains("cargo: already"),
         "{}",
         String::from_utf8_lossy(&again.stdout)
+    );
+}
+
+/// The names of the folder that are not there for this case run the real tool all the same (design: what may go wrong with the copy).
+#[test]
+fn a_pruned_half_written_or_older_front_does_not_stand_in_the_tools_way() {
+    let r = rig();
+    let through_path = |env: &[(&str, &str)]| {
+        let mut c = TestCommand::new("/bin/sh");
+        base_env(&mut c, &r.w);
+        c.current_dir(&r.proj)
+            .env("PATH", r.path_var())
+            .args(["-c", "cargo build"]);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let out = c.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    // Older than the repository: a setting it does not know is left alone.
+    let (code, said) = through_path(&[("DEVKIT_RUN_OF_TOMORROW", "1")]);
+    assert!(
+        code == Some(0) && said.contains("real-cargo build"),
+        "{code:?} {said}"
+    );
+    // Half written: what was being made has no name on PATH.
+    std::fs::write(r.shims.join(".front-new-1"), "cut").unwrap();
+    assert!(through_path(&[]).1.contains("real-cargo build"));
+    // Pruned: the copy is gone, so every name leads nowhere and the search goes past it.
+    let copy = std::fs::read_link(r.shims.join("cargo")).unwrap();
+    assert!(
+        copy.parent().is_some_and(|p| p.as_os_str().is_empty()),
+        "the copy lies in the folder: {copy:?}"
+    );
+    std::fs::remove_file(r.shims.join(copy)).unwrap();
+    let (code, said) = through_path(&[]);
+    assert!(
+        code == Some(0) && said.contains("real-cargo build") && said.contains("held=none"),
+        "{code:?} {said}"
+    );
+}
+
+/// A front that cannot record (here: its log folder is a file) still runs the tool.
+#[test]
+fn a_front_that_cannot_record_runs_the_real_tool() {
+    let r = rig();
+    let taken = r.w.path("taken");
+    std::fs::write(&taken, "").unwrap();
+    let (code, out, err) = r.run(&["build"], &[("DEVKIT_RUN_LOGS", taken.to_str().unwrap())]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("real-cargo build"), "{out} {err}");
+}
+
+/// What the installing program calls its folders reaches the front, which is told nothing by its own environment.
+#[test]
+fn the_front_records_where_the_program_that_installed_it_looks() {
+    let r = rig();
+    let mut c = r.command(&["build"], &[]);
+    c.env_remove("DEVKIT_RUN_LOGS").env_remove("DEVKIT_RUN_DIR");
+    let out = c.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        r.run_log().contains(" front tool=cargo "),
+        "{}",
+        r.run_log()
+    );
+}
+
+/// git is a front like the others, and no step is opened around it: what a hook of it starts waits and is recorded as its own.
+#[test]
+fn git_runs_through_the_front_and_holds_nothing() {
+    let r = rig();
+    exe(
+        &r.w.path("real").join("git"),
+        "#!/bin/sh\necho \"real-git $* held=${DEVKIT_RUN_HELD:-none}\"\n",
+    );
+    let mut c = TestCommand::new(r.shims.join("git"));
+    base_env(&mut c, &r.w);
+    let out = c
+        .current_dir(&r.proj)
+        .env("PATH", r.path_var())
+        .args(["status"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "real-git status held=none\n"
+    );
+}
+
+/// Nothing but what the install wrote was in the folder, so the folder goes too.
+#[test]
+fn a_remove_takes_the_front_out_again() {
+    let r = rig();
+    let mut c = TestCommand::new(BIN);
+    base_env(&mut c, &r.w);
+    let out = c
+        .args(["front", "remove", r.shims.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !r.shims.exists(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
     );
 }
 

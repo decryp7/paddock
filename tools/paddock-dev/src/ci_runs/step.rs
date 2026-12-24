@@ -505,6 +505,39 @@ mod tests {
         assert_eq!(shown, [("quick.bin", true, true), ("slow.bin", false, false)]);
     }
 
+    /// A step whose record cannot be made runs without one, and is named beside the records of the others.
+    #[test]
+    fn a_step_whose_record_cannot_be_made_is_named_beside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(
+            root.join("docs/runs.toml"),
+            include_str!("../../tests/fixtures/sample-repo/docs/runs.toml"),
+        )
+        .unwrap();
+        let temp = dir.path().to_string_lossy().into_owned();
+        let get = move |name: &str| match name {
+            "RUNNER_TEMP" => Some(temp.clone()),
+            "GITHUB_RUN_ID" => Some("3".to_string()),
+            "GITHUB_JOB" => Some("parts".to_string()),
+            _ => None,
+        };
+        let mut recorder = Recorder::of(&get, Some(&root)).unwrap().unwrap();
+        recorder.run = None;
+        let title = Title::given(Some("Test the parts"));
+        let mut record = recorder.record(&title, Vec::new(), &root);
+        std::fs::write(dir.path().join("taken"), "").unwrap();
+        record.folder = dir.path().join("taken/records");
+        let mut command = crate::git_env::git();
+        command.arg("--version");
+        let step = Step::new(command, "git", title, Work::Test);
+        assert!(matches!(recorder.waited(step, record, &mut || None), Err(NotRun::Unrecorded(..))));
+        let run = paddock_run::programs::read::read_folder(&recorder.folder, &recorder.trace).unwrap();
+        let missing = run.parts().1;
+        assert!(missing.len() == 1 && missing[0].contains("Test the parts"), "{missing:?}");
+    }
+
     /// An answer lands at the file it is for, also when the one before it never came; after a wait that ran out, nothing is taken.
     #[test]
     fn an_answer_lands_at_its_own_file_and_at_no_other() {

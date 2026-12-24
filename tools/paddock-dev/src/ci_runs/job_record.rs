@@ -441,19 +441,26 @@ pub struct WriteArgs {
 const CANCELLED: &str = "cancelled";
 /// What stands before a line of a program record in a job's log.
 const IN_LOG: &str = "job-record: ";
+/// What stands, behind it, before something of the record that is not there.
+const NOT_IN_LOG: &str = "not measured: ";
+/// The most such lines that are taken from one log.
+const MOST_MISSING: usize = 100;
 
-/// The recorded steps of a job, their start and end only, as lines for its log: the way that is left when its record cannot be uploaded. The
+/// The recorded steps of a job, their start and end only, and what is not recorded, as lines for its log: the way that is left when its record cannot be uploaded. The
 /// server takes no artifact from a job once it is cancelled, but goes on taking its log.
 fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
     // A job without a record has nothing to say here.
     let Ok(run) = super::step::trace(get).and_then(|t| read::read_folder(dir, &t)) else {
         return String::new();
     };
-    let lines = run.steps.iter().flat_map(|s| &s.lines);
-    lines
+    let (steps, missing) = run.parts();
+    let lines = steps.iter().flat_map(|s| &s.lines);
+    let lines = lines
         .filter(|l| matches!(l.event, Event::StepStart(..) | Event::StepEnd(_)))
-        .map(|l| format!("{IN_LOG}{}\n", l.text()))
-        .collect()
+        .map(|l| l.text());
+    let missing = missing.iter().take(MOST_MISSING);
+    let missing = missing.map(|m| format!("{NOT_IN_LOG}{}", m.split_whitespace().collect::<Vec<_>>().join(" ")));
+    lines.chain(missing).map(|l| format!("{IN_LOG}{l}\n")).collect()
 }
 
 /// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
@@ -486,10 +493,16 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
     let ours = format!("ci-{run}-{of}-");
     let mut ids = std::collections::BTreeSet::new();
     let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
+    let mut missing = Vec::new();
     for l in lines {
-        let Some(line) = l.strip_prefix(IN_LOG).and_then(|t| Line::parse(t.as_bytes()).ok()) else {
+        let Some(text) = l.strip_prefix(IN_LOG) else { continue };
+        if let Some(said) = text.strip_prefix(NOT_IN_LOG) {
+            if missing.len() < MOST_MISSING {
+                missing.push(said.to_string());
+            }
             continue;
-        };
+        }
+        let Ok(line) = Line::parse(text.as_bytes()) else { continue };
         if !line.place.trace.as_str().starts_with(&ours) {
             return Err(format!(
                 "its log names steps of {}, which is not this run",
@@ -506,10 +519,7 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
         });
         step.lines.push(line);
     }
-    Ok(read::RunRecord {
-        steps: of.into_values().collect(),
-        refused: Vec::new(),
-    })
+    Ok(read::RunRecord::new(of.into_values().collect(), missing))
 }
 
 /// Whether the server lists the job's record step as one that ran.
@@ -724,6 +734,26 @@ mod tests {
 
     fn client(f: &mut Fake) -> Client<'_> {
         Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t")
+    }
+
+    /// A cancelled job sends only its log: a step it has no record of is in it too (ER-33).
+    #[test]
+    fn a_step_that_is_not_recorded_is_named_also_when_the_record_comes_through_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let get = |name: &str| match name {
+            "GITHUB_RUN_ID" => Some("77".to_string()),
+            "GITHUB_JOB" => Some("crate".to_string()),
+            _ => None,
+        };
+        let trace = super::super::step::trace(&get).unwrap();
+        paddock_run::launch::not_recorded(dir.path(), &trace, "Test B", "no thread");
+        let log = format!(
+            "::group::{RECORD_STEP}\n{WRITTEN}x (artifact {}; job y)\n{}",
+            artifact_name(JOB, 1),
+            steps_for_the_log(dir.path(), &get)
+        );
+        let run = steps_in_log(&log, JOB, 77, 1, true).unwrap();
+        assert_eq!(run.parts().1, ["a step is not recorded: Test B: no thread"]);
     }
 
     const PASSED_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:01:00Z Cleaning up container for job x\n";

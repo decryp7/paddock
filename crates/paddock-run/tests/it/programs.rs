@@ -942,7 +942,7 @@ const RUN: &str = "ci-2-1-crates";
 /// The programs of a run: who each is counted in, and its pid.
 fn counted(folder: &Path) -> Vec<(u32, u32)> {
     let run = read_folder(folder, &id(RUN)).unwrap();
-    assert_eq!(run.refused, [""; 0]);
+    assert_eq!(run.parts().1, [""; 0]);
     let pid = |s: &Span| s.as_str().split('-').next().unwrap().parse().unwrap();
     let mut all: Vec<_> = run
         .programs()
@@ -1053,7 +1053,7 @@ fn a_pid_handed_out_again_at_once_is_a_program_and_then_a_command() {
     inner.save(dir.path());
     // The first is a program of the outer step, the second is the inner step.
     let run = read_folder(dir.path(), &id(RUN)).unwrap();
-    assert!(run.steps.len() == 2 && run.steps.iter().all(StepRecord::whole));
+    assert!(run.parts().0.len() == 2 && run.parts().0.iter().all(StepRecord::whole));
     let programs: Vec<_> = run.programs().iter().map(|p| p.start.process).collect();
     assert_eq!(programs, [first]);
 }
@@ -1088,7 +1088,7 @@ fn a_run_is_its_own_folder_and_steps_beside_each_other_stay_apart() {
         w.save(dir.path());
     }
     let run = read_folder(dir.path(), &id(RUN)).unwrap();
-    assert!(run.steps.len() == 2 && run.steps.iter().all(StepRecord::whole));
+    assert!(run.parts().0.len() == 2 && run.parts().0.iter().all(StepRecord::whole));
     assert_eq!(counted(dir.path()), [(50, 52), (60, 62)]);
     let none = read_folder(dir.path(), &id("ci-3-1-crates"));
     assert!(none.unwrap_err().contains("no record"));
@@ -1119,8 +1119,8 @@ fn a_bad_file_of_a_run_is_named_and_hides_no_other() {
         std::fs::write(folder.join(name), LINUX).unwrap();
     }
     let run = read_folder(dir.path(), &trace).unwrap();
-    assert!(run.steps.len() == 1 && run.steps[0].whole());
-    let mut refused = run.refused;
+    assert!(run.parts().0.len() == 1 && run.parts().0[0].whole());
+    let mut refused = run.parts().1.to_vec();
     refused.sort();
     let says = [
         "the file is empty",
@@ -1184,10 +1184,7 @@ fn the_first_program_ends_last_after_thousands_and_its_end_is_there() {
         2 * 3324 + 4,
         "every line is one of the two"
     );
-    let run = RunRecord {
-        steps: vec![s],
-        refused: vec![],
-    };
+    let run = RunRecord::new(vec![s], Vec::new());
     assert!(
         run.programs()
             .iter()

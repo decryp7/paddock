@@ -91,12 +91,43 @@ fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<
         passed_ms: 1000,
         rows,
         output,
+        running: &|_| false,
     })
 }
 
 fn good() -> End {
     // clock: data — the duration written into a record
     end_of(None, By::Itself, Duration::from_secs(4))
+}
+
+/// A look that misses a program that runs does not end it, so it is not started a second time.
+#[test]
+fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    look(&mut tree, 1, &both, 0);
+    assert_eq!(started(&look(&mut tree, 2, &both, 0)).len(), 1);
+    let missed = tree.look(&Look {
+        at: 3_000_000,
+        passed_ms: 1000,
+        rows: &both[..1],
+        output: 0,
+        running: &|id| id == kid,
+    });
+    assert_eq!(missed, []);
+    assert_eq!(look(&mut tree, 4, &both, 0), []);
+    // Once it does not run, it ends.
+    let gone = look(&mut tree, 5, &both[..1], 0);
+    assert!(
+        matches!(&gone[..], [said] if matches!(said.event, Event::ProgramEnd(_))),
+        "{gone:?}"
+    );
 }
 
 #[test]
@@ -377,8 +408,8 @@ fn end_line(trace: &str) -> Line {
 /// The steps of the run `trace`, none of its files refused.
 fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
     let run = read_folder(folder, &Id::new(trace).unwrap()).unwrap();
-    assert_eq!(run.refused, Vec::<String>::new());
-    run.steps
+    assert_eq!(run.parts().1, [""; 0]);
+    run.parts().0.to_vec()
 }
 
 /// A step's file, in the place the reader looks for it.
@@ -986,22 +1017,21 @@ fn a_waiting_stop_looks_below_seldom_and_once_more_at_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let (ready, release) = (dir.path().join("ready"), dir.path().join("release"));
     let script = format!(
-        r#"trap 'while [ ! -e {} ]; do sleep 0.01; done; exit 0' TERM; : > {}; sleep 60 & wait"#,
+        r#"trap 'while [ ! -e {} ]; do sleep 0.01; done; exit 0' TERM; sleep 60 & : > {}; wait"#,
         release.display(),
         ready.display()
     );
     let mut command = paddock_proc::attached_command("sh");
     command.args(["-c", &script]);
     let step = Step::new(command, "sh", title("build"), Work::Test);
-    let (mut sent, mut turns) = (false, 0);
+    let mut sent = false;
     let mut stop = || {
         if !sent {
             sent = ready.exists();
             return sent.then_some(15);
         }
-        turns += 1;
-        // Long enough for several looks, however long a turn takes.
-        if turns == 100 {
+        // Two looks are all the test asks for. A number of turns can outlast the time after which everything is ended.
+        if LOOKS.with_borrow(Vec::len) == 2 {
             std::fs::write(&release, "").unwrap();
         }
         None
@@ -1088,7 +1118,7 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
     };
     assert_eq!(ended.by, By::Itself);
     let read = read_folder(&records, &Id::new("disk").unwrap()).unwrap();
-    let last = read.steps[0]
+    let last = read.parts().0[0]
         .lines
         .iter()
         .rev()
@@ -1122,7 +1152,7 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
         panic!("it did not run")
     };
     let read = read_folder(&records, &Id::new("room").unwrap()).unwrap();
-    let said: Vec<(String, Answer)> = read.steps[0]
+    let said: Vec<(String, Answer)> = read.parts().0[0]
         .lines
         .iter()
         .filter_map(|l| match &l.event {
@@ -1164,7 +1194,7 @@ fn a_steps_end_is_written_before_what_it_made() {
         panic!("it did not run")
     };
     let read = read_folder(&records, &Id::new("made").unwrap()).unwrap();
-    let step = &read.steps[0];
+    let step = &read.parts().0[0];
     assert!(step.whole(), "{:?}", step.why);
     let at = |want: fn(&Event) -> bool| step.lines.iter().position(|l| want(&l.event)).unwrap();
     let ended = at(|e| matches!(e, Event::StepEnd(_)));
@@ -1444,4 +1474,30 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
             "{since:?} {ended} {looked_at_end}"
         );
     }
+}
+
+/// The note is uploaded with the record, which never holds a path (ADR 0118).
+#[test]
+fn a_note_for_a_step_without_a_record_holds_no_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("secret-folder");
+    std::fs::create_dir(&taken).unwrap();
+    std::fs::write(taken.join("x.clef"), "").unwrap();
+    let why = record::make(&taken.join("x.clef")).unwrap_err();
+    assert!(
+        !why.contains("secret-folder") && why.contains("x.clef"),
+        "{why}"
+    );
+    let id = Id::new("one").unwrap();
+    not_recorded(
+        dir.path(),
+        &id,
+        "Test",
+        r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z",
+    );
+    let note = read_folder(dir.path(), &id).unwrap().parts().1.join(" ");
+    assert!(
+        !note.contains("secret-folder") && note.contains("y.toml: denied"),
+        "{note}"
+    );
 }

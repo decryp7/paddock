@@ -958,7 +958,7 @@ test('the node-caches action keys npm by OS, Node and the lockfile and Angular b
   assert.match(ng, /restore-keys: \|\n\s+ng-v1-[^\n]*hashFiles\('package-lock\.json'\) \}\}-(?:\n|$)/, 'the Angular cache is content-addressed: an entry of the same lockfile may be restored partly, one of another lockfile never');
   assert.doesNotMatch(action.replace(/^(\s*#.*|description:.*)$/gm, ''), /\/sccache/, 'no use of the shared mount');
   // The one reader writes the summary's line, for a cache that was asked and for one that was not (ER-33).
-  assert.match(action, /Cache summary[\s\S]*cache-report\.sh[\s\S]*"\$r" line npm[\s\S]*"\$r" skipped npm[\s\S]*"\$r" skipped Angular/, 'key and hit or miss in the job summary');
+  assert.match(action, /Cache summary[\s\S]*cache-report\.sh[\s\S]*"\$r" line npm[\s\S]*"\$r" line Angular/, 'key and hit or miss in the job summary');
   const report = read(join(PADDOCK, 'conformance', 'ci', 'cache-report.sh'));
   assert.equal(report.match(/tee -a "\$\{GITHUB_STEP_SUMMARY:-\/dev\/null\}"/g)?.length, 3, 'skipped, line and save each write the summary');
 });

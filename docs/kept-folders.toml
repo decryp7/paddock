@@ -454,3 +454,7 @@ why = "the roots `./dev disk` tracks and cleans; it creates nothing"
 [[derivation]]
 file = "conformance/ci/dev-tool-cache.sh"
 why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"
+
+[[derivation]]
+file = "tools/paddock-dev/src/secrets.rs"
+why = "reads the kept gitleaks beside the build folders (`places::local_tool`); it puts and removes nothing there"

@@ -78,8 +78,6 @@ runs:
         # actions/cache's post step at the end of the job, so it is reported as pending; `ci cache-audit` reads whether the key got saved.
         r="${{ github.action_path }}/../../../conformance/ci/cache-report.sh"
         {
-          if [ -n "$NPM_KEY" ]; then bash "$r" line npm "$NPM_KEY" "$NPM_HIT" "$NPM_MATCHED" pending
-          else bash "$r" skipped npm; fi
-          if [ -n "$NG_KEY" ]; then bash "$r" line Angular "$NG_KEY" "$NG_HIT" "$NG_MATCHED" pending
-          elif [ -n "$NG_DIR" ]; then bash "$r" skipped Angular; fi
+          bash "$r" line npm "$NPM_KEY" "$NPM_HIT" "$NPM_MATCHED" pending
+          if [ -n "$NG_KEY$NG_DIR" ]; then bash "$r" line Angular "$NG_KEY" "$NG_HIT" "$NG_MATCHED" pending; fi
         }
