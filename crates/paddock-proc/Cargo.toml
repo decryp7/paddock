@@ -33,6 +33,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # The never-panics test of the parsers (conformance check C36).
 paddock-testkit = { workspace = true }
 tempfile = "3"
+# The generated register of helper programs (`docs/known-helpers.toml`) is read by the test that writes and checks it.
+toml = "0.9"
+# The integration tests take a helper out of the register (`helper::use_register`, never in a shipped build): this crate with its own `test-support` feature.
+paddock-proc = { path = ".", features = ["test-support"] }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
@@ -41,4 +45,5 @@ tempfile = "3"
 # Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
 # paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes). None is
 # a repository file outside the globs.
-test-reads = []
+# `docs/known-helpers.toml`: the test `generated_known_helpers` of `src/helper/tests.rs` reads the register it checks the built-in table against.
+test-reads = ["docs/known-helpers.toml"]

@@ -357,13 +357,13 @@ drift_marker = ["test result: FAILED"]
 
 [[generator]]
 id = "ts-shared-crates"
-what = "the shared crates' TypeScript (ts-rs types, command names, dialog contracts, fixtures), command_names.rs and window-classes.toml, each written by its crate's `generated` test"
+what = "the shared crates' TypeScript (ts-rs types, command names, dialog contracts, fixtures), command_names.rs, window-classes.toml and paddock-proc's built-in register of helper programs (known_helpers.rs, from docs/known-helpers.toml), each written by its crate's `generated` test"
 check = ["cargo", "test", "--workspace", "--all-features", "--lib", "generated"]
 build = ["cargo", "test", "--no-run", "--workspace", "--all-features", "--lib"]
 regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p <crate> --all-features --lib generated   # in crates; the failing test names the crate"
 cwd = "crates"
-paths = ["crates/**/*.rs", "crates/**/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**/generated/**"]
-outputs = ["ui/projects/paddock-ui/**/generated/*.ts", "crates/*/permissions/window-classes.toml", "crates/*/src/command_names.rs"]
+paths = ["crates/**/*.rs", "crates/**/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**/generated/**", "docs/known-helpers.toml"]
+outputs = ["ui/projects/paddock-ui/**/generated/*.ts", "crates/*/permissions/window-classes.toml", "crates/*/src/command_names.rs", "crates/paddock-proc/src/known_helpers.rs"]
 cost = "heavy"
 drift_marker = ["test result: FAILED"]
 

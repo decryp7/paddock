@@ -59,6 +59,7 @@ pub mod console;
 mod detach;
 pub mod guardian;
 pub mod hang;
+pub mod helper;
 pub mod hint;
 mod identity;
 pub mod installed;
@@ -155,8 +156,8 @@ pub use tree::{
 };
 pub use usage::{
     CpuSample, IoBytes, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Progress, Row, Table,
-    descendants, identity, listing_started, parent_of, parse_pss, process_memory, read_children,
-    read_pss, snapshot, table_from, table_of_listing, table_reads, tree_cpu_time,
+    descendants, helper_subtree, identity, listing_started, parent_of, parse_pss, process_memory,
+    read_children, read_pss, snapshot, table_from, table_of_listing, table_reads, tree_cpu_time,
     tree_cpu_time_from, tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of,
     tree_memory_with, tree_progress, tree_progress_from,
 };

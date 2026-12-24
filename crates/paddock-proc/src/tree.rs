@@ -292,7 +292,10 @@ pub(crate) fn kill_tree_on(
     members: Option<Vec<ProcessId>>,
 ) -> TreeEnding {
     let kids = match members {
-        Some(m) => m.into_iter().filter(|p| p.pid() != root.pid()).collect(),
+        // A job's members are no walk of ours, so the helpers among them (and what runs below them) are left out here.
+        Some(m) => crate::helper::without_helpers(
+            m.into_iter().filter(|p| p.pid() != root.pid()).collect(),
+        ),
         None => usage::descendants(&os.table(), root),
     };
     // Read before anything is ended, while the processes still run.

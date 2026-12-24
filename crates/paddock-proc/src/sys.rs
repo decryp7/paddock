@@ -33,8 +33,39 @@ mod unix {
         if pgid <= 1 {
             return false;
         }
+        if signal != 0
+            && let Ok(group) = u32::try_from(pgid)
+            && let Some(sent) = signal_all_but_helpers(group, signal)
+        {
+            return sent;
+        }
         // SAFETY: killpg takes two integers; a group that does not exist makes it fail with ESRCH.
         unsafe { libc::killpg(pgid, signal) == 0 }
+    }
+
+    /// When a helper of `docs/known-helpers.toml` is a member of the group `pgid`, signals every other member one by one (each by its
+    /// identity read just before) and never the helper: a helper that did not leave the starter's group must not get the group's signal.
+    /// `None` when no helper is among the members (or the register is empty, or the members cannot be listed): the caller signals the
+    /// group as one.
+    fn signal_all_but_helpers(pgid: u32, signal: i32) -> Option<bool> {
+        if crate::helper::known_helpers().is_empty() {
+            return None;
+        }
+        let members: Vec<crate::ProcessId> = group_pids(pgid)?
+            .into_iter()
+            .filter_map(crate::ProcessId::of) // per-item: one identity read each, by design
+            .collect();
+        if !members.iter().any(|m| crate::helper::is_helper(*m)) {
+            return None;
+        }
+        let mut sent = false;
+        for m in members {
+            // Read again by identity right before the signal: a pid handed on since the listing is no member.
+            if !crate::helper::is_helper(m) && crate::ProcessId::of(m.pid()) == Some(m) {
+                sent |= signal_pid(m.pid(), signal);
+            }
+        }
+        Some(sent)
     }
 
     /// Sends `signal` to one process; false when there is no such process.
@@ -1345,6 +1376,219 @@ pub fn program_name_of(pid: u32) -> Option<String> {
                 .map(str::to_owned)
         })
         .flatten()
+}
+
+/// The command line of `pid` as its program and arguments (`/proc/<pid>/cmdline`). `None` when the process is gone or the OS does not
+/// say (another user's process, a kernel thread with no command line). Read by pid: the caller pairs it with the identity
+/// ([`crate::helper::read`]).
+#[cfg(target_os = "linux")]
+pub fn command_line_of(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    split_nul_arguments(&raw, usize::MAX)
+        .map(|v| v.into_iter().map(std::ffi::OsString::from_vec).collect())
+}
+
+/// The arguments of a `/proc/<pid>/cmdline` (or the argument part of `KERN_PROCARGS2`): `count` strings that end in NUL (`usize::MAX`:
+/// all of them). `None` for an empty text (no command line).
+#[cfg(any(unix, test))]
+pub(crate) fn split_nul_arguments(raw: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
+    if raw.is_empty() {
+        return None;
+    }
+    let body = raw.strip_suffix(&[0]).unwrap_or(raw);
+    Some(
+        body.split(|b| *b == 0)
+            .take(count)
+            .map(<[u8]>::to_vec)
+            .collect(),
+    )
+}
+
+/// See the Linux version: `sysctl(KERN_PROCARGS2)`, whose text is the argument count, the executable's path, padding NULs, then the
+/// arguments.
+#[cfg(target_os = "macos")]
+pub fn command_line_of(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut max: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: sysctlbyname writes one c_int into `max`, whose size is passed.
+    let ok = unsafe {
+        libc::sysctlbyname(
+            c"kern.argmax".as_ptr(),
+            (&raw mut max).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let mut buf = vec![0u8; usize::try_from(max).ok().filter(|m| ok == 0 && *m > 0)?];
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut len = buf.len();
+    // SAFETY: a three-integer name, and a buffer of `len` writable bytes the kernel fills; it sets `len` to what it wrote.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    procargs2_arguments(&buf).map(|v| v.into_iter().map(std::ffi::OsString::from_vec).collect())
+}
+
+/// The arguments in a `KERN_PROCARGS2` buffer: an `int` count, the executable's path, NUL padding, then `count` strings (argument 0
+/// first). `None` when the buffer is not that shape.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn procargs2_arguments(buf: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let head: [u8; 4] = buf.get(..4)?.try_into().ok()?;
+    let argc = usize::try_from(i32::from_ne_bytes(head))
+        .ok()
+        .filter(|n| *n > 0)?;
+    let rest = buf.get(4..)?;
+    let path_end = rest.iter().position(|b| *b == 0)?;
+    let after_path = rest.get(path_end..)?;
+    let start = after_path.iter().position(|b| *b != 0)?;
+    split_nul_arguments(after_path.get(start..)?, argc)
+}
+
+/// See the Linux version: `NtQueryInformationProcess(ProcessCommandLineInformation)`, split the way `CommandLineToArgvW` splits.
+#[cfg(windows)]
+pub fn command_line_of(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    /// `PROCESSINFOCLASS` value `ProcessCommandLineInformation`.
+    const PROCESS_COMMAND_LINE_INFORMATION: i32 = 60;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: *mut core::ffi::c_void,
+            class: i32,
+            info: *mut core::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    // SAFETY: OpenProcess takes plain values; the handle is closed below.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return None;
+    }
+    // A UNICODE_STRING (length, capacity, pointer) followed by its text, in a buffer of 8-byte units (the pointer's alignment).
+    let mut units = vec![0u64; 1024];
+    let text = loop {
+        let mut returned = 0u32;
+        let bytes = u32::try_from(units.len() * 8).ok()?;
+        // SAFETY: the buffer is writable for `bytes` bytes; the handle is open; `returned` is a writable u32.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                h,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                units.as_mut_ptr().cast(),
+                bytes,
+                &raw mut returned,
+            )
+        };
+        // STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL: ask again with the size it named.
+        if matches!(status as u32, 0xC000_0004 | 0x8000_0005 | 0xC000_0023)
+            && units.len() < (1 << 16)
+        {
+            units.resize((returned as usize).div_ceil(8).max(units.len() * 2), 0);
+            continue;
+        }
+        if status != 0 {
+            break None;
+        }
+        // SAFETY: the call succeeded, so the buffer starts with a UNICODE_STRING whose text it holds (inside the buffer).
+        let wide = unsafe {
+            let us = units.as_ptr().cast::<u16>();
+            let length = usize::from(*us) / 2;
+            let ptr = *units.as_ptr().add(1) as usize as *const u16;
+            let base = units.as_ptr() as usize;
+            if (ptr as usize) < base || (ptr as usize) + length * 2 > base + units.len() * 8 {
+                break None;
+            }
+            std::slice::from_raw_parts(ptr, length).to_vec()
+        };
+        break Some(wide);
+    };
+    // SAFETY: the handle was opened above.
+    unsafe { CloseHandle(h) };
+    Some(
+        split_windows_command_line(&text?)
+            .into_iter()
+            .map(|w| std::ffi::OsString::from_wide(&w))
+            .collect(),
+    )
+}
+
+/// The arguments of a Windows command line (UTF-16), by the rules of `CommandLineToArgvW`: a space or tab ends an argument outside quotes,
+/// `"` toggles quoting, `2n` backslashes before a quote are `n` backslashes and the quote toggles, `2n+1` are `n` and a literal quote.
+#[cfg(any(windows, test))]
+pub(crate) fn split_windows_command_line(line: &[u16]) -> Vec<Vec<u16>> {
+    let (space, tab, quote, slash) = (
+        u16::from(b' '),
+        u16::from(b'\t'),
+        u16::from(b'"'),
+        u16::from(b'\\'),
+    );
+    let mut out = Vec::new();
+    let mut cur: Vec<u16> = Vec::new();
+    let (mut in_arg, mut quoted) = (false, false);
+    let mut i = 0;
+    while i < line.len() {
+        let c = line[i];
+        if c == slash {
+            let mut n = 0;
+            while i < line.len() && line[i] == slash {
+                n += 1;
+                i += 1;
+            }
+            if i < line.len() && line[i] == quote {
+                cur.extend(std::iter::repeat_n(slash, n / 2));
+                if n % 2 == 1 {
+                    cur.push(quote);
+                    i += 1;
+                }
+                in_arg = true;
+            } else {
+                cur.extend(std::iter::repeat_n(slash, n));
+                in_arg = true;
+            }
+            continue;
+        }
+        if c == quote {
+            quoted = !quoted;
+            in_arg = true;
+        } else if (c == space || c == tab) && !quoted {
+            if in_arg {
+                out.push(std::mem::take(&mut cur));
+                in_arg = false;
+            }
+        } else {
+            cur.push(c);
+            in_arg = true;
+        }
+        i += 1;
+    }
+    if in_arg {
+        out.push(cur);
+    }
+    out
+}
+
+/// No command line is read on this platform.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn command_line_of(_pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    None
 }
 
 /// The busy and all processor time of the machine since it started, microseconds (`GetSystemTimes`).

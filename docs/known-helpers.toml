@@ -1,0 +1,31 @@
+# Helper programs that no tree owner may end (design-run-one-program 2026-12-23, section 7; test-watcher-711 section 3.1).
+#
+# A helper serves every build of the host and has to outlive the tree that started it: ending it breaks the next build (a linker that
+# loses `mspdbsrv` mid-link fails with LNK1318). So a helper is never ended by a tree walk or a group signal, and its work counts for a
+# tree only while a client of it is alive in that tree.
+#
+# Each entry is told apart by command line, read per OS with the process's identity (pid and start time):
+#   id        lower-case letters, digits and `-`; unique.
+#   program   the helper's own program, by file name without `.exe` (case ignored).
+#   args      which command lines of that program are the helper itself: `none` (started with no arguments), `any`.
+#   clients   the programs that wait for it. `args = "some"` is a command line with arguments, `any` any command line.
+#   why       the reason it must outlive a tree.
+#
+# `crates/paddock-proc/src/known_helpers.rs` is generated from this file by a test of that crate (a repository without the file has
+# no helpers); `./dev gen check` finds it stale. Regenerate: PADDOCK_WRITE_TS=1 cargo nextest run -p paddock-proc --lib generated
+
+version = 1
+
+[[helper]]
+id = "compile-cache-server"
+program = "sccache"
+args = "none"
+clients = [{ program = "sccache", args = "some" }]
+why = "one server serves every build of the host; its compiler children do the work of the clients"
+
+[[helper]]
+id = "mspdbsrv"
+program = "mspdbsrv"
+args = "any"
+clients = [{ program = "link", args = "any" }, { program = "cl", args = "any" }]
+why = "LNK1318: a debug-information server shut down by one link breaks another link that still uses it (Windows)"

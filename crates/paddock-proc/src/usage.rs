@@ -286,6 +286,21 @@ pub fn identity(table: &Table, pid: u32) -> Option<ProcessId> {
 /// strangers. When `root` itself is gone and its pid names a newer process, only the processes that started between
 /// the two are `root`'s (orphans on Windows keep their parent pid). A process whose start time is unknown is not counted.
 pub fn descendants(table: &Table, root: ProcessId) -> Vec<ProcessId> {
+    descendants_with(table, root, crate::helper::os_role)
+}
+
+/// The processes below the helper `helper` (not including it), helpers among them left in: the third listing, which only the helper pass
+/// of the tree folds reads and no kill set is ever built from (`helper::tests` hold it to that).
+pub fn helper_subtree(table: &Table, helper: ProcessId) -> Vec<ProcessId> {
+    descendants_with(table, helper, |_| crate::helper::Role::Other)
+}
+
+/// [`descendants`] with the register's judgement of each process given: a helper is left out and so is everything below it.
+pub(crate) fn descendants_with(
+    table: &Table,
+    root: ProcessId,
+    role_of: impl Fn(ProcessId) -> crate::helper::Role,
+) -> Vec<ProcessId> {
     let mut children: HashMap<u32, Vec<ProcessId>> = HashMap::new();
     for (&pid, row) in table {
         if let (Some(p), Some(s)) = (row.parent, row.started)
@@ -307,6 +322,10 @@ pub fn descendants(table: &Table, root: ProcessId) -> Vec<ProcessId> {
             let after_parent = follows(kid.started(), p.started());
             let before_successor = until.is_none_or(|u| kid.started() < u);
             if after_parent && before_successor && seen.insert(kid.pid()) {
+                // A helper is not ours, and nor is anything below it.
+                if matches!(role_of(kid), crate::helper::Role::Helper(_)) {
+                    continue;
+                }
                 out.push(kid);
                 frontier.push((kid, None));
             }
@@ -435,10 +454,22 @@ pub trait ProcessSource {
     fn listed_by(&self) -> Option<StartTime> {
         None
     }
-    /// The direct children of `parent`, by identity (ADR 0033): empty when the pid now names another process than `parent`; a listed
-    /// pid whose process is gone, started before `parent`, or started after the scan that listed it ([`ProcessSource::listed_by`])
-    /// is a stranger's and is left out. The one listing the tree walk and every caller use.
-    fn children(&self, parent: ProcessId) -> Vec<ProcessId> {
+    /// The command line of the process `id`, by identity, for the register of helper programs ([`crate::helper`]); `None` is "not
+    /// known". The default reads nothing, so a source with made-up pids never reaches the machine's processes; [`OsSource`] reads the OS.
+    fn command_line(&self, _id: ProcessId) -> Option<crate::helper::CommandLine> {
+        None
+    }
+    /// What the process `id` is to the register of helper programs.
+    fn role(&self, id: ProcessId) -> crate::helper::Role {
+        self.command_line(id)
+            .map_or(crate::helper::Role::Other, |c| crate::helper::role(&c))
+    }
+    /// The direct children of `parent`, by identity (ADR 0033), helpers included: empty when the pid now names another process than
+    /// `parent`; a listed pid whose process is gone, started before `parent`, or started after the scan that listed it
+    /// ([`ProcessSource::listed_by`]) is a stranger's and is left out. Only [`ProcessSource::children`] and the helper pass of the
+    /// tree folds read it.
+    #[doc(hidden)]
+    fn children_with_helpers(&self, parent: ProcessId) -> Vec<ProcessId> {
         #[expect(
             clippy::disallowed_methods,
             reason = "the one filter over the raw listing: every other caller goes through children"
@@ -457,6 +488,15 @@ pub trait ProcessSource {
                 })?;
                 Some(ProcessId::new(kid, started))
             })
+            .collect()
+    }
+    /// The direct children of `parent`, by identity, **without the helpers** of `docs/known-helpers.toml`: a helper is not ours to end
+    /// ([`crate::helper`]), so no walk, sum or kill set built from this listing reaches it or what runs below it. The one listing the
+    /// tree walk and every caller use.
+    fn children(&self, parent: ProcessId) -> Vec<ProcessId> {
+        self.children_with_helpers(parent)
+            .into_iter()
+            .filter(|kid| !matches!(self.role(*kid), crate::helper::Role::Helper(_)))
             .collect()
     }
 }
@@ -543,6 +583,10 @@ impl ProcessSource for OsSource {
         snapshot()
     }
 
+    fn command_line(&self, id: ProcessId) -> Option<crate::helper::CommandLine> {
+        crate::helper::read(id)
+    }
+
     fn listed_by(&self) -> Option<StartTime> {
         self.scan.taken()
     }
@@ -588,7 +632,7 @@ pub const MAX_TREE: usize = 4096;
 /// identity (ADR 0033): a root whose pid now names another process counts nothing; a child counts only if it started no
 /// earlier than its parent, and a parent's children count only if the parent still held its pid after they were listed.
 pub fn tree_memory_from(source: &impl ProcessSource, root: ProcessId) -> u64 {
-    tree_fold(source, root, |p, _| source.memory(p)).unwrap_or(0)
+    tree_fold(source, root, false, |p, _| source.memory(p)).unwrap_or(0)
 }
 
 /// The CPU time (user + system) of `root` and everything below it, reading one pid at a time through `source` and never
@@ -603,7 +647,7 @@ pub fn tree_cpu_time_from(
     source: &impl ProcessSource,
     root: ProcessId,
 ) -> Option<std::time::Duration> {
-    tree_fold(source, root, |p, expected| {
+    tree_fold(source, root, true, |p, expected| {
         source
             .cpu_sample(p)
             .filter(|s| s.started.is_none_or(|t| t == expected))
@@ -624,16 +668,25 @@ pub struct Progress {
 
 /// A reading a tree walk adds up, saturating (a sum never wraps).
 trait Saturating: Copy {
+    fn zero() -> Self;
     fn plus(self, other: Self) -> Self;
 }
 
 impl Saturating for u64 {
+    fn zero() -> u64 {
+        0
+    }
+
     fn plus(self, other: u64) -> u64 {
         self.saturating_add(other)
     }
 }
 
 impl Saturating for Progress {
+    fn zero() -> Progress {
+        Progress::default()
+    }
+
     fn plus(self, o: Progress) -> Progress {
         Progress {
             cpu_micros: self.cpu_micros.saturating_add(o.cpu_micros),
@@ -655,7 +708,7 @@ impl From<u64> for Progress {
 /// The [`Progress`] of `root` and everything below it, by identity like [`tree_cpu_time_from`], in one walk. `None` when `root` is
 /// gone or the OS did not report its time.
 pub fn tree_progress_from(source: &impl ProcessSource, root: ProcessId) -> Option<Progress> {
-    tree_fold(source, root, |p, expected| {
+    tree_fold(source, root, true, |p, expected| {
         source
             .cpu_sample(p)
             .filter(|s| s.started.is_none_or(|t| t == expected))
@@ -673,10 +726,12 @@ pub fn tree_progress(root: ProcessId) -> Option<Progress> {
 }
 
 /// Adds `read(pid, expected start)` over `root` and its descendants (the walk of [`tree_memory_from`]); `None` when the root is not that
-/// process any more or `read` has nothing for it.
+/// process any more or `read` has nothing for it. A helper of the register ([`crate::helper`]) is not walked and nothing below it; with
+/// `helper_work`, what it did for a client that is alive in this tree is added once at the end ([`helper_work`]).
 fn tree_fold<T: Saturating>(
     source: &impl ProcessSource,
     root: ProcessId,
+    helper_work: bool,
     read: impl Fn(u32, StartTime) -> Option<T>,
 ) -> Option<T> {
     if source.started(root.pid()) != Some(root.started()) {
@@ -685,22 +740,82 @@ fn tree_fold<T: Saturating>(
     let mut total = read(root.pid(), root.started())?;
     let mut seen = std::collections::HashSet::from([root.pid()]);
     let mut frontier = vec![root];
+    let mut clients: Vec<crate::helper::CommandLine> = Vec::new();
+    let mut note_client = |cmd: Option<crate::helper::CommandLine>| {
+        if helper_work
+            && let Some(cmd) = cmd
+            && matches!(crate::helper::role(&cmd), crate::helper::Role::Client(_))
+        {
+            clients.push(cmd);
+        }
+    };
+    note_client(source.command_line(root));
     while let Some(p) = frontier.pop() {
-        for kid in source.children(p) {
+        for kid in source.children_with_helpers(p) {
             if seen.len() >= MAX_TREE {
                 return Some(total);
             }
             if !seen.insert(kid.pid()) {
                 continue;
             }
+            // A helper is not ours: it is not read and nothing below it is walked.
+            let cmd = source.command_line(kid);
+            if cmd
+                .as_ref()
+                .is_some_and(|c| matches!(crate::helper::role(c), crate::helper::Role::Helper(_)))
+            {
+                continue;
+            }
             // `children` left out a child that is gone, older than its parent, or younger than the scan that listed it.
             if let Some(m) = read(kid.pid(), kid.started()) {
                 total = total.plus(m);
                 frontier.push(kid);
+                note_client(cmd);
             }
         }
     }
+    if !clients.is_empty() {
+        total = total.plus(helper_work_for(source, &clients, &mut seen, &read));
+    }
     Some(total)
+}
+
+/// What the helpers of the register did for the clients in a tree: of each helper's subtree (read through [`helper_subtree`], one read of
+/// the process table, only while a client is alive), the processes whose command line is the work a client waits for, each with
+/// everything below it. The helper's own time never counts, and nor does any process that works for no client of this tree: a server busy
+/// for other trees must not keep a stuck client of this one alive.
+fn helper_work_for<T: Saturating>(
+    source: &impl ProcessSource,
+    clients: &[crate::helper::CommandLine],
+    seen: &mut std::collections::HashSet<u32>,
+    read: &impl Fn(u32, StartTime) -> Option<T>,
+) -> T {
+    let table = source.table();
+    let mut total = T::zero();
+    for (&pid, row) in &table {
+        let Some(started) = row.started else { continue };
+        let helper = ProcessId::new(pid, started);
+        if !matches!(source.role(helper), crate::helper::Role::Helper(_)) {
+            continue;
+        }
+        for work in helper_subtree(&table, helper) {
+            let waited_for = source
+                .command_line(work)
+                .is_some_and(|c| clients.iter().any(|client| c.is_work_for(client)));
+            if !waited_for {
+                continue;
+            }
+            for member in std::iter::once(work).chain(helper_subtree(&table, work)) {
+                if seen.len() < MAX_TREE
+                    && seen.insert(member.pid())
+                    && let Some(m) = read(member.pid(), member.started())
+                {
+                    total = total.plus(m);
+                }
+            }
+        }
+    }
+    total
 }
 
 /// What `pid` really uses, in bytes: PSS on Linux, the physical footprint on macOS, the private working set on Windows (the
