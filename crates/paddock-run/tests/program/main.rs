@@ -7,4 +7,5 @@ mod no_queue;
 mod places;
 mod procutil;
 mod real;
+mod room;
 mod shim;

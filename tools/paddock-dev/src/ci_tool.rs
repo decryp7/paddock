@@ -327,6 +327,20 @@ impl ToolCall {
         cmd
     }
 
+    /// The command line.
+    pub fn argv(&self) -> paddock_run::safe::Argv {
+        paddock_run::safe::Argv::new(std::iter::once(&self.program).chain(&self.args).cloned())
+    }
+
+    /// The same call of another command line.
+    pub fn with_argv(mut self, words: &[String]) -> ToolCall {
+        if let Some((program, args)) = words.split_first() {
+            self.program.clone_from(program);
+            self.args = args.to_vec();
+        }
+        self
+    }
+
     fn not_started(&self, e: RunError) -> String {
         match e {
             RunError::NotFound(_) => format!("{} is not installed on this runner (or not on PATH).", self.program),

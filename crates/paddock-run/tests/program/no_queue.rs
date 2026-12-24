@@ -1,4 +1,4 @@
-//! Steps do not queue (decision 584 of 2026-12-17): every step starts at once, at normal priority, and no thread number is set for it. No
+//! Steps do not queue (decision 584 of 2026-12-17): every step runs at normal priority, and no thread number is set for it. No
 //! test reads the clock: a step is "started" when it has written its marker file, and every wait is `wait_until`'s bounded poll.
 #![cfg(unix)]
 
@@ -54,11 +54,11 @@ fn a_stalled_step_is_ended() {
 }
 
 #[test]
-fn the_lines_say_no_queue() {
+fn a_command_that_neither_compiles_nor_tests_starts_at_once() {
     let w = World::new();
     let (code, _o, e) = run_out(&w, &["S", "--", "sh", "-c", "exit 0"], &[]);
     assert_eq!(code, 0, "{e}");
-    assert!(e.contains("S starts at once (no queue)"), "{e}");
+    assert!(e.contains("run: S starts\n"), "{e}");
     assert!(
         !e.contains("waited") && !e.contains("holds the lock"),
         "{e}"

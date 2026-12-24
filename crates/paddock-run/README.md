@@ -2,7 +2,7 @@
 
 Runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code and its
 signals. Beside it there are a run log, a hang detector, an optional time limit, a record of the programs it started, and a troubleshooting
-log. A step starts at once: nothing waits, nothing is throttled (decision 584 of 2026-12-17).
+log. Nothing queues; the first compile or test step of a run waits while the machine is full ([below](#the-short-wait)).
 
 The crate knows nothing of the project around it. Its names, its look at the name it was called by and what each name does are all here; what
 a project or a machine knows comes in through `program::Around`.
@@ -84,6 +84,30 @@ own. It records tool, project, start, duration and exit code in `<runs>/front/<d
 - After `DEVKIT_FRONT_STALL` seconds without CPU (600; 0 for never) it says so; it ends the tool only with
   `DEVKIT_FRONT_STALL_ACTION=end`.
 
+## The short wait
+
+A run waits once, before its first command that compiles or runs tests, while the machine is full. Later steps of the run and everything
+below it do not wait again.
+
+- **Full** means: under 5 % of the processor time was idle over 3 seconds, or less memory is free than the step needs: the most it used in
+  its last three good runs here, known only where it was recorded, else 8 GB. A figure that cannot be read holds nobody up.
+- **One after the other.** Whoever looks holds a lock in the state folder, and keeps it for 5 seconds after the start, so the next one sees
+  what this one brought. Everyone with the same state folder waits in one line. A run with `DEVKIT_RUN_FIRST=1` goes first.
+- **The longest wait is 10 minutes,** the time behind others included. Then the step starts with one thread and a warning. It is never
+  refused. `cargo`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything else starts as it is, and the
+  warning says "threads unchanged".
+- While it waits it says once a minute what is missing and which steps run. They are shown, not counted.
+
+Options: `--max-wait <s>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.
+
+| `config.toml` | Variable | Default |
+| --- | --- | --- |
+| `wait_idle` | `DEVKIT_RUN_WAIT_IDLE` | 5 (percent of the processor time) |
+| `wait_look` | `DEVKIT_RUN_WAIT_LOOK` | 3 (seconds) |
+| `wait_memory_gb` | `DEVKIT_RUN_WAIT_MEMORY_GB` | 8 |
+| `wait_apart` | `DEVKIT_RUN_WAIT_APART` | 5 (seconds) |
+| `wait_max` | `DEVKIT_RUN_WAIT_MAX` | 600 (seconds; 0: no wait) |
+
 ## Where things are
 
 | | macOS | Linux | Windows |
@@ -91,11 +115,11 @@ own. It records tool, project, start, duration and exit code in `<runs>/front/<d
 | settings, `config.toml` in | `~/Library/Application Support/devkit-run` | `$XDG_CONFIG_HOME/devkit-run`, else `~/.config/devkit-run` | `%APPDATA%\devkit-run` |
 | state folder, by default | `~/Library/Application Support/devkit-run` | `$XDG_STATE_HOME/devkit-run`, else `~/.local/state/devkit-run` | `%LOCALAPPDATA%\devkit-run` |
 
-`config.toml` knows two keys, both before the first table: `dir = "/absolute/folder"` is the state folder, and `record = true` keeps the
-record of this machine's own commands (off without it). A Windows path is easiest in single quotes: `dir = 'D:\state'`.
+The keys of `config.toml` stand before the first table: `dir = "/absolute/folder"` is the state folder, `record = true` keeps the record of
+this machine's own commands (off without it), and the numbers of [the short wait](#the-short-wait). A Windows path is easiest in single quotes: `dir = 'D:\state'`.
 
 The state folder is the first of `DEVKIT_RUN_DIR`, `dir` in `config.toml`, the one the program around the crate names, and the default above;
-`run dir` prints it. It holds the history of how long commands took, the marks of running steps and the troubleshooting log
+`run dir` prints it. It holds the history of how long commands took and what memory they needed, the line of those who wait, the marks of running steps and the troubleshooting log
 (`logs/run.<day>.log`, CLEF). The run logs are in `DEVKIT_RUN_LOGS`, else where the program around it says, else in `runs` below the state
 folder. A process without `HOME` finds its home through the user database.
 
@@ -110,6 +134,8 @@ folder. A process without `HOME` finds its home through the user database.
 | `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
 | `DEVKIT_RUN_ROW` | the name under which the history keeps how long this command takes |
 | `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
+| `DEVKIT_RUN_FIRST=1` | this run waits before all others ([the short wait](#the-short-wait)) |
+| `DEVKIT_RUN_ROOM` | given to the command: its run has waited for room, so nothing below it does |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
 `DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,

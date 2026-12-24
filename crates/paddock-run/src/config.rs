@@ -37,6 +37,12 @@ pub struct Config {
     pub stall: crate::quiet::Stall,
     /// The variable that holds the id of the agent program's session ([`crate::program::Around::session_var`]).
     pub session_var: Option<String>,
+    /// When a step waits for room on the machine, and how long ([`crate::room`]).
+    pub wait: crate::room::Limits,
+    /// Whether this work goes first ([`crate::room::FIRST_VAR`]).
+    pub first: bool,
+    /// Whether what started this run has waited already ([`crate::room::PASSED_VAR`]).
+    pub waited: bool,
     /// Variables the command gets on top of the caller's own ([`crate::program::Around::set`]).
     pub set: Vec<(String, std::ffi::OsString)>,
 }
@@ -99,6 +105,9 @@ impl Config {
             record: false,
             secrets: crate::mask::Secrets::default(),
             session_var: None,
+            wait: crate::room::Limits::default(),
+            first: get(crate::room::FIRST_VAR).is_some_and(|v| v == "1"),
+            waited: crate::room::passed(get),
             set: Vec::new(),
             stall: match first(get, &["DEVKIT_RUN_STALL"]) {
                 None => crate::quiet::Stall::Default,

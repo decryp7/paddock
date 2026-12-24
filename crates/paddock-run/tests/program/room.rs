@@ -1,0 +1,164 @@
+//! The short wait with real programs: who shares a folder starts one after the other, and work that goes first starts first. "Full" is a
+//! limit that no machine meets, so nothing here depends on what the machine does.
+#![cfg(unix)]
+
+use crate::procutil::*;
+use paddock_run::room::{Files, Front, Line};
+use std::time::{Duration, SystemTime};
+
+/// What a machine never has free.
+const FULL: (&str, &str) = ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096");
+/// Limits that every machine meets.
+const ROOM: [(&str, &str); 3] = [
+    ("DEVKIT_RUN_ROOM", UNSET),
+    ("DEVKIT_RUN_WAIT_IDLE", "0"),
+    ("DEVKIT_RUN_WAIT_MEMORY_GB", "0"),
+];
+
+/// A program with the name of a test runner: it makes the file `at.<name>`, keeps its words, and works until the world is released.
+fn runner(w: &World) -> String {
+    let tool = w.path("vitest");
+    let script = format!(
+        "#!/bin/sh\nname=$1; [ $# -gt 3 ] && name=$2\necho \"$DEVKIT_RUN_ROOM $*\" > \"${{0%/*}}/at.$name\"\n{}\n",
+        crate::wait_flag_loop!("${0%/*}/flag", "${0%/*}")
+    );
+    std::fs::write(&tool, script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&tool, mode).unwrap();
+    tool.to_str().unwrap().into()
+}
+
+/// When the runner `name` started; `None`: not yet.
+fn started(w: &World, name: &str) -> Option<SystemTime> {
+    std::fs::metadata(w.path(&format!("at.{name}")))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+fn start(w: &World, name: &str, env: &[(&str, &str)]) -> Guard {
+    let tool = runner(w);
+    run_env(w, &["--name", name, "--", &tool, name, "b", "c"], env)
+}
+
+#[test]
+fn three_that_start_together_start_one_after_the_other() {
+    let w = World::new();
+    let env = [&ROOM[..], &[("DEVKIT_RUN_WAIT_APART", "2")]].concat();
+    let mut all: Vec<Guard> = ["A", "B", "C"].map(|n| start(&w, n, &env)).into();
+    let mut at = Vec::new();
+    wait_until("all three have started", || {
+        at = ["A", "B", "C"]
+            .iter()
+            .filter_map(|n| started(&w, n))
+            .collect();
+        at.len() == 3
+    });
+    w.release();
+    for g in &mut all {
+        assert!(g.finish().success());
+    }
+    at.sort();
+    for pair in at.windows(2) {
+        let apart = pair[1].duration_since(pair[0]).unwrap();
+        // The place is kept from before the program starts, which takes a moment of its own.
+        assert!(apart > Duration::from_millis(1500), "{apart:?}: {at:?}");
+    }
+}
+
+#[test]
+fn work_that_goes_first_starts_before_those_who_wait() {
+    let w = World::new();
+    std::fs::create_dir_all(w.root()).unwrap();
+    let line = Files::of(&w.root());
+    let Front::Mine(Some(front)) = line.front() else {
+        panic!("nobody else is here");
+    };
+    let env = [&ROOM[..], &[("DEVKIT_RUN_WAIT_APART", "2")]].concat();
+    let first = [&env[..], &[("DEVKIT_RUN_FIRST", "1")]].concat();
+    let mut all = vec![start(&w, "A", &env), start(&w, "B", &env)];
+    // Both wait before the third one comes.
+    let log = |n: &str| w.path(&format!("dev-targets/runs/{n}")).exists();
+    wait_until("both are there", || log("A") && log("B"));
+    all.push(start(&w, "L", &first));
+    wait_until("the third one waits too", || line.first_waits());
+    drop(front);
+    wait_until("all three have started", || {
+        ["A", "B", "L"].iter().all(|n| started(&w, n).is_some())
+    });
+    let at = |n: &str| started(&w, n).unwrap();
+    let (a, b, l) = (at("A"), at("B"), at("L"));
+    w.release();
+    for g in &mut all {
+        assert!(g.finish().success());
+    }
+    assert!(l < a && l < b, "{l:?} is after {a:?} or {b:?}");
+}
+
+/// The longest wait ends in a start with one thread, never in a refusal; what the caller says goes before the machine's settings.
+#[test]
+fn a_full_machine_ends_in_a_start_and_the_options_say_otherwise() {
+    let full = [("DEVKIT_RUN_ROOM", UNSET), FULL];
+    let run = |options: &[&str], env: &[(&str, &str)]| {
+        let w = World::new();
+        w.release();
+        let tool = runner(&w);
+        let line = [options, &["--name", "A", "--", &tool, "A", "b", "c"]].concat();
+        let (code, _, e) = run_out(&w, &line, env);
+        assert_eq!(code, 0, "{e}");
+        (std::fs::read_to_string(w.path("at.A")).unwrap(), e)
+    };
+    let (given, said) = run(&["--max-wait", "1"], &full);
+    assert_eq!(given, "1 --maxWorkers=1 A b c\n");
+    assert!(said.contains("::warning::run: A no room after"), "{said}");
+    assert!(said.contains("GB of memory is free"), "{said}");
+    let (given, said) = run(&["--no-wait"], &full);
+    assert_eq!(given, "1 A b c\n", "nothing below it waits either");
+    assert!(!said.contains("room"), "{said}");
+    let (given, _) = run(&["--no-wait", "--threads", "3"], &full);
+    assert_eq!(given, "1 --maxWorkers=3 A b c\n");
+    let off = [&full[..], &[("DEVKIT_RUN_WAIT_MAX", "0")]].concat();
+    assert_eq!(run(&[], &off).0, "1 A b c\n");
+    // Below a run that has waited nobody waits.
+    assert_eq!(run(&[], &[FULL]).0, "1 A b c\n");
+}
+
+#[test]
+fn a_look_says_yes_or_no() {
+    let w = World::new();
+    let look = |env: &[(&str, &str)]| {
+        let (code, o, e) = run_out(&w, &["--look"], env);
+        (code, o, e)
+    };
+    let (code, said, e) = look(&ROOM);
+    assert_eq!(code, 0, "{said} {e}");
+    assert!(said.starts_with("yes: processor idle "), "{said}");
+    let (code, said, e) = look(&[FULL]);
+    assert_eq!(code, 1, "{said} {e}");
+    assert!(said.starts_with("no: only "), "{said}");
+}
+
+/// The memory that a good run of a step used is kept: the next one needs it, in the place of the machine's number.
+#[test]
+fn what_a_step_used_is_known_the_next_time() {
+    let w = World::new();
+    let env = [
+        ("CI", UNSET),
+        ("DEVKIT_RECORD", "1"),
+        ("DEVKIT_RUN_ROW", "A"),
+    ];
+    let env = [&ROOM[..], &env].concat();
+    let mut a = start(&w, "A", &env);
+    // A program is written down at the second look at it.
+    wait_until("the launcher has looked at the program", || {
+        crate::capture::below(&w.path("dev-targets"))
+            .iter()
+            .any(|(p, text)| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                name.starts_with("programs-") && text.contains("vitest")
+            })
+    });
+    w.release();
+    assert!(a.finish().success());
+    let kept = paddock_run::history::History::of_memory(&w.root()).highest("A");
+    assert!(kept > Some(0), "{kept:?}");
+}

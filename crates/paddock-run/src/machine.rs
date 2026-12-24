@@ -95,7 +95,9 @@ pub struct SysLoad {
 
 #[derive(Debug)]
 struct Cpu {
+    /// Not on Windows, where the system counts the time itself: `last` is that count, busy and all.
     sys: Option<sysinfo::System>,
+    last: Option<(u64, u64)>,
     at: std::time::Instant,
     idle: Option<f64>,
 }
@@ -112,6 +114,7 @@ impl Default for SysLoad {
         SysLoad {
             cpu: Mutex::new(Cpu {
                 sys,
+                last: paddock_proc::machine_cpu(),
                 at: std::time::Instant::now(),
                 idle: None,
             }),
@@ -131,7 +134,20 @@ impl LoadSource for SysLoad {
 
     fn idle_percent(&self) -> Option<f64> {
         let mut guard = self.cpu.lock().ok()?;
-        let Cpu { sys, at, idle } = &mut *guard;
+        let Cpu {
+            sys,
+            last,
+            at,
+            idle,
+        } = &mut *guard;
+        if let (Some(before), Some(now)) = (*last, paddock_proc::machine_cpu()) {
+            if at.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
+                *idle = idle_between(before, now);
+                *last = Some(now);
+                *at = std::time::Instant::now();
+            }
+            return *idle;
+        }
         let sys = sys.as_mut()?;
         if at.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
             sys.refresh_cpu_usage();
@@ -160,6 +176,13 @@ impl LoadSource for SysLoad {
             swap_total_mb: mb(sys.total_swap()),
         })
     }
+}
+
+/// The idle share, 0 to 100, between two counts of the busy and of all processor time. `None`: no time has passed.
+fn idle_between(before: (u64, u64), now: (u64, u64)) -> Option<f64> {
+    let all = now.1.checked_sub(before.1).filter(|all| *all > 0)?;
+    let busy = now.0.saturating_sub(before.0);
+    Some((100.0 - busy as f64 * 100.0 / all as f64).clamp(0.0, 100.0))
 }
 
 /// A load made by hand, for tests.
@@ -226,4 +249,28 @@ impl LoadSource for FakeLoad {
 /// `1.23 4.56 7.89`.
 pub fn load_text(l: [f64; 3]) -> String {
     format!("{:.2} {:.2} {:.2}", l[0], l[1], l[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_idle_share_is_what_was_not_busy_between_two_counts() {
+        assert_eq!(idle_between((10, 100), (35, 200)), Some(75.0));
+        assert_eq!(idle_between((10, 100), (110, 200)), Some(0.0));
+        assert_eq!(idle_between((10, 100), (10, 100)), None);
+    }
+
+    /// Every system of ours tells it (Windows by its own count): without a figure nobody would ever wait there.
+    #[test]
+    fn this_machine_tells_its_idle_share_and_its_free_memory() {
+        let load = SysLoad::default();
+        let told = || load.idle_percent().is_some();
+        assert!(paddock_testkit::poll_until_within(
+            paddock_testkit::HANG_GUARD,
+            told
+        ));
+        assert!(load.available_memory_mb().is_some());
+    }
 }

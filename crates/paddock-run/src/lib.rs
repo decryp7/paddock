@@ -1,6 +1,6 @@
 //! `run`: runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code
 //! and its signals; beside it there are a run log, a record of the programs it started, a limit when it was given one, and a troubleshooting
-//! log in CLEF (rule 56). Every step starts at once: nothing queues here (decision 584 of 2026-12-17).
+//! log in CLEF (rule 56). Nothing queues here; the first compile or test step of a run waits while the machine is full ([`room`]).
 //!
 //! Every read tolerates the file vanishing, deletions name exact paths, commands are masked before they are kept, and a process is known by
 //! its pid and its start (rule 53).
@@ -25,6 +25,7 @@ pub mod procs;
 pub mod program;
 pub mod programs;
 pub mod quiet;
+pub mod room;
 pub mod runner;
 pub mod safe;
 pub mod session;

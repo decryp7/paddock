@@ -86,6 +86,8 @@ pub const TEST_RUN_VAR: &str = "PADDOCK_TEST_RUN";
 /// Fixed values every command carries, so git runs the same on every machine and never reads the user's or the system's config.
 const FIXED: &[(&str, &str)] = &[
     (TEST_RUN_VAR, "1"),
+    // `paddock_run::room::PASSED_VAR`: a build that a test starts never waits for room on the machine the test runs on.
+    ("DEVKIT_RUN_ROOM", "1"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_AUTHOR_NAME", "Paddock Test"),
     ("GIT_AUTHOR_EMAIL", "test@example.invalid"),

@@ -352,7 +352,7 @@ fn step_opts(gate: &Gate) -> StepOpts {
     StepOpts {
         run_max: Some(ROW_CAP + CAP_GRACE),
         stall: hang_limit(first_word(&gate.id)),
-        low: false,
+        ..StepOpts::default()
     }
 }
 
@@ -1343,7 +1343,8 @@ impl Exec for RealExec {
         let watch = self.watchdog.watch(&info);
         let root: Arc<Mutex<Option<paddock_proc::ProcessId>>> = Arc::default();
         let given = Given {
-            command: call.command(&self.env),
+            argv: call.argv(),
+            command: Box::new(|words| call.clone().with_argv(words).command(&self.env)),
             target: Arc::clone(&kept) as Arc<dyn Target>,
             started: Some({
                 let root = Arc::clone(&root);
@@ -1388,9 +1389,9 @@ impl Exec for RealExec {
                 ending = Ending::Stuck { guard: s.guard, last_line };
             }
         }
-        // The wait for the build folder was waiting for others, not run time.
+        // The wait for the build folder and for room was waiting for others, not run time.
         let timing = Timing {
-            queued: lock_wait.as_secs_f64(),
+            queued: (lock_wait + over.waited).as_secs_f64(),
             ran: over.end.seconds,
         };
         // The step's phases with their durations (ER-27): on the console and beside the gate logs.
@@ -2636,6 +2637,7 @@ mod tests {
                 why: "hung: no output for 900 s".into(),
                 status: None,
                 log: None,
+                waited: Duration::ZERO,
             };
             let end = |exit, by| end_of(&over(exit, Some(by))).unwrap();
             assert_eq!(end(81, By::Still), ("hung: no output for 900 s".into(), Ending::Hung));

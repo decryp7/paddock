@@ -172,11 +172,17 @@ pub fn dir_from_config(text: &str, os: Os) -> Result<Option<PathBuf>, String> {
 /// The `record` key of a `config.toml`: whether this machine keeps a record of its own commands. Off unless the line `record = true` stands
 /// before the first table.
 pub fn record_from_config(text: &str) -> bool {
+    key_from_config(text, "record").is_some_and(|v| v == "true")
+}
+
+/// The value of a key that takes no string, as it stands before the first table.
+pub fn key_from_config(text: &str, key: &str) -> Option<String> {
     text.lines()
         .map(str::trim)
         .take_while(|l| !l.starts_with('['))
         .filter_map(|l| l.split('#').next()?.split_once('='))
-        .any(|(key, value)| key.trim() == "record" && value.trim() == "true")
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim().to_string())
 }
 
 /// Which step of the precedence gave the folder.

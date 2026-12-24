@@ -10,6 +10,11 @@ pub enum Cli {
     Dir,
     /// A command to run.
     Run(RunArgs),
+    /// `--look`: say whether a step that compiles or tests would start now ([`crate::room`]).
+    Look {
+        /// Wait this many seconds for a yes.
+        max_wait: Option<f64>,
+    },
     /// `front install <dir>`: write the links of the front (`cargo`, `npm`, ... as this program) into `<dir>` ([`crate::front::install`]).
     FrontInstall {
         /// The folder to write the links into.
@@ -30,6 +35,12 @@ pub struct RunArgs {
     pub run_max: Option<f64>,
     /// End the command (exit 81) when it has written nothing and its process tree used no CPU for this many seconds (a hang detector).
     pub stall: Option<f64>,
+    /// The longest wait for room, in seconds, in the place of the machine's setting.
+    pub max_wait: Option<f64>,
+    /// Do not wait for room.
+    pub no_wait: bool,
+    /// How many threads the command gets, where it takes a number.
+    pub threads: Option<u32>,
     /// Options of the queue that is gone, as they were given: accepted, and without effect.
     pub without_effect: Vec<String>,
     /// Keep none of the command's output in the run log.
@@ -47,7 +58,7 @@ pub struct RunArgs {
 /// The help, for a program that is called as `called`.
 pub fn usage(called: &str) -> String {
     format!(
-        "usage: {called} [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
+        "usage: {called} [--name NAME] [--low] [--max-wait S | --no-wait] [--threads N] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
@@ -55,7 +66,11 @@ pub fn usage(called: &str) -> String {
        \
          {called} front install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through this program; put <dir> first on PATH)
 \
-         A step starts at once. Its output goes on to you and into a log, whose path is printed first.
+         {called} --look [--max-wait S]   (whether a build or a test run would start now: 0 yes, 1 no, 2 not measured)
+       \
+         A command that compiles or runs tests waits while the machine is full, 10 minutes at most; then it starts with one thread.
+\
+         Its output goes on to you and into a log, whose path is printed first.
 \
          Exit codes: the command's own; 64 usage, 78 refused (home guard), 80 run limit, 81 hung (--stall), 126/127 cannot run it, 129/130/143 stopped by a signal.
 "
@@ -89,8 +104,10 @@ const OF_THE_QUEUE: &[(&str, bool)] = &[
 
 /// Whether the option of `run` is followed by its value.
 pub(crate) fn takes_a_value(option: &str) -> bool {
-    matches!(option, "--name" | "--run-max" | "--stall" | "--log-file")
-        || OF_THE_QUEUE.iter().any(|o| o.1 && o.0 == option)
+    matches!(
+        option,
+        "--name" | "--run-max" | "--stall" | "--log-file" | "--max-wait" | "--threads"
+    ) || OF_THE_QUEUE.iter().any(|o| o.1 && o.0 == option)
 }
 
 /// Parses the arguments after the program's name. Err is the message to print (exit 64).
@@ -99,6 +116,12 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     match words[..] {
         ["quiet-report"] => return Ok(Cli::QuietReport),
         ["dir"] => return Ok(Cli::Dir),
+        ["--look"] => return Ok(Cli::Look { max_wait: None }),
+        ["--look", "--max-wait", s] => {
+            let max_wait = Some(seconds("--max-wait", s, true)?);
+            return Ok(Cli::Look { max_wait });
+        }
+        ["--look", ..] => return Err("usage: --look [--max-wait S]".into()),
         ["--help" | "-h"] => return Ok(Cli::Help),
         ["--version" | "-V"] => return Ok(Cli::Version),
         ["front", "install", dir] if !dir.starts_with('-') => {
@@ -133,6 +156,14 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             // `--stall 0` turns the hang detector off (decision 411); the other limit stays > 0.
             "--stall" => r.stall = Some(seconds(a, &value("a number of seconds")?, true)?),
             "--run-max" => r.run_max = Some(seconds(a, &value("a number of seconds")?, false)?),
+            "--max-wait" => {
+                r.max_wait = Some(seconds(a, &value("a number of seconds")?, true)?);
+            }
+            "--no-wait" => r.no_wait = true,
+            "--threads" => {
+                let n = value("a number")?.parse().ok().filter(|n| *n > 0);
+                r.threads = Some(n.ok_or("--threads takes a number from 1")?);
+            }
             "--log-file" => r.log_file = Some(value("a file")?),
             "--name" => r.name = Some(value("a name")?),
             // What stands behind a `=`, and any other word, may be a secret: it is not repeated.

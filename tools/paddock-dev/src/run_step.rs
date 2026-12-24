@@ -97,7 +97,15 @@ pub fn run(root: &Path, env: &HashMap<String, String>, around: &Around, job: Job
     let _ = crate::env_health::on_heavy_step(root, env);
     let stopped = || stop.load(Ordering::SeqCst).then_some(paddock_run::exit::TERM);
     #[expect(clippy::disallowed_methods, reason = "the one place that starts a long step")]
-    paddock_run::program::job(job, around, &|k| env.get(k).filter(|v| !v.is_empty()).cloned(), &stopped)
+    paddock_run::program::job(job, around, &|k| setting(env, k), &stopped)
+}
+
+/// A variable of `env`; an empty one is not set. A test of this crate never waits for room on the machine it runs on.
+fn setting(env: &HashMap<String, String>, k: &str) -> Option<String> {
+    if cfg!(test) && k == paddock_run::room::PASSED_VAR {
+        return Some("1".into());
+    }
+    env.get(k).filter(|v| !v.is_empty()).cloned()
 }
 
 /// The settings of `run` in a test: everything it keeps stands below `dir`.
