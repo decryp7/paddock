@@ -339,13 +339,15 @@ mod tests {
 
     #[test]
     fn a_copy_that_cannot_be_renamed_is_kept() {
-        // A held rename target stands in for Windows' refusal while a program runs inside: the name the sweep wants is taken by a file.
+        // A refused rename stands in for Windows' refusal while a program runs inside: the name the sweep wants is taken by a folder with
+        // something in it, which no system's rename replaces (Windows replaces a file, run 11867).
         let d = tempfile::tempdir().unwrap();
         let (r, temp) = runner(d.path());
         let stale = copy(&r, "git-4444", true);
         long_unused(&stale);
         let taken = format!("{}.removing-{}", stale.display(), std::process::id());
-        std::fs::write(&taken, "x").unwrap();
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(Path::new(&taken).join("f"), "x").unwrap();
         let said = run(&temp, None);
         assert!(stale.exists(), "{said}");
         assert!(said.contains("cannot be renamed"), "{said}");
