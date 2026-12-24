@@ -262,8 +262,8 @@ const SAY: Duration = Duration::from_secs(60);
 
 /// Waits until there is room.
 pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
-    let begun = world.clock.now_micros();
-    let waited = || Duration::from_micros(world.clock.now_micros().saturating_sub(begun));
+    let begun = world.clock.passed();
+    let waited = || world.clock.passed().saturating_sub(begun);
     let mut room = Room::default();
     let mut said: Option<Duration> = None;
     loop {
