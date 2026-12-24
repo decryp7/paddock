@@ -1047,28 +1047,18 @@ mod tests {
         assert!(reg.pids().is_empty());
     }
 
-    /// On every system: a step whose programs each start the next one and end is ended whole (a job on Windows, a group elsewhere). Every
-    /// link holds the step's output, so that closes when nobody is left; a chain that goes on closes it after its last link.
+    /// On every system (a job on Windows, a group elsewhere).
     #[test]
     fn a_chain_of_programs_ends_with_the_step_that_started_it() {
-        let dir = tempfile::tempdir().unwrap();
-        for round in 0..=10 {
-            let at = dir.path().join(format!("left-{round}"));
-            let mut first = crate::testchild::with_ready_file(Mode::Chain, &at);
+        let cut = crate::testchild::chains_end_whole(10, |links, file| {
+            let mut first = crate::testchild::with_ready_file(Mode::Chain, file);
             first
-                .env(crate::testchild::LEFT, "200")
+                .env(crate::testchild::LEFT, (links - 1).to_string())
                 .stdout(Stdio::piped());
-            let left = || std::fs::read_to_string(&at).ok()?.parse::<u32>().ok();
-            let mut s = Supervised::spawn(first).unwrap();
-            let mut output = s.take_stdout().unwrap();
-            paddock_testkit::wait_for("the chain to run", || left().filter(|n| *n < 198));
-            // Positive control: the last round ends nothing, and its chain reaches its end.
-            let ended = round < 10;
-            if ended {
-                s.kill();
-            }
-            std::io::copy(&mut output, &mut std::io::sink()).unwrap();
-            assert_eq!(left() != Some(0), ended, "round {round}: {:?} left", left());
+            Supervised::spawn(first).unwrap()
+        });
+        if cut == 0 {
+            paddock_testkit::not_measured!("every chain was over before its step was ended");
         }
     }
 

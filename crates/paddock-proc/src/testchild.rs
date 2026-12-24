@@ -39,7 +39,7 @@ pub enum Mode {
     /// Write to stdout forever. With `PADDOCK_PROC_READY_FILE` set ([`endless_with_ready_file`]) it first writes one block, then creates
     /// that file.
     Endless,
-    /// Write how many links are left (`PADDOCK_PROC_LEFT`) into the ready file, start the next link with one less, and end.
+    /// Add one byte to the ready file, start the next link with one less left (`PADDOCK_PROC_LEFT`), and end.
     Chain,
     /// Print the environment.
     PrintEnv,
@@ -126,6 +126,48 @@ pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
     c
 }
 
+/// Ends steps whose programs each start the next one and end, `rounds` times, and sees that nobody goes on once that is done. `chain`
+/// starts one: a step of so many links that each add one byte to the file and hold its piped output, which closes when nobody is left.
+/// Gives how many chains were ended on their way: one that got to its own end before its step was ended shows nothing.
+pub fn chains_end_whole(
+    rounds: usize,
+    mut chain: impl FnMut(u32, &std::path::Path) -> crate::Supervised,
+) -> usize {
+    const LINKS: u32 = 900;
+    let dir = tempfile::tempdir().unwrap();
+    let mut start = |name: &str| {
+        let file = dir.path().join(name);
+        let mut step = chain(LINKS, &file);
+        let mut output = step.take_stdout().unwrap();
+        // Read all the time: a link of a full pipe would wait.
+        let closed = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        let links = move || std::fs::metadata(&file).map_or(0, |m| m.len());
+        (step, closed, links)
+    };
+    let mut cut = 0;
+    for round in 0..rounds {
+        let (mut step, closed, links) = start(&round.to_string());
+        paddock_testkit::wait_for("the chain to run", || (links() > 1).then_some(()));
+        step.kill();
+        let then = links();
+        closed.join().unwrap().unwrap();
+        let last = links();
+        // One that wrote while it was ended.
+        assert!(
+            last <= then + 1,
+            "round {round}: {} links after the step was ended",
+            last - then
+        );
+        cut += usize::from(last < u64::from(LINKS));
+    }
+    // Positive control: a chain that nobody ends gets to its last link.
+    let (_step, _, links) = start("control");
+    paddock_testkit::wait_for("the last link", || {
+        (links() == u64::from(LINKS)).then_some(())
+    });
+    cut
+}
+
 /// The payload of the lines a child printed.
 pub fn lines(text: &str) -> Vec<&str> {
     // libtest starts the first line with "test name ... ", so the prefix is searched for, not required at the start.
@@ -193,7 +235,10 @@ fn helper_main() {
                 .and_then(|n| n.parse::<u32>().ok())
                 .unwrap_or(0);
             if let Some(ready) = std::env::var_os(READY_FILE) {
-                let _ = std::fs::write(ready, left.to_string());
+                let mut file = std::fs::File::options();
+                file.append(true).create(true);
+                // silent: the test counts the links
+                let _ = file.open(ready).and_then(|mut f| f.write_all(b"."));
             }
             if left > 0 {
                 let _ = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn();
