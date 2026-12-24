@@ -56,12 +56,7 @@ impl Local {
             before: Table::new(),
             at: Instant::now(),
         };
-        let mut line = json!({"Event": "command", "Command": command.shown.as_str(), "Folder": folder.to_string_lossy()});
-        match &command.repeat {
-            Repeat::Line(again) => line["Again"] = json!(again.as_str()),
-            other => line["NoAgain"] = json!(other.why_not()),
-        }
-        local.line(at, line);
+        local.line(at, command_line(command, folder));
         local.before = local.table();
         Some(local)
     }
@@ -114,6 +109,39 @@ impl Local {
             })
             .collect()
     }
+}
+
+/// The first line of a local file.
+fn command_line(command: &LocalCommand, folder: &Path) -> Value {
+    let mut line = json!({"Event": "command", "Command": command.shown.as_str(), "Folder": folder.to_string_lossy()});
+    match &command.repeat {
+        Repeat::Line(again) => line["Again"] = json!(again.as_str()),
+        other => line["NoAgain"] = json!(other.why_not()),
+    }
+    line
+}
+
+/// Makes the local file of a command that no launcher watches, which holds the command alone, with the folders above it.
+///
+/// # Errors
+///
+/// When it cannot be written, or is there already.
+pub fn write_command(
+    path: &Path,
+    command: &LocalCommand,
+    folder: &Path,
+    at: u64,
+) -> std::io::Result<()> {
+    if let Some(above) = path.parent() {
+        std::fs::create_dir_all(above)?;
+    }
+    let mut line = command_line(command, folder);
+    line["@t"] = json!(rfc3339_micros(at));
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(format!("{line}\n").as_bytes())
 }
 
 /// The names with the most cores used and those with the most memory held, each summed over all processes of the name. Pure.

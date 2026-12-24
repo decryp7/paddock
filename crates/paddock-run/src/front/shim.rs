@@ -5,6 +5,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::exit::{self, describe_exit};
 use crate::front::event::{RunEvent, Sinks};
 use crate::front::project::{self, Project};
+use crate::front::record::Typed;
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
 use crate::front::sinks::{RunLogSink, StallReport};
@@ -114,8 +115,13 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>)
                 .ok()
                 .and_then(|e| e.parent().map(settings::read))
                 .unwrap_or_default();
+            let typed: Vec<String> = args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
             supervised(
                 tool,
+                &typed,
                 real_command(&real, args, &own),
                 &cwd,
                 &project,
@@ -172,6 +178,7 @@ fn stall_limit(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
 
 fn supervised(
     tool: &'static str,
+    typed: &[String],
     mut cmd: Command,
     cwd: &Path,
     project: &Project,
@@ -231,6 +238,7 @@ fn supervised(
     }
     let start_us = clock.now_micros();
     let t0 = Instant::now();
+    let record = Typed::begin(&h, tool, typed, cwd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -329,6 +337,9 @@ fn supervised(
     } else {
         1
     };
+    if let Some(record) = record {
+        record.end(code, t0.elapsed(), ended_by_stall);
+    }
     sinks.emit(&RunEvent::Ended {
         tool,
         project: &project.name,

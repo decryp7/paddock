@@ -260,7 +260,10 @@ mod tests {
                 .map(|r| format!("{} {} {}", r.name, r.outcome, r.saved))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(one(&kept_by("cache-report.sh", &["skipped", "npm"], &[])), ["npm skipped n/a"]);
+        assert_eq!(
+            one(&kept_by("cache-report.sh", &["line", "npm", "", "", "", "pending"], &[])),
+            ["npm skipped n/a"]
+        );
         let dev = |state: &str, down: &str| {
             let env = [("KEY", "dev-tool-v1-k"), ("PADDOCK_ACTIONS_CACHE_DOWN", down)];
             one(&kept_by(

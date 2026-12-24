@@ -16,6 +16,7 @@
 pub mod event;
 pub mod install;
 pub mod project;
+mod record;
 pub mod resolve;
 pub mod settings;
 pub mod shim;

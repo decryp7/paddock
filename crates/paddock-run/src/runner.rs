@@ -610,7 +610,7 @@ fn run_into(
 /// The longest command line in the log.
 pub const MAX_CMD: usize = 500;
 /// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
-const LOCAL_CMD: usize = 1000;
+pub(crate) const LOCAL_CMD: usize = 1000;
 /// How often the machine's state is written into such a record.
 const SAMPLE: Duration = Duration::from_secs(5);
 
@@ -910,13 +910,7 @@ fn exec(
         Some(code - exit::SIGNAL)
     };
     let record = run_log.as_ref().and_then(|l| record(h, args, l));
-    let ran = launch::run(step, record, &mut asked).or_else(|e| match e {
-        NotRun::Unrecorded(step, why) => {
-            not_recorded(h, &why);
-            launch::run(*step, None, &mut asked)
-        }
-        no_start => Err(no_start),
-    });
+    let ran = launch::run_or_unrecorded(step, record, &mut asked, &|why| not_recorded(h, why));
     let ran = match ran {
         Ok(ran) => ran,
         Err(NotRun::NoStart(code, why)) => {
@@ -1213,7 +1207,7 @@ mod tests {
         let disk = std::thread::spawn(move || {
             paddock_testkit::wait::wait_until("held for longer than the limit", || {
                 // clock: data — the disk goes on once the hold has passed the limit, however long that takes
-                look.held() > stall + Duration::from_secs(1)
+                look.held() > stall + stall / 3
             });
             drop(go);
         });

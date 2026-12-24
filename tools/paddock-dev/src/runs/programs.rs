@@ -123,8 +123,8 @@ pub struct JobPrograms {
     pub steps: Vec<StepView>,
     /// The run and the machine, as its first step says.
     pub about: Option<String>,
-    /// Files nothing could be read from, and why.
-    pub refused: Vec<String>,
+    /// Files nothing could be read from, and why. Private: [`JobPrograms::whole`] is how a caller asks whether something is missing.
+    refused: Vec<String>,
     /// What the job kept at its end: its compile cache's answers, its build folder.
     pub at_end: Vec<String>,
     /// That the system ended programs of it because its memory was full.
@@ -318,11 +318,17 @@ impl Group {
 }
 
 impl JobPrograms {
-    /// How long its steps took that compile, tests that build first included.
-    pub fn compile_ms(&self) -> u64 {
+    /// Whether all of the job's steps are here, each with all of its record. A sum over the steps of a job that is not whole leaves out
+    /// work without a word.
+    pub fn whole(&self) -> bool {
+        self.refused.is_empty() && self.steps.iter().all(|s| s.gap.is_none())
+    }
+
+    /// How long its steps took that compile, tests that build first included; `None` when the job is not whole.
+    pub fn compile_ms(&self) -> Option<u64> {
         let compiles = |s: &&StepView| s.work == "compile" || s.facts.iter().any(|f| matches!(f, Fact::Build(_)));
         let ends = self.steps.iter().filter(compiles).filter_map(|s| s.end.as_ref());
-        ends.map(|e| e.duration_ms).sum()
+        self.whole().then(|| ends.map(|e| e.duration_ms).sum())
     }
 
     /// The steps and their programs as lines, the programs indented.
@@ -391,5 +397,7 @@ mod unrecorded_tests {
             of_zip(&zip).unwrap().refused,
             ["a step is not recorded: Test the parts: no thread more"]
         );
+        // A sum over the steps that are there would leave that one out.
+        assert_eq!(of_zip(&zip).unwrap().compile_ms(), None);
     }
 }

@@ -493,6 +493,80 @@ fn a_remove_takes_the_front_out_again() {
     );
 }
 
+/// The command lines of the typed commands of the world, as their records hold them.
+fn typed(r: &Rig) -> Vec<String> {
+    let runs = r.w.path("dev-targets/runs");
+    crate::capture::below(&runs)
+        .iter()
+        .filter(|(p, _)| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("local-"))
+        })
+        .filter_map(|(_, text)| paddock_run::launch::read_local(text).command)
+        .collect()
+}
+
+/// A typed command is on record with its masked line while it runs and afterwards, in the run log that `./dev runs` reads.
+#[test]
+fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
+    let r = rig();
+    let secret = "planted-value-0001";
+    // The secret also as an argument that crosses the last character the record keeps.
+    let long = format!("{}{secret}", "x".repeat(985));
+    let env = [("DEVKIT_RECORD", "1"), ("PLANTED_TOKEN", secret)];
+    let (code, _, err) = r.run(&["publish", secret, &long], &env);
+    assert_eq!(code, 0, "{err}");
+    let lines = typed(&r);
+    let [line] = &lines[..] else {
+        panic!("{lines:?}")
+    };
+    assert!(
+        line.starts_with("cargo publish ") && line.chars().count() <= 1000,
+        "{line}"
+    );
+    let everything = crate::capture::below(&r.w.path("dev-targets"));
+    for (path, text) in &everything {
+        assert!(!text.contains("planted"), "{}", path.display());
+        assert!(
+            !text.contains("real-cargo"),
+            "no output: {}",
+            path.display()
+        );
+    }
+    let runs = r.w.path("dev-targets/runs");
+    assert!(
+        everything
+            .iter()
+            .any(|(p, t)| p.starts_with(runs.join("cargo")) && t.contains("\"run-end\"")),
+        "{everything:?}"
+    );
+}
+
+/// Of git only the subcommand is kept.
+#[test]
+fn of_git_only_the_subcommand_is_recorded() {
+    let r = rig();
+    exe(&r.w.path("real").join("git"), "#!/bin/sh\nexit 0\n");
+    let mut c = TestCommand::new(r.shims.join("git"));
+    base_env(&mut c, &r.w);
+    c.current_dir(&r.proj)
+        .env("PATH", r.path_var())
+        .env("DEVKIT_RECORD", "1");
+    let out = c
+        .args(["-C", ".", "commit", "-m", "not-for-any-record"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(typed(&r), ["git commit"]);
+    for (path, text) in crate::capture::below(&r.w.path("dev-targets")) {
+        assert!(!text.contains("not-for-any-record"), "{}", path.display());
+    }
+}
+
 // ER-33: the control of the stall test above. The same rig sees the opposite, so its green result means something.
 #[test]
 fn control_with_the_detector_off_the_same_quiet_tool_is_not_reported() {
