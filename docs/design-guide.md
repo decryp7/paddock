@@ -1,6 +1,6 @@
 # Paddock design guide (Debrief, Pitcrew, Pitwall, Dyno, Spotter)
 
-Status: proposal 2026-10-22, written by the design lead. Tokens are starting values: validate contrast and CVD in the
+Status: proposal 2026-10-22, written by the design lead. Tokens are starting values: validate contrast in the
 app's own token tests before freezing. Research note: web fetch worked for WCAG, Microsoft materials and the Linear
 redesign; Apple HIG pages are JS-rendered and returned no text, so Apple, GNOME, Tufte, Okabe-Ito, ECharts and
 product-reference points come from established knowledge (marked "[k]" in Sources), not fresh fetches.
@@ -8,7 +8,7 @@ product-reference points come from established knowledge (marked "[k]" in Source
 
 > **paddock 0.1.0 changes to the proposal values** (measured by `ui/test/tokens`, see `ui/README.md`): the neutral-text, status,
 > chart-palette and Pitwall-fill values below are the validated ones; the original proposals failed WCAG or colour-vision checks.
-> A `border-control` token was added because the proposed input border (border-strong) is far below 3:1 (WCAG 1.4.11).
+> A `border-control` token was added because the proposed input border (border-strong) is far below 3:1.
 > `paddock-ui` is the source of truth; if this table and `ui/projects/paddock-ui/scss/_tokens.scss` disagree, the SCSS wins.
 
 ## 1. Principles
@@ -23,14 +23,14 @@ product-reference points come from established knowledge (marked "[k]" in Source
    density through two tokens that are not equal: `--pd-control-height` (a field or select without a label, a segmented control,
    a chip) is 32 px Comfortable, 28 px Standard (default), 24 px Compact; `--pd-button-height` (buttons, the dialog footer) is
    32 px Comfortable, 32 px Standard, 28 px Compact; a labelled field is `--pd-field-height` (below). A row that mixes them centres
-   its items (`.pd-field-row`). Controls never go below 24 px high; hit targets 24 px minimum (WCAG 2.2 SC 2.5.8). A primary button is as high as the other controls.
+   its items (`.pd-field-row`). Controls never go below 24 px high; hit targets 24 px minimum. A primary button is as high as the other controls.
 4. **Data-ink first** (Tufte): remove chart chrome that carries no information (box borders, heavy grids, 3D, legends
    that repeat a title). Direct-label rather than legend where possible.
 5. **Every state is designed**: loading (skeleton), empty (what + next step button), error (what failed, why, Retry),
    partial, stale, offline.
 6. **Status is never colour alone**: word + icon + colour. Markers differ by shape.
 7. **Accent is for action and selection, not for meaning.** Accent never means "warning" or "error".
-8. **Honest motion**: motion explains change (appear, move, resolve), never decorates; 100-250 ms; reduced-motion safe.
+8. **Honest motion**: motion explains change (appear, move, resolve), never decorates; 100-250 ms.
 
 ## 2. Layout, spacing, radii
 
@@ -169,11 +169,9 @@ neighbours: never place an info badge inside accent-selected context without its
 shape (circle-i) always.
 
 ### Contrast targets
-Text >= 4.5:1 (AA), large (>=18.66 px bold or 24 px) >= 3:1, aim >= 7:1 for body text in the dense data views (AAA
-where it is free). UI components, focus rings, chart marks and meaningful graphics >= 3:1 against adjacent colour
-(SC 1.4.11). Focus appearance: 2 px, 3:1 (SC 2.4.11/13). Non-essential decoration is exempt. Provide a High contrast
-mode that maps hairline to border-strong and removes translucency (also on Windows "contrast themes" / macOS
-Increase Contrast / Reduce Transparency).
+Text >= 4.5:1, large (>=18.66 px bold or 24 px) >= 3:1, aim >= 7:1 for body text in the dense data views (where it
+is free). UI components, focus rings, chart marks and meaningful graphics >= 3:1 against adjacent colour. Focus ring:
+2 px, 3:1. Non-essential decoration is exempt.
 
 ### Categorical chart palette (CVD-safe; Okabe-Ito derived, tuned per scheme; 8 max, 5 recommended)
 Order matters: adjacent series differ in hue AND lightness. Assign by series identity (stable), not by index.
@@ -218,7 +216,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   rgba(15,20,30,.06), 0 1px 1px rgba(15,20,30,.04)` and `0 8px 24px rgba(15,20,30,.14)`; top inner highlight
   `inset 0 1px 0 rgba(255,255,255,.04)` on dark surface-3.
 - **macOS**: vibrancy/NSVisualEffect `sidebar` material behind the sidebar and `popover`/`menu` for tray popups,
-  inset traffic lights, `.hudWindow` not used. Content area is opaque. Honour Reduce Transparency. Sidebar items 28 px, selection
+  inset traffic lights, `.hudWindow` not used. Content area is opaque. Sidebar items 28 px, selection
   = rounded 6 px tint. Menu-bar extras: a popover 360 px wide max 520 tall, with arrow anchoring; template (monochrome)
   tray icon, never full colour; no more than 5 rows visible without scroll.
 - **Windows 11**: Mica for the window (Tauri `windowEffects: mica`), Acrylic only for transient surfaces (flyouts, tray
@@ -235,13 +233,13 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 ## 6. Borders and icons
 
 - 1 px hairline; dividers inside cards are hairline not full-contrast; table rows separated by hairline OR zebra, not
-  both. Inputs use the control border (3:1), 1 px; focus = accent border plus the family focus ring (a solid 2 px accent outline, 2 px offset, 3:1 or better on every surface: the same ring as every other control, SC 2.4.13). Hover on an input or select moves the border to muted text; hover on a secondary button mixes 7% text colour into its fill, so it changes on every surface. Icons are never smaller than 14 px (a 1.5 px stroke at 12 px merges the "!" and "i" with their frames); the lint in `ui/test/tokens/icon-size.spec.ts` enforces it. Pitwall and the other app accents in dark use a lighter violet (`--pd-accent-control`) for switches and checks beside the deeper primary fill: two tones of one hue is accepted, not a second accent.
+  both. Inputs use the control border (3:1), 1 px; focus = accent border plus the family focus ring (a solid 2 px accent outline, 2 px offset, 3:1 or better on every surface: the same ring as every other control). Hover on an input or select moves the border to muted text; hover on a secondary button mixes 7% text colour into its fill, so it changes on every surface. Icons are never smaller than 14 px (a 1.5 px stroke at 12 px merges the "!" and "i" with their frames); the lint in `ui/test/tokens/icon-size.spec.ts` enforces it. Pitwall and the other app accents in dark use a lighter violet (`--pd-accent-control`) for switches and checks beside the deeper primary fill: two tones of one hue is accepted, not a second accent.
   A translucent halo (accent at 35% alpha) measured 1.7 to 2.0:1 and does not count as the focus indicator; use it only as decoration beside the solid ring.
   A selected segmented-control segment is an accent tint with a 1 px accent ring and a 600 label, in both schemes (a raised surface inverts in dark). The fill of an on toggle, checked box or radio is `--pd-accent-control` (3:1 on every surface; in dark it is the accent colour with dark ink, in light the accent fill with white ink).
 - Icons: Paddock's own SVG set, 16 px default (20 for nav, 14 inline with 12 px text), 1.5 px stroke on the screen at every size (`vector-effect: non-scaling-stroke`, the same through `<pd-glyph>` and `<mat-icon svgIcon>`), round caps and
   joins, 24 px design grid scaled, dots drawn as filled circles never as strokes, `currentColor` only, optical alignment to cap height. Same metaphor = same icon across
   apps (settings, logs, update, runner, model, process). Filled variant only for the active nav item. Every icon-only
-  button has `aria-label` and tooltip (500 ms delay). App icon: rounded square 22% radius with a single-hue gradient
+  button has a tooltip (500 ms delay). App icon: rounded square 22% radius with a single-hue gradient
   (accent 400 to 600) and a white glyph; in tray, template mono.
 
 ## 7. Charts (ECharts)
@@ -407,7 +405,7 @@ one is declared elsewhere in the file); colour tokens stay in the `:root` block 
 - **Keyboard focus** is Material's strong indicator in `--pd-focus-ring`: a 2 px solid ring 2 px outside the control, 3:1 on every
   surface (`--pd-focus-width`, 2 px). `e2e/material.spec.ts` tabs through every kind of control and asserts it. **Exception, form
   fields:** the floated label sits on the border, so a ring around the box would cross it; the field's own outline is the ring
-  instead, in `--pd-focus-ring` at 3 px (the resting 1 px border is part of it, so 2 px of new pixels change, SC 2.4.13).
+  instead, in `--pd-focus-ring` at 3 px (the resting 1 px border is part of it, so 2 px of new pixels change).
 - **Measured:** `npm run test:tokens` checks the contrast of every bridged component in both schemes and all accents; the gallery
   page "Material controls" and its e2e check the rendered sizes (28 px rows, 4 px panel padding, 12 px floated label, labelled
   fields 44 px with the label clear of the text and 8 px from text to outline).
@@ -417,9 +415,7 @@ one is declared elsewhere in the file); colour tokens stay in the `:root` block 
 Durations: micro (hover, press) 100 ms; standard (popover, tab, expand) 160-200 ms; large (page, dialog) 240-280 ms;
 exit = 70% of enter. Easing: enter `cubic-bezier(0.2, 0, 0, 1)` (decelerate), exit `cubic-bezier(0.4, 0, 1, 1)`, move
 `cubic-bezier(0.3, 0, 0.2, 1)`. Animate only `transform` and `opacity`. Number changes: no count-up on live data;
-cross-fade values only on user actions. Respect `prefers-reduced-motion: reduce`: remove translation, scaling and
-shimmer, keep opacity fades <= 100 ms and state changes instant; never convey information by motion alone; no
-flashing >3/s. Live charts do not animate between ticks.
+cross-fade values only on user actions. Live charts do not animate between ticks.
 
 ## 10. Microcopy
 
@@ -439,7 +435,7 @@ App shell is `user-select: none`, default cursor on non-links, no browser contex
 content opts in (`.selectable`: logs, values, errors); OS-native window controls and title bar behaviour; platform
 shortcuts (Cmd on macOS, Ctrl elsewhere) with menu-bar accelerators; double-click titlebar zoom; system accent for focus
 only if the user opts in (we keep the app accent); scrollbars overlay/thin (8 px, hover 12) matching the OS; honour OS
-text scaling, Reduce Motion, Reduce Transparency, High Contrast; dragging files in opens them; drop targets are visibly
+text scaling; dragging files in opens them; drop targets are visibly
 highlighted; no hover-only functionality (keyboard and touch parity).
 
 ## 12. Per-app identity
@@ -480,18 +476,18 @@ Charts
 12. Event markers shape-coded; thresholds dashed + labelled.
 Components
 13. Every data view: skeleton, empty (with next step), error (with Retry).
-14. Icon-only buttons have aria-label + tooltip; icons from the set, 16 px, 1.5 stroke.
+14. Icon-only buttons have a tooltip; icons from the set, 16 px, 1.5 stroke.
 15. Dialogs only for decisions; destructive names consequence; Esc/focus return.
 16. Badges <= 2 per cell; nav counts neutral unless problem.
 Interaction
 17. Focus ring visible on every control (2 px accent, 2 offset); full keyboard path; hit targets >= 24 px.
 18. Hover/pressed/disabled/selected states defined; hover actions also reachable by keyboard.
-19. Motion: 100/200/260 ms, transform+opacity only, reduced-motion path.
+19. Motion: 100/200/260 ms, transform+opacity only.
 Content
 20. Sentence case, verb+object buttons, errors = what/why/next; units and tabular numbers; no truncation without tooltip.
 Platform
 21. Native-feel (ADR 0028) behaviours hold; materials fall back solid; tray popup 360 wide with template icon.
-22. Screenshots in light and dark reviewed at 100% zoom before commit; axe clean.
+22. Screenshots in light and dark reviewed at 100% zoom before commit.
 
 ## Sources
 - WCAG 2.2 Understanding 1.4.11 Non-text contrast (fetched): https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html

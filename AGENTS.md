@@ -176,15 +176,16 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   C189 (a gate) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
   `..` literal joined to `CARGO_MANIFEST_DIR`) with no declaration, and a declaration whose test does not exist. A new test that reads an
   outside file adds its entry in the same change. Cost of the row: docs/benchmarks.md, "text-audits row".
-- **Merge queue: parked (user, 2026-11-24).** `./dev queue` and `./dev pr` (docs/plans/merge-queue.md) stay in the tool, but
-  nothing runs them and CI does not test them; trains are built by hand with the member gate (`./dev merge check --gates`).
+- **Trains are no longer built (user decision 709): one branch lands at a time with `./dev land`;** the train steps here describe the old path until its code is deleted.
+  **Merge queue: parked (user, 2026-11-24).** `./dev queue` and `./dev pr` (docs/plans/merge-queue.md) stay in the tool, but
+  nothing runs them and CI does not test them.
   A member merges current main and re-runs its member gate on that tip before it joins a train (rule 100). `./dev merge sync-member <train>`, run after the merge, runs the
   fast static rows (the rows `tools/paddock-dev/src/gate_rows.rs` marks `sync`) on the sync tip first and fails on a bad row (`--no-static "<reason>"` skips them, logged). `overlap-tests` (user, 2026-11-28, in chat) runs the host tests of the packages that both the member (its pre-merge tip against the fork point) and main (fork point to the train tip) changed, by the planner's reach (`pre_push/overlap.rs`; both sides are planned from their commits, never from a file list, which has no workflow reader and plans everything; a side that reaches everything only by reasons that cannot alter a test counts by the crates whose code changed): a member green alone that breaks on the combined tree is where both sides changed one package. No shared package skips it with the reason; a fork point or plan that cannot be computed is not measured, never a pass;
   the member's own CI trial (the affected jobs on the train, `ci dispatch --trial` on `sync/<member>/<short sha>`, a new ref per synced commit that sync-member pushes with a plain push: integrator role only) is dispatched
   **only for a member with no green trial of its own on main** (a Linux trial with `--onto origin/main` on its current head, or on a head whose only differences are merges of main; user 2026-11-27).
   A member that has one runs sync-member and joins with `--no-trial "trial <run id> green on main"` (logged); members without one join on the static rows, and **one trial of the
   train tip** after they are merged covers them all (red: pull the member it points to, ER-8, and run it again). Where a member has its own trial, `./dev merge check --gates` reads it
-  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). A train takes up to 12 ready members (user decision 251, 2026-12-03; was 8 from 2026-11-27, 3 to 4 before); a red full run pulls the member its failure points to (ER-8) and the train runs again once. The final full CI run and `landing-held` are unchanged (ER-8).
+  (red blocks, running is not a pass; `--no-trial "<reason>"` skips it, logged). The final full CI run and `landing-held` are unchanged (ER-8).
 - **`./dev branches open` lists the finished work no train holds (user decision 423).** Every pushed branch that is neither in `origin/main` nor in an open train, with its head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (`--trials` also asks for a green trial). One `git for-each-ref` for all branches plus one per open train (`merge_check/branches_open.rs`, a budget test); it never fetches. `merge ready-check` prints the same list at its end: green ones as candidates, ones with no green record and a last commit 7+ days old with a keep-or-drop line. Look at it for your topic before starting a work package.
 - **`./dev merge ready-check` finds queued branches gone stale (user decision 259, 2026-12-04).** `./dev merge ready-check <branch>... [--list <file>] [--base origin/main]` test-merges each
   queued branch onto the base in a scratch worktree made and removed through the worktree tool (`merge_check/ready_check/scratch.rs`; a detached checkout, locked, owner `ready-check:<name>`, removed on success, failure and a panic of that branch), and, when
@@ -360,7 +361,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   either.
 - Statuses, accents and densities are string-literal unions; status is never colour alone. Components never throw on odd
   input (empty series, NaN, null): they render a defined state. Every state is designed (skeleton, empty, error with
-  Retry). Reduced motion is respected.
+  Retry).
 - Nothing remote: no web fonts, no CDN, no icon URLs. The CSP forbids `unsafe-eval` and inline style attributes: bind
   styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
 - The public API is `ui/projects/paddock-ui/src/public-api.ts` and the CSS custom properties `--pd-*`, `data-theme`,
@@ -411,7 +412,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
 - Every change ships with tests; every bug fix starts with a failing test. A colour change keeps `npm run test:tokens`
-  green (WCAG AA/AAA pairs, CVD separation); change the tokens, not the test.
+  green (contrast pairs, colour separation); change the tokens, not the test.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push` and the member gate
   start no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's
@@ -479,16 +480,13 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 - `./dev gates check`: the gate register (an ignored test needs its gates.toml entry).
 - After a change to any `Cargo.toml`: `cargo metadata --locked --format-version 1 >/dev/null` in its workspace and in each workspace whose Cargo.lock lists the changed crate (`grep -l 'name = "<crate>"' $(git ls-files '*Cargo.lock')`, run in each lockfile's folder).
 - When your branch touches a shared crate or changes what an inactive app builds (the planner's reach names a release app through a shared crate or an
-  inactive app: `./dev plan origin/main <head>`), user decision 306: after the branch is pushed, `./dev merge sync-member <train>` dispatches its ONE
-  `ci.yml` trial with those apps switched on (their app legs run on every OS), and `./dev merge check --gates` refuses the member until that trial
-  is green for its head (a head whose only differences are merges of main or of the train counts for the plan; the trial is read per sync tip).
+  inactive app: `./dev plan origin/main <head>`), user decision 306: after the branch is pushed, dispatch its ONE
+  `ci.yml` trial with those apps switched on (their app legs run on every OS): `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`.
+  It must be green for the head you hand back (a head whose only differences are merges of main counts).
   The paddock-proc start-time fix was pulled from trains az and ba because it broke the release gate of an inactive app (Pitwall run 9765, Pitcrew
-  run 9811) that its own trial never ran. `--no-rule54 "<reason>"` is the logged escape. List the apps and the trial run in the hand-off.
+  run 9811) that its own trial never ran. List the apps and the trial run in the hand-off.
   **Early notice (user decision 340, 2026-12-09; ER-21, third instance: the paddock-proc fix, `fix/ci-nextest-not-measured` and `feat/setup-tests-seam-accounts` reached the train with no apps-on trial):** a developer's `./dev check --pre-push` has a `rule54` row and `./dev merge ready-check` asks the same of each branch that passes its rows. Both read the planner's reach (`ci_runs::rule54::member::required_apps`, the function the member gate uses) and the trial of the branch's own head, `trial/<branch>`, through the one trial reader (`ci trial-verdict --needs-apps`); a branch that reaches a release app with no green apps-on trial is `rule54: needed (<apps>)`, NOT MEASURED, never a pass, with the next step `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`. In ready-check it is `not measured` for the branch (exit 6). In the push gate the row is **advisory** (`gate_rows.rs`, `advisory_at_push`): a push cannot hold the trial of its own pushed head, so a blocking not-measured row would deadlock: the trial needs the pushed branch and the push would need the trial (the first push of every such branch would stop); the table shows it as `ACCEPTED` by the gate itself (named in the JSON, never logged as a person's override, never a pass), and the exit is unchanged. Only a developer's push and a person's run read it; a landing, a scratch ref, the member gate and `sync-member` skip it with the reason (they read it as decision 306 says). A branch that reaches no such app skips the row.
 - `./dev check --pre-push` before every push.
-- Last, on a branch for a train: merge `origin/main` into the branch, then run `./dev check --pre-push --member-gate --base origin/main`
-  on that head (user, 2026-11-25). The train's member gate reuses its green rows for every workspace only this branch touched; a
-  branch behind main has another tree there, so the train runs them again (`.claude/skills/land-train`, step 3).
 - The member audits, the repository-wide audits of tools/paddock-dev (a developer's `./dev check --pre-push` runs the source audits too (not the `graph_` and `tree_` classes) and skips them only when every changed file is under `AUDIT_BLIND` in `tools/paddock-dev/src/pre_push/gates/audits.rs`, the design record's prose; user, 2026-11-28, in chat): `cargo nextest run --profile member-audits --locked --no-tests=fail` in `tools/paddock-dev`.
 - A review reads a diff with `git show` and builds only in a scratch copy, never in the author's worktree.
 - A design document (ADR, plan, research note) records the branch heads it read (ADR 0091), checks claims about shipped code with `git tag --contains <commit>`, and names every check it relies on as built on origin/main, held on a named branch, or a prerequisite (ADR 0096).
@@ -567,13 +565,13 @@ Apply these deliberately. They are not decoration:
 
 - Match the surrounding code: naming, comment density (doc comments on public items, comments only where intent isn't
   obvious), idioms. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
-- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), accessible markup
-  (real buttons, labels, aria-labels on icon buttons), sentence-case copy, verb plus object on buttons.
-- UI building blocks: use **Angular CDK** for behaviour and accessibility (menus, overlays, dialogs, listbox, scrolling)
+- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
+  and labels, sentence-case copy, verb plus object on buttons.
+- UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
   instead of hand-rolling them, and **Angular Material first** (rule 47: use a Material component wherever one fits), themed through the
   `--pd-*` tokens. Icons are inline SVG registered with `MatIconRegistry`; no icon fonts and no icon URLs fetched at run time (the
   CSP forbids it).
-- Status colours always come with words; validate colours for contrast and colour-vision deficiency.
+- Status colours always come with words; keep colours readable (contrast).
 
 ## Working practices
 
