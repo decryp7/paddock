@@ -566,6 +566,28 @@ fn a_smoke_or_partial_run_never_becomes_the_base() {
 }
 
 #[test]
+fn a_release_path_run_never_becomes_the_base() {
+    let (a, b) = (sha(2), sha(1));
+    let runs = [Run::push(8700, &a, "success").partial(&run_scope::test_release_path())];
+    let mut f = server(&runs);
+    assert_eq!(
+        base(&mut f, &[a.clone(), b.clone()], touched(&[])),
+        None,
+        "green, covers its need, but took the release path on purpose"
+    );
+    // Positive control: the same run with the plain complete line is the base.
+    let mut f = server(&[Run::push(8700, &a, "success").partial(run_scope::TEST_COMPLETE)]);
+    assert!(base(&mut f, &[a, b], touched(&[])).is_some());
+}
+
+#[test]
+fn a_dispatch_with_the_release_path_input_is_no_landing_and_gets_no_landing_base() {
+    let given = |v: &str| vec![("release_path".to_string(), v.to_string())];
+    assert!(!super::super::landing::is_landing("ci.yml", "train/x", false, &given("true")));
+    assert!(super::super::landing::is_landing("ci.yml", "train/x", false, &given("")));
+}
+
+#[test]
 fn a_test_report_that_cannot_be_read_is_not_measured() {
     let c = sha(2);
     // The real capture cut before its summary: nextest started and never finished in the log.

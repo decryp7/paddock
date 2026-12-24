@@ -325,6 +325,20 @@ mod tests {
     }
 
     #[test]
+    fn a_run_with_the_release_path_input_is_not_reused_as_the_complete_verdict() {
+        // T9: the run covers its need, but it took the tag's path on purpose (the `release_path` input).
+        let mut f = server(
+            vec![run(7, "workflow_dispatch", "train/x", "success")],
+            &[7],
+            7,
+            &[(71, Some("ok\n"))],
+        );
+        f.log(7 + 5000, &crate::run_scope::test_release_path());
+        let r = ask(&mut f, Some(9));
+        assert!(matches!(&r, Reuse::Run(why) if why.contains("release path")), "{r:?}");
+    }
+
+    #[test]
     fn a_full_green_dispatch_that_declares_less_than_a_push_to_main_is_not_reused_and_one_that_covers_it_is() {
         // Run 7 below declares a scope smaller than a push to main's (an engine or a job less).
         let mut f = server(

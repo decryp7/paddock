@@ -4,7 +4,7 @@
 //! `$GITHUB_ENV` (appended) and to standard output; it never fails the job.
 //!
 //! `tests/it/build_env.rs` runs the script and this command on the same inputs. The script stays for tag, release and rule 54 runs
-//! (`conformance/ci/kit.sh build-env`) and for conformance check C56, which reads the names from it, until the conformance engine
+//! (`./dev ci build-env`) and for conformance check C56, which reads the names from it, until the conformance engine
 //! and the release path are ported (WP-10, WP-11).
 
 use crate::ci_tool::ToolCall;
@@ -51,7 +51,7 @@ pub fn utc_date(t: SystemTime) -> String {
 
 /// How long `git rev-parse HEAD` may run before it counts as hung. A hang detector, not a speed limit (ER-12): the old 5 s made a
 /// loaded Windows runner stamp `unknown` as a build's commit and made the script and this command disagree (runs 10212 and 10373,
-/// where the whole `build_env` test took 9 s). It is the same value as `GIT_HANG_LIMIT_MS` in `conformance/ci/build-env.mjs`, and
+/// where the whole `build_env` test took 9 s). It is the value `GIT_HANG_LIMIT_MS` of the deleted `build-env.mjs` had, and
 /// `tests/it/build_env.rs` fails when the two differ. Measured: docs/benchmarks.md, "build-env git limit".
 pub const GIT_HANG_LIMIT: Duration = Duration::from_secs(120);
 

@@ -1958,6 +1958,11 @@ test('no workflow passes every secret on (`secrets: inherit`): a called workflow
 const TAG_ONLY = /PADDOCK_DEV_DOWNLOAD: \$\{\{ (?:startsWith\(github\.ref, 'refs\/tags\/'\)|\(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\)) && '0' \|\| '' \}\}/;
 const TAG_OR_REHEARSAL = /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}/;
 
+// T9 of the twins part: ci.yml's `release_path` dispatch input makes a run take the tag's path without a tag. It is accepted in exactly two jobs
+// (paddock-dev and crate: the tool's own tests and the crates' tests, on every OS), never wider, and nothing else may name the input.
+const RELEASE_PATH_RULE = /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| github\.event\.inputs\.release_path == 'true'\) && '0' \|\| '' \}\}/;
+const RELEASE_PATH_JOBS = ['crate', 'paddock-dev'];
+
 test('only a tag run builds ./dev from source: publish jobs say "0", installer and gate jobs the tag rule, never `inputs.release` (decision 383)', () => {
   const dir = join(PADDOCK, '.gitea', 'workflows');
   const jobsOf = (file) => parseJobs(readFileSync(join(dir, file), 'utf8'));
@@ -1986,7 +1991,8 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
   // ci.yml and the actions: a run with \`release: true\` (rule 54's gates) on a branch downloads the tool like any branch run.
   let tagJobs = 0;
   for (const job of jobsOf('ci.yml').filter((j) => j.text.includes('\n      PADDOCK_DEV_TOKEN:'))) {
-    assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
+    const rule = RELEASE_PATH_JOBS.includes(job.id) ? RELEASE_PATH_RULE : TAG_ONLY;
+    assert.match(job.text, rule, `ci.yml:${job.id}: only a run for a tag (or, in paddock-dev and crate, the release_path input) builds the tool from source`);
     tagJobs += 1;
   }
   assert.equal(tagJobs, 4, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: two that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs on the steps that make ./dev');
@@ -2028,7 +2034,7 @@ test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store i
   for (const job of jobs) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
 });
 
-const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
+const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| github\.event\.inputs\.release_path == 'true'\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| 'local' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
 
 /**
  * Where a tag run could still download the tool (ADR 0022: tag jobs bypass every cache). Two rules, both on parsed jobs and steps:
@@ -2529,4 +2535,22 @@ test('no workflow has an env: or with: with nothing below it', () => {
   for (const f of workflowFiles()) assert.deepEqual(emptyKeys(read(join(WORKFLOWS, f))), [], `${f}: an empty env or with`);
   assert.deepEqual(emptyKeys('jobs:\n  a:\n    env:\n    steps: []\n'), [3], 'positive control: an empty env is found');
   assert.deepEqual(emptyKeys('jobs:\n  a:\n    env:\n      X: 1\n'), [], 'an env with a value is fine');
+});
+
+test('the release_path input of ci.yml is read in the plan and two jobs only, publishes nothing and reaches no secret beyond the read token (T9)', () => {
+  const ci = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8');
+  const jobs = parseJobs(ci);
+  const named = jobs.filter((j) => /release_path/.test(j.text)).map((j) => j.id).sort();
+  assert.deepEqual(named, ['crate', 'paddock-dev', 'plan'], 'only the plan (the scope it declares) and the two jobs name release_path');
+  for (const id of RELEASE_PATH_JOBS) {
+    const job = jobs.find((j) => j.id === id);
+    assert.match(job.text, /PADDOCK_TAG_REHEARSAL: \$\{\{ github\.event\.inputs\.release_path == 'true' && '1' \|\| '' \}\}/, `${id}: the rehearsal reason comes from the input`);
+    const secrets = [...new Set([...job.text.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]))].sort();
+    assert.deepEqual(secrets, ['BUILD_INPUTS_TOKEN', 'PADDOCK_SCCACHE_S3_ACCESS_KEY_ID', 'PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY', 'PADDOCK_TEST_CACHE_KEY_ID', 'PADDOCK_TEST_CACHE_SECRET'].sort(), `${id}: the secrets it has today (the read token and the cache keys, which setup-rust refuses on a release path), no more`);
+    assert.doesNotMatch(job.text, /contents: write|publish-release|RELEASE_TOKEN|TAURI_SIGNING/, `${id}: publishes and signs nothing`);
+  }
+  assert.match(ci, /release_path:\n\s+description:[^\n]*\n\s+type: boolean\n\s+default: false/, 'a dispatch input, off by default');
+  assert.match(ci, /PLAN_RELEASE_PATH: \$\{\{ github\.event\.inputs\.release_path == 'true' && 'true' \|\| '' \}\}/, 'the plan declares the run never complete from the input');
+  assert.equal((ci.match(/\n  workflow_call:/g) ?? []).length, 1);
+  assert.doesNotMatch(ci.slice(ci.indexOf('\n  workflow_call:')), /^\s+release_path:/m, 'the input is not on workflow_call: a release workflow never gets it');
 });
