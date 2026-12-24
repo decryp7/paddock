@@ -33,8 +33,10 @@ pub struct Config {
     pub record: bool,
     /// The values the run log masks; the program reads them at its edge ([`crate::boot::config`]).
     pub secrets: crate::mask::Secrets,
-    /// The hang detector's setting (`DEVKIT_RUN_STALL`, seconds; `--stall` wins): the class default unless set, 0 turns it off ([`crate::quiet`]).
+    /// The hang detector's setting (`DEVKIT_RUN_STALL`, seconds; `--stall` wins): the usual limit unless set, 0 turns it off ([`crate::quiet`]).
     pub stall: crate::quiet::Stall,
+    /// When a step counts as stuck ([`crate::program::Around::judge`]).
+    pub judge: crate::launch::Limits,
     /// Whether a CI system runs this ([`crate::runner::ci`]).
     pub ci: bool,
     /// The step that this run is started by ([`crate::launch::parent`]).
@@ -115,6 +117,7 @@ impl Config {
             first: get(crate::room::FIRST_VAR).is_some_and(|v| v == "1"),
             waited: crate::room::passed(get),
             set: Vec::new(),
+            judge: crate::launch::Limits::default(),
             stall: match first(get, &["DEVKIT_RUN_STALL"]) {
                 None => crate::quiet::Stall::Default,
                 Some(v) => match v.trim().parse::<f64>() {
@@ -124,7 +127,7 @@ impl Config {
                     }
                     _ => {
                         w.push(format!(
-                            "DEVKIT_RUN_STALL={v:?} is not a number of seconds (0 turns the hang detector off); the class default applies"
+                            "DEVKIT_RUN_STALL={v:?} is not a number of seconds (0 turns the hang detector off); the usual limit applies"
                         ));
                         crate::quiet::Stall::Default
                     }
@@ -172,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hang_detector_uses_the_class_default_unless_set_and_zero_turns_it_off() {
+    fn the_hang_detector_uses_the_usual_limit_unless_set_and_zero_turns_it_off() {
         use crate::quiet::Stall;
         assert_eq!(cfg(&[]).0.stall, Stall::Default);
         assert_eq!(

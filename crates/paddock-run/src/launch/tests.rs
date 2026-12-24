@@ -1,7 +1,8 @@
+use super::tree::NO_JUDGE;
 use super::*;
 use crate::programs::{
-    About, Answer, AnswerWord, Fact, FileName, Hundredths, Made, MissReason, ReuseAnswer, Sign,
-    Slug, Unread,
+    About, Answer, AnswerWord, Fact, FileName, Hundredths, Judged, Made, MissReason, ReuseAnswer,
+    Sign, Slug, Unread,
     read::{StepRecord, read_folder},
 };
 use paddock_env::lifeline;
@@ -88,6 +89,10 @@ fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<
     tree.look(&Look {
         at: second * 1_000_000,
         passed_ms: 1000,
+        due: 1,
+        waits: false,
+        held: false,
+        paused: &|| false,
         rows,
         output,
         // The made-up processes a look does not hold are over.
@@ -156,6 +161,10 @@ fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
     let missed = tree.look(&Look {
         at: 3_000_000,
         passed_ms: 1000,
+        due: 1,
+        waits: false,
+        held: false,
+        paused: &|| false,
         rows: &both[..1],
         output: 0,
         // It runs, or that cannot be told: not confirmed gone either way.
@@ -187,6 +196,10 @@ fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read
     tree.look(&Look {
         at: 3_000_000,
         passed_ms: 1000,
+        due: 1,
+        waits: false,
+        held: false,
+        paused: &|| false,
         rows: &both[..1],
         output: 0,
         gone: &|_| Vec::new(),
@@ -224,8 +237,8 @@ fn a_look_of_the_launcher_keeps_a_program_that_runs_and_it_does_not_hold() {
         row(live_id, Some(root), 20, Some(0), 7),
         row(over_id, Some(root), 20, Some(0), 7),
     ];
-    one_look(&mut tree, &all, 1000, 0);
-    one_look(&mut tree, &all[..1], 1000, 0);
+    tree.look(&one_look(&all));
+    tree.look(&one_look(&all[..1]));
     let known = tree.known();
     live.kill().unwrap();
     live.wait().unwrap();
@@ -399,9 +412,10 @@ fn a_look_in_which_nothing_moved_is_idle_and_one_that_could_not_see_is_not() {
         (Ok(0), Ok(Sign::Output))
     );
     let blind = step(&[(Some(1), 0), (Some(1), 0), (None, 0), (Some(1), 0)]);
+    // The look that could not see adds nothing to the silence and does not end it.
     assert_eq!(
         (blind.used.idle_ms, blind.used.longest_quiet_ms),
-        (Ok(2000), Ok(1000))
+        (Ok(2000), Ok(2000))
     );
     assert_eq!((blind.looks.taken, blind.looks.not_measured), (4, 1));
     let never = step(&[(None, 0), (None, 0)]);
@@ -802,6 +816,18 @@ fn child() {
             0
         }
         "three" => 3,
+        // Prints what the test wants and is then still, in one read that needs no processor, until the test lets it go on.
+        "still" => {
+            let at = std::env::var(LETS_GO).unwrap();
+            let mut test = std::net::TcpStream::connect(at).unwrap();
+            print!("{}", std::env::var(PRINTS).unwrap());
+            std::io::Write::flush(&mut std::io::stdout()).unwrap();
+            // clock: guard — it ends by itself when its test is gone
+            test.set_read_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            let _ = test.read(&mut [0]);
+            0
+        }
         other => panic!("{other}"),
     };
     std::process::exit(code);
@@ -896,6 +922,7 @@ fn launched(what: &str, limit: Option<Duration>, stopped: bool) -> (Ended, StepR
         job: Some(title("job (linux, 1/2)")),
         // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(1),
+        judge: None,
         listed: Arc::new(|p| p == "cc"),
         key: Some(Box::new(move || Some(key))),
         local: None,
@@ -1414,6 +1441,7 @@ fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<Log
         job: None,
         // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(5),
+        judge: None,
         listed: Arc::new(|_| true),
         key: None,
         local: None,
@@ -1506,6 +1534,7 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
         job: None,
         // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(1),
+        judge: None,
         // Only the name as typed is asked for before the step runs.
         listed: Arc::new(|p| p == "cc" || panic!("a name")),
         key: Some(Box::new(|| panic!("a key"))),
@@ -1536,6 +1565,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         job: None,
         // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(1),
+        judge: None,
         listed: Arc::new(|_| true),
         key: None,
         local: None,
@@ -1584,6 +1614,7 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
             parent: None,
             job: None,
             sample: HANG_GUARD,
+            judge: None,
             listed: Arc::new(|_| true),
             key: None,
             local: Some(LocalCommand {
@@ -1627,6 +1658,125 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
             "{since:?} {ended} {looked_at_end}"
         );
     }
+}
+
+/// Where a still program finds its test, and what it prints first.
+const LETS_GO: &str = "LAUNCH_TEST_LETS_GO";
+const PRINTS: &str = "LAUNCH_TEST_PRINTS";
+
+/// Runs a step that prints `prints` and is still from then on, judged by `judge`, until its log holds `until`. Its log and its end.
+fn still_step(prints: &str, judge: Option<Limits>, until: &str) -> (String, End) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    test.set_nonblocking(true).unwrap();
+    let mut command = me("still");
+    command
+        .env(LETS_GO, test.local_addr().unwrap().to_string())
+        .env(PRINTS, prints);
+    let step = Step {
+        target: Some(Arc::new(LogFile::new(std::fs::File::create(&log).unwrap()))),
+        ..Step::new(command, "cc", title("build"), Work::Test)
+    };
+    let record = Record {
+        folder: dir.path().into(),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let mut its = None;
+    let mut let_go = || {
+        its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
+        if std::fs::read_to_string(&log).unwrap().contains(until) {
+            // Its end of the line is closed: the read in the program is over.
+            its = None;
+        }
+        None
+    };
+    let Ok(ended) = run(step, Some(record), &mut let_go) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Itself);
+    assert_eq!(ended.status.and_then(|s| s.code()), Some(0));
+    let said = std::fs::read_to_string(&log).unwrap();
+    let all = steps(dir.path(), "one");
+    (said, step_end(&all[0]).clone())
+}
+
+/// A step that shows no sign of life is told as stuck, once, and goes on: the judge only reports. The same silence after cargo's line is a
+/// wait, and only while that line is the last one.
+#[test]
+fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
+    // clock: absence — the program is still until the finding is in its log; load makes that later, not different
+    let limits = Limits {
+        silence: Duration::from_secs(2),
+        spin: HANG_GUARD,
+    };
+    let lock = "    Blocking waiting for file lock on build directory\n";
+    for (prints, found, line) in [
+        ("at work\n".to_string(), Judged::Silence, "stuck? nothing"),
+        (
+            lock.to_string(),
+            Judged::Waiting,
+            "waiting for a lock of cargo",
+        ),
+        (
+            format!("{lock}   Compiling one v1.0.0\n"),
+            Judged::Silence,
+            "stuck? nothing",
+        ),
+    ] {
+        let (said, end) = still_step(&prints, Some(limits), line);
+        assert_eq!(end.judge.found, Ok(found), "{prints}: {said}");
+        assert_eq!(end.outcome, Outcome::Ok);
+        assert_eq!(said.matches("the judge only reports").count(), 1, "{said}");
+        assert!(end.judge.looks <= end.judge.due, "{:?}", end.judge);
+    }
+    let (said, end) = still_step("at work\n", None, "at work");
+    assert_eq!(end.judge, NO_JUDGE);
+    assert!(!said.contains("the judge only reports"), "{said}");
+}
+
+/// A finished child that its parent never asks about is no program that cannot be read; one that runs is.
+#[test]
+fn a_finished_child_that_nobody_reaps_does_not_blind_the_judge() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| None;
+    let judge = |child: ProcessId| {
+        let root = id(1, 1);
+        let mut unread = row(child, Some(root), 0, None, 0);
+        unread.sample = None;
+        let rows = [row(root, None, 10, Some(0), 5), unread];
+        let mut tree = Tree::new(root, a_step(), Program::of("sh", listed), &listed, &name)
+            .judged_by(Some(Limits::default()));
+        for _ in 0..5 {
+            tree.look(&one_look(&rows));
+        }
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+        };
+        tree.finish(9_000_000, 0, None, &good(), &rest).0.judge
+    };
+    let mut child = me("sleep").spawn().unwrap();
+    let running = ProcessId::of(child.id()).unwrap();
+    // The first look saw the step itself use the processor.
+    assert_eq!(
+        (judge(running).found, judge(running).not_measured),
+        (Err(Unread::Failed), 4)
+    );
+    child.kill().unwrap();
+    paddock_testkit::wait::wait_until("the child has ended", || running.has_ended());
+    let over = judge(running);
+    child.wait().unwrap();
+    assert_eq!((over.found, over.not_measured), (Ok(Judged::Alive), 0));
 }
 
 /// The note is uploaded with the record, which never holds a path (ADR 0118).
@@ -1694,6 +1844,7 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
         parent: None,
         job: None,
         sample: HANG_GUARD,
+        judge: None,
         listed: Arc::new(|_| false),
         key: None,
         local: None,
@@ -1744,6 +1895,7 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
         parent: None,
         job: None,
         sample: HANG_GUARD,
+        judge: None,
         listed: Arc::new(|_| false),
         key: None,
         local: None,
@@ -1772,10 +1924,10 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
     ];
     let mut looked = Instant::now();
     for _ in 0..=tree::MISSES_SAID {
-        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, &|_, _| {
+        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, false, &|_, _| {
             both.to_vec()
         });
-        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, &|_, _| {
+        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, false, &|_, _| {
             both[..1].to_vec()
         });
     }

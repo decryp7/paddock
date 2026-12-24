@@ -4626,8 +4626,29 @@ reading of the existing logs, no new runs.
 for 628 to 864 s and then went on; four of them passed. So these two waited for a lock while the others worked, and were most likely no hangs; which step held the lock is
 not in the logs. The third, a `./dev ci` row, printed nothing: its cause is not known.
 
+**Read again on 2026-12-24** (feat/run-part-8) for the replay through the judge: 10,099 steps from 15 to 24 December with a value and not ended, because more
+logs were there and every class was taken. The same 17 were over 5 minutes, the longest still 864 s. That one is `cargo clippy` for a whole workspace, a row of a
+push check on 18 December, 07:06 UTC, with a load of 145 on 14 cores and 24 to 28 of our steps at once. Its log waits three times for the package cache and then
+for the build folder; afterwards it checked 720 packages and ended red on a real lint error. **So it was healthy, and it was a step, not a test.** The numbers alone are in
+the test of `crates/paddock-run/src/launch/judge.rs`: called stuck at 30 minutes 0, at 15 minutes 0, at 5 minutes 17. No single test is in it.
+
 What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
 three runs); or anything about a single test. To read it again: `throttle quiet-report`, and for the cut ones `"state":"hung"` in the last line of a log.
+
+### Proof of the judge
+
+What must stand here before `mode = "end"` in `docs/runs.toml` (ADR 0131); a test of the developer tool reads this table and refuses the mode while a value is missing.
+
+| Proof | Measured |
+|---|---|
+| Replay | 0 of 10,099 recorded steps called stuck at 30 and at 15 minutes, 17 at 5 (2026-12-24) |
+| T4 | not measured |
+| T5 | not measured |
+| T6 | not measured |
+| T7 | not measured |
+
+T4: the full scope three times with the judge reporting. T5: slow healthy programs beside load, and a control that is ended. T6: silent, spinning, paused, not readable. T7: a cancelled run
+and a launcher that was killed leave nothing behind.
 
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 
@@ -4635,7 +4656,7 @@ What: `throttle run` used to have the hang detector (`--stall`) off because no m
 idle. Every run now measures its longest stretch with no output and no CPU change (`HangWatch::measuring`; CPU read at most once a second
 while the output is quiet; "not measured" when it cannot be read) and writes it with its class into the end record of its log
 (`quiet_max_secs`, `class`). `throttle quiet-report` prints the longest per class. The default limit of a class is read from one table,
-`DEFAULT_SECS` in `crates/paddock-throttle/src/quiet.rs`. `THROTTLE_STALL=0` or `--stall 0` turns the detector off.
+`DEFAULT_SECS` in `crates/paddock-throttle/src/quiet.rs` (since 2026-12-24 one limit for all, `step_silence_min` in `docs/runs.toml`). `THROTTLE_STALL=0` or `--stall 0` turns the detector off.
 
 Existing run logs hold no per-line times and no `row-timings.tsv` exists under `<dev-targets>/runs`, so a quiet gap could not be read
 from them; the measure is new and these are its first figures.

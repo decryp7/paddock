@@ -129,7 +129,12 @@ impl HangWatch {
 
     /// [`HangWatch::touch`] for a caller of [`HangWatch::look`].
     pub fn excuse(&mut self) {
-        self.quiet_us = 0;
+        (self.quiet_us, self.spun_us) = (0, 0);
+    }
+
+    /// The longest quiet stretch of the looks so far, the one still running included.
+    pub fn longest(&self) -> Duration {
+        Duration::from_micros(self.longest_us)
     }
 
     /// The time since it was counted last, as far as it counts: twice the planned gap at most.

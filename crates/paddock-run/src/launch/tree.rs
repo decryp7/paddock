@@ -1,10 +1,14 @@
 //! What a step and each program below it used, from the looks at its processes. Pure: rows, times and names come in, lines go out.
 
+use super::judge::{Finding, Judging, Limits};
+use super::ms;
 use crate::programs::{
     End, Event, Judge, Left, Looks, Outcome, Program, Reading, Sign, Span, Start, Unread, Used,
 };
-use paddock_proc::{IoBytes, ProcessId, TreeRow, TreeTotals};
+use paddock_proc::hang::{HangWatch, Verdict};
+use paddock_proc::{IoBytes, ProcessId, Progress, TreeRow, TreeTotals};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 /// A program's line, for the caller to put into its place: the program, the span that started it, the time and what happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,9 +28,17 @@ pub(super) struct Look<'a> {
     pub at: u64,
     /// The time since the look before, as far as it counts: a paused machine is no quiet program.
     pub passed_ms: u64,
+    /// How many looks were planned since the one before, this one with them; 0 for the look at a step that has ended.
+    pub due: u64,
     pub rows: &'a [TreeRow],
     /// The bytes the step has printed so far.
     pub output: u64,
+    /// The last thing the step printed says that it waits for a lock.
+    pub waits: bool,
+    /// Its output cannot go on at the moment, because of us.
+    pub held: bool,
+    /// Whether the step's command is paused; asked only when that would explain a silence.
+    pub paused: &'a dyn Fn() -> bool,
     /// Of the known processes the look does not hold: those confirmed gone. A look can miss one that has not ended.
     pub gone: &'a dyn Fn(&[ProcessId]) -> Vec<ProcessId>,
 }
@@ -63,7 +75,7 @@ impl Work {
 }
 
 /// What the looks at one program and everything below it add up to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Sums {
     /// The most ever seen: a sum falls while an ended child is not waited for yet.
     work: Work,
@@ -73,15 +85,37 @@ struct Sums {
     looks: u64,
     not_measured: u64,
     idle_ms: u64,
-    quiet_ms: u64,
-    longest_ms: u64,
+    /// The one detector: it counts the time in which nothing moved, and of the step also a spin.
+    watch: HangWatch,
     output: u64,
     sign: Option<Sign>,
 }
 
 impl Sums {
-    /// Takes one look. `None` for what could not be read: the quiet stretch then begins again, because unknown is not idle.
-    fn take(&mut self, now: Option<Work>, memory: Option<u64>, output: u64, passed_ms: u64) {
+    fn new(watch: HangWatch) -> Sums {
+        Sums {
+            work: Work::default(),
+            peak: 0,
+            read: (false, false, false),
+            looks: 0,
+            not_measured: 0,
+            idle_ms: 0,
+            watch,
+            output: 0,
+            sign: None,
+        }
+    }
+
+    /// Takes one look. `None` for what could not be read; `whole`: everything that belongs to `now` was. In a look that saw only a part,
+    /// something that moved is a sign of life, and nothing that moved is not known.
+    fn take(
+        &mut self,
+        now: Option<Work>,
+        whole: bool,
+        memory: Option<u64>,
+        output: u64,
+        passed_ms: u64,
+    ) -> Verdict {
         self.looks += 1;
         if now.is_none() || memory.is_none() {
             self.not_measured += 1;
@@ -89,14 +123,20 @@ impl Sums {
         self.peak = self.peak.max(memory.unwrap_or(0));
         self.read.2 |= memory.is_some();
         let moved = self.moves(now, output);
-        if moved.is_none() && now.is_some() {
+        let seen = now.is_some() && (whole || moved.is_some());
+        if moved.is_none() && seen {
             self.idle_ms += passed_ms;
-            self.quiet_ms += passed_ms;
-            self.longest_ms = self.longest_ms.max(self.quiet_ms);
-        } else {
-            self.quiet_ms = 0;
         }
         self.sign = moved.or(self.sign);
+        let progress = Progress {
+            cpu_micros: self.work.cpu,
+            io_bytes: self.work.io.total(),
+        };
+        self.watch.look(
+            Duration::from_millis(passed_ms),
+            output,
+            seen.then_some(progress),
+        )
     }
 
     /// The newest numbers, and what moved since the ones before.
@@ -125,7 +165,7 @@ impl Sums {
             read_bytes: io.map(|()| self.work.io.read),
             written_bytes: io.map(|()| self.work.io.written),
             output_bytes: output,
-            longest_quiet_ms: cpu.map(|()| self.longest_ms),
+            longest_quiet_ms: cpu.map(|()| ms(self.watch.longest())),
             last_sign: self.sign.ok_or(if cpu.is_ok() {
                 Unread::Gone
             } else {
@@ -142,8 +182,8 @@ impl Sums {
     }
 }
 
-/// The judge is a part of its own; until it looks, a line says so.
-const NO_JUDGE: Judge = Judge {
+/// Of a program below the step, and of a step without a judge.
+pub(super) const NO_JUDGE: Judge = Judge {
     found: Err(Unread::SwitchedOff),
     due: 0,
     looks: 0,
@@ -171,11 +211,22 @@ impl Known {
             own: Work::default(),
             gone: Work::default(),
             adds_up: false,
-            sums: Sums::default(),
+            sums: Sums::new(HangWatch::measuring(0)),
             name,
             below: None,
         }
     }
+}
+
+/// Whether every program of the look was read. One that has ended, and that nobody has reaped, has nothing left to read.
+fn all_read(look: &Look<'_>) -> bool {
+    let unread: Vec<ProcessId> = look
+        .rows
+        .iter()
+        .filter(|r| r.sample.is_none())
+        .map(|r| r.id)
+        .collect();
+    unread.is_empty() || (look.gone)(&unread).len() == unread.len()
 }
 
 /// No tree of programs is deeper; a walk up ends here whatever the rows say.
@@ -187,6 +238,9 @@ pub(super) struct Tree<'a> {
     span: Span,
     program: Program,
     step: Sums,
+    /// `None`: nobody judges the step.
+    judge: Option<Judging>,
+    finding: Option<Finding>,
     known: BTreeMap<ProcessId, Known>,
     /// The step's own process under the name of the program it became (`bash -c "cargo test"` runs as cargo).
     became: bool,
@@ -216,7 +270,9 @@ impl<'a> Tree<'a> {
             root,
             span,
             program,
-            step: Sums::default(),
+            step: Sums::new(HangWatch::measuring(0)),
+            judge: None,
+            finding: None,
             known: BTreeMap::new(),
             became: false,
             unsure: BTreeSet::new(),
@@ -227,6 +283,20 @@ impl<'a> Tree<'a> {
             listed,
             name,
         }
+    }
+
+    /// The same tree, its step judged by `limits`; `None`: by nobody.
+    pub fn judged_by(mut self, limits: Option<Limits>) -> Tree<'a> {
+        if let Some(limits) = limits {
+            self.step.watch = Judging::watch(limits);
+            self.judge = Some(Judging::new());
+        }
+        self
+    }
+
+    /// What the judge found since this was asked last.
+    pub fn take_finding(&mut self) -> Option<Finding> {
+        self.finding.take()
     }
 
     /// Every process of the last look: the next one finds those of them whose parent has ended.
@@ -306,7 +376,7 @@ impl<'a> Tree<'a> {
                 }
                 // Nothing of it was seen: the look is one in which it was not measured, and its numbers are not whole.
                 if let Some(k) = self.known.get_mut(&id) {
-                    k.sums.take(None, None, 0, look.passed_ms);
+                    k.sums.take(None, false, None, 0, look.passed_ms);
                 }
                 continue;
             }
@@ -327,7 +397,7 @@ impl<'a> Tree<'a> {
             let (work, memory) = sums.get(&r.id).copied().unwrap_or_default();
             let work = r.sample.map(|_| work);
             k.sums
-                .take(work, r.memory.map(|_| memory), 0, look.passed_ms);
+                .take(work, true, r.memory.map(|_| memory), 0, look.passed_ms);
             // Again at the second look: a shell or a starter may have become its program meanwhile.
             if k.sums.looks <= 2 {
                 k.name = (self.name)(r.id).or(k.name.take());
@@ -337,12 +407,14 @@ impl<'a> Tree<'a> {
         let whole = sums.get(&self.root).copied().unwrap_or_default();
         self.step.read.0 |= own.is_some_and(|r| r.sample.is_some());
         self.step.read.1 |= own.is_some_and(|r| r.sample.is_some_and(|s| s.io.is_some()));
-        self.step.take(
+        let verdict = self.step.take(
             own.and_then(|r| r.sample).map(|_| whole.0),
+            self.unsure.is_empty() && all_read(look),
             own.and_then(|r| r.memory).map(|_| whole.1),
             look.output,
             look.passed_ms,
         );
+        self.judge(look, verdict);
         // Written at the second look, when the name is right; a program that ends before it is written at its end.
         for id in here {
             if self.known.get(&id).is_some_and(|k| k.sums.looks >= 2) {
@@ -352,6 +424,24 @@ impl<'a> Tree<'a> {
         // A parent's line stands before those of what it started.
         said.sort_by_key(|s| s.at);
         said
+    }
+
+    /// Hands the look's verdict on the step to its judge.
+    fn judge(&mut self, look: &Look<'_>, verdict: Verdict) {
+        let Some(judge) = self.judge.as_mut().filter(|_| look.due > 0) else {
+            return;
+        };
+        let root = look.rows.iter().find(|r| r.id == self.root);
+        let stopped = root.and_then(|r| r.sample?.stopped) == Some(true);
+        let excused =
+            look.held || stopped || (matches!(verdict, Verdict::Hung(_)) && (look.paused)());
+        let verdict = if excused {
+            self.step.watch.excuse();
+            Verdict::Alive
+        } else {
+            verdict
+        };
+        self.finding = judge.take(verdict, look.due, look.waits).or(self.finding);
     }
 
     /// The step has ended: what is still open is closed. `totals` is the system's own count, read before the step was reaped.
@@ -377,7 +467,7 @@ impl<'a> Tree<'a> {
         let step = End {
             used: self.step.used(Ok(output)),
             looks: self.step.looks(),
-            judge: NO_JUDGE,
+            judge: self.judge.as_ref().map_or(NO_JUDGE, Judging::end),
             ..end.clone()
         };
         let mut said = Vec::new();

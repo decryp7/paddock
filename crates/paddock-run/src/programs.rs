@@ -197,10 +197,9 @@ words! {
         Silence = "silence",
         /// Processor time over the limit with no output, reading or writing.
         Spin = "spin",
-        /// Silent for longer than the limit, and proven to wait for a lock. A proof is one of two things that still hold at the look:
-        /// `run`'s own status says that the program waits in its queue, or the last thing the program printed is cargo's line
-        /// "Blocking waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason
-        /// to end the program: the job's own limit ends a wait that never does.
+        /// Silent for longer than the limit, and proven to wait for a lock: the last thing the step printed is cargo's line "Blocking
+        /// waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason to end the
+        /// program: the job's own limit ends a wait that never does.
         Waiting = "waiting",
     }
 }
@@ -774,7 +773,8 @@ pub struct Looks {
     pub not_measured: u64,
 }
 
-/// The judge's own proof that it looked. All counts are 0 while it is switched off, and `Judged` says so.
+/// The judge's own proof that it looked. All counts are 0 where nobody judges, and `Judged` says so: `run`'s judge looks at a step as a
+/// whole, not at each program below it. `Judged` is no answer (`failed`) when half of the looks that were due, or more, saw nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Judge {
     /// What it found.

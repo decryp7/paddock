@@ -34,6 +34,8 @@ pub struct Around {
     pub earlier: Vec<PathBuf>,
     /// The variable in which the program that starts the commands (an agent, an editor) keeps the id of its session.
     pub session_var: Option<String>,
+    /// When a step counts as stuck, when the program around it has settings of its own for that.
+    pub judge: Option<crate::launch::Limits>,
     /// Variables the command gets on top of the caller's own.
     pub set: Vec<(String, OsString)>,
 }
@@ -46,6 +48,7 @@ impl Default for Around {
             runs: None,
             earlier: Vec::new(),
             session_var: None,
+            judge: None,
             set: Vec::new(),
         }
     }
@@ -299,7 +302,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
     let mut h: Session = boot::session(cfg, &warnings, &run_id, "run");
     match parsed {
         Cli::QuietReport => {
-            for line in crate::quiet::read_report(&h.cfg.runs_dir()).lines() {
+            for line in crate::quiet::read_report(&h.cfg.runs_dir()).lines(h.cfg.judge.silence) {
                 println!("{line}");
             }
             0
@@ -373,7 +376,7 @@ pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: S
     cfg.stdin_inherit = false;
     let args = given.argv.clone();
     if opts.stall.is_none() {
-        opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
+        opts.stall = crate::quiet::resolve(cfg.stall, cfg.judge.silence);
     }
     let run_id = boot::run_id(&env, &SystemClock, std::process::id());
     let target = Arc::clone(&given.target);
@@ -452,14 +455,14 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
     let opts = RunOpts {
         low: r.low,
         run_max: r.run_max.map(std::time::Duration::from_secs_f64),
-        // The flag wins over DEVKIT_RUN_STALL; with neither, the class default of the command applies (decision 411).
+        // The flag wins over DEVKIT_RUN_STALL; with neither, the usual limit applies (decision 411).
         stall: crate::quiet::resolve(
             match r.stall {
                 Some(0.0) => crate::quiet::Stall::Off,
                 Some(s) => crate::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
                 None => h.cfg.stall,
             },
-            crate::quiet::classify(command.raw()),
+            h.cfg.judge.silence,
         ),
         threads: r.threads,
         no_wait: r.no_wait,

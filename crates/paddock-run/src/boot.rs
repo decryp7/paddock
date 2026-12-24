@@ -43,6 +43,7 @@ pub fn config_of(
     cfg.about = About::of(get, around.session_var.as_deref(), &secrets);
     cfg.secrets = secrets;
     cfg.set.clone_from(&around.set);
+    cfg.judge = around.judge.unwrap_or_default();
     (cfg, warnings)
 }
 

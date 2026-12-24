@@ -511,8 +511,13 @@ struct EndWords {
     said: Option<String>,
 }
 
-/// [`EndWords`] of the end `ran` of a command of the kind `class`, started with `opts`.
-fn end_words(ran: &launch::Ended, opts: &RunOpts, class: crate::quiet::Class) -> EndWords {
+/// [`EndWords`] of the end `ran` of a command of the kind `class`, started with `opts`; `usual` is the limit without options.
+fn end_words(
+    ran: &launch::Ended,
+    opts: &RunOpts,
+    class: crate::quiet::Class,
+    usual: Duration,
+) -> EndWords {
     let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
     let of = |code, desc: String, said| EndWords { code, desc, said };
     match (ran.by, ran.status) {
@@ -528,7 +533,7 @@ fn end_words(ran: &launch::Ended, opts: &RunOpts, class: crate::quiet::Class) ->
                 class.name()
             );
             let basis = crate::quiet::BASIS;
-            let usual = crate::quiet::default_limit(class).as_secs();
+            let usual = usual.as_secs();
             of(
                 exit::HUNG,
                 format!("{what}, {basis}), so it was ended"),
@@ -689,7 +694,7 @@ fn exec(
             return Ended::NotStarted(exit::NOT_RUNNABLE, why);
         }
     };
-    let end = end_words(&ran, &opts, class);
+    let end = end_words(&ran, &opts, class, h.cfg.judge.silence);
     if let Some(said) = &end.said {
         (h.say)(said);
         if ran.by == By::Still {

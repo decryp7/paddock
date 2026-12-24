@@ -66,16 +66,25 @@ pub fn around(cwd: &Path, env: &HashMap<String, String>) -> Around {
     if let Some(d) = dev_targets.as_ref().filter(|_| !env.contains_key(crate::places::DEV_TARGETS_ENV)) {
         set.push((crate::places::DEV_TARGETS_ENV.to_string(), d.clone().into_os_string()));
     }
-    // Settings that cannot be read are reported where they are used; a run only misses its session's id.
-    let session_var = top.and_then(|t| crate::run_settings::Settings::read(&t).ok()?.session);
+    // Settings that cannot be read are reported where they are used; a run only misses its session's id and has the usual limits.
+    let own = top.and_then(|t| crate::run_settings::Settings::read(&t).ok());
     let below = |name: &str| dev_targets.as_ref().map(|d| d.join(name));
     Around {
         called: "./dev run".into(),
         state: below("run"),
         runs: below("runs"),
         earlier: below("throttle").into_iter().collect(),
-        session_var,
+        judge: own.as_ref().map(limits),
+        session_var: own.and_then(|s| s.session),
         set,
+    }
+}
+
+/// When a step counts as stuck, as the repository's settings say it.
+pub fn limits(settings: &crate::run_settings::Settings) -> paddock_run::launch::Limits {
+    paddock_run::launch::Limits {
+        silence: settings.step_silence,
+        spin: settings.spin_cpu,
     }
 }
 
@@ -132,13 +141,15 @@ mod tests {
         assert_eq!(settings(&asks), asks);
     }
 
-    /// The variable of the session comes from the repository's own settings.
+    /// The variable of the session, and when a step counts as stuck, come from the repository's own settings.
     #[test]
-    fn run_is_told_which_variable_names_the_session() {
+    fn run_is_told_which_variable_names_the_session_and_the_judges_limits() {
         let named = |dir: &Path| around(dir, &HashMap::new()).session_var;
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(here.join("../..").join(crate::run_settings::RUNS)).unwrap();
-        let want = crate::run_settings::Settings::parse(&text).unwrap().session;
+        let own = crate::run_settings::Settings::parse(&text).unwrap();
+        assert_eq!(around(here, &HashMap::new()).judge, Some(limits(&own)));
+        let want = own.session;
         assert!(want.is_some() && named(here) == want);
         assert_eq!(named(tempfile::tempdir().unwrap().path()), None);
     }

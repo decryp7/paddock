@@ -9,12 +9,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// The start of a line that is looked at; the words that count stand there, behind a colour.
 const START: usize = 160;
 
+/// How cargo says that it waits for another cargo: for its package cache, its build folder and others.
+const WAITS: &str = "Blocking waiting for file lock";
+
 /// The packages cargo built, over everything the step printed.
 #[derive(Default)]
 pub(super) struct Builds {
     built: AtomicU64,
     /// Whether cargo said anything about a build at all.
     seen: AtomicBool,
+    /// Whether the last thing the step printed is [`WAITS`].
+    waits: AtomicBool,
 }
 
 impl Builds {
@@ -35,8 +40,20 @@ impl Builds {
         })
     }
 
+    /// Whether cargo waits for a lock, as far as the step's output says: that line is the last thing it printed.
+    pub fn waits(&self) -> bool {
+        self.waits.load(Ordering::SeqCst)
+    }
+
+    /// Something was printed that is no whole line yet.
+    fn more(&self) {
+        self.waits.store(false, Ordering::SeqCst);
+    }
+
     fn line(&self, start: &[u8]) {
         let text = plain(start);
+        self.waits
+            .store(text.trim_start().starts_with(WAITS), Ordering::SeqCst);
         let mut words = text.split_ascii_whitespace();
         let verb = words.next();
         let version = words
@@ -96,6 +113,9 @@ impl<R: Read> Read for Watched<R> {
             rest = &rest[at + 1..];
         }
         self.keep(rest);
+        if !rest.is_empty() {
+            self.builds.more();
+        }
         Ok(n)
     }
 }
@@ -121,6 +141,30 @@ mod tests {
         }
         assert_eq!(out, text.as_bytes(), "the output passes unchanged");
         builds.fact(|p| p == "cargo")
+    }
+
+    /// The proof of a wait holds only while that line is the last thing printed, whatever comes after it.
+    #[test]
+    fn a_wait_for_cargos_lock_is_known_until_something_else_is_printed() {
+        let lock =
+            "\u{1b}[1m\u{1b}[96m    Blocking\u{1b}[0m waiting for file lock on build directory\n";
+        for (text, waits) in [
+            (lock.to_string(), true),
+            (format!("   Compiling a v1.0.0\n{lock}"), true),
+            (format!("{lock}   Compiling a v1.0.0\n"), false),
+            (format!("{lock}Password: "), false),
+            (format!("{lock}\n"), false),
+            ("test Blocking waiting for file lock ... ok\n".into(), false),
+            (String::new(), false),
+        ] {
+            for size in [1, 7, 4096] {
+                let builds = Arc::new(Builds::default());
+                let mut from = Watched::new(text.as_bytes(), &builds);
+                let mut buf = vec![0; size];
+                while let Ok(1..) = from.read(&mut buf) {}
+                assert_eq!(builds.waits(), waits, "{text:?} in pieces of {size}");
+            }
+        }
     }
 
     #[test]

@@ -26,6 +26,7 @@
 //! tree is large. The record is written on a thread of its own.
 
 mod builds;
+mod judge;
 mod local;
 mod machine;
 mod output;
@@ -41,6 +42,7 @@ use crate::programs::{
     Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
     Start, Title, Unread, Used, Work, file_of, read,
 };
+pub use judge::Limits;
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
@@ -152,6 +154,9 @@ pub struct Record {
     pub job: Option<Title>,
     /// How often the machine is looked at.
     pub sample: Duration,
+    /// When the step counts as stuck; `None`: nobody judges it. A step without a target is never judged: nobody sees what it prints, and it
+    /// may wait for a person.
+    pub judge: Option<Limits>,
     /// Whether a program may be named.
     pub listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// The key of the step's result.
@@ -334,6 +339,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         .map(|(r, _)| (r.folder.clone(), r.trace.clone(), step_name.clone()));
     let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
         let printed = Arc::clone(&output);
+        let judge = record.judge.filter(|_| !as_from_a_shell);
+        let record = Record { judge, ..record };
         // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
         Watch::start(move || Watcher::of(looker, record, files, title, work, printed, folder))
     });
@@ -569,15 +576,26 @@ fn start_read(failed: &[FailedStart], pid: u32, kept: bool) -> String {
     }
 }
 
-/// The tree's part of one look, over what the system says of the programs the look did not hold.
-fn one_look(tree: &mut Tree<'_>, rows: &[TreeRow], passed_ms: u64, output: u64) -> Vec<Said> {
-    tree.look(&Look {
+/// One look at `rows` now, over what the system says of the programs it does not hold.
+fn one_look(rows: &[TreeRow]) -> Look<'_> {
+    Look {
         at: SystemClock.now_micros(),
-        passed_ms,
+        passed_ms: 0,
+        due: 1,
         rows,
-        output,
+        output: 0,
+        waits: false,
+        held: false,
+        paused: &|| false,
         gone: &paddock_proc::ended_among,
-    })
+    }
+}
+
+/// How many looks were planned in the time since the last one, `planned` between two.
+fn looks_due(elapsed: Duration, planned: Duration) -> u64 {
+    let n =
+        elapsed.as_millis().saturating_add(planned.as_millis() / 2) / planned.as_millis().max(1);
+    u64::try_from(n).unwrap_or(u64::MAX).max(1)
 }
 
 /// The wait for the command.
@@ -834,6 +852,7 @@ struct Watcher {
     /// The step's own place.
     place: Place,
     sample: Duration,
+    judge: Option<Limits>,
     listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     printed: Arc<Output>,
     facts: PathBuf,
@@ -955,6 +974,7 @@ impl Watcher {
             program: files.named,
             place,
             sample: record.sample,
+            judge: record.judge,
             listed: record.listed,
             printed,
             facts: files.facts,
@@ -1000,7 +1020,8 @@ impl Watcher {
             self.program.clone(),
             &listed,
             &program_name,
-        );
+        )
+        .judged_by(self.judge);
         let mut machine = Machine::new(self.folder.clone());
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
@@ -1009,7 +1030,7 @@ impl Watcher {
             match asked.recv_timeout(wait) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Ask::Last(say)) => {
-                    self.look(&mut tree, &mut looked, wait);
+                    self.look(&mut tree, &mut looked, wait, true);
                     // The launcher that asked may have given up.
                     let _ = say.send(Last {
                         known: tree.known(),
@@ -1022,7 +1043,7 @@ impl Watcher {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             let begun = Instant::now();
-            self.look(&mut tree, &mut looked, wait);
+            self.look(&mut tree, &mut looked, wait, false);
             if sampled.elapsed() >= self.sample {
                 sampled = Instant::now();
                 let sample = machine.sample(tree.cpu_micros(), tree.counts());
@@ -1083,8 +1104,9 @@ impl Watcher {
         let _ = say.send(self.writer.close(last, LAST_LINES));
     }
 
-    fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {
-        self.look_with(tree, looked, wait, &Looker::look);
+    /// One look; `ended`: the command runs no more.
+    fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration, ended: bool) {
+        self.look_with(tree, looked, wait, ended, &Looker::look);
     }
 
     /// [`Watcher::look`] over what gives the rows.
@@ -1093,6 +1115,7 @@ impl Watcher {
         tree: &mut Tree<'_>,
         looked: &mut Instant,
         wait: Duration,
+        ended: bool,
         rows: &dyn Fn(&Looker, &[ProcessId]) -> Vec<TreeRow>,
     ) {
         // Only the reads of this look say why it missed one.
@@ -1100,9 +1123,26 @@ impl Watcher {
         let rows = rows(&self.looker, &tree.known());
         let failed = paddock_proc::take_failed_starts();
         // A machine that slept, or was too busy to look, was not quiet for that long.
-        let passed = looked.elapsed().min(wait.max(LOOK) * 2);
+        let (elapsed, planned) = (looked.elapsed(), wait.max(LOOK));
+        let passed = elapsed.min(planned * 2);
         *looked = Instant::now();
-        let said = one_look(tree, &rows, ms(passed), self.printed.bytes());
+        let root = self.looker.root();
+        let said = tree.look(&Look {
+            passed_ms: ms(passed),
+            due: if ended { 0 } else { looks_due(elapsed, planned) },
+            output: self.printed.bytes(),
+            waits: self.printed.builds.waits(),
+            held: self.printed.is_writing(),
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "asked when the step was silent for its whole limit; a pause lasts until the command is resumed, and it only excuses the step"
+            )]
+            paused: &|| run_state(root) == RunState::Stopped,
+            ..one_look(&rows)
+        });
+        if let Some(finding) = tree.take_finding() {
+            say_to(&*self.printed.target, &finding.text());
+        }
         for id in tree.take_missed() {
             // What is needed to find why: the number, the start, and what reads under the number now.
             let now = ProcessId::of(id.pid()).map(ProcessId::started);

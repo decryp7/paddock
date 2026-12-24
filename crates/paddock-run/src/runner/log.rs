@@ -31,6 +31,7 @@ pub(super) fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
         parent: h.cfg.parent.clone(),
         job: None,
         sample: SAMPLE,
+        judge: Some(h.cfg.judge),
         // Every name may stand here: the record stays on this machine.
         listed: Arc::new(|_| true),
         key: None,

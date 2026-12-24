@@ -20,9 +20,11 @@ mode = "report"
 # Measured 2026-12-23 on 4,355 local steps since 2026-12-15 (docs/benchmarks.md, "Longest silence of a heavy step"): 17 were silent for
 # over 5 minutes and 15 of them ended well, the longest after 750 s. The limit was 15 minutes then, and two steps that only waited for
 # cargo's lock were ended at 901 s: the longest silence is not known.
-# Until the judge runs, `run`'s own table holds the same 30 minutes: DEFAULT_SECS in crates/paddock-run/src/quiet.rs.
+# `./dev run` ends a silent command after this time today, also while the mode is "report" (`--stall` changes it for one call).
 step_silence_min = 30
-# Tests: not measured yet. 15 is the limit the test runner has today (C114).
+# Tests: the longest silence of a single test is not measured, so 15 is no more than the limit the test runner has today (C114). The 864 s
+# in the table are no test: a `cargo clippy` on a busy Mac (load 145 on 14 cores) that waited for the locks of other cargos and then
+# built. Only reported until trial T4 of ADR 0131's judge has the longest silence of a test, which then stands here.
 test_silence_min = 15
 # Processor time (not time) without output, reading or writing: spinning. On macOS it is only reported. The same as paddock_proc::SPIN,
 # which stays for the programs an app starts.
