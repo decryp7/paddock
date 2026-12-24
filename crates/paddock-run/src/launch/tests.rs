@@ -1453,7 +1453,9 @@ impl Target for Slow {
 fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own() {
     let dir = tempfile::tempdir().unwrap();
     // clock: data — the time a target says it held the step up
-    for (held, want) in [(Duration::from_secs(12), 1), (Duration::ZERO, 0)] {
+    let hour = Duration::from_secs(3600);
+    // A step that was not held needs a program that does not end by itself, or it can be over before its limit is looked at.
+    for (held, program, want) in [(hour, "talk alone", 1), (Duration::ZERO, "sleep", 0)] {
         let trace = format!("held-{want}");
         let (step, mut record, _) = talking(
             dir.path(),
@@ -1465,6 +1467,7 @@ fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own()
         let step = Step {
             target: Arc::new(Slow(held)),
             limit: Some(Duration::ZERO),
+            command: me(program),
             ..step
         };
         let Ok(ended) = run(step, Some(record), &mut || None) else {
@@ -1480,7 +1483,7 @@ fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own()
                 _ => None,
             })
             .collect();
-        assert_eq!(waited, [("run-log", 12_000)][..want]);
+        assert_eq!(waited, [("run-log", 3_600_000)][..want]);
     }
 }
 
