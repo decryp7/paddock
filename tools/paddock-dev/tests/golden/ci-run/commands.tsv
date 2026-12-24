@@ -273,8 +273,6 @@ job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	ui			args=(
 job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
-job	ui			bash "$r" skipped Angular
-job	ui			bash "$r" skipped npm
 job	ui			bash "conformance/ci/dev-tool-cache.sh" key
 job	ui			bash "conformance/ci/dev-tool-cache.sh" probe
 job	ui			bash "conformance/ci/dev-tool-cache.sh" store-restore "‹steps.key.outputs.hash›"
