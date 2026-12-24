@@ -672,13 +672,17 @@ fn a_front_that_is_killed_leaves_no_tool_behind() {
 }
 
 /// Whatever pauses a tool does not end it. This one pauses itself, and a helper of its own lets it go on when the file is there, after 40 s at
-/// the latest.
+/// the latest. It says so until the tool goes on: macOS loses a CONT that comes at the moment of the stop, also with no front at all (362 of
+/// 19,992 plain shells under load, each freed by a second one), and this test stood still once in 600 runs.
 #[test]
 fn a_paused_tool_is_not_an_ended_one() {
     let r = rig();
     let tool = r#"#!/bin/sh
-(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done
+while [ ! -e "$GO.on" ] && [ $i -lt 500 ]; do kill -CONT $$; sleep 0.1; i=$((i+1)); done) &
 kill -STOP $$
+echo > "$GO.on"
+wait
 exit 3
 "#;
     let mut c = in_a_shell(&r, tool, r#"exec "$F/cargo" build"#);
