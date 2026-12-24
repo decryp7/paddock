@@ -445,6 +445,15 @@ pub fn descendants_of(root: ProcessId) -> Vec<ProcessId> {
     usage::descendants(&usage::snapshot(), root)
 }
 
+/// Every process below any of `roots`, from one look at the process table.
+pub fn descendants_of_all(roots: &[ProcessId]) -> Vec<ProcessId> {
+    let table = usage::snapshot();
+    roots
+        .iter()
+        .flat_map(|root| usage::descendants(&table, *root))
+        .collect()
+}
+
 /// Asks one process (not its group, which may contain the caller) to stop: SIGTERM, or a close request on Windows. Only
 /// while its pid still belongs to it. Returns whether the request was delivered.
 pub fn ask(id: ProcessId) -> bool {

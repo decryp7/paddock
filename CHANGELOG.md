@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-run`: a stop gives the programs below the command the command's time
+
+- After a stop, `run` waits for the programs below the command as long as for the command (10 s at most), looks for programs started meanwhile, and then ends what still runs. Before, a program below was ended as soon as the command was.
+- `paddock_proc::descendants_of_all`: every process below any of several roots, from one look at the process table.
+
 ### `./dev runs why`: where the time of a landing went (ADR 0118, amendment of 2026-12-22, Proposed)
 
 - `./dev runs why <run>` explains one landing from the job times, logs and landing files that exist today: its phases, the chain of jobs that

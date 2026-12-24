@@ -14,7 +14,7 @@
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
-//! | the launcher is told to stop | it passes the signal on, waits, ends each program below the step that did not hear it, by identity and wherever it went, and gives the step's result |
+//! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included, and gives the step's result |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
@@ -510,8 +510,9 @@ impl Turn<'_, '_> {
     /// The command's status once it has ended, before it is reaped; `None` when the system does not say.
     fn wait(&mut self) -> Option<ExitStatus> {
         loop {
-            if let Some(status) = self.child.peek().ok()? {
-                return Some(status);
+            let ended = self.child.peek().ok()?;
+            if ended.is_some() && !self.stop_waits() {
+                return ended;
             }
             if let Some(signal) = (self.stop)() {
                 // A second one, or one that cannot be passed on, ends it at once.
@@ -539,6 +540,14 @@ impl Turn<'_, '_> {
                     self.target.let_go();
                 }
             }
+            // While a stop waits, the programs below are looked for again: one that is started now is ended with the rest.
+            if self.stop_waits() {
+                self.look_below();
+            }
+            // The command has ended, and no program below it runs any more.
+            if ended.is_some() && !self.below.iter().any(|id| id.confirmed_running()) {
+                return ended;
+            }
             if self.kill_at.is_some_and(|k| now >= k) {
                 self.kill_at = None;
                 kill_tree(self.child.process()?);
@@ -549,6 +558,23 @@ impl Turn<'_, '_> {
 }
 
 impl Turn<'_, '_> {
+    /// Whether the command was told to stop and the time it has for that is not over. The programs below it have the same time.
+    fn stop_waits(&self) -> bool {
+        matches!(self.by, By::Stop(_)) && self.kill_at.is_some()
+    }
+
+    /// Takes in what runs below the command and below the programs known there. A program whose parent ends within one turn of having
+    /// started it is in none of these trees any more, and is not found.
+    fn look_below(&mut self) {
+        let mut above: Vec<ProcessId> = self.child.process().into_iter().collect();
+        above.extend(self.below.iter().filter(|id| id.confirmed_running()));
+        for id in paddock_proc::descendants_of_all(&above) {
+            if !self.below.contains(&id) {
+                self.below.push(id);
+            }
+        }
+    }
+
     /// Whether nothing of the step has moved for as long as it may.
     fn is_still(&mut self) -> bool {
         let now = since(self.begun);

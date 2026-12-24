@@ -532,6 +532,59 @@ fn child() {
             deaf.wait().unwrap();
             0
         }
+        // Its helper needs a moment to clean up once it is told to stop; the command itself ends at once.
+        "has one that cleans up" => {
+            std::fs::write(marker("command"), format!("{}\n", std::process::id())).unwrap();
+            let mut helper = me("cleans up");
+            helper
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+            let mut cleaner = paddock_proc::spawn_detached(&mut helper, env).unwrap();
+            stay();
+            cleaner.wait().unwrap();
+            0
+        }
+        "cleans up" => {
+            #[cfg(unix)]
+            {
+                let told = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&told))
+                    .unwrap();
+                std::fs::write(marker("ready"), format!("{}\n", std::process::id())).unwrap();
+                paddock_testkit::wait::wait_until("the helper is told to stop", || {
+                    told.load(std::sync::atomic::Ordering::SeqCst)
+                });
+                paddock_testkit::wait::wait_until("the test lets the helper finish", || {
+                    marker("release").exists()
+                });
+                std::fs::write(marker("cleaned"), "").unwrap();
+            }
+            0
+        }
+        // Told to stop, it starts a helper that does not hear it, and ends.
+        "starts one late" => {
+            #[cfg(unix)]
+            {
+                let told = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&told))
+                    .unwrap();
+                std::fs::write(marker("ready"), format!("{}\n", std::process::id())).unwrap();
+                paddock_testkit::wait::wait_until("the command is told to stop", || {
+                    told.load(std::sync::atomic::Ordering::SeqCst)
+                });
+                let mut helper = me("deaf");
+                helper
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+                drop(paddock_proc::spawn_detached(&mut helper, env).unwrap());
+                paddock_testkit::wait::wait_until("the test lets the command end", || {
+                    marker("release").exists()
+                });
+            }
+            0
+        }
         "deaf" => {
             #[cfg(unix)]
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::default()).unwrap();
@@ -855,6 +908,84 @@ fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
     });
     kill_tree(helper);
     assert!(gone.is_ok(), "the helper still runs");
+    assert_eq!(ended.by, By::Stop(15));
+}
+
+/// A file of a test's child, beside the file named by [`DEAF`].
+fn marker(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(DEAF).unwrap()).with_extension(name)
+}
+
+/// The programs below a stopped command have the time the command has: one that cleans up finishes it.
+#[cfg(unix)]
+#[test]
+fn a_program_below_has_time_to_clean_up_after_a_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x");
+    let mut command = me("has one that cleans up");
+    command.env(DEAF, &file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let mut sent = false;
+    let mut stop = || {
+        if !sent {
+            sent = file.with_extension("ready").exists();
+            return sent.then_some(15);
+        }
+        let above = look_pid_file(&file.with_extension("command")).ok();
+        if above.is_some_and(|r| r.has_ended()) {
+            std::fs::write(file.with_extension("release"), "").unwrap();
+        }
+        None
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    assert!(
+        file.with_extension("cleaned").exists(),
+        "the clean-up of the program below was cut off"
+    );
+}
+
+/// A helper that the command starts while it is being stopped does not stay (ER-51).
+#[cfg(unix)]
+#[test]
+fn a_helper_started_during_a_stop_is_gone_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut command = me("starts one late");
+    command.env(DEAF, &file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let (mut sent, mut looked, mut released, mut helper) = (false, false, false, None);
+    let mut stop = || {
+        if !sent {
+            sent = file.with_extension("ready").exists();
+            return sent.then_some(15);
+        }
+        if helper.is_none() {
+            helper = look_pid_file(&file)
+                .ok()
+                .map(|r| r.expect_running("the helper"));
+            return None;
+        }
+        // One turn of the launcher lies between: it has had its look.
+        if !std::mem::replace(&mut looked, true) {
+            return None;
+        }
+        if !std::mem::replace(&mut released, true) {
+            std::fs::write(file.with_extension("release"), "").unwrap();
+        }
+        None
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    let helper = helper.expect("the helper was started");
+    let gone = std::panic::catch_unwind(|| {
+        paddock_testkit::wait::wait_until("the late helper has ended", || helper.has_ended());
+    });
+    kill_tree(helper);
+    assert!(gone.is_ok(), "the late helper still runs");
     assert_eq!(ended.by, By::Stop(15));
 }
 
