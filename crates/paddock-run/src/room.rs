@@ -311,12 +311,14 @@ pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
 /// Looks at the machine. A machine with idle time shows it in a moment; only one without is looked at for [`Limits::look`]. A waiter always
 /// takes the long look.
 fn look(world: &World<'_>, limits: &Limits, room: &mut Room, long: bool) -> Option<Why> {
-    // Asked after each reading: one that joined the wait meanwhile counts.
+    // Asked after each reading, which takes some seconds: work that goes first may have come meanwhile, or one that joined the wait.
     let full = |seen: Seen| {
-        seen.full(&Limits {
+        let first = !world.first && world.line.first_waits();
+        let need = Limits {
             memory_mb: (world.need)(),
             ..*limits
-        })
+        };
+        seen.full(&need).or(first.then_some(Why::First))
     };
     if !long {
         room.seen = read(world, SHORT);

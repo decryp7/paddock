@@ -22,7 +22,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Options of one run.
 #[derive(Debug, Clone, Copy, Default)]
@@ -98,16 +98,16 @@ pub fn run_nested(
             ),
         ],
     );
-    let t = Instant::now();
     let run_log = open_run_log(h, name, args);
     // To be part of a step says nothing about the wait: the step hands that on by itself, and one that needed none leaves it to what it starts.
     let room = Admission::of(Some(h), &asks(args, &opts), &|| stop().is_some());
     let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), &room);
-    close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
+    let took = room.ago();
+    close(h, name, args, &ended, took, run_log.as_ref());
     let code = ended.code();
     (h.say)(&format!(
         "{name} done rc={code} inside {outer}, ran {:.1} s",
-        t.elapsed().as_secs_f64()
+        took.as_secs_f64()
     ));
     if code != 0 {
         h.log.event(
@@ -172,10 +172,6 @@ fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
     let log = h.log.file().map(PathBuf::as_path);
     let line = failure_line(h.log.run_id(), log, code, cause, next);
     (h.say)(&failure_words(h.cfg.ci, &line));
-}
-
-fn ms(a: Instant) -> u64 {
-    u64::try_from(a.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Writes a step down among the running ones, until the answer is dropped, and what the machine had at that moment into the log.
@@ -377,12 +373,11 @@ fn run_into(
 ) -> Over {
     let name = &req.name;
     let args = &given.argv.clone();
-    let t2 = h.now();
-    let t_run = Instant::now();
     let ended = exec(h, given, opts, stop, false, run_log.clone(), room);
-    let ran = h.now().saturating_sub(t2);
+    let took = room.ago();
+    let ran = took.as_secs();
     let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
-    let end = close(h, name, args, &ended, t_run.elapsed(), run_log.as_ref());
+    let end = close(h, name, args, &ended, took, run_log.as_ref());
     let (code, launched) = (ended.code(), ended.launched().copied());
     let (desc, tail) = match ended {
         Ended::NotStarted(_, why) => (why, None),
@@ -410,7 +405,10 @@ fn run_into(
         "command ended",
         &[
             ("Phase", Field::from("run")),
-            ("DurationMs", Field::from(ms(t_run))),
+            (
+                "DurationMs",
+                Field::from(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+            ),
             (
                 "HeldByLogMs",
                 Field::from(u64::try_from(held.as_millis()).unwrap_or(u64::MAX)),

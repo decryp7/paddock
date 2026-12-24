@@ -133,14 +133,14 @@ pub fn clean_when_due(runs: &Path, now: SystemTime) -> Option<Cleaned> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(runs.join(LAST_CLEAN))
-        .ok()?;
-    let new = mark.metadata().ok()?.len() == 0;
-    let last = mark.metadata().ok()?.modified().ok()?;
-    if !new && now.duration_since(last).is_ok_and(|d| d < CLEAN_EVERY) {
+        .open(runs.join(LAST_CLEAN));
+    // Read only once it is held: until then another one may be cleaning up.
+    let held = HeldLock::try_lock(mark.ok()?, Mode::Exclusive).ok()??;
+    let mark = held.file().metadata().ok()?;
+    let last = mark.modified().ok()?;
+    if mark.len() > 0 && now.duration_since(last).is_ok_and(|d| d < CLEAN_EVERY) {
         return None;
     }
-    let held = HeldLock::try_lock(mark, Mode::Exclusive).ok()??;
     let out = clean(runs, now);
     // Its content only tells a new file from one a clean-up has ended with; the time is what counts.
     let _ = (&mut held.file()).write_all(b"cleaned\n");
@@ -521,15 +521,18 @@ struct Queue {
     held: Duration,
     /// The value of `written` at which a stream gave up waiting: none waits again before the disk has taken something.
     gave_up: Option<u64>,
-    /// The run is being stopped: nothing waits any more.
-    let_go: bool,
+    /// When the run was stopped: nothing waits any more.
+    let_go: Option<Instant>,
+    /// How often the end of the log has waited for the writer.
+    #[cfg(test)]
+    ends: u32,
 }
 
 impl Queue {
     /// Whether a stream has to wait before it adds a piece of `bytes`.
     fn is_full_for(&self, bytes: usize) -> bool {
         self.waiting + bytes + PIECE > BUFFER
-            && !(self.let_go || self.ended || self.gave_up == Some(self.written))
+            && !(self.let_go.is_some() || self.ended || self.gave_up == Some(self.written))
     }
 
     fn held(&self) -> Duration {
@@ -675,10 +678,16 @@ impl Shared {
 
     /// Waits until the writer has left; gives up on a disk that takes nothing for `stuck`, and after a stop on a slow one too.
     fn finished(&self, stuck: Duration) -> Lost {
+        let begun = Instant::now();
         let mut q = self.lock();
-        let until = q.let_go.then(|| Instant::now() + AFTER_STOP);
         while !q.done {
+            // The stop may come while this waits.
+            let until = q.let_go.map(|stop| stop.max(begun) + AFTER_STOP);
             let before = q.written;
+            #[cfg(test)]
+            {
+                q.ends += 1;
+            }
             let left = until.map_or(stuck, |u| {
                 stuck.min(u.saturating_duration_since(Instant::now()))
             });
@@ -781,7 +790,7 @@ impl RunLog {
 
     /// The run is being stopped: no output waits for the disk from now on, and [`RunLog::finish`] waits only for a moment.
     pub fn let_go(&self) {
-        self.shared.lock().let_go = true;
+        self.shared.lock().let_go.get_or_insert_with(Instant::now);
         self.shared.moved.notify_all();
     }
 
@@ -1315,7 +1324,7 @@ mod tests {
         // clock: absence — a stream waits out a stuck disk although the run is stopped
         let (_, lost, ..) = much_output(false, never, |shared, go| {
             until_held(shared);
-            shared.lock().let_go = true;
+            shared.lock().let_go = Some(Instant::now());
             shared.moved.notify_all();
             paddock_testkit::wait::wait_until("the streams go on", || shared.lock().holds == 0);
             // clock: absence — the end waits out a stuck disk although the run is stopped
@@ -1324,6 +1333,27 @@ mod tests {
             drop(go);
         });
         assert!(lost.bytes > 0);
+    }
+
+    /// The stop comes while the end already waits for a disk that is only slow.
+    #[test]
+    fn a_stop_that_comes_while_the_end_waits_ends_that_wait() {
+        let shared = Arc::new(Shared::default());
+        let beside = Arc::clone(&shared);
+        let stop = std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("the end waits", || beside.lock().ends > 0);
+            beside.lock().let_go = Some(Instant::now());
+            // The disk goes on, and never comes to the end.
+            while beside.lock().let_go.is_some() {
+                beside.lock().written += 1;
+                beside.moved.notify_all();
+            }
+        });
+        // clock: absence — the end waits for the slow disk although the run is stopped
+        let end = shared.finished(Duration::from_secs(3600));
+        shared.lock().let_go = None;
+        stop.join().unwrap();
+        assert!(end.why.is_some_and(|w| w.contains("was stopped")));
     }
 
     /// A log's file that notes, as it is closed, whether the writer had said before that it is done.
