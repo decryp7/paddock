@@ -811,6 +811,8 @@ job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
 job	ui			args=(
 job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
 job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
+job	ui			bash "$r" skipped Angular
+job	ui			bash "$r" skipped npm
 job	ui			bash "conformance/ci/dev-tool-cache.sh" key
 job	ui			bash "conformance/ci/dev-tool-cache.sh" no-download
 job	ui			bash "conformance/ci/dev-tool-cache.sh" probe
@@ -846,8 +848,6 @@ job	ui			done < /proc/meminfo
 job	ui			echo "$DEST" >> "$GITHUB_PATH"
 job	ui			echo "$ENDPOINT"
 job	ui			echo "$kv"
-job	ui			echo "- npm and Angular caches: skipped (the Actions cache service did not answer the job's probe)"
-job	ui			echo "- npm cache: not measured (the step did not run)"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
