@@ -7,9 +7,11 @@
 //! - [`grown`]: what the folders of a push or a CI job grew by, said at its end;
 //! - [`report`], [`clean`], [`adopt`]: the commands built on them;
 //! - [`aside`]: what a clean set aside, and the way back;
+//! - [`tally`]: what a removal did, in words and numbers;
 //! - [`temp`]: the OS temp folder entries our tests and tools leave, declared in `temp-prefixes.toml` and swept past their limits.
 //!
-//! Nothing here deletes without `clean --apply`, and `clean` never touches a folder without a record.
+//! Nothing here takes a folder without `clean --apply` or `temp --apply`, and every one goes through [`crate::safe_remove`]: a folder
+//! without a record too, when it is a build folder, or one that names a worktree that is gone.
 
 pub mod adopt;
 pub mod aside;
@@ -26,6 +28,7 @@ pub mod report;
 pub mod scan;
 pub mod self_clean;
 pub mod state;
+pub mod tally;
 pub mod temp;
 
 use clap::{Args, Subcommand};
@@ -47,16 +50,18 @@ pub enum DiskCommand {
     /// Take away folders that are merged or stale-pushed and not live: what cargo and npm make again is deleted, the rest is set aside
     /// for a week. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker.
     Clean(clean::CleanArgs),
-    /// What a clean or a drop set aside, with its size and its last day. A week after it was named here, a clean deletes it.
+    /// What a clean or a drop set aside, with its size and its last day. Shown in a terminal, its week begins; a clean deletes it when
+    /// that is over.
     Aside(aside::AsideArgs),
-    /// Bring back what was set aside: a worktree with its files and its branch, any other folder as it was.
+    /// Bring back what was set aside: a worktree with its branch and its files, without target and node_modules; any other folder as it
+    /// was.
     Back(aside::BackArgs),
     /// Write owner records for the existing worktrees and the build folders named after them.
     Adopt(adopt::AdoptArgs),
     /// Write (or, when there is one, touch) the owner record of a folder a tool made, for example a CARGO_TARGET_DIR.
     Record(RecordArgs),
     /// The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never
-    /// a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply.
+    /// a young or used one or anything not ours; most are set aside. A warning when the folder holds too many entries. A dry run unless --apply.
     Temp(temp::TempArgs),
 }
 
@@ -104,15 +109,17 @@ fn say(line: &str) {
 }
 
 /// Runs a `disk` command other than `check` (which prints its own annotations, see [`check::run`]).
-pub fn command(mut c: DiskCommand) -> Result<Report, CliError> {
-    let started_in = match &mut c {
-        DiskCommand::Clean(a) => Some(&mut a.common.started_in),
-        DiskCommand::Aside(a) => Some(&mut a.common.started_in),
-        DiskCommand::Back(a) => Some(&mut a.common.started_in),
-        _ => None,
-    };
-    if let Some(at) = started_in {
-        *at = std::env::current_dir().ok();
+/// `reader`: its output goes to a terminal as text.
+pub fn command(mut c: DiskCommand, reader: bool) -> Result<Report, CliError> {
+    let told = reader && a_person_reads(&env);
+    match &mut c {
+        DiskCommand::Clean(clean::CleanArgs { common, .. }) | DiskCommand::Aside(aside::AsideArgs { common, .. }) => {
+            // Told where to look, it looks nowhere else.
+            common.started_in = common.roots.is_empty().then(|| std::env::current_dir().ok()).flatten();
+            common.told = told;
+        }
+        DiskCommand::Back(a) => a.common.started_in = std::env::current_dir().ok(),
+        _ => {}
     }
     match c {
         DiskCommand::Check(_) => Err(CliError::failure("`disk check` was dispatched through the report path.")),
@@ -124,8 +131,13 @@ pub fn command(mut c: DiskCommand) -> Result<Report, CliError> {
         DiskCommand::Adopt(a) => adopt::run(&a, &env),
         DiskCommand::Scan(a) => scan_command(&a),
         DiskCommand::Record(a) => record_command(&a),
-        DiskCommand::Temp(a) => aside::of_temp(&a, &env, temp::run(&a, &env, &mut say)?, &mut say),
+        DiskCommand::Temp(a) => Ok(aside::of_temp(&a, told, temp::run(&a, &env, &mut say)?, &mut say)),
     }
+}
+
+/// Whether a person reads the terminal: no CI job and no agent.
+fn a_person_reads(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    !self_clean::in_ci(env) && env(PADDOCK_AGENT_ID.name).is_none_or(|id| id.is_empty())
 }
 
 fn scan_command(a: &ScanArgs) -> Result<Report, CliError> {

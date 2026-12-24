@@ -1,8 +1,8 @@
 //! `list` and `clean`: what each worktree is, and the removal of the ones nobody holds (ADR 0083 §1).
 //!
-//! `clean` removes only a worktree that is **unlocked**, **merged** into the base, **clean** and **not in use**, and only
-//! with `git worktree remove` (never `rm`, never `--force`): git itself refuses a locked or modified worktree, so a
-//! mistake in these checks still cannot delete one. Locked ones are listed with their owner note and kept.
+//! `clean` takes only a worktree that is **unlocked**, **merged** into the base, **clean** and **not in use**, through the one removal
+//! ([`crate::safe_remove`]). That sets it aside with `git worktree move`, so a mistake in these checks deletes none: `./dev disk back`
+//! brings it back. Locked ones are listed with their owner note and kept.
 
 use super::expiry::Life;
 use super::git::{Repo, Stashes, WorkState, WorktreeInfo, worktrees};
@@ -454,9 +454,8 @@ fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &
     }
 }
 
-/// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch. With `landed`, only the worktrees that landing
-/// names are looked at, and a lock does not keep them (git still unlocks and removes without `--force`, and puts the lock back
-/// when it refuses).
+/// `clean`: sets the worktrees aside that [`keep_reason`] frees, and deletes their merged branch. With `landed`, only the worktrees that
+/// landing names are looked at, and a lock does not keep them.
 pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, caller: &super::ops::Caller) -> Result<Report, CliError> {
     clean_in(repo, base, dry_run, landed, caller, procs::process_folders())
 }
@@ -512,7 +511,7 @@ fn clean_rows(
         let k = r.key();
         // A landing slot or checkout is kept by design ([`crate::kept_folders::lanes::is_landing`]; the removal says so too, this is the
         // shorter way); a `merge ready-check` lane expires like any worktree (user decision 380). A run that holds either keeps it:
-        // `pool::remove` takes the lock for the removal.
+        // the removal takes its lock.
         if landed.is_none() && crate::kept_folders::lanes::is_landing(Path::new(&k), r.info.locked.as_deref()) {
             let why = crate::safe_remove::LANDING;
             text.push_str(&format!("keep {k} ({why}; `worktree drop` removes it)\n"));
@@ -579,7 +578,11 @@ fn clean_rows(
                 continue;
             }
         };
-        let id = gone.id.as_deref().unwrap_or("?");
+        let id = match &gone.did {
+            crate::safe_remove::Did::SetAside(id) => id.as_str(),
+            // A worktree is never deleted at once.
+            _ => "?",
+        };
         let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {

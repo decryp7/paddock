@@ -106,7 +106,7 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
     let published = result.and_then(|built| publish(&built, &cached));
     // Never left behind, and never silent: what the removal did is printed (ER-27).
     match crate::safe_remove::remove_own(&target, std::slice::from_ref(&base)) {
-        Ok(r) => eprintln!("pre-push: removed the heavy build folder {}", r.path.display()),
+        Ok(()) => eprintln!("pre-push: removed the heavy build folder {}", target.display()),
         Err(why) => eprintln!(
             "::warning::pre-push: the heavy build folder {} was not removed: {why}. Next: delete it by hand",
             target.display()

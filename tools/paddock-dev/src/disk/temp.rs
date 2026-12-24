@@ -11,6 +11,7 @@
 //! list that cannot be read is a refusal, as in `disk clean`. The decision is the
 //! pure [`plan`]; [`run`] does the reading and removing.
 
+use super::tally;
 use crate::safe_remove::{self, Kind, Seen};
 use crate::worktree::procs;
 use clap::Args;
@@ -230,23 +231,18 @@ pub struct TempArgs {
     /// Say what would be removed and remove nothing (the default).
     #[arg(long)]
     pub dry_run: bool,
-    /// The temp folder (default: TMPDIR, then TEMP, then TMP; /tmp on Unix).
+    /// The temp folder (default: TMPDIR, then TEMP, then TMP).
     #[arg(long)]
     pub root: Option<PathBuf>,
 }
 
-/// The OS temp folder the environment names (TMPDIR, then TEMP, then TMP), with no fallback: what `disk clean` sweeps, so a caller
-/// whose environment names none (a test's in-memory one) sweeps nothing rather than the machine's `/tmp`.
+/// THE temp folder: the one the environment names (TMPDIR, then TEMP, then TMP), with no fallback, so every command that looks for what
+/// was set aside there looks in the same one, and a caller whose environment names none sweeps nothing rather than the machine's `/tmp`.
 pub fn named_root(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     ["TMPDIR", "TEMP", "TMP"]
         .iter()
         .find_map(|k| env(k).filter(|v| !v.is_empty()))
         .map(PathBuf::from)
-}
-
-/// The OS temp folder from the environment: [`named_root`], else `/tmp` on Unix.
-pub fn temp_root(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    named_root(env).or_else(|| cfg!(unix).then(|| PathBuf::from("/tmp")))
 }
 
 /// Runs `disk temp` with the compiled-in declaration.
@@ -278,8 +274,10 @@ fn run_seeing(
     let root = a
         .root
         .clone()
-        .or_else(|| temp_root(env))
+        .or_else(|| named_root(env))
         .ok_or_else(|| CliError::usage("No temp folder is known.").with_hint("Pass --root <folder> or set TMPDIR."))?;
+    // Its real path, as the system names an open file in it: the temp folder of a Mac is reached through a link.
+    let root = paddock_env::winpath::real(&root).unwrap_or(root);
     let readable = processes.is_ok();
     // Windows says it nowhere: there the rename asks (`safe_remove::in_use`).
     if a.apply
@@ -323,6 +321,7 @@ fn run_seeing(
         ));
     }
     let (mut removed, mut kept, mut per_prefix) = (Vec::new(), Vec::new(), Vec::new());
+    let mut text = String::new();
     // One look for the pass: each takes a fraction of a second, and there may be hundreds of entries.
     let opened = std::cell::OnceCell::new();
     let open = || opened.get_or_init(open_files).clone();
@@ -344,19 +343,25 @@ fn run_seeing(
             };
             // The one removal's questions, in the dry run too, so the list names only what would go.
             let fate = if a.apply {
-                safe_remove::remove_kind(&kind, &path, &[], &seen).map(|r| r.fate.word())
+                safe_remove::remove_kind(&kind, &path, &[], &seen).map(|r| Some(r.did))
             } else if readable {
-                safe_remove::check_kind(&kind, &path, &[], &seen).map(safe_remove::Fate::word)
+                safe_remove::check_kind(&kind, &path, &[], &seen).map(|fate| Some(tally::would(fate)))
             } else {
-                Ok("not known")
+                Ok(None)
             };
             match fate {
-                Ok(fate) => removed.push(json!({"name": name, "why": why, "removed": a.apply, "fate": fate})),
+                Ok(did) => {
+                    let row = json!({"name": name, "why": why, "removed": a.apply, "fate": "not known"});
+                    text.push_str(&match &did {
+                        Some(did) => format!("{} {name}{}\n", tally::verb(did, a.apply), tally::after(did)),
+                        None => format!("{name} is past its limit; whether it goes is not known here\n"),
+                    });
+                    removed.push(did.map_or(row.clone(), |did| tally::row(&did, row)));
+                }
                 Err(e) => kept.push(json!({"name": name, "why": e})),
             }
         }
     }
-    let mut text = String::new();
     for r in &kept {
         let (name, why) = (r["name"].as_str().unwrap_or("?"), r["why"].as_str().unwrap_or("?"));
         text.push_str(&format!("keep {name} ({why})\n"));

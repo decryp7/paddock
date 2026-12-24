@@ -245,7 +245,11 @@ impl Subject {
             ..Seen::with(self.processes.clone())
         };
         let dry = safe_remove::check_kind(&kind, &self.path, &self.roots, &seen);
-        let done = safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen).map(|r| r.fate);
+        let done = safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen).and_then(|r| match r.did {
+            safe_remove::Did::Deleted => Ok(Fate::Deleted),
+            safe_remove::Did::SetAside(_) => Ok(Fate::SetAside),
+            safe_remove::Did::Partly(rest) => Err(rest.to_string()),
+        });
         assert!(done.is_err() || done == dry, "the dry run said {dry:?}, the removal did {done:?}");
         done
     }

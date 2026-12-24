@@ -2562,11 +2562,11 @@ Commands:
   report  Every tracked folder per disk with size, owner, branch, last use and state, the reclaimable totals and what grew most in the last 7 days. Reads the usage index (rebuilt from the owner records when it is missing or corrupt)
   scan    Refresh the usage index: the folders, their states and their sizes (parallel, bounded, a time limit per folder)
   clean   Take away folders that are merged or stale-pushed and not live: what cargo and npm make again is deleted, the rest is set aside for a week. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
-  aside   What a clean or a drop set aside, with its size and its last day. A week after it was named here, a clean deletes it
-  back    Bring back what was set aside: a worktree with its files and its branch, any other folder as it was
+  aside   What a clean or a drop set aside, with its size and its last day. Shown in a terminal, its week begins; a clean deletes it when that is over
+  back    Bring back what was set aside: a worktree with its branch and its files, without target and node_modules; any other folder as it was
   adopt   Write owner records for the existing worktrees and the build folders named after them
   record  Write (or, when there is one, touch) the owner record of a folder a tool made, for example a CARGO_TARGET_DIR
-  temp    The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply
+  temp    The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; most are set aside. A warning when the folder holds too many entries. A dry run unless --apply
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2640,7 +2640,7 @@ Options:
   -h, --help                     Print help
 
 === disk aside
-What a clean or a drop set aside, with its size and its last day. A week after it was named here, a clean deletes it
+What a clean or a drop set aside, with its size and its last day. Shown in a terminal, its week begins; a clean deletes it when that is over
 
 Usage: dev disk aside [OPTIONS]
 
@@ -2656,12 +2656,12 @@ Options:
   -h, --help                     Print help
 
 === disk back
-Bring back what was set aside: a worktree with its files and its branch, any other folder as it was
+Bring back what was set aside: a worktree with its branch and its files, without target and node_modules; any other folder as it was
 
 Usage: dev disk back [OPTIONS] <ID>
 
 Arguments:
-  <ID>  The name `./dev disk aside` gives it
+  <ID>  The name `./dev disk aside` gives it, or the path of its folder
 
 Options:
       --json                     Write exactly one JSON object to standard output (errors included)
@@ -2709,7 +2709,7 @@ Options:
   -h, --help             Print help
 
 === disk temp
-The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply
+The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; most are set aside. A warning when the folder holds too many entries. A dry run unless --apply
 
 Usage: dev disk temp [OPTIONS]
 
@@ -2717,7 +2717,7 @@ Options:
       --apply        Remove what is past the limits. Without it nothing is removed
       --json         Write exactly one JSON object to standard output (errors included)
       --dry-run      Say what would be removed and remove nothing (the default)
-      --root <ROOT>  The temp folder (default: TMPDIR, then TEMP, then TMP; /tmp on Unix)
+      --root <ROOT>  The temp folder (default: TMPDIR, then TEMP, then TMP)
   -h, --help         Print help
 
 === pr

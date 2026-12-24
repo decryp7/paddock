@@ -37,6 +37,7 @@ mod made_again;
 pub mod rules;
 
 use crate::disk::record;
+use crate::disk::tally;
 use crate::release_isolation::identity::object_of;
 use crate::worktree::git::{Repo, WorkState, WorktreeInfo, key, worktrees};
 use crate::worktree::owners::OwnerStore;
@@ -68,13 +69,34 @@ pub enum Fate {
     SetAside,
 }
 
-impl Fate {
-    /// The word a report has.
-    pub fn word(self) -> &'static str {
-        match self {
-            Fate::Deleted => "deleted",
-            Fate::SetAside => "set aside",
-        }
+/// What a removal did with a folder that was not kept. [`crate::disk::tally`] turns it into words and numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Did {
+    /// It is gone.
+    Deleted,
+    /// Its delete stopped.
+    Partly(Rest),
+    /// It is set aside under this name, which `./dev disk back` takes.
+    SetAside(String),
+}
+
+/// What a delete that stopped has left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rest {
+    /// Where.
+    pub at: PathBuf,
+    /// Why it stopped.
+    pub why: Reason,
+}
+
+impl std::fmt::Display for Rest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "its delete stopped, the rest is in {}: {}; the next `./dev disk clean --apply` tries again",
+            self.at.display(),
+            self.why
+        )
     }
 }
 
@@ -653,9 +675,7 @@ pub struct Removed {
     /// The folder.
     pub path: PathBuf,
     /// What became of it.
-    pub fate: Fate,
-    /// The name `./dev disk back` takes, when it was set aside.
-    pub id: Option<String>,
+    pub did: Did,
     /// The lane or landing slot lock; keep it while anything else of the worktree is removed.
     _lane: Option<InstanceLock>,
 }
@@ -724,9 +744,19 @@ pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Reason> {
     Err(format!("{} is outside the temp folder, and this is a unit test", path.display()))
 }
 
-/// Deletes the folder `path`, which the calling process made itself and gave an owner record.
-pub fn remove_own(path: &Path, roots: &[PathBuf]) -> Result<Removed, Reason> {
-    remove_kind(&Kind::Own, path, roots, &Seen::with(procs::process_folders()))
+/// Deletes the folder `path`, which the calling process made itself and gave an owner record; one that is not all gone is an error.
+pub fn remove_own(path: &Path, roots: &[PathBuf]) -> Result<(), Reason> {
+    remove_kind(&Kind::Own, path, roots, &Seen::with(procs::process_folders()))?.whole()
+}
+
+impl Removed {
+    /// For a caller that deletes what it made itself: all of it went.
+    pub fn whole(self) -> Result<(), Reason> {
+        match self.did {
+            Did::Partly(rest) => Err(rest.to_string()),
+            Did::Deleted | Did::SetAside(_) => Ok(()),
+        }
+    }
 }
 
 /// The one removal of a folder that may hold work (the module's text): every question of its class, asked now, then the delete or the
@@ -763,12 +793,6 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
     let (class, fate) = judge(kind, linked.as_ref(), path, roots, seen, lane.is_some())?;
     let looked_at = looked_at.map_err(|e| format!("it cannot be looked at ({e})"))?;
     (seen.looked)();
-    let mut out = Removed {
-        path: path.to_path_buf(),
-        fate,
-        id: None,
-        _lane: lane,
-    };
     // Our own delete is no use of the worktree: the folder that held the output keeps its time, so the next output of the same idle
     // worktree is still judged by what others wrote.
     let held_in = match kind {
@@ -778,10 +802,21 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         _ => None,
     };
     let done = if in_place {
-        if object_of(path).is_ok_and(|now| now == looked_at) {
-            delete_in_place(path).map(|()| None)
-        } else {
+        if !object_of(path).is_ok_and(|now| now == looked_at) {
             Err("another folder was put in its place while it was looked at".to_string())
+        } else if matches!(kind, Kind::AgentBuild { .. }) && !made_again(path)? {
+            // The list again, right before the delete: what somebody put into it while the questions were asked is on none.
+            Err("somebody put something into it while it was looked at".to_string())
+        } else {
+            Ok(delete_in_place(path).map_or_else(
+                |why| {
+                    Did::Partly(Rest {
+                        at: path.to_path_buf(),
+                        why,
+                    })
+                },
+                |()| Did::Deleted,
+            ))
         }
     } else {
         // Beside the folder, so it is a rename; for a build output beside its worktree, which must stay clean.
@@ -789,7 +824,7 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
             Kind::BuildOutput { worktree } => worktree,
             _ => path,
         };
-        put_away(kind, linked.as_ref(), top, path, looked_at, fate, class, held.as_ref()).map(Some)
+        put_away(kind, linked.as_ref(), top, path, looked_at, class, held.as_ref()).and_then(|item| finish_now(item, linked.as_ref(), fate))
     };
     if let Some((parent, was)) = held_in
         && let Err(e) = paddock_env::file_time::set_modified(parent, was)
@@ -799,11 +834,11 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
             parent.display()
         );
     }
-    if let Some(item) = done? {
-        finish_now(&item, linked.as_ref());
-        out.id = (fate == Fate::SetAside).then_some(item.id);
-    }
-    Ok(out)
+    Ok(Removed {
+        path: path.to_path_buf(),
+        did: done?,
+        _lane: lane,
+    })
 }
 
 /// The rename into the set-aside folder beside `top`; of a worktree and its output under the owner map's lock.
@@ -814,65 +849,79 @@ fn put_away(
     top: &Path,
     path: &Path,
     looked: (u64, u128),
-    fate: Fate,
     class: Class,
     held: Option<&Standing>,
 ) -> Result<aside::Item, Reason> {
     let home = aside::Home::below(top.parent().ok_or("it has no parent folder")?)?;
     let mut note = aside::note_of(path, &format!("{class:?}"));
     match (kind, linked) {
-        (_, Some(l)) => unchanged(&l.repo, &key(path), held, |map, now| {
-            let entry = now.entry.ok_or("git does not list it as a worktree")?;
-            note.repo = l.repo.common_dir.display().to_string();
-            note.branch = entry.branch.unwrap_or_default();
-            note.head = entry.head;
-            let item = home.put(path, looked, fate, &note, Some(&l.repo))?;
-            map.remove(&key(path));
-            Ok(item)
-        }),
+        (_, Some(l)) => {
+            let mut away = None;
+            let done = unchanged(&l.repo, &key(path), held, |map, now| {
+                let entry = now.entry.ok_or("git does not list it as a worktree")?;
+                note.repo = l.repo.common_dir.display().to_string();
+                note.branch = entry.branch.unwrap_or_default();
+                note.head = entry.head;
+                away = Some(home.put(path, looked, &note, Some(&l.repo))?);
+                map.remove(&key(path));
+                Ok(())
+            });
+            match (away, done) {
+                (Some(item), Err(why)) => {
+                    eprintln!(
+                        "::warning::{} is set aside as {}, but its claim still stands: {why}. Next step: `./dev worktree release {0}`",
+                        path.display(),
+                        item.id
+                    );
+                    Ok(item)
+                }
+                (Some(item), Ok(())) => Ok(item),
+                (None, done) => Err(done.err().unwrap_or_else(|| "it was not renamed".into())),
+            }
+        }
         (Kind::BuildOutput { worktree }, _) => {
             let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
-            unchanged(&repo, &key(worktree), held, |_, _| home.put(path, looked, fate, &note, None))
+            unchanged(&repo, &key(worktree), held, |_, _| home.put(path, looked, &note, None))
         }
-        _ => home.put(path, looked, fate, &note, None),
+        _ => home.put(path, looked, &note, None),
     }
 }
 
-/// Deletes what is made again of the thing just renamed: all of it, or the build output of a worktree. The folder is gone from its place
-/// already, so what stops here is said, and the next clean goes on with it.
-fn finish_now(item: &aside::Item, linked: Option<&Linked>) {
-    let warn = |why: Reason| eprintln!("::warning::{why}; the next `./dev disk clean --apply` goes on with it");
-    if matches!(item.state, aside::State::Going(_)) {
-        if let Err(why) = aside::delete(item) {
-            warn(why);
-        }
-        return;
+/// Deletes what is made again of the thing just renamed: all of it, or the build output of a worktree. The rest is weighed and waits.
+fn finish_now(item: aside::Item, linked: Option<&Linked>, fate: Fate) -> Result<Did, Reason> {
+    if fate == Fate::Deleted {
+        return aside::delete_now(&item);
     }
-    let (Some(_), aside::State::Waits(_, at)) = (linked, &item.state) else {
-        return;
-    };
-    let outputs: Vec<PathBuf> = crate::disk::idle::build_outputs(at)
-        .into_iter()
-        .filter(|o| made_again(o) == Ok(true))
-        .collect();
-    if outputs.is_empty() {
-        return;
-    }
-    // What git tracks, or does not ignore, stays with the worktree.
-    let may = crate::disk::idle::regenerable(at, &outputs).map_or_else(|_| Vec::new(), |(may, _)| may);
-    for output in may {
-        let gone = object_of(&output).map_err(|e| e.to_string()).and_then(|looked| {
-            let note = aside::note_of(&output, "BuildOutput");
-            aside::Home::below(item.home.parent().ok_or("it has no parent folder")?)?.put(&output, looked, Fate::Deleted, &note, None)
-        });
-        if let Err(why) = gone.and_then(|i| aside::delete(&i)) {
-            warn(format!("{}: {why}", output.display()));
+    if let (Some(_), aside::State::Waits(_, at)) = (linked, &item.state) {
+        let outputs: Vec<PathBuf> = crate::disk::idle::build_outputs(at)
+            .into_iter()
+            .filter(|o| made_again(o) == Ok(true))
+            .collect();
+        // What git tracks, or does not ignore, stays with the worktree.
+        let may = match outputs.is_empty() {
+            true => Vec::new(),
+            false => crate::disk::idle::regenerable(at, &outputs).map_or_else(|_| Vec::new(), |(may, _)| may),
+        };
+        for output in may {
+            let gone = object_of(&output).map_err(|e| e.to_string()).and_then(|looked| {
+                let note = aside::note_of(&output, "BuildOutput");
+                aside::Home::below(item.home.parent().ok_or("it has no parent folder")?)?.put(&output, looked, &note, None)
+            });
+            match gone.and_then(|i| aside::delete_now(&i)) {
+                Ok(Did::Deleted) => {}
+                Ok(did) => eprintln!("::warning::{} is {}{}", output.display(), tally::word(&did), tally::after(&did)),
+                Err(why) => eprintln!("::warning::{} stays with its worktree: {why}", output.display()),
+            }
         }
     }
+    aside::weigh(&item);
+    Ok(Did::SetAside(item.id))
 }
 
-/// Deletes `path` where it is: a folder, a file or a link as a link. What a test left that denies it is lifted, and it is tried once more.
+/// THE delete ([`aside::delete`], and what goes where it is): a folder, a file or a link as a link. What a test left that denies it is lifted, and it is tried once more.
 fn delete_in_place(path: &Path) -> Result<(), Reason> {
+    #[cfg(test)]
+    only_a_tests_own(path)?;
     let once = || match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),

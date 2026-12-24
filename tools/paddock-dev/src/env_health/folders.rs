@@ -13,7 +13,7 @@
 use super::check::{Failed, Ground, Kept};
 use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
-use crate::disk::state;
+use crate::disk::{state, tally};
 use crate::safe_remove;
 use crate::worktree::procs;
 use paddock_env::held_lock::{HeldLock, Mode};
@@ -31,6 +31,8 @@ pub struct RealGround<'a> {
     pub env: &'a HashMap<String, String>,
     /// The dev-targets folder, when it can be derived (and this is not a CI job).
     pub dev_targets: Option<PathBuf>,
+    /// The folder the command stands in: its repository may have worktrees set aside elsewhere.
+    pub started_in: Option<PathBuf>,
     /// Now, seconds since the epoch.
     pub now: u64,
     /// The folder whose disk is judged, for the re-read.
@@ -139,18 +141,23 @@ impl Ground for RealGround<'_> {
     }
 
     fn waiting(&mut self) -> Option<String> {
-        use crate::kept_folders::{SCRATCH_CONTAINER, TEST_TMP_CONTAINER};
-        let root = self.dev_targets.clone()?;
-        let containers = [crate::disk::config::GEN_CHECK, SCRATCH_CONTAINER, TEST_TMP_CONTAINER, "wt"];
-        crate::disk::aside::waiting(&[root], &containers)
+        let get = |k: &str| self.env.get(k).cloned();
+        crate::disk::aside::waiting(&crate::disk::aside::homes_near(
+            self.dev_targets.as_deref()?,
+            self.started_in.as_deref(),
+            &get,
+        ))
     }
 }
 
-/// Removes `path`, which is `k`'s folder or a cache in it, through the one removal; the bytes freed.
+/// Removes `path`, which is `k`'s folder or a cache in it, through the one removal; the bytes freed, which only a folder that is all gone
+/// did.
 fn remove(kind: &safe_remove::Kind<'_>, path: &Path, k: &Kept, seen: &safe_remove::Seen<'_>) -> Result<u64, String> {
     let (a, b) = sizes(path);
-    let _ = safe_remove::remove_kind(kind, path, std::slice::from_ref(&k.root), seen)?;
-    Ok(a.max(b))
+    match safe_remove::remove_kind(kind, path, std::slice::from_ref(&k.root), seen)?.did {
+        safe_remove::Did::Deleted => Ok(a.max(b)),
+        did => Err(format!("it is {}{}", tally::word(&did), tally::after(&did))),
+    }
 }
 
 /// The cargo lock files cargo takes in a build folder.

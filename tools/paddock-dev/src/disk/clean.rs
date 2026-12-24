@@ -13,7 +13,8 @@ use super::measure::folder_size;
 use super::record::{self, Kind};
 use super::scan::{Found, Sizes, discover, scan};
 use super::state::{Context, State, inspect};
-use crate::safe_remove::{self, Fate};
+use super::tally::{self, Tally};
+use crate::safe_remove;
 use crate::worktree::inventory;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
@@ -156,7 +157,7 @@ pub fn run_probed(
         .and_then(|i| i.latest_sizes())
         .unwrap_or_default();
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
-    let (mut total, mut waiting) = (0u64, 0u64);
+    let mut tally = Tally::default();
     note(&format!(
         "disk clean: {} (state is worked out fresh; {} thread(s))",
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
@@ -232,15 +233,15 @@ pub fn run_probed(
             let again = inspect(&f.path, record::read(&f.path).ok().flatten().as_ref(), &context_of(&s, &fresh)).state;
             if orphan || again.reclaimable() {
                 let bytes = size();
-                safe_remove::remove_kind(&removal, &f.path, &s.roots, &aside::seen_with(fresh, probes.open))
-                    .map(|r| (bytes, r.fate, r.id.clone()))
+                safe_remove::remove_kind(&removal, &f.path, &s.roots, &aside::seen_with(fresh, probes.open)).map(|r| (bytes, r.did))
             } else {
                 Err(format!("it became {} while cleaning", again.word()))
             }
         } else {
-            safe_remove::check_kind(&removal, &f.path, &s.roots, &aside::seen_with(seen.clone(), &opened)).map(|fate| (size(), fate, None))
+            safe_remove::check_kind(&removal, &f.path, &s.roots, &aside::seen_with(seen.clone(), &opened))
+                .map(|fate| (size(), tally::would(fate)))
         };
-        let (bytes, fate, id) = match result {
+        let (bytes, did) = match result {
             Ok(r) => r,
             Err(why) => {
                 refused(&listed, &why, note, &mut text, &mut kept);
@@ -249,38 +250,30 @@ pub fn run_probed(
         };
         gone.push(f.path.clone());
         let line = format!(
-            "{} {listed} ({}, {word}, {}{})",
-            verb(fate, a.apply),
+            "{} {listed} ({}, {word}, {}{}){}",
+            tally::verb(&did, a.apply),
             gib(bytes),
             state.word(),
-            by(&owner)
+            by(&owner),
+            tally::after(&did)
         );
         if a.apply {
             note(&format!("disk clean: {line}"));
         }
         text.push_str(&format!("{line}\n"));
-        removed.push(
-            json!({"path": listed, "bytes": bytes, "state": state.word(), "kind": word, "owner": owner, "dry_run": !a.apply,
-                            "fate": fate.word(), "aside": id}),
-        );
-        *match fate {
-            Fate::Deleted => &mut total,
-            Fate::SetAside => &mut waiting,
-        } += bytes;
+        removed.push(tally::row(
+            &did,
+            json!({"path": listed, "bytes": bytes, "state": state.word(), "kind": word, "owner": owner, "dry_run": !a.apply}),
+        ));
+        tally.add(&did, bytes);
     }
     phase("folders", &mut since, note);
     let idle = idle_build_output(a.apply, &s, &found, &gone, &mut cached, &seen, &opened, probes, before_remove, note);
     text.push_str(&idle.text);
-    total += idle.bytes + week.bytes;
-    waiting += idle.waiting;
+    tally.and(idle.tally);
+    tally.and(week.tally);
     phase("idle build output", &mut since, note);
-    text.push_str(&format!(
-        "{} {} folder(s): {} free at once, {} set aside for a week\n",
-        if a.apply { "Removed" } else { "Would remove" },
-        removed.len() + idle.removed.len(),
-        gib(total),
-        gib(waiting)
-    ));
+    text.push_str(&format!("{}\n", tally.line(a.apply)));
     if !worktrees.is_empty() {
         text.push_str(&format!(
             "Not in that number: {} worktree(s) and {} folder(s) of theirs, named first above\n",
@@ -349,14 +342,18 @@ pub fn run_probed(
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
     phase("temp folder", &mut since, note);
-    // A person started it and reads this, so what it names has its week from now; the clean that starts by itself has no reader.
+    // The clean that starts by itself has no reader.
     if a.apply && !a.scheduled {
-        text.push_str(&aside::view(&aside::homes(&a.common, &s, env, &found), false, true).1);
+        let show = aside::Show {
+            told: a.common.told,
+            ..aside::Show::default()
+        };
+        text.push_str(&aside::view(&aside::homes(&a.common, &s, env, &found), show).1);
     }
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "set_aside_bytes": waiting, "finished": week.finished, "temp": temp, "released_locks": released,
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": tally.free, "set_aside_bytes": tally.waits, "stopped": tally.stopped.0, "finished": week.finished, "temp": temp, "released_locks": released,
                "not_read": unread.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
-               "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
+               "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.tally.free}}),
         text,
     ))
 }
@@ -390,16 +387,6 @@ fn with_released(released: &serde_json::Value) -> (Vec<String>, Vec<String>) {
     )
 }
 
-/// The verb of a report's line.
-fn verb(fate: Fate, apply: bool) -> &'static str {
-    match (fate, apply) {
-        (Fate::Deleted, true) => "deleted",
-        (Fate::Deleted, false) => "would delete",
-        (Fate::SetAside, true) => "set aside",
-        (Fate::SetAside, false) => "would set aside",
-    }
-}
-
 fn by(owner: &str) -> String {
     if owner.is_empty() {
         String::new()
@@ -420,9 +407,7 @@ fn refused(p: &str, why: &str, note: &mut dyn FnMut(&str), text: &mut String, ke
 struct IdleOut {
     removed: Vec<serde_json::Value>,
     kept: Vec<serde_json::Value>,
-    /// What is free at once, and what waits its week.
-    bytes: u64,
-    waiting: u64,
+    tally: Tally,
     text: String,
 }
 
@@ -460,29 +445,27 @@ fn idle_build_output(
             let result = if apply {
                 before_remove(&worktree);
                 // Again for each output, right before acting: a build or a process that came meanwhile keeps it.
-                safe_remove::remove_kind(&kind, &path, roots, &aside::seen_with((probes.processes)(), probes.open)).map(|r| r.fate)
+                safe_remove::remove_kind(&kind, &path, roots, &aside::seen_with((probes.processes)(), probes.open)).map(|r| r.did)
             } else {
-                safe_remove::check_kind(&kind, &path, roots, &aside::seen_with(seen.clone(), opened))
+                safe_remove::check_kind(&kind, &path, roots, &aside::seen_with(seen.clone(), opened)).map(tally::would)
             };
-            let fate = match result {
-                Ok(fate) => fate,
+            let did = match result {
+                Ok(did) => did,
                 Err(why) => {
                     out.text.push_str(&format!("keep {p} ({}, build output: {why})\n", gib(bytes)));
                     out.kept.push(json!({"path": p, "reason": why, "bytes": bytes}));
                     continue;
                 }
             };
-            let line = format!("{} {p} ({}, build output, idle 7+ days)", verb(fate, apply), gib(bytes));
+            let (verb, after) = (tally::verb(&did, apply), tally::after(&did));
+            let line = format!("{verb} {p} ({}, build output, idle 7+ days){after}", gib(bytes));
             if apply {
                 note(&format!("disk clean: {line}"));
             }
             out.text.push_str(&format!("{line}\n"));
-            *match fate {
-                Fate::Deleted => &mut out.bytes,
-                Fate::SetAside => &mut out.waiting,
-            } += bytes;
+            out.tally.add(&did, bytes);
             out.removed
-                .push(json!({"path": p, "bytes": bytes, "dry_run": !apply, "fate": fate.word()}));
+                .push(tally::row(&did, json!({"path": p, "bytes": bytes, "dry_run": !apply})));
         }
     }
     out

@@ -19,6 +19,15 @@ fn roots(d: &tempfile::TempDir) -> Vec<PathBuf> {
     vec![d.path().join("root")]
 }
 
+/// What a removal did, as a dry run says it; one that is not all done is an error.
+fn fate(done: Removed) -> Result<Fate, Reason> {
+    match done.did {
+        Did::Deleted => Ok(Fate::Deleted),
+        Did::SetAside(_) => Ok(Fate::SetAside),
+        Did::Partly(rest) => Err(rest.to_string()),
+    }
+}
+
 fn setup() -> (tempfile::TempDir, PathBuf) {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("root");
@@ -32,7 +41,7 @@ fn setup() -> (tempfile::TempDir, PathBuf) {
 fn a_unit_test_removes_nothing_outside_the_temp_folder() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder");
     let roots = [Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()];
-    let got = remove_kind(&Kind::Recorded, &here, &roots, &Seen::with(Ok(vec![]))).map(|r| r.fate);
+    let got = remove_kind(&Kind::Recorded, &here, &roots, &Seen::with(Ok(vec![]))).and_then(fate);
     assert!(got.as_ref().is_err_and(|e| e.contains("this is a unit test")), "{got:?}");
     let item = aside::Item {
         home: here.clone(),
@@ -42,9 +51,15 @@ fn a_unit_test_removes_nothing_outside_the_temp_folder() {
     assert!(aside::back(&item, None).is_err_and(|e| e.contains("this is a unit test")));
     let finished = aside::finish(&item, &Seen::with(Ok(vec![])), true);
     assert!(
-        matches!(&finished, aside::Finished::Stopped(e) if e.contains("this is a unit test")),
+        matches!(&finished, aside::Finished::Kept(e) if e.contains("this is a unit test")),
         "{finished:?}"
     );
+    // Nor does it write into a note there: it would begin somebody's week.
+    let waits = aside::Item {
+        state: aside::State::Waits(aside::Note::default(), here.join("x")),
+        ..item
+    };
+    assert_eq!(aside::named(vec![waits.clone()], 1), [waits]);
 }
 
 /// The calling process's own folder is deleted where it is; one without a record is not taken for its own.
@@ -53,21 +68,18 @@ fn a_folder_of_the_process_itself_is_deleted_and_needs_its_record() {
     let (d, root) = setup();
     let p = recorded(&root, "x");
     std::fs::write(p.join("blob"), b"x").unwrap();
-    let got = remove_own(&p, &roots(&d)).map(|r| r.fate);
+    let got = remove_own(&p, &roots(&d));
     if cfg!(windows) {
         // It is deleted where it is, so no rename asks, and what processes use is not known there: it stays, as it always did.
         assert!(got.as_ref().is_err_and(|e| e.contains("not known")) && p.is_dir(), "{got:?}");
     } else {
-        assert_eq!(got, Ok(Fate::Deleted));
+        assert_eq!(got, Ok(()));
         assert!(!p.exists());
     }
     assert!(!root.join(aside::DIR).exists());
     let bare = root.join("bare");
     std::fs::create_dir_all(&bare).unwrap();
-    for got in [
-        remove_own(&bare, &roots(&d)).map(|r| r.fate),
-        check_with(&bare, &roots(&d), Ok(vec![])),
-    ] {
+    for got in [remove_own(&bare, &roots(&d)), check_with(&bare, &roots(&d), Ok(vec![])).map(|_| ())] {
         assert!(
             got.as_ref().is_err_and(|e| e.contains("no owner record")) && bare.is_dir(),
             "{got:?}"
@@ -99,7 +111,7 @@ fn a_file_written_while_the_questions_are_asked_is_not_deleted_with_the_build_fo
             ..Seen::with(Ok(vec![]))
         };
         let kind = if agent { Kind::AgentBuild { root: &root } } else { Kind::Recorded };
-        let got = remove_kind(&kind, &p, std::slice::from_ref(&root), &seen).map(|r| r.fate);
+        let got = remove_kind(&kind, &p, std::slice::from_ref(&root), &seen).and_then(fate);
         let mut stack = vec![root.clone()];
         let mut there = false;
         while let Some(dir) = stack.pop() {
@@ -500,7 +512,7 @@ mod listed_entries {
                 open: &open,
                 ..Seen::with(a.processes.clone())
             };
-            remove_kind(&kind, path, &[], &seen).map(|r| r.fate)
+            remove_kind(&kind, path, &[], &seen).and_then(fate)
         };
         let made = || {
             let _ = std::fs::remove_dir_all(&root);
@@ -547,7 +559,7 @@ mod listed_entries {
                 // Something works in what the link points at, which the link's removal does not touch.
                 ..Seen::with(Ok(vec![a.path.clone()]))
             };
-            remove_kind(&kind, path, &[], &seen).map(|r| r.fate)
+            remove_kind(&kind, path, &[], &seen).and_then(fate)
         };
         assert_eq!(later(&file), Ok(Fate::SetAside));
         assert_eq!(later(&link), Ok(Fate::SetAside));

@@ -522,9 +522,12 @@ fn a_scratch_folder_with_something_that_denies_its_delete_is_set_aside_whole() {
         ..Seen::with(Ok(Vec::new()))
     };
     let gone = safe_remove::remove_kind(&safe_remove::Kind::Recorded, &dir, std::slice::from_ref(&fx.root), &seen).unwrap();
-    assert!(gone.fate == Fate::SetAside && !dir.exists());
+    let safe_remove::Did::SetAside(id) = &gone.did else {
+        panic!("{:?}", gone.did)
+    };
+    assert!(!dir.exists());
     let home = fx.root.join("tt").join(safe_remove::aside::DIR);
-    let at = home.join(gone.id.as_ref().unwrap()).join("c1/full-checkout-abc123/clone");
+    let at = home.join(id).join("c1/full-checkout-abc123/clone");
     assert!(at.join("b.txt").is_file());
     std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
 }

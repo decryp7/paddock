@@ -22,7 +22,8 @@ pub mod lanes;
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
-use crate::safe_remove::{Fate, Reason};
+use crate::disk::tally::Tally;
+use crate::safe_remove::{Did, Reason};
 use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use paddock_proc::{Claim, InstanceLock};
@@ -198,7 +199,7 @@ fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), Reason> {
         let kind = crate::safe_remove::Kind::RunTmp(lock.as_ref());
         // The run's lock is the proof that no process has the folder; the list is not read.
         let seen = crate::safe_remove::Seen::with(Ok(Vec::new()));
-        let _ = crate::safe_remove::remove_kind(&kind, dir, std::slice::from_ref(&parent), &seen)?;
+        crate::safe_remove::remove_kind(&kind, dir, std::slice::from_ref(&parent), &seen)?.whole()?;
     }
     drop(lock);
     match std::fs::remove_file(lock_of(dir)) {
@@ -279,8 +280,8 @@ pub struct Evicted {
     pub path: PathBuf,
     /// Its size in bytes (the walk stopped at [`MEASURE_LIMIT`] gives the part counted).
     pub bytes: u64,
-    /// Whether it is deleted or set aside.
-    pub fate: Fate,
+    /// What was done with it, or would be.
+    pub did: Did,
 }
 
 /// What an eviction found: what it removed and what it kept, with the reason.
@@ -293,9 +294,13 @@ pub struct Eviction {
 }
 
 impl Eviction {
-    /// The bytes of the removed folders.
-    pub fn bytes(&self) -> u64 {
-        self.removed.iter().map(|e| e.bytes).sum()
+    /// Their numbers.
+    pub fn tally(&self) -> Tally {
+        let mut tally = Tally::default();
+        for e in &self.removed {
+            tally.add(&e.did, e.bytes);
+        }
+        tally
     }
 }
 
@@ -407,7 +412,7 @@ pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
             Ok(fate) => out.removed.push(Evicted {
                 bytes: folder_size(&p, MEASURE_LIMIT).bytes,
                 path: p,
-                fate,
+                did: crate::disk::tally::would(fate),
             }),
             Err(why) => out.kept.push((p, why)),
         }
@@ -437,7 +442,7 @@ pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_re
             Ok(r) => out.removed.push(Evicted {
                 path: p,
                 bytes,
-                fate: r.fate,
+                did: r.did,
             }),
             // Nothing asks about it again there, so the line says what a person does.
             Err(why) if matches!(record::read(&p), Ok(None)) && !crate::disk::orphan::swept(&p, &roots) => {

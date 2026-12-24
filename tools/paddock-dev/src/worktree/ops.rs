@@ -5,6 +5,7 @@ use super::git::{Repo, WorkState, WorktreeInfo, git_at, is_under, key, worktrees
 use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, PENDING_TTL, same_path};
 use super::procs;
+use crate::disk::tally;
 use crate::git::{Git, GitError};
 use crate::safe_remove;
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
@@ -788,7 +789,10 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
         })?;
         Some(gone)
     };
-    let id = gone.as_ref().and_then(|g| g.id.clone());
+    let id = gone.as_ref().and_then(|g| match &g.did {
+        safe_remove::Did::SetAside(id) => Some(id.clone()),
+        _ => None,
+    });
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
     let kept_in = covered.as_ref().map(|c| {
         json!({
@@ -858,10 +862,11 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
     let would = if plan { "would be " } else { "" };
     for e in &ev.removed {
         text.push_str(&format!(
-            "\n{would}{} {} ({} MiB)",
-            e.fate.word(),
+            "\n{would}{} {} ({} MiB){}",
+            tally::word(&e.did),
             e.path.display(),
-            e.bytes / (1 << 20)
+            e.bytes / (1 << 20),
+            tally::after(&e.did)
         ));
     }
     for (p, why) in &ev.kept {
@@ -870,9 +875,10 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
     let data = json!({
         "looked": true,
         "dry_run": plan,
-        "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes, "fate": e.fate.word()})).collect::<Vec<_>>(),
+        "removed": ev.removed.iter().map(|e| tally::row(&e.did, json!({"path": e.path.display().to_string(), "bytes": e.bytes}))).collect::<Vec<_>>(),
         "kept": ev.kept.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
-        "bytes": ev.bytes(),
+        "bytes": ev.tally().held(),
+        "free_bytes": ev.tally().free,
     });
     (text, data)
 }

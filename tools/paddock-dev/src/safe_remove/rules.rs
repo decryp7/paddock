@@ -118,19 +118,37 @@ fn secs(meta: &std::fs::Metadata) -> u64 {
         .map_or(u64::MAX, |t| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
+/// Why the age of a folder is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoAge {
+    /// Something in it cannot be read, and what.
+    Unread(Reason),
+    /// The walk hit its limit.
+    TooLong,
+}
+
+impl From<NoAge> for Reason {
+    fn from(why: NoAge) -> Reason {
+        match why {
+            NoAge::Unread(why) => why,
+            NoAge::TooLong => "looking for the newest file took too long, so its age is not known".into(),
+        }
+    }
+}
+
 /// The newest modification time at or below `dir`, at any depth; links are not followed, and their own
 /// times are not read. The walk ends early at
 /// the first time at or after `enough` (the answer is then "used lately" and that time). A folder or entry that cannot be read, and a
 /// walk that hits its limit, are refusals: what was not looked at may be new.
-pub fn newest_write(dir: &Path, enough: u64) -> Result<u64, Reason> {
+pub fn newest_write(dir: &Path, enough: u64) -> Result<u64, NoAge> {
     newest_write_limited(dir, enough, WALK_LIMIT, WALK_ENTRIES)
 }
 
 /// [`newest_write`] with its limits given.
-pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entries: u64) -> Result<u64, Reason> {
+pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entries: u64) -> Result<u64, NoAge> {
     #[cfg(test)]
     WALKS.with(|w| w.set(w.get() + 1));
-    let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
+    let unread = |p: &Path, e: std::io::Error| NoAge::Unread(format!("{} cannot be read ({e}), so its age is not known", p.display()));
     let deadline = Instant::now() + limit;
     let mut newest = secs(&std::fs::symlink_metadata(dir).map_err(|e| unread(dir, e))?);
     // A file or a link is its own newest write: nothing below it is looked at.
@@ -146,7 +164,7 @@ pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entrie
             let entry = entry.map_err(|e| unread(&d, e))?;
             seen += 1;
             if seen > max_entries || (seen.is_multiple_of(512) && Instant::now() >= deadline) {
-                return Err("looking for the newest file took too long, so its age is not known".into());
+                return Err(NoAge::TooLong);
             }
             let meta = entry.metadata().map_err(|e| unread(&entry.path(), e))?;
             // A link's own time is not read: making or retargeting one writes the folder that holds it, which is.
@@ -193,8 +211,8 @@ pub fn last_mark(dir: &Path) -> Result<u64, Reason> {
 }
 
 /// The last sign of life of the worktree at `dir`: [`last_mark`] and the newest file at any depth. `enough` as in [`newest_write`].
-pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Reason> {
-    let newest = last_mark(dir)?;
+pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, NoAge> {
+    let newest = last_mark(dir).map_err(NoAge::Unread)?;
     if newest >= enough {
         return Ok(newest);
     }
@@ -230,7 +248,7 @@ mod tests {
         std::fs::create_dir_all(d.path().join("a/b")).unwrap();
         std::fs::write(d.path().join("a/b/f"), "x").unwrap();
         let limited = newest_write_limited(d.path(), u64::MAX, WALK_LIMIT, 1);
-        assert!(limited.as_ref().is_err_and(|e| e.contains("too long")), "{limited:?}");
+        assert!(limited == Err(NoAge::TooLong), "{limited:?}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -241,7 +259,7 @@ mod tests {
             std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
             let unread = newest_write(d.path(), u64::MAX);
             std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert!(unread.as_ref().is_err_and(|e| e.contains("cannot be read")), "{unread:?}");
+            assert!(matches!(unread, Err(NoAge::Unread(_))), "{unread:?}");
         }
     }
 }

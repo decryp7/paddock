@@ -58,6 +58,9 @@ pub struct CommonArgs {
     /// reach the repository it happens to stand in (25 December 2026: unit tests took seven worktrees of the real one).
     #[arg(skip)]
     pub started_in: Option<PathBuf>,
+    /// A person reads the names in a terminal, so the week of what is shown begins; given by [`super::command`] alone.
+    #[arg(skip)]
+    pub told: bool,
 }
 
 /// Resolved settings.

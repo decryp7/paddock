@@ -55,6 +55,25 @@ fn the_week_starts_only_when_a_person_saw_the_name() {
     }
 }
 
+/// The first heavy step of a command says how much waits that nobody was shown, from the notes alone; nothing once it was shown.
+#[test]
+fn a_heavy_step_names_what_nobody_was_shown_yet() {
+    let fx = Fixture::new();
+    let homes = [fx.wt.join(".paddock-set-aside")];
+    assert_eq!(paddock_dev::disk::aside::unseen(&homes), None, "nothing is set aside");
+    let w = pushed(&fx);
+    let item = dropped(&fx, &w);
+    let line = paddock_dev::disk::aside::unseen(&homes).unwrap_or_default();
+    assert!(
+        line.contains("1 thing(s)") && line.contains("1 of them not shown") && line.contains("./dev disk aside"),
+        "{line}"
+    );
+    assert!(!line.contains("not measured"), "the drop wrote its size down: {line}");
+    in_a_terminal(&fx, &["aside"]);
+    assert!(named(&item));
+    assert_eq!(paddock_dev::disk::aside::unseen(&homes), None);
+}
+
 /// `disk temp` has no reader on a runner: what it sets aside there waits, and it says who starts the week.
 #[test]
 fn the_temp_sweep_of_a_runner_starts_no_week() {

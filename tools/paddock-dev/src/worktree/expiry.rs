@@ -108,11 +108,10 @@ fn lock_life_from(w: &WorktreeInfo, now: u64, walk: bool) -> Option<Life> {
         }
         let dir = std::path::Path::new(&w.path);
         let used = if walk {
-            crate::safe_remove::rules::last_sign(dir, since + 1)
+            crate::safe_remove::rules::last_sign(dir, since + 1).ok()?
         } else {
-            crate::safe_remove::rules::last_mark(dir)
-        }
-        .ok()?;
+            crate::safe_remove::rules::last_mark(dir).ok()?
+        };
         Some(now.saturating_sub(used.max(made.unwrap_or(0))))
     };
     Some(life(note.as_ref(), &idle, &ProcessId::presence))

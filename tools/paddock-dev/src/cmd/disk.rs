@@ -16,6 +16,9 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     match command {
         // CI annotations (`::warning::`, `::error::`) on standard error and the exit code: like `ci isolation`, no report.
         disk::DiskCommand::Check(a) => Flow::Exit(disk::check::run(&a, &|k| std::env::var(k).ok(), io.out, io.err)),
-        other => Flow::Report(disk::command(other)),
+        other => {
+            let reader = !io.json && std::io::IsTerminal::is_terminal(&std::io::stdout());
+            Flow::Report(disk::command(other, reader))
+        }
     }
 }

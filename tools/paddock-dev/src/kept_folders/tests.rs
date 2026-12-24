@@ -136,7 +136,7 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
     // A plan on Windows does not know what processes use, so it promises nothing.
     let known = if cfg!(windows) { 0 } else { 3 };
     assert_eq!(planned.len(), known, "{planned:?}");
-    assert!(plan.bytes() >= known as u64 * 4096, "{}", plan.bytes());
+    assert!(plan.tally().held() >= known as u64 * 4096, "{:?}", plan.tally());
     assert!(gen_alpha.exists() && top_alpha.exists(), "a plan removes nothing");
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
@@ -147,7 +147,7 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
         done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.contains("no owner record"),
         "{done:?}"
     );
-    assert!(done.bytes() >= 3 * 4096);
+    assert!(done.tally().held() >= 3 * 4096);
     for gone in [&gen_alpha, &top_alpha, &scratch_alpha] {
         assert!(!gone.exists(), "{} should be gone", gone.display());
     }

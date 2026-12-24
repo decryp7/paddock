@@ -68,6 +68,8 @@ pub struct Setup {
     pub notes: Vec<String>,
     /// The dev-targets folder, when it can be derived.
     pub dev_targets: Option<PathBuf>,
+    /// The folder the run started in.
+    pub cwd: PathBuf,
     /// The folder whose disk is judged.
     pub disk_path: PathBuf,
     /// Said beside the disk line when the folder judged is not the one named (the build folder's parent, see [`build_folder_disk`]).
@@ -112,6 +114,7 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
         config: resolved.config,
         notes: resolved.notes,
         dev_targets,
+        cwd: cwd.to_path_buf(),
         disk_path,
         disk_note,
     }
@@ -145,6 +148,7 @@ pub fn ground<'a>(s: &'a Setup) -> folders::RealGround<'a> {
     folders::RealGround {
         env: &s.env,
         dev_targets: s.dev_targets.clone(),
+        started_in: Some(s.cwd.clone()),
         now: crate::worktree::note::now_secs(),
         disk_path: s.disk_path.clone(),
         df: read::df_program(&s.env).to_string(),
@@ -266,8 +270,7 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
                 Ok(k) => kept_lines(&k.into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect::<Vec<_>>()),
                 Err(e) => vec![format!("health: kept build folders: not measured ({e})")],
             };
-            let server = server_line();
-            Ok(report(&o, true, &[kept_text, vec![server]].concat()))
+            Ok(report(&o, true, &[kept_text, vec![server_line()]].concat()))
         }
     }
 }
@@ -374,15 +377,15 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
         let skip = index.as_ref().and_then(|i| schedule::due(now, i).err());
         if let Some(why) = skip {
             eprintln!("health: the disk is at the emergency level; no new prune is started ({why}).");
-        } else if dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
+        } else if !dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
+            eprintln!("health: the disk is at the emergency level; a prune or clean is already running.");
+        } else {
             match start_prune(&s, root) {
                 Ok(pid) => eprintln!(
                     "health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10)."
                 ),
                 Err(e) => eprintln!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
             }
-        } else {
-            eprintln!("health: the disk is at the emergency level; a prune or clean is already running.");
         }
     }
     Some(o)

@@ -2,7 +2,7 @@
 //! there, and clean the untracked files of an earlier user. The lock is an exclusive OS lock ([`paddock_proc::InstanceLock`]): the kernel
 //! drops it when the holder ends, however it ends, so nothing is judged from a pid read earlier (rule 53).
 
-use super::git::{Repo, git_at, key, worktrees, worktrees_aside};
+use super::git::{Repo, WorkState, WorktreeInfo, every_worktree, git_at, is_under, key, worktrees};
 use super::note::{Note, now_secs};
 use super::ops::{self, Agent, Caller};
 use crate::git::GitError;
@@ -123,9 +123,23 @@ pub(crate) fn rename(repo: &Repo, from: &Path, to: &Path) -> Result<(), String> 
     Err(why)
 }
 
-/// Lets go of the branch of the worktree at `path`, so it can be used again, and locks it with `reason`: `git worktree prune` would
-/// forget it once its folder is renamed for the delete. What fails is said; the worktree is set aside all the same.
-pub(crate) fn let_go(repo: &Repo, path: &Path, head: &str, reason: &str) {
+/// The command that brings back what is set aside in `slot`. Git's lock of a worktree says it, so its entry is found wherever the worktree
+/// stands ([`entry_of`]).
+pub(crate) fn way_back(slot: &Path) -> String {
+    format!("`./dev disk back {}`", key(slot))
+}
+
+/// Whether the lock `reason` is [`way_back`]'s for `slot`. By its name, which is never used twice: git writes a path with other letters
+/// than ASCII in its own way.
+fn is_ours(reason: &str, slot: &Path) -> bool {
+    let id = slot.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    reason.contains("disk back") && ["/", "\\"].iter().any(|sep| reason.contains(&format!("{sep}{id}`")))
+}
+
+/// Lets go of the branch of the worktree at `path`, so it can be used again, and locks it: `git worktree prune` would forget it once its
+/// folder is renamed for the delete. What fails is said; the worktree is set aside in `slot` all the same.
+pub(crate) fn let_go(repo: &Repo, path: &Path, slot: &Path, head: &str) {
+    let reason = &format!("set aside: {} brings it back", way_back(slot));
     let detached = git_at(path).text(&["update-ref", "--no-deref", "HEAD", head]);
     for done in [detached.map(|_| ()), lock_anew(repo, path, reason)] {
         if let Err(e) = done {
@@ -144,8 +158,6 @@ fn lock_anew(repo: &Repo, path: &Path, reason: &str) -> Result<(), GitError> {
 /// Gives the worktree at `path`, which came back, a lock of today and its `branch` at `head`. A branch that is gone is made again; one
 /// that moved on or is in use elsewhere stays as it is, and the error says so.
 pub(crate) fn take_up(repo: &Repo, path: &Path, branch: &str, head: &str) -> Result<(), String> {
-    let git = repo.git();
-    let said = |e: GitError| e.stderr.trim().to_string();
     let note = Note {
         role: "coordinator".into(),
         task: "brought-back".into(),
@@ -155,41 +167,107 @@ pub(crate) fn take_up(repo: &Repo, path: &Path, branch: &str, head: &str) -> Res
         by: "dev disk back".into(),
         session: None,
     };
+    // The lock last: until then it says that this way back is not done.
+    let done = branch_back(repo, path, branch, head);
     if let Err(e) = lock_anew(repo, path, &note.render()) {
-        eprintln!("::warning::{} could not be locked: {}", path.display(), said(e));
+        eprintln!("::warning::{} could not be locked: {}", path.display(), e.stderr.trim());
     }
+    done
+}
+
+fn branch_back(repo: &Repo, path: &Path, branch: &str, head: &str) -> Result<(), String> {
+    let git = repo.git();
+    let said = |e: GitError| e.stderr.trim().to_string();
     if branch.is_empty() {
         return Ok(());
     }
-    let full = format!("refs/heads/{branch}");
-    if worktrees(repo).map_err(said)?.iter().any(|w| w.branch.as_deref() == Some(branch)) {
-        return Err("another worktree uses it".into());
+    let list = worktrees(repo).map_err(said)?;
+    let me = key(path);
+    let (mine, others): (Vec<_>, Vec<_>) = list.iter().partition(|w| key(Path::new(&w.path)) == me);
+    let here = mine.first().ok_or("git does not list it as a worktree")?;
+    match here.branch.as_deref() {
+        // Letting go of it had failed, so it has it still; the branch itself may be gone.
+        Some(b) if b == branch => {}
+        Some(b) => return Err(format!("somebody put it on the branch {b} meanwhile, and there it stays")),
+        None if here.head != head => {
+            return Err(format!(
+                "somebody committed in it meanwhile, so it stays at {}, which no branch has: `git switch -c <name>` gives it one",
+                here.head
+            ));
+        }
+        None => {}
     }
+    let without = |why: String| format!("it stands without its branch {branch}: {why}");
+    if others.iter().any(|w| w.branch.as_deref() == Some(branch)) {
+        return Err(without("another worktree uses it".into()));
+    }
+    let full = format!("refs/heads/{branch}");
     let at = git.text(&["for-each-ref", "--format=%(objectname)", &full]).map_err(said)?;
     if at.trim().is_empty() {
         // The zeros: only while there is still none of that name.
         git.text(&["update-ref", &full, head, &"0".repeat(head.len())]).map_err(said)?;
     } else if at.trim() != head {
-        return Err(format!("it moved on to {}", at.trim()));
+        return Err(without(format!("it moved on to {}", at.trim())));
     }
     git_at(path).text(&["symbolic-ref", "HEAD", &full]).map(|_| ()).map_err(said)
 }
 
-/// Takes git's entry of the worktree that stood at `path` and is deleted. None is there: nothing to do.
-pub(crate) fn forget(repo: &Repo, path: &Path) -> Result<(), String> {
-    let said = |e: GitError| format!("git keeps its entry of the worktree: {}", e.stderr.trim());
-    let k = key(path);
-    if path.symlink_metadata().is_ok() {
-        return Err(format!("{k} is still there"));
+/// Git's entry of the worktree that was set aside in `slot`, wherever the worktree stands now: it lies there, or its lock names it.
+pub(crate) fn entry_of(repo: &Repo, slot: &Path) -> Result<Option<WorktreeInfo>, String> {
+    let list = every_worktree(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
+    let k = key(slot);
+    let ours = |w: &WorktreeInfo| is_under(&key(Path::new(&w.path)), &k) || w.locked.as_deref().is_some_and(|why| is_ours(why, slot));
+    Ok(list.into_iter().find(ours))
+}
+
+/// Git's entry of the worktree that was set aside in `slot` with the commit `head`, when nobody worked in it since: its files are at
+/// `at`. `None`: git lists it no more. Whatever is changed, or cannot be told, is an error.
+pub(crate) fn untouched(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Result<Option<WorktreeInfo>, String> {
+    let Some(entry) = entry_of(repo, slot)? else { return Ok(None) };
+    let keep = |why: String| format!("{why}; {} brings it back", way_back(slot));
+    if !is_under(&key(Path::new(&entry.path)), &key(slot)) {
+        return Err(format!("git lists it at {}, so it was moved there", entry.path));
     }
-    if !worktrees_aside(repo).map_err(said)?.iter().any(|w| key(Path::new(&w.path)) == k) {
-        return Ok(());
+    if entry.head != head {
+        let on = entry.branch.map_or_else(String::new, |b| format!(", on the branch {b}"));
+        return Err(keep(format!("somebody worked in it: it is at the commit {} now{on}", entry.head)));
     }
-    // conformance: scoped-cleanup — git's entry of one worktree this tool set aside, whose folder is gone (both asked right above).
-    repo.git()
-        .text(&["worktree", "remove", "--force", "--force", &k])
-        .map(|_| ())
-        .map_err(said)
+    let state = WorkState::files_moved(at).map_err(|e| keep(format!("git could not say whether something in it is changed ({e})")))?;
+    let changed = state.uncommitted();
+    if !changed.is_empty() {
+        return Err(keep(format!("somebody worked in it: it has uncommitted changes ({changed})")));
+    }
+    Ok(Some(entry))
+}
+
+/// THE end of a worktree: git lets go of the one that was set aside in `slot`, whose files are at `at` and go next. Every delete of one
+/// comes through here, and [`untouched`] is asked here. Without `--force`, so a lock of somebody else keeps it too. None is listed:
+/// nothing to do.
+pub(crate) fn forget(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Result<(), String> {
+    let gone = |why: String| match entry_of(repo, slot) {
+        // Somebody else ends it at the same time.
+        Ok(None) => Ok(()),
+        _ => Err(why),
+    };
+    let entry = match untouched(repo, slot, at, head) {
+        Ok(None) => return Ok(()),
+        Ok(Some(entry)) => entry,
+        Err(why) => return gone(why),
+    };
+    if entry.locked.as_deref().is_some_and(|why| !is_ours(why, slot)) {
+        return Err(format!("somebody locked it: {}", entry.locked.unwrap_or_default()));
+    }
+    let _ = repo.git().text(&["worktree", "unlock", &entry.path]);
+    // conformance: scoped-cleanup — git's entry of one worktree this tool set aside, whose folder has another name by now.
+    match repo.git().text(&["worktree", "remove", &entry.path]) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            if let Some(why) = &entry.locked {
+                let _ = lock_anew(repo, Path::new(&entry.path), why);
+            }
+            gone(format!("git keeps its entry of the worktree: {}", e.stderr.trim()))
+        }
+    }
 }
 
 #[cfg(test)]

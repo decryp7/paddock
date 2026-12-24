@@ -282,6 +282,11 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         }
         _ => {}
     }
+    if let Some(root_of) = s.roots.first()
+        && let Some(line) = super::aside::unseen(&super::aside::homes_near(root_of, Some(root), &get))
+    {
+        eprintln!("{line}");
+    }
     outcome
 }
 

@@ -104,9 +104,14 @@ pub fn worktrees(repo: &Repo) -> Result<Vec<WorktreeInfo>, GitError> {
     Ok(parse_worktrees(&repo.git().text(&["worktree", "list", "--porcelain"])?))
 }
 
+/// Every worktree git lists, also those that are set aside.
+pub fn every_worktree(repo: &Repo) -> Result<Vec<WorktreeInfo>, GitError> {
+    Ok(parse_all(&repo.git().text(&["worktree", "list", "--porcelain"])?))
+}
+
 /// The worktrees that are set aside, which no other list has ([`crate::safe_remove::aside`]).
 pub fn worktrees_aside(repo: &Repo) -> Result<Vec<WorktreeInfo>, GitError> {
-    let mut all = parse_all(&repo.git().text(&["worktree", "list", "--porcelain"])?);
+    let mut all = every_worktree(repo)?;
     all.retain(|w| is_aside(&w.path));
     Ok(all)
 }
@@ -195,10 +200,30 @@ impl WorkState {
 
     /// Only the files that are in no commit, with one git call. The owner record is ours and does not count.
     pub fn files(dir: &Path) -> Result<WorkState, GitError> {
+        WorkState::files_with(dir, &[])
+    }
+
+    /// [`WorkState::files`] of a worktree whose folder was renamed: git is told where its own files are and writes nothing. Left to
+    /// itself it would note the new name as the worktree's place.
+    pub fn files_moved(dir: &Path) -> Result<WorkState, GitError> {
+        let unread = |why: String| GitError {
+            args: format!("the .git file of {}", dir.display()),
+            stderr: why,
+        };
+        let file = std::fs::read_to_string(dir.join(".git")).map_err(|e| unread(e.to_string()))?;
+        let own = file
+            .trim()
+            .strip_prefix("gitdir:")
+            .ok_or_else(|| unread("it names no git folder".into()))?;
+        let own = format!("--git-dir={}", dir.join(own.trim()).display());
+        WorkState::files_with(dir, &["--no-optional-locks", &own, "--work-tree=."])
+    }
+
+    fn files_with(dir: &Path, before: &[&str]) -> Result<WorkState, GitError> {
         let mut s = WorkState::default();
         let not_the_record = format!(":(exclude){}", crate::disk::record::FILE);
         let args = ["status", "--porcelain", "--untracked-files=normal", "--", ".", &not_the_record];
-        for line in git_at(dir).text(&args)?.lines() {
+        for line in git_at(dir).text(&[before, &args].concat())?.lines() {
             let b = line.as_bytes();
             if b.len() < 2 {
                 // skip-ok: `git status --porcelain` v1 never prints a line under 4 bytes; only a blank line could be shorter.

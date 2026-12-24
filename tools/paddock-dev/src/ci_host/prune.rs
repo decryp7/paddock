@@ -376,7 +376,7 @@ pub fn run_agent(env: &HashMap<String, String>, a: &AgentArgs, out: &mut dyn Wri
         if a.remove
             && !keep
             && refused.is_none()
-            && let Err(e) = safe_remove::remove_kind(&kind, &dir, &[], &seen)
+            && let Err(e) = safe_remove::remove_kind(&kind, &dir, &[], &seen).and_then(safe_remove::Removed::whole)
         {
             let _ = writeln!(err, "::warning::prune-agent-builds: could not remove {}: {e}", dir.display());
             code = 1;
