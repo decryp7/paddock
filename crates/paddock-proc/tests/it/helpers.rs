@@ -221,6 +221,15 @@ impl Server {
         args: impl IntoIterator<Item = S>,
     ) -> std::process::Command {
         let mut c = command(&self.bin);
+        // Nothing of the machine's own cache settings (a remote cache, a prefix, a base folder) reaches this server: a hit there would
+        // serve the compile without running it.
+        for (name, _) in
+            std::env::vars_os().filter_map(|(k, v)| k.into_string().ok().map(|k| (k, v)))
+        {
+            if name.starts_with("SCCACHE_") || name == "RUSTC_WRAPPER" {
+                c.env_remove(name);
+            }
+        }
         c.args(args)
             .env("SCCACHE_DIR", self.scratch.work().join("cache"))
             .env("SCCACHE_SERVER_PORT", self.port.to_string())
