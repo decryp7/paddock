@@ -138,19 +138,19 @@ jobs:
         env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Slow, MODEL_DEPTH: '5' }
         run: |
           ../dev ci test-results keep --in ../apps/dyno/target --label dyno
-          ../dev ci step --name "paddock-service crash model (Mac/Slow)" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+          ../dev ci step --name "paddock-service crash model, Mac Slow" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
       - name: paddock-service crash model, depth 5 (Mac/Late)
         working-directory: crates
         env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Late, MODEL_DEPTH: '5' }
         run: |
           ../dev ci test-results keep --label mac-slow
-          ../dev ci step --name "paddock-service crash model (Mac/Late)" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+          ../dev ci step --name "paddock-service crash model, Mac Late" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
       - name: paddock-service crash model, depth 5 (Linux/Fast)
         working-directory: crates
         env: { MODEL_DEEP: '1', MODEL_CONFIG: Linux/Fast, MODEL_DEPTH: '5' }
         run: |
           ../dev ci test-results keep --label mac-late
-          ../dev ci step --name "paddock-service crash model (Linux/Fast)" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+          ../dev ci step --name "paddock-service crash model, Linux Fast" --kind test -- cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
 
       # The programs of the steps above, for `./dev runs log --program`: the last step, always.
       - uses: ./.gitea/actions/job-record
