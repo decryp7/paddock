@@ -37,7 +37,7 @@ key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
-eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown, nothing was used for 7 days (the lock made, a commit or checkout, a file at any depth), AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force. `worktree claim` writes the claiming session into the note, so a claim after a restart makes the owner alive again; a landing slot, and the landing's own checkout (owner coordinator:land), are kept by design"
+eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown, nothing was used for 7 days (the lock made, a commit or checkout, a file at any depth), AND its HEAD is on a remote, it is clean, no stash names its branch and no process is inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first. What goes is set aside for a week with its branch's name (entry set-aside), its `target` and `node_modules` are deleted at once. `worktree claim` writes the claiming session into the note, so a claim after a restart makes the owner alive again; a landing slot, and the landing's own checkout (owner coordinator:land), are kept by design"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
@@ -49,7 +49,7 @@ key = "the worktree: its folder name and a hash of its resolved path (kept_folde
 lock = "cargo's own build lock for one build; one worktree runs its generators one at a time through throttle's heavy slot"
 owner = "dev:gen-check (owner record kind build, link = the worktree)"
 cap = "none of its own (decision 804 of 2026-12-19 replaced the 200 GiB of decision 380): ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85%, these folders included"
-eviction = "./dev worktree drop and clean remove it through the owner record; ./dev disk clean finds it once the worktree is gone (container gen-check), one without a record after 7 days as an orphan; ./dev health check at 85% takes the least recently used first, never one in use"
+eviction = "./dev worktree drop and clean remove it through the owner record; ./dev disk clean takes it after 7 days without a write when nobody holds the worktree, like the worktree's own `target` (its row in safe_remove/rules.rs), at once when the worktree is gone, and one without a record after 7 days as an orphan; ./dev health check at 85% takes the least recently used first, never one in use"
 per_worktree = true
 sites = ["tools/paddock-dev/src/generators/run.rs"]
 
@@ -97,7 +97,7 @@ key = "the worktree: the folder is inside that worktree's own git dir (<common d
 lock = "ready.lock, a kernel file lock (File::try_lock) held for a whole ready run and waited for at most 60 minutes, never while holding a cache's per-key lock (ER-43); a stamp is written only under it"
 owner = "./dev worktree ready (prerequisites/mod.rs)"
 cap = "one hash line per prerequisite (a few hundred bytes in all) and an empty lock file"
-eviction = "git removes the folder with the worktree's git dir (`git worktree remove`, which `./dev worktree drop` and `clean` run); no owner record is needed because nothing is kept outside that git dir"
+eviction = "git removes the folder with the worktree's git dir, a week after `./dev worktree drop` or `clean` set the worktree aside; no owner record is needed because nothing is kept outside that git dir"
 per_worktree = false
 sites = ["tools/paddock-dev/src/prerequisites/mod.rs"]
 
@@ -327,24 +327,35 @@ sites = ["tools/paddock-dev/src/disk/self_clean.rs"]
 
 [[entry]]
 id = "health-prune-schedule"
-path = "<dev-targets>/health-prune-last.log (the last scheduled prune's own log), the `last_health_prune_started` row of <dev-targets>/.paddock-disk.sqlite, and the `<name>.removing-<pid>` folder a kept build folder is renamed to while it is deleted (a leftover after an error keeps its owner record)"
+path = "<dev-targets>/health-prune-last.log (the last scheduled prune's own log), the `last_health_prune_started` row of <dev-targets>/.paddock-disk.sqlite"
 shared_by = "every `./dev` process on the machine (the first heavy step at 85% disk may start the prune, from its own worktree); one runs at a time"
 key = "none needed: one prune per machine; the folder is derived from the worktree configuration in the folder the step runs in (`git config paddock.worktreeRoot`), never named (ER-62)"
 lock = "the disk clean's own lock (`disk-clean-lock`, wait_lock), taken by the prune for its whole run; a second prune or a clean exits at once"
-owner = "./dev health check --scheduled (env_health/mod.rs, env_health/schedule.rs); the set-aside folder is made and deleted by safe_remove.rs (Kind::KeptBuild)"
-cap = "the log is one file, overwritten by the next prune; the stamp is one row; at most one set-aside folder per prune"
-eviction = "the log is overwritten; the stamp is a row of the index, which `disk scan` rebuilds; a set-aside leftover is a build folder with its record, found and removed by `./dev health check` and `./dev disk clean`"
+owner = "./dev health check --scheduled (env_health/mod.rs, env_health/schedule.rs)"
+cap = "the log is one file, overwritten by the next prune; the stamp is one row"
+eviction = "the log is overwritten; the stamp is a row of the index, which `disk scan` rebuilds"
 sites = ["tools/paddock-dev/src/env_health/mod.rs"]
+
+[[entry]]
+id = "set-aside"
+path = "<parent of what was removed>/.paddock-set-aside/<name>-<n>/ (the thing under its old name, note.toml beside it; `.going` while it is deleted): in the dev-targets folder, its containers (wt, gen-check, tt, scratch), the temp folder, and beside a worktree that stands elsewhere"
+shared_by = "every removal on the machine (`disk clean`, `disk temp`, `worktree drop` and `clean`, the health prune); beside the thing, so it is a rename on one disk"
+key = "the thing's own name and a number; the note says where it stood, when it was set aside, when it was first named to a person, and of a worktree its repository, branch and commit"
+lock = "`.lock` in the folder (paddock_proc::InstanceLock), held for a rename there, a rename back and the rename to `.going`, waited for at most 30 seconds"
+owner = "tools/paddock-dev/src/safe_remove/aside.rs; `./dev disk aside` names what is there, `./dev disk back <name>` brings one back"
+cap = "no size limit: only what may hold somebody's work waits here, never what cargo or npm makes again; ./dev health says how much waits, until when, and the biggest at 70% and 85% disk, and never shortens the week"
+eviction = "`./dev disk clean --apply` (the scheduled one too) and `./dev disk temp --apply` delete a thing 7 days after it was first named by `./dev disk aside` or a clean a person started, when nothing in it was written since and no process uses it; a delete that stopped goes on at the next clean"
+sites = []
 
 [[entry]]
 id = "orphan-build-outputs"
 path = "<dev-targets>/<folder with no owner record> and <dev-targets>/gen-check/<name>-<8 hex digits> with none (cargo or node build outputs of a worktree or job that is gone)"
 shared_by = "nobody known: no owner record says whose it is"
 key = "none (that is why it is an orphan)"
-lock = "none: removed only after the orphan row of `safe_remove/rules.rs` is asked afresh right before (7 days at any depth, no current folder or open file of a process, no unsaved git work inside)"
+lock = "none: removed only after the orphan row of `safe_remove/rules.rs` is asked afresh right before (7 days at any depth, no current folder or open file of a process, no git repository inside)"
 owner = "./dev disk clean (user decision 168, 2026-11-29), started by the machine itself: the first heavy `./dev` step of a process starts it detached when the last clean is 7+ days old or the dev disk is above 70% (disk/self_clean.rs; user decision 2026-11-29, ER-62: no CI job and no machine path in CI)"
 cap = "the disk stays under 70% used (ER-24); `disk clean --apply` says so and names the next step when it does not"
-eviction = "an unrecorded direct child of a root, or of its gen-check with the name of a worktree's key, with cargo's mark at its top (.rustc_info.json, CACHEDIR.TAG; under a worktree's key also one folder down, when only folders lie at the top), nothing written in it for 7 days and not open in any process; never git repositories or worktrees, CI slots, runners, sccache, VMs, Docker or the caches in this register (disk/orphan.rs PROTECTED); not measured (lsof unreadable) keeps it; a folder named by a worktree's key is asked the same row when that worktree goes"
+eviction = "an unrecorded direct child of a root, or of its gen-check with the name of a worktree's key, that holds only what cargo or npm makes again (the closed list of safe_remove/made_again.rs), nothing written in it for 7 days and not open in any process; never git repositories or worktrees, CI slots, runners, sccache, VMs, Docker or the caches in this register (disk/orphan.rs PROTECTED); not measured (lsof unreadable) keeps it; a folder named by a worktree's key is asked the same row when that worktree goes"
 sites = []
 
 [[entry]]

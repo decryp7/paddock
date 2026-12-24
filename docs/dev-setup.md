@@ -117,19 +117,28 @@ The newer code keeps its own start under `scheduled_clean_started`. A clean star
 A linked worktree that is pushed but not merged waits until nothing in it, at any depth, was written for 7 days; a merged one, and one its
 landing or its own agent names, does not wait.
 
-Beside merged and pushed folders with an owner record, a clean removes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
+**Only what cargo and npm make again is deleted at once.** Everything else a clean, `worktree drop` or `disk temp` takes away is set aside:
+renamed into `.paddock-set-aside` beside it.
+
+- `./dev disk aside` names what waits there, with its size and its last day.
+- `./dev disk back <name>` brings one back: a worktree with its files, its branch and a new lock note, any other folder as it was. After
+  that a worktree is left alone for a week; another folder for 48 hours, then the rules below hold for it again.
+- A clean deletes it 7 days after a person was told of it: by `./dev disk aside`, or by a clean started by hand. A clean that starts by
+  itself deletes what is due but tells nobody, so it starts no week. A full disk does not shorten the week: `./dev health` names how much
+  waits and the biggest, and you decide.
+
+Beside merged and pushed folders with an owner record, a clean takes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
 linked worktree nothing has written in for 7 days, where git ignores them and tracks nothing in them, and no live lock, lane or process holds
-the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git
-repositories they hold. The newest file at any depth counts, and a claim keeps a worktree's build output. What each class of folder is asked
-before it goes is one table (`tools/paddock-dev/src/safe_remove/rules.rs`); an unknown answer keeps the folder. A dry run (the default) names
-each of them. A build folder without an owner record waits 7 days as well, also the one a dropped worktree leaves and one in `gen-check` that is named by a worktree's key.
+the worktree; its `gen-check` folder by the same rule; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days
+without a write, whatever git repositories they hold. In any other folder a git repository keeps it: the clean names it, and a person deletes
+it by hand. The newest file at any depth counts, and a claim keeps a worktree's build output. What each class of folder is asked before it goes
+is one table (`tools/paddock-dev/src/safe_remove/rules.rs`); an unknown answer keeps the folder. A dry run (the default) names each of them. A
+build folder without an owner record waits 7 days as well, also the one a dropped worktree leaves and one in `gen-check` that is named by a
+worktree's key.
 
-A line `failed` names a folder that is partly removed, with what is left and the next step. When git stopped half way through a worktree, git
-no longer lists it: every later clean says `git lists none there` until a person has looked into the folder and deleted it.
-
-Some answers keep every folder, and the clean says so. When the last clean was over 30 days ago the clock may have jumped ahead, so a clean
-removes nothing until a day later. While another person is logged in, their programs cannot be looked at, so what they use is not known. A
-folder that cannot be listed (`not read:`) may be on a disk that is away: mount it.
+Some answers keep every folder, and the clean says so. While another person is logged in, their programs cannot be looked at, so what they
+use is not known. A folder that cannot be listed (`not read:`) may be on a disk that is away: mount it. On Windows nothing says what other
+programs use; there the rename itself answers, because the system refuses it while a file in the folder is open.
 
 After a restart of the machine every lock note names a session that is gone. That frees nothing until a worktree was unused for 7 days.
 Claim each worktree still in use again
