@@ -15,6 +15,7 @@
 
 #[cfg(unix)]
 mod as_left;
+pub mod coverage;
 #[cfg(unix)]
 mod helper;
 pub mod install;

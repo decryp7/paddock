@@ -26,6 +26,33 @@ fn dev(cwd: &Path, dev_targets: &Path, args: &[&str]) -> (i32, String, String) {
     (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
 }
 
+/// The view of what runs says which typed commands it cannot show, so nobody takes one that is missing there for one that never ran.
+#[test]
+fn the_view_says_which_typed_commands_are_not_on_record() {
+    let d = tempfile::tempdir().unwrap();
+    let (dt, fronts, others) = (d.path().join("dt"), d.path().join("fronts"), d.path().join("others"));
+    tool(&others, "cargo");
+    tool(&others, "npm");
+    let (code, _, err) = dev(d.path(), &dt, &["run", "front", "install", fronts.to_str().unwrap(), "cargo"]);
+    assert_eq!(code, 0, "{err}");
+    let said = |path: &[&Path]| {
+        let out = crate::dev_bin::command()
+            .args(["runs", "watch", "--once", "--no-ci"])
+            .current_dir(d.path())
+            .env("PADDOCK_DEV_TARGETS", &dt)
+            .env("DEVKIT_RECORD", "1")
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let both = said(&[&fronts, &others]);
+    assert!(both.contains("typed commands on record: cargo\n"), "{both}");
+    assert!(both.contains("not on record, also when a script starts them: npm"), "{both}");
+    let none = said(&[&others, &fronts]);
+    assert!(none.contains("Next: `./dev run front install <folder>`"), "{none}");
+}
+
 /// The options stand before `--`, the command behind it is not read, not even an option this tool knows; its exit code is the tool's, and what
 /// `run` keeps lies in the dev-targets folder.
 #[test]

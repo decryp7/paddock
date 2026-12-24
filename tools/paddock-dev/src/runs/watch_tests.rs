@@ -5,6 +5,7 @@ use super::watch::{CiRun, Landing, Local, View, Watcher, ci, landing, stamp};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
 use paddock_run::capture::{Keep, RunEnd, RunLog, Stream, record_of};
+use paddock_run::front::coverage::Coverage;
 use paddock_run::launch::{self, By, LocalFacts, Record, Step};
 use paddock_run::mask::Secrets;
 use paddock_run::programs::About;
@@ -116,8 +117,7 @@ fn a_local_step_that_is_not_recorded_is_said_to_be_not_measured() {
     );
     let view = View {
         local: Watcher::default().look(dir.path()),
-        landing: Ok(None),
-        ci: None,
+        ..View::default()
     };
     let lines = view.text(START).join("\n");
     assert!(lines.contains("not measured: a step is not recorded: cargo: no thread"), "{lines}");
@@ -229,6 +229,12 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     };
     let view = View {
         local: Ok(vec![local]),
+        typed: Some(Coverage {
+            records: true,
+            fronted: vec!["cargo".into()],
+            bare: vec!["git".into()],
+            gaps: Ok((1, Some("the disk is full".into()))),
+        }),
         landing: Ok(Some(Landing {
             id: "land-1".into(),
             steps: vec![("wait".into(), "x".into(), START)],
@@ -242,6 +248,9 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         "    said 4.0s ago: Compiling x",
         "  other programs, cores: browser 1.3",
         "  other programs, memory: browser 3.0 GiB",
+        "typed commands on record: cargo",
+        "  not on record, also when a script starts them: git",
+        "  missing since yesterday: 1 that should be on record; the last: the disk is full",
         "landing land-1",
         "  wait (x) for 3m00s",
         "CI, asked 10.0s ago, running: 2",
@@ -253,6 +262,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     assert_eq!(view.text(START + 180_000_000), want);
     let none = View {
         local: Err("x cannot be read".into()),
+        typed: None,
         landing: Err("land-1 may run".into()),
         ci: Some((START, Err("away".into()))),
     };
@@ -264,6 +274,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
             "CI: not measured: away"
         ]
     );
+    assert_eq!(view.json()["typed"]["notRecorded"][0], "git");
     assert_eq!(view.json()["ci"]["runs"][1]["jobs"][2]["step"], "Tests");
     assert_eq!(stamp("20261223T100000.000Z"), Some(START));
 }
@@ -289,8 +300,7 @@ fn a_local_record_that_cannot_be_read_is_said_to_be_not_measured() {
     assert!(again.contains("not measured"), "{again}");
     let view = View {
         local: Watcher::default().look(dir.path()),
-        landing: Ok(None),
-        ci: None,
+        ..View::default()
     };
     let lines = view.text(START).join("\n");
     assert!(lines.contains("not measured: programs-1-1-1.clef cannot be read"), "{lines}");
