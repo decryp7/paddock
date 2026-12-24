@@ -913,9 +913,13 @@ fn an_unguarded_step_that_keeps_starting_programs_is_ended_whole() {
 /// A child whose start time couldn't be read at its start has no identity to compare. It isn't reaped, so its number is still its own, and
 /// that its start can be read by now makes it no stranger.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a held child of this test, ended below; it needs a group of its own"
+)]
 fn an_unreaped_group_without_an_identity_is_ended_and_says_so() {
     let mut cmd = crate::command("/bin/sh");
-    std::os::unix::process::CommandExt::process_group(cmd.args(["-c", "sleep 60 & wait"]), 0);
+    cmd.args(["-c", "sleep 60 & wait"]).process_group(0);
     let mut leader = cmd.spawn().unwrap();
     let id = ProcessId::of(leader.id()).unwrap();
     let helper =

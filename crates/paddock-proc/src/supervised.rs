@@ -691,9 +691,11 @@ impl Supervised {
                     // A guarded child does not lead its group: its group is ended through the keeper (round 4, P2-3).
                     #[cfg(unix)]
                     let guarded = self.guard.as_ref().map(|g| g.end_group());
+                    #[cfg(unix)]
+                    let ended = guarded.unwrap_or_else(|| tree::end_unreaped_group(self.pid));
                     #[cfg(not(unix))]
-                    let guarded = None;
-                    left = guarded.unwrap_or_else(|| tree::end_unreaped_group(self.pid));
+                    let ended = tree::end_unreaped_group(self.pid);
+                    left = ended;
                 }
                 None => {
                     left = Leftover::NotKnown(format!(
