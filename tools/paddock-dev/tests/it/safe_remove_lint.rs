@@ -20,7 +20,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "tools/paddock-dev/src/worktree/pool.rs",
-        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean`, `release_expired` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
+        "the one `git worktree remove` of a linked worktree, under the lane or slot lock; only safe_remove calls it, after its questions",
     ),
     (
         "tools/paddock-dev/src/release_isolation/fixture.rs",
@@ -221,4 +221,111 @@ fn the_kept_folder_lint_sees_a_remover_and_ignores_the_rest() {
         ),
     ];
     assert_eq!(kept_folder_removers(&sources), ["tools/paddock-dev/src/x.rs"]);
+}
+
+/// The four kinds of folder that may hold work (a worktree, a run's temp folder, agent scratch, a build output) are removed only
+/// through `safe_remove::remove_kind`, which asks its rule table. The lighter `remove_under` and `remove_in_mount` ask one thing (the
+/// root), so every production file that calls one is listed here with what it removes, none of the four. The list only shrinks
+/// (ER-41).
+const LIGHTER_CALLERS: &[(&str, &str)] = &[
+    ("tools/paddock-dev/src/audit/mod.rs", "the audit's own work folder"),
+    ("tools/paddock-dev/src/ci_cargo_downloads.rs", "cargo download caches on a runner"),
+    ("tools/paddock-dev/src/ci_dev_tool_store.rs", "the dev tool store's entries"),
+    ("tools/paddock-dev/src/ci_host/cleanup.rs", "a CI job's host clean-up"),
+    (
+        "tools/paddock-dev/src/ci_host/host_tools.rs",
+        "the host tool installer's work folder",
+    ),
+    ("tools/paddock-dev/src/ci_host/kept_clone.rs", "the runner's kept clone"),
+    ("tools/paddock-dev/src/ci_host/node_caches.rs", "a job's node caches and links"),
+    ("tools/paddock-dev/src/ci_host/prune.rs", "the runner's kept folders and installers"),
+    ("tools/paddock-dev/src/ci_host/stable_workspace.rs", "the runner's stable workspace"),
+    ("tools/paddock-dev/src/ci_setup_rust.rs", "the toolchain mount on a runner"),
+    ("tools/paddock-dev/src/deps_cache.rs", "entries of the shared npm cache"),
+    ("tools/paddock-dev/src/disk/temp.rs", "the declared leftovers in the OS temp folder"),
+    (
+        "tools/paddock-dev/src/env_health/folders.rs",
+        "kept build folders, after their own judgement (`in_use`)",
+    ),
+    (
+        "tools/paddock-dev/src/heavy_install.rs",
+        "a tool install's work folder and old installs",
+    ),
+    ("tools/paddock-dev/src/mutants_gate.rs", "the mutation run's scratch"),
+    ("tools/paddock-dev/src/pre_push/exec.rs", "old push log folders"),
+    (
+        "tools/paddock-dev/src/pre_push/kept.rs",
+        "incremental caches of the gate's kept build folders",
+    ),
+];
+
+/// The production files among `sources` that call the lighter removal (the guard itself aside).
+fn lighter_callers(sources: &[(String, String)]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|(rel, _)| !rel.ends_with("tests.rs") && !rel.contains("/tests/") && !rel.ends_with("safe_remove/guard.rs"))
+        .filter(|(_, text)| {
+            let production = paddock_dev::check::lex::rust::production_lines(text).join("\n");
+            production.contains("remove_under(") || production.contains("remove_in_mount(")
+        })
+        .map(|(rel, _)| rel.clone())
+        .collect()
+}
+
+fn sources() -> Vec<(String, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    rust_files(&repo, &repo.join("tools/paddock-dev/src"), &mut files);
+    assert!(files.len() > 30, "the scan found only {} files: wrong root?", files.len());
+    files
+        .iter()
+        .map(|f| {
+            (
+                paddock_testkit::path::text(f.strip_prefix(&repo).unwrap()),
+                std::fs::read_to_string(f).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_lighter_removal_is_called_only_by_the_listed_files() {
+    let found = lighter_callers(&sources());
+    let unlisted: Vec<_> = found.iter().filter(|f| !LIGHTER_CALLERS.iter().any(|(a, _)| a == f)).collect();
+    assert!(
+        unlisted.is_empty(),
+        "these files remove with `remove_under`, which asks only for the root: {unlisted:?}. A worktree, a run temp folder, agent scratch or a build output goes through `safe_remove::remove_kind`."
+    );
+    let stale: Vec<_> = LIGHTER_CALLERS
+        .iter()
+        .filter(|(a, _)| !found.iter().any(|f| f == a))
+        .map(|(a, _)| *a)
+        .collect();
+    assert!(stale.is_empty(), "listed but no longer calling it (delete the entry): {stale:?}");
+    // The control (ER-33): a call is seen, one in test code is not.
+    let call = "fn f() { safe_remove::remove_under(a, b, None); }";
+    let planted = vec![
+        ("tools/paddock-dev/src/x.rs".to_string(), call.to_string()),
+        (
+            "tools/paddock-dev/src/y.rs".to_string(),
+            format!("#[cfg(test)]\nmod tests {{ {call} }}"),
+        ),
+    ];
+    assert_eq!(lighter_callers(&planted), ["tools/paddock-dev/src/x.rs"]);
+}
+
+/// `worktree::pool::remove` takes the lane lock and asks git; it asks nothing else, so only the one removal calls it.
+#[test]
+fn a_worktree_is_removed_only_through_the_one_removal() {
+    let callers: Vec<String> = sources()
+        .into_iter()
+        .filter(|(rel, _)| !rel.ends_with("tests.rs") && !rel.contains("/tests/"))
+        .filter(|(_, text)| {
+            paddock_dev::check::lex::rust::production_lines(text)
+                .join("\n")
+                .contains("pool::remove(")
+        })
+        .map(|(rel, _)| rel)
+        .collect();
+    assert_eq!(callers, ["tools/paddock-dev/src/safe_remove.rs"]);
 }

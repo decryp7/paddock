@@ -1,5 +1,6 @@
 //! `dev disk` end to end against the throw-away repositories of [`Fixture`] (ER-14): the owner record `worktree add` writes,
 //! the states of real worktrees, what `clean` removes and keeps, and `adopt`.
+use super::removal_rules::age_tree;
 use super::{Fixture, Run};
 use paddock_testkit::Actions;
 use std::path::{Path, PathBuf};
@@ -425,11 +426,9 @@ fn test_tmp_with_repo(fx: &Fixture, name: &str, owner: &str, dirty: bool) -> Pat
     let dir = fx.root.join("tt").join(name);
     let repo = dir.join("full-checkout-abc123/clone");
     std::fs::create_dir_all(&repo).unwrap();
-    paddock_dev::disk::record::write(
-        &dir,
-        &paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner),
-    )
-    .unwrap();
+    let mut rec = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner);
+    (rec.created, rec.last_used) = (1_000_000, 1_000_000);
+    paddock_dev::disk::record::write(&dir, &rec).unwrap();
     fx.git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
     fx.git(&repo, &["add", "a.txt"]);
@@ -437,6 +436,8 @@ fn test_tmp_with_repo(fx: &Fixture, name: &str, owner: &str, dirty: bool) -> Pat
     if dirty {
         std::fs::write(repo.join("b.txt"), "not committed\n").unwrap();
     }
+    // Older than every age rule.
+    age_tree(&dir, std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400));
     dir
 }
 
@@ -465,6 +466,7 @@ fn a_scratch_folder_is_removed_though_a_test_left_something_that_denies_it() {
         let locked = dir.join("locked");
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::write(locked.join("x"), b"x").unwrap();
+        age_tree(&dir, std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400));
         #[cfg(target_os = "macos")]
         {
             let chmod = paddock_env::command::command("/bin/chmod")
@@ -566,9 +568,10 @@ fn a_throttled_command_gets_its_own_temp_folder_which_is_gone_when_it_fails() {
     assert!(inner.starts_with(dt.join("tt")) && !inner.exists(), "{inner:?}: {err}");
 }
 
-/// Roadmap 1683: agent notes and copies get a place with an owner: recorded, linked to the worktree, gone with it on `drop`.
+/// Roadmap 1683, review P1-1: agent notes and copies get a place with an owner, recorded and linked to the worktree; it lives its
+/// 14 days whatever happens to the worktree.
 #[test]
-fn an_agent_scratch_folder_is_recorded_and_goes_with_its_worktree() {
+fn an_agent_scratch_folder_is_recorded_and_outlives_its_worktree() {
     let fx = Fixture::new();
     let wt = fx.wt.join("notes");
     fx.git(
@@ -581,7 +584,41 @@ fn an_agent_scratch_folder_is_recorded_and_goes_with_its_worktree() {
     assert!(dir.starts_with(fx.root.join("scratch")), "{dir:?}");
     let rec = paddock_dev::disk::record::read(&dir).unwrap().unwrap();
     assert_eq!(rec.owner, paddock_dev::kept_folders::SCRATCH_OWNER);
+    std::fs::write(dir.join("notes.md"), "written a second ago\n").unwrap();
     let dropped = fx.dev(&["worktree", "drop", wt.to_str().unwrap()]);
     assert_eq!(dropped.code, 0, "{}", dropped.err);
-    assert!(!dir.exists(), "gone with its worktree");
+    assert!(dir.join("notes.md").is_file(), "scratch lives out its 14 days: {}", dropped.json);
+
+    // A folder made there by hand, with no record, named like a worktree: the name alone must not give it away.
+    let other = fx.add("by-hand");
+    let by_hand = dir.parent().unwrap().join(paddock_dev::kept_folders::worktree_key(&other));
+    std::fs::create_dir_all(&by_hand).unwrap();
+    std::fs::write(by_hand.join("notes.md"), "mine\n").unwrap();
+    assert_eq!(fx.dev(&["worktree", "release", other.to_str().unwrap()]).code, 0);
+    let dropped = fx.dev(&["worktree", "drop", other.to_str().unwrap()]);
+    assert_eq!(dropped.code, 0, "{}", dropped.err);
+    assert!(by_hand.join("notes.md").is_file(), "{}", dropped.json);
+}
+
+/// Review P1-2: the newest file at any depth counts, so a source copy in use is kept however old its folders are.
+#[test]
+fn a_scratch_folder_written_deep_below_is_kept_and_an_untouched_one_goes() {
+    let fx = Fixture::new();
+    let owner = paddock_dev::kept_folders::SCRATCH_OWNER;
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+    for (name, edited) in [("in-use", true), ("untouched", false)] {
+        let dir = fx.root.join("scratch").join(name);
+        let deep = dir.join("x/copy/tools/dev");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("a.rs"), "old\n").unwrap();
+        let mut rec = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Scratch, owner);
+        (rec.created, rec.last_used) = (1_000_000, 1_000_000);
+        paddock_dev::disk::record::write(&dir, &rec).unwrap();
+        age_tree(&dir, old);
+        if edited {
+            std::fs::write(deep.join("a.rs"), "edited now\n").unwrap();
+        }
+        let r = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+        assert_eq!(r.is_ok(), !edited, "{name}: {r:?}");
+    }
 }

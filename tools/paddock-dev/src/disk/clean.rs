@@ -444,7 +444,6 @@ fn idle_build_output(
 ) -> IdleOut {
     use super::idle;
     let mut out = IdleOut::default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let now = crate::worktree::note::now_secs();
     let mut size = |p: &Path| {
         cached
@@ -453,53 +452,39 @@ fn idle_build_output(
             .unwrap_or_else(|| folder_size(p, s.folder_timeout).bytes)
     };
     let staying = found.iter().filter(|f| !gone.contains(&f.path));
-    // per-item: one judgement per idle worktree (two git calls); sizes and removals per output (a handful each)
     for (worktree, outputs) in idle::candidates(staying, now) {
-        let judged = idle::held(&worktree, seen, &opened()).and_then(|()| idle::regenerable(&worktree, &outputs));
-        let (may, stay) = match judged {
-            Ok(v) => v,
-            Err(why) => {
-                let bytes = outputs.iter().map(|o| size(o)).sum();
-                out.keep(&worktree, &why, bytes);
-                continue;
-            }
-        };
-        for (path, why) in stay {
-            let bytes = size(&path);
-            out.keep(&path, &why, bytes);
-        }
-        if may.is_empty() {
-            continue;
-        }
-        let sized: Vec<(PathBuf, u64)> = may
-            .into_iter()
-            .map(|p| {
-                let bytes = size(&p);
-                (p, bytes)
-            })
-            .collect();
-        // Again, right before acting: a build or a process that came meanwhile keeps the whole worktree's output.
-        let held_now = apply.then(|| {
-            before_remove(&worktree);
-            idle::idle_outputs(&worktree, crate::worktree::note::now_secs())
-                .ok_or_else(|| "it was written to while cleaning".to_string())
-                .and_then(|_| idle::claim(&worktree, &(probes.processes)(), &(probes.open)()))
-        });
-        // A landing or `ready-check` lane stays held until the end of this removal.
-        let _lane = match held_now.transpose() {
-            Ok(lane) => lane,
-            Err(why) => {
-                out.keep(&worktree, &why, sized.iter().map(|(_, b)| b).sum());
-                continue;
-            }
-        };
-        for (path, bytes) in sized {
+        // per-item: one judgement, size and removal per idle output (a handful a worktree)
+        for path in outputs {
             let p = path.display().to_string();
+            let kind = safe_remove::Kind::BuildOutput {
+                worktree: &worktree,
+                over_cap: false,
+            };
+            let roots = std::slice::from_ref(&worktree);
+            let bytes = size(&path);
+            let result = if apply {
+                before_remove(&worktree);
+                // Again for each output, right before acting: a build or a process that came meanwhile keeps it.
+                let open = || (probes.open)();
+                let fresh = safe_remove::Seen {
+                    processes: (probes.processes)(),
+                    open: &open,
+                    now: crate::worktree::note::now_secs(),
+                };
+                safe_remove::remove_kind(&kind, &path, roots, &fresh).map(|_| ())
+            } else {
+                let seen_now = safe_remove::Seen {
+                    processes: seen.clone(),
+                    open: opened,
+                    now,
+                };
+                safe_remove::check_kind(&kind, &path, roots, &seen_now).map(|_| ())
+            };
+            if let Err(why) = result {
+                out.keep(&path, &why, bytes);
+                continue;
+            }
             if apply {
-                if let Err(e) = safe_remove::remove_under(&worktree, &path, home.as_deref()) {
-                    out.keep(&path, &e.to_string(), bytes);
-                    continue;
-                }
                 note(&format!(
                     "disk clean: removed {p} ({}, build output of an idle worktree)",
                     gib(bytes)

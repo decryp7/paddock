@@ -37,7 +37,7 @@ key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
-eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force. `worktree claim` writes the claiming session into the note, so a claim after a restart makes the owner alive again; a landing slot, and the landing's own checkout (owner coordinator:land), are kept by design"
+eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown, nothing was used for 7 days (the lock made, a commit or checkout, a file at any depth), AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force. `worktree claim` writes the claiming session into the note, so a claim after a restart makes the owner alive again; a landing slot, and the landing's own checkout (owner coordinator:land), are kept by design"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
@@ -109,7 +109,7 @@ key = "the worktree (the 8 hex digits of kept_folders::worktree_key, short becau
 lock = "one lock file per run folder (paddock_proc::InstanceLock), taken before the folder is made and held until it is removed, so a later run tells a killed run's folder (free lock) from a live one"
 owner = "dev:test-tmp (owner record kind build, link = the worktree)"
 cap = "one run's temp files: the folder goes when the run ends"
-eviction = "the run removes its folder at any end (kept_folders::RunTmp); the next run of the worktree removes what killed runs left; `./dev worktree drop` and `clean` remove the worktree's folder; `./dev disk clean` removes it after 48 hours without a write and with no process inside, whatever git repositories it holds (scratch by declaration, roadmap 1116)"
+eviction = "the run removes its folder at any end (kept_folders::RunTmp); the next run of the worktree removes what killed runs left; `./dev worktree drop` and `clean` remove the worktree's folder; `./dev disk clean` removes it after 48 hours without a write at any depth, with no run lock held and no process inside, whatever git repositories it holds (scratch by declaration, roadmap 1116)"
 per_worktree = true
 sites = ["tools/paddock-dev/src/kept_folders.rs"]
 
@@ -121,7 +121,7 @@ key = "the worktree: its folder name and a hash of its resolved path (kept_folde
 lock = "none needed: one agent writes in its worktree's folder"
 owner = "dev:agent-scratch (owner record kind scratch, link = the worktree)"
 cap = "no size limit; nothing stays longer than 14 days after its last write (kept_folders::SCRATCH_MAX_AGE, the run logs' age)"
-eviction = "`./dev worktree drop` and `clean` remove it with the worktree; `./dev disk clean` removes it after 14 days without a write and with no process inside, with no git proof (scratch by declaration)"
+eviction = "14 days after its last write at any depth, with no process's folder or open file inside, with no git proof (scratch by declaration): by `./dev disk clean`, or by `worktree drop` or `clean` of its worktree when it is already that old"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
 

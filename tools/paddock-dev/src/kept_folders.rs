@@ -187,20 +187,23 @@ fn lock_of(dir: &Path) -> PathBuf {
 
 /// Removes a run's folder and then its lock file; `lock` is released in between (Windows cannot delete a held file).
 fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), String> {
-    let parent = dir.parent().ok_or("it has no parent")?;
-    // No home here: `parent` is the worktree's folder we derived, and a test's own HOME lies inside a run's folder below it.
-    let remove = |p: &Path| crate::safe_remove::remove_under(parent, p, None);
-    if remove(dir).is_err() {
-        // What a test left that denies the removal would keep the whole run folder.
-        crate::safe_remove::unlock(dir);
-        remove(dir).map_err(|e| e.to_string())?;
+    let parent = dir.parent().ok_or("it has no parent")?.to_path_buf();
+    if dir.symlink_metadata().is_ok() {
+        let kind = crate::safe_remove::Kind::RunTmp(lock.as_ref());
+        // The run's lock is the proof that no process has the folder; the list is not read.
+        let seen = crate::safe_remove::Seen::with(Ok(Vec::new()));
+        crate::safe_remove::remove_kind(&kind, dir, std::slice::from_ref(&parent), &seen)?;
     }
     drop(lock);
-    remove(&lock_of(dir)).map(|_| ()).map_err(|e| e.to_string())
+    match std::fs::remove_file(lock_of(dir)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// A run folder's name: `r` and six hex digits (short: it is part of every socket path in `TMPDIR`).
-fn is_run_name(name: &str) -> bool {
+pub(crate) fn is_run_name(name: &str) -> bool {
     name.len() == 7 && name.starts_with('r') && name.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
 }
 
@@ -299,12 +302,14 @@ pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
         .into_iter()
         .filter_map(|f| f.record.map(|r| (f.path, r)))
+        // Agent scratch is among them: the removal's scratch rule keeps it until its 14 days are over.
         .filter(|(_, r)| matches!(r.kind, Kind::Build | Kind::Scratch) && !r.link.is_empty())
         .filter(|(_, r)| r.link == wanted || key(Path::new(&r.link)) == wanted)
         .map(|(p, _)| p)
         .collect();
     let name = worktree_key(worktree);
-    for base in std::iter::once(dev_targets.to_path_buf()).chain(containers.iter().map(|c| dev_targets.join(c))) {
+    let named = containers.iter().filter(|c| *c != SCRATCH_CONTAINER).map(|c| dev_targets.join(c));
+    for base in std::iter::once(dev_targets.to_path_buf()).chain(named) {
         let p = base.join(&name);
         if p.is_dir() && !out.contains(&p) {
             out.push(p);

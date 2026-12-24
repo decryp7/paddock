@@ -112,9 +112,12 @@ moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targe
 Beside merged and pushed folders with an owner record, a clean removes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
 linked worktree nothing has written in for 7 days, where git ignores them and tracks nothing in them, and no live lock, lane or process holds
 the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git
-repositories they hold. A dry run (the default) names each of them.
+repositories they hold. The newest file at any depth counts, and a claim keeps a worktree's build output. What each class of folder is asked
+before it goes is one table (`tools/paddock-dev/src/safe_remove/rules.rs`); an unknown answer keeps the folder. A dry run (the default) names
+each of them.
 
-After a restart of the machine every lock note names a session that is gone. Claim each worktree still in use again
+After a restart of the machine every lock note names a session that is gone. That frees nothing until a worktree was unused for 7 days.
+Claim each worktree still in use again
 (`./dev worktree claim <path> --agent <id>`, after `reassign` when another agent id holds it): the claim writes the new session into the
 note. The landing slots and the landing's own checkout (owner `coordinator:land`) are kept without it.
 

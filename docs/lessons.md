@@ -6089,3 +6089,7 @@ Rule: a check's positive control (the case where the signal must show) is run on
   removal of a run's folder reads no `HOME`, lifts what denies it for folders that are scratch by declaration only, and the test lifts its entry.
 - **And a restart made every owner look gone:** a lock note names its session by pid and start time, and nothing rewrote it, so after a
   restart worktrees in use were listed as "its owner's session is gone". `worktree claim` writes the claiming session into the note.
+- **And the review of the first version found the questions in the callers:** each caller asked its own subset before it removed, so agent
+  scratch went with its worktree when a second old, an age read two folder levels, a gone session freed a lock at any age, a repository in an
+  ignored output was deleted and a claim did not keep a build output. **Rule:** the caller names the class of folder and the one removal asks
+  its row of one table (`safe_remove/rules.rs`); a test has one row per class and question, and each went red with its question taken out.

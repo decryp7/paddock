@@ -85,8 +85,9 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   of worktrees and 714 GiB of gen-check folders. `worktree add` now writes the owner's session into the lock note
   (`session=<pid>@<start µs>`, a `paddock_proc::ProcessId`, rule 53: `--session-pid <pid>`, else `PADDOCK_SESSION_PID` (`none` records no session),
   else the nearest `claude` ancestor of the command). `./dev worktree clean` releases and drops a **locked** worktree when all hold: the
-  session is proven gone (`ProcessId::presence` says `Gone`; an unreadable table is alive, ER-33) or the note names no session and the lock is
-  7+ days old; its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
+  session is proven gone (`ProcessId::presence` says `Gone`; an unreadable table is alive, ER-33) or the note names none, AND nothing was used
+  for 7 days (the lock made, a commit or checkout, a file at any depth): a gone session alone frees nothing, since after a restart every session
+  is gone (`worktree claim` renews it); its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
   inside. Anything else is listed with its reason and kept, an unpushed one never removed. `./dev disk clean` runs the same release first
   (`inventory::release_expired`, one call per repository), then brings `<root>/gen-check` under its 200 GiB cap, least recently used first and
   never a folder whose worktree is locked by a live owner or has a process inside (`kept_folders::gen_check`, docs/kept-folders.toml;
@@ -140,8 +141,10 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   file. `env_health::read` is the one reader (ER-22): `./dev load`, `./dev disk` and the self-clean call it, and it reads load, idle share and
   memory through throttle's own `SysLoad`.
 - **Notes and source copies go in the worktree's scratch folder** (roadmap 1683): `./dev worktree scratch-dir` prints it; never
-  `<dev-targets>/runs`, which is for run logs. It goes with the worktree, and after 14 days without a write. Scratch is removed with
-  no git proof, so nothing that must be kept belongs there.
+  `<dev-targets>/runs`, which is for run logs. It lives 14 days after its last write, whatever happens to the worktree. Scratch is then
+  removed with no git proof, so nothing that must be kept belongs there.
+- **One removal for folders that may hold work** (`safe_remove::remove_kind`): the caller names the class (worktree, run temp folder, build
+  output, or a recorded folder) and the table in `tools/paddock-dev/src/safe_remove/rules.rs` says what is asked; an unknown answer keeps.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,

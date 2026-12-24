@@ -95,9 +95,13 @@ pub fn judge(path: &Path, roots: &[PathBuf], now: u64, open: &dyn Fn() -> Result
     if !has_markers(path) {
         return Err("it has no cargo or node build markers".into());
     }
-    let idle = now.saturating_sub(last_activity(path));
-    if idle < MIN_IDLE_SECS {
-        return Err(format!("it was written {} day(s) ago (less than 7)", idle / 86_400));
+    let since = now.saturating_sub(MIN_IDLE_SECS);
+    let newest = crate::safe_remove::rules::newest_write(path, since + 1)?;
+    if newest > since {
+        return Err(format!(
+            "it was written {} day(s) ago (less than 7)",
+            now.saturating_sub(newest) / 86_400
+        ));
     }
     let open = open().map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
     let real = paddock_env::winpath::real(path).unwrap_or_else(|_| path.to_path_buf());

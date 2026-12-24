@@ -59,7 +59,7 @@ pub enum WorktreeCommand {
     /// and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`.
     BuildDir(BuildDirArgs),
     /// Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place
-    /// for an agent's notes and source copies. `drop` removes it with the worktree, `disk clean` after 14 days without a write.
+    /// for an agent's notes and source copies. It lives 14 days after its last write, whatever happens to the worktree.
     ScratchDir(ScratchDirArgs),
     /// Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or
     /// the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named,

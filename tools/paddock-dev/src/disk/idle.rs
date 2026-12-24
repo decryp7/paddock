@@ -1,22 +1,17 @@
-//! The build output of idle worktrees (roadmap 1116): in a linked worktree nothing has used for [`IDLE_SECS`], `disk clean` removes
+//! The build output of idle worktrees (roadmap 1116): in a linked worktree nothing has used for seven days, `disk clean` removes
 //! cargo's `target` folders and `node_modules`, and leaves the worktree, its branch and its sources. Both are made again by the next
 //! build or `./dev deps install`; `wt/` held 959 GiB on 23 December 2026, and the clean only ever removed whole worktrees.
 //!
-//! An output goes only on proof, worked out again right before the removal:
-//!
-//! - the worktree has an owner record of kind worktree and is a linked one (its `.git` is a file), never the primary checkout;
-//! - nothing in it was written for [`IDLE_SECS`] ([`last_use`]);
-//! - nobody holds it: no lock with a live owner, no landing or `ready-check` lane, no process with a folder or file inside;
-//! - the folder is a real folder (no link), git ignores it and tracks nothing in it.
+//! This module finds them. Whether one may go is the removal's decision: [`crate::safe_remove::remove_kind`], the build output row
+//! of [`crate::safe_remove::rules`].
 
-use super::record::{self, Kind, Record};
+use super::record::{self, Kind};
 use crate::kept_folders::lanes::{self, Hold};
 use crate::safe_remove::ProcessFolders;
-use crate::worktree::git::git_at;
+use crate::safe_remove::rules::{self, IDLE};
+use crate::worktree::git::{Repo, git_at, key, worktrees};
+use crate::worktree::owners::OwnerStore;
 use std::path::{Path, PathBuf};
-
-/// A worktree is idle when nothing in it was written for this long: seven days, the orphan rule's age.
-pub const IDLE_SECS: u64 = super::orphan::MIN_IDLE_SECS;
 
 /// How deep the walk looks for build outputs: `apps/<app>/app/src-tauri/target` is five below the worktree.
 const DEPTH: usize = 7;
@@ -49,49 +44,59 @@ pub fn build_outputs(worktree: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The later of the record's last use, the last write in the worktree and in each output (two levels down, [`super::orphan`]), and the
-/// last commit or checkout (the git folder's `HEAD` and its log; not the index, which any `git status` may rewrite).
-pub fn last_use(worktree: &Path, rec: &Record, outputs: &[PathBuf]) -> u64 {
-    let mtime = |p: &Path| {
-        std::fs::symlink_metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs())
+/// Whether `output` is a build output of the linked worktree `worktree` that the next build makes again (the "ours" question of
+/// [`crate::safe_remove::Kind::BuildOutput`]): a `.git` file, untracked and ignored, and one of [`build_outputs`] of a worktree with its
+/// record, or (`over_cap`) one of the lane's [`lanes::build_folders`], whose size cap takes it.
+pub fn ours(worktree: &Path, output: &Path, over_cap: bool) -> Result<(), String> {
+    let listed = if over_cap {
+        lanes::build_folders(worktree)
+    } else {
+        let rec = record::read(worktree).map_err(|e| format!("its worktree's owner record is unreadable ({e})"))?;
+        if rec.is_none_or(|r| r.kind != Kind::Worktree) {
+            return Err("its worktree has no worktree record".to_string());
+        }
+        build_outputs(worktree)
     };
-    let mut newest = rec.last_used.max(super::orphan::last_activity(worktree));
-    for o in outputs {
-        newest = newest.max(super::orphan::last_activity(o));
+    if !std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.is_file()) {
+        return Err("it is not in a linked worktree".to_string());
     }
-    if let Ok(text) = std::fs::read_to_string(worktree.join(".git"))
-        && let Some(git_dir) = text.trim().strip_prefix("gitdir:")
-    {
-        let git_dir = worktree.join(git_dir.trim());
-        newest = newest.max(mtime(&git_dir.join("HEAD"))).max(mtime(&git_dir.join("logs/HEAD")));
+    if !listed.iter().any(|o| o == output) {
+        return Err("it is no cargo or node output of its worktree".to_string());
     }
-    newest
+    match regenerable(worktree, std::slice::from_ref(&output.to_path_buf()))?.1.pop() {
+        Some((_, why)) => Err(why),
+        None => Ok(()),
+    }
 }
 
-/// Why the outputs of `worktree` stay, `Ok(())` when they may go: the worktree is held or a process is in it.
-pub fn held(worktree: &Path, processes: &ProcessFolders, open: &OpenPaths) -> Result<(), String> {
-    if let Some(why) = crate::worktree::expiry::held_reason(worktree, processes) {
-        return Err(why);
+/// Who holds the worktree of a build output: a lock that still holds, a claim in the owner map, or (unless `lane_held`, the caller
+/// holds it) a `merge ready-check` or `land` run.
+pub fn holder(worktree: &Path, processes: &ProcessFolders, lane_held: bool) -> Result<(), String> {
+    let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
+    let me = key(worktree);
+    let list = worktrees(&repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
+    if !list.iter().any(|w| key(Path::new(&w.path)) == me) {
+        return Err("git does not list its worktree".to_string());
     }
-    let folders = processes.as_ref().map_err(|e| format!("the process list cannot be read ({e})"))?;
-    let open = open
-        .as_ref()
-        .map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
-    let real = paddock_env::winpath::real(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    if folders.iter().chain(open).any(|p| p.starts_with(worktree) || p.starts_with(&real)) {
-        return Err("a process has a folder or file inside".to_string());
+    // The lane's size cap: the caller holds the lane's lock, which is what says nobody else is in it.
+    if lane_held {
+        return match lanes::lane_index(worktree) {
+            Some(_) => Ok(()),
+            None => Err("it is not a lane".to_string()),
+        };
     }
-    Ok(())
+    let owners = OwnerStore::open(&repo.common_dir)
+        .read()
+        .map_err(|e| format!("the owner map cannot be read ({e})"))?;
+    if owners.get(&me).is_some() {
+        return Err("an agent has claimed the worktree".to_string());
+    }
+    crate::worktree::expiry::held_reason(worktree, processes).map_or(Ok(()), Err)
 }
 
-/// [`held`], and the lane or landing slot lock of `worktree`, taken for the removal: while the returned value lives, no `ready-check`
-/// or `land` run starts in it.
-pub fn claim(worktree: &Path, processes: &ProcessFolders, open: &OpenPaths) -> Result<Hold, String> {
-    held(worktree, processes, open)?;
+/// The lane or landing slot lock of `worktree`, taken for a removal: while the returned value lives, no `ready-check` or `land` run
+/// starts in it.
+pub fn hold_for_removal(worktree: &Path) -> Result<Hold, String> {
     match lanes::hold(worktree)? {
         Hold::Held => Err("a `merge ready-check` or `land` run holds this lane".to_string()),
         hold => Ok(hold),
@@ -152,12 +157,15 @@ pub fn candidates<'a>(found: impl IntoIterator<Item = &'a super::scan::Found>, n
 /// The outputs of `worktree` when it is a linked, idle one with something to remove; read afresh, so it serves the look right before
 /// a removal too.
 pub fn idle_outputs(worktree: &Path, now: u64) -> Option<Vec<PathBuf>> {
-    let rec = record::read(worktree).ok().flatten()?;
+    record::read(worktree).ok().flatten()?;
     if !std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.is_file()) {
         return None;
     }
     let outputs = build_outputs(worktree);
-    (!outputs.is_empty() && now.saturating_sub(last_use(worktree, &rec, &outputs)) >= IDLE_SECS).then_some(outputs)
+    // A walk that cannot finish leaves the worktree a candidate: the removal asks again, and keeps it with the reason.
+    let since = now.saturating_sub(IDLE.as_secs());
+    let young = rules::last_sign(worktree, since + 1).is_ok_and(|at| at > since);
+    (!outputs.is_empty() && !young).then_some(outputs)
 }
 
 #[cfg(all(test, unix))]

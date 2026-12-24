@@ -171,13 +171,17 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
 
 /// The build folders of a lane whose lock the caller holds, with their size; a refusal of the guard is kept with its reason.
 fn remove_lane_builds(lane: &Path, builds: Vec<PathBuf>, out: &mut Outcome) {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     // per-item: one size walk and one removal per build folder of the lane (a handful)
     for b in builds {
         let bytes = folder_size(&b, MEASURE_LIMIT).bytes;
-        match safe_remove::remove_under(lane, &b, home.as_deref()) {
+        let kind = safe_remove::Kind::BuildOutput {
+            worktree: lane,
+            over_cap: true,
+        };
+        let seen = safe_remove::Seen::with(crate::worktree::procs::process_folders());
+        match safe_remove::remove_kind(&kind, &b, std::slice::from_ref(&lane.to_path_buf()), &seen) {
             Ok(_) => out.removed.push((b, bytes)),
-            Err(e) => out.kept.push((b, e.to_string())),
+            Err(why) => out.kept.push((b, why)),
         }
     }
 }

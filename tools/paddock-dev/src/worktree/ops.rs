@@ -6,6 +6,7 @@ use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, PENDING_TTL, same_path};
 use super::procs;
 use crate::git::{Git, GitError};
+use crate::safe_remove;
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
@@ -760,14 +761,25 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if opts.dry_run {
                 return Ok((k, None));
             }
-            // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.
-            let held = super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
-                CliError::failure(format!("{k} was not removed: {}.", e.0))
+            // The one removal: it asks every question again and holds the lane or slot lock. The lock and the claim are the caller's
+            // own, checked above under the owner map's lock.
+            let kind = safe_remove::Kind::Worktree {
+                repo,
+                allow: safe_remove::Allow {
+                    lock: true,
+                    claim: true,
+                    current_folder: !free,
+                    covered_head: covered.as_ref().map(|c| c.head.clone()),
+                },
+            };
+            let folders = if free { procs::process_folders() } else { Ok(Vec::new()) };
+            let (_, held) = safe_remove::remove_kind(&kind, Path::new(&k), &[], &safe_remove::Seen::with(folders)).map_err(|why| {
+                CliError::failure(format!("{k} was not removed: {why}."))
                     .with_hint("Nothing was removed; read the reason, then drop again.")
             })?;
             map.remove(&k);
             // The lane or slot lock goes on being held past the eviction of the kept folders below.
-            Ok((k, Some(held)))
+            Ok((k, held))
         })
         .map_err(owner_failure)??;
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);

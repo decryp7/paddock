@@ -13,6 +13,7 @@ mod list_clean;
 mod ops;
 mod oracle;
 mod ready;
+mod removal_rules;
 mod roadmap;
 
 use paddock_testkit::{Actions, Case, Exec, StandIn, TestCommand};

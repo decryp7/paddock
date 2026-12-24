@@ -6,6 +6,7 @@
 //! - it lies strictly below an allowed root, reached without a symlink (the folder itself is no symlink and its real path is
 //!   below the real root);
 //! - no process has its current folder at or below it;
+//! - and whatever else the row of its class in [`rules`] asks (age, holder, open files);
 //! - every git repository or worktree at any depth below it (a `.git` file or folder) is clean (no modified or untracked
 //!   files), has no stash, has a remote, and has no commit that is on no remote; a linked worktree is also not locked and not
 //!   claimed by an agent. The one exception: a folder that is scratch by declaration ([`crate::kept_folders::declared_scratch`]:
@@ -22,12 +23,15 @@
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
 
 mod guard;
+pub mod rules;
 
 use crate::disk::record;
-use crate::worktree::git::{Repo, git_at, key, worktrees};
+use crate::worktree::git::{Repo, WorkState, git_at, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use crate::worktree::procs;
 use paddock_env::winpath;
+use paddock_proc::{Claim, InstanceLock};
+pub use rules::Class;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -64,25 +68,273 @@ pub fn check_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> 
     check_limited(path, roots, processes, WALK_LIMIT, WALK_ENTRIES)
 }
 
+/// What a caller asks to have removed. The function, not the caller, decides what that class needs ([`rules`]); a recorded folder
+/// whose record says test temp or agent scratch is judged as that, whatever the caller calls it.
+pub enum Kind<'a> {
+    /// A folder with an owner record.
+    Recorded,
+    /// The calling run's own temp folder, with the lock the run holds beside it (`None`: no lock, so nothing is removed).
+    RunTmp(Option<&'a InstanceLock>),
+    /// A `target` or `node_modules` of `worktree`.
+    BuildOutput {
+        /// The linked worktree it is in.
+        worktree: &'a Path,
+        /// A size cap takes it, under the lane lock the caller holds: neither the age nor the lane is asked.
+        over_cap: bool,
+    },
+    /// A linked worktree of `repo`.
+    Worktree {
+        /// Its repository.
+        repo: &'a Repo,
+        /// What the caller has already established.
+        allow: Allow,
+    },
+}
+
+/// What a caller of a worktree removal has established itself.
+#[derive(Debug, Clone, Default)]
+pub struct Allow {
+    /// The lock does not keep it: the landing named it, or its own agent drops it.
+    pub lock: bool,
+    /// A claim does not keep it: the caller is the claimant, or checked the owner map under its lock.
+    pub claim: bool,
+    /// Current folders are not asked: the claimant drops its own worktree.
+    pub current_folder: bool,
+    /// The HEAD a `--kept-in` bundle holds: its commits need not be on a remote.
+    pub covered_head: Option<String>,
+}
+
+/// What is known about the processes, and the time.
+pub struct Seen<'a> {
+    /// Their current folders.
+    pub processes: ProcessFolders,
+    /// Their open files, read only for the classes that ask.
+    pub open: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
+    /// Seconds since the epoch.
+    pub now: u64,
+}
+
+impl Seen<'static> {
+    /// `processes`, with the open files and the clock of this machine.
+    pub fn with(processes: ProcessFolders) -> Self {
+        Seen {
+            processes,
+            open: &procs::open_paths,
+            now: crate::worktree::note::now_secs(),
+        }
+    }
+}
+
 /// [`check_with`] with the walk's limits given.
 pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
-    let real = under_root(path, roots, home_dir().as_deref())?;
-    let scratch = match record::read(path) {
-        Ok(Some(r)) => crate::kept_folders::declared_scratch(&r.owner),
-        Ok(None) => return Err("it has no owner record".into()),
-        Err(e) => return Err(format!("its owner record is unreadable ({e})")),
-    };
-    let folders = processes.map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
-    if procs::any_inside(&folders, path) || procs::any_inside(&folders, &real) {
-        return Err("a process has its current folder inside".into());
+    judge(&Kind::Recorded, path, roots, &Seen::with(processes), limit, entries)
+}
+
+/// Every question of the class, and no delete: what [`remove_kind`] would answer now.
+pub fn check_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Proof, Refusal> {
+    judge(kind, path, roots, seen, WALK_LIMIT, WALK_ENTRIES)
+}
+
+fn class_of_record(path: &Path) -> Result<Class, Refusal> {
+    match record::read(path) {
+        Ok(Some(r)) if r.owner == crate::kept_folders::SCRATCH_OWNER => Ok(Class::Scratch),
+        Ok(Some(r)) if r.owner == crate::kept_folders::TEST_TMP_OWNER => Ok(Class::TestTmp),
+        Ok(Some(_)) => Ok(Class::Recorded),
+        Ok(None) => Err("it has no owner record".into()),
+        Err(e) => Err(format!("its owner record is unreadable ({e})")),
     }
-    // Scratch by declaration: no walk, no git proof.
-    let repos = if scratch { Vec::new() } else { find_repos(&real, limit, entries)? };
+}
+
+fn judge(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
+    // Ours.
+    let (class, real) = match kind {
+        Kind::Recorded => {
+            let real = under_root(path, roots, home_dir().as_deref())?;
+            (class_of_record(path)?, real)
+        }
+        Kind::RunTmp(_) => {
+            // No home here: the roots are the worktree's own folder, and a test's HOME lies inside a run's folder below it.
+            let real = under_root(path, roots, None)?;
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let below_tt = path.parent().and_then(Path::parent).and_then(Path::file_name)
+                == Some(std::ffi::OsStr::new(crate::kept_folders::TEST_TMP_CONTAINER));
+            if !crate::kept_folders::is_run_name(name) || !below_tt {
+                return Err("it is not a run's temp folder".into());
+            }
+            (Class::RunTmp, real)
+        }
+        Kind::BuildOutput { worktree, over_cap } => {
+            let real = under_root(path, std::slice::from_ref(&worktree.to_path_buf()), home_dir().as_deref())?;
+            crate::disk::idle::ours(worktree, path, *over_cap)?;
+            (Class::BuildOutput, real)
+        }
+        Kind::Worktree { repo, allow } => {
+            let real = winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))?;
+            worktree_questions(path, repo, allow, seen)?;
+            (Class::Worktree, real)
+        }
+    };
+    let rule = rules::rule(class);
+    let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
+    // The worktree's own questions are asked above, with what the caller established.
+    if class == Class::Worktree {
+        let mut repos = find_repos(&real, limit, entries)?;
+        for r in repos.iter().filter(|r| **r != real) {
+            repo_proof(r, &real)?;
+        }
+        repos.retain(|r| *r != real);
+        repos.insert(0, real);
+        return Ok(Proof { linked_worktree, repos });
+    }
+    // Age.
+    if let Some(age) = rule.age {
+        let young = match kind {
+            Kind::BuildOutput { over_cap: true, .. } => false,
+            Kind::BuildOutput { worktree, .. } => {
+                let since = seen.now.saturating_sub(age.as_secs());
+                rules::last_sign(worktree, since + 1)? > since
+            }
+            _ if class == Class::TestTmp && worktree_is_gone(path) => false,
+            _ => {
+                let used = record::read(path).ok().flatten().map_or(0, |r| r.last_used);
+                used > seen.now.saturating_sub(age.as_secs()) || !rules::untouched_for(&real, age, seen.now)?
+            }
+        };
+        if young {
+            return Err(format!("it was written in the last {}", span(age)));
+        }
+    }
+    // Holder.
+    if rule.holder {
+        match kind {
+            Kind::RunTmp(lock) => {
+                if lock.is_none() {
+                    return Err("the run holds no lock on it, so whether the run ended is not known".into());
+                }
+            }
+            Kind::BuildOutput { worktree, over_cap } => crate::disk::idle::holder(worktree, &seen.processes, *over_cap)?,
+            _ => no_live_run(&real)?,
+        }
+    }
+    // Processes.
+    let inside = |folders: &[PathBuf]| procs::any_inside(folders, path) || procs::any_inside(folders, &real);
+    if rule.current_folder {
+        let folders = seen
+            .processes
+            .as_ref()
+            .map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
+        // For a build output, a process anywhere in its worktree may be about to use it.
+        let in_worktree = matches!(kind, Kind::BuildOutput { worktree, .. } if procs::any_inside(folders, worktree));
+        if inside(folders) || in_worktree {
+            return Err("a process has its current folder inside".into());
+        }
+    }
+    if rule.open_files {
+        let open = (seen.open)()
+            .map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
+        let top = match kind {
+            Kind::BuildOutput { worktree, .. } => winpath::real(worktree).unwrap_or_else(|_| worktree.to_path_buf()),
+            _ => real.clone(),
+        };
+        if open.iter().any(|p| p.starts_with(&top) || p.starts_with(path)) {
+            return Err("a process has a folder or file inside".into());
+        }
+    }
+    // Repositories inside.
+    let repos = if rule.repositories {
+        find_repos(&real, limit, entries)?
+    } else {
+        Vec::new()
+    };
     for r in &repos {
         repo_proof(r, &real)?;
     }
-    let linked_worktree = std::fs::symlink_metadata(real.join(".git")).is_ok_and(|m| m.is_file());
     Ok(Proof { linked_worktree, repos })
+}
+
+fn span(age: Duration) -> String {
+    let hours = age.as_secs() / 3600;
+    if hours < 72 {
+        format!("{hours} hours")
+    } else {
+        format!("{} days", hours / 24)
+    }
+}
+
+/// Whether the folder's record names a worktree that is no longer there.
+fn worktree_is_gone(path: &Path) -> bool {
+    record::read(path)
+        .ok()
+        .flatten()
+        .is_some_and(|r| !r.link.is_empty() && matches!(Path::new(&r.link).try_exists(), Ok(false)))
+}
+
+/// Refuses while a run holds a lock file directly in `dir` (`<run>.lock` of [`crate::kept_folders::RunTmp`]).
+fn no_live_run(dir: &Path) -> Result<(), Refusal> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{} cannot be read ({e})", dir.display()))?;
+    for e in entries {
+        let p = e.map_err(|e| format!("{} cannot be listed ({e})", dir.display()))?.path();
+        if p.extension().is_some_and(|x| x == "lock") && p.is_file() {
+            match InstanceLock::claim(&p) {
+                Ok(Claim::Held) => return Err("a run holds its temp folder inside".into()),
+                Ok(_) => {}
+                Err(e) => return Err(format!("whether a run holds {} is not known ({e})", p.display())),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The questions of a worktree removal about the worktree itself: listed, linked, not held, no process inside, nothing unsaved.
+fn worktree_questions(path: &Path, repo: &Repo, allow: &Allow, seen: &Seen<'_>) -> Result<(), Refusal> {
+    let me = key(path);
+    let list = worktrees(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
+    let at = list
+        .iter()
+        .position(|w| key(Path::new(&w.path)) == me)
+        .ok_or("git does not list it as a worktree")?;
+    if at == 0 || !std::fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_file()) {
+        return Err("it is not a linked worktree".into());
+    }
+    let entry = &list[at];
+    let life = crate::worktree::expiry::lock_life(entry, seen.now);
+    let released = life.is_some_and(|l| l.releasable());
+    if let Some(l) = life.filter(|l| !allow.lock && !l.releasable()) {
+        return Err(format!("it is locked and {}", l.describe()));
+    }
+    // A released lock releases the claim of the same gone owner.
+    if !allow.claim && !released {
+        let owners = OwnerStore::open(&repo.common_dir)
+            .read()
+            .map_err(|e| format!("the owner map cannot be read ({e})"))?;
+        if owners.get(&me).is_some() {
+            return Err("an agent has claimed it".into());
+        }
+    }
+    if !allow.current_folder {
+        let folders = seen
+            .processes
+            .as_ref()
+            .map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
+        if procs::any_inside(folders, path) {
+            return Err("a process has its current folder inside".into());
+        }
+    }
+    if let Some(branch) = entry.branch.as_deref()
+        && crate::worktree::inventory::stash_names(repo, branch)
+    {
+        return Err(format!("a stash names branch {branch} (its work is in no commit)"));
+    }
+    let state = WorkState::of(path).map_err(|e| format!("git could not say whether it holds unsaved work ({})", e.stderr.trim()))?;
+    let uncommitted = state.uncommitted();
+    if !uncommitted.is_empty() {
+        return Err(format!("it has uncommitted changes ({uncommitted})"));
+    }
+    let covered = allow.covered_head.as_deref().is_some_and(|c| c == entry.head);
+    if state.unpushed > 0 && !covered {
+        return Err(format!("it has {} commit(s) that are on no remote", state.unpushed));
+    }
+    Ok(())
 }
 
 /// The home folder as the environment names it, when it does.
@@ -242,40 +494,86 @@ pub struct Removed {
     pub proof: Proof,
 }
 
-/// Removes `path` if, and only if, [`check`] passes now. A linked worktree goes through `git worktree remove` (no force) and
-/// leaves the owner map; anything else through `remove_dir_all`.
+/// The lane or landing slot lock held over a removal; keep it while anything else of the worktree is removed.
+pub type LaneHeld = Option<crate::worktree::pool::Removed>;
+
+/// Removes `path` if, and only if, [`check`] passes now.
 pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<Removed, Refusal> {
     remove_with(path, roots, procs::process_folders())
 }
 
 /// [`remove`] with the process list given.
 pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Removed, Refusal> {
-    let proof = check_with(path, roots, processes)?;
-    if proof.linked_worktree {
-        let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
-        let k = key(path);
-        let _lane = crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
-        if let Some(warning) = forget_owner(&repo.common_dir, &k) {
-            eprintln!("{warning}");
+    remove_kind(&Kind::Recorded, path, roots, &Seen::with(processes)).map(|(r, _)| r)
+}
+
+/// The one removal of a folder that may hold work (the module's text): every question of its class, asked now, then the delete. A
+/// linked worktree goes through `git worktree remove` (no force) and leaves the owner map; anything else through `remove_dir_all`.
+pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<(Removed, LaneHeld), Refusal> {
+    // The lane is taken before the questions, so no run starts between the answer and the delete.
+    let _build_lane = match kind {
+        Kind::BuildOutput { worktree, over_cap: false } => Some(crate::disk::idle::hold_for_removal(worktree)?),
+        _ => None,
+    };
+    let proof = check_kind(kind, path, roots, seen)?;
+    let mut lane = None;
+    match kind {
+        Kind::Worktree { repo, .. } => {
+            let k = key(path);
+            let locked = worktrees(repo)
+                .map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?
+                .into_iter()
+                .find(|w| key(Path::new(&w.path)) == k)
+                .and_then(|w| w.locked);
+            lane = Some(crate::worktree::pool::remove(repo, &k, locked.as_deref()).map_err(|e| e.0)?);
         }
-    } else {
-        let delete = || std::fs::remove_dir_all(path); // the one deleting call
-        let mut gone = delete();
-        if gone.is_err() && record::read(path).is_ok_and(|r| r.is_some_and(|r| crate::kept_folders::declared_scratch(&r.owner))) {
-            unlock(path);
-            gone = delete();
+        Kind::Recorded if proof.linked_worktree => {
+            let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
+            let k = key(path);
+            let _held = crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
+            if let Some(warning) = forget_owner(&repo.common_dir, &k) {
+                eprintln!("{warning}");
+            }
         }
-        gone.map_err(|e| format!("it could not be removed: {e}"))?;
+        _ => {
+            let delete = || std::fs::remove_dir_all(path); // the one deleting call
+            // Our own delete is no use of the worktree: the folder that held the output keeps its time, so the next output of the
+            // same idle worktree is still judged by what others wrote.
+            let held_in = match kind {
+                Kind::BuildOutput { .. } => path.parent().and_then(|p| Some((p, p.metadata().ok()?.modified().ok()?))),
+                _ => None,
+            };
+            let mut gone = delete();
+            let scratch = match kind {
+                Kind::RunTmp(_) => true,
+                Kind::Recorded => class_of_record(path).is_ok_and(|c| matches!(c, Class::Scratch | Class::TestTmp)),
+                _ => false,
+            };
+            if gone.is_err() && scratch {
+                unlock(path);
+                gone = delete();
+            }
+            gone.map_err(|e| format!("it could not be removed: {e}"))?;
+            if let Some((parent, was)) = held_in
+                && let Err(e) = paddock_env::file_time::set_modified(parent, was)
+            {
+                eprintln!(
+                    "note: {} could not get its time back ({e}); its worktree counts as used now",
+                    parent.display()
+                );
+            }
+        }
     }
-    Ok(Removed {
+    let removed = Removed {
         path: path.to_path_buf(),
         proof,
-    })
+    };
+    Ok((removed, lane))
 }
 
 /// Lifts what a test left at or below `dir` that denies its removal: a folder its owner may not write, and on macOS an access
 /// list (`deny delete`). Links are not followed. For folders that are scratch by declaration only.
-pub(crate) fn unlock(dir: &Path) {
+fn unlock(dir: &Path) {
     #[cfg(target_os = "macos")]
     {
         let mut chmod = paddock_env::command::command("/bin/chmod");

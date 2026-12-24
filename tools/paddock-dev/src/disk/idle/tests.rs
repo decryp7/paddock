@@ -3,6 +3,7 @@
 use super::*;
 use crate::disk::clean::{CleanArgs, Probes, run_probed};
 use crate::disk::config::CommonArgs;
+use crate::disk::record::Record;
 use paddock_testkit::file_time::set_folder_time;
 use std::cell::Cell;
 use std::time::{Duration, SystemTime};
@@ -303,8 +304,42 @@ fn a_lane_is_held_from_the_last_look_to_the_end_of_the_removal() {
     use crate::kept_folders::lanes::{Hold, hold};
     let w = world();
     let slot = worktree(&w, "land-1", 30);
-    let guard = claim(&slot, &Ok(Vec::new()), &Ok(Vec::new())).unwrap();
+    let guard = hold_for_removal(&slot).unwrap();
     assert!(matches!(hold(&slot), Ok(Hold::Held)), "nobody else takes it");
     drop(guard);
     assert!(matches!(hold(&slot), Ok(Hold::Taken(_))), "control");
+}
+
+/// Review P2-2: an agent's clone inside an ignored output, with a commit nothing else holds, is the only copy of it.
+#[test]
+fn an_output_holding_a_repository_with_unsaved_work_is_kept() {
+    let w = world();
+    let dir = worktree(&w, "clone", 30);
+    let mine = target_of(&dir).join("copies/mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    git(&mine, &["init", "-q"]);
+    std::fs::write(mine.join("a.rs"), "work").unwrap();
+    git(&mine, &["add", "a.rs"]);
+    git(
+        &mine,
+        &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "only copy"],
+    );
+    age(&dir, days_ago(30));
+    let (r, _) = clean(&w, true, &[], &[]);
+    assert!(mine.join("a.rs").is_file(), "{}", r.text);
+    assert!(!dir.join("node_modules").exists(), "the control: the other output goes: {}", r.text);
+}
+
+/// Review P2-3: a worktree an agent claimed is held, locked or not.
+#[test]
+fn a_claimed_worktree_keeps_its_build_output() {
+    let w = world();
+    let dir = worktree(&w, "claimed", 30);
+    let repo = crate::worktree::git::Repo::discover(&w.primary).unwrap();
+    crate::worktree::owners::OwnerStore::open(&repo.common_dir)
+        .update(|m| m.claim(&crate::worktree::git::key(&dir), "agent-1", "", "2026-01-01T00:00:00Z"))
+        .unwrap();
+    let (r, _) = clean(&w, true, &[], &[]);
+    assert!(target_of(&dir).is_dir() && dir.join("node_modules").is_dir(), "{}", r.text);
+    assert!(r.text.contains("claimed"), "{}", r.text);
 }

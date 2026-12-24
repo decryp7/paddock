@@ -3,6 +3,7 @@
 //! Throw-away repositories only (ER-14); the "owner" is a `sleep` the test starts and ends.
 use super::Fixture;
 use super::list_clean::Inside;
+use super::removal_rules::unused;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -122,6 +123,7 @@ fn an_owner_gone_and_pushed_clean_work_is_released_and_dropped_with_its_branch_a
     let dir = PathBuf::from(build.json["path"].as_str().unwrap());
     std::fs::write(dir.join("artifact"), vec![1u8; 4096]).unwrap();
     s.end();
+    unused(&fx, &path);
 
     let dry = fx.dev(&["worktree", "clean", "--dry-run"]);
     assert_eq!(removed(&dry), vec![p(&path).to_string()], "{}", dry.json);
@@ -169,6 +171,7 @@ fn a_pid_handed_on_to_another_process_is_not_the_owner() {
         &fx.primary,
         &["worktree", "add", "--lock", "--reason", &note, "-b", "reused", p(&path), &base],
     );
+    unused(&fx, &path);
     let r = fx.dev(&["worktree", "clean"]);
     assert_eq!(
         removed(&r),
@@ -209,6 +212,7 @@ fn commits_no_remote_has_are_listed_with_their_reason_and_never_removed() {
     let path = add_owned(&fx, "unpushed", &s);
     fx.commit_in(&path, "only-here.txt");
     s.end();
+    unused(&fx, &path);
     let r = fx.dev(&["worktree", "clean"]);
     assert!(removed(&r).is_empty(), "{}", r.json);
     assert!(reason(&r, &path).contains("no remote branch"), "{}", r.json);
@@ -229,6 +233,9 @@ fn uncommitted_work_a_stash_or_a_process_inside_keeps_the_worktree() {
     fx.git(&stashed, &["add", "stashed.txt"]);
     fx.git(&stashed, &["stash", "push", "-q"]);
     s.end();
+    for w in [&dirty, &used, &stashed] {
+        unused(&fx, w);
+    }
     let r = fx.dev(&["worktree", "clean"]);
     assert!(removed(&r).is_empty(), "{}", r.json);
     assert!(reason(&r, &dirty).contains("uncommitted changes"), "{}", r.json);
@@ -246,6 +253,9 @@ fn old_note(fx: &Fixture, name: &str, age_days: u64) -> PathBuf {
         &fx.primary,
         &["worktree", "add", "--lock", "--reason", &note, "-b", name, p(&path), &base],
     );
+    if age_days > 7 {
+        unused(fx, &path);
+    }
     path
 }
 
@@ -256,6 +266,7 @@ fn an_unknown_owner_is_released_only_when_old_and_pushed() {
     let young = old_note(&fx, "young", 6);
     let old_unpushed = old_note(&fx, "old-unpushed", 8);
     fx.commit_in(&old_unpushed, "mine.txt");
+    unused(&fx, &old_unpushed);
     let r = fx.dev(&["worktree", "clean"]);
     assert_eq!(removed(&r), vec![p(&old).to_string()], "{}", r.json);
     assert!(reason(&r, &young).contains("names no session"), "{}", r.json);
@@ -271,6 +282,8 @@ fn disk_clean_releases_the_same_locks_before_it_judges_folders() {
     let live = Session::start();
     let alive = pushed(&fx, "alive", &live);
     s.end();
+    unused(&fx, &gone);
+    unused(&fx, &alive);
     let index = fx.root.join("index.sqlite");
     let r = super::run_of(
         fx.cmd(
@@ -375,6 +388,7 @@ fn a_claim_by_a_new_session_renews_the_note_so_the_worktree_is_kept() {
     before.end();
     fx.git(&fx.primary, &["merge", "-q", "renewed"]);
     fx.git(&fx.primary, &["push", "-q", "origin", "main"]);
+    unused(&fx, &path);
     let dry = |fx: &Fixture| fx.dev(&["worktree", "clean", "--dry-run", "--base", "origin/main"]);
     assert!(removed(&dry(&fx)).contains(&p(&path).to_string()), "the control: its owner is gone");
     let claim = fx
@@ -403,4 +417,19 @@ fn a_claim_by_a_new_session_renews_the_note_so_the_worktree_is_kept() {
     assert_eq!(fx.lock_reason(&path).unwrap(), note);
     assert_eq!(fx.claim(&path, "agent-new").code, 0);
     assert_eq!(fx.lock_reason(&path).unwrap(), note);
+}
+
+/// Review P2-1: after a restart every session is gone, and the work goes on. A gone session starts a waiting time of 7 days since the
+/// last sign of life; it frees nothing by itself.
+#[test]
+fn a_gone_session_frees_nothing_while_the_worktree_was_used_in_the_last_seven_days() {
+    let fx = Fixture::new();
+    let mut s = Session::start();
+    let path = pushed(&fx, "restarted", &s);
+    s.end();
+    fx.git(&fx.primary, &["merge", "-q", "restarted"]);
+    fx.git(&fx.primary, &["push", "-q", "origin", "main"]);
+    let r = fx.dev(&["worktree", "clean", "--dry-run", "--base", "origin/main"]);
+    assert!(removed(&r).is_empty(), "{}", r.json);
+    assert!(reason(&r, &path).contains("7 days"), "{}", r.json);
 }
