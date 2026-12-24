@@ -5,9 +5,11 @@ use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::log::Logger;
 use crate::machine::SysLoad;
+use crate::mask::Secrets;
 use crate::places::{self, Host};
 use crate::procs::OsProcs;
 use crate::program::Around;
+use crate::programs::About;
 use crate::session::Session;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,11 +22,15 @@ pub fn env_get(k: &str) -> Option<String> {
 /// The settings of this run from the environment and the machine's settings file, with what the program around it knows, and what is wrong
 /// with them.
 pub fn config(around: &Around) -> (Config, Vec<String>) {
-    config_of(around, &env_get)
+    config_of(around, &env_get, Secrets::of(paddock_env::vars()))
 }
 
-/// [`config`] of the environment `get`.
-pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Config, Vec<String>) {
+/// [`config`] of the environment `get`, whose secrets are `secrets`. All that a run knows of its environment is read here, once.
+pub fn config_of(
+    around: &Around,
+    get: &dyn Fn(&str) -> Option<String>,
+    secrets: Secrets,
+) -> (Config, Vec<String>) {
     let host = Host::real(around);
     let (mut cfg, mut warnings) = Config::from_env(get, &host);
     let file = places::config_file(get, &host).and_then(|file| (host.read_file)(&file));
@@ -32,9 +38,11 @@ pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Conf
     warnings.extend(wrong);
     cfg.wait = wait;
     cfg.record = records_here(get, file.as_deref());
-    cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
+    cfg.ci = crate::runner::ci(get);
+    cfg.parent = crate::launch::parent(get);
+    cfg.about = About::of(get, around.session_var.as_deref(), &secrets);
+    cfg.secrets = secrets;
     cfg.set.clone_from(&around.set);
-    cfg.session_var.clone_from(&around.session_var);
     (cfg, warnings)
 }
 

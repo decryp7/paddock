@@ -1,12 +1,14 @@
 //! Steps that a program runs in its own process ([`paddock_run::program::job`]): several at once, each with its own log, limits and end.
 #![cfg(unix)]
 
+use paddock_proc::ProcessId;
 use paddock_run::capture::read_end_of;
 use paddock_run::launch::{By, LogFile, Own, Target};
 use paddock_run::program::{Around, Job, job};
-use paddock_run::programs::{Event, Id};
+use paddock_run::programs::{Event, Id, Span};
 use paddock_run::runner::{Given, Make, Over, RunOpts};
 use paddock_run::safe::Argv;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,7 +52,7 @@ fn shell(
             row: Some(name),
         },
         &around,
-        &|_| None,
+        &HashMap::new(),
         stop,
     );
     (over, std::fs::read_to_string(kept).unwrap())
@@ -139,7 +141,7 @@ fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
             state: Some(dir.path().join("state")),
             ..Around::default()
         },
-        &|_| None,
+        &HashMap::new(),
         &|| None,
     );
     assert_eq!((none.end.exit, none.by), (127, None), "{}", none.why);
@@ -191,7 +193,7 @@ fn a_low_step_runs_at_a_lower_priority() {
             row: None,
         };
         let stop = || (seen.load(Ordering::SeqCst) >= 0).then_some(143);
-        job(step, &around, &|_| None, &stop);
+        job(step, &around, &HashMap::new(), &stop);
         seen.load(Ordering::SeqCst)
     };
     // One that is lowered already (a niced test run) stays where it is.
@@ -218,17 +220,15 @@ fn plain(
         state: Some(dir.join("state")),
         ..Around::default()
     };
-    let get = |k: &str| {
-        let set = env.iter().find(|(name, _)| *name == k);
-        set.map(|(_, v)| (*v).to_string())
-    };
+    let own = |(name, value): &(&str, &str)| (name.to_string(), value.to_string());
+    let env: HashMap<String, String> = env.iter().map(own).collect();
     let step = Job {
         name: "plain",
         given,
         opts,
         row: None,
     };
-    job(step, &around, &get, stop)
+    job(step, &around, &env, stop)
 }
 
 /// A caller that gives no limit for a still command gets the one of its kind or of the settings.
@@ -307,14 +307,27 @@ fn a_step_of_a_program_does_not_read_the_programs_input() {
     assert!(said.contains("read=[]"), "{said}");
 }
 
-/// The program around names the variable; the test runner sets this one in every test.
+/// What a record says of the step's run comes from the environment that the caller handed over, never from this process's: its session, the
+/// step above it and its purpose, a secret of that environment taken out.
 #[test]
-fn a_recorded_step_says_the_session_it_belongs_to() {
+fn a_recorded_step_says_what_the_environment_it_was_given_says() {
+    let secret = ["quiet", "Harbour", "72"].concat();
+    let above = Span::step(ProcessId::of(std::process::id()).unwrap(), 3);
+    let env: HashMap<String, String> = [
+        ("DEVKIT_RECORD", "1".to_string()),
+        ("DEVKIT_PARENT_ID", above.as_str().to_string()),
+        ("DEVKIT_PURPOSE", format!("a look at {secret} here")),
+        ("AN_AGENTS_SESSION", "session-7".to_string()),
+        ("NAS_PASSWORD", secret.clone()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value))
+    .collect();
     let dir = tempfile::tempdir().unwrap();
     let around = Around {
         state: Some(dir.path().join("state")),
         runs: Some(dir.path().join("runs")),
-        session_var: Some("CARGO_PKG_NAME".into()),
+        session_var: Some("AN_AGENTS_SESSION".into()),
         ..Around::default()
     };
     let text = std::fs::File::create(dir.path().join("out.txt")).unwrap();
@@ -332,7 +345,7 @@ fn a_recorded_step_says_the_session_it_belongs_to() {
             row: None,
         },
         &around,
-        &|k| (k == "DEVKIT_RECORD").then(|| "1".into()),
+        &env,
         &|| None,
     );
     let record = paddock_run::capture::record_of(&over.log.unwrap());
@@ -340,8 +353,15 @@ fn a_recorded_step_says_the_session_it_belongs_to() {
     let trace = run.file_name().to_string_lossy().into_owned();
     let read =
         paddock_run::programs::read::read_folder(&record, &Id::new(&trace).unwrap()).unwrap();
-    let Event::StepStart(_, _, about) = &read.parts().0[0].lines[0].event else {
+    let first = &read.parts().0[0].lines[0];
+    let Event::StepStart(_, _, about) = &first.event else {
         panic!("not a start")
     };
-    assert_eq!(about.session, Id::new(env!("CARGO_PKG_NAME")));
+    assert_eq!(about.session, Id::new("session-7"));
+    assert_eq!(first.place.parent, Some(above));
+    let purpose = about.purpose.as_ref().unwrap().as_str();
+    assert!(
+        purpose.starts_with("a look at") && !purpose.contains(&secret),
+        "{purpose}"
+    );
 }

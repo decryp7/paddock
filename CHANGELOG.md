@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-run`: a fault in the recording never stops a typed command
+
+- The front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` runs the tool through the launcher, like every other command. Its record is made beside the tool: a crash there, a full disk or one that does not answer costs the record, and the tool starts and ends with its own exit code. At a terminal one line says so.
+- A stop reaches a typed tool as a signal, with 10 s to end by itself; before, it was killed at once. A Ctrl-C at a terminal is left to the tool, so an editor under `git commit` goes on. A front that is killed takes the tool with it, but for git and a tool that reads from a terminal.
+- Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
+- A step whose record stalls or fails once the command runs is no longer held or ended by it.
+- One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.
+- A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
+
 ### `paddock-run`: a stop gives the programs below the command the command's time
 
 - After a stop, `run` waits for the programs below the command as long as for the command (10 s at most), looks for programs started meanwhile (every 50 ms: one whose parent ends before the next look is not found), and then ends what still runs. Before, a program below was ended as soon as the command was.

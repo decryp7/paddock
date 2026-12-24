@@ -860,6 +860,24 @@ pub struct Service {
     pub answer: Answer,
 }
 
+impl Service {
+    /// The step waited `held` for `service`, once. `None`: no time worth a line.
+    pub fn waited_for(
+        service: &str,
+        held: std::time::Duration,
+        answer: AnswerWord,
+    ) -> Option<Service> {
+        let duration_ms = u64::try_from(held.as_millis()).unwrap_or(u64::MAX);
+        let service = Slug::new(service).filter(|_| duration_ms > 0)?;
+        Some(Service {
+            service,
+            tries: 1,
+            duration_ms,
+            answer: Answer::Word(answer),
+        })
+    }
+}
+
 /// A service's last answer. In a line: the HTTP status, or a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {

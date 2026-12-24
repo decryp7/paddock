@@ -66,6 +66,7 @@ fn waits(seen: &[(Option<f64>, Option<u64>)], line: &Others, first: bool) -> (Ro
         load: &machine,
         clock: &clock,
         line,
+        need: &|| 8 * GB,
         first,
         stopped: &|| false,
         say: &|l: &str| said.borrow_mut().push(l.to_string()),
@@ -165,6 +166,7 @@ fn a_waiter_that_is_told_to_stop_stops() {
         load: &machine,
         clock: &clock,
         line: &Others::default(),
+        need: &|| 8 * GB,
         first: false,
         stopped: &|| clock.now_micros() > from + 20_000_000,
         say: &|_| {},
@@ -313,28 +315,6 @@ fn threads_go_where_the_command_takes_them() {
         );
     }
     assert_eq!(with_threads(&[], 1), None);
-}
-
-/// One long wait slows the steps that waited, and no step that comes when it is over.
-#[test]
-fn a_step_that_comes_when_the_wait_is_over_has_nothing_of_it() {
-    let long = || Room {
-        // clock: data — what a made-up wait says it took
-        waited: Duration::from_secs(600),
-        why: Some(Why::Behind),
-        late: Some(Why::Behind),
-        ..Room::default()
-    };
-    let first = once(long);
-    assert!(
-        first.late.is_some(),
-        "the control: the step that waited is told"
-    );
-    let next = once(long);
-    assert_eq!(
-        (next.waited, next.late, next.service(), next.text()),
-        (Duration::ZERO, None, None, None)
-    );
 }
 
 /// nextest's other names for the number of its tests, and what it refuses beside an archive.

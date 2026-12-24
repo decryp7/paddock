@@ -107,7 +107,13 @@ fn a_local_step_that_is_not_recorded_is_said_to_be_not_measured() {
         Keep::Off,
     )
     .unwrap();
-    launch::not_recorded(&record_of(log.path()), &Id::new("land-1").unwrap(), "cargo", "no thread");
+    launch::not_recorded(
+        &record_of(log.path()),
+        &Id::new("land-1").unwrap(),
+        "cargo",
+        "no thread",
+        &Default::default(),
+    );
     let view = View {
         local: Watcher::default().look(dir.path()),
         landing: Ok(None),

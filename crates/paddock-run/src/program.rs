@@ -12,6 +12,7 @@ use crate::exit::{self, process_exit};
 use crate::mask::Secrets;
 use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
 use crate::session::{Request, Session};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,38 +51,61 @@ impl Default for Around {
     }
 }
 
-/// Stop flags: (interrupt, terminate, hangup), and a fourth that any of them sets and that is taken down by who looks at it.
-fn stop_flags() -> (
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-) {
-    let any = Arc::new(AtomicBool::new(false));
-    let (int, term, hup) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    #[cfg(unix)]
-    {
-        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-        let _ = signal_hook::flag::register(SIGINT, Arc::clone(&int));
-        let _ = signal_hook::flag::register(SIGTERM, Arc::clone(&term));
-        let _ = signal_hook::flag::register(SIGHUP, Arc::clone(&hup));
-        for signal in [SIGINT, SIGTERM, SIGHUP] {
-            let _ = signal_hook::flag::register(signal, Arc::clone(&any));
+/// The stop requests this process has heard: SIGINT (Ctrl-C), SIGTERM and SIGHUP.
+pub(crate) struct Signals {
+    int: Arc<AtomicBool>,
+    term: Arc<AtomicBool>,
+    hup: Arc<AtomicBool>,
+    any: Arc<AtomicBool>,
+}
+
+impl Signals {
+    /// Hears them from now on: they no longer end this process by themselves.
+    pub(crate) fn hear() -> Signals {
+        let s = Signals {
+            int: Arc::default(),
+            term: Arc::default(),
+            hup: Arc::default(),
+            any: Arc::default(),
+        };
+        #[cfg(unix)]
+        {
+            use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+            for (signal, flag) in [(SIGINT, &s.int), (SIGTERM, &s.term), (SIGHUP, &s.hup)] {
+                let _ = signal_hook::flag::register(signal, Arc::clone(flag));
+                let _ = signal_hook::flag::register(signal, Arc::clone(&s.any));
+            }
         }
+        #[cfg(windows)]
+        {
+            let (i, a) = (Arc::clone(&s.int), Arc::clone(&s.any));
+            let _ = ctrlc::set_handler(move || {
+                i.store(true, Ordering::SeqCst);
+                a.store(true, Ordering::SeqCst);
+            });
+        }
+        s
     }
-    #[cfg(windows)]
-    {
-        let (i, a) = (Arc::clone(&int), Arc::clone(&any));
-        let _ = ctrlc::set_handler(move || {
-            i.store(true, Ordering::SeqCst);
-            a.store(true, Ordering::SeqCst);
-        });
+
+    /// The exit code of the stop that was asked for.
+    pub(crate) fn code(&self) -> Option<i32> {
+        self.code_with(self.int.load(Ordering::SeqCst))
     }
-    (int, term, hup, any)
+
+    /// [`Signals::code`] where a Ctrl-C is not this process's to act on.
+    pub(crate) fn code_but_for_ctrl_c(&self) -> Option<i32> {
+        self.code_with(false)
+    }
+
+    fn code_with(&self, int: bool) -> Option<i32> {
+        let heard = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
+        exit::stop_code(int, heard(&self.term), heard(&self.hup))
+    }
+
+    /// Whether one came since this was asked last.
+    pub(crate) fn further(&self) -> bool {
+        self.any.swap(false, Ordering::SeqCst)
+    }
 }
 
 /// What this program is by the name it was called as, before anything else is looked at: no settings, no log, no repository. `None`: a name
@@ -89,8 +113,7 @@ fn stop_flags() -> (
 pub fn named(argv: &[OsString]) -> Option<i32> {
     let called = argv.first()?;
     if let Some(tool) = crate::front::called_as(Some(called.as_os_str())) {
-        let stop = stop_requests();
-        return Some(crate::front::run(tool, called, &argv[1..], &stop));
+        return Some(crate::front::run(tool, called, &argv[1..]));
     }
     let stem = Path::new(called).file_stem().and_then(OsStr::to_str)?;
     stem.eq_ignore_ascii_case(NAME)
@@ -122,18 +145,6 @@ pub fn words(args: &[OsString]) -> Result<Vec<String>, i32> {
 /// Ends the process with `code`: the full 32 bits on Windows (NTSTATUS), the low byte (never a false success) elsewhere.
 pub fn leave(code: i32) -> ! {
     std::process::exit(process_exit(code, cfg!(windows)))
-}
-
-/// Whether the caller was asked to stop, and the exit code of that.
-fn stop_requests() -> impl Fn() -> Option<i32> {
-    let (int, term, hup, _) = stop_flags();
-    move || {
-        exit::stop_code(
-            int.load(Ordering::SeqCst),
-            term.load(Ordering::SeqCst),
-            hup.load(Ordering::SeqCst),
-        )
-    }
 }
 
 /// Starts the copy of the front at `copy` under a tool's name, as a call of the tool would, to see that it starts.
@@ -238,6 +249,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             let secrets = Secrets::of(paddock_env::vars());
             eprintln!("run: {}\n{usage}", secrets.own(&e));
             announce(
+                crate::runner::ci(&env_get),
                 &secrets,
                 &run_id,
                 None,
@@ -304,10 +316,12 @@ fn look(h: &Session, max_wait: Option<f64>) -> i32 {
     let mut limits = h.cfg.wait;
     // One look at the least: a longest wait of nothing means no wait at all.
     limits.longest = std::time::Duration::from_secs_f64(max_wait.unwrap_or(0.0).max(0.001));
-    let stop = stop_requests();
+    let signals = Signals::hear();
+    let stop = || signals.code();
     let room = crate::room::Ask {
         root: &h.cfg.root,
         limits,
+        need: &|| limits.memory_mb,
         first: false,
         load: h.load.as_ref(),
         clock: h.clock.as_ref(),
@@ -341,26 +355,27 @@ pub struct Job<'a> {
 }
 
 /// Runs `job`. `env` is the environment its settings are read from, `stop` answers with an exit code once the caller was asked to stop.
-pub fn job(
-    job: Job<'_>,
-    around: &Around,
-    env: &dyn Fn(&str) -> Option<String>,
-    stop: Stop<'_>,
-) -> Over {
+pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: Stop<'_>) -> Over {
     let Job {
         name,
         given,
         mut opts,
         row,
     } = job;
-    let (mut cfg, warnings) = boot::config_of(around, env);
+    // What this process knows is hidden too: a command may print it.
+    let own = env
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()));
+    let secrets = Secrets::of(paddock_env::vars().chain(own));
+    let env = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
+    let (mut cfg, warnings) = boot::config_of(around, &env, secrets);
     // A program that runs several at once has one standard input for all of them.
     cfg.stdin_inherit = false;
     let args = given.argv.clone();
     if opts.stall.is_none() {
         opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
     }
-    let run_id = boot::run_id(env, &SystemClock, std::process::id());
+    let run_id = boot::run_id(&env, &SystemClock, std::process::id());
     let target = Arc::clone(&given.target);
     let say = move |m: &str| {
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
@@ -405,6 +420,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
                 &[("Dir", crate::log::Field::from(h.own(&v)))],
             );
             announce(
+                h.cfg.ci,
                 &h.cfg.secrets,
                 run_id,
                 h.log.file().map(PathBuf::as_path),
@@ -429,15 +445,10 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
             r.without_effect.join(", ")
         ));
     }
-    let (int, term, hup, any) = stop_flags();
-    h.signalled = Arc::new(move || any.swap(false, Ordering::SeqCst));
-    let stop = move || {
-        exit::stop_code(
-            int.load(Ordering::SeqCst),
-            term.load(Ordering::SeqCst),
-            hup.load(Ordering::SeqCst),
-        )
-    };
+    let signals = Arc::new(Signals::hear());
+    let heard = Arc::clone(&signals);
+    h.signalled = Arc::new(move || heard.further());
+    let stop = move || signals.code();
     let opts = RunOpts {
         low: r.low,
         run_max: r.run_max.map(std::time::Duration::from_secs_f64),
@@ -454,7 +465,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         no_wait: r.no_wait,
     };
     // Inside another run (DEVKIT_RUN_HELD from a live one): a part of that step.
-    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value().as_deref()) {
+    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value(&env_get).as_deref()) {
         return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
     }
     run(h, req, &command, opts, &stop)

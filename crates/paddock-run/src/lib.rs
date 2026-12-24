@@ -27,6 +27,7 @@ pub mod programs;
 pub mod quiet;
 pub mod room;
 pub mod runner;
+pub mod running;
 pub mod safe;
 pub mod session;
 pub mod timefmt;
