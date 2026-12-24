@@ -1059,6 +1059,14 @@ impl RealExec {
             let _ = std::fs::remove_file(&file);
             call = call.env(paddock_env::not_measured::VAR, file.to_string_lossy().to_string());
         }
+        // The real-server tests of a tests row use the pinned compile cache program (the one `./dev sccache env` installs), when it is there:
+        // nothing is installed here (ER-45), and a machine without it makes those tests say `not measured`.
+        if gate.reads_not_measured
+            && let Ok(pin) = crate::local_sccache::install_path(&self.env)
+            && pin.is_file()
+        {
+            call = call.env("PADDOCK_SCCACHE_BIN", pin.to_string_lossy().to_string());
+        }
         // A cargo gate that names its build folder as configuration never also gets it as a variable (the variable would win over
         // the configuration and sccache hashes it), and compiles through the local sccache when there is one.
         let hands_folder = gate.env.iter().any(|(k, _)| k == crate::ci_run::GATE_TARGET_DIR);
@@ -2235,6 +2243,24 @@ mod tests {
             );
             assert!(row.next.contains("install the pin"), "{}", row.next);
             assert!(!row.is_fresh_pass(), "a not-measured row is never stored for reuse");
+        }
+
+        /// A tests row hands its tests the pinned compile cache program when it is installed (`PADDOCK_SCCACHE_BIN`), so the real-server tests of
+        /// `paddock-proc` measure instead of saying `not measured`; a machine without the pin hands nothing.
+        #[test]
+        fn a_tests_row_hands_its_tests_the_installed_pinned_cache_program() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path());
+            let home = d.path().join("dev-home");
+            ex.env.insert("PADDOCK_DEV_HOME".into(), home.to_string_lossy().into_owned());
+            let pin = crate::local_sccache::install_path(&ex.env).unwrap();
+            let show = "printf 'bin=%s\\n' \"${PADDOCK_SCCACHE_BIN:-none}\" >&2; exit 1";
+            let said = |ex: &RealExec| decide(&tests_row("tests crates", show), ex, &test_subject()).reason().to_string();
+            assert!(said(&ex).contains("bin=none"), "{}", said(&ex));
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            std::fs::write(&pin, "").unwrap();
+            let after = said(&ex);
+            assert!(after.contains(&format!("bin={}", pin.display())), "{after}");
         }
 
         /// `command` as the host-test row of `ws`, on a machine whose test browser is `browser` (`None`: none was given).
