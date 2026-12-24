@@ -388,14 +388,13 @@ fn same_live(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
     setup(&a);
     setup(&b);
     // A step whose shell twin is gone (`shell` empty) is run once, in Rust, against the recorded answer only.
-    let rust = if step.shell.is_empty() {
+    if step.shell.is_empty() {
         run_one(&b, step, true)
     } else {
         let (shell, rust) = paddock_testkit::both(|| run_one(&a, step, false), || run_one(&b, step, true));
         assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
         rust
-    };
-    rust
+    }
 }
 
 thread_local! {
