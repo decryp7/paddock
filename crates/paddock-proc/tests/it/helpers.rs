@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::Duration;
 
-/// The longest a stand-in sleeps if nothing ends it (its install refuses more than two minutes).
-const LIFE: Duration = Duration::from_secs(100);
+/// The longest a stand-in lives if nothing ends it: the longest the kit lets one sleep.
+const LIFE: Duration = paddock_testkit::stand_in::MAX_SLEEP;
 
 /// Installs a stand-in `name` that starts `child`, then sleeps (or only starts it).
 fn install(dir: &Path, name: &str, child: Option<Spawn>, sleeps: bool) -> PathBuf {

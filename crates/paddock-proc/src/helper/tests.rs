@@ -504,7 +504,7 @@ fn helper_and_sleeper() -> (
     paddock_testkit::Scratch,
 ) {
     let scratch = paddock_testkit::Scratch::new();
-    let life = std::time::Duration::from_secs(100);
+    let life = paddock_testkit::stand_in::MAX_SLEEP;
     let server = paddock_testkit::StandIn::new(&scratch.work(), "sccache")
         .sleeps(life)
         .install()
