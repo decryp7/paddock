@@ -15,6 +15,7 @@ Conventional Commits; one semver tag for the whole repo.
 - A step whose record stalls or fails once the command runs is no longer held or ended by it.
 - One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.
 - A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
+- The crate shows only what another crate uses: `cli`, `guard` (but `build_dirs`), `log`, `places`, `quiet`, `running`, `userdb` and the parts of `front` but `coverage` are its own, and its fakes are behind `test-support` (rule 99).
 
 ### `./dev`: build folders that go with their worktree, and typed commands that nobody records
 

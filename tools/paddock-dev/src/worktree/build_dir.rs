@@ -67,7 +67,7 @@ fn record_named_in(typed: &[String], worktree: &Path, dev_targets: &Path) -> Res
     if !worktree.join(".git").is_file() {
         return Ok(());
     }
-    for dir in paddock_run::guard::build_dirs(None, None, typed) {
+    for dir in paddock_run::build_dirs(None, None, typed) {
         if let Some(dir) = own_build_folder(Path::new(dir.trim_matches(['"', '\''])), dev_targets) {
             crate::kept_folders::record_owner(&dir, "run", worktree)?;
         }

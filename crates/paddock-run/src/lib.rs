@@ -7,26 +7,36 @@
 
 pub mod boot;
 pub mod capture;
-pub mod cli;
+mod cli;
 pub mod clock;
 pub mod config;
 pub mod exit;
 pub mod front;
-pub mod guard;
-pub use paddock_proc::hang;
+mod guard;
+pub use guard::build_dirs;
+use paddock_proc::hang;
 pub mod history;
 pub mod launch;
-pub mod log;
+mod log;
 pub mod machine;
 pub mod mask;
-pub mod places;
+mod places;
 pub mod program;
 pub mod programs;
-pub mod quiet;
+mod quiet;
 pub mod room;
 pub mod runner;
-pub mod running;
+mod running;
 pub mod safe;
 pub mod session;
 pub mod timefmt;
-pub mod userdb;
+mod userdb;
+
+/// What the tests in `tests/` need beyond what a user of this crate may name (rule 99).
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    pub use crate::front::{settings::FILE as FRONT_SETTINGS, shim::NOT_RECORDED};
+    pub use crate::guard::{config_target_dirs, target_dir_in, violation};
+    pub use crate::log::Logger;
+    pub use crate::places::Host;
+}

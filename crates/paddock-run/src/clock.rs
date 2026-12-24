@@ -1,6 +1,7 @@
 //! The clock port: wall time and sleeping. The real clock sleeps; the fake one advances instead, so waits take no time.
 
 use std::sync::OnceLock;
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -38,12 +39,14 @@ impl Clock for SystemClock {
 }
 
 /// A clock that only moves when told to or when something sleeps.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct FakeClock {
     of_day: AtomicU64,
     passed: AtomicU64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl FakeClock {
     /// A fake clock at `secs` since the epoch.
     pub fn at_secs(secs: u64) -> FakeClock {
@@ -64,6 +67,7 @@ impl FakeClock {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Clock for FakeClock {
     fn passed(&self) -> Duration {
         Duration::from_micros(self.passed.load(Ordering::SeqCst))

@@ -18,11 +18,11 @@ mod as_left;
 pub mod coverage;
 #[cfg(unix)]
 mod helper;
-pub mod install;
-pub mod project;
+pub(crate) mod install;
+pub(crate) mod project;
 mod record;
-pub mod resolve;
-pub mod settings;
-pub mod shim;
+pub(crate) mod resolve;
+pub(crate) mod settings;
+pub(crate) mod shim;
 
-pub use shim::{FRONTED, called_as, run};
+pub(crate) use shim::{FRONTED, called_as, run};

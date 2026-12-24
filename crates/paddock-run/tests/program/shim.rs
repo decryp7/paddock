@@ -397,7 +397,7 @@ fn a_record_that_cannot_be_made_costs_the_command_nothing() {
     };
     let log = r.w.path("silent");
     never_answers(&log);
-    let own_settings = r.shims.join(paddock_run::front::settings::FILE);
+    let own_settings = r.shims.join(paddock_run::testing::FRONT_SETTINGS);
     let build = |env: &[(&str, &str)]| {
         let (code, out, err) = r.run(&["build"], env);
         assert_eq!(code, 7, "{env:?}: {err}");
@@ -860,7 +860,7 @@ fn a_front_that_cannot_record_runs_the_real_tool_and_leaves_a_line() {
     assert!(out.contains("real-cargo build"), "{out}");
     let source = format!(
         "\"SourceContext\":\"{}\"",
-        paddock_run::front::shim::NOT_RECORDED
+        paddock_run::testing::NOT_RECORDED
     );
     wait_until("the missing record is told", || {
         let logs = crate::capture::below(&r.w.root().join("logs"));
