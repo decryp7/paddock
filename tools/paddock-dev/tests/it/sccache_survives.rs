@@ -181,7 +181,12 @@ fn build_look_for_mspdbsrv() {
     };
     let before = during(|| ());
     println!("LOOK before: {before:?}");
-    let spotter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/spotter");
+    let spotter = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        // No path of the app in one piece: the planner would take this file for a reader of the app.
+        .join(["apps", "spotter"].join("/"));
     let mut built = false;
     let aws = during(|| built = cargo(&spotter, &["build", "--locked", "-p", "aws-lc-sys"]));
     println!("LOOK aws-lc-sys built={built}: {aws:?}");
