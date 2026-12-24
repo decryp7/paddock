@@ -33,11 +33,12 @@ const BESIDE: [&str; 15] = [
 const PROFILE_MARKS: [&str; 3] = [".fingerprint", ".cargo-lock", ".cargo-build-lock"];
 
 /// Whether `dir` holds only what is made again: a cargo build folder with nothing beside cargo's own at its top, a folder of such
-/// folders and nothing else (`gen-check`), or a `node_modules` npm filled. What cannot be read is an error, never "yes".
+/// folders and nothing else (`gen-check`; an empty one in it is nobody's), or a `node_modules` that npm filled or nobody. What cannot be
+/// read is an error, never "yes".
 pub fn made_again(dir: &Path) -> Result<bool, Reason> {
     let top = entries(dir)?;
     if dir.file_name().is_some_and(|n| n == "node_modules") {
-        return Ok(top.iter().any(|(n, folder)| n == ".package-lock.json" && !folder));
+        return Ok(top.is_empty() || top.iter().any(|(n, folder)| n == ".package-lock.json" && !folder));
     }
     if by_cargo(dir, &top)? {
         return Ok(true);
@@ -51,7 +52,11 @@ pub fn made_again(dir: &Path) -> Result<bool, Reason> {
             return Ok(false);
         }
         let sub = dir.join(name);
-        if !by_cargo(&sub, &entries(&sub)?)? {
+        let in_it = entries(&sub)?;
+        if in_it.is_empty() {
+            continue;
+        }
+        if !by_cargo(&sub, &in_it)? {
             return Ok(false);
         }
         folders += 1;
@@ -104,7 +109,7 @@ fn profile_or_target(dir: &Path) -> Result<bool, Reason> {
     }
     let mut profiles = 0;
     for (name, folder) in &top {
-        if name == "CACHEDIR.TAG" || name == ".DS_Store" || name == "doc" {
+        if ["CACHEDIR.TAG", ".DS_Store", "doc", "tmp"].contains(&name.as_str()) {
             continue;
         }
         if !folder || !is_profile(&entries(&dir.join(name))?) {
@@ -128,6 +133,19 @@ mod tests {
             ("t", &["CACHEDIR.TAG", record::FILE, "nextest/x", "rustc-0ef1bc386059/x"], true),
             ("t", &[".rustc_info.json", "x86_64-pc-windows-msvc/debug/.fingerprint/x"], true),
             ("t", &[".rustc_info.json", "ci-test/.cargo-lock"], true),
+            // Seen in this machine's folders: cargo's `tmp` below another system, and a workspace folder nothing was built in.
+            (
+                "t",
+                &[
+                    ".rustc_info.json",
+                    "x86_64-pc-windows-msvc/debug/.fingerprint/x",
+                    "x86_64-pc-windows-msvc/tmp/",
+                ],
+                true,
+            ),
+            ("k", &["crates/.rustc_info.json", "root/", record::FILE], true),
+            ("node_modules", &[], true),
+            ("k", &["root/", record::FILE], false),
             ("k", &["crates/.rustc_info.json", "root/CACHEDIR.TAG", record::FILE], true),
             ("node_modules", &[".package-lock.json", "a/index.js"], true),
             ("node_modules", &["a/index.js"], false),
@@ -147,6 +165,11 @@ mod tests {
             let dir = d.path().join(name);
             std::fs::create_dir(&dir).unwrap();
             for f in *files {
+                // `name/` is an empty folder.
+                if let Some(folder) = f.strip_suffix('/') {
+                    std::fs::create_dir_all(dir.join(folder)).unwrap();
+                    continue;
+                }
                 std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
                 std::fs::write(dir.join(f), "x").unwrap();
             }
