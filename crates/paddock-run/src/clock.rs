@@ -70,6 +70,7 @@ impl FakeClock {
 #[cfg(any(test, feature = "test-support"))]
 impl Clock for FakeClock {
     fn passed(&self) -> Duration {
+        // clock: data — the fake's own time, which only the test moves
         Duration::from_micros(self.passed.load(Ordering::SeqCst))
     }
     fn now_micros(&self) -> u64 {
