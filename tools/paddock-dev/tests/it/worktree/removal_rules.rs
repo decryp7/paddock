@@ -1060,6 +1060,7 @@ fn a_copied_folder_is_not_what_its_record_says() {
 
 /// What was looked at is what goes: another folder, or a link, that stands in its place by then is kept, and so is everything behind
 /// the link. A name was taken for the folder.
+#[cfg(unix)]
 #[test]
 fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
     let mut wrong = Vec::new();
@@ -1076,9 +1077,6 @@ fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
         "kept-cache",
     ] {
         for (what, link) in [("another folder", false), ("a link", true)] {
-            if link && cfg!(windows) {
-                continue; // skip-ok: a link needs a right there that a test does not have; the other row runs
-            }
             let mut s = subject(class);
             let precious = |s: &Subject| s.fx.root.join("precious");
             std::fs::create_dir_all(precious(&s).join("sub")).unwrap();
@@ -1086,7 +1084,6 @@ fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
             s.meanwhile = if link {
                 |s| {
                     std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
-                    #[cfg(unix)]
                     std::os::unix::fs::symlink(s.fx.root.join("precious"), &s.path).unwrap();
                 }
             } else {
@@ -1363,7 +1360,7 @@ fn a_removal_that_was_killed_is_called_that() {
 }
 
 /// The dry run of `disk clean` names a folder once, though more than one of its passes looks at it.
-#[cfg(not(windows))]
+#[cfg(unix)]
 #[test]
 fn a_dry_run_names_each_folder_once() {
     let s = subject("worktree");
