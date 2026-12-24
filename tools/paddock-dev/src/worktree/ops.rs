@@ -550,8 +550,9 @@ fn by_name(repo: &Repo, path: &Path) -> Result<std::path::PathBuf, CliError> {
     }
 }
 
-/// `claim`: binds the locked worktree to the calling agent.
-pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliError> {
+/// `claim`: binds the locked worktree to the calling agent and writes the caller's `session` into the lock note, so a claim after a
+/// restart makes the owner alive again ([`super::expiry`]). A caller with no session to name leaves the note as it is.
+pub fn claim(repo: &Repo, caller: &Caller, path: &Path, session: Option<paddock_proc::ProcessId>) -> Result<Report, CliError> {
     let agent = need_agent(caller, "worktree claim")?;
     let path = &by_name(repo, path)?;
     let store = OwnerStore::open(&repo.common_dir);
@@ -565,6 +566,9 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliErr
         .map_err(owner_failure)??;
     match outcome {
         Claim::Granted | Claim::Already => {
+            if let Some(session) = session {
+                renew_session(Path::new(&k), session)?;
+            }
             crate::disk::record::touch(Path::new(&k)); // last use for `./dev disk`
             Ok(Report::new(
                 json!({"path": k, "agent_id": agent.id, "already": outcome == Claim::Already}),
@@ -574,6 +578,21 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliErr
         Claim::Held(e) => Err(CliError::refused(format!("{k} is claimed by {}.", e.agent_id))
             .with_hint(format!("The coordinator reassigns it with `./dev worktree reassign {k}`."))),
     }
+}
+
+/// Rewrites the lock note of the worktree at `path` with `session`. The reason is the content of the `locked` file in the worktree's
+/// git dir (gitrepository-layout), replaced atomically: `unlock` then `lock` would leave a moment in which a clean-up may take it. A
+/// lock whose text is no note ([`Note::parse`]) is left as it is.
+fn renew_session(path: &Path, session: paddock_proc::ProcessId) -> Result<(), CliError> {
+    let dir = git_at(path).text(&["rev-parse", "--absolute-git-dir"]).map_err(git_failure)?;
+    let file = Path::new(dir.trim()).join("locked");
+    let cannot = |e: &dyn std::fmt::Display| CliError::failure(format!("the lock note {} cannot be rewritten: {e}", file.display()));
+    let Some(mut note) = Note::parse(std::fs::read_to_string(&file).map_err(|e| cannot(&e))?.trim()) else {
+        return Ok(());
+    };
+    note.session = Some(session);
+    note.created.get_or_insert_with(now_secs);
+    paddock_env::write_atomic(&file, note.render().as_bytes(), false).map_err(|e| cannot(&e))
 }
 
 /// `reassign`: the coordinator clears the owner entry and keeps the lock.

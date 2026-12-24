@@ -47,6 +47,11 @@ pub fn check_owner(owner: &str) -> Result<(String, String), String> {
 }
 
 impl Note {
+    /// Whether this is the lock of the landing's own checkout (`--owner coordinator:land`), kept like a landing slot.
+    pub fn is_landing_checkout(&self) -> bool {
+        self.role == "coordinator" && self.task == "land"
+    }
+
     /// The text stored as the lock reason.
     pub fn render(&self) -> String {
         let session = self

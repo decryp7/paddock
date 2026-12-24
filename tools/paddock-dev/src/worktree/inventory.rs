@@ -504,11 +504,18 @@ fn clean_rows(
         let k = r.key();
         // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it); a `merge ready-check` lane
         // expires like any worktree (user decision 380). A run that holds either keeps it: `pool::remove` takes the lock for the removal.
-        if crate::kept_folders::lanes::land_slot_index(Path::new(&k)).is_some() && landed.is_none() {
+        // The landing's own checkout is the same thing as a slot, known by the owner its lock names.
+        let landing = crate::kept_folders::lanes::land_slot_index(Path::new(&k)).is_some()
+            || r.info
+                .locked
+                .as_deref()
+                .and_then(Note::parse)
+                .is_some_and(|n| n.is_landing_checkout());
+        if landing && landed.is_none() {
             text.push_str(&format!(
-                "keep {k} (a landing slot is kept by design; `worktree drop` removes it)\n"
+                "keep {k} (a landing slot or checkout is kept by design; `worktree drop` removes it)\n"
             ));
-            kept.push(json!({"path": k, "reason": "a landing slot is kept by design"}));
+            kept.push(json!({"path": k, "reason": "a landing slot or checkout is kept by design"}));
             continue;
         }
         let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
@@ -949,6 +956,16 @@ mod tests {
             "the control: an idle lane with a released lock expires: {}",
             report.text
         );
+        // the landing's own checkout is kept by the same rule, known by its owner and not by its path
+        let (_d4, repo4, own) = repo_with_worktree("landing-checkout");
+        let reason = "owner=coordinator:land; branch=detached; base=abc; created=2026-01-01T00:00:00Z; by=coordinator";
+        repo4
+            .git()
+            .text(&["worktree", "lock", "--reason", reason, own.to_str().unwrap()])
+            .unwrap();
+        let report = release_expired_in(&repo4, "HEAD", false, Ok(Vec::new())).unwrap();
+        assert!(own.exists(), "{}", report.text);
+        assert!(report.text.contains("kept by design"), "{}", report.text);
         // the control: a worktree of another name is removed by `clean`
         let (_d3, repo3, wt3) = repo_with_worktree("other");
         let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();

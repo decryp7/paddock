@@ -6087,3 +6087,5 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **And a test's own surroundings can keep a folder:** a test that sets `HOME` inside its run's folder made the root check refuse the removal
   of every nested run's folder, and a `deny delete` access entry that paddock-env's own ACL test left kept its temp folder for ever. The
   removal of a run's folder reads no `HOME`, lifts what denies it for folders that are scratch by declaration only, and the test lifts its entry.
+- **And a restart made every owner look gone:** a lock note names its session by pid and start time, and nothing rewrote it, so after a
+  restart worktrees in use were listed as "its owner's session is gone". `worktree claim` writes the claiming session into the note.

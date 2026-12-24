@@ -114,6 +114,10 @@ linked worktree nothing has written in for 7 days, where git ignores them and tr
 the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git
 repositories they hold. A dry run (the default) names each of them.
 
+After a restart of the machine every lock note names a session that is gone. Claim each worktree still in use again
+(`./dev worktree claim <path> --agent <id>`, after `reassign` when another agent id holds it): the claim writes the new session into the
+note. The landing slots and the landing's own checkout (owner `coordinator:land`) are kept without it.
+
 ## Shared npm cache (`./dev deps`)
 
 `npm ci` and the `ui/dist` build are done once per content key, not once per worktree. `./dev deps install` gives the worktree its

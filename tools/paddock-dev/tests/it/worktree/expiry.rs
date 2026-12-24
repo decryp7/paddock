@@ -364,3 +364,43 @@ fn gen_check_over_its_cap_loses_the_least_recently_used_folder_and_never_a_live_
     assert_eq!(r.json["gen_check"]["removed"].as_array().unwrap().len(), 2, "{}", r.json);
     assert_eq!(r.json["gen_check"]["still_over"], false);
 }
+
+/// After a restart every note names a session that is gone. A claim writes the claiming session into the note, so the owner is alive
+/// again and its worktree is kept.
+#[test]
+fn a_claim_by_a_new_session_renews_the_note_so_the_worktree_is_kept() {
+    let fx = Fixture::new();
+    let (mut before, after) = (Session::start(), Session::start());
+    let path = pushed(&fx, "renewed", &before);
+    before.end();
+    fx.git(&fx.primary, &["merge", "-q", "renewed"]);
+    fx.git(&fx.primary, &["push", "-q", "origin", "main"]);
+    let dry = |fx: &Fixture| fx.dev(&["worktree", "clean", "--dry-run", "--base", "origin/main"]);
+    assert!(removed(&dry(&fx)).contains(&p(&path).to_string()), "the control: its owner is gone");
+    let claim = fx
+        .cmd_text(&fx.primary, &["worktree", "claim", p(&path), "--agent", "agent-new"])
+        .env("PADDOCK_SESSION_PID", after.pid())
+        .output()
+        .unwrap();
+    assert!(claim.status.success(), "{}", String::from_utf8_lossy(&claim.stderr));
+    let note = fx.lock_reason(&path).unwrap();
+    assert!(note.contains(&format!("session={}@", after.pid())), "{note}");
+    assert!(
+        note.starts_with("owner=implementer:renewed; branch=renewed; "),
+        "the rest stays: {note}"
+    );
+    let r = dry(&fx);
+    assert!(reason(&r, &path).contains("locked"), "{}", r.json);
+
+    // A claim another agent holds changes nothing, and a caller with no session erases none.
+    let other = Session::start();
+    let held = fx
+        .cmd_text(&fx.primary, &["worktree", "claim", p(&path), "--agent", "agent-other"])
+        .env("PADDOCK_SESSION_PID", other.pid())
+        .output()
+        .unwrap();
+    assert!(!held.status.success());
+    assert_eq!(fx.lock_reason(&path).unwrap(), note);
+    assert_eq!(fx.claim(&path, "agent-new").code, 0);
+    assert_eq!(fx.lock_reason(&path).unwrap(), note);
+}

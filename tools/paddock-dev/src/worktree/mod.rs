@@ -295,7 +295,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 (made, None) => made,
             }
         }
-        WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path),
+        WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path, expiry::resolve_session(None, &env)?),
         WorktreeCommand::Reassign(a) => ops::reassign(&repo, &caller, &a.path),
         WorktreeCommand::Release(a) => ops::release(&repo, &caller, &a.path),
         WorktreeCommand::Drop(a) => {
