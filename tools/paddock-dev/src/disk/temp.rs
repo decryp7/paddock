@@ -527,9 +527,14 @@ mod tests {
             root: Some(root.clone()),
         };
         let mut notes = Vec::new();
-        let r = run_with(&args, &decl(3, 100, 24), &|_| None, Ok(vec![used.join("sub")]), &mut |n| {
-            notes.push(n.to_string())
-        })
+        let r = run_seeing(
+            &args,
+            &decl(3, 100, 24),
+            &|_| None,
+            Ok(vec![used.join("sub")]),
+            &|| Ok(Vec::new()),
+            &mut |n| notes.push(n.to_string()),
+        )
         .unwrap();
         let v = r.json();
         let gone: Vec<&str> = v["removed"]
@@ -575,7 +580,7 @@ mod tests {
             dry_run: false,
             root: Some(dir.path().to_path_buf()),
         };
-        let r = run_with(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &mut |_| {}).unwrap();
+        let r = run_seeing(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &|| Ok(Vec::new()), &mut |_| {}).unwrap();
         assert!(edited.exists(), "{}", r.text);
         assert!(!stale.exists(), "the control: {}", r.text);
     }
@@ -648,7 +653,7 @@ mod tests {
             dry_run: false,
             root: Some(root.clone()),
         };
-        let r = run_with(&args, &d, &|_| None, Ok(Vec::new()), &mut |_| {}).unwrap();
+        let r = run_seeing(&args, &d, &|_| None, Ok(Vec::new()), &|| Ok(Vec::new()), &mut |_| {}).unwrap();
         assert!(root.join(names[0]).exists(), "{}", r.text);
         assert!(!root.join(names[1]).exists(), "a fixture goes: {}", r.json());
     }

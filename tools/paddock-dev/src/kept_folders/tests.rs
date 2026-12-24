@@ -252,6 +252,11 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_once_nothing_used_it_for_seve
         paddock_testkit::file_time::set_folder_time(&keyed.join(p), old);
     }
     let ev = evict_with(d.path(), &wt, Ok(vec![]));
+    if cfg!(windows) {
+        // Which files other programs have open cannot be read there, so whether something uses it is not known: it stays.
+        assert!(keyed.exists() && ev.kept[0].1.to_string().contains("not known"), "{ev:?}");
+        return;
+    }
     assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");
     assert!(other.exists(), "another worktree's keyed folder stays");
     assert_eq!(ev.removed.len(), 1, "{ev:?}");
