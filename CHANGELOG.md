@@ -18,6 +18,10 @@ Conventional Commits; one semver tag for the whole repo.
 - A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
 - The crate shows only what another crate uses: `cli`, `guard` (but `build_dirs`), `log`, `places`, `quiet`, `running`, `userdb` and the parts of `front` but `coverage` are its own, and its fakes are behind `test-support` (rule 99).
 
+### `./dev roadmap`: a push does not wait for a server that says nothing
+
+- A push that moves has no time limit any more, however slow the machine is (it was 30 s). A server that takes the connection and then sends nothing is given up after 60 s. One that does not even answer the TLS greeting holds it for 5 minutes: that is the limit of git's http library, and git has no setting for it.
+
 ### `./dev`: build folders that go with their worktree, and typed commands that nobody records
 
 - `./dev land` says when a landing changed `run`: the fronts that are installed are copies and keep working, and `./dev run front install <folder>` renews them.

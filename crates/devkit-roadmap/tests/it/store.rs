@@ -1,10 +1,12 @@
 //! The folder: writers take turns, the server may refuse, and a broken file never becomes the good one.
 
-use crate::common::{MONDAY, Place, at, git, now, titled};
+use crate::common::{MONDAY, Place, at, git, now, quiet_git, titled};
 use devkit_roadmap::{
     Clearance, DONE_FILE, Error, Limits, OPEN_FILE, Push, StartAs, State, Store, Written,
 };
 use paddock_env::held_lock::{HeldLock, Mode};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 fn add(store: &Store, title: &str) -> Result<Written, Error> {
@@ -195,6 +197,47 @@ fn a_refused_push_is_a_warning_and_the_next_command_pushes_what_is_left() {
         std::fs::read_to_string(there.join(OPEN_FILE))
             .unwrap()
             .contains("second")
+    );
+}
+
+/// A server that takes the connection and then says nothing: git itself gives up. Its http helper asks the socket again and again, which a
+/// watch for a program that stands still takes for work: it held a push for 901 s.
+#[test]
+fn a_push_to_a_server_that_says_nothing_ends_by_itself() {
+    let (place, store) = Place::with_roadmap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/r.git", server.local_addr().unwrap());
+    git(&place.here(), &["remote", "set-url", "origin", &url]);
+    let held: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+    let taken = held.clone();
+    std::thread::spawn(move || {
+        for caller in server.incoming().flatten() {
+            taken.lock().unwrap().push(caller);
+        }
+    });
+    let (came_back, wait) = mpsc::channel();
+    let end = std::thread::spawn(move || {
+        // clock: data — the test's own end, when git does not give up: the server hangs up
+        let by_itself = wait.recv_timeout(Duration::from_secs(50)).is_ok();
+        for caller in held.lock().unwrap().iter() {
+            let _ = caller.shutdown(Shutdown::Both);
+        }
+        by_itself
+    });
+    add(&store, "first").unwrap();
+    // A shorter patience than the crate's; git takes the time from here and the rest from the crate.
+    let home = place.root.path().to_path_buf();
+    let store = Store::open(&place.here(), move || {
+        let mut git = quiet_git(&home);
+        git.env("GIT_HTTP_LOW_SPEED_TIME", "2");
+        git
+    });
+    let push = store.unwrap().push();
+    let _ = came_back.send(());
+    assert!(end.join().unwrap(), "only the server ended it: {push:?}");
+    assert!(
+        matches!(&push, Push::Behind(1, why) if !why.is_empty()),
+        "{push:?}"
     );
 }
 
