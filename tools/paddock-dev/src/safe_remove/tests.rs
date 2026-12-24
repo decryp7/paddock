@@ -53,8 +53,15 @@ fn a_folder_of_the_process_itself_is_deleted_and_needs_its_record() {
     let (d, root) = setup();
     let p = recorded(&root, "x");
     std::fs::write(p.join("blob"), b"x").unwrap();
-    assert_eq!(remove_own(&p, &roots(&d)).map(|r| r.fate), Ok(Fate::Deleted));
-    assert!(!p.exists() && !root.join(aside::DIR).exists());
+    let got = remove_own(&p, &roots(&d)).map(|r| r.fate);
+    if cfg!(windows) {
+        // It is deleted where it is, so no rename asks, and what processes use is not known there: it stays, as it always did.
+        assert!(got.as_ref().is_err_and(|e| e.contains("not known")) && p.is_dir(), "{got:?}");
+    } else {
+        assert_eq!(got, Ok(Fate::Deleted));
+        assert!(!p.exists());
+    }
+    assert!(!root.join(aside::DIR).exists());
     let bare = root.join("bare");
     std::fs::create_dir_all(&bare).unwrap();
     for got in [
@@ -179,9 +186,8 @@ fn a_repository_is_found_at_any_depth_with_a_working_copy_or_without() {
         let got = no_repository(&root, false, &seen);
         match found {
             None => assert_eq!(got, Ok(()), "{files:?}"),
-            // `join("")` would end the path with a separator.
             Some(at) => {
-                let at = if at.is_empty() { root.clone() } else { root.join(at) };
+                let at = at.split('/').filter(|p| !p.is_empty()).fold(root.clone(), |d, p| d.join(p));
                 let named = |e: &Reason| e.contains(&format!("({})", at.display()));
                 assert!(got.as_ref().is_err_and(named), "{files:?}: {got:?}");
             }

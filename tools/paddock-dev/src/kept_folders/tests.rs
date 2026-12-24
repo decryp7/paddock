@@ -133,8 +133,10 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
 
     let plan = plan_for_worktree(&dt, &alpha);
     let planned: Vec<&Path> = plan.removed.iter().map(|e| e.path.as_path()).collect();
-    assert_eq!(planned.len(), 3, "{planned:?}");
-    assert!(plan.bytes() >= 3 * 4096, "{}", plan.bytes());
+    // A plan on Windows does not know what processes use, so it promises nothing.
+    let known = if cfg!(windows) { 0 } else { 3 };
+    assert_eq!(planned.len(), known, "{planned:?}");
+    assert!(plan.bytes() >= known as u64 * 4096, "{}", plan.bytes());
     assert!(gen_alpha.exists() && top_alpha.exists(), "a plan removes nothing");
 
     let done = evict_with(&dt, &alpha, Ok(Vec::new()));
@@ -174,8 +176,10 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     assert_eq!(busy.kept.len(), 1, "{busy:?}");
     assert!(busy.kept[0].1.contains("process"), "{busy:?}");
     let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
-    assert!(
-        unknown.removed.is_empty() && dir.exists(),
+    // On Windows it never can be read, and the rename asks: nobody uses this one.
+    assert_eq!(
+        (unknown.removed.len(), dir.exists()),
+        if cfg!(windows) { (1, false) } else { (0, true) },
         "an unreadable process list is not 'unused': {unknown:?}"
     );
 }

@@ -911,6 +911,17 @@ mod tests {
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
         assert!(build.is_dir() && r.text.contains("could not be renamed"), "{}", r.text);
         drop(held);
+        // A process whose current folder is inside: `set /p` waits for a line that never comes.
+        let mut inside = paddock_testkit::TestCommand::new("cmd")
+            .args(["/C", "set", "/p", "x="])
+            .current_dir(&build)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        inside.kill().unwrap();
+        inside.wait().unwrap();
+        assert!(build.is_dir() && r.text.contains("could not be renamed"), "{}", r.text);
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
         assert!(!build.exists(), "{}", r.text);
         for n in ["fresh-build", "stale-slot", "stale-orphan"] {
