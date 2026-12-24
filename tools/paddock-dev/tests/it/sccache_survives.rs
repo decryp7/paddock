@@ -40,7 +40,7 @@ fn step(cache: &Cache, scratch: &Path, args: &[String], how: How, meanwhile: imp
     let text = |p: &PathBuf| template_literal(&p.display().to_string());
     let args: Vec<String> = args.iter().map(|a| template_literal(a)).collect();
     let called = Actions::new()
-        .runs(&Exec::program("sccache").without_call_arguments().args(args))
+        .runs(&Exec::program(&text(&cache.program())).without_call_arguments().args(args))
         .writes_atomically(&text(&pid), "{pid}\n");
     let program = StandIn::new(&dir, "build")
         .answers(match how {
@@ -76,6 +76,7 @@ fn step(cache: &Cache, scratch: &Path, args: &[String], how: How, meanwhile: imp
     let step = Step::new(command, "build", Title::given(Some("build")), Work::Test);
     #[expect(clippy::disallowed_methods, reason = "the launcher's own end of a step is what is tested")]
     let ended = launch::run(step, None, &mut stop).unwrap_or_else(|_| panic!("the step did not start"));
+    assert!(meanwhile.is_none(), "{how:?}: the step's call to sccache was not seen: {ended:?}");
     let by = if how == How::Stopped { By::Stop(15) } else { By::Itself };
     assert_eq!(ended.by, by);
     assert!(!ended.status.is_some_and(|s| s.success()), "{how:?}: {ended:?}");
@@ -121,100 +122,4 @@ fn control_a_server_started_inside_a_step_ends_with_it() {
         });
         wait_until("the step's server ended with the step", || cache.asked().is_none());
     }
-}
-
-/// Temporary, reverted with the next commit: which programs run while Spotter's `aws-lc-sys` builds on Windows, and is `mspdbsrv` among them?
-#[cfg(windows)]
-#[test]
-fn build_look_for_mspdbsrv() {
-    use paddock_testkit::TestCommand;
-    use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    paddock_testkit::build_cost::charge("cargo build of aws-lc-sys and of a crate with /Zi");
-    const WATCHED: [&str; 8] = [
-        "mspdbsrv.exe",
-        "cl.exe",
-        "link.exe",
-        "rust-lld.exe",
-        "nasm.exe",
-        "ml64.exe",
-        "cmake.exe",
-        "msbuild.exe",
-    ];
-    fn during(what: impl FnOnce()) -> BTreeMap<String, u32> {
-        let done = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            let looker = s.spawn(|| {
-                let mut seen = BTreeMap::new();
-                loop {
-                    // One more look after the end: mspdbsrv stays for a while.
-                    let last = done.load(Ordering::Relaxed);
-                    let out = TestCommand::new("tasklist").args(["/NH", "/FO", "CSV"]).output().unwrap();
-                    let list = String::from_utf8_lossy(&out.stdout).to_lowercase();
-                    *seen.entry("looks".to_string()).or_insert(0) += 1;
-                    for name in WATCHED.iter().filter(|n| list.contains(&format!("\"{n}\""))) {
-                        *seen.entry((*name).to_string()).or_insert(0) += 1;
-                    }
-                    if last {
-                        break;
-                    }
-                }
-                seen
-            });
-            what();
-            done.store(true, Ordering::Relaxed);
-            looker.join().unwrap()
-        })
-    }
-    let scratch = tempfile::tempdir().unwrap();
-    let cargo = |dir: &Path, args: &[&str]| {
-        let mut c = TestCommand::new("cargo");
-        // The compiler is looked up as in the job, and runs here, not in the shared server.
-        c.envs(paddock_env::vars())
-            .env("RUSTC_WRAPPER", "")
-            .env("CARGO_TARGET_DIR", scratch.path().join("t"))
-            .current_dir(dir)
-            .args(args);
-        let out = c.output().unwrap();
-        println!("cargo {args:?}: {}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
-        out.status.success()
-    };
-    let before = during(|| ());
-    println!("LOOK before: {before:?}");
-    let spotter = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        // No path of the app in one piece: the planner would take this file for a reader of the app.
-        .join(["apps", "spotter"].join("/"));
-    let mut built = false;
-    let aws = during(|| built = cargo(&spotter, &["build", "--locked", "-p", "aws-lc-sys"]));
-    println!("LOOK aws-lc-sys built={built}: {aws:?}");
-    // Control: the look sees mspdbsrv where a compile writes its debug information through it.
-    let own = scratch.path().join("own");
-    std::fs::create_dir_all(own.join("src")).unwrap();
-    std::fs::write(
-        own.join("Cargo.toml"),
-        "[package]\nname = \"own\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[build-dependencies]\ncc = \"1\"\n[workspace]\n",
-    )
-    .unwrap();
-    std::fs::write(own.join("src/lib.rs"), "").unwrap();
-    std::fs::write(own.join("a.c"), "int a(void) { return 1; }\n").unwrap();
-    let build = "fn main() { let o = std::env::var(\"OUT_DIR\").unwrap(); cc::Build::new().file(\"a.c\").flag(\"/Zi\").flag(\"/FS\")\
-                 .flag(format!(\"/Fd{o}\\\\a.pdb\")).compile(\"a\"); }\n";
-    std::fs::write(own.join("build.rs"), build).unwrap();
-    let mut built_own = false;
-    let control = during(|| {
-        built_own = cargo(&own, &["build"]);
-    });
-    println!("LOOK control /Zi built={built_own}: {control:?}");
-    assert!(built && built_own, "the look failed: a build failed");
-    assert!(
-        aws.contains_key("cl.exe"),
-        "the look failed: no compile of aws-lc-sys was seen: {aws:?}"
-    );
-    assert!(
-        control.contains_key("mspdbsrv.exe"),
-        "the look failed: the look sees no mspdbsrv where one must run: {control:?}"
-    );
 }

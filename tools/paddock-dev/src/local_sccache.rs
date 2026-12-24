@@ -652,9 +652,10 @@ pub fn start_server(
 }
 
 /// Before a typed step: starts our server when none listens. One that a compile starts in the middle of a step is below that step for a
-/// moment, and a failed step ends what was seen below it. Nothing is done where the cache is declined or not installed.
+/// moment, and a failed step ends what was seen below it. Where none is installed nothing is said either; [`prepare`] starts none where
+/// the cache is declined.
 pub fn start_before_step(env: &HashMap<String, String>) {
-    if declined(env).is_none() && !listening(env) && install_path(env).is_ok_and(|bin| bin.is_file()) {
+    if !listening(env) && install_path(env).is_ok_and(|bin| bin.is_file()) {
         let _ = prepare_and_say(env, Install::Never);
     }
 }

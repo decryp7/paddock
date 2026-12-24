@@ -131,6 +131,11 @@ impl Cache {
         );
     }
 
+    /// Where sccache is: a child of a test does not find it on its own path.
+    pub(crate) fn program(&self) -> PathBuf {
+        self.command("sccache").into_parts().0.get_program().into()
+    }
+
     /// Starts the server the way `./dev` does, before any step, with this cache's settings.
     fn start_first(&self, log: &Path) -> Result<paddock_dev::ci_tool::Ran, String> {
         let text = |s: std::ffi::OsString| s.into_string().unwrap();
