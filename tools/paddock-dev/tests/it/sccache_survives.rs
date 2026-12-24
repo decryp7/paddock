@@ -301,6 +301,10 @@ fn sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configurat
 #[cfg(unix)]
 #[test]
 fn a_restart_in_a_branch_moves_the_server_and_nothing_that_the_other_worktrees_use() {
+    // After the start `restart` asks `lsof` and `ps` who listens, and is no success without an answer. The Linux CI image has neither.
+    if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
+        paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
+    }
     // Short names: sccache makes a socket below its work folder.
     let scratch = tempfile::tempdir().unwrap();
     let scratch = scratch.path();
