@@ -45,9 +45,9 @@ pub const HELD_VAR: &str = "DEVKIT_RUN_HELD";
 /// Its name in a run of an older tree.
 const HELD_BEFORE: &str = "THROTTLE_HELD";
 
-/// The step this process says it is a part of, whichever tree's run says so.
-pub fn held_value() -> Option<String> {
-    crate::boot::env_get(HELD_VAR).or_else(|| crate::boot::env_get(HELD_BEFORE))
+/// The step that the environment `get` says this process is a part of, whichever tree's run says so.
+pub fn held_value(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    get(HELD_VAR).or_else(|| get(HELD_BEFORE))
 }
 
 /// The run a `DEVKIT_RUN_HELD` value names, when that process is still alive: `Some(text)` for a part of that step, `None` for a step of its
@@ -112,9 +112,9 @@ pub fn run_nested(
     code
 }
 
-/// Whether a CI system is running us (`CI` set and not 0/false).
-pub fn ci() -> bool {
-    std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "0" && v != "false")
+/// Whether the environment `get` is one of a CI system (`CI` set and not 0/false).
+pub fn ci(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get("CI").is_some_and(|v| !v.is_empty() && v != "0" && v != "false")
 }
 
 /// The failure line: the tool's version and the OS, the exit code in hex (NTSTATUS-friendly), the cause and the next step.
@@ -135,8 +135,8 @@ pub fn failure_line(
 }
 
 /// A failure once: the one `::error::` annotation in CI, a plain line otherwise.
-fn failure_words(line: &str) -> String {
-    if ci() {
+fn failure_words(ci: bool, line: &str) -> String {
+    if ci {
         format!("::error::{line}")
     } else {
         line.into()
@@ -145,6 +145,7 @@ fn failure_words(line: &str) -> String {
 
 /// Says a failure ([`failure_words`]) before there is a session.
 pub fn announce(
+    ci: bool,
     secrets: &crate::mask::Secrets,
     run_id: &str,
     log: Option<&std::path::Path>,
@@ -155,14 +156,14 @@ pub fn announce(
     let line = secrets.own(&failure_line(run_id, log, code, cause, next));
     eprintln!(
         "{}",
-        crate::boot::lines_of("run", &failure_words(line.as_str()))
+        crate::boot::lines_of("run", &failure_words(ci, line.as_str()))
     );
 }
 
 fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
     let log = h.log.file().map(PathBuf::as_path);
     let line = failure_line(h.log.run_id(), log, code, cause, next);
-    (h.say)(&failure_words(&line));
+    (h.say)(&failure_words(h.cfg.ci, &line));
 }
 
 fn ms(a: Instant) -> u64 {
@@ -663,9 +664,9 @@ fn exec(
         )
     };
     let record = run_log.as_ref().and_then(|l| record(h, args, l));
-    let ran = launch::run_or_unrecorded(step, record, &mut signals(h, stop), &|why| {
-        not_recorded(h, why);
-    });
+    let said = |why: &str| not_recorded(h, why);
+    let mut asked = signals(h, stop);
+    let ran = launch::run_or_unrecorded(step, record, &mut asked, &said, &h.cfg.secrets);
     let ran = match ran {
         Ok(ran) => ran,
         Err(NotRun::NoStart(code, why)) => {

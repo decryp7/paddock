@@ -77,7 +77,7 @@ impl Recorder {
                 // Also where the records are read, when the job says where that is.
                 if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
                     let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
-                    launch::not_recorded(&folder, &trace, step, &why);
+                    launch::not_recorded(&folder, &trace, step, &why, &secrets());
                 }
                 None
             }
@@ -99,7 +99,7 @@ impl Recorder {
             job: Some(Title::given(Some(&var(get, "GITHUB_JOB")?))),
             about: about(get),
             run: waits(super::role::of_env(get)).then(|| {
-                let (cfg, wrong) = boot::config_of(&Around::default(), get);
+                let (cfg, wrong) = boot::config_of(&Around::default(), get, secrets());
                 let id = boot::run_id(get, &SystemClock, std::process::id());
                 boot::session(cfg, &wrong, &id, "run")
             }),
@@ -177,7 +177,7 @@ impl Recorder {
         let ended = recorded(step, record, stop).inspect_err(|e| {
             // The step runs without a record: its reader is told so beside the records of the others.
             if let NotRun::Unrecorded(_, why) = e {
-                launch::not_recorded(&self.folder, &self.trace, &title, why);
+                launch::not_recorded(&self.folder, &self.trace, &title, why, &secrets());
             }
         })?;
         self.learn(&title, work, &ended);
@@ -302,9 +302,14 @@ pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<
     Some(Box::new(Recorder::here(get, Some(root), "the lines of ci run")?))
 }
 
+/// What no line of a record may hold: a step of a job is a process of its own, whose environment is the job's.
+fn secrets() -> Secrets {
+    Secrets::of(paddock_env::vars())
+}
+
 /// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).
 fn about(get: &dyn Fn(&str) -> Option<String>) -> About {
-    let said = About::of(get, None, &Secrets::of(paddock_env::vars()));
+    let said = About::of(get, None, &secrets());
     About {
         purpose: said.purpose.or_else(|| Title::new(super::role::of_env(get).name())),
         commit: get("GITHUB_SHA").and_then(|sha| Version::new(&sha)),

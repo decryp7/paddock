@@ -4,7 +4,7 @@ use crate::capture::{self, RunLog, Stream};
 use crate::exit::tail_text as tail_of;
 use crate::launch::{Record, Target};
 use crate::log::Field;
-use crate::programs::{About, Id};
+use crate::programs::Id;
 use crate::safe::{Argv, Safe};
 use crate::session::Session;
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ pub(super) fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
     Some(Record {
         folder: capture::record_of(log.path()),
         trace,
-        parent: crate::launch::parent(crate::boot::env_get),
+        parent: h.cfg.parent.clone(),
         job: None,
         sample: SAMPLE,
         // Every name may stand here: the record stays on this machine.
@@ -38,11 +38,7 @@ pub(super) fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
             shown: h.cfg.secrets.command(args).cut(LOCAL_CMD),
             repeat: h.cfg.secrets.repeat(args, LOCAL_CMD),
         }),
-        about: About::of(
-            crate::boot::env_get,
-            h.cfg.session_var.as_deref(),
-            &h.cfg.secrets,
-        ),
+        about: h.cfg.about.clone(),
         made: None,
     })
 }

@@ -34,6 +34,7 @@ mod tree;
 use crate::clock::{Clock, SystemClock};
 use crate::exit;
 use crate::hang::{HangWatch, Verdict};
+use crate::mask::Secrets;
 use crate::programs::{
     About, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
     Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
@@ -218,8 +219,8 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
 }
 
 /// Leaves beside the records of the run `trace` that the step `step` has none, and why, so that whoever reads them sees "not measured"
-/// and not nothing (ER-33). Where the folder itself cannot be written, only the caller's line on the screen says it.
-pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
+/// and not nothing (ER-33). The values of `secrets` are taken out of it. Where the folder itself cannot be written, only the caller's line on the screen says it.
+pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str, secrets: &Secrets) {
     let dir = folder.join(trace.as_str());
     let name = format!(
         "{}{}-{}.txt",
@@ -227,9 +228,7 @@ pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
         std::process::id(),
         SystemClock.now_micros()
     );
-    let text = crate::mask::Secrets::of(paddock_env::vars())
-        .own(&format!("{step}: {why}"))
-        .to_string();
+    let text = secrets.own(&format!("{step}: {why}")).to_string();
     // The note goes where the record goes, which never holds a path: of each word only what follows its last separator stays.
     let text = text
         .split(' ')
@@ -250,13 +249,14 @@ pub fn run_or_unrecorded(
     record: Option<Record>,
     stop: Stop<'_>,
     said: &dyn Fn(&str),
+    secrets: &Secrets,
 ) -> Result<Ended, NotRun> {
     let at = record.as_ref().map(|r| (r.folder.clone(), r.trace.clone()));
     run(step, record, stop).or_else(|e| match e {
         NotRun::Unrecorded(step, why) => {
             said(&why);
             if let Some((folder, trace)) = &at {
-                not_recorded(folder, trace, &step.program, &why);
+                not_recorded(folder, trace, &step.program, &why, secrets);
             }
             run(*step, None, stop)
         }
@@ -422,7 +422,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         let why = "its process could not be looked at";
         tell(&format!("this step is not recorded: {why}"));
         if let Some((folder, trace, step)) = &said_at {
-            not_recorded(folder, trace, step, why);
+            // Words of this file alone: nothing in them can be a secret.
+            not_recorded(folder, trace, step, why, &Secrets::default());
         }
     }
     Ok(Ended {

@@ -12,6 +12,7 @@ use crate::exit::{self, process_exit};
 use crate::mask::Secrets;
 use crate::runner::{Given, Over, RunOpts, Stop, announce, run, step};
 use crate::session::{Request, Session};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -238,6 +239,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             let secrets = Secrets::of(paddock_env::vars());
             eprintln!("run: {}\n{usage}", secrets.own(&e));
             announce(
+                crate::runner::ci(&env_get),
                 &secrets,
                 &run_id,
                 None,
@@ -342,26 +344,27 @@ pub struct Job<'a> {
 }
 
 /// Runs `job`. `env` is the environment its settings are read from, `stop` answers with an exit code once the caller was asked to stop.
-pub fn job(
-    job: Job<'_>,
-    around: &Around,
-    env: &dyn Fn(&str) -> Option<String>,
-    stop: Stop<'_>,
-) -> Over {
+pub fn job(job: Job<'_>, around: &Around, env: &HashMap<String, String>, stop: Stop<'_>) -> Over {
     let Job {
         name,
         given,
         mut opts,
         row,
     } = job;
-    let (mut cfg, warnings) = boot::config_of(around, env);
+    // What this process knows is hidden too: a command may print it.
+    let own = env
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()));
+    let secrets = Secrets::of(paddock_env::vars().chain(own));
+    let env = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
+    let (mut cfg, warnings) = boot::config_of(around, &env, secrets);
     // A program that runs several at once has one standard input for all of them.
     cfg.stdin_inherit = false;
     let args = given.argv.clone();
     if opts.stall.is_none() {
         opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
     }
-    let run_id = boot::run_id(env, &SystemClock, std::process::id());
+    let run_id = boot::run_id(&env, &SystemClock, std::process::id());
     let target = Arc::clone(&given.target);
     let say = move |m: &str| {
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
@@ -406,6 +409,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
                 &[("Dir", crate::log::Field::from(h.own(&v)))],
             );
             announce(
+                h.cfg.ci,
                 &h.cfg.secrets,
                 run_id,
                 h.log.file().map(PathBuf::as_path),
@@ -455,7 +459,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         no_wait: r.no_wait,
     };
     // Inside another run (DEVKIT_RUN_HELD from a live one): a part of that step.
-    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value().as_deref()) {
+    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value(&env_get).as_deref()) {
         return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
     }
     run(h, req, &command, opts, &stop)

@@ -105,7 +105,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>)
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project::detect(&cwd, &|p| p.exists());
-    let nested = held_by_procs(&OsProcs, held_value().as_deref());
+    let nested = held_by_procs(&OsProcs, held_value(&env_get).as_deref());
     match plan(project.opted_out, off(&env_get), nested.as_deref()) {
         Plan::Straight => straight(real_command(&real, args, &own)),
         Plan::Supervise => {

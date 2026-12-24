@@ -1602,17 +1602,21 @@ fn a_note_for_a_step_without_a_record_holds_no_path() {
         "{why}"
     );
     let id = Id::new("one").unwrap();
+    // A value that only the step's own environment knows, not this process's.
+    let value = ["quiet", "Harbour", "72"].concat();
     not_recorded(
         dir.path(),
         &id,
         "Test",
-        r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z",
+        &format!(r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z as {value}"),
+        &Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]),
     );
     let note = read_folder(dir.path(), &id).unwrap().parts().1.join(" ");
     assert!(
         !note.contains("secret-folder") && note.contains("y.toml: denied"),
         "{note}"
     );
+    assert!(!note.contains(&value), "{note}");
 }
 
 /// A step whose record cannot be made runs without one, and where its records would be stands that it has none (ER-33).
@@ -1657,9 +1661,9 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
         made: None,
     };
     let said = std::cell::RefCell::new(Vec::new());
-    let ran = run_or_unrecorded(step, Some(record), &mut || None, &|why| {
-        said.borrow_mut().push(why.to_string())
-    });
+    let tell = |why: &str| said.borrow_mut().push(why.to_string());
+    let none = Secrets::default();
+    let ran = run_or_unrecorded(step, Some(record), &mut || None, &tell, &none);
     assert!(ran.is_ok_and(|e| e.status.is_some_and(|s| s.success())));
     assert_eq!(said.borrow().len(), 1, "{said:?}");
     let steps = crate::programs::read::read_folder(dir.path(), &trace).unwrap();
