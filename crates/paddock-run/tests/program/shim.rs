@@ -550,6 +550,24 @@ exit 3
     assert_eq!(ends(&r, 1), [3]);
 }
 
+/// Where nothing is recorded, nothing is beside the tool and no file of ours is opened. The disk of the log is silent, so whatever opened it
+/// would still be there; that one with a record does is the test below.
+#[test]
+fn without_a_record_nothing_is_beside_the_tool() {
+    let r = rig();
+    let log = r.w.path("silent");
+    let made = paddock_proc::command("mkfifo").arg(&log).status();
+    assert!(made.unwrap().success());
+    let mut c = in_a_shell(&r, "#!/bin/sh\nexit 3\n", r#"exec "$F/cargo" build"#);
+    c.env("DEVKIT_RECORD", "0").env("DEVKIT_RUN_LOG_FILE", &log);
+    assert_eq!(c.status().unwrap().code(), Some(3));
+    let left = leaked_in(r.w.dir.path());
+    if !left.is_empty() {
+        let_go_on(&r, &log);
+    }
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// A record that waits for its disk keeps nothing of the caller's open: who reads the tool's output sees its end when the tool ends.
 #[test]
 fn a_record_that_stalls_holds_no_stream_of_the_caller() {
