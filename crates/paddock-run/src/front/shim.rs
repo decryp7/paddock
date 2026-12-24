@@ -16,7 +16,6 @@ use crate::mask::Secrets;
 use crate::programs::RUN_ID_VAR;
 use crate::runner::{HELD_VAR, begin, mark, part_of};
 use crate::session::Session;
-use paddock_env::command::attached_command;
 use paddock_proc::ProcessId;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -124,7 +123,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
 
 /// The call of the real tool: the caller's words, and which fronts it came through.
 fn real_command(real: &Path, args: &[OsString], own: &Own) -> Command {
-    let mut cmd = attached_command(real);
+    let mut cmd = paddock_env::command::command(real);
     cmd.args(args).env(PASSED_VAR, own.passed());
     cmd
 }
