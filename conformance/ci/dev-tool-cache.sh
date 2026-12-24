@@ -243,13 +243,19 @@ cmd_summary() {
   esac
   echo "- dev-tool cache \`$key\`: $line" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   # The audit line (ci cache-audit): saved is yes only when the lookup after the save found the key; n/a for a job that never saves.
-  if [ -n "$key" ] && { [ "$state" = hit ] || [ "$state" = miss ] || [ "$state" = rejected ]; }; then
+  if [ -n "$key" ]; then
     local sv=n/a
     if [ "$saves" != false ]; then
       case "$state" in miss) if [ "$saved" = true ] && [ "$verified" = true ]; then sv=yes; else sv=no; fi ;; rejected) sv=no ;; esac
     fi
     local o; o="$(bash "$here/cache-report.sh" outcome "$hit" "$matched")"
-    echo "cache-report: name=dev-tool outcome=$o saved=$sv key=$key"
+    # A service that did not answer, or a state nobody can read, is no miss.
+    case "$state" in
+      hit|rejected) ;;
+      miss) [ "$down" != 1 ] || { o=skipped; sv=n/a; } ;;
+      *) o=skipped; sv=n/a ;;
+    esac
+    bash "$here/cache-report.sh" note dev-tool "$o" "$sv" "$key"
   fi
   case "$line" in *"NOT"*) echo "::warning::dev-tool-cache: $line. Next step: check the cache server (RustFS) and the runner's cache settings." ;; esac
 }

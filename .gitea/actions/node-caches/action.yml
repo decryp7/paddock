@@ -72,13 +72,14 @@ runs:
         NG_KEY: ${{ steps.angular-cache.outputs.cache-primary-key }}
         NG_HIT: ${{ steps.angular-cache.outputs.cache-hit }}
         NG_MATCHED: ${{ steps.angular-cache.outputs.cache-matched-key }}
+        NG_DIR: ${{ inputs.angular-dir }}
       run: |
         # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
         # actions/cache's post step at the end of the job, so it is reported as pending; `ci cache-audit` reads whether the key got saved.
         r="${{ github.action_path }}/../../../conformance/ci/cache-report.sh"
         {
           if [ -n "$NPM_KEY" ]; then bash "$r" line npm "$NPM_KEY" "$NPM_HIT" "$NPM_MATCHED" pending
-          elif [ "${PADDOCK_ACTIONS_CACHE_DOWN:-}" = 1 ]; then echo "- npm and Angular caches: skipped (the Actions cache service did not answer the job's probe)" | tee -a "$GITHUB_STEP_SUMMARY"
-          else echo "- npm cache: not measured (the step did not run)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
-          [ -z "$NG_KEY" ] || bash "$r" line Angular "$NG_KEY" "$NG_HIT" "$NG_MATCHED" pending
+          else bash "$r" skipped npm; fi
+          if [ -n "$NG_KEY" ]; then bash "$r" line Angular "$NG_KEY" "$NG_HIT" "$NG_MATCHED" pending
+          elif [ -n "$NG_DIR" ]; then bash "$r" skipped Angular; fi
         }

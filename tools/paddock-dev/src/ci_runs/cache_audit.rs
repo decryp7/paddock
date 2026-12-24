@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Report {
     /// The cache (`dev-tool`, `npm`, `Angular`).
     pub name: String,
-    /// `exact`, `partial` or `miss`.
+    /// `exact`, `partial`, `miss`, `save` (a save step's own result) or `skipped` (not asked).
     pub outcome: String,
     /// `yes`, `no`, `pending` or `n/a`.
     pub saved: String,
@@ -81,6 +81,10 @@ pub fn stats(seen: &Seen) -> BTreeMap<String, KeyStats> {
     let mut by: BTreeMap<String, KeyStats> = BTreeMap::new();
     let mut pending_runs: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     for (run, _job, r) in seen {
+        // Not asked: no key, and nothing to judge.
+        if r.outcome == "skipped" {
+            continue;
+        }
         let s = by.entry(r.key.clone()).or_default();
         s.name = r.name.clone();
         match (r.outcome.as_str(), r.saved.as_str()) {
@@ -230,6 +234,53 @@ mod tests {
     }
 
     /// Decision 268 (ER-33): a report line that cannot be read is named, never dropped as if the job had not reported.
+    /// Runs one of the cache scripts in a recorded job, and gives what it kept for the job's record.
+    #[cfg(unix)]
+    fn kept_by(script: &str, args: &[&str], env: &[(&str, &str)]) -> Vec<Report> {
+        let temp = tempfile::tempdir().unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/ci")
+            .join(script);
+        let mut c = paddock_proc::command("bash");
+        c.arg(path).args(args).env("DEVKIT_RECORD", "1").env("RUNNER_TEMP", temp.path());
+        c.env_remove("GITHUB_STEP_SUMMARY").env_remove("PADDOCK_ACTIONS_CACHE_DOWN");
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        parse(&std::fs::read_to_string(temp.path().join("job-record/cache-reports.txt")).unwrap_or_default()).0
+    }
+
+    /// A cache that was not asked is kept as skipped, and the dev tool's cache is kept like the others.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_cache_step_found_or_skipped_is_kept_for_the_record() {
+        let one = |r: &[Report]| {
+            r.iter()
+                .map(|r| format!("{} {} {}", r.name, r.outcome, r.saved))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(one(&kept_by("cache-report.sh", &["skipped", "npm"], &[])), ["npm skipped n/a"]);
+        let dev = |state: &str, down: &str| {
+            let env = [("KEY", "dev-tool-v1-k"), ("PADDOCK_ACTIONS_CACHE_DOWN", down)];
+            one(&kept_by(
+                "dev-tool-cache.sh",
+                &["summary", state, "false", "false", "true", "k"],
+                &env,
+            ))
+        };
+        assert_eq!(dev("hit", ""), ["dev-tool exact n/a"]);
+        assert_eq!(dev("miss", "1"), ["dev-tool skipped n/a"]);
+    }
+
+    /// A skipped cache has no key: it is no miss and no key of its own.
+    #[test]
+    fn a_skipped_cache_counts_for_nothing_in_the_audit() {
+        let seen: Seen = (0..5).map(|i| (1, i, rep("npm", "skipped", "n/a", "none"))).collect();
+        assert!(stats(&seen).is_empty());
+    }
+
     #[test]
     fn a_half_line_is_not_a_report_and_is_named_as_unread() {
         let (reports, unread) = parse("cache-report: name=x outcome=miss\n");

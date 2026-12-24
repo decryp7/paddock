@@ -542,7 +542,8 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
 /// How long the versions of the job's tools may take together.
 const VERSIONS: Duration = Duration::from_secs(10);
 
-/// What each of `tools` answers to `--version`, all asked at once. One that is not there is left out.
+/// What each of `tools` answers to `--version`, all asked at once. One that is not there is left out; one that is there and gives no
+/// version is null, which the views show as not measured.
 fn versions(tools: &[String]) -> Option<Value> {
     let asked: Vec<_> = tools
         .iter()
@@ -552,11 +553,17 @@ fn versions(tools: &[String]) -> Option<Value> {
                 let mut c = paddock_proc::command(&tool);
                 // rustup would fetch a compiler that this job never needed.
                 c.arg("--version").env("RUSTUP_AUTO_INSTALL", "0");
-                let out = paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)).ok()?;
-                let text = out.success().then(|| out.stdout_text())?;
-                let line = text.lines().next()?.trim();
-                let version = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
-                Some((tool, Value::from(version.chars().take(80).collect::<String>())))
+                let out = match paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)) {
+                    Err(paddock_proc::RunError::NotFound(_)) => return None,
+                    out => out.ok(),
+                };
+                let text = out.filter(|o| o.success()).map(|o| o.stdout_text());
+                let version = text.as_deref().and_then(|t| t.lines().next()).map(|line| {
+                    let line = line.trim();
+                    let line = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
+                    line.chars().take(80).collect::<String>()
+                });
+                Some((tool, Value::from(version)))
             })
         })
         .collect();
@@ -564,16 +571,17 @@ fn versions(tools: &[String]) -> Option<Value> {
     (!all.is_empty()).then_some(Value::Object(all))
 }
 
-/// What each cache step of the job found, by the cache's name.
+/// What each cache step of the job found, by the cache's name; null for one that was not asked or whose answer is not one we know.
 fn caches(dir: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(dir.join(CACHES_FILE)).ok()?;
     let word = |r: super::cache_audit::Report| match r.outcome.as_str() {
-        "exact" if r.key == "kept-folder" => Some((r.name, "kept on this machine")),
-        "exact" => Some((r.name, "found")),
-        "partial" => Some((r.name, "found in part")),
-        "miss" => Some((r.name, "not found")),
-        // The result of a save.
-        _ => None,
+        "exact" if r.key == "kept-folder" => Some((r.name, Some("kept on this machine"))),
+        "exact" => Some((r.name, Some("found"))),
+        "partial" => Some((r.name, Some("found in part"))),
+        "miss" => Some((r.name, Some("not found"))),
+        // The result of a save says nothing about what was found.
+        "save" => None,
+        _ => Some((r.name, None)),
     };
     let all: serde_json::Map<String, Value> = super::cache_audit::parse(&text)
         .0
@@ -1039,6 +1047,7 @@ mod tests {
         // `note_cache` takes the job's temp folder, in which the record's own folder lies.
         let mut said = std::fs::read_to_string(d.path().join(crate::ci_host::sccache_stats::METRICS_DIR).join(CACHES_FILE)).unwrap();
         said += "cache-report: name=dev-tool outcome=partial saved=no key=k\ncache-report: name=dev-tool outcome=save saved=yes key=k\n";
+        said += "cache-report: name=tauri-tools outcome=skipped saved=n/a key=none\n";
         std::fs::write(d.path().join(CACHES_FILE), said).unwrap();
         let tools = serde_json::json!({"cargo": "1.100.0"});
         write_for(&args(d.path()), Some(tools.clone()), &|_| None).unwrap();
@@ -1047,7 +1056,8 @@ mod tests {
             with["metrics"],
             serde_json::json!({
                 "memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12, "tools": tools,
-                "caches": {"npm": "kept on this machine", "Angular": "not found", "dev-tool": "found in part"},
+                // What was not asked is null, which the views show as not measured.
+                "caches": {"npm": "kept on this machine", "Angular": "not found", "dev-tool": "found in part", "tauri-tools": null},
             })
         );
         assert_eq!(
@@ -1058,6 +1068,9 @@ mod tests {
                 .len(),
             1
         );
+        // One that is there and gives no version is named as such.
+        #[cfg(unix)]
+        assert_eq!(versions(&["false".into()]), Some(serde_json::json!({"false": null})));
         // The reader still reads it (an unknown key is ignored).
         assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());
         // The action writes the record into the folder the metrics are kept in.
