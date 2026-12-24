@@ -148,7 +148,8 @@ impl Logger {
                 let _ = std::fs::create_dir_all(dir);
             }
             if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(f, "{line}");
+                // One write for the line and its end: the threads of a run share the file, and two writes let them in between.
+                let _ = f.write_all(format!("{line}\n").as_bytes());
             }
         }
         if self.verbose {
@@ -181,5 +182,45 @@ impl Logger {
     /// Whether some recorded line contains `needle`.
     pub fn has(&self, needle: &str) -> bool {
         self.lines().iter().any(|l| l.contains(needle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The threads of a run write one log: each event is one line of its own.
+    #[test]
+    fn events_of_many_threads_keep_their_own_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("log.clef");
+        let log = Logger::new(
+            "r-1".into(),
+            1,
+            std::sync::Arc::new(crate::clock::SystemClock),
+            Some(file.clone()),
+            false,
+        );
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..200 {
+                        log.info("run.test", "an event", &[]);
+                    }
+                });
+            }
+        });
+        let said = std::fs::read_to_string(&file).unwrap();
+        let broken: Vec<&str> = said
+            .lines()
+            .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_err())
+            .collect();
+        assert!(
+            broken.is_empty(),
+            "{} broken lines, first {:?}",
+            broken.len(),
+            broken.first()
+        );
+        assert_eq!(said.lines().count(), 8 * 200);
     }
 }

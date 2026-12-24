@@ -76,7 +76,8 @@ impl RunLogSink {
             .create(true)
             .append(true)
             .open(file)?;
-        writeln!(f, "{line}")
+        // One write for the line and its end: the commands of many callers share the day's file.
+        f.write_all(format!("{line}\n").as_bytes())
     }
 }
 
@@ -197,5 +198,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// The commands of many callers share one day file: each line stays its own.
+    #[test]
+    fn lines_appended_at_the_same_time_stay_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(crate::clock::SystemClock);
+        let log = Arc::new(Logger::new(
+            "r-1".into(),
+            1,
+            Arc::clone(&clock),
+            None,
+            false,
+        ));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let sink = RunLogSink::new(
+                        dir.path(),
+                        Arc::clone(&clock),
+                        Arc::clone(&log),
+                        Secrets::default(),
+                    );
+                    for _ in 0..200 {
+                        sink.append(&Safe::from("one line")).unwrap();
+                    }
+                });
+            }
+        });
+        let day = day_text(clock.now_secs());
+        let said =
+            std::fs::read_to_string(dir.path().join(AGENT).join(format!("{day}.log"))).unwrap();
+        assert_eq!(said.lines().filter(|l| *l == "one line").count(), 8 * 200);
+        assert_eq!(said.lines().count(), 8 * 200);
     }
 }

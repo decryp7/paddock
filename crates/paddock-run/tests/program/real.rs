@@ -290,10 +290,14 @@ fn the_run_id_is_reused_and_passed_on() {
     );
     assert_eq!(code, 0);
     assert_eq!(w.read(&seen).trim(), "run-from-the-caller");
+    let said = w.read(&log);
+    let others: Vec<&str> = said
+        .lines()
+        .filter(|l| !l.contains("\"SessionId\":\"run-from-the-caller\""))
+        .collect();
     assert!(
-        w.read(&log)
-            .lines()
-            .all(|l| l.contains("\"SessionId\":\"run-from-the-caller\""))
+        others.is_empty(),
+        "lines without the caller's run id: {others:#?}"
     );
     // without one, `run` makes its own and passes that on
     let (code, _, _) = run_out(&w, &["I", "--", "sh", "-c", &script], &[]);
