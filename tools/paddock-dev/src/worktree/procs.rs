@@ -224,7 +224,7 @@ mod tests {
     fn a_process_of_another_person_that_cannot_be_read_is_not_known() {
         let me = PEOPLE.start;
         let other = me + 1;
-        let lsof = "p10\nfcwd\nn/w/a\n";
+        let lsof = "p10\nfcwd\nnw/a\n";
         let ps = |more: &str| format!("  10 {me}\n{more}");
         for (what, more, known) in [
             ("only mine", String::new(), true),
@@ -240,7 +240,7 @@ mod tests {
             let got = paths_of(lsof, &ps(&more), me);
             assert_eq!(got.is_ok(), known, "{what}: {got:?}");
         }
-        assert_eq!(paths_of(lsof, &ps(""), me).unwrap(), [PathBuf::from("/w/a")]);
+        assert_eq!(paths_of(lsof, &ps(""), me).unwrap(), [Path::new("w").join("a")]);
         // One that was shown is looked at like mine, and a list with nothing in it is no list.
         assert!(paths_of(&format!("{lsof}p12\nfcwd\nn/w/b\n"), &ps(&format!("12 {other}\n")), me).is_ok());
         assert!(paths_of("", &ps(""), me).is_err() && paths_of(lsof, "", me).is_err());
