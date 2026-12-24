@@ -198,7 +198,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 | **T6** silent, spinning, paused machine, unreadable | the right ones ended, others alive | 0.3 |
 | **T7** run cancelled, launcher killed hard | nothing left behind; control: a planted leftover is found | 0.3 |
 | **T8** full scope after the one commit that sets `mode = "end"`, twice | green, 0 ended, proof 1 | 1.6 |
-| **T9** installer jobs with `PADDOCK_DEV_DOWNLOAD=0`, three systems, after part 11 | the release path runs without the shell twins; nothing is published | not measured |
+| **T9** `./dev ci run-test --rehearsal`, three systems, after part 11 | the release path runs without the shell twins; nothing is published | not measured |
 | Landing's own run | green | 0.3 |
 
 **Order:** T4, TW, T5, T6, T7 on the reporting state, for steps and tests alike. One healthy program judged stuck: fix, and T4 starts again. Then the one commit, T8, `./dev land`.
@@ -236,7 +236,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 
 **Parity tests.** Before a twin goes, its last comparison is kept as a recorded answer of the Rust side (`host_steps.rs`, `build_jobs.rs`, `parity_corpus.rs`); cases that only the two JavaScript files have (1,519 lines) move into `ci_isolation.rs` and the tests of the `dev` script. *Control:* one changed answer turns red. C56, C115, C117, C194 and the entries `ci-kit-shell` and `ci-setup-rust` in `docs/known-copies.toml` change with them.
 
-**Proof:** a trial ref whose one extra commit sets `PADDOCK_DEV_DOWNLOAD=0` for the installer jobs of `ci.yml` on all three systems. That is the path of a release, which a rule 54 run doesn't take. Then rule 54 for the apps the plan names. The tag rehearsal itself is guarded to run on main only, and that guard stays: it is run by hand right after the landing. It switches nothing on; if it is red, the twins' commits are taken back or fixed. A search finds no caller of a deleted file; control: a planted one.
+**Proof:** `./dev ci run-test --rehearsal` on the branch, once per system. It runs the shared steps with `PADDOCK_DEV_DOWNLOAD=0` and `PADDOCK_TAG_REHEARSAL=1`, and its last step fails when `./dev` was not built from source or a shared cache was read. That is the path of a release, which a rule 54 run doesn't take. (Planned was a throwaway commit that sets the variable in `ci.yml`; the tag rule of the conformance tests refuses it before the push, rightly.) Then rule 54 for the apps the plan names. The tag rehearsal itself is guarded to run on main only, and that guard stays: it is run by hand right after the landing. It switches nothing on; if it is red, the twins' commits are taken back or fixed. A search finds no caller of a deleted file; control: a planted one.
 
 **Way back:** the commits of the twins stand alone and can be taken back without the rest.
 

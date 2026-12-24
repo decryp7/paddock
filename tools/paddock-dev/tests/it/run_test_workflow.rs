@@ -172,10 +172,9 @@ fn a_missing_input_an_unwired_one_a_spliced_one_and_a_retry_are_found() {
             "every step sees BUILD_INPUTS_TOKEN",
         ),
         (
-            real.replacen(
+            real.replace(
                 "          ACTIONS_RUNTIME_TOKEN: ''\n        run: |",
                 "          X: ''\n        run: |",
-                1,
             ),
             "the tests see the runner's cache token",
         ),
@@ -522,4 +521,155 @@ fn the_concurrency_group_names_the_system_and_never_cancels_a_run() {
     assert!(group.contains("github.ref"), "{group}");
     assert!(group.contains("inputs.os"), "the system is in the group: {group}");
     assert_eq!(c["cancel-in-progress"].as_bool(), Some(false));
+}
+
+// ---- the rehearsal of the release path ----
+
+/// What of a rehearsal's wiring is missing in `text`; empty when all of it is there.
+fn rehearsal_problems(text: &str) -> Vec<String> {
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let job = &doc["jobs"]["run-test"];
+    let mut p = Vec::new();
+    let mut want = |ok: bool, what: &str| {
+        if !ok {
+            p.push(what.to_string());
+        }
+    };
+    let input = &doc["on"]["workflow_dispatch"]["inputs"]["rehearsal"];
+    want(input["default"].as_bool() == Some(false), "the input is off by default");
+    want(
+        job["env"]["PADDOCK_DEV_DOWNLOAD"].as_str()
+            == Some("${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}"),
+        "./dev is built from source",
+    );
+    want(
+        job["env"]["PADDOCK_TAG_REHEARSAL"].as_str() == Some("${{ inputs.rehearsal == true && '1' || '' }}"),
+        "the job says that it is a rehearsal",
+    );
+    let steps = job["steps"].as_vec().cloned().unwrap_or_default();
+    for s in &steps {
+        if let Some(t) = s["env"]["PADDOCK_DEV_TOKEN"].as_str() {
+            want(t.contains("inputs.rehearsal != true &&"), "no step holds the download credential");
+        }
+        if s["uses"].as_str().is_some_and(|u| u.ends_with("/kept-clone")) {
+            want(
+                s["with"]["fresh"].as_str().is_some_and(|f| f.contains("inputs.rehearsal == true")),
+                "the kept clone is made anew",
+            );
+        }
+    }
+    let mut all = Vec::new();
+    strings(doc, &mut all);
+    want(
+        !all.iter().any(|s| {
+            ["SIGNING", "RELEASE_TOKEN", "RELEASE_BOT", "UPDATER", "publish-release"]
+                .iter()
+                .any(|w| s.contains(w))
+        }),
+        "nothing that signs or publishes is named",
+    );
+    p
+}
+
+#[test]
+fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish() {
+    let real = workflow();
+    assert_eq!(rehearsal_problems(&real), Vec::<String>::new());
+    // Positive controls: each part taken out is named.
+    let cases = [
+        ("        default: false\n", "        default: true\n", "off by default"),
+        (" || inputs.rehearsal == true) && '0'", ") && '0'", "from source"),
+        ("inputs.rehearsal == true && '1' || ''", "''", "says that it is"),
+        ("inputs.rehearsal != true && secrets", "secrets", "download credential"),
+        ("          fresh: ", "          stale: ", "made anew"),
+        ("CARGO_TERM_COLOR: never", "K: ${{ secrets.RELEASE_TOKEN }}", "signs or publishes"),
+    ];
+    for (from, to, want) in cases {
+        let broken = real.replacen(from, to, 1);
+        assert_ne!(broken, real, "the break for {want:?} changed nothing: the file moved on");
+        let found = rehearsal_problems(&broken);
+        assert!(found.iter().any(|f| f.contains(want)), "{want:?} not found in {found:?}");
+    }
+}
+
+/// Runs the script of the step `step` with only `env` set, in a folder whose `./dev` names `tool`; whether it passed, and what it printed.
+#[cfg(unix)]
+fn run_step(step: &str, tool: &str, env: &[(&str, &str)]) -> (bool, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let dev = dir.path().join("dev");
+    std::fs::write(&dev, format!("#!/bin/sh\necho '{tool}'\n")).unwrap();
+    std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = paddock_testkit::TestCommand::new("bash");
+    c.args(["-e", "-c", &step_script(&workflow(), Some("run-test"), step).unwrap()])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .envs(env.iter().copied())
+        .current_dir(dir.path());
+    let out = c.output().unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The step that proves a rehearsal goes red on each way the job can have run as a branch does.
+#[cfg(unix)]
+#[test]
+fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
+    let step = "The release path was taken";
+    let source = "/h/bin-source/ab/paddock-dev";
+    let linux = [("RUNNER_OS", "Linux"), ("RUNNER_TEMP", "/t"), ("SCCACHE_DIR", "/t/sccache")];
+    let with = |more: &[(&'static str, &'static str)]| [&linux[..], more].concat();
+    let (ok, said) = run_step(step, source, &linux);
+    assert!(ok && said.contains("release path taken on Linux"), "{said}");
+    let windows = [
+        ("RUNNER_OS", "Windows"),
+        ("SCCACHE_DIR", "D:\\ci\\sccache-s1"),
+        ("PADDOCK_DEV", "D:\\ci\\bin-source\\ab\\paddock-dev.exe"),
+    ];
+    assert!(run_step(step, "unused", &windows).0, "a host's kept folder is its slot's");
+    for (tool, env, want) in [
+        ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
+        (
+            source,
+            with(&[("PADDOCK_DEV", "/h/bin/ab/paddock-dev")]),
+            "not one built from source",
+        ),
+        (source, with(&[("PADDOCK_S3_GUARD_PORT", "4711")]), "shared S3 store"),
+        (source, with(&[("SCCACHE_DIR", "/sccache/sccache-s1")]), "not a folder of this job"),
+        (source, with(&[("SCCACHE_DIR", "")]), "cannot be told"),
+        (
+            source,
+            with(&[("PADDOCK_CI_LANE_ROOT", "/sccache/lanes")]),
+            "a lane of the shared mount",
+        ),
+    ] {
+        let (ok, said) = run_step(step, tool, &env);
+        assert!(!ok && said.contains("::error::") && said.contains(want), "{want}: {said}");
+    }
+}
+
+/// A rehearsal that was asked for and did not reach the job's environment, or runs on a real tag, stops before anything else.
+#[cfg(unix)]
+#[test]
+fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
+    let base = [
+        ("WORKSPACE", "crates"),
+        ("STRESS", "1"),
+        ("FILTER", "test(=a)"),
+        ("GITHUB_REF", "refs/heads/x"),
+    ];
+    let with = |more: &[(&'static str, &'static str)]| [&base[..], more].concat();
+    let on = [("REHEARSAL", "true"), ("PADDOCK_TAG_REHEARSAL", "1"), ("PADDOCK_DEV_DOWNLOAD", "0")];
+    let check = |env: &[(&str, &str)]| run_step("Check the inputs", "unused", env);
+    assert!(check(&base).0);
+    assert!(check(&with(&[("REHEARSAL", "false")])).0);
+    let (ok, said) = check(&with(&on));
+    assert!(ok && said.contains("REHEARSAL"), "{said}");
+    for (more, want) in [
+        (vec![on[0]], "not a release's"),
+        (vec![on[0], on[1]], "not a release's"),
+        ([&on[..], &[("GITHUB_REF", "refs/tags/v1.0.0")]].concat(), "real tag"),
+    ] {
+        let (ok, said) = check(&with(&more));
+        assert!(!ok && said.contains(want), "{want}: {said}");
+    }
 }

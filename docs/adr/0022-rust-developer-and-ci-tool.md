@@ -1191,10 +1191,12 @@ runs "until the release-path lane" (G.7's guard), and the plan's WP-1 text that 
   that holds the release token (`app-release.yml`, `release`) runs no setup-rust and compiles nothing (ER-54). setup-rust's start check was
   skipped on a release and now runs when `start-needs` is given (no workflow gives it today).
 - **What still runs before the tool exists**, and stays shell: the checkout, the toolchain step of setup-rust, `job-tmpdir.sh` with `boot-volume.sh`,
-  `dev-tool-cache.sh`, the `dev` script and `ci-home.sh`. `guardian-as-user.sh` stays beside `ci guardian-as-user` until a Linux run records its answer.
+  `dev-tool-cache.sh`, the `dev` script and `ci-home.sh`. The shell form of `ci guardian-as-user` is gone too: the last
+  comparison of the two was green on Linux (run 11928, job 88129), and the tests of what the step does stay.
 - **Proof.** The comparisons of the Rust steps with their shell twins are recorded answers of the Rust side (`tools/paddock-dev/tests/golden/host-steps`,
-  `.../setup-rust`); the two kept-clone and job-isolation suites of `conformance/test` run against the built tool; the installer jobs run with
-  `PADDOCK_DEV_DOWNLOAD=0` on three systems before the next tag rehearsal (T9 of the design), from a throwaway commit on a trial ref that never lands.
+  `.../setup-rust`); the two kept-clone and job-isolation suites of `conformance/test` run against the built tool; the release path of
+  the shared steps runs on a branch, on three systems, with `./dev ci run-test --rehearsal` (T9 of the design): `./dev` built from source, no shared
+  cache, nothing signed or published, and a last step that fails when another path was taken. The installers stay with the tag rehearsal on main.
 
 ## Sources
 

@@ -12,6 +12,7 @@ fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
         stress: Some(stress),
+        rehearsal: false,
         git_ref: git_ref.into(),
         max: max.into(),
         repo: "example/paddock".into(),
@@ -38,10 +39,42 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("os", "windows"),
             ("workspace", "tools/paddock-dev"),
             ("filter", "test(=a::b)"),
-            ("stress", "3")
+            ("stress", "3"),
+            ("rehearsal", "false")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+#[test]
+fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused() {
+    let mut a = ok_args();
+    a.rehearsal = true;
+    let req = parse(&a).unwrap();
+    assert!(req.inputs().contains(&("rehearsal".to_string(), "true".to_string())));
+    let read = |wf: &'static str| {
+        move |p: &str| {
+            let text = match p {
+                ".gitea/workflows/run-test.yml" => wf,
+                "tools/paddock-dev/Cargo.toml" => "[workspace]\n",
+                _ => "[profile.ci]\n",
+            };
+            Ok(Some(text.to_string()))
+        }
+    };
+    let new = "on:\n  workflow_dispatch:\n    inputs:\n      rehearsal:\n        type: boolean\n";
+    assert_eq!(check_tree(&read(new), &req), Ok(()));
+    // An input the workflow does not declare is not seen by it: the run would be an ordinary one and read as a rehearsal (ER-33).
+    for old in [
+        "on:\n  workflow_dispatch:\n    inputs:\n      os:\n",
+        "# rehearsal\non: {}\n",
+        "a: [\n",
+    ] {
+        let e = check_tree(&read(old), &req).unwrap_err();
+        assert!(e.contains("--rehearsal"), "{e}");
+    }
+    // Without the flag such a branch still runs.
+    assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(()));
 }
 
 #[test]

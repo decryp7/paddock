@@ -174,6 +174,8 @@ nothing published: the tag checks in dry-run mode (`request-tag.mjs --dry-run tr
 release=1, fresh caches, C99) and `rehearse-release` (release notes and latest.json made and read back). The four apps with an
 `app-release.yml` caller (Dyno, Pitcrew, Pitwall, Spotter) run one after the other. The named differences from a real tag are listed in
 the workflow's header; Debrief has tag checks only (no rehearsal caller yet). Report-only: nothing waits on it, and it is in no night's slot.
+On a branch, `./dev ci run-test --rehearsal --os <linux|macos|windows> ...` takes the same release path through the shared steps (`./dev` from
+source, no shared cache) without an installer: run it when a change touches what those steps do on a release.
 
 ## Dependency audits
 
