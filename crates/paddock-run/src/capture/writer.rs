@@ -686,9 +686,12 @@ mod tests {
     #[test]
     fn the_end_waits_until_one_of_its_limits_is_over_and_names_that_one() {
         let begun = Instant::now();
+        // clock: data — a moment of the table, nothing waits
         let at = |micros: u64| begun + Duration::from_micros(micros);
         let stop = u64::try_from(AFTER_STOP.as_micros()).unwrap();
+        // clock: data — a moment of the table, nothing waits
         let stuck = Duration::from_micros(5 * stop);
+        // clock: data — a moment of the table, nothing waits
         let micros = |n: u64| Ok(Duration::from_micros(n));
         let stopped = || Err("the run was stopped before the disk had taken it".to_string());
         let took_nothing = || Err("the disk took nothing for 10 s".to_string());
@@ -706,6 +709,7 @@ mod tests {
             (5 * stop - 1, 0, Some(5 * stop - 1), micros(1)),
             (5 * stop, 0, Some(5 * stop - 1), took_nothing()),
         ] {
+            // clock: data — a moment of the table, nothing waits
             assert_eq!(
                 still_waits(at(now), at(moved), stop_at.map(at), stuck),
                 expected,
