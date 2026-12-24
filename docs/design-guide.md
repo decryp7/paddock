@@ -216,7 +216,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   rgba(15,20,30,.06), 0 1px 1px rgba(15,20,30,.04)` and `0 8px 24px rgba(15,20,30,.14)`; top inner highlight
   `inset 0 1px 0 rgba(255,255,255,.04)` on dark surface-3.
 - **macOS**: vibrancy/NSVisualEffect `sidebar` material behind the sidebar and `popover`/`menu` for tray popups,
-  inset traffic lights, `.hudWindow` not used. Content area is opaque. Honour Reduce Transparency. Sidebar items 28 px, selection
+  inset traffic lights, `.hudWindow` not used. Content area is opaque. Sidebar items 28 px, selection
   = rounded 6 px tint. Menu-bar extras: a popover 360 px wide max 520 tall, with arrow anchoring; template (monochrome)
   tray icon, never full colour; no more than 5 rows visible without scroll.
 - **Windows 11**: Mica for the window (Tauri `windowEffects: mica`), Acrylic only for transient surfaces (flyouts, tray
@@ -436,7 +436,7 @@ content opts in (`.selectable`: logs, values, errors); OS-native window controls
 shortcuts (Cmd on macOS, Ctrl elsewhere) with menu-bar accelerators; double-click titlebar zoom; system accent for focus
 only if the user opts in (we keep the app accent); scrollbars overlay/thin (8 px, hover 12) matching the OS; honour OS
 text scaling; dragging files in opens them; drop targets are visibly
-highlighted; no hover-only functionality.
+highlighted; no hover-only functionality (keyboard and touch parity).
 
 ## 12. Per-app identity
 
@@ -480,8 +480,8 @@ Components
 15. Dialogs only for decisions; destructive names consequence; Esc/focus return.
 16. Badges <= 2 per cell; nav counts neutral unless problem.
 Interaction
-17. Focus ring visible on every control (2 px accent, 2 offset); hit targets >= 24 px.
-18. Hover/pressed/disabled/selected states defined.
+17. Focus ring visible on every control (2 px accent, 2 offset); full keyboard path; hit targets >= 24 px.
+18. Hover/pressed/disabled/selected states defined; hover actions also reachable by keyboard.
 19. Motion: 100/200/260 ms, transform+opacity only.
 Content
 20. Sentence case, verb+object buttons, errors = what/why/next; units and tabular numbers; no truncation without tooltip.

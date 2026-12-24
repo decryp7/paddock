@@ -60,10 +60,10 @@ every open origin branch), which replaces every citation and sets the rule field
    published. Never tag a `[skip ci]` commit.
     A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
 
-121. **Finish before you start** (user, 2026-12-17 and 2026-12-22; decisions 546, 547 and 909; ER-1, ER-56). One item building, one in review,
+121. **Finish before you start** (user, 2026-12-17 and 2026-12-22; decisions 546, 547, 709, 909, 928 and 929; ER-1, ER-56). One item building, one in review,
     one landing; only planning runs ahead. Several agents may share the item: their side branches merge into its branch and never land
-    alone. A finished branch lands before anything new starts. A change of rule texts alone, which follows from a decision, lands the same
-    day beside the item. *Why:* 43% of the branches came back with
+    alone. Building the item goes on while its finished parts are in review; a finished branch lands before a new item starts.
+    A change of rule texts alone, which follows from a decision, lands the same day beside the item (roadmap 855 and 1703, 2026-12-24). *Why:* 43% of the branches came back with
     conflicts in trains bn to bt, and 7 or more builders ran about as many gates an hour as 3 or 4.
 
 ## Long operations and performance
@@ -616,6 +616,8 @@ Amendments of the same date, no new number: the member gate runs each member's a
     API anyone linking the crate can call.
 
 ## Trains (user, 2026-11-26)
+**Trains are no longer built (user decision 709): one branch lands at a time with `./dev land`;** the train steps here describe the old path until its code is deleted.
+
 100. **A branch joins a train only after it has merged current main and re-run its member gate on that tip.** The
 merge check (`./dev merge check`) refuses a member whose base is older than main: the stale-base check, being made blocking on
 `ci/old-base-block` (report-only until it lands). A refused member merges main, re-runs `./dev merge check --gates` on the result and
@@ -628,7 +630,7 @@ or unmeasured row; fix it on the member and re-sync. `--no-static "<reason>"` is
 `--no-trial "trial <run id> green on main"` (logged). Members without one join on the fast static rows alone, and **one trial of the train tip covers them
 all**, dispatched after they are merged (`./dev ci dispatch ci.yml --ref <train>`). If that batched trial is red, the member it points to is pulled (ER-8) and the
 trial runs again. A later `./dev merge check --gates` reads a member's own trial through the verdict reader when there is one: a red trial blocks the
-member, a running one is not a pass. **Trains are no longer built (user decision 709): one branch lands at a time with `./dev land`;** the train steps here describe the old path until its code is deleted. The final full CI run on the exact head and `landing-held` are unchanged (ER-49). *Why (trial):* members that passed
+member, a running one is not a pass. The final full CI run on the exact head and `landing-held` are unchanged (ER-49). *Why (trial):* members that passed
 on the Mac failed only on Windows or Linux CI in three trains. *Why (batched, user 2026-11-27):* on train y per-member trials on a moving train
 went red on other members' defects and proved little, at about 30 minutes each; train z merged 8 members in about 40 minutes with one trial of the tip, against about 90 minutes for one-by-one trials. *Why (overlap-tests, user, 2026-11-28, in chat):* three times a member was green alone and merged with main without a textual conflict, but broke on the combined tree (the retry layer's removed `backoff_ms` field, the sccache warm-label test without a port, the test cache's `Candidate.blind` field), and only the train's run or a compile of the sync tip showed it; where both sides changed the same package is where that happens, so exactly those packages' tests run on the sync tip (ER-21, ER-53). *Why:* on 2026-11-25 five members were pulled from trains i, k and m because their base was older than main (see
 [lessons.md](lessons.md#members-on-an-old-base-were-pulled-from-trains-i-k-and-m-2026-11-25)).
