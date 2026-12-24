@@ -53,6 +53,12 @@ pub fn worktree_key(root: &Path) -> String {
     format!("{name}-{:08x}", hash & 0xffff_ffff)
 }
 
+/// Whether `name` has the shape of a [`worktree_key`]: a name, a dash and the eight hexadecimal digits of the hash.
+pub fn is_worktree_key(name: &str) -> bool {
+    let hex = |h: &str| h.len() == 8 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    name.rsplit_once('-').is_some_and(|(n, h)| !n.is_empty() && hex(h))
+}
+
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
 /// touched (its last use moves), so the folder keeps its creation time and owner.
 pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {

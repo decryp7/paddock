@@ -773,6 +773,41 @@ mod tests {
         );
     }
 
+    /// A `gen-check` folder without a record that is named like a worktree's key was asked by nobody: its worktree went before the record
+    /// existed. The clean asks it the orphan row; what is named otherwise there stays.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_unrecorded_folder_of_gen_check_with_a_worktrees_key_is_judged_as_an_orphan() {
+        let (d, mut a) = setup();
+        let gen_check = d.path().join("dev-targets/gen-check");
+        let old = orphan_target(&gen_check, "gone-1a2b3c4d", 8);
+        let young = orphan_target(&gen_check, "young-1a2b3c4d", 6);
+        let others: Vec<_> = ["libduckdb", "gone-AABBCCDD", "gone-1a2b3c4", "gone-1a2b3c4d5", "-1a2b3c4d"]
+            .iter()
+            .map(|n| orphan_target(&gen_check, n, 30))
+            .collect();
+        let deeper = orphan_target(&gen_check.join("libduckdb"), "gone-1a2b3c4d", 30);
+        // Only `gen-check` holds folders of that name: elsewhere it is somebody's folder.
+        let elsewhere = orphan_target(&d.path().join("dev-targets/other"), "gone-1a2b3c4d", 30);
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        let line = |r: &Report, p: &Path| {
+            let named = format!("{} ", p.display());
+            r.text.lines().find(|l| l.contains(&named)).unwrap_or_default().to_string()
+        };
+        assert!(line(&r, &old).starts_with("would remove"), "{}", r.text);
+        assert!(
+            line(&r, &young).starts_with("keep") && line(&r, &young).contains("in the last 7 days"),
+            "{}",
+            r.text
+        );
+        a.apply = true;
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!old.exists() && young.is_dir(), "{}", r.text);
+        for p in others.iter().chain([&deeper, &elsewhere]) {
+            assert!(p.is_dir(), "{} must stay\n{}", p.display(), r.text);
+        }
+    }
+
     /// D3: the orphan pass asks the removal in the dry run too, and says what it keeps: a repository inside, a process, an unreadable
     /// record. It asked only its own three questions and wrote the folder a record to pass the rest.
     #[cfg(not(windows))]

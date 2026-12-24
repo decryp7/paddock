@@ -211,7 +211,7 @@ fn a_worktree_key_is_stable_and_differs_by_place() {
         worktree_key(&c),
         "the same name in another place is another worktree"
     );
-    assert!(worktree_key(&a).starts_with("alpha-"));
+    assert!(worktree_key(&a).starts_with("alpha-") && is_worktree_key(&worktree_key(&a)));
 }
 
 #[test]
@@ -227,14 +227,20 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_once_nothing_used_it_for_seve
     record::write(&keyed.join("crates"), &Record::new(Kind::Build, "dev:gen-check")).unwrap();
     let other = d.path().join("gen-check/beta-00000000");
     std::fs::create_dir_all(&other).unwrap();
-    // Written just now: the plan and the drop say why it stays and what a person does, and nobody writes it a record.
+    // Written just now: the plan and the drop say why it stays, and nobody writes it a record.
     for ev in [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(vec![]))] {
         assert!(ev.removed.is_empty() && ev.kept.len() == 1, "{ev:?}");
         assert!(ev.kept[0].1.to_string().contains("in the last 7 days"), "{ev:?}");
         assert!(keyed.is_dir() && record::read(&keyed) == Ok(None), "{ev:?}");
     }
     let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.to_string();
-    assert!(said.contains("delete it by hand"), "{said}");
+    assert!(!said.contains("by hand"), "a later clean asks about it again there: {said}");
+    // Where no clean looks, the line says what a person does.
+    let unswept = d.path().join("wt").join(worktree_key(&wt));
+    std::fs::rename(&keyed, &unswept).unwrap();
+    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.to_string();
+    assert!(said.contains("in the last 7 days") && said.contains("delete it by hand"), "{said}");
+    std::fs::rename(&unswept, &keyed).unwrap();
     // A record that cannot be read is not overwritten: whose the folder is is not known.
     std::fs::write(record::path_of(&keyed), "not a record").unwrap();
     let ev = evict_with(d.path(), &wt, Ok(vec![]));

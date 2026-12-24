@@ -27,7 +27,10 @@ pub const INDEX_FILE: &str = ".paddock-disk.sqlite";
 /// Folders under a root that hold other tracked folders: `wt` (worktrees), `gen-check` (one build folder per worktree,
 /// [`crate::kept_folders`]), `tt` (one short test temp folder per worktree, kept_folders::TEST_TMP_CONTAINER) and `scratch` (one
 /// agent scratch folder per worktree, kept_folders::SCRATCH_CONTAINER).
-pub const DEFAULT_CONTAINERS: [&str; 4] = ["wt", "gen-check", "tt", "scratch"];
+pub const DEFAULT_CONTAINERS: [&str; 4] = ["wt", GEN_CHECK, "tt", "scratch"];
+
+/// The container of the generators' build folders, one per worktree ([`crate::kept_folders::worktree_key`]).
+pub const GEN_CHECK: &str = "gen-check";
 
 /// The flags every `disk` command takes.
 #[derive(Args, Debug, Clone, Default)]

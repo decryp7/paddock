@@ -745,9 +745,12 @@ fn a_folder_without_a_record_is_asked_its_own_row() {
     s.path = kept;
     wrong.extend(s.remove().err().filter(|e| !e.contains("on purpose")));
     let mut s = subject("keyed");
-    s.class = "orphan";
+    let (keyed, other) = (s.path.clone(), s.path.with_file_name("libduckdb"));
+    std::fs::rename(&keyed, &other).unwrap();
+    (s.class, s.path) = ("orphan", other.clone());
     wrong.extend(s.remove().err().filter(|e| !e.contains("not directly under a root")));
-    s.class = "keyed";
+    std::fs::rename(&other, &keyed).unwrap();
+    (s.class, s.path) = ("keyed", keyed);
     s.worktree = s.fx.wt.join("another");
     wrong.extend(s.remove().err().filter(|e| !e.contains("key does not name it")));
     assert!(s.path.exists() && wrong.is_empty(), "{}", wrong.join("\n"));

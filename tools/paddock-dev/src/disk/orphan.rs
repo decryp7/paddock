@@ -1,10 +1,11 @@
-//! Orphan build outputs (user decision 168, 2026-11-29): a folder directly under a root that carries no owner record but is plainly a
-//! build output (cargo or node markers) is removed by `./dev disk clean --apply` like a recorded stale build folder, and a folder named by
-//! the key of a worktree that goes ([`crate::kept_folders::worktree_key`]) with it. This module says which folder is one ([`ours`]); age,
+//! Orphan build outputs (user decision 168, 2026-11-29): a folder directly under a root, or one of `gen-check` named like a worktree's key
+//! ([`crate::kept_folders::worktree_key`]), that carries no owner record but is plainly a build output (cargo or node markers) is removed
+//! by `./dev disk clean --apply` like a recorded stale build folder, and a folder named by the key of a worktree that goes with it. This module says which folder is one ([`ours`]); age,
 //! processes and repositories are the removal's questions, in the orphan row of [`crate::safe_remove::rules`]. Everything else without a
 //! record stays untouched: user folders, worktrees and repositories, and what the tooling keeps on purpose (CI slots, runners, sccache,
 //! VMs, Docker, the register's caches: [`PROTECTED`]).
 
+use super::config::GEN_CHECK;
 use super::record;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -12,25 +13,9 @@ use std::time::SystemTime;
 /// Names (and `name-...` prefixes) of folders the tooling keeps on purpose or that belong to something else, never judged here:
 /// CI slots and runners, sccache, VMs, Docker and the declared caches (`docs/kept-folders.toml`).
 pub const PROTECTED: &[&str] = &[
-    "ci",
-    "runner",
-    "runners",
-    "slot",
-    "slots",
-    "sccache",
-    "vm",
-    "vm-data",
+    "ci", "runner", "runners", "slot", "slots", "sccache", "vm", "vm-data",
     // conformance: no-local-vm — a folder name the cleaner never judges, not a start
-    "docker",
-    "orbstack",
-    "cache",
-    "runs",
-    "trials",
-    "throttle",
-    "pre-push",
-    "wt",
-    "gen-check",
-    "mutants",
+    "docker", "orbstack", "cache", "runs", "trials", "throttle", "pre-push", "wt", GEN_CHECK, "mutants",
 ];
 
 /// A file or folder whose presence marks a cargo or node build output.
@@ -76,10 +61,15 @@ pub fn last_activity(dir: &Path) -> u64 {
     newest
 }
 
-/// Whether `disk clean` looks for orphans at `path`: directly under a root, and not a name the tooling keeps on purpose.
+/// Whether `disk clean` looks for orphans at `path`: directly under a root, and not a name the tooling keeps on purpose; or in a root's
+/// `gen-check`, with a name that has a worktree's key.
 pub fn swept(path: &Path, roots: &[PathBuf]) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str());
-    roots.iter().any(|r| path.parent() == Some(r.as_path())) && name.is_some_and(|n| !protected(n))
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    roots
+        .iter()
+        .any(|r| (parent == r && !protected(name)) || (parent == r.join(GEN_CHECK) && crate::kept_folders::is_worktree_key(name)))
 }
 
 /// `Ok(())` when `path` is a build output without an owner record that is the tooling's to remove: `disk clean` looks for it there
@@ -91,11 +81,11 @@ pub fn ours(path: &Path, roots: &[PathBuf], worktree: Option<&Path>) -> Result<(
                 return Err("the worktree's key does not name it".into());
             }
         }
-        None if !roots.iter().any(|r| path.parent() == Some(r.as_path())) => return Err("it is not directly under a root".into()),
-        None if !swept(path, roots) => {
+        None if swept(path, roots) => {}
+        None if roots.iter().any(|r| path.parent() == Some(r.as_path())) => {
             return Err("it is a folder the tooling keeps on purpose (CI, runners, sccache, VMs, Docker, caches)".into());
         }
-        None => {}
+        None => return Err("it is not directly under a root, nor in its gen-check under a worktree's key".into()),
     }
     match record::read(path) {
         Ok(None) => {}
