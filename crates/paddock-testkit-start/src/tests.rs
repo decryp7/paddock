@@ -293,3 +293,42 @@ fn a_hang_panics_with_its_message_and_the_try_form_returns_it() {
         StartOutcome::Ready(1)
     );
 }
+
+/// What the reaper ends at the end of a test is what the test started: a helper program of the register (the compile cache server, here a
+/// stand-in under its name) that a test's program started in its group is not that, and stays.
+#[cfg(unix)]
+#[test]
+fn the_reaper_leaves_a_helper_program_of_the_register_running() {
+    use paddock_testkit::{Actions, Spawn, StandIn};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pid_file = dir.path().join("helper.pid");
+    StandIn::new(&bin, "sccache")
+        .answers(Actions::new().sleeps(paddock_testkit::stand_in::MAX_SLEEP))
+        .install()
+        .expect("the helper stand-in");
+    let leader = StandIn::new(&bin, "leader")
+        .answers(
+            Actions::new()
+                .spawns(&Spawn::new("sccache").pid_file(&pid_file))
+                .sleeps(paddock_testkit::stand_in::MAX_SLEEP),
+        )
+        .install()
+        .expect("the leader stand-in");
+    let reaper = Reaper::new("a test with a helper");
+    let mut child = reaper
+        .spawn(&mut paddock_proc::command(leader.program()))
+        .expect("the leader starts");
+    let helper = recorded::read_pid_file(&pid_file, "the helper").expect_running("the helper");
+    let ended = reaper.reap();
+    child.wait().expect("the leader is ours");
+    assert!(
+        ended.iter().all(|e| e.id != helper),
+        "the reaper ended a helper program of the register: {ended:?}"
+    );
+    // conformance: ordered — reap has returned: what it ends is ended, and a spared helper cannot end by itself
+    assert!(helper.confirmed_running(), "the helper does not run");
+    let _none = paddock_proc::helper::use_register(&[]);
+    paddock_proc::kill_tree(helper);
+}

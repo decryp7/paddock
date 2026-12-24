@@ -36,6 +36,8 @@ pub struct Seen {
     pub carries: bool,
     /// Whether its command line names one of the texts that [`look`] was given.
     pub names: bool,
+    /// Whether it is a helper program of the register (`docs/known-helpers.toml`): never ours to end ([`crate::helper::may_end`]).
+    pub helper: bool,
 }
 
 /// Reads the process table once. `carry` is the `(NAME, value)` an environment must hold for [`Seen::carries`]; `names` the
@@ -89,6 +91,9 @@ pub fn look(carry: Option<(&str, &str)>, names: &[&str]) -> Vec<Seen> {
                 names: names
                     .iter()
                     .any(|n| p.cmd().iter().any(|a| a.to_string_lossy().contains(n))),
+                // The name sysinfo read comes first; the command line is read only for a program the register names.
+                helper: crate::helper::names_register(&p.name().to_string_lossy())
+                    && crate::helper::is_helper(id),
             })
         })
         .collect()

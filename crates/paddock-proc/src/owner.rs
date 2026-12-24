@@ -175,11 +175,32 @@ pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
         )
         .map(|leader| leader.pid())
         .collect();
-    let mut out = Vec::new();
-    for row in table
+    // A helper program of the register is never a member, and neither is what runs below it (its parent chain is followed in this one
+    // table): it is found by the marker its starter gave it, but it is not ours to end.
+    let mut helped: BTreeSet<u32> = table
         .iter()
-        .filter(|r| !r.zombie && r.id.pid() != unit.owner && !unit.spared.contains(&r.id))
-    {
+        .filter(|r| r.helper)
+        .map(|r| r.id.pid())
+        .collect();
+    loop {
+        let below: Vec<u32> = table
+            .iter()
+            .filter(|r| r.parent.is_some_and(|p| helped.contains(&p)))
+            .map(|r| r.id.pid())
+            .filter(|pid| !helped.contains(pid))
+            .collect();
+        if below.is_empty() {
+            break;
+        }
+        helped.extend(below);
+    }
+    let mut out = Vec::new();
+    for row in table.iter().filter(|r| {
+        !r.zombie
+            && r.id.pid() != unit.owner
+            && !unit.spared.contains(&r.id)
+            && !helped.contains(&r.id.pid())
+    }) {
         let since = row.id.started() >= unit.since;
         let ours = row.same_user || cfg!(windows);
         let orphan_or_owned = row.parent.is_some_and(|p| p == 1 || p == unit.owner);

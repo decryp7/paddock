@@ -21,6 +21,7 @@ fn row(pid: u32, started: u64) -> Row {
         zombie: false,
         carries: false,
         names: false,
+        helper: false,
     }
 }
 
@@ -250,4 +251,26 @@ mod real_table {
         assert!(found.contains(&mine_id), "the marked child is a member");
         assert!(!found.contains(&other_id), "the unmarked child is not");
     }
+}
+
+#[test]
+fn a_helper_and_what_runs_below_it_are_never_members_whatever_they_carry() {
+    let mut u = unit();
+    u.add_group(id(10, 2_000));
+    let mut helper = row(11, 2_100);
+    helper.group = Some(10);
+    helper.carries = true;
+    helper.helper = true;
+    // What the helper started carries the same marker and is in the same group, but it is the helper's work.
+    let mut below = row(12, 2_200);
+    below.group = Some(10);
+    below.carries = true;
+    below.parent = Some(11);
+    let mut deeper = row(13, 2_300);
+    deeper.carries = true;
+    deeper.parent = Some(12);
+    let mut ours = row(14, 2_400);
+    ours.group = Some(10);
+    ours.carries = true;
+    assert_eq!(pids(&[helper, below, deeper, ours], &u), [(14, Why::Group)]);
 }
