@@ -51,6 +51,10 @@ pub fn worktree_key(root: &Path) -> String {
     format!("{name}-{:08x}", hash & 0xffff_ffff)
 }
 
+/// The folder of the Windows lint inside a build folder: one of its own, so that it doesn't wait for the lock of the other builds. The push
+/// check and `build-dir` read the name here.
+pub const WINDOWS_LINT: &str = "xwin";
+
 /// Makes `dir` (and its parents) and gives it the owner record of a build folder that serves `worktree`; an existing record is only
 /// touched (its last use moves), so the folder keeps its creation time and owner.
 pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), String> {

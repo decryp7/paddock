@@ -16,6 +16,13 @@ Conventional Commits; one semver tag for the whole repo.
 - One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.
 - A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
 
+### `./dev`: build folders that go with their worktree, and typed commands that nobody records
+
+- `./dev land` says when a landing changed `run`: the fronts that are installed are copies and keep working, and `./dev run front install <folder>` renews them.
+- `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), and how many since yesterday should be and are not.
+- `./dev worktree build-dir <workspace> --windows-lint` prints the folder of the Windows lint (`cargo xwin clippy`), the one the push check uses.
+- A build folder that `./dev run -- cargo ...` names by hand gets an owner record when it has none, so it goes with its worktree. Only a folder directly in the dev-targets folder that is new or that cargo made.
+
 ### `paddock-run`: a stop gives the programs below the command the command's time
 
 - After a stop, `run` waits for the programs below the command as long as for the command (10 s at most), looks for programs started meanwhile (every 50 ms: one whose parent ends before the next look is not found), and then ends what still runs. Before, a program below was ended as soon as the command was.

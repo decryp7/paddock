@@ -55,11 +55,11 @@ sites = ["tools/paddock-dev/src/generators/run.rs"]
 
 [[entry]]
 id = "worktree-build"
-path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`)"
+path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`; with `--windows-lint` the folder `xwin` in it), and any folder directly in <dev-targets> that a `./dev run -- cargo ...` names as its build folder"
 shared_by = "one worktree and one workspace of it (the folder an agent hands cargo as `--config build.target-dir`)"
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
 lock = "cargo's own build lock for one build; one agent builds in its worktree"
-owner = "./dev worktree build-dir (owner record kind build, link = the worktree)"
+owner = "./dev worktree build-dir, or ./dev run for a folder named by hand that has no record yet (owner record kind build, link = the worktree)"
 cap = "none per folder; ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone"
 per_worktree = true

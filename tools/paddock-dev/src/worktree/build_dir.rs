@@ -48,10 +48,53 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
     Ok((worktree, dir))
 }
 
+/// Gives the build folders that the command line `typed` names an owner record when they have none, linked to `worktree`, so that they go with
+/// it. Which folders were left out matters to nobody: the clean-up by age still finds them.
+///
+/// # Errors
+///
+/// Why a folder has none now.
+pub fn record_named(typed: &[String], worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    match crate::places::dev_targets(worktree, env) {
+        Ok(targets) => record_named_in(typed, worktree, &targets),
+        // Whoever needs the folder says that it is not known.
+        Err(_) => Ok(()),
+    }
+}
+
+fn record_named_in(typed: &[String], worktree: &Path, dev_targets: &Path) -> Result<(), String> {
+    // The main checkout has a folder there: nobody builds in it, and nothing of it is ever dropped.
+    if !worktree.join(".git").is_file() {
+        return Ok(());
+    }
+    for dir in paddock_run::guard::build_dirs(None, None, typed) {
+        if let Some(dir) = own_build_folder(Path::new(dir.trim_matches(['"', '\''])), dev_targets) {
+            crate::kept_folders::record_owner(&dir, "run", worktree)?;
+        }
+    }
+    Ok(())
+}
+
+/// The build folder that a build in `dir` belongs to: `dir`, or the folder around it when `dir` is that of the Windows lint. Only one directly in
+/// `dev_targets` that is new or that cargo made: everything else there has another owner, and a record would let the clean-up take it.
+fn own_build_folder(dir: &Path, dev_targets: &Path) -> Option<PathBuf> {
+    let folder = match dir.file_name()? == crate::kept_folders::WINDOWS_LINT {
+        true => dir.parent()?,
+        false => dir,
+    };
+    let is_cargos = |d: &Path| std::fs::read_to_string(d.join("CACHEDIR.TAG")).is_ok_and(|t| t.contains("created by cargo"));
+    let ours = folder.parent()? == dev_targets && (!folder.exists() || is_cargos(folder) || is_cargos(dir));
+    ours.then(|| folder.to_path_buf())
+}
+
 /// `build-dir <workspace>`: makes the folder, gives it the owner record that links it to the current worktree (an existing record is
 /// only touched) and prints its path, nothing else, so `--config build.target-dir="$(./dev worktree build-dir crates)"` works.
-pub fn run(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
-    let (worktree, dir) = folder(repo, workspace, env)?;
+/// With `windows_lint` it prints the folder of the Windows lint inside it.
+pub fn run(repo: &Repo, workspace: &str, windows_lint: bool, env: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+    let (worktree, mut dir) = folder(repo, workspace, env)?;
+    if windows_lint {
+        dir.push(crate::kept_folders::WINDOWS_LINT);
+    }
     Ok(Report::new(
         json!({"path": dir.display().to_string(), "worktree": key(&worktree), "workspace": workspace}),
         dir.display().to_string(),
@@ -70,5 +113,50 @@ mod tests {
         let b = folder_for(&targets, &two, "crates");
         assert_ne!(a, b, "two worktrees never share a folder");
         assert!(a.to_string_lossy().ends_with("-crates") && a.starts_with(&targets), "{a:?}");
+    }
+
+    /// A build folder that somebody names by hand gets a record; a folder with another owner, or none that cargo knows, never does: a record
+    /// would let the clean-up take it (roadmap 1636).
+    #[test]
+    fn a_build_folder_named_by_hand_gets_a_record_and_nothing_else_does() {
+        let d = tempfile::tempdir().unwrap();
+        let (targets, wt) = (d.path().join("t"), d.path().join("one"));
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let tag = |dir: &str| {
+            std::fs::create_dir_all(targets.join(dir)).unwrap();
+            std::fs::write(targets.join(dir).join("CACHEDIR.TAG"), "# created by cargo.\n").unwrap();
+        };
+        tag("old");
+        tag("lint/xwin");
+        tag("gen-check/one");
+        std::fs::create_dir_all(targets.join("review")).unwrap();
+        let named = |dir: &str, from: &Path| {
+            let dir = targets.join(dir);
+            let typed = ["cargo", "build", "--config", &format!("build.target-dir='{}'", dir.display())].map(String::from);
+            record_named_in(&typed, from, &targets).unwrap();
+        };
+        let owner = |dir: &str| {
+            crate::disk::record::read(&targets.join(dir))
+                .ok()
+                .flatten()
+                .map(|r| (r.owner, r.link))
+        };
+        let ours = Some(("run".to_string(), key(&wt)));
+        for dir in ["new", "old", "lint/xwin", "gen-check/one", "review", "review/xwin", "."] {
+            named(dir, &wt);
+        }
+        assert_eq!([owner("new"), owner("old"), owner("lint")], [ours.clone(), ours.clone(), ours]);
+        for dir in ["lint/xwin", "gen-check", "gen-check/one", "review", "."] {
+            assert_eq!(owner(dir), None, "{dir}");
+        }
+        // One that has an owner keeps it, and the main checkout owns none.
+        let main = d.path().join("main");
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        named("mains", &main);
+        assert!(!targets.join("mains").exists());
+        crate::kept_folders::record_owner(&targets.join("theirs"), "another", &wt).unwrap();
+        named("theirs", &wt);
+        assert_eq!(owner("theirs").unwrap().0, "another");
     }
 }
