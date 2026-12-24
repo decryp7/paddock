@@ -128,6 +128,39 @@ fn phase(name: &str, since: &mut Instant, note: &mut dyn FnMut(&str)) {
     *since = Instant::now();
 }
 
+/// Why nothing may go by its age now: the clock may have jumped ahead ([`super::self_clean::clock_jump`]). An `apply` notes when that
+/// was first seen.
+fn clock_refusal(index: &Path, apply: bool) -> Option<CliError> {
+    use super::self_clean::{JUMP_SECS, KEY_JUMP, clock_jump, read_stamps};
+    let now = crate::worktree::note::now_secs();
+    let stamps = match read_stamps(index) {
+        Ok(s) => s,
+        Err(why) => {
+            return Some(
+                CliError::refused(format!(
+                    "When the last clean ran is not known ({why}), so a clock that jumped ahead would not be seen."
+                ))
+                .with_hint("Next step: run `./dev disk scan`, which sets a damaged index aside, then the clean again."),
+            );
+        }
+    };
+    let days = clock_jump(now, stamps.done, stamps.jump)?;
+    let mut hint =
+        "Next step: check the date of this machine. When it is right, run the clean again tomorrow: it goes ahead then.".to_string();
+    if apply && stamps.jump.is_none_or(|t| t > now || now - t > JUMP_SECS) {
+        let noted = Index::open(index).and_then(|i| i.set_meta(KEY_JUMP, now));
+        if let Err(why) = noted {
+            hint.push_str(&format!(" (This could not be noted in the index: {why}.)"));
+        }
+    }
+    Some(
+        CliError::refused(format!(
+            "The clock says that the last clean was {days} days ago. If it jumped ahead, everything looks old, so nothing is removed."
+        ))
+        .with_hint(hint),
+    )
+}
+
 fn context_of(s: &Settings, processes: &safe_remove::ProcessFolders) -> Context {
     Context {
         now: crate::worktree::note::now_secs(),
@@ -158,10 +191,18 @@ pub fn run_probed(
             ),
         );
     }
+    let mut text = String::new();
+    if let Some(e) = clock_refusal(&index_path, a.apply) {
+        if a.apply {
+            return Err(e);
+        }
+        let line = format!("::warning::disk clean: {} {}", e.message, e.hint);
+        note(&line);
+        text.push_str(&format!("{line}\n"));
+    }
     let mut cached = Index::open_read_only(&index_path)
         .and_then(|i| i.latest_sizes())
         .unwrap_or_default();
-    let mut text = String::new();
     let (mut removed, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let mut total = 0u64;
     note(&format!(
@@ -663,6 +704,41 @@ mod tests {
             .unwrap()
             .expect("stamped");
         assert!(done >= before);
+    }
+
+    /// A clock that jumped ahead makes everything old. The last clean's stamp shows it: nothing goes, and a day later the clock is
+    /// believed.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_clock_that_jumped_ahead_removes_nothing() {
+        use super::super::self_clean::{KEY_DONE, KEY_JUMP};
+        let (d, mut a) = setup();
+        let now = crate::worktree::note::now_secs();
+        let index = Index::open(a.common.index.as_ref().unwrap()).unwrap();
+        index.set_meta(KEY_DONE, now - 40 * 86_400).unwrap();
+        let build = d.path().join("dev-targets/stale-build");
+        let dry = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(dry.text.contains("::warning::") && dry.text.contains("40 days"), "{}", dry.text);
+        assert!(index.meta(KEY_JUMP).unwrap().is_none(), "a dry run writes nothing");
+        a.apply = true;
+        for _ in 0..2 {
+            let e = run(&a, &|_| None, &mut |_| {}).unwrap_err();
+            assert!(
+                e.message.contains("40 days") && e.hint.contains("tomorrow"),
+                "{} {}",
+                e.message,
+                e.hint
+            );
+            assert!(build.is_dir());
+        }
+        // The clock still says so a day after it was first seen: the machine was off that long.
+        index.set_meta(KEY_JUMP, now - 86_400).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!build.exists(), "{}", r.text);
+        // An index that cannot be read is no proof that the clock is right.
+        drop(index);
+        std::fs::write(a.common.index.as_ref().unwrap(), "no database").unwrap();
+        assert!(run(&a, &|_| None, &mut |_| {}).unwrap_err().message.contains("not known"));
     }
 
     /// A root or container that cannot be looked at is said, never taken for an empty one.
