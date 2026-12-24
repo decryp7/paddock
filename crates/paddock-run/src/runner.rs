@@ -624,6 +624,7 @@ fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
             h.cfg.session_var.as_deref(),
             &h.cfg.secrets,
         ),
+        made: None,
     })
 }
 

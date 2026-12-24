@@ -221,7 +221,7 @@ fn fine() -> End {
     )
 }
 
-fn facts() -> [FactLine; 4] {
+fn facts() -> [FactLine; 5] {
     let reuse = |key, kind, answer| {
         Fact::Reuse(Reuse {
             key: Key::new(key).unwrap(),
@@ -253,6 +253,11 @@ fn facts() -> [FactLine; 4] {
             from_cache: Err(Unread::NotOffered),
             stale: Ok(Stale::Source),
         }),
+        Fact::Output(Made {
+            file: FileName::new("Demo App_1.0.0_x64-setup.exe").unwrap(),
+            bytes: 5_242_880,
+            sha256: Key::new(&"0f".repeat(32)).unwrap(),
+        }),
     ]
     .into_iter()
     .zip(6u8..)
@@ -267,7 +272,7 @@ fn facts() -> [FactLine; 4] {
 
 /// The samples: a step on Linux with every kind of line; one that failed; a landing's step on macOS that was silent; a crash on Windows.
 fn samples() -> [(&'static str, String); 5] {
-    let [hit, miss, service, build] = facts();
+    let [hit, miss, service, build, output] = facts();
     let mut linux = Writer::new("ci-12001-1-crates", Some("crates"), 4090, "Test", None);
     linux.about.commit = Version::new(&"5a".repeat(20));
     linux.about.purpose = Title::new("landing");
@@ -420,6 +425,10 @@ fn samples() -> [(&'static str, String); 5] {
             all_threads: Ok(2_900),
         }),
     );
+    windows.fact(FactLine {
+        at: at(5.5),
+        ..output
+    });
     let store = Service {
         service: Slug::new("artifact-store").unwrap(),
         tries: 3,
@@ -503,7 +512,7 @@ fn every_line_of_the_samples_reads_back_as_it_was_written() {
 fn a_step_is_read_from_its_file() {
     let of = |text| (step(text).lines.len(), step(text).dropped);
     assert_eq!((of(LINUX), of(SECOND)), ((8, 0), (3, 3)));
-    let Event::ProgramEnd(e) = &step(WINDOWS).lines[4].event else {
+    let Event::ProgramEnd(e) = &step(WINDOWS).lines[5].event else {
         panic!("not an end")
     };
     assert_eq!(
@@ -700,6 +709,10 @@ fn a_service_has_a_plain_name_and_never_an_address_or_a_token() {
     }
     assert!(Slug::new("package-registry").is_some() && Slug::new("s3-store").is_some());
     assert_eq!(Key::new("Cargo.toml"), None);
+    let short = changed(WINDOWS, 3, |o| {
+        drop(o.insert("Sha256".into(), json!("0f0f")))
+    });
+    assert_eq!(refused(&short), Refusal::Value("Sha256"));
 }
 
 #[test]
@@ -1372,7 +1385,7 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
         refused,
         lost,
     } = read_facts(FACTS.as_bytes());
-    assert_eq!((facts.len(), refused.len(), lost), (4, 0, 0));
+    assert_eq!((facts.len(), refused.len(), lost), (5, 0, 0));
     let Ok(want) = Line::parse(LINUX.lines().nth(3).unwrap().as_bytes()) else {
         panic!("sample")
     };
@@ -1390,7 +1403,7 @@ fn a_fact_gets_its_place_from_the_launcher_and_may_not_bring_one() {
         refused,
         lost,
     } = read_facts(format!("{placed}\n{start}\n{three}\n{FACTS}").as_bytes());
-    assert_eq!((facts.len(), lost), (4, 3));
+    assert_eq!((facts.len(), lost), (5, 3));
     assert!(refused[0].contains("line 1: unknown key"), "{refused:?}");
     assert!(
         refused[1].contains("line 2: unknown event \"step.start\""),

@@ -571,6 +571,7 @@ Options:
       --json         Write exactly one JSON object to standard output (errors included)
       --name <NAME>  The step's name in the record; without one the record says that it has none. The command never stands in its place
       --kind <KIND>  What the step is for: setup, compile, test, check, installer or other [default: other]
+      --made <MADE>  A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
   -h, --help         Print help
 
 === ci stable-workspace

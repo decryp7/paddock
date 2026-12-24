@@ -1,7 +1,8 @@
-//! `ci step` in a repository that is not this one (`tests/fixtures/sample-repo`): its settings name the programs. What the views make of such a repository's runs is in `src/runs/sample_tests.rs`.
+//! `ci step` in a repository that is not this one (`tests/fixtures/sample-repo`): its settings name the programs, its files are what the step
+//! makes. What the views make of such a repository's runs is in `src/runs/sample_tests.rs`.
 #![allow(clippy::unwrap_used)]
 
-use paddock_run::programs::{About, Event, Id, read};
+use paddock_run::programs::{About, Event, Fact, Id, read};
 
 const SETTINGS: &str = include_str!("../fixtures/sample-repo/docs/runs.toml");
 
@@ -11,10 +12,21 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir_all(repo.join("docs")).unwrap();
+    std::fs::create_dir_all(repo.join("out")).unwrap();
     std::fs::write(repo.join("docs/runs.toml"), SETTINGS).unwrap();
-    let step = |script: &str| {
+    let step = |script: &str, made: &str| {
         let mut c = crate::dev_bin::command();
-        c.args(["ci", "step", "--name", "Make the parts", "--kind", "installer", "--"]);
+        c.args([
+            "ci",
+            "step",
+            "--name",
+            "Make the parts",
+            "--kind",
+            "installer",
+            "--made",
+            made,
+            "--",
+        ]);
         c.args(["bash", "-c", script]).current_dir(&repo);
         c.env("GITHUB_JOB", "parts").env("GITHUB_RUN_ID", "3").env("DEVKIT_RECORD", "1");
         c.env("RUNNER_TEMP", dir.path().join("temp"));
@@ -23,12 +35,17 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
             .env("DEVKIT_REPEATS", "ci-2");
         c.output().unwrap()
     };
-    let out = step("true");
+    let out = step("printf 12345 > out/part-1.0.bin; printf 1 > out/other.txt", "out/part-*.bin");
     assert!(out.status.success(), "{out:?}");
-    let out = step("exit 3");
+    // A step that failed made nothing anybody should take.
+    let out = step("printf 12345 > out/part-1.0.bin; exit 3", "out/part-*.bin");
     assert_eq!(out.status.code(), Some(3));
+    let out = step("true", "out/none-*");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success() && said.contains("this step made no file out/none-*"), "{said}");
     let run = read::read_folder(&dir.path().join("temp/job-record"), &Id::new("ci-3-1-parts").unwrap()).unwrap();
-    assert_eq!((run.steps.len(), run.refused.len()), (2, 0));
+    assert_eq!((run.steps.len(), run.refused.len()), (3, 0));
+    let mut made = Vec::new();
     for step in &run.steps {
         let Event::StepStart(start, _, about) = &step.lines[0].event else {
             panic!("not a start")
@@ -46,5 +63,11 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
         assert_eq!(repeats.as_ref().unwrap().as_str(), "ci-2");
         assert_eq!(commit.as_ref().unwrap().as_str(), "5a".repeat(20));
         assert!(host.as_ref().unwrap().cores.is_ok_and(|n| n > 0) && session.is_none());
+        made.extend(step.lines.iter().filter_map(|l| match &l.event {
+            Event::Fact(Fact::Output(m)) => Some((m.file.as_str().to_string(), m.bytes, m.sha256.as_str().to_string())),
+            _ => None,
+        }));
     }
+    let sum = "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5";
+    assert_eq!(made, [("part-1.0.bin".to_string(), 5, sum.to_string())]);
 }

@@ -887,6 +887,19 @@ pub enum Fact {
     Service(Service),
     /// `build`.
     Build(Build),
+    /// `output`.
+    Output(Made),
+}
+
+/// A file the step made for others: an installer, a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// Its name.
+    pub file: FileName,
+    /// Its size.
+    pub bytes: u64,
+    /// The SHA-256 of its content.
+    pub sha256: Key,
 }
 
 /// What one build did, as its program told it. With the samples it says why the same build takes longer another time: more packages were
@@ -1203,6 +1216,7 @@ impl Fact {
             Fact::Reuse(_) => "reuse",
             Fact::Service(_) => "service",
             Fact::Build(_) => "build",
+            Fact::Output(_) => "output",
         }
     }
 
@@ -1234,6 +1248,11 @@ impl Fact {
                 o.reading("Fresh", b.fresh);
                 o.reading("FromCache", b.from_cache);
                 o.word_reading("Stale", b.stale.map(Stale::word));
+            }
+            Fact::Output(made) => {
+                o.text("File", made.file.as_str());
+                o.num("Bytes", made.bytes);
+                o.text("Sha256", made.sha256.as_str());
             }
         }
     }
@@ -1271,6 +1290,11 @@ impl Fact {
                     .then_some(Fact::Build(build))
                     .ok_or(Refusal::Value("Stale"))
             }
+            "output" => Ok(Fact::Output(Made {
+                file: k.typed("File", FileName::new)?,
+                bytes: k.num("Bytes")?,
+                sha256: k.typed("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
+            })),
             other => Err(Refusal::Event(keys::shown(other))),
         }
     }
