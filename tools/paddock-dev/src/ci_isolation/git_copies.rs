@@ -12,6 +12,7 @@
 //! the folder itself stays.
 
 use super::{Ctx, R, Sinks};
+use paddock_ci_config::settings::declared;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -101,7 +102,9 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 fn sweep_at(ctx: &Ctx, io: &mut Sinks<'_>, now: SystemTime) {
     let Some(root) = copies_root(ctx) else { return };
-    let mine = ctx.get("PADDOCK_GIT_PRIVATE").map(|p| PathBuf::from(p.replace('\\', "/")));
+    let mine = ctx
+        .get(declared::PADDOCK_GIT_PRIVATE.name)
+        .map(|p| PathBuf::from(p.replace('\\', "/")));
     let Ok(rd) = std::fs::read_dir(&root) else { return };
     let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
