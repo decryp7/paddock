@@ -882,6 +882,8 @@ words! {
         Cut = "cut",
         /// The answer did not have the expected content.
         Wrong = "wrong content",
+        /// What was to be done for the step was not done: it went on as it was.
+        Unchanged = "unchanged",
     }
 }
 

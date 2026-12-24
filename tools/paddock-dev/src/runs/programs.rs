@@ -6,7 +6,7 @@ use super::model::{Micros, human};
 use super::reused;
 use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
-use paddock_run::programs::read::{RunRecord, read_step};
+use paddock_run::programs::read::{RunRecord, UNRECORDED, read_step, unrecorded};
 use paddock_run::programs::{About, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -135,6 +135,15 @@ pub struct JobPrograms {
 pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let mut run = RunRecord::default();
     let names = zip_names(zip)?;
+    for name in names
+        .iter()
+        .filter(|n| n.split_once('/').is_some_and(|(_, f)| f.starts_with(UNRECORDED)))
+    {
+        match unzip_one(zip, name, MAX_BYTES as u64) {
+            Ok(note) => run.refused.push(unrecorded(&note)),
+            Err(e) => run.refused.push(format!("{name}: {e}")),
+        }
+    }
     let files = names.iter().filter_map(|n| {
         let (trace, file) = n.split_once('/')?;
         let span = file.strip_prefix("programs-")?.strip_suffix(".clef")?;
@@ -389,5 +398,20 @@ impl JobPrograms {
             })).collect::<Vec<_>>(),
             "about": self.about, "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
         })
+    }
+}
+
+#[cfg(test)]
+mod unrecorded_tests {
+    use super::*;
+
+    /// The reader of a job's artifact shows a step that has no record as not measured.
+    #[test]
+    fn a_step_without_a_record_is_said_to_be_not_measured() {
+        let zip = crate::ci_runs::testutil::zip_of("ci-3-1-parts/unrecorded-7-9.txt", b"Test the parts: no thread\nmore", false);
+        assert_eq!(
+            of_zip(&zip).unwrap().refused,
+            ["a step is not recorded: Test the parts: no thread more"]
+        );
     }
 }

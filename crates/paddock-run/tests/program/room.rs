@@ -186,3 +186,44 @@ fn what_a_step_used_is_known_the_next_time() {
     let kept = paddock_run::history::History::of_memory(&w.root()).highest("A");
     assert!(kept > Some(0), "{kept:?}");
 }
+
+/// A step that waited too long gets one thread; one whose command takes no number runs as typed, and its record says so.
+#[test]
+fn a_late_step_without_a_thread_count_is_in_the_record() {
+    let w = World::new();
+    w.release();
+    let tool = w.path("npm");
+    std::fs::rename(runner(&w), &tool).unwrap();
+    let env = [("DEVKIT_RUN_ROOM", UNSET), FULL, ("DEVKIT_RECORD", "1")];
+    let (code, _, e) = run_out(
+        &w,
+        &[
+            "--max-wait",
+            "1",
+            "--name",
+            "A",
+            "--",
+            tool.to_str().unwrap(),
+            "test",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "{e}");
+    assert!(e.contains("threads unchanged"), "{e}");
+    let mut left = vec![w.path("dev-targets/runs/A")];
+    let mut record = String::new();
+    while let Some(dir) = left.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() {
+                left.push(path);
+            } else if path.extension().is_some_and(|x| x == "clef") {
+                record.push_str(&std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    assert!(
+        record.contains(r#""Service":"room-threads""#)
+            && record.contains(r#""Answer":"unchanged""#),
+        "{record}"
+    );
+}
