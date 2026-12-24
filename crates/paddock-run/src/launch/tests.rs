@@ -1024,15 +1024,14 @@ fn a_waiting_stop_looks_below_seldom_and_once_more_at_the_end() {
     let mut command = paddock_proc::attached_command("sh");
     command.args(["-c", &script]);
     let step = Step::new(command, "sh", title("build"), Work::Test);
-    let (mut sent, mut turns) = (false, 0);
+    let mut sent = false;
     let mut stop = || {
         if !sent {
             sent = ready.exists();
             return sent.then_some(15);
         }
-        turns += 1;
-        // Long enough for several looks, however long a turn takes.
-        if turns == 100 {
+        // Two looks are all the test asks for. A number of turns can outlast the time after which everything is ended.
+        if LOOKS.with_borrow(Vec::len) == 2 {
             std::fs::write(&release, "").unwrap();
         }
         None
