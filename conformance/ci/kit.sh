@@ -253,6 +253,8 @@ kit_host() {
     stable-workspace | kept-clone) [ "${RUNNER_OS:-}" != Linux ] || exit 0 ;;
     sccache-stats) command -v sccache >/dev/null 2>&1 || exit 0 ;;
   esac
+  # A step with no shell twin any more (670, part 11): it always runs in Rust, a release run included.
+  case "$step" in sccache-stats) kit=dev ;; esac
   if [ "$kit" = dev ]; then
     case "$step" in
       stable-workspace) dev_run stable-workspace --name "${1:?stable-workspace needs a name}" ;;
@@ -279,7 +281,7 @@ kit_host() {
   case "$step" in
     stable-workspace) NAME="${1:?stable-workspace needs a name}" exec bash -e -o pipefail "$here/host/stable-workspace.sh" ;;
     node-caches) ANGULAR_DIR="${1-}" NAME="${2:?node-caches needs a name}" exec bash -e -o pipefail "$here/host/node-caches.sh" ;;
-    host-tools | sccache-stats) exec bash -e -o pipefail "$here/host/$step.sh" ;;
+    host-tools) exec bash -e -o pipefail "$here/host/$step.sh" ;;
     kept-clone) NAME="${1:?kept-clone needs a name}" PROFILE="${2:?kept-clone needs a profile}" FRESH="${3:-false}" exec bash "$here/kept-clone.sh" ;;
     guardian-as-user) exec bash "$here/guardian-as-user.sh" ;;
     build-folder) exec bash "$here/build-folder.sh" "$@" ;;

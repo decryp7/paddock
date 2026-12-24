@@ -8,7 +8,7 @@
 set -euo pipefail
 
 # What the host looks like right now, for the log at the start and the end of a job (ER-27, ER-33): the 1- and 5-minute load and the memory
-# available. Here, in build-jobs.sh (the start); host/sccache-stats.sh (the end) asks it with `build-jobs.sh --reading`, so there is one reading. Its Rust twin is
+# available. Here, in build-jobs.sh (the start); `ci sccache-stats` (the end) reads the same figures in Rust. Its Rust twin is
 # `host_reading` of tools/paddock-dev/src/ci_build_jobs.rs (throttle's reader, every OS); this one reads /proc and sysctl, so on a host with
 # neither (native Windows, a Mac for the memory) a figure says "not measured". On Linux the OS's figure inside a container is the outer
 # machine's (a container sees its host's /proc/meminfo); the job's own peak is logged apart by sccache-stats.
@@ -32,7 +32,7 @@ host_reading() {
   printf '%s, %s' "$load" "$mem"
 }
 
-# `build-jobs.sh --reading`: only the reading, for the end of the job (host/sccache-stats.sh).
+# `build-jobs.sh --reading`: only the reading.
 if [ "${1:-}" = --reading ]; then host_reading; exit 0; fi
 # The job's start marker (twin: ci_build_jobs::mark_job_start): a report older than it belongs to an earlier job on a kept build folder.
 if [ -n "${RUNNER_TEMP:-}" ]; then

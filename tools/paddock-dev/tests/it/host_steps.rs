@@ -753,7 +753,8 @@ fn host_tools_keeps_the_pinned_program_and_checks_the_version_on_every_runner() 
 
 fn sccache_stats(port: Option<&'static str>) -> Step {
     Step {
-        shell: vec!["conformance/ci/host/sccache-stats.sh"],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         shell_env: vec![],
         rust: vec!["sccache-stats"],
         // The job's cgroup folder is a parameter of both (an absent folder prints no memory line, on any OS, so the real machine's

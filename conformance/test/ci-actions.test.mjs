@@ -622,10 +622,10 @@ test('setup-rust installs a pinned, checksum-verified sccache when the runner ha
 });
 
 test('the sccache-stats action prints the statistics and tolerates a missing sccache; every Rust job of Paddock CI uses both on every OS', () => {
-  const stats = read(join(PADDOCK, 'conformance', 'ci', 'host', 'sccache-stats.sh'));
-  assert.match(stats, /sccache --show-stats/);
-  assert.match(stats, /command -v sccache/);
-  assert.match(read(join(ACTIONS, 'sccache-stats', 'action.yml')), /kit\.sh" host sccache-stats/, 'through the kit shim (Rust, or this script on the release path)');
+  const stats = read(join(PADDOCK, 'tools', 'paddock-dev', 'src', 'ci_host', 'sccache_stats.rs'));
+  assert.match(stats, /--show-stats/);
+  assert.match(stats, /on_path/);
+  assert.match(read(join(ACTIONS, 'sccache-stats', 'action.yml')), /kit\.sh" host sccache-stats/, 'through the kit shim, which always runs it in Rust');
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   // The jobs that build Rust, by name (a new job that builds Rust joins this list; a count would hide which one).
   const jobsUsing = (action) => {
