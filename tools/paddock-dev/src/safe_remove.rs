@@ -715,11 +715,10 @@ fn unchanged<T>(
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // asked where the temp folder is, nothing is made in it
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Reason> {
-    let temps = [std::env::temp_dir(), PathBuf::from("/tmp")];
-    let mut mine = temps.iter().filter_map(|t| winpath::real(t).ok());
-    let at = |p: &Path| winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
-    let real = path.parent().map(at).ok_or("it has no parent folder")?;
-    if mine.any(|t| real.starts_with(t)) || temps.iter().any(|t| path.starts_with(t)) {
+    let temp = std::env::temp_dir();
+    let real = |p: &Path| winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
+    let parent = path.parent().ok_or("it has no parent folder")?;
+    if real(parent).starts_with(real(&temp)) {
         return Ok(());
     }
     Err(format!("{} is outside the temp folder, and this is a unit test", path.display()))

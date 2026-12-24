@@ -185,6 +185,7 @@ pub(crate) fn forget(repo: &Repo, path: &Path) -> Result<(), String> {
     if !worktrees_aside(repo).map_err(said)?.iter().any(|w| key(Path::new(&w.path)) == k) {
         return Ok(());
     }
+    // conformance: scoped-cleanup — git's entry of one worktree this tool set aside, whose folder is gone (both asked right above).
     repo.git()
         .text(&["worktree", "remove", "--force", "--force", &k])
         .map(|_| ())

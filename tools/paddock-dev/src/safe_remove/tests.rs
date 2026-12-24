@@ -96,7 +96,11 @@ fn a_root_that_is_a_drive_root_or_the_home_folder_or_above_it_allows_nothing() {
         "the home folder itself"
     );
     assert!(
-        r(std::slice::from_ref(&root), Some(Path::new("/elsewhere/home"))).is_ok(),
+        r(
+            std::slice::from_ref(&root),
+            Some(&paddock_testkit::path::abs(["elsewhere", "home"]))
+        )
+        .is_ok(),
         "a home folder elsewhere"
     );
 }
