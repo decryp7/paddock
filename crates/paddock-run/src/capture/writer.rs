@@ -678,7 +678,8 @@ mod tests {
         let end = shared.finished(Duration::from_secs(3600));
         shared.lock().let_go = None;
         stop.join().unwrap();
-        assert!(end.why.is_some_and(|w| w.contains("was stopped")));
+        let why = end.why.unwrap();
+        assert!(why.contains("was stopped"), "{why}");
     }
 
     /// A log's file that notes, as it is closed, whether the writer had said before that it is done.
