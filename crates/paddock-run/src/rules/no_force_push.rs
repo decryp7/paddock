@@ -8,10 +8,10 @@
 //! refspec with no colon and combined short flags (`-fu`, `-uf`, `-vf`); both are denied here (closed on purpose, recorded in
 //! `oracle_tests::DIFFERENCES`).
 
-use crate::hook::decision::Denial;
-use crate::hook::input::ToolCall;
-use crate::hook::lex::{Script, Word, basename};
-use crate::hook::rules::Rule;
+use crate::rules::Rule;
+use crate::rules::decision::Denial;
+use crate::rules::input::ToolCall;
+use crate::rules::lex::{Script, Word, basename};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -47,7 +47,10 @@ impl Rule for NoForcePush {
     }
 
     fn legacy(&self, text: &str) -> Option<Denial> {
-        legacy_patterns().iter().any(|p| p.is_match(text)).then(|| self.denial())
+        legacy_patterns()
+            .iter()
+            .any(|p| p.is_match(text))
+            .then(|| self.denial())
     }
 }
 
@@ -58,7 +61,10 @@ fn force_pushes(words: &[Word]) -> bool {
     while let Some(word) = words.get(k) {
         let t = word.text.as_str();
         if t == "push" || t == "send-pack" {
-            return config_forces || words[k + 1..].iter().any(|w| is_force_flag(&w.text) || is_force_refspec(&w.text));
+            return config_forces
+                || words[k + 1..]
+                    .iter()
+                    .any(|w| is_force_flag(&w.text) || is_force_refspec(&w.text));
         }
         if !(t.starts_with('-') && t.len() > 1) {
             return false;
@@ -153,7 +159,14 @@ mod tests {
 
     #[test]
     fn a_plus_refspec_with_a_colon_is_refused() {
-        for spec in ["+main:main", "+HEAD:refs/heads/x", "+a.b/c_d-e:f", "+main", "+:x", "+HEAD"] {
+        for spec in [
+            "+main:main",
+            "+HEAD:refs/heads/x",
+            "+a.b/c_d-e:f",
+            "+main",
+            "+:x",
+            "+HEAD",
+        ] {
             assert!(denies(&format!("git push origin {spec}")), "{spec}");
         }
         for spec in ["main:main", "+", "origin+main:x", ":old"] {
@@ -284,7 +297,11 @@ mod tests {
         ] {
             // `--mi` is a prefix of `--mirror` too, so it is refused; the others are other options
             let expected = flag == "--mi";
-            assert_eq!(denies(&format!("git push {flag} origin x")), expected, "{flag}");
+            assert_eq!(
+                denies(&format!("git push {flag} origin x")),
+                expected,
+                "{flag}"
+            );
         }
     }
 
@@ -385,7 +402,11 @@ mod tests {
         ] {
             assert!(legacy(yes), "{yes}");
         }
-        for no in ["git push -fx", "git push -x -fl", "git push origin; git branch -f"] {
+        for no in [
+            "git push -fx",
+            "git push -x -fl",
+            "git push origin; git branch -f",
+        ] {
             // `-fx` is not a flag the old pattern knew; the lexer path denies it, the text path stays as it was
             assert!(!legacy(no), "{no}");
         }

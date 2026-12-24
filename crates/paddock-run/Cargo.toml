@@ -26,6 +26,9 @@ paddock-proc = { workspace = true }
 paddock-env = { workspace = true }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 serde_json = "1"
+# rules/: a project's command rules (file.rs) and the text patterns for a command line that can't be read.
+toml = "0.9"
+regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 # mask.rs: every known secret and token shape in one pass over the output.
 aho-corasick = "1"
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }

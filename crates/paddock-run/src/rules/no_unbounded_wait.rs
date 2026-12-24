@@ -7,7 +7,7 @@
 //! refused. The way to wait with a maximum is `./dev wait ... --max`, which has no loop in the command, or `for i in $(seq N)`, which
 //! is not a `while` or `until` loop.
 //!
-//! The rule reads each loop through [`crate::hook::loops`]: a `sleep` in the condition or the body of a `while` or `until` loop
+//! The rule reads each loop through [`crate::rules::loops`]: a `sleep` in the condition or the body of a `while` or `until` loop
 //! (including its substitutions, backticks and nested shells, and after a `for` loop inside it), when the loop is not
 //! [`Loop::timeout_wrapped`]. A loop that a `timeout` wraps inside this loop ends by itself, so its `sleep` is not this loop's
 //! ([`Loop::wrapped_inside`]). A command the lexer cannot read gets the text check ([`Rule::legacy`]): a `while` or `until` before a
@@ -16,11 +16,11 @@
 //! Known gap (the lexer reads a heredoc as data unless the command is a shell): `cat <<EOF | bash` with a sleeping loop in the body
 //! is allowed. Variables and functions that build the loop are not read either (ADR 0083 D7).
 
-use crate::hook::decision::Denial;
-use crate::hook::input::ToolCall;
-use crate::hook::lex::{Item, Script, basename};
-use crate::hook::loops::{Kind, Loop, loops};
-use crate::hook::rules::Rule;
+use crate::rules::Rule;
+use crate::rules::decision::Denial;
+use crate::rules::input::ToolCall;
+use crate::rules::lex::{Item, Script, basename};
+use crate::rules::loops::{Kind, Loop, loops};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -54,11 +54,17 @@ impl Rule for NoUnboundedWait {
                     .commands()
                     .filter(|at| !lp.wrapped_inside.contains(at))
                     .any(|at| match &script.items[at] {
-                        Item::Cmd(cmd) => cmd.command().first().is_some_and(|w| basename(&w.text) == "sleep"),
+                        Item::Cmd(cmd) => cmd
+                            .command()
+                            .first()
+                            .is_some_and(|w| basename(&w.text) == "sleep"),
                         _ => false,
                     })
         };
-        loops(script).iter().any(sleeps_unbounded).then(|| self.denial())
+        loops(script)
+            .iter()
+            .any(sleeps_unbounded)
+            .then(|| self.denial())
     }
 
     fn legacy(&self, text: &str) -> Option<Denial> {
@@ -173,24 +179,38 @@ mod tests {
 
     #[test]
     fn decide_refuses_it_end_to_end_with_the_rule_id() {
-        let call = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"until test -f y; do sleep 1; done"}}"#).unwrap();
-        let out = crate::hook::decide(&call);
+        let call = ToolCall::parse(
+            r#"{"tool_name":"Bash","tool_input":{"command":"until test -f y; do sleep 1; done"}}"#,
+        )
+        .unwrap();
+        let out = crate::rules::decide(&call, &[]);
         assert_eq!(out.denial.map(|d| d.rule), Some("no-unbounded-wait"));
         let ok =
             ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"timeout 60 bash -c 'until test -f y; do sleep 1; done'"}}"#)
                 .unwrap();
-        assert!(crate::hook::decide(&ok).denial.is_none());
-        let unread = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"until a; do sleep 1; done; echo 'x"}}"#).unwrap();
-        assert_eq!(crate::hook::decide(&unread).denial.map(|d| d.rule), Some("no-unbounded-wait"));
+        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
+        let unread = ToolCall::parse(
+            r#"{"tool_name":"Bash","tool_input":{"command":"until a; do sleep 1; done; echo 'x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::rules::decide(&unread, &[]).denial.map(|d| d.rule),
+            Some("no-unbounded-wait")
+        );
     }
 
     #[test]
     fn it_ignores_other_tools_and_names_the_next_step() {
-        let edit = ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
+        let edit =
+            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
         assert!(NoUnboundedWait.check(&edit, None).is_none());
         let script = Script::parse("until a; do sleep 1; done").unwrap();
         let d = NoUnboundedWait.check(&call(), Some(&script)).unwrap();
         assert_eq!(d.rule, "no-unbounded-wait");
-        assert!(d.reason.contains("timeout 300 bash -c") && d.reason.contains("./dev wait") && d.reason.contains("seq N"));
+        assert!(
+            d.reason.contains("timeout 300 bash -c")
+                && d.reason.contains("./dev wait")
+                && d.reason.contains("seq N")
+        );
     }
 }

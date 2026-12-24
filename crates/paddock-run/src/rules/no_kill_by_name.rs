@@ -10,10 +10,10 @@
 //! and reads commands, not text (`bash -c`, `sudo`, `xargs` wrappers are seen through); a command the lexer cannot read gets the
 //! text check ([`Rule::legacy`]).
 
-use crate::hook::decision::Denial;
-use crate::hook::input::ToolCall;
-use crate::hook::lex::{Item, Script, Sep, Simple, Word, basename};
-use crate::hook::rules::Rule;
+use crate::rules::Rule;
+use crate::rules::decision::Denial;
+use crate::rules::input::ToolCall;
+use crate::rules::lex::{Item, Script, Sep, Simple, Word, basename};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -102,8 +102,12 @@ fn only_own_children(rest: &[Word]) -> bool {
 /// `-$var` after the signal. `kill -9 -1`, `kill -- -123`, `kill -TERM -$pgid`. `-$$` is the
 /// script's own process group and is allowed.
 fn kills_a_group(args: &[Word]) -> bool {
-    let negative =
-        |t: &str| t != "-$$" && t.len() > 1 && t.starts_with('-') && (t[1..].chars().all(|c| c.is_ascii_digit()) || t.starts_with("-$"));
+    let negative = |t: &str| {
+        t != "-$$"
+            && t.len() > 1
+            && t.starts_with('-')
+            && (t[1..].chars().all(|c| c.is_ascii_digit()) || t.starts_with("-$"))
+    };
     let mut signal_seen = false;
     let mut targets = false;
     let mut k = 0;
@@ -134,19 +138,25 @@ fn kills_a_group(args: &[Word]) -> bool {
 /// `Get-Process` (or `gps`) naming no process id: by name, or all of them. Fed into `Stop-Process` it ends processes by name.
 fn get_process_by_name(cmd: &Simple) -> bool {
     let words = cmd.command();
-    let Some(first) = words.first() else { return false };
-    matches!(first.text.to_ascii_lowercase().as_str(), "get-process" | "gps")
-        && !words[1..].iter().any(|w| {
-            let l = w.text.to_ascii_lowercase();
-            l.len() > 1 && "-id".starts_with(&l)
-        })
+    let Some(first) = words.first() else {
+        return false;
+    };
+    matches!(
+        first.text.to_ascii_lowercase().as_str(),
+        "get-process" | "gps"
+    ) && !words[1..].iter().any(|w| {
+        let l = w.text.to_ascii_lowercase();
+        l.len() > 1 && "-id".starts_with(&l)
+    })
 }
 
 /// `taskkill /IM name` or `/FI "IMAGENAME eq name"`.
 fn taskkill_by_name(args: &[Word]) -> bool {
-    args.iter().any(|w| matches!(w.text.to_ascii_lowercase().as_str(), "/im" | "-im"))
+    args.iter()
+        .any(|w| matches!(w.text.to_ascii_lowercase().as_str(), "/im" | "-im"))
         || args.windows(2).any(|p| {
-            matches!(p[0].text.to_ascii_lowercase().as_str(), "/fi" | "-fi") && p[1].text.to_ascii_lowercase().contains("imagename")
+            matches!(p[0].text.to_ascii_lowercase().as_str(), "/fi" | "-fi")
+                && p[1].text.to_ascii_lowercase().contains("imagename")
         })
 }
 
@@ -162,7 +172,9 @@ fn name_based(cmd: &Simple, piped_from_lookup: bool, piped_from_get_process: boo
     }) {
         at += 1;
     }
-    let Some(first) = words.get(at) else { return false };
+    let Some(first) = words.get(at) else {
+        return false;
+    };
     let name = basename(&first.text).to_ascii_lowercase();
     let rest = &words[at + 1..];
     let name = name.strip_suffix(".exe").unwrap_or(&name);
@@ -171,10 +183,16 @@ fn name_based(cmd: &Simple, piped_from_lookup: bool, piped_from_get_process: boo
         "killall" | "killall5" => true,
         "taskkill" => taskkill_by_name(rest), // conformance: pid-kill — a program name the rule matches; nothing here ends a process
         "kill" => {
-            words[at..].iter().any(|w| w.subs.iter().any(|s| sub_looks_up_names(s))) || (xargs && piped_from_lookup) || kills_a_group(rest)
+            words[at..]
+                .iter()
+                .any(|w| w.subs.iter().any(|s| sub_looks_up_names(s)))
+                || (xargs && piped_from_lookup)
+                || kills_a_group(rest)
         }
         "powershell" | "pwsh" => rest.iter().any(|w| ps_stop_by_name(&w.text)),
-        "stop-process" | "spps" => piped_from_get_process || rest.iter().any(|w| ps_name_param(&w.text)),
+        "stop-process" | "spps" => {
+            piped_from_get_process || rest.iter().any(|w| ps_name_param(&w.text))
+        }
         _ => false,
     }
 }
@@ -192,8 +210,12 @@ fn ps_stop_by_name(t: &str) -> bool {
     let Some((named, fed)) = RE
         .get_or_init(|| {
             Some((
-                Regex::new(r"(?i)\b(?:stop-process|spps|kill)\b[^;|\n]*\s-n(?:a(?:me?)?)?\b").ok()?,
-                Regex::new(r"(?i)\b(?:get-process|gps)\b([^;|\n]*)\|\s*(?:stop-process|spps|kill)\b").ok()?,
+                Regex::new(r"(?i)\b(?:stop-process|spps|kill)\b[^;|\n]*\s-n(?:a(?:me?)?)?\b")
+                    .ok()?,
+                Regex::new(
+                    r"(?i)\b(?:get-process|gps)\b([^;|\n]*)\|\s*(?:stop-process|spps|kill)\b",
+                )
+                .ok()?,
             ))
         })
         .as_ref()
@@ -205,7 +227,10 @@ fn ps_stop_by_name(t: &str) -> bool {
         args.split_whitespace()
             .any(|w| w.len() > 1 && "-id".starts_with(&w.to_ascii_lowercase()))
     };
-    named.is_match(t) || fed.captures_iter(t).any(|c| !by_id(c.get(1).map_or("", |m| m.as_str())))
+    named.is_match(t)
+        || fed
+            .captures_iter(t)
+            .any(|c| !by_id(c.get(1).map_or("", |m| m.as_str())))
 }
 
 impl Rule for NoKillByName {
@@ -224,7 +249,10 @@ impl Rule for NoKillByName {
                     if name_based(cmd, piped && prev_lookup, piped && prev_get_process) {
                         return Some(self.denial());
                     }
-                    prev_lookup = cmd.command().first().is_some_and(|w| is_lookup(basename(&w.text)));
+                    prev_lookup = cmd
+                        .command()
+                        .first()
+                        .is_some_and(|w| is_lookup(basename(&w.text)));
                     prev_get_process = get_process_by_name(cmd);
                     piped = false;
                 }
@@ -382,17 +410,29 @@ mod tests {
 
     #[test]
     fn decide_refuses_it_end_to_end_with_the_rule_id() {
-        let call = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"pkill stress"}}"#).unwrap();
-        assert_eq!(crate::hook::decide(&call).denial.map(|d| d.rule), Some("no-kill-by-name"));
-        let ok = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"kill 123"}}"#).unwrap();
-        assert!(crate::hook::decide(&ok).denial.is_none());
-        let unread = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"pkill x; echo 'x"}}"#).unwrap();
-        assert_eq!(crate::hook::decide(&unread).denial.map(|d| d.rule), Some("no-kill-by-name"));
+        let call =
+            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"pkill stress"}}"#)
+                .unwrap();
+        assert_eq!(
+            crate::rules::decide(&call, &[]).denial.map(|d| d.rule),
+            Some("no-kill-by-name")
+        );
+        let ok =
+            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"kill 123"}}"#).unwrap();
+        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
+        let unread =
+            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"pkill x; echo 'x"}}"#)
+                .unwrap();
+        assert_eq!(
+            crate::rules::decide(&unread, &[]).denial.map(|d| d.rule),
+            Some("no-kill-by-name")
+        );
     }
 
     #[test]
     fn it_ignores_other_tools() {
-        let edit = ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
+        let edit =
+            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
         assert!(NoKillByName.check(&edit, None).is_none());
     }
 }

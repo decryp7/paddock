@@ -2,15 +2,15 @@
 //!
 //! `pgrep -f PATTERN` matches the waiting shell's own command line, so `while pgrep -f PATTERN; do sleep 5; done` never ends.
 //! Ported from `.claude/hooks/no-pgrep-wait.sh`, whose regexes are the oracle (`oracle_tests`). The shell hook matched the text
-//! `(while|until) ... pgrep -f` with no `;` in between; this rule reads the command through [`crate::hook::loops`]: a `pgrep` with
+//! `(while|until) ... pgrep -f` with no `;` in between; this rule reads the command through [`crate::rules::loops`]: a `pgrep` with
 //! `-f` or `--full` inside the condition of a loop (the commands from the keyword up to its `do`), or in its body where the result
 //! decides the loop.
 
-use crate::hook::decision::Denial;
-use crate::hook::input::ToolCall;
-use crate::hook::lex::{Item, Script, Sep, Simple, basename};
-use crate::hook::loops::{Loop, loops};
-use crate::hook::rules::Rule;
+use crate::rules::Rule;
+use crate::rules::decision::Denial;
+use crate::rules::input::ToolCall;
+use crate::rules::lex::{Item, Script, Sep, Simple, basename};
+use crate::rules::loops::{Loop, loops};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -43,17 +43,26 @@ impl Rule for NoPgrepWait {
         };
         // In a condition it is the loop's test. In a body it is the test when `|| break`, `&& break` or `if ...; then break` follows it.
         let polls_the_loop = |lp: &Loop| {
-            lp.condition.iter().filter_map(|&at| cmd_at(at)).any(polls_full_command_line)
-                || lp
-                    .body
-                    .iter()
-                    .any(|&at| cmd_at(at).is_some_and(|cmd| polls_full_command_line(cmd) && decides_the_loop(items, at, cmd)))
+            lp.condition
+                .iter()
+                .filter_map(|&at| cmd_at(at))
+                .any(polls_full_command_line)
+                || lp.body.iter().any(|&at| {
+                    cmd_at(at).is_some_and(|cmd| {
+                        polls_full_command_line(cmd) && decides_the_loop(items, at, cmd)
+                    })
+                })
         };
-        loops(script).iter().any(polls_the_loop).then(|| self.denial())
+        loops(script)
+            .iter()
+            .any(polls_the_loop)
+            .then(|| self.denial())
     }
 
     fn legacy(&self, text: &str) -> Option<Denial> {
-        legacy_pattern().is_some_and(|p| p.is_match(text)).then(|| self.denial())
+        legacy_pattern()
+            .is_some_and(|p| p.is_match(text))
+            .then(|| self.denial())
     }
 }
 
@@ -61,7 +70,12 @@ impl Rule for NoPgrepWait {
 fn legacy_pattern() -> Option<&'static Regex> {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     PATTERN
-        .get_or_init(|| Regex::new(r"(while|until)[^;]*pgrep[[:space:]]+(-[[:alnum:]]*[[:space:]]+)*-[[:alnum:]]*f").ok())
+        .get_or_init(|| {
+            Regex::new(
+                r"(while|until)[^;]*pgrep[[:space:]]+(-[[:alnum:]]*[[:space:]]+)*-[[:alnum:]]*f",
+            )
+            .ok()
+        })
         .as_ref()
 }
 
@@ -89,8 +103,7 @@ fn decides_the_loop(items: &[Item], idx: usize, cmd: &Simple) -> bool {
         }
     }
     let separated = |at: usize, seps: &[Sep]| matches!(following.get(at), Some(Item::Sep(s)) if seps.contains(s));
-    let then_leaves =
-        |at: usize| matches!(following.get(at), Some(Item::Cmd(c)) if c.words.first().is_some_and(|w| w.text == "then") && leaves(c));
+    let then_leaves = |at: usize| matches!(following.get(at), Some(Item::Cmd(c)) if c.words.first().is_some_and(|w| w.text == "then") && leaves(c));
     // `|| break`, `&& echo up && sleep 1 || break`
     let chain_from = |start: usize| {
         let mut at = start;
@@ -114,20 +127,29 @@ fn decides_the_loop(items: &[Item], idx: usize, cmd: &Simple) -> bool {
     }
     match following.get(1) {
         Some(Item::Cmd(next)) if next.words.iter().any(|w| w.text.contains("$?")) => {
-            chain_from(2) || (opens_if(next) && separated(2, &[Sep::Semi, Sep::Newline]) && then_leaves(3))
+            chain_from(2)
+                || (opens_if(next) && separated(2, &[Sep::Semi, Sep::Newline]) && then_leaves(3))
         }
         _ => false,
     }
 }
 
 fn leaves(c: &Simple) -> bool {
-    c.command().first().is_some_and(|w| LEAVES.contains(&w.text.as_str()))
+    c.command()
+        .first()
+        .is_some_and(|w| LEAVES.contains(&w.text.as_str()))
 }
 
 fn opens_if(cmd: &Simple) -> bool {
     cmd.words
         .iter()
-        .take_while(|w| w.assignment || matches!(w.text.as_str(), "do" | "then" | "else" | "elif" | "if" | "!" | "{"))
+        .take_while(|w| {
+            w.assignment
+                || matches!(
+                    w.text.as_str(),
+                    "do" | "then" | "else" | "elif" | "if" | "!" | "{"
+                )
+        })
         .any(|w| w.text == "if" || w.text == "elif")
 }
 
@@ -147,9 +169,11 @@ fn polls_full_command_line(cmd: &Simple) -> bool {
                         let name = long.split('=').next().unwrap_or(long);
                         name.len() >= 2 && "full".starts_with(name)
                     }
-                    None => t
-                        .strip_prefix('-')
-                        .is_some_and(|b| b.chars().take_while(char::is_ascii_alphanumeric).any(|c| c == 'f')),
+                    None => t.strip_prefix('-').is_some_and(|b| {
+                        b.chars()
+                            .take_while(char::is_ascii_alphanumeric)
+                            .any(|c| c == 'f')
+                    }),
                 }
             })
         })
@@ -186,35 +210,61 @@ mod tests {
             "foo -f",
             "-- -f",
         ] {
-            assert!(denies(&format!("while pgrep {yes} foo; do :; done")), "{yes}");
+            assert!(
+                denies(&format!("while pgrep {yes} foo; do :; done")),
+                "{yes}"
+            );
         }
-        for no in ["foo", "-x foo", "-l", "-F foo", "-n 'a -f'", "-u me foo", "--fullx"] {
+        for no in [
+            "foo",
+            "-x foo",
+            "-l",
+            "-F foo",
+            "-n 'a -f'",
+            "-u me foo",
+            "--fullx",
+        ] {
             assert!(!denies(&format!("while pgrep {no}; do :; done")), "{no}");
         }
     }
 
     #[test]
     fn the_condition_ends_at_do_and_not_at_a_semicolon() {
-        assert!(denies("while a; pgrep -f x; do :; done"), "two commands of one condition");
+        assert!(
+            denies("while a; pgrep -f x; do :; done"),
+            "two commands of one condition"
+        );
         assert!(denies("while a\nb && pgrep -f x\ndo :\ndone"));
-        assert!(!denies("while a; do pgrep -f x; done"), "the body is not the condition");
+        assert!(
+            !denies("while a; do pgrep -f x; done"),
+            "the body is not the condition"
+        );
         assert!(!denies("while a; do :; done; pgrep -f x"), "after the loop");
-        assert!(denies("while a; do :; done; until pgrep -f x; do :; done"), "a second loop");
+        assert!(
+            denies("while a; do :; done; until pgrep -f x; do :; done"),
+            "a second loop"
+        );
     }
 
     #[test]
     fn a_substitution_in_a_condition_is_in_it_and_one_in_a_body_is_not() {
         assert!(denies("while [ -n \"$(pgrep -f x)\" ]; do :; done"));
         assert!(!denies("while a; do echo $(pgrep -f x); done"));
-        assert!(denies("while a; do :; done; while [ \"$(pgrep -f x)\" ]; do :; done"));
+        assert!(denies(
+            "while a; do :; done; while [ \"$(pgrep -f x)\" ]; do :; done"
+        ));
     }
 
     #[test]
     fn nested_shells_are_read_and_their_loops_do_not_leak_out() {
         assert!(denies("bash -c 'while pgrep -f x; do sleep 1; done'"));
-        assert!(denies("ssh h true; sh -lc \"until pgrep -f x; do sleep 1; done\""));
+        assert!(denies(
+            "ssh h true; sh -lc \"until pgrep -f x; do sleep 1; done\""
+        ));
         // the nested loop's `do` must not end the outer condition
-        assert!(denies("while bash -c 'for i in 1; do :; done'; pgrep -f x; do :; done"));
+        assert!(denies(
+            "while bash -c 'for i in 1; do :; done'; pgrep -f x; do :; done"
+        ));
         assert!(!denies("bash -c 'while a; do :; done'; pgrep -f x"));
     }
 
@@ -227,7 +277,8 @@ mod tests {
 
     #[test]
     fn it_ignores_other_tools_and_calls_without_a_command() {
-        let edit = ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
+        let edit =
+            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
         assert!(NoPgrepWait.check(&edit, None).is_none());
     }
 
@@ -236,7 +287,9 @@ mod tests {
         let script = Script::parse("while pgrep -f x; do :; done").unwrap();
         let d = NoPgrepWait.check(&call(), Some(&script)).unwrap();
         assert_eq!(d.rule, "no-pgrep-wait");
-        assert!(d.reason.contains("matches its own command line") && d.reason.contains("./dev wait"));
+        assert!(
+            d.reason.contains("matches its own command line") && d.reason.contains("./dev wait")
+        );
     }
 
     #[test]
@@ -296,7 +349,11 @@ mod tests {
         ] {
             assert!(legacy(yes), "{yes}");
         }
-        for no in ["pgrep -f x", "while pgrep x; do :; done", "while a; do pgrep -f x; done"] {
+        for no in [
+            "pgrep -f x",
+            "while pgrep x; do :; done",
+            "while a; do pgrep -f x; done",
+        ] {
             assert!(!legacy(no), "{no}");
         }
     }

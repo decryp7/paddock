@@ -639,7 +639,7 @@ fn a_cargo_nextest_line_gets_the_gates_build_folder_as_configuration_and_other_l
 
 /// Rule 89 (amended 2026-11-24): every test step CI runs goes through nextest (its per-test bound, one process per test). Read through
 /// the CI model, so a workflow line, an action's line and an app contract's command are all seen, with their variables expanded; the
-/// reading is the guard hook's own (`hook::rules::no_plain_cargo_test`). Doctests (`cargo test --doc`) and builds (`--no-run`) pass.
+/// reading is the guard hook's own (`paddock_run::rules::no_plain_cargo_test`). Doctests (`cargo test --doc`) and builds (`--no-run`) pass.
 #[test]
 fn no_ci_line_runs_a_plain_cargo_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -648,7 +648,7 @@ fn no_ci_line_runs_a_plain_cargo_test() {
         crate::gates::ci::build(src)
             .lines
             .iter()
-            .filter(|l| crate::hook::rules::no_plain_cargo_test::runs_plain_cargo_test(&l.text))
+            .filter(|l| paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test(&l.text))
             .map(|l| format!("{}:{} ({}): {}", l.origin.as_deref().unwrap_or(&l.file), l.line, l.job, l.text))
             .collect()
     };

@@ -1,5 +1,5 @@
 # Agent command rules: what the agent hook (`./dev hook pre-tool-use`) refuses in a Bash command, as data.
-# The engine is tools/paddock-dev/src/hook/config.rs (generic: another project ships the same engine and its own file).
+# The engine is crates/paddock-run/src/rules (its file.rs reads this; generic: another project ships the same engine and its own file).
 # The file is parsed once per hook call into typed rules; an unknown key, a missing tool, an empty reason or a repeated id is an error
 # that names the rule (a test parses this file). Every refusal starts with the engine's own line "BLOCKED: nothing in this command ran".
 #

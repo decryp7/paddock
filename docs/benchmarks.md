@@ -2288,7 +2288,7 @@ binary of this second run is 7,684,640 bytes (the rule changes added 688 bytes).
 | With `hook` and `hooks install` (hand lexer, two rules, installer) | 7,683,952 (+116,416, +1.5%) |
 | `brush-parser` 0.4.0 probe alone (a hello-world that parses one command) | 871,216, with 94 new crates in its lockfile (`bon`, `darling`, `cached`, a second `syn` major) |
 
-Decision recorded with the numbers: the lexer is hand written (`tools/paddock-dev/src/hook/lex.rs`, one file, 21 tests). The
+Decision recorded with the numbers: the lexer is hand written (`crates/paddock-run/src/rules/lex.rs`, one file, 21 tests). The
 brush-parser probe's start cost is not the problem (its parse-only run costs the same as the whole hook); the 94 crates
 (proc-macro crates, a second `syn` major, licence and supply-chain review, every change to the lockfile changing the tool's input
 hash) and an AST walk for what the rules read as a flat command list are. Reverse it if a later rule needs a real grammar.

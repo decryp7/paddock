@@ -51,7 +51,9 @@ mod tests {
         let v: Value = serde_json::from_str(&d.json()).unwrap();
         assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
         assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-        let msg = v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+        let msg = v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
         assert!(
             msg.starts_with("BLOCKED: nothing in this command ran (not even the parts before"),
             "{msg}"

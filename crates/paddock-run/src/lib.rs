@@ -25,6 +25,7 @@ pub mod program;
 pub mod programs;
 mod quiet;
 pub mod room;
+pub mod rules;
 pub mod runner;
 mod running;
 pub mod safe;

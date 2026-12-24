@@ -118,7 +118,9 @@ pub struct Script {
 }
 
 /// Words that may stand before a command without being it.
-const PREFIX: &[&str] = &["!", "{", "then", "do", "else", "elif", "if", "while", "until", "time"];
+const PREFIX: &[&str] = &[
+    "!", "{", "then", "do", "else", "elif", "if", "while", "until", "time",
+];
 /// Shells whose `-c` argument, heredoc or here-string is shell text.
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash", "ksh"];
 
@@ -141,7 +143,12 @@ impl Simple {
             }
             // Options of a wrapper that take a value in the next word.
             let (wrapper, valued): (bool, &[&str]) = match name {
-                "sudo" => (true, &["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T"]),
+                "sudo" => (
+                    true,
+                    &[
+                        "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
+                    ],
+                ),
                 "env" => (true, &["-u", "-C", "-S"]),
                 "nice" => (true, &["-n"]),
                 "timeout" | "gtimeout" => (true, &["-s", "-k"]),
@@ -156,7 +163,11 @@ impl Simple {
                 if opt.assignment && name == "env" {
                     i += 1;
                 } else if opt.text.starts_with('-') && opt.text.len() > 1 {
-                    i += if valued.contains(&opt.text.as_str()) { 2 } else { 1 };
+                    i += if valued.contains(&opt.text.as_str()) {
+                        2
+                    } else {
+                        1
+                    };
                 } else {
                     break;
                 }
@@ -270,7 +281,9 @@ fn shell_script(args: &[Word]) -> ShellInput {
         }
         // `-c`, or a cluster ending in c (`-lc`, `-ec`).
         if t.starts_with('-') && !t.starts_with("--") && t.ends_with('c') {
-            return it.next().map_or(ShellInput::Stdin, |s| ShellInput::Script(s.text.clone()));
+            return it
+                .next()
+                .map_or(ShellInput::Stdin, |s| ShellInput::Script(s.text.clone()));
         }
         if !t.starts_with('-') {
             return ShellInput::File;
@@ -297,7 +310,12 @@ impl Script {
     }
 }
 
-fn parse_into(src: &str, depth: usize, budget: &mut usize, out: &mut Vec<Item>) -> Result<(), LexError> {
+fn parse_into(
+    src: &str,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<Item>,
+) -> Result<(), LexError> {
     if src.len() > MAX_SOURCE {
         return Err(LexError::TooLarge);
     }
@@ -399,7 +417,10 @@ struct Lexer {
 }
 
 fn is_meta(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>')
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
+    )
 }
 
 impl Lexer {
@@ -480,7 +501,11 @@ impl Lexer {
                     self.i += 2;
                     match self.arith() {
                         Err(LexError::TooLarge) => return Err(LexError::TooLarge),
-                        Ok(subs) if self.i >= 2 && self.s[self.i - 2] == ')' && self.s[self.i - 1] == ')' => {
+                        Ok(subs)
+                            if self.i >= 2
+                                && self.s[self.i - 2] == ')'
+                                && self.s[self.i - 1] == ')' =>
+                        {
                             self.toks.push(Tok::Word(Word {
                                 text: "((".to_string(),
                                 subs,
@@ -505,7 +530,9 @@ impl Lexer {
                 _ => {
                     let w = self.word()?;
                     // `2>file`: a file descriptor number glued to a redirection is part of it.
-                    let fd = !w.text.is_empty() && w.text.chars().all(|c| c.is_ascii_digit()) && matches!(self.peek(0), Some('<' | '>'));
+                    let fd = !w.text.is_empty()
+                        && w.text.chars().all(|c| c.is_ascii_digit())
+                        && matches!(self.peek(0), Some('<' | '>'));
                     if !fd {
                         self.toks.push(Tok::Word(w));
                     }
@@ -545,12 +572,14 @@ impl Lexer {
             let slot = self.bodies.len();
             self.bodies.push(String::new());
             self.body_subs.push(Vec::new());
-            self.pending.push((delim_word.text, strip, slot, !delim_word.quoted));
+            self.pending
+                .push((delim_word.text, strip, slot, !delim_word.quoted));
             self.toks.push(Tok::HereDoc(slot));
             return Ok(());
         }
         self.i += 1;
-        if matches!(self.peek(0), Some('>' | '&' | '|')) || (c == '<' && self.peek(0) == Some('>')) {
+        if matches!(self.peek(0), Some('>' | '&' | '|')) || (c == '<' && self.peek(0) == Some('>'))
+        {
             self.i += 1;
         }
         self.toks.push(Tok::Redir);
@@ -570,7 +599,11 @@ impl Lexer {
                 if self.peek(0) == Some('\n') {
                     self.i += 1;
                 }
-                let cmp = if strip { line.trim_start_matches('\t') } else { line.as_str() };
+                let cmp = if strip {
+                    line.trim_start_matches('\t')
+                } else {
+                    line.as_str()
+                };
                 if cmp == delim {
                     break;
                 }
@@ -757,7 +790,10 @@ impl Lexer {
 
     /// Runs `f` one level deeper in the lexer's own recursion (`$(`, `((`, `"` and `${` call each other); past `MAX_LEX_NEST`
     /// levels it fails with `TooDeep` instead of overflowing the stack.
-    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, LexError>) -> Result<T, LexError> {
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, LexError>,
+    ) -> Result<T, LexError> {
         if self.nest >= MAX_LEX_NEST {
             return Err(LexError::TooDeep);
         }
@@ -964,7 +1000,11 @@ impl Lexer {
                             if self.peek(0) == Some('\n') {
                                 self.i += 1;
                             }
-                            let cmp = if strip { line.trim_start_matches('\t') } else { line.as_str() };
+                            let cmp = if strip {
+                                line.trim_start_matches('\t')
+                            } else {
+                                line.as_str()
+                            };
                             if cmp == delim {
                                 break;
                             }
@@ -1016,7 +1056,15 @@ mod tests {
     fn separators_split_commands_and_redirections_vanish() {
         assert_eq!(
             cmds("a && b || c; d | e & f\ng"),
-            vec![vec!["a"], vec!["b"], vec!["c"], vec!["d"], vec!["e"], vec!["f"], vec!["g"]]
+            vec![
+                vec!["a"],
+                vec!["b"],
+                vec!["c"],
+                vec!["d"],
+                vec!["e"],
+                vec!["f"],
+                vec!["g"]
+            ]
         );
         assert_eq!(cmds("ls >out 2>&1 -l &>x"), vec![vec!["ls", "-l"]]);
         assert_eq!(cmds("a 2>/dev/null; b >> f"), vec![vec!["a"], vec!["b"]]);
@@ -1030,16 +1078,29 @@ mod tests {
     #[test]
     fn assignments_are_marked_only_for_an_unquoted_name() {
         let s = Script::parse(r#"A=1 B="x y" 'C=2' =3 1D=4 cmd"#).unwrap();
-        let w: Vec<bool> = s.commands().next().unwrap().words.iter().map(|w| w.assignment).collect();
+        let w: Vec<bool> = s
+            .commands()
+            .next()
+            .unwrap()
+            .words
+            .iter()
+            .map(|w| w.assignment)
+            .collect();
         assert_eq!(w, [true, true, false, false, false, false]);
     }
 
     #[test]
     fn heredoc_bodies_are_data_not_commands() {
         let s = Script::parse("cat <<'EOF'\ngit push -f\nEOF\nls").unwrap();
-        assert_eq!(cmds("cat <<'EOF'\ngit push -f\nEOF\nls"), vec![vec!["cat"], vec!["ls"]]);
+        assert_eq!(
+            cmds("cat <<'EOF'\ngit push -f\nEOF\nls"),
+            vec![vec!["cat"], vec!["ls"]]
+        );
         assert_eq!(s.commands().next().unwrap().docs, ["git push -f\n"]);
-        assert_eq!(cmds("cat <<-X\n\tbody\n\tX\nls"), vec![vec!["cat"], vec!["ls"]]);
+        assert_eq!(
+            cmds("cat <<-X\n\tbody\n\tX\nls"),
+            vec![vec!["cat"], vec!["ls"]]
+        );
     }
 
     #[test]
@@ -1058,16 +1119,29 @@ mod tests {
     fn substitutions_are_parsed_and_come_after_their_command() {
         assert_eq!(
             cmds("echo $(git push -f) `date`"),
-            vec![vec!["echo", "", ""], vec!["git", "push", "-f"], vec!["date"]]
+            vec![
+                vec!["echo", "", ""],
+                vec!["git", "push", "-f"],
+                vec!["date"]
+            ]
         );
-        assert_eq!(cmds(r#"echo "x $(a b) y""#), vec![vec!["echo", "x  y"], vec!["a", "b"]]);
+        assert_eq!(
+            cmds(r#"echo "x $(a b) y""#),
+            vec![vec!["echo", "x  y"], vec!["a", "b"]]
+        );
         assert_eq!(cmds("echo '$(a b)'"), vec![vec!["echo", "$(a b)"]]);
-        assert_eq!(cmds("diff <(a x) b"), vec![vec!["diff", "", "b"], vec!["a", "x"]]);
+        assert_eq!(
+            cmds("diff <(a x) b"),
+            vec![vec!["diff", "", "b"], vec!["a", "x"]]
+        );
     }
 
     #[test]
     fn a_substitution_in_a_redirection_target_runs() {
-        assert_eq!(cmds("echo hi > $(mk x)"), vec![vec!["echo", "hi"], vec!["mk", "x"]]);
+        assert_eq!(
+            cmds("echo hi > $(mk x)"),
+            vec![vec!["echo", "hi"], vec!["mk", "x"]]
+        );
     }
 
     #[test]
@@ -1095,7 +1169,10 @@ mod tests {
         assert_eq!(cmds("bash <<EOF\nx y\nEOF")[1], ["x", "y"]);
         assert_eq!(cmds("sh <<< 'x y'")[1], ["x", "y"]);
         assert_eq!(cmds("cat <<< 'x y'"), vec![vec!["cat"]]);
-        assert_eq!(cmds("bash script.sh <<EOF\nx y\nEOF"), vec![vec!["bash", "script.sh"]]);
+        assert_eq!(
+            cmds("bash script.sh <<EOF\nx y\nEOF"),
+            vec![vec!["bash", "script.sh"]]
+        );
     }
 
     #[test]
@@ -1124,40 +1201,82 @@ mod tests {
     #[test]
     fn loops_are_recognised() {
         let s = Script::parse("while true; do sleep 1; done").unwrap();
-        let v: Vec<(bool, bool)> = s.commands().map(|c| (c.opens_condition(), c.is_do())).collect();
+        let v: Vec<(bool, bool)> = s
+            .commands()
+            .map(|c| (c.opens_condition(), c.is_do()))
+            .collect();
         assert_eq!(v, [(true, false), (false, true), (false, false)]);
-        assert!(Script::parse("until x").unwrap().commands().next().unwrap().opens_condition());
-        assert!(!Script::parse("echo while").unwrap().commands().next().unwrap().opens_condition());
+        assert!(
+            Script::parse("until x")
+                .unwrap()
+                .commands()
+                .next()
+                .unwrap()
+                .opens_condition()
+        );
+        assert!(
+            !Script::parse("echo while")
+                .unwrap()
+                .commands()
+                .next()
+                .unwrap()
+                .opens_condition()
+        );
     }
 
     #[test]
     fn odd_input_is_an_error_not_a_panic() {
-        for bad in ["echo 'a", "echo \"a", "echo $(a", "echo `a", "echo ${a", "echo <(a", "echo $'a"] {
-            assert!(matches!(Script::parse(bad), Err(LexError::Unterminated(_))), "{bad}");
+        for bad in [
+            "echo 'a", "echo \"a", "echo $(a", "echo `a", "echo ${a", "echo <(a", "echo $'a",
+        ] {
+            assert!(
+                matches!(Script::parse(bad), Err(LexError::Unterminated(_))),
+                "{bad}"
+            );
         }
-        for ok in ["", "   ", "\n\n", ";;", "&&", "|", ")", "a )", "> ", "echo \\", "$", "cat <<"] {
+        for ok in [
+            "", "   ", "\n\n", ";;", "&&", "|", ")", "a )", "> ", "echo \\", "$", "cat <<",
+        ] {
             assert!(Script::parse(ok).is_ok(), "{ok:?}");
         }
     }
 
     #[test]
     fn limits_hold() {
-        assert_eq!(Script::parse(&"a ".repeat(MAX_SOURCE)), Err(LexError::TooLarge));
+        assert_eq!(
+            Script::parse(&"a ".repeat(MAX_SOURCE)),
+            Err(LexError::TooLarge)
+        );
         let deep = "$(".repeat(20) + "x" + &")".repeat(20);
-        assert_eq!(Script::parse(&format!("echo {deep}")), Err(LexError::TooDeep));
+        assert_eq!(
+            Script::parse(&format!("echo {deep}")),
+            Err(LexError::TooDeep)
+        );
         let wide = (0..10_001).map(|_| "$(a)").collect::<Vec<_>>().join(" ");
-        assert_eq!(Script::parse(&format!("echo {wide}")), Err(LexError::TooMany));
+        assert_eq!(
+            Script::parse(&format!("echo {wide}")),
+            Err(LexError::TooMany)
+        );
     }
 
     #[test]
     fn utf8_text_is_kept() {
-        assert_eq!(cmds("echo héllo \"日本\""), vec![vec!["echo", "héllo", "日本"]]);
+        assert_eq!(
+            cmds("echo héllo \"日本\""),
+            vec![vec!["echo", "héllo", "日本"]]
+        );
     }
 
     #[test]
     fn arithmetic_is_not_a_heredoc() {
-        assert_eq!(cmds("(( y = 1<<2 ))\ngit push -f"), vec![vec!["(("], vec!["git", "push", "-f"]]);
-        assert_eq!(cmds("echo $(( 1<<2 )); ls"), vec![vec!["echo", ""], vec!["ls"]]);
+        assert_eq!(
+            cmds("(( y = 1<<2 ))\ngit push -f"),
+            vec![vec!["(("], vec!["git", "push", "-f"]]
+        );
+        assert_eq!(
+            cmds("echo $(( 1<<2 )); ls"),
+            vec![vec!["echo", ""], vec!["ls"]]
+        );
         assert_eq!(cmds("x=$((1<<3)); ls"), vec![vec!["x="], vec!["ls"]]);
         assert_eq!(
             cmds("while (( 1<<2 )); do :; done"),
@@ -1166,24 +1285,49 @@ mod tests {
         // a substitution inside arithmetic still runs
         assert!(cmds("(( x = $(a b) ))").contains(&vec!["a".to_string(), "b".to_string()]));
         // inside a substitution too
-        assert_eq!(cmds("echo $(echo $(( 1<<2 )) ); ls").last().unwrap(), &["ls"]);
+        assert_eq!(
+            cmds("echo $(echo $(( 1<<2 )) ); ls").last().unwrap(),
+            &["ls"]
+        );
         // `((a); b)` is two nested subshells, not arithmetic: what is inside runs
-        assert!(cmds("((git push -f) | cat)").contains(&vec!["git".to_string(), "push".to_string(), "-f".to_string()]));
+        assert!(cmds("((git push -f) | cat)").contains(&vec![
+            "git".to_string(),
+            "push".to_string(),
+            "-f".to_string()
+        ]));
         assert!(cmds("((a b); c d)").contains(&vec!["c".to_string(), "d".to_string()]));
         assert!(Script::parse("(( 1 + 2").is_ok());
     }
 
     #[test]
     fn quotes_inside_a_parameter_expansion_are_honoured() {
-        assert_eq!(cmds("echo ${x:-\"}\"}; ls"), vec![vec!["echo", ""], vec!["ls"]]);
-        assert_eq!(cmds("echo ${y:-'}'}; ls"), vec![vec!["echo", ""], vec!["ls"]]);
-        assert_eq!(cmds("echo ${z:-\\}}; ls"), vec![vec!["echo", ""], vec!["ls"]]);
-        assert_eq!(cmds("echo ${a:-${b:-x}}; ls"), vec![vec!["echo", ""], vec!["ls"]]);
+        assert_eq!(
+            cmds("echo ${x:-\"}\"}; ls"),
+            vec![vec!["echo", ""], vec!["ls"]]
+        );
+        assert_eq!(
+            cmds("echo ${y:-'}'}; ls"),
+            vec![vec!["echo", ""], vec!["ls"]]
+        );
+        assert_eq!(
+            cmds("echo ${z:-\\}}; ls"),
+            vec![vec!["echo", ""], vec!["ls"]]
+        );
+        assert_eq!(
+            cmds("echo ${a:-${b:-x}}; ls"),
+            vec![vec!["echo", ""], vec!["ls"]]
+        );
         // in double quotes a single quote is text
-        assert_eq!(cmds("echo \"${x:-'}\"; ls"), vec![vec!["echo", ""], vec!["ls"]]);
+        assert_eq!(
+            cmds("echo \"${x:-'}\"; ls"),
+            vec![vec!["echo", ""], vec!["ls"]]
+        );
         // a substitution in the default runs
         assert!(cmds("echo ${x:-$(a b)}").contains(&vec!["a".to_string(), "b".to_string()]));
-        assert!(matches!(Script::parse("echo ${x:-\"}"), Err(LexError::Unterminated(_))));
+        assert!(matches!(
+            Script::parse("echo ${x:-\"}"),
+            Err(LexError::Unterminated(_))
+        ));
     }
 
     #[test]
@@ -1200,16 +1344,26 @@ mod tests {
         for _ in 0..8 {
             nest = format!("bash -c '{}'", nest.replace('\'', "'\\''"));
         }
-        assert!(cmds(&nest).iter().any(|c| c.first().map(String::as_str) == Some("git")));
+        assert!(
+            cmds(&nest)
+                .iter()
+                .any(|c| c.first().map(String::as_str) == Some("git"))
+        );
         let too_many = vec!["$(:)"; 10_001].join(" ");
-        assert_eq!(Script::parse(&format!("echo {too_many}")), Err(LexError::TooMany));
+        assert_eq!(
+            Script::parse(&format!("echo {too_many}")),
+            Err(LexError::TooMany)
+        );
     }
 
     #[test]
     fn a_shell_is_found_after_any_command_word() {
         let has = |src: &str, want: &[&str]| cmds(src).iter().any(|c| c == want);
         assert!(has("echo x | xargs -I{} sh -c 'a b {}'", &["a", "b", "{}"]));
-        assert!(has("find . -maxdepth 0 -exec bash -c 'c d' \\;", &["c", "d"]));
+        assert!(has(
+            "find . -maxdepth 0 -exec bash -c 'c d' \\;",
+            &["c", "d"]
+        ));
         assert!(has("nohup sh -c 'e f' &", &["e", "f"]));
         assert!(has("env -S 'g h'", &["g", "h"]));
         assert!(has("env -S'i j'", &["i", "j"]));
@@ -1218,7 +1372,10 @@ mod tests {
         // a word that is not a shell, or a shell given a script file, runs nothing nested
         assert_eq!(cmds("echo sh"), vec![vec!["echo", "sh"]]);
         assert_eq!(cmds("grep sh file"), vec![vec!["grep", "sh", "file"]]);
-        assert_eq!(cmds("xargs bash script.sh"), vec![vec!["xargs", "bash", "script.sh"]]);
+        assert_eq!(
+            cmds("xargs bash script.sh"),
+            vec![vec!["xargs", "bash", "script.sh"]]
+        );
     }
 
     #[test]
@@ -1245,13 +1402,27 @@ mod tests {
     #[test]
     fn words_know_whether_they_were_quoted() {
         let s = Script::parse("a 'b' \"c\" d\\e $'f' g").unwrap();
-        let q: Vec<bool> = s.commands().next().unwrap().words.iter().map(|w| w.quoted).collect();
+        let q: Vec<bool> = s
+            .commands()
+            .next()
+            .unwrap()
+            .words
+            .iter()
+            .map(|w| w.quoted)
+            .collect();
         assert_eq!(q, [false, true, true, true, true, false]);
     }
 
     #[test]
     fn for_loops_are_recognised_as_loops() {
-        let c = |s: &str| Script::parse(s).unwrap().commands().next().unwrap().opens_for();
+        let c = |s: &str| {
+            Script::parse(s)
+                .unwrap()
+                .commands()
+                .next()
+                .unwrap()
+                .opens_for()
+        };
         assert!(c("for i in 1 2; do :; done"));
         assert!(c("do for i in 1; do :; done"));
         assert!(c("select x in a b"));
@@ -1297,11 +1468,23 @@ mod tests {
         let deep = format!("{}:{}", "$(".repeat(17), ")".repeat(17));
         assert_eq!(Script::parse(&deep), Err(LexError::TooDeep));
         assert!(Script::parse(&format!("{}:{}", "$(".repeat(16), ")".repeat(16))).is_ok());
-        assert_eq!(Script::parse(&format!("{}ls", "eval ".repeat(17))), Err(LexError::TooDeep));
+        assert_eq!(
+            Script::parse(&format!("{}ls", "eval ".repeat(17))),
+            Err(LexError::TooDeep)
+        );
         assert!(Script::parse(&format!("{}ls", "eval ".repeat(16))).is_ok());
-        assert_eq!(Script::parse(&vec!["$(:)"; 10_001].join(" ")), Err(LexError::TooMany));
+        assert_eq!(
+            Script::parse(&vec!["$(:)"; 10_001].join(" ")),
+            Err(LexError::TooMany)
+        );
         assert!(Script::parse(&vec!["$(:)"; 10_000].join(" ")).is_ok());
-        assert_eq!(Script::parse(&"a".repeat(MAX_SOURCE + 1)), Err(LexError::TooLarge));
-        assert!(matches!(Script::parse("echo 'x"), Err(LexError::Unterminated(_))));
+        assert_eq!(
+            Script::parse(&"a".repeat(MAX_SOURCE + 1)),
+            Err(LexError::TooLarge)
+        );
+        assert!(matches!(
+            Script::parse("echo 'x"),
+            Err(LexError::Unterminated(_))
+        ));
     }
 }

@@ -13,10 +13,10 @@
 //! quoted `cargo` word is an argument (a commit message, a grep pattern), not a command, and is skipped. A command the lexer cannot
 //! read gets the text check ([`Rule::legacy`]).
 
-use crate::hook::decision::Denial;
-use crate::hook::input::ToolCall;
-use crate::hook::lex::{Script, Word, basename};
-use crate::hook::rules::Rule;
+use crate::rules::Rule;
+use crate::rules::decision::Denial;
+use crate::rules::input::ToolCall;
+use crate::rules::lex::{Script, Word, basename};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -78,7 +78,9 @@ pub fn runs_plain_cargo_test(command: &str) -> bool {
 fn plain_cargo_test_text(text: &str) -> bool {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     let Some(p) = PATTERN
-        .get_or_init(|| Regex::new(r"(^|[\s;&|(`/])cargo(\s+(\+\S+|-\S+))*\s+(test|t)(\s|$|[;&|)])").ok())
+        .get_or_init(|| {
+            Regex::new(r"(^|[\s;&|(`/])cargo(\s+(\+\S+|-\S+))*\s+(test|t)(\s|$|[;&|)])").ok()
+        })
         .as_ref()
     else {
         return false;
@@ -97,7 +99,9 @@ fn runs_plain_tests(words: &[Word]) -> bool {
         if t == "test" || t == "t" {
             // Up to a `--`: what follows it goes to the test binary (`-- --doc` is a test filter, not cargo's flag).
             let own = words[k + 1..].iter().take_while(|w| w.text != "--");
-            return !own.into_iter().any(|w| w.text == "--doc" || w.text == "--no-run");
+            return !own
+                .into_iter()
+                .any(|w| w.text == "--doc" || w.text == "--no-run");
         }
         if !(t.starts_with('+') || (t.starts_with('-') && t.len() > 1)) {
             // Another subcommand (`build`, `nextest`, `clippy`): not a test run.
@@ -184,13 +188,24 @@ mod tests {
 
     #[test]
     fn decide_refuses_it_end_to_end_and_names_the_bounded_runner() {
-        let call = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"cargo test --test it"}}"#).unwrap();
-        let d = crate::hook::decide(&call).denial.unwrap();
+        let call = ToolCall::parse(
+            r#"{"tool_name":"Bash","tool_input":{"command":"cargo test --test it"}}"#,
+        )
+        .unwrap();
+        let d = crate::rules::decide(&call, &[]).denial.unwrap();
         assert_eq!(d.rule, "no-plain-cargo-test");
-        assert!(d.reason.contains("cargo nextest run") && d.reason.contains("own process") && d.reason.contains("--doc"));
-        let ok = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"cargo nextest run --test it"}}"#).unwrap();
-        assert!(crate::hook::decide(&ok).denial.is_none());
-        let edit = ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
+        assert!(
+            d.reason.contains("cargo nextest run")
+                && d.reason.contains("own process")
+                && d.reason.contains("--doc")
+        );
+        let ok = ToolCall::parse(
+            r#"{"tool_name":"Bash","tool_input":{"command":"cargo nextest run --test it"}}"#,
+        )
+        .unwrap();
+        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
+        let edit =
+            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
         assert!(NoPlainCargoTest.check(&edit, None).is_none());
     }
 }

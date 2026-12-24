@@ -9,11 +9,11 @@
 //! (this folder is outside its scan, since the rule names the patterns to refuse them). Like the other rules it answers every caller
 //! and reads commands, not text; a command the lexer cannot read gets the text check ([`Rule::legacy`]).
 
-use crate::hook::decision::Denial;
-use crate::hook::input::ToolCall;
-use crate::hook::lex::{Item, Script, Sep, Simple, Word, basename};
-use crate::hook::loops::loops;
-use crate::hook::rules::Rule;
+use crate::rules::Rule;
+use crate::rules::decision::Denial;
+use crate::rules::input::ToolCall;
+use crate::rules::lex::{Item, Script, Sep, Simple, Word, basename};
+use crate::rules::loops::loops;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -28,11 +28,27 @@ listed container. Stop and remove only what you started, by name or label: `dock
 `docker ps -q --filter label=<your-label> | xargs docker rm -f`. Containers are created with `--rm` and limits; never restart or \
 reconfigure shared Docker or OrbStack.";
 
-const KINDS: &[&str] = &["system", "container", "volume", "image", "network", "builder", "buildx"];
+const KINDS: &[&str] = &[
+    "system",
+    "container",
+    "volume",
+    "image",
+    "network",
+    "builder",
+    "buildx",
+];
 const REMOVERS: &[&str] = &["rm", "rmi", "stop", "kill", "restart"];
 const OBJECTS: &[&str] = &["container", "volume", "image", "network"];
 /// Engine options that take the next word as their value.
-const ENGINE_VALUE_OPTS: &[&str] = &["-H", "--host", "--context", "-c", "--config", "-l", "--log-level"];
+const ENGINE_VALUE_OPTS: &[&str] = &[
+    "-H",
+    "--host",
+    "--context",
+    "-c",
+    "--config",
+    "-l",
+    "--log-level",
+];
 /// Git options that take the next word as their value.
 const GIT_VALUE_OPTS: &[&str] = &[
     "-C",
@@ -98,10 +114,10 @@ fn lists_objects(rest: &[&str]) -> bool {
 /// A listing of every container: `docker ps`/`ls` with no `--filter`.
 fn lists_all(cmd: &Simple) -> bool {
     let words = cmd.command();
-    words
-        .iter()
-        .position(is_engine)
-        .is_some_and(|at| lists_objects(&after_options(words, at, ENGINE_VALUE_OPTS)) && !words.iter().any(|w| is_filter(&w.text)))
+    words.iter().position(is_engine).is_some_and(|at| {
+        lists_objects(&after_options(words, at, ENGINE_VALUE_OPTS))
+            && !words.iter().any(|w| is_filter(&w.text))
+    })
 }
 
 /// `-f`, `--filter` and `--filter=...` narrow a listing.
@@ -124,14 +140,18 @@ fn engine_refusal(cmd: &Simple, prev_lists_all: bool, piped: bool) -> bool {
         words.iter().skip(1).position(is_engine).map(|p| p + 1)
     } else {
         // conformance: no-local-vm — this guard recognises a docker command line to refuse an unscoped prune; it never starts one
-        base.is_some_and(|b| b == "docker" || b == "podman").then_some(0)
+        base.is_some_and(|b| b == "docker" || b == "podman")
+            .then_some(0)
     };
     let Some(at) = from else { return false };
     let rest = after_options(words, at, ENGINE_VALUE_OPTS);
     match rest.as_slice() {
         [kind, "prune", ..] if KINDS.contains(kind) => true,
         _ if removes_objects(&rest) => {
-            (base == Some("xargs") && piped && prev_lists_all) || words.iter().any(|w| w.subs.iter().any(|s| sub_lists_all(s)))
+            (base == Some("xargs") && piped && prev_lists_all)
+                || words
+                    .iter()
+                    .any(|w| w.subs.iter().any(|s| sub_lists_all(s)))
         }
         _ => false,
     }
@@ -164,10 +184,18 @@ impl Rule for NoUnscopedCleanup {
     fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
         let script = script?;
         // A forced remove inside a loop, or on the other end of a pipe into xargs, removes whatever the list names.
-        let in_loop = |at: usize| loops(script).iter().any(|lp| lp.commands().any(|c| c == at));
+        let in_loop = |at: usize| {
+            loops(script)
+                .iter()
+                .any(|lp| lp.commands().any(|c| c == at))
+        };
         for (at, item) in script.items.iter().enumerate() {
             if let Item::Cmd(cmd) = item {
-                let xargs = cmd.command().first().is_some_and(|w| basename(&w.text) == "xargs") && forced_worktree_remove(cmd);
+                let xargs = cmd
+                    .command()
+                    .first()
+                    .is_some_and(|w| basename(&w.text) == "xargs")
+                    && forced_worktree_remove(cmd);
                 if forced_worktree_remove(cmd) && (xargs || in_loop(at)) {
                     return Some(self.denial(WORKTREE_REASON));
                 }
@@ -312,21 +340,44 @@ mod tests {
 
     #[test]
     fn decide_refuses_it_end_to_end_with_the_rule_id() {
-        let call = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"git worktree prune"}}"#).unwrap();
-        assert_eq!(crate::hook::decide(&call).denial.map(|d| d.rule), Some("no-unscoped-cleanup"));
-        let ok = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"git worktree list"}}"#).unwrap();
-        assert!(crate::hook::decide(&ok).denial.is_none());
-        let unread = ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"git worktree prune; echo 'x"}}"#).unwrap();
-        assert_eq!(crate::hook::decide(&unread).denial.map(|d| d.rule), Some("no-unscoped-cleanup"));
+        let call = ToolCall::parse(
+            r#"{"tool_name":"Bash","tool_input":{"command":"git worktree prune"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::rules::decide(&call, &[]).denial.map(|d| d.rule),
+            Some("no-unscoped-cleanup")
+        );
+        let ok =
+            ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{"command":"git worktree list"}}"#)
+                .unwrap();
+        assert!(crate::rules::decide(&ok, &[]).denial.is_none());
+        let unread = ToolCall::parse(
+            r#"{"tool_name":"Bash","tool_input":{"command":"git worktree prune; echo 'x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::rules::decide(&unread, &[]).denial.map(|d| d.rule),
+            Some("no-unscoped-cleanup")
+        );
     }
 
     #[test]
     fn it_agrees_with_the_shared_corpus_that_conformance_check_c115_reads_too() {
-        let corpus = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cleanup-corpus.tsv")).unwrap();
+        let corpus = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/cleanup-corpus.tsv"
+        ))
+        .unwrap();
         let mut rows = 0;
-        for row in corpus.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        for row in corpus
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
             let cols: Vec<&str> = row.splitn(3, '\t').collect();
-            let [expect, scope, cmd] = cols[..] else { panic!("bad row: {row}") };
+            let [expect, scope, cmd] = cols[..] else {
+                panic!("bad row: {row}")
+            };
             if scope != "both" {
                 continue;
             }
@@ -338,16 +389,33 @@ mod tests {
 
     #[test]
     fn a_dry_run_is_allowed_in_the_text_check_too() {
-        assert!(NoUnscopedCleanup.legacy("echo 'x; git worktree prune -n").is_none());
+        assert!(
+            NoUnscopedCleanup
+                .legacy("echo 'x; git worktree prune -n")
+                .is_none()
+        );
         // an `-n` or `--dry-run` of another command is no dry run of the prune
-        assert!(NoUnscopedCleanup.legacy("echo 'x; git worktree prune; ls -n").is_some());
-        assert!(NoUnscopedCleanup.legacy("git worktree prune; git clean --dry-run # '").is_some());
-        assert!(NoUnscopedCleanup.legacy("git worktree prune --dry-run; echo '").is_none());
+        assert!(
+            NoUnscopedCleanup
+                .legacy("echo 'x; git worktree prune; ls -n")
+                .is_some()
+        );
+        assert!(
+            NoUnscopedCleanup
+                .legacy("git worktree prune; git clean --dry-run # '")
+                .is_some()
+        );
+        assert!(
+            NoUnscopedCleanup
+                .legacy("git worktree prune --dry-run; echo '")
+                .is_none()
+        );
     }
 
     #[test]
     fn it_ignores_other_tools() {
-        let edit = ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
+        let edit =
+            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
         assert!(NoUnscopedCleanup.check(&edit, None).is_none());
     }
 }

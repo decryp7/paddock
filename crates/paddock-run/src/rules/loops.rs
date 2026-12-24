@@ -10,7 +10,7 @@
 //! that holds them between [`Item::Enter`] and [`Item::Leave`]: they start with the loops open at that point, and the loops they open
 //! and close stay inside them. Indices in a [`Loop`] are positions in `script.items`, so a rule can look at what follows a command.
 
-use crate::hook::lex::{Item, Script, Simple, basename};
+use crate::rules::lex::{Item, Script, Simple, basename};
 
 /// Which loop keyword opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +131,11 @@ pub fn loops(script: &Script) -> Vec<Loop> {
                     now.stack.pop();
                 } else {
                     // Under every open loop: its condition while that is still open, its body after.
-                    let wrapped_loops: Vec<bool> = now.stack.iter().map(|(id, _)| out[*id].timeout_wrapped).collect();
+                    let wrapped_loops: Vec<bool> = now
+                        .stack
+                        .iter()
+                        .map(|(id, _)| out[*id].timeout_wrapped)
+                        .collect();
                     for (depth, (id, in_condition)) in now.stack.iter().enumerate() {
                         let in_wrapped_inner_loop = wrapped_loops[depth + 1..].iter().any(|w| *w);
                         let lp = &mut out[*id];
@@ -164,7 +168,11 @@ mod tests {
     fn words(script: &Script, at: &[usize]) -> Vec<String> {
         at.iter()
             .map(|&i| match &script.items[i] {
-                Item::Cmd(c) => c.command().first().map(|w| w.text.clone()).unwrap_or_default(),
+                Item::Cmd(c) => c
+                    .command()
+                    .first()
+                    .map(|w| w.text.clone())
+                    .unwrap_or_default(),
                 _ => String::new(),
             })
             .collect()
@@ -205,7 +213,8 @@ mod tests {
     }
 
     #[test]
-    fn loops_of_a_nested_shell_stay_in_it_and_the_commands_of_the_nested_shell_belong_to_the_loops_around() {
+    fn loops_of_a_nested_shell_stay_in_it_and_the_commands_of_the_nested_shell_belong_to_the_loops_around()
+     {
         let (s, l) = parse("while a; do bash -c 'for i in 1; do x; done'; y; done; z");
         assert_eq!(l.len(), 2);
         assert_eq!(words(&s, &l[0].body), ["bash", "for", "x", "y"]);
@@ -222,7 +231,10 @@ mod tests {
             ("timeout 60 bash <<EOF\nuntil a; do :; done\nEOF", true),
             ("timeout 60 bash -c 'x'; until a; do :; done", false),
             ("until a; do timeout 5 curl x; done", false),
-            ("echo timeout 60 bash -c 'x'; bash -c 'until a; do :; done'", false),
+            (
+                "echo timeout 60 bash -c 'x'; bash -c 'until a; do :; done'",
+                false,
+            ),
             ("until timeout 2 curl x; do :; done", false),
             ("bash -c 'until a; do :; done'", false),
         ] {
@@ -253,8 +265,14 @@ mod tests {
                 "timeout 120 bash -c \"until curl -sf localhost:$(cat port); do sleep 1; done\"",
                 true,
             ),
-            ("timeout $(echo 60) bash -c 'until a; do sleep 1; done'", true),
-            ("timeout 60 bash -c \"until a; do sleep 1; done; $(echo x)\"", true),
+            (
+                "timeout $(echo 60) bash -c 'until a; do sleep 1; done'",
+                true,
+            ),
+            (
+                "timeout 60 bash -c \"until a; do sleep 1; done; $(echo x)\"",
+                true,
+            ),
             // a loop inside the substitution is not run by the timeout
             ("timeout 5 curl \"$(until a; do sleep 1; done)\"", false),
             ("timeout 5 curl `until a; do sleep 1; done`", false),
@@ -267,7 +285,9 @@ mod tests {
 
     #[test]
     fn a_wrapped_inner_shell_in_an_unwrapped_loop_is_marked_inside_it() {
-        let (s, l) = parse("while read h; do timeout 30 bash -c 'until ping $h; do sleep 1; done'; echo; done");
+        let (s, l) = parse(
+            "while read h; do timeout 30 bash -c 'until ping $h; do sleep 1; done'; echo; done",
+        );
         assert!(!l[0].timeout_wrapped && l[1].timeout_wrapped);
         assert_eq!(words(&s, &l[0].wrapped_inside), ["ping", "sleep"]);
         assert!(l[1].wrapped_inside.is_empty());
