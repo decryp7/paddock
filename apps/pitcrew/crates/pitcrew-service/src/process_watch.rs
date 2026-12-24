@@ -286,6 +286,12 @@ impl ProcessWatch {
                         }
                         // It ended by itself since the look: the next look says so.
                         Ending::Gone => true,
+                        // A shared helper program (the register of paddock-proc): never ended, so not a forced stop.
+                        Ending::Spared => {
+                            let rule = format!("{} (it is a shared helper program that other work uses: nothing was ended)", s.rule);
+                            done.push(stopped(s, rule, false, true));
+                            false
+                        }
                         // Its pid was handed on between the look and the kill and nothing was ended: not a forced stop.
                         Ending::NotOurs(_) => {
                             let rule = format!("{} (its process id was handed on to another process: nothing was ended)", s.rule);
@@ -491,6 +497,22 @@ mod tests {
         assert_eq!(done.len(), 1, "{done:?}");
         assert!(!done[0].forced, "nothing was ended: {done:?}");
         assert!(done[0].unconfirmed && done[0].rule.contains("handed on"), "{done:?}");
+        assert!(!w.is_stopping(11));
+    }
+
+    #[test]
+    fn a_kill_that_finds_a_shared_helper_ends_nothing_and_is_not_reported_as_forced() {
+        let (mut w, policy) = watch();
+        let term = Fake {
+            end_answer: Ending::Spared,
+            ..Default::default()
+        };
+        let target = w.check(11, 150_000, 99, false).unwrap().clone();
+        w.begin(&target, "you".into(), StopReason::User, t(800), &policy, &term).unwrap();
+        let done = w.advance(t(815), &mut |_| Seen::Same, &term);
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert!(!done[0].forced, "nothing was ended: {done:?}");
+        assert!(done[0].unconfirmed && done[0].rule.contains("shared helper"), "{done:?}");
         assert!(!w.is_stopping(11));
     }
 

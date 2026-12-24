@@ -40,6 +40,8 @@ impl Terminator for OsTerminator {
             // without a window cannot be closed politely, so it is ended when the timeout passes.
             paddock_proc::Ending::Refused if cfg!(windows) => Ok(Asked::NotTaken),
             paddock_proc::Ending::Refused => Err("the system refused the stop request (the process may belong to another user)".into()),
+            // A helper program of the family's register (a compile cache server): other builds use it, so it is never asked to stop.
+            paddock_proc::Ending::Spared => Err("it is a shared helper program that other work uses: it is not stopped".into()),
         }
     }
 
