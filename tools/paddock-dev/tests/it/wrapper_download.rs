@@ -736,8 +736,7 @@ fn zero_and_every_unknown_value_stay_on_the_strict_side() {
     }
 }
 
-/// A tag ref or a rehearsal is a release run whatever `PADDOCK_DEV_DOWNLOAD` says: the tool goes to `bin-source` and no request is sent
-/// (the rule the deleted kit.sh's `release_reason` had).
+/// A tag ref or a rehearsal is a release run whatever `PADDOCK_DEV_DOWNLOAD` says: the tool goes to `bin-source` and no request is sent.
 #[test]
 fn a_tag_ref_or_a_rehearsal_is_strict_even_with_local_or_no_value() {
     let cases: [(&str, &str, &str, &str); 5] = [

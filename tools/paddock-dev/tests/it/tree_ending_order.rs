@@ -1,4 +1,4 @@
-//! A tree is ended parent first (the case `bounded.sh` had as `bounded_sh_ends_a_process_tree_parent_first`, deleted with it, 670).
+//! A tree is ended root first.
 //! Ending the children first let the phase's shell see its child killed and write bash's `Killed: 9` note into the phase's error output,
 //! which then stood in a warning's `Last output`. `paddock_proc::kill_tree` answers root first, then what is below it. The tree is the
 //! test's own: a shell it starts and the `sleep` that shell starts, ended by the test, nothing else.

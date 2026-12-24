@@ -1,6 +1,6 @@
 //! `dev ci build-jobs` sets no job, thread or worker number (user decisions 605 to 607, 612, 613, 652): whatever the environment says
 //! (a runner class, a split or none, the caller's own `CARGO_BUILD_JOBS`), nothing is appended to `$GITHUB_ENV`, nothing goes to
-//! standard output, and one line on standard error says what the host looked like. Its shell twin `build-jobs.sh` is deleted (670); the
+//! standard output, and one line on standard error says what the host looked like. The
 //! rule is held by [`broken`], which every case below must pass, on every OS, and by the controls at the end.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

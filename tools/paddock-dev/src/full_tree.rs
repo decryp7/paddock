@@ -1,7 +1,7 @@
 //! The guard of the tests that read the whole repository: they check first that the folders they read are there.
 //!
 //! It looks at the paths, never at the `core.sparseCheckout` key: the host kept clones of CI (lean and bundle profiles,
-//! `kept-clone.sh`) set that key with a non-cone pattern and still have `tools/`, `conformance/` and `.gitea/`, so the key says
+//! `dev ci kept-clone`) set that key with a non-cone pattern and still have `tools/`, `conformance/` and `.gitea/`, so the key says
 //! nothing about what a test needs.
 
 use std::path::Path;

@@ -1,6 +1,6 @@
 // Job isolation (.gitea/actions/README.md, "Job isolation"; ADR 0025): `paddock-dev ci isolation` with a fake HOME, fake runner folders
 // and a fake clock (never the real CI home or runner), and the contract that every host job takes a slot and that no CI file reaches a
-// CI-home folder except through the tool. The shell script job-isolation.sh is gone (670, part 11): these cases ran against both.
+// CI-home folder except through the tool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';

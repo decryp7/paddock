@@ -7,11 +7,11 @@
 use std::path::Path;
 
 /// What each class of machine value looks like. A fixture's own value (a pin the test wrote, a name it chose) is none of these shapes.
-const CLASSES: [(&str, &str); 6] = [
+const CLASSES: [(&str, &str); 7] = [
     ("a size of a file or a download", r"\b\d{3,} bytes\b|\bsize[= ]\d{4,}\b"),
     (
         "an absolute path of the machine",
-        r#"(?:^|[\s"'=(])(?:/Users/|/home/|/private/|/var/folders/|/tmp/|/Volumes/|/opt/homebrew|[A-Za-z]:[\\/])"#,
+        r#"(?:^|[\s"'=(:]|\\[nrt])(?:/Users/|/home/|/private/|/var/folders/|/tmp/|/Volumes/|/opt/homebrew|[A-Za-z]:[\\/])"#,
     ),
     ("a config key git writes only on some disks", r"ignorecase|precomposeunicode"),
     (
@@ -19,17 +19,20 @@ const CLASSES: [(&str, &str); 6] = [
         r"(?i)\brustc \d|\bcargo \d+\.\d|git version \d|\bDarwin \d|\bLinux \d+\.\d|\bmacOS \d|\bWindows \d+\.\d",
     ),
     ("a time of the recording", r"\b20\d\d-\d\d-\d\dT\d\d:\d\d|\b\d\d:\d\d:\d\d\b"),
+    (
+        "the cores or the memory of the machine",
+        r"(?i)\b\d+ (?:cores|processors|CPUs)\b|\b\d{5,} Mi?B\b|\b\d+ Gi?B (?:of )?(?:memory|RAM)\b",
+    ),
     ("a machine name of a local network", r"(?i)\b[a-z0-9-]+\.(?:local|lan|internal)\b"),
 ];
 
-/// The fixtures' own values, named once: the files named `blob` the prune tests make to give a folder a size, and the volume name the boot-volume tests
-/// give their stand-in `diskutil`. A line that holds one is the test's input, not the machine's.
-const FIXTURE_LINE: &str = r"/blob\b|/Volumes/Ext Disk";
+/// The fixtures' own values, named once: the size of the files named `blob` that the prune tests make, and the volume the boot-volume tests give
+/// their stand-in `diskutil`. Only this text is the test's input; the rest of its line is read like any other.
+const FIXTURE_TEXT: &str = r#"/blob \\*"\d+ bytes\\*"|/Volumes/Ext Disk"#;
 
-/// The class names that match `text`, without the fixtures' own lines.
+/// The class names that match `text`, without the fixtures' own text.
 fn found(text: &str) -> Vec<&'static str> {
-    let own = regex::Regex::new(FIXTURE_LINE).unwrap();
-    let text = text.lines().filter(|l| !own.is_match(l)).collect::<Vec<_>>().join("\n");
+    let text = regex::Regex::new(FIXTURE_TEXT).unwrap().replace_all(text, "<FIXTURE>");
     CLASSES
         .iter()
         .filter(|(_, re)| regex::Regex::new(re).unwrap().is_match(&text))
@@ -82,6 +85,22 @@ fn the_scan_sees_each_class_it_names() {
         ("rustc 1.100.0 (abc)", "a version of the toolchain or the system"),
         ("at 2026-12-24T10:05:58Z", "a time of the recording"),
         ("host box.local", "a machine name of a local network"),
+        ("load 3.1 of 14 cores, 65536 MB", "the cores or the memory of the machine"),
+        // Where a path or a value can stand: after a line end written as `\n`, after a colon, and beside a fixture's own text.
+        (r#"stdout: "a: done\n/Users/bob/x: denied""#, "an absolute path of the machine"),
+        ("PATH=/usr/bin:/opt/homebrew/bin", "an absolute path of the machine"),
+        (
+            r#""f a/blob \"512000 bytes\"" "l b -> /Users/bob/x""#,
+            "an absolute path of the machine",
+        ),
+        (
+            r#""f a/blob \"512000 bytes\"" "f b/tool \"1197968 bytes\"""#,
+            "a size of a file or a download",
+        ),
+        (
+            "diskutil info -plist /Volumes/Ext Disk failed: git version 2.50",
+            "a version of the toolchain or the system",
+        ),
     ];
     for (line, class) in cases {
         assert!(found(line).contains(&class), "{line} is not seen as {class}");

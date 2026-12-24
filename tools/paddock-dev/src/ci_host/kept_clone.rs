@@ -1,4 +1,4 @@
-//! `dev ci kept-clone`: the kept clone of a host job (the port of `conformance/ci/kept-clone.sh` and the action `.gitea/actions/kept-clone`;
+//! `dev ci kept-clone`: the kept clone of a host job (the action `.gitea/actions/kept-clone`;
 //! ADR 0025, "Kept clones"; docs/plans/ci-in-rust.md, WP-5).
 //!
 //! A host runner checks out into a per-job folder that is deleted afterwards, so every job paid for a full fetch and a write of the whole

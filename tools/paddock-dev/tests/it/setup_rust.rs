@@ -964,8 +964,10 @@ fn the_host_runner_pairs_the_os_with_its_own_architecture() {
 #[test]
 fn a_runner_without_a_pinned_release_is_the_same_warning_in_both() {
     if paddock_dev::ci_setup_rust::pin_for("Windows", std::env::consts::ARCH).is_some() {
-        eprintln!("not measured: this host's architecture has a Windows pin");
-        return;
+        paddock_testkit::not_measured!(
+            "this host's architecture has a pinned release for Windows",
+            "run it on an arm64 host"
+        );
     }
     let r = Runner::new(None);
     let win = [("RUNNER_OS", "Windows"), ("PADDOCK_CI_ASSUME_WINDOWS", "1")];

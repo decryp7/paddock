@@ -1,5 +1,5 @@
-//! `dev ci guardian-as-user`: runs the orphan guardian's acting tests as a non-root user (the port of
-//! `conformance/ci/guardian-as-user.sh`; ADR 0076 amendment 2026-11-09; docs/plans/ci-in-rust.md, WP-5). The Linux CI containers run as
+//! `dev ci guardian-as-user`: runs the orphan guardian's acting tests as a non-root user
+//! (ADR 0076 amendment 2026-11-09; docs/plans/ci-in-rust.md, WP-5). The Linux CI containers run as
 //! root, and the guardian is off for root, so the crates job alone never runs the guardian's Linux code (`exe_of` through `/proc`,
 //! `owner_holds_pipe`) in acting mode: as root those tests assert the root behaviour instead.
 //!

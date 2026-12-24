@@ -45,14 +45,6 @@ describe('pins', () => {
     assert.ok(linux.includes(`/${version}/linux64/chrome-linux64.zip`));
   });
 
-  test('sccache is the version `dev ci setup-rust` pins, with the same checksums', () => {
-    // The pins moved from the action's shell into the tool (670): `SCCACHE_VERSION` and `pin_for` of ci_setup_rust.rs.
-    const rust = read('tools/paddock-dev/src/ci_setup_rust.rs');
-    assert.equal(arg('SCCACHE_VERSION'), rust.match(/pub const SCCACHE_VERSION: &str = "(\d+\.\d+\.\d+)";/)[1]);
-    assert.ok(rust.includes(`"${arg('SCCACHE_SHA256_AMD64')}"`), 'amd64 checksum differs from the tool');
-    assert.ok(rust.includes(`"${arg('SCCACHE_SHA256_ARM64')}"`), 'arm64 checksum differs from the tool');
-  });
-
   test('shellcheck is the v0.11.0 release pin shared with engineering-playbook, fetched only through the verified download', () => {
     assert.equal(arg('SHELLCHECK_VERSION'), '0.11.0');
     assert.equal(arg('SHELLCHECK_SHA256_AMD64'), '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198');

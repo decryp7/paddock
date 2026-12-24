@@ -1,4 +1,4 @@
-// The kept clone of a host job (`paddock-dev ci kept-clone`, .gitea/actions/kept-clone; ADR 0025, "Kept clones"; the shell script kept-clone.sh is gone, 670): one git clone
+// The kept clone of a host job (`paddock-dev ci kept-clone`, .gitea/actions/kept-clone; ADR 0025, "Kept clones"): one git clone
 // per job slot, brought to the job's exact commit by a fetch, cleaned, left without the paths its profile excludes. And the
 // profile file's contract: nothing a lean job reads is excluded.
 import assert from 'node:assert/strict';

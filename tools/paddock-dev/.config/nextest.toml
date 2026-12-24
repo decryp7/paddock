@@ -93,11 +93,12 @@ path = "junit.xml"
 # first failed in a train's full run three times (docs/shared-crate-features.toml, docs/ci-active-apps.toml on train 2026-11-25-a,
 # docs/ci-dispatch-guards.toml in run 8999 of train 2026-11-26-c). The `it` binary's register test covers a subset of it on the slower
 # graph path and stays out. dev_tool_workflow (dev-tool.yml's push paths against inputs.txt) is in: a missing path pulled a member of
-# train af from the slow `tests` row. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
+# train af from the slow `tests` row. So are the sccache pins of the tool against those of the CI image
+# (ci_setup_rust), because either file can move alone. The pre-push tests check that each `kind(lib)` clause selects a test of the lib.
 [profile.member-audits]
 default-filter = '''
 (binary(it) & (
-    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|download_lint|fixture_inputs_lint|folder_time_lint|removed_names|build_cost)::/))
+    (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|download_lint|fixture_inputs_lint|folder_time_lint|removed_names|golden_machine_values|dev_kit_steps|build_cost)::/))
     | test(/^check::(tree_)?live_/)
     | test(/^check_c[0-9]+::(tree_)?(live_|this_working_tree_)/)
     | test(/^check_engine::(tree_)?this_working_tree_/)
@@ -108,6 +109,7 @@ default-filter = '''
 ))
 | test(/::no_source_file_/)
 | (kind(lib) & test(/^repo_model::tests::graph_every_tracked_file_of_the_tree_has_an_owner/))
+| (kind(lib) & test(/^ci_setup_rust::tests::the_pins_are_the_ci_images$/))
 '''
 # Every failure of the run is listed, as in the ci profile.
 fail-fast = false

@@ -86,7 +86,7 @@ Usage: dev ci [OPTIONS] <COMMAND>
 
 Commands:
   slot                 Job-isolation slots held by kernel file locks
-  isolation            The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders (the port of `conformance/ci/job-isolation.sh`). Values go to standard output, messages to standard error
+  isolation            The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders. Values go to standard output, messages to standard error
   setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
   s3-guard             The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
@@ -96,26 +96,26 @@ Commands:
   dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
-  build-jobs           The host's load at the start of the job, logged (its shell twin build-jobs.sh is deleted). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
+  build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
-  build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
+  build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
   node-caches          Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
   host-tools           The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action)
-  kept-clone           Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE (the port of conformance/ci/kept-clone.sh). Never fails the job for lack of a clone
-  guardian-as-user     Runs the orphan guardian's acting tests as a non-root user (Linux crates job; the port of conformance/ci/guardian-as-user.sh)
+  kept-clone           Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE. Never fails the job for lack of a clone
+  guardian-as-user     Runs the orphan guardian's acting tests as a non-root user (Linux crates job)
   sccache-stats        Prints sccache's statistics and stops the job's own server (the port of the sccache-stats action)
   boot-volume          Is a folder on an external volume (macOS), and the boot volume's temp folder for programs that are their own responsible process (the port of conformance/ci/boot-volume.sh)
   build-folder         A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone)
-  prune-build-folder   Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder (the port of tools/prune-ci-build-folder.sh). Always exits 0
-  prune-folder         Caps one folder: over the cap the incremental caches go, still over the folder goes (the port of tools/prune-build-folders.sh)
+  prune-build-folder   Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder. Always exits 0
+  prune-folder         Caps one folder: over the cap the incremental caches go, still over the folder goes
   prune-agent-builds   Lists, or with --remove deletes, the build folders agents left (`~/.<app>-target*`, `<repo>/target/agent-*`; the port of tools/prune-build-folders.ps1)
-  host-cleanup         Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs (the port of tools/host-cleanup.sh). Always exits 0 once the arguments are valid
+  host-cleanup         Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs. Always exits 0 once the arguments are valid
   release-isolation    Release mode (ADR 0085): a tag build reads nothing kept. `setup` makes the job's folders, `record` is the only ledger writer, `verify` proves it
   conformance-args     The arguments of CI's conformance line (`--app paddock ... --only ...`, after `node conformance/bin/paddock-conformance.mjs`... as one line), read from .gitea/workflows/ci.yml by the one reader the push gate uses (ADR 0098 WP-2). Exit 6 when the workflow has no single such line
   triage               For each failed test of a finished run: NEW, ALREADY FAILING ON MAIN (the last main run of the same workflow) or FLAKY (its flake history). UNKNOWN when nothing proves either way. A NEW failure names its last green and first red run on the run's ref and the commits and files between them (NOT MEASURED, exit 6, when they cannot be read). Read-only: it never quarantines or marks anything green (ER-12)
@@ -228,7 +228,7 @@ Options:
   -h, --help         Print help
 
 === ci isolation
-The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders (the port of `conformance/ci/job-isolation.sh`). Values go to standard output, messages to standard error
+The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders. Values go to standard output, messages to standard error
 
 Usage: dev ci isolation [OPTIONS] [ARGS]...
 
@@ -457,7 +457,7 @@ Options:
   -h, --help         Print help
 
 === ci build-jobs
-The host's load at the start of the job, logged (its shell twin build-jobs.sh is deleted). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
+The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
 
 Usage: dev ci build-jobs [OPTIONS] [SPLIT]
 
@@ -500,7 +500,7 @@ Options:
   -h, --help         Print help
 
 === ci build-env
-PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
+PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to $GITHUB_ENV and printed. Never fails
 
 Usage: dev ci build-env [OPTIONS]
 
@@ -605,7 +605,7 @@ Options:
   -h, --help  Print help
 
 === ci kept-clone
-Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE (the port of conformance/ci/kept-clone.sh). Never fails the job for lack of a clone
+Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE. Never fails the job for lack of a clone
 
 Usage: dev ci kept-clone [OPTIONS] --name <NAME> --profile <PROFILE>
 
@@ -618,7 +618,7 @@ Options:
   -h, --help                 Print help
 
 === ci guardian-as-user
-Runs the orphan guardian's acting tests as a non-root user (Linux crates job; the port of conformance/ci/guardian-as-user.sh)
+Runs the orphan guardian's acting tests as a non-root user (Linux crates job)
 
 Usage: dev ci guardian-as-user [OPTIONS]
 
@@ -686,7 +686,7 @@ Options:
   -h, --help  Print help
 
 === ci prune-build-folder
-Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder (the port of tools/prune-ci-build-folder.sh). Always exits 0
+Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder. Always exits 0
 
 Usage: dev ci prune-build-folder [OPTIONS]
 
@@ -698,7 +698,7 @@ Options:
   -h, --help             Print help
 
 === ci prune-folder
-Caps one folder: over the cap the incremental caches go, still over the folder goes (the port of tools/prune-build-folders.sh)
+Caps one folder: over the cap the incremental caches go, still over the folder goes
 
 Usage: dev ci prune-folder [OPTIONS] <FOLDER> <MAX_GB>
 
@@ -724,7 +724,7 @@ Options:
   -h, --help         Print help
 
 === ci host-cleanup
-Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs (the port of tools/host-cleanup.sh). Always exits 0 once the arguments are valid
+Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs. Always exits 0 once the arguments are valid
 
 Usage: dev ci host-cleanup [OPTIONS]
 

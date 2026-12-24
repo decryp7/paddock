@@ -1,4 +1,4 @@
-//! `paddock-dev ci isolation` as the real binary a host job runs (ADR 0025; the shell script `job-isolation.sh` it once ran under is gone, 670): acquire, a kept folder, release and the
+//! `paddock-dev ci isolation` as the real binary a host job runs (ADR 0025): acquire, a kept folder, release and the
 //! disk sweep, with a fake HOME (the CI home is its `.paddock-ci`) and a fake runner job folder, all under a scratch folder
 //! (rule 7: never the machine's CI home). Unix only: the Windows host jobs exercise the step on every run.
 // windows-twin: none: the Windows host jobs exercise the step on every run

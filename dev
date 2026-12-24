@@ -28,8 +28,8 @@ if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDO
   case "${1:-} ${2:-}" in 'ci step' | 'ci run') exec "$PADDOCK_DEV" "$@" ;; esac
 fi
 
-# The CI kit's own setup (670, part 11). The shared actions call `./dev ci <step>`; what the shell shim conformance/ci/kit.sh did before each
-# of those calls is done here, once, in a CI job only (GITHUB_ACTIONS=true): the tool's folders in the CI home, no download without a read
+# The CI kit's own setup (670, part 11). The shared actions call `./dev ci <step>`; what each of those
+# calls needs is done here, once, in a CI job only (GITHUB_ACTIONS=true): the tool's folders in the CI home, no download without a read
 # token, no compiler wrapper in the tool's own build, and a failed setup step marks the job. A step before ./dev exists stays shell (the
 # toolchain step of setup-rust, which runs `./dev --install-toolchain` before anything else, job-tmpdir, dev-tool-cache.sh, this script,
 # ci-home.sh).

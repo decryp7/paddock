@@ -1,8 +1,7 @@
-//! The host steps of `dev ci` against the shell they replace (docs/plans/ci-in-rust.md, WP-4): `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder`, `prune-build-folder` and `host-cleanup` run once as the shell does
-//! (`conformance/ci/host/*.sh`, `build-folder.sh`, `tools/prune-*.sh`, `tools/host-cleanup.sh`, under the runner's `bash -e -o
-//! pipefail`) and once as the Rust command, each on its own copy of the same fixture folder, and must agree on everything that
-//! reaches the job: the exit code, standard output, `$GITHUB_ENV`, `$GITHUB_PATH`, the calls of the wrapped programs and the state of
+//! The host steps of `dev ci` against their recorded answers (docs/plans/ci-in-rust.md, WP-4): `stable-workspace`, `node-caches`,
+//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder`, `prune-build-folder` and `host-cleanup` run as the Rust command. The one
+//! step that keeps a shell form, `boot-volume`, runs as the shell does (under the runner's `bash -e -o pipefail`) as well, each on its own
+//! copy of the same fixture folder. The answers must agree on everything that reaches the job: the exit code, standard output, `$GITHUB_ENV`, `$GITHUB_PATH`, the calls of the wrapped programs and the state of
 //! the folders afterwards. Spellings that differ on purpose are normalised before the comparison: durations, the scratch folder, the
 //! `run:`/`ran:` lines of the wrapper contract, `ci isolation`'s own messages (standard error in the script) and the `Next step:` the Rust errors add to the shell's cause (ER-27). Every case
 //! runs under a scratch folder (ER-14: never the machine's CI home, temp folders or processes). Unix only: Windows jobs run the real
@@ -94,7 +93,7 @@ struct Seen {
 fn norm(text: &str, fx: &Fx) -> String {
     let root = fx.root().display().to_string();
     let dur = regex::Regex::new(r" in \d+ s\b").unwrap();
-    let private = regex::Regex::new(r"<ROOT>/tmp/(tmp\.[A-Za-z0-9]+|guardian-as-user\.[0-9]+\.[0-9]+)").unwrap();
+    let private = regex::Regex::new(r"<ROOT>/tmp/guardian-as-user\.[0-9]+\.[0-9]+").unwrap();
     let secs_cell = regex::Regex::new(r"\| \d+ s \|").unwrap();
     // The guardian's failure line: `(exit 3, 1 s)`.
     let secs_paren = regex::Regex::new(r", \d+ s\)").unwrap();
@@ -133,16 +132,10 @@ fn norm(text: &str, fx: &Fx) -> String {
         })
         .map(|l| {
             let l = dur.replace_all(l, " in N s").to_string();
-            // The guardian step's private folder: `mktemp -d` in the shell, `guardian-as-user.<pid>.<n>` in Rust.
+            // The guardian step's private folder.
             let l = private.replace_all(&l, "<PRIVATE>").to_string();
             let l = secs_cell.replace_all(&l, "| N s |").to_string();
             let l = secs_paren.replace_all(&l, ", N s)").to_string();
-            // The shell says `cargo test --no-run failed`, the Rust command quotes the command (backticks) and names how it ended.
-            let l = l.replace(
-                "`cargo test --no-run` failed (exit 101; output above).",
-                "cargo test --no-run failed (output above)",
-            );
-            let l = l.replace("cargo test --no-run failed (exit 101)", "cargo test --no-run failed (output above)");
             // The shell's `bounded` prints the exit status of the phase's last command; the Rust phase has one failure, `exit 1`.
             let l = l.replace(" failed (exit 128) in N s", " failed (exit 1) in N s");
             // A git that hangs: the Rust tool names the command in the last output (the shell's was empty, it ended the process itself).
@@ -155,11 +148,6 @@ fn norm(text: &str, fx: &Fx) -> String {
                 .replace_all(&l, "$1 N$2")
                 .to_string()
                 .replace(" (.gitea/actions/host-tools)", "");
-            // The guardian shell ends its error with the next step as a plain sentence; the Rust line says `Next step:`, cut below.
-            let l = l.replace(
-                ". Run the same command in the CI image to see it",
-                ". Next step: run the same command in the CI image to see it.",
-            );
             match (l.starts_with("::error::"), l.find(" Next step: ")) {
                 (true, Some(at)) => l[..at].to_string(),
                 _ => l,
@@ -259,7 +247,6 @@ fn tree(fx: &Fx) -> Vec<String> {
 /// How to run one step: the shell form and the Rust form, with `<ROOT>` in any argument or variable replaced by the fixture's folder.
 struct Step {
     shell: Vec<&'static str>,
-    shell_env: Vec<(&'static str, String)>,
     rust: Vec<&'static str>,
     env: Vec<(&'static str, String)>,
     cwd: Option<&'static str>,
@@ -304,11 +291,6 @@ fn run_one(fx: &Fx, step: &Step, rust: bool) -> Seen {
         .chain(step.env.iter().map(|(k, v)| (k.to_string(), fill(v, fx))))
     {
         cmd.env(k, v);
-    }
-    if !rust {
-        for (k, v) in &step.shell_env {
-            cmd.env(k, fill(v, fx));
-        }
     }
     // ADR 0103: every process the step starts ends with it. The step runs in a group of the reaper's with its token; the reaper ends
     // anything of the step still running (a hung git shim's `sleep`, a holder a phase limit left), and the test fails on a leak
@@ -375,15 +357,13 @@ fn run_one(fx: &Fx, step: &Step, rust: bool) -> Seen {
 /// (`paddock_env::text_busy`), not a script. With every write finished before the first fork there is no such window; the sides
 /// still run side by side (ADR 0103), and the setup is a few small files.
 fn same(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
-    let rust = same_live(setup, step);
+    let rust = answer(setup, step);
     recorded(&rust);
     rust
 }
 
-/// [`same`] without the recorded answer: the live comparison of the shell and the Rust command only. For the one twin that stays,
-/// `guardian-as-user.sh`, which runs only on Linux where no answer can be recorded (a bless is refused in CI, and this Mac has no Linux,
-/// rule 101): its answer is recorded the day it is deleted, from a run that can bless.
-fn same_live(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
+/// Runs the step for [`same`].
+fn answer(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
     let (a, b) = (fixture(), fixture());
     setup(&a);
     setup(&b);
@@ -473,7 +453,6 @@ fn stable(os: &'static str, extra: Vec<(&'static str, String)>) -> Step {
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: vec!["stable-workspace", "--name", "decryp7/paddock-crate"],
         env,
         cwd: Some("work/abc/hostexecutor"),
@@ -569,7 +548,6 @@ fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: if angular.is_empty() {
             vec!["node-caches", "--name", "e2e-1"]
         } else {
@@ -643,8 +621,7 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
     );
 }
 
-/// A tag run (rule 78, ADR 0085 section 4): the deleted kit.sh picked the shell on a tag (`release_reason`), so both sides were held to the same
-/// fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
+/// A tag run (rule 78, ADR 0085 section 4): a fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
 fn tag_run(os: &'static str) -> Step {
     node_caches(
         os,
@@ -781,7 +758,6 @@ fn host_tools(os: &'static str) -> Step {
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: vec!["host-tools"],
         env: vec![("RUNNER_OS", os.to_string()), ("PADDOCK_CI_SLOT", "s1".into())],
         cwd: None,
@@ -836,7 +812,6 @@ fn sccache_stats(port: Option<&'static str>) -> Step {
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: vec!["sccache-stats"],
         // The job's cgroup folder is a parameter of both (an absent folder prints no memory line, on any OS, so the real machine's
         // numbers never reach the parity check).
@@ -951,7 +926,6 @@ fn build_folder(os: &'static str, name: &'static str, slot: &'static str) -> Ste
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: vec!["build-folder", "<ROOT>/ws", name],
         env,
         cwd: None,
@@ -1020,7 +994,6 @@ fn prune_folder(dir: &'static str, cap: &'static str) -> Step {
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: vec!["prune-folder", dir, cap],
         env: vec![("PADDOCK_PRUNE_UNIT", "kb".into())],
         cwd: None,
@@ -1136,7 +1109,6 @@ fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {
     }
     Step {
         shell: vec![],
-        shell_env: vec![],
         rust,
         env,
         cwd: None,
@@ -1193,7 +1165,6 @@ fn cleanup(args: Vec<&'static str>, extra: Vec<(&'static str, String)>) -> Step 
     env.extend(extra);
     Step {
         shell: vec![],
-        shell_env: vec![],
         rust,
         env,
         cwd: Some("work"),
@@ -1490,7 +1461,6 @@ fn kept_step(os: &'static str, profile: &'static str, extra: Vec<(&'static str, 
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        shell_env: vec![],
         rust: vec![
             "kept-clone",
             "--name",
@@ -2129,8 +2099,7 @@ fn kept_fixture_repos_start_no_background_git_maintenance() {
     }
 }
 
-// The three cases of `conformance/ci/bounded.sh` (the shell's phase bound, deleted with kept-clone.sh: 670, part 11) have no twin here: the Rust
-// phases are held by the process handle (`paddock_proc`), end the whole tree through it, and count their limit from the clock mark
+// The phases of the Rust steps are held by the process handle (`paddock_proc`), end the whole tree through it, and count their limit from the clock mark
 // (`kept_phase_is_bounded_by_its_own_limit`, `ci_host::stable_workspace::tests::a_hung_phase_ends_in_one_error_line_that_names_it`).
 
 // ---- boot-volume ----
@@ -2212,7 +2181,6 @@ fn boot(args: &[&'static str], extra: Vec<(&'static str, String)>) -> Step {
     rust.extend_from_slice(args);
     Step {
         shell,
-        shell_env: vec![],
         rust,
         env: extra,
         cwd: None,
@@ -2359,10 +2327,9 @@ fn open_to_the_test_user(fx: &Fx) {
 
 fn guardian() -> Step {
     Step {
-        shell: vec!["conformance/ci/guardian-as-user.sh"],
-        shell_env: vec![],
+        shell: vec![],
         rust: vec!["guardian-as-user"],
-        // The summary file is read as `github-path` so the comparison sees it.
+        // The summary file is read as `github-path`.
         env: vec![
             ("TMPDIR", "<ROOT>/tmp".into()),
             ("GITHUB_STEP_SUMMARY", "<ROOT>/github-path".into()),
@@ -2383,20 +2350,8 @@ fn guardian_broken_build(fx: &Fx) {
     fx.shim("cargo", |a| a.stderr("error[E0425]: nothing here").exit(101));
 }
 
-/// The script against the command on the same three fixtures. Linux only (ER-52): the script is for the Linux image (bash 5; bash before
-/// 4.4, as macOS ships 3.2, fails `"${as_user[@]}"` of an empty array under `set -u`), so the test runs where the script runs: the
-/// Linux leg of the `paddock-dev` job in `.gitea/workflows/ci.yml` (`runs-on: ${{ matrix.os }}` with the `paddock-ci` container) compiles
-/// and runs this binary. It has no early return, so it can never pass unmeasured (ER-33).
-#[cfg(target_os = "linux")]
-#[test]
-fn guardian_as_user_matches_the_shell() {
-    same_live(&|fx| guardian_machine(fx, 0), &guardian());
-    same_live(&|fx| guardian_machine(fx, 3), &guardian());
-    same_live(&guardian_broken_build, &guardian());
-}
-
-/// Every duration the two sides print is masked: the guardian's failure line names its run time (`(exit 3, 1 s)`), and two runs of
-/// one fixture can take 0 s and 1 s (the parity test above failed so in the CI image, 2026-11-25). Never a wall-time comparison (ER-12).
+/// Every duration is masked: the guardian's failure line names its run time (`(exit 3, 1 s)`), and two runs of
+/// one fixture can take 0 s and 1 s. Never a wall-time comparison (ER-12).
 #[test]
 fn norm_masks_the_run_time_in_the_guardians_failure_line() {
     let fx = fixture();

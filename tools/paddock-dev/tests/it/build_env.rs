@@ -1,6 +1,5 @@
 //! `dev ci build-env` as a real process: what it appends to `$GITHUB_ENV` and prints for a real SHA, a short one, a SHA that is none and no
-//! SHA at all. The script `conformance/ci/build-env.mjs` it was compared with is gone (670, part 11); the answers it and the tool agreed
-//! on are the literals below. The date is the day the test runs (the tool reads the clock), so it is matched by shape.
+//! SHA at all, as the literals below. The date is the day the test runs (the tool reads the clock), so it is matched by shape.
 //!
 //! A sha that is not a sha makes the tool fall back to `git rev-parse HEAD` in the folder it runs in. In the checkout that read is
 //! another process the test does not control, so those cases run in a folder that is no git repository (git ceiling set), where it

@@ -4,7 +4,7 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 130;
 
-/// The host's load at the start of the job, logged (its shell twin build-jobs.sh is deleted). It sets no job, thread or worker
+/// The host's load at the start of the job, logged. It sets no job, thread or worker
 /// number: every tool uses its own default and the runner's capacity is the only limit.
 #[derive(clap::Args)]
 pub(crate) struct Args {

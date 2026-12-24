@@ -2451,7 +2451,7 @@ fn a_server_that_does_not_start_leaves_the_build_without_the_compile_cache() {
     assert!(sccache.contains("--start-server") && !sccache.contains("--show-stats"), "{sccache}");
 }
 
-// ---- The CI kit's setup, done by the script itself (670, part 11: the shell shim conformance/ci/kit.sh is gone) ----
+// ---- The CI kit's setup, done by the script itself (670, part 11) ----
 
 /// A checkout that has the two scripts the CI setup of `./dev` asks (the CI home, whether the job may download): the real ones.
 #[cfg(unix)]

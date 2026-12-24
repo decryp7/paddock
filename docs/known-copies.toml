@@ -1053,7 +1053,7 @@ adr = "docs/adr/0025-ci-job-isolation.md"
   paths = ["conformance/ci/job-tmpdir.sh", "conformance/ci/ci-home.sh"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The two scripts that run before the tool exists on a fresh machine (the job folder and the tool home, chosen before ./dev is built) and are read by `dev` and by the job-tmpdir action; `dev ci isolation` is the one implementation of the rest, job-isolation.sh and kit.sh are deleted (670, part 11). job-tmpdir.sh stays a script because the temp folder must exist before the tool is built; the rule text it shares with ci_isolation/volume.rs is held equal by conformance/test/ci-actions.test.mjs."
+  note = "The two scripts that run before the tool exists on a fresh machine (the job folder and the tool home, chosen before ./dev is built) and are read by `dev` and by the job-tmpdir action; `dev ci isolation` is the one implementation of the rest. job-tmpdir.sh stays a script because the temp folder must exist before the tool is built; the rule text it shares with ci_isolation/volume.rs is held equal by conformance/test/ci-actions.test.mjs."
 
 # =====================================================================================================================
 # Downloads: one curl run per try, our own bounded retry, success only when the file exists (docs/lessons.md, 2026-12-19)
@@ -1144,18 +1144,18 @@ adr = "docs/adr/0014-monorepo-under-paddock.md"
 
 [[mechanism]]
 id = "ci-host-steps"
-title = "The host-runner steps that keep a shell form: guardian-as-user and boot-volume (the others are Rust only since 670, part 11)"
+title = "The host-runner step that keeps a shell form: boot-volume (the others are Rust only since 670, part 11)"
 canonical = "tools/paddock-dev"
 paths = ["tools/paddock-dev/src/ci_host/mod.rs"]
 status = "built"
 adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
 
   [[mechanism.copy]]
-  paths = ["conformance/ci/guardian-as-user.sh", "conformance/ci/boot-volume.sh"]
-  symbols = ["text:guardian-as-user", "text:boot-volume"]
+  paths = ["conformance/ci/boot-volume.sh"]
+  symbols = ["text:boot-volume"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "guardian-as-user.sh stays beside its Rust form `ci guardian-as-user` until a recorded Linux answer of the Rust side exists: its comparison (tools/paddock-dev/tests/it/host_steps.rs) runs only where bash is 4.4 or newer (the Linux legs), so no recording could be made on a Mac (rule 101). boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it). The other host steps (stable-workspace, node-caches, host-tools, the prune steps, host-cleanup, kept-clone and its bounded.sh) and kit.sh are deleted: their answers are recorded in tools/paddock-dev/tests/golden/host-steps."
+  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
 
 # =====================================================================================================================
 # Environment overrides in a shipped build

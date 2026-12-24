@@ -1875,7 +1875,7 @@ mod tests {
 
     #[test]
     fn the_pins_are_the_ci_images() {
-        // The image installs the same release (ci-image/Dockerfile); scripts/ci-image.test.mjs checks the action's copy.
+        // The image installs the same release (ci-image/Dockerfile). A member audit: a move of either file shows on the merged tree.
         let dockerfile = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci-image/Dockerfile")).unwrap();
         assert!(dockerfile.contains(&format!("SCCACHE_VERSION={SCCACHE_VERSION}")));
         assert!(dockerfile.contains(pin_for("Linux", "x86_64").unwrap().sha256));
