@@ -6099,6 +6099,11 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **A look can miss it too:** `ps` right after the end missed 5 of those 17. The sure witness is a file that the last link of the chain leaves.
 - **Check:** the two tests `..._is_ended_whole` and `a_chain_of_programs_ends_...` in `paddock-proc`. A group is ended only through
   `tree::end_whole_group`, which signals until whoever is listed had ended before the look.
+- **It came back the same day, on a busy Mac:** with 24 such tests at once, 12 had a chain that went on after its end, and the end said
+  "nobody". Two causes. The end stopped after 16 signals, though the group still changed (6 to 15 different sets of members); and the
+  programs that the last look had named were asked again a moment later. They had ended, but whom they had started was on no list.
+- **Fix:** only looks without a change count towards the 16 (480 ends of 480 whole under the same load, 28 signals at most), and the last
+  look at the group is the answer. **Rule:** that everybody on an old list has ended doesn't say that nobody is left.
 
 ## In a CI container nobody reaps an orphan, so a group is never empty (2026-12-25, Linux runs 11984 and 11988)
 
@@ -6109,6 +6114,8 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **Hidden behind it:** `dash` nests no function deeper than 1000, so the shell chain of 1500 had never reached its last link on Linux.
 - **And after it:** the first repair left its zombies too, until the container had no process number left (`EAGAIN`, run 11989).
 - **What let it through:** the tests ran on a Mac only, where `launchd` reaps orphans and `sh` is another shell.
+- **Collected too late:** collecting after the end isn't enough. An end reads the whole process table and every member of the group first,
+  and with 12,000 ended links that took 6 s (run 12029), so the chain was over by itself. The links are collected while the chain runs.
 - **Rule:** judge a group by who runs, not by who is listed, and an end by what goes on after it, not by how far the step had got.
   A test that starts many programs makes itself their reaper on Linux (`own::become_child_subreaper`) and collects them.
 - **Check:** `testchild::chains_end_whole` counts the links after the end. A chain goes on until it is told to stop, so every round must

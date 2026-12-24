@@ -136,8 +136,8 @@ pub struct Chain {
     until: u64,
 }
 
-/// The most links of one chain.
-const TOTAL: u32 = 20_000;
+/// The most links of one chain. On Linux a shell starts about 12,000 a second.
+const TOTAL: u32 = 200_000;
 
 impl Chain {
     fn new(dir: &std::path::Path, name: &str) -> Chain {
@@ -174,7 +174,8 @@ impl Chain {
 
 /// Ends chains while they run, `rounds` times, and sees that nobody goes on once that is done. `start` starts one.
 pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::Supervised) {
-    // In a container nobody else may reap the links, and they fill the process table.
+    // In a container nobody else may collect the links. They stay listed, and an end reads all of them before its first signal: with 12,000 it
+    // took 6 s, and the chain was over by itself (run 12029).
     crate::own::become_child_subreaper();
     let dir = tempfile::tempdir().unwrap();
     let mut begin = |name: &str| {
@@ -182,7 +183,18 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
         let mut step = start(&chain);
         let mut output = step.take_stdout().unwrap();
         // Read all the time: a link of a full pipe would wait.
-        let closed = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        let reader = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        // The step's own two are collected by its end.
+        let own = [step.group_leader(), step.process()].map(|id| id.unwrap().pid());
+        let closed = std::thread::spawn(move || {
+            while !reader.is_finished() {
+                collect_group(own);
+                // pace: how often the ended links are collected
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            collect_group(own);
+            reader.join().unwrap()
+        });
         paddock_testkit::wait_for("the chain to run", || (chain.links() > 1).then_some(()));
         (chain, step, closed)
     };
@@ -197,7 +209,6 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
     };
     for round in 0..rounds {
         let (chain, mut step, closed) = begin(&round.to_string());
-        let group = step.group_leader().unwrap().pid();
         let (before, asked) = (chain.links(), std::time::Instant::now());
         let left = step.kill();
         let took = asked.elapsed();
@@ -208,7 +219,6 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
         let missed = on(&chain, &closed);
         std::fs::write(&chain.stop, "").unwrap();
         closed.join().unwrap().unwrap();
-        reap_group(group);
         assert!(
             !missed,
             "round {round}: goes on after its end, which said {left:?}"
@@ -227,22 +237,23 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
     std::fs::write(&chain.stop, "").unwrap();
     let end = paddock_testkit::wait_for("its own end", || chain.own_end());
     assert_eq!(end, "E");
-    let group = step.group_leader().unwrap().pid();
     drop(step.kill());
     closed.join().unwrap().unwrap();
-    reap_group(group);
 }
 
-/// Linux: collects the ended orphans of the group `group`, which are this process's since it became their reaper.
-fn reap_group(group: u32) {
+/// Linux: collects the ended orphans of a group, which are this process's since it became their reaper. `own` are the group's leader and the
+/// child: a [`crate::Supervised`] holds them and wants their end itself.
+fn collect_group(own: [u32; 2]) {
     #[cfg(target_os = "linux")]
-    for id in crate::sys::group_pids(group).unwrap() {
-        if let Some(id) = crate::ProcessId::of(id) {
+    for id in crate::sys::group_pids(own[0]).unwrap() {
+        if !own.contains(&id)
+            && let Some(id) = crate::ProcessId::of(id)
+        {
             crate::own::reap_zombie(id);
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _: u32 = group;
+    let _: [u32; 2] = own;
 }
 
 /// The payload of the lines a child printed.

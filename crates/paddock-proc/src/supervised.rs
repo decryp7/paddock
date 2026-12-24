@@ -596,7 +596,9 @@ impl Supervised {
     pub fn wait(&mut self) -> Option<ExitStatus> {
         let mut c = self.child.take()?;
         let status = c.wait().ok();
-        self.release().logged("what a program left behind");
+        if let Some(left) = self.release() {
+            left.logged("what a program left behind");
+        }
         status
     }
 
@@ -707,14 +709,16 @@ impl Supervised {
             crate::cleanup::logged("killing the child", c.kill());
             crate::cleanup::logged("reaping the child", c.wait());
             if let Some(ending) = ending {
-                left = ending.left();
+                // What still held the tree is ended first: the answer is about the time after that.
+                let held = self.release();
+                return ending.left_after(held);
             }
         }
-        left.and(self.release()).now()
+        left.and(self.release().unwrap_or(Leftover::Nobody))
     }
 
-    /// Forgets the tree and ends what is left of its group or job. Who still runs of that is the answer.
-    fn release(&mut self) -> Leftover {
+    /// Forgets the tree and ends what is left of its guarded group or job. Who still runs of that is the answer; `None` without either.
+    fn release(&mut self) -> Option<Leftover> {
         // The memory watcher ends first: it ends the child by identity (`kill_tree`), which needs the guarded group's entry
         // (round 4, P2-2); then the registry forgets the root.
         if let Some(w) = self.watcher.take() {
@@ -727,16 +731,16 @@ impl Supervised {
         // tree but not the group) ends through its keeper, then the guardian forgets the group and the keeper ends.
         #[cfg(unix)]
         if let Some(g) = self.guard.take() {
-            return g.end_group();
+            return Some(g.end_group());
         }
         // Windows: whatever of the tree is left (helpers that left it included) ends with its job. It is not left to the job's closing:
         // somebody else may still hold it ([`crate::Looker`]).
         #[cfg(windows)]
         if let Some(job) = self.job.take() {
             job.terminate();
-            return job.left();
+            return Some(job.left());
         }
-        Leftover::Nobody
+        None
     }
 }
 

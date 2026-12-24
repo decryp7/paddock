@@ -32,14 +32,6 @@ impl Leftover {
         Leftover::Programs(still)
     }
 
-    /// The same answer with those left out that have ended since.
-    pub(crate) fn now(self) -> Leftover {
-        match self {
-            Leftover::Programs(ids) => Leftover::of(&ids),
-            other => other,
-        }
-    }
-
     /// Both together: a program that is named weighs more than "not known", and that more than "nobody".
     pub fn and(self, other: Leftover) -> Leftover {
         match (self, other) {

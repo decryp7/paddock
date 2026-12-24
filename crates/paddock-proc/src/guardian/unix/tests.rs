@@ -890,6 +890,41 @@ fn shell_chain(chain: &crate::testchild::Chain) -> Supervised {
     Supervised::spawn(cmd).unwrap()
 }
 
+/// The guarded group is ended twice, with the tree and when the child is released: the second end is the one that knows who is left.
+#[test]
+fn the_last_end_of_a_guarded_group_says_who_is_left() {
+    use crate::tree::{Os, RealOs};
+    /// Ends nothing of the group, and names its keeper.
+    struct FirstEnd;
+    impl Os for FirstEnd {
+        fn table(&self) -> crate::usage::Table {
+            RealOs.table()
+        }
+        fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
+            RealOs.start_of(pid)
+        }
+        fn end_group(&self, _: ProcessId) -> crate::Leftover {
+            crate::Leftover::Nobody
+        }
+        fn kill_pid(&self, _: u32) -> bool {
+            true
+        }
+        fn pinned_group(&self, root: ProcessId) -> Option<(u32, ProcessId)> {
+            RealOs.pinned_group(root)
+        }
+        fn end_pinned(&self, _: u32, keeper: ProcessId) -> crate::Leftover {
+            crate::Leftover::Programs(vec![keeper])
+        }
+    }
+    enable_in_test_binary(ENTRY);
+    let _acting = ActAsUser::here();
+    let mut cmd = crate::command("/bin/sh");
+    cmd.args(["-c", "exec sleep 30"]);
+    let mut step = Supervised::spawn(cmd).unwrap();
+    assert!(step.guard.is_some());
+    assert_eq!(step.kill_on(&FirstEnd), crate::Leftover::Nobody);
+}
+
 #[test]
 fn a_guarded_step_that_keeps_starting_programs_is_ended_whole() {
     enable_in_test_binary(ENTRY);
