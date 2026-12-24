@@ -511,6 +511,10 @@ impl Listed {
 /// Why a folder that serves a worktree stays when that worktree cannot be found and may still be there.
 fn serves_unknown(rec: &record::Record) -> Option<String> {
     use crate::worktree::expiry::{Place, place};
+    // Judged by its own age, whatever became of its worktree.
+    if crate::kept_folders::declared_scratch(&rec.owner) {
+        return None;
+    }
     match place(Path::new(&rec.link)) {
         Place::Unknown(why) if !rec.link.is_empty() => Some(format!(
             "whether the worktree it serves is gone is not known ({}: {why}); mount its disk, or delete this folder when that worktree \
@@ -928,9 +932,16 @@ mod tests {
         let (d, mut a) = setup();
         let served = d.path().join("no-such-disk/wt/w").display().to_string();
         old_record(&d.path().join("dev-targets/stale-build"), Kind::Build, &served);
+        // A test temp folder goes by its own age, whatever became of its worktree: a young one is no news.
+        let mut young = Record::new(Kind::Scratch, crate::kept_folders::TEST_TMP_OWNER);
+        young.link = served.clone();
+        let tmp = d.path().join("dev-targets/tt/1a2b3c4d");
+        std::fs::create_dir_all(&tmp).unwrap();
+        record::write(&tmp, &young).unwrap();
         for apply in [false, true] {
             a.apply = apply;
             let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+            assert!(tmp.is_dir() && !r.text.contains("1a2b3c4d"), "{}", r.text);
             let line = r.text.lines().find(|l| l.contains("stale-build")).unwrap_or_default();
             assert!(line.starts_with("keep ") && line.contains("its disk may be away"), "{}", r.text);
             assert!(line.contains(&served) && line.contains("mount"), "it says what to do: {line}");
