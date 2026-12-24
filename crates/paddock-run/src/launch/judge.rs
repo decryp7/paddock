@@ -182,8 +182,11 @@ mod tests {
         spin: Duration::from_secs(900),
     };
 
+    /// Hands on the looks of one second.
+    type Second<'a> = dyn Fn(u64, &mut dyn FnMut(Look<'_>)) + 'a;
+
     /// What the judge says of the looks `each` gives for the seconds up to `secs`, and the findings it said.
-    fn judged(secs: u64, each: &dyn Fn(u64, &mut dyn FnMut(Look<'_>))) -> (Judge, Vec<Finding>) {
+    fn judged(secs: u64, each: &Second<'_>) -> (Judge, Vec<Finding>) {
         let name = |_: ProcessId| Some("cc".to_string());
         let listed = |_: &str| true;
         let root = row(1, None, None, 0).id;

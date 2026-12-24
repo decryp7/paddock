@@ -168,10 +168,7 @@ impl Os for RealOs {
     }
 
     fn end_group(&self, root: u32) {
-        #[cfg(unix)]
-        crate::sys::signal_group(root, crate::sys::SIGKILL);
-        #[cfg(not(unix))]
-        let _: u32 = root;
+        end_unreaped_group(root);
     }
 
     fn kill_pid(&self, pid: u32) -> bool {
@@ -333,6 +330,97 @@ pub(crate) fn kill_tree_on(
     out
 }
 
+/// The most looks at a group that is ended. A program that starts others without an end can't hold it up: the pauses add up to 120 ms.
+#[cfg(unix)]
+const LOOKS: u64 = 16;
+
+/// The members of a group that were seen to have ended. One that ended only now may have started another first, which the list that named
+/// it doesn't have yet.
+#[cfg(unix)]
+#[derive(Default)]
+struct SeenEnded(std::collections::BTreeSet<ProcessId>);
+
+#[cfg(unix)]
+impl SeenEnded {
+    /// Whether a group is empty for good: whoever a new look lists had ended before it. Each is given by its identity (`None`: listed, but
+    /// gone since) and by whether it has ended. A system that doesn't answer (`None`) lists nobody, which is not "nobody is left".
+    fn everyone(&mut self, listed: Option<Vec<(Option<ProcessId>, bool)>>) -> bool {
+        // Each is taken in, so no early end.
+        listed.is_some_and(|l| {
+            l.into_iter().fold(true, |all, (id, ended)| {
+                all & id.is_some_and(|id| ended && !self.0.insert(id))
+            })
+        })
+    }
+}
+
+/// Signals a group with `signal`, again and again until `empty` says that nobody is left. macOS copies the list of a group's members and
+/// signals them afterwards (`pgrp_iterate` in xnu's `kern_proc.c`), so a program that is being started at that moment is missed, and only
+/// the next signal reaches it. Linux ends such a start itself (`copy_process` in `kernel/fork.c`). A process that got the signal stays for a
+/// moment, so each look waits a little longer than the one before. False when somebody was left at the last look.
+#[cfg(unix)]
+fn end_until(
+    mut empty: impl FnMut() -> bool,
+    mut signal: impl FnMut(),
+    mut pause: impl FnMut(Duration),
+) -> bool {
+    for look in 0..LOOKS {
+        if empty() {
+            return true;
+        }
+        signal();
+        pause(Duration::from_millis(look));
+    }
+    false
+}
+
+/// Ends the process group `group`, which `leader` leads or led, until nobody is left; true when it was signalled. The number is the group's
+/// as long as it has a member or its leader isn't reaped: once another process has it, the group is over and nobody is signalled.
+#[cfg(unix)]
+pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> bool {
+    let mut seen = SeenEnded::default();
+    let mut sent = false;
+    let empty = || {
+        if ProcessId::of(group).is_some_and(|now| Some(now) != leader) {
+            return true;
+        }
+        let listed = crate::sys::group_pids(group).map(|pids| {
+            let ids = pids.into_iter().map(ProcessId::of);
+            ids.map(|id| (id, id.is_some_and(crate::own::has_ended)))
+                .collect()
+        });
+        seen.everyone(listed)
+    };
+    let done = end_until(
+        empty,
+        || sent |= crate::sys::signal_group(group, crate::sys::SIGKILL),
+        // pace: an ended process leaves within a moment; LOOKS bounds the wait
+        std::thread::sleep,
+    );
+    if !done {
+        log::warn!(
+            "Process group {group} was sent {LOOKS} signals and still has members: {:?}",
+            members_of(group)
+        );
+    }
+    sent
+}
+
+/// The processes that run in the group `group`, its leader among them, each by identity; `None` when the system failed to answer.
+#[cfg(unix)]
+pub(crate) fn members_of(group: u32) -> Option<Vec<ProcessId>> {
+    let listed = crate::sys::group_pids(group)?;
+    Some(
+        listed
+            .into_iter()
+            .filter_map(ProcessId::of)
+            // The group was listed by pid: the group of a pid handed on in between is another.
+            .filter(|id| crate::own::group_of(id.pid()) == Some(group))
+            .filter(|id| !crate::own::has_ended(*id))
+            .collect(),
+    )
+}
+
 /// Ends the process group `group` while `keeper` (a process that joined the group only to hold its id, see
 /// [`crate::guardian`]) is still the process it was and still in it: the id cannot then have been handed to another group
 /// (rule 53). True when the group was signalled.
@@ -340,7 +428,7 @@ pub(crate) fn kill_tree_on(
 pub(crate) fn end_pinned_group(group: u32, keeper: ProcessId) -> bool {
     keeper.confirmed_running()
         && crate::sys::group_of(keeper.pid()) == Some(group)
-        && crate::sys::signal_group(group, crate::sys::SIGKILL)
+        && end_whole_group(group, Some(keeper))
 }
 
 /// Whether the process group `group` still has a member that runs. Only valid once the group cannot gain members, that is
@@ -435,7 +523,7 @@ pub fn kill_tree(root: ProcessId) -> TreeEnding {
 /// its handle or job, so this does nothing.
 pub fn end_unreaped_group(pid: u32) {
     #[cfg(unix)]
-    crate::sys::signal_group(pid, crate::sys::SIGKILL);
+    end_whole_group(pid, ProcessId::of(pid));
     #[cfg(not(unix))]
     let _: u32 = pid;
 }
@@ -881,6 +969,51 @@ mod port_tests {
         fn running(&self, pid: u32) -> Option<StartTime> {
             self.now.lock().unwrap().get(&pid).and_then(|r| r.started)
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_is_empty_once_everyone_listed_had_ended_before() {
+        let id = |pid| Some(ProcessId::new(pid, StartTime::from_micros(1)));
+        let mut seen = SeenEnded::default();
+        // Looks in their order: who is listed, whether it has ended, and whether the group is empty for good.
+        for (listed, empty) in [
+            (vec![(id(21), false), (id(22), false)], false),
+            // Both have ended, but only now: each may have started another first.
+            (vec![(id(21), true), (id(22), true)], false),
+            // One did, and is gone again already; the others wait to be reaped.
+            (vec![(id(21), true), (id(22), true), (None, false)], false),
+            (vec![(id(21), true), (id(22), true)], true),
+            (vec![(id(21), true), (id(23), false)], false),
+            (vec![], true),
+        ] {
+            assert_eq!(seen.everyone(Some(listed.clone())), empty, "{listed:?}");
+        }
+        assert!(!seen.everyone(None), "the system didn't say");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_is_signalled_until_it_is_empty_but_not_without_an_end() {
+        let run = |empty_at: u32| {
+            let (mut looks, mut signals, mut waited) = (0, 0, Duration::ZERO);
+            let done = end_until(
+                || {
+                    looks += 1;
+                    looks > empty_at
+                },
+                || signals += 1,
+                |rest| waited += rest,
+            );
+            (done, signals, waited)
+        };
+        assert_eq!(
+            run(0),
+            (true, 0, Duration::ZERO),
+            "nobody there, nobody signalled"
+        );
+        assert_eq!(run(3), (true, 3, Duration::from_millis(3)));
+        assert_eq!(run(1000), (false, 16, Duration::from_millis(120)));
     }
 
     impl Os for FakeOs {

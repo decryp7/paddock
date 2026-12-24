@@ -7,7 +7,6 @@ use crate::log::Logger;
 use crate::machine::SysLoad;
 use crate::mask::Secrets;
 use crate::places::{self, Host};
-use crate::procs::OsProcs;
 use crate::program::Around;
 use crate::programs::About;
 use crate::session::Session;
@@ -33,7 +32,7 @@ pub fn config_of(
 ) -> (Config, Vec<String>) {
     let host = Host::real(around);
     let (mut cfg, mut warnings) = Config::from_env(get, &host);
-    let file = places::config_file(get, &host).and_then(|file| (host.read_file)(&file));
+    let file = settings(get, &host);
     let (wait, wrong) = crate::room::Limits::of(get, file.as_deref());
     warnings.extend(wrong);
     cfg.wait = wait;
@@ -45,6 +44,17 @@ pub fn config_of(
     cfg.set.clone_from(&around.set);
     cfg.judge = around.judge.unwrap_or_default();
     (cfg, warnings)
+}
+
+/// The machine's settings file.
+fn settings(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> Option<String> {
+    places::config_file(get, host).and_then(|file| (host.read_file)(&file))
+}
+
+/// Whether this machine records commands: all that the front of a tool reads before the tool starts.
+pub fn records(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    let file = || settings(get, &Host::real(&Around::default()));
+    records_here(get, file().as_deref())
 }
 
 /// Whether a command's programs are recorded beside its run log: only where this machine's own settings say so ([`places::record_from_config`]),
@@ -113,15 +123,7 @@ pub fn session_with(
         say(w);
         log.warn("run.config", cfg.secrets.own(w), &[]);
     }
-    Session::new(
-        cfg,
-        clock,
-        Arc::new(OsProcs),
-        Arc::new(SysLoad::default()),
-        log,
-        pid,
-        say,
-    )
+    Session::new(cfg, clock, Arc::new(SysLoad::default()), log, say)
 }
 
 #[cfg(test)]

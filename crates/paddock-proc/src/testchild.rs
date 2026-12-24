@@ -11,6 +11,8 @@ const MODE: &str = "PADDOCK_PROC_MODE";
 /// the pipe, [`Mode::Tree`] and [`Mode::Leave`] after the line that names the grandchild's pid is. A [`Mode::Sleep`] child (the
 /// grandchild too, it inherits the variable) writes `<file>.lived` when [`LIFETIME`] runs out: a test sees that nothing ended it.
 const READY_FILE: &str = "PADDOCK_PROC_READY_FILE";
+/// How many links a [`Mode::Chain`] still starts.
+pub const LEFT: &str = "PADDOCK_PROC_LEFT";
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -37,6 +39,8 @@ pub enum Mode {
     /// Write to stdout forever. With `PADDOCK_PROC_READY_FILE` set ([`endless_with_ready_file`]) it first writes one block, then creates
     /// that file.
     Endless,
+    /// Write how many links are left (`PADDOCK_PROC_LEFT`) into the ready file, start the next link with one less, and end.
+    Chain,
     /// Print the environment.
     PrintEnv,
     /// Print a line, then exit with code 3.
@@ -70,6 +74,7 @@ impl Mode {
             Mode::Tree => "tree",
             Mode::Leave => "leave",
             Mode::Endless => "endless",
+            Mode::Chain => "chain",
             Mode::PrintEnv => "print_env",
             Mode::Exit3 => "exit3",
             Mode::Complain => "complain",
@@ -181,6 +186,18 @@ fn helper_main() {
                     .map(|()| std::fs::write(ready, b"ready"));
             }
             while out.write_all(&block).is_ok() {}
+        }
+        "chain" => {
+            let left = std::env::var(LEFT)
+                .ok()
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0);
+            if let Some(ready) = std::env::var_os(READY_FILE) {
+                let _ = std::fs::write(ready, left.to_string());
+            }
+            if left > 0 {
+                let _ = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn();
+            }
         }
         "print_env" => {
             for (k, v) in paddock_env::vars() {

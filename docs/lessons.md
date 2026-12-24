@@ -6085,3 +6085,27 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - A test about file times passes values and a `now`: a Mac moves a file's creation time with its changed time, Linux and Windows do not.
 - **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
   creation time and also sets file times.
+
+## One signal to a process group misses a program that is being started (2026-12-25, macOS; review of `run` part 7)
+
+- **Seen:** after TERM to `./dev run`, a step whose programs start one another went on, though the log said it had ended.
+- **Cause:** macOS copies the list of a group's members and signals them afterwards (`pgrp_iterate` in xnu's `kern_proc.c`). A child that
+  joins the group after the copy isn't signalled, and its parent's start isn't broken off. Linux breaks such a start off itself
+  (`copy_process` in `kernel/fork.c`).
+- **How we know:** 200 rounds each. One signal left somebody in 79 when the programs kept starting others, and in 0 when 30 idle ones
+  ran. No survivor was on the list taken before the signal, and 69 had started before the call. Through `./dev run`, 17 of 200 chains
+  reached their own end with one signal, 0 with the fix.
+- **What let it through:** every test of a group's end used programs that start nobody.
+- **A look can miss it too:** `ps` right after the end missed 5 of those 17. The sure witness is a file that the last link of the chain leaves.
+- **Check:** the two tests `..._is_ended_whole` and `a_chain_of_programs_ends_...` in `paddock-proc`. A group is ended only through
+  `tree::end_whole_group`, which signals until whoever is listed had ended before the look.
+
+## A file that all worktrees share changed with an unlanded branch (2026-12-24; ER-21)
+
+- **Seen:** 10 of 16 gate runs of other worktrees built without the compile cache for an evening.
+- **Cause:** all worktrees used one wrapper file, a gate accepts only its own tool's exact text, and `./dev sccache env` of any branch
+  with a higher format number replaced the file. The advice printed, to run that command, never replaces a newer file with an older one.
+- **What let it through:** the tests looked at one tool alone, never at two tools of different branches on one machine.
+- **Rule:** what a branch can change lies under a key made from its content; a pointer that everybody reads moves only by a command that
+  says so (`./dev sccache restart`), or when what it names is gone.
+- **Check:** `sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configuration_alone` runs the real tool beside the files of an older one.

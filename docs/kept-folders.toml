@@ -216,13 +216,13 @@ sites = ["tools/paddock-dev/src/local_sccache.rs"]
 
 [[entry]]
 id = "sccache-launcher"
-path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/<version>/launch (one copy of the tool per pinned sccache release)"
-shared_by = "every worktree whose tool pins that release (the shim of that release starts its server through it)"
-key = "the pinned sccache release (the folder name); the copy is replaced when the tool of that pin is newer or another size"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/tools/sccache/<version>/<key>/ (shim/sccache, the wrapper, and launch, the copy of the tool it starts the server through)"
+shared_by = "every worktree whose tool writes the same wrapper; a branch that changes the wrapper has a folder of its own"
+key = "the pinned sccache release and the hash of the wrapper's text (local_sccache::shim_at)"
 lock = "none: written beside under a process-unique name and renamed over (atomic), so a shim that runs it keeps its inode"
 owner = "tools/paddock-dev/src/local_sccache.rs (record_own_launch), by the tool that pins the release"
-cap = "one file per release folder (the size of the tool, about the size of one ./dev binary)"
-eviction = "replaced by the next tool of the same pin; the file leaves with its release folder when the tools folder is cleaned"
+cap = "one folder for each text of the wrapper that was used on this machine, each about the size of one ./dev binary"
+eviction = "`./dev sccache restart` replaces the copy; the folder leaves with its release folder when the tools folder is cleaned"
 sites = ["tools/paddock-dev/src/local_sccache.rs"]
 
 [[entry]]

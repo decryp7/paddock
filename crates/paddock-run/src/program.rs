@@ -55,7 +55,7 @@ impl Default for Around {
 }
 
 /// The stop requests this process has heard: SIGINT (Ctrl-C), SIGTERM and SIGHUP.
-pub(crate) struct Signals {
+struct Signals {
     int: Arc<AtomicBool>,
     term: Arc<AtomicBool>,
     hup: Arc<AtomicBool>,
@@ -64,7 +64,7 @@ pub(crate) struct Signals {
 
 impl Signals {
     /// Hears them from now on: they no longer end this process by themselves.
-    pub(crate) fn hear() -> Signals {
+    fn hear() -> Signals {
         let s = Signals {
             int: Arc::default(),
             term: Arc::default(),
@@ -91,22 +91,13 @@ impl Signals {
     }
 
     /// The exit code of the stop that was asked for.
-    pub(crate) fn code(&self) -> Option<i32> {
-        self.code_with(self.int.load(Ordering::SeqCst))
-    }
-
-    /// [`Signals::code`] where a Ctrl-C is not this process's to act on.
-    pub(crate) fn code_but_for_ctrl_c(&self) -> Option<i32> {
-        self.code_with(false)
-    }
-
-    fn code_with(&self, int: bool) -> Option<i32> {
+    fn code(&self) -> Option<i32> {
         let heard = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
-        exit::stop_code(int, heard(&self.term), heard(&self.hup))
+        exit::stop_code(heard(&self.int), heard(&self.term), heard(&self.hup))
     }
 
     /// Whether one came since this was asked last.
-    pub(crate) fn further(&self) -> bool {
+    fn further(&self) -> bool {
         self.any.swap(false, Ordering::SeqCst)
     }
 }
@@ -301,12 +292,6 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         .collect();
     let mut h: Session = boot::session(cfg, &warnings, &run_id, "run");
     match parsed {
-        Cli::QuietReport => {
-            for line in crate::quiet::read_report(&h.cfg.runs_dir()).lines(h.cfg.judge.silence) {
-                println!("{line}");
-            }
-            0
-        }
         Cli::Look { max_wait } => look(&h, max_wait),
         Cli::Run(r) => start(&mut h, &r, &run_id),
         _ => exit::USAGE,
@@ -415,7 +400,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
             let hint = env_get("DEVKIT_RUN_BUILD_ROOT_HINT")
                 .unwrap_or_else(|| "a folder outside your home, e.g. on a work disk".into());
             eprintln!(
-                "ER-14: build dir inside ~ ({v}); use {hint} (DEVKIT_RUN_ALLOW_HOME_TARGET=1 overrides)"
+                "run: the build folder {v} is inside your home folder, so the command was not started. Next: use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"
             );
             h.log.warn(
                 "run.guard",
@@ -428,7 +413,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
                 run_id,
                 h.log.file().map(PathBuf::as_path),
                 exit::REFUSED,
-                &format!("refused: the build folder {v} is inside the home folder (ER-14)"),
+                &format!("refused: the build folder {v} is inside the home folder"),
                 &format!("use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"),
             );
             return exit::REFUSED;
@@ -467,8 +452,8 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
         threads: r.threads,
         no_wait: r.no_wait,
     };
-    // Inside another run (DEVKIT_RUN_HELD from a live one): a part of that step.
-    if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value(&env_get).as_deref()) {
+    // Inside another run that lives: a part of that step.
+    if let Some(outer) = crate::runner::part_of(&env_get) {
         return crate::runner::run_nested(h, &req.name, &command, opts, &stop, &outer);
     }
     run(h, req, &command, opts, &stop)

@@ -65,6 +65,8 @@ impl Cache {
             .env("SCCACHE_CACHE_SIZE", "1M")
             .env("SCCACHE_SERVER_PORT", self.port.to_string())
             .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")
+            // The server of a test that was killed ends by itself, instead of after sccache's own ten minutes.
+            .env("SCCACHE_IDLE_TIMEOUT", "60")
             .env("RUSTUP_AUTO_INSTALL", "0");
         c
     }

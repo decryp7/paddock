@@ -729,17 +729,12 @@ impl Supervised {
 #[cfg(not(windows))]
 fn group_members(leader: ProcessId) -> Vec<ProcessId> {
     // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
-    let members = crate::sys::group_pids(leader.pid()).unwrap_or_default();
+    let mut members = tree::members_of(leader.pid()).unwrap_or_default();
     if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
         return Vec::new();
     }
+    members.retain(|id| *id != leader);
     members
-        .into_iter()
-        .filter_map(ProcessId::of)
-        // The group was listed by pid: the group of a pid handed on in between is another.
-        .filter(|id| *id != leader && crate::own::group_of(id.pid()) == Some(leader.pid()))
-        .filter(|id| !crate::own::has_ended(*id))
-        .collect()
 }
 
 impl Drop for Supervised {
@@ -1050,6 +1045,31 @@ mod tests {
             .is_err()
         );
         assert!(reg.pids().is_empty());
+    }
+
+    /// On every system: a step whose programs each start the next one and end is ended whole (a job on Windows, a group elsewhere). Every
+    /// link holds the step's output, so that closes when nobody is left; a chain that goes on closes it after its last link.
+    #[test]
+    fn a_chain_of_programs_ends_with_the_step_that_started_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..=10 {
+            let at = dir.path().join(format!("left-{round}"));
+            let mut first = crate::testchild::with_ready_file(Mode::Chain, &at);
+            first
+                .env(crate::testchild::LEFT, "200")
+                .stdout(Stdio::piped());
+            let left = || std::fs::read_to_string(&at).ok()?.parse::<u32>().ok();
+            let mut s = Supervised::spawn(first).unwrap();
+            let mut output = s.take_stdout().unwrap();
+            paddock_testkit::wait_for("the chain to run", || left().filter(|n| *n < 198));
+            // Positive control: the last round ends nothing, and its chain reaches its end.
+            let ended = round < 10;
+            if ended {
+                s.kill();
+            }
+            std::io::copy(&mut output, &mut std::io::sink()).unwrap();
+            assert_eq!(left() != Some(0), ended, "round {round}: {:?} left", left());
+        }
     }
 
     #[cfg(unix)]

@@ -34,6 +34,7 @@ use paddock_ci_config::settings::sccache::{
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
 use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
 use paddock_env::MapVars;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -88,6 +89,8 @@ pub fn listening(env: &HashMap<String, String>) -> bool {
 pub enum Install {
     /// `./dev sccache env`: install the pinned release when it is not there.
     OnDemand,
+    /// A typed step: only the server matters, for the step's cargo goes through the wrapper that the machine's configuration names.
+    ServerOnly,
     /// A tool that starts builds (the push gates, `gen check`): use the installed release; never fetch anything in a gate's path.
     Never,
 }
@@ -139,27 +142,34 @@ pub fn declined(env: &HashMap<String, String>) -> Option<String> {
         Some("PADDOCK_SCCACHE=off".into())
     } else if set("CI") || set("GITHUB_ACTIONS") {
         Some("this is a CI run (CI keeps its own setup-rust)".into())
-    } else if set("RUSTC_WRAPPER") {
+    } else if set("RUSTC_WRAPPER") && !names_our_shim(env) {
         let wrapper = &env["RUSTC_WRAPPER"];
-        let path = Path::new(wrapper);
-        // Our own shim (a nested `./dev` in a shell that loaded `sccache env`) is also named `sccache`, and is the fix, not the cause.
-        let ours = path.parent().and_then(Path::file_name).is_some_and(|d| d == SHIM_DIR);
-        let sccache = !ours && path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("sccache"));
-        Some(if sccache {
-            format!(
-                "RUSTC_WRAPPER is already set ({wrapper}) to sccache itself: cc-rs wraps clang-cl in it and sccache 0.19 cannot probe clang-cl, so every `cargo xwin` lint that compiles C fails. Next: remove it from the shell profile and run `eval \"$(./dev sccache env)\"`, whose shim leaves clang-cl alone"
-            )
-        } else {
-            format!("RUSTC_WRAPPER is already set ({wrapper})")
-        })
+        Some(
+            if Path::new(wrapper).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("sccache")) {
+                format!(
+                    "RUSTC_WRAPPER is already set ({wrapper}) to sccache itself: cc-rs wraps clang-cl in it and sccache 0.19 cannot probe clang-cl, so every `cargo xwin` lint that compiles C fails. Next: remove it from the shell profile and run `eval \"$(./dev sccache env)\"`, whose shim leaves clang-cl alone"
+                )
+            } else {
+                format!("RUSTC_WRAPPER is already set ({wrapper})")
+            },
+        )
     } else {
         None
     }
 }
 
-/// The cache folder: the caller's `SCCACHE_DIR` (the machine's profile), else `<tool cache>/sccache`.
+/// Whether the caller's `RUSTC_WRAPPER` is a shim of ours: a build script and every row of a gate have it, and so has a shell that loaded
+/// `sccache env`. This tool set it, so it is no choice of a person.
+fn names_our_shim(env: &HashMap<String, String>) -> bool {
+    let folder = env.get("RUSTC_WRAPPER").and_then(|w| Path::new(w).parent()?.file_name());
+    folder.is_some_and(|d| d == SHIM_DIR)
+}
+
+/// The cache folder: the caller's `SCCACHE_DIR` (the machine's profile), else `<tool cache>/sccache`. Beside a wrapper of ours it is the one
+/// that [`Backend::build_vars`] gave the build, which can be the first level's.
 pub fn cache_dir(env: &HashMap<String, String>) -> Result<String, String> {
     match env.get("SCCACHE_DIR").filter(|d| !d.is_empty()) {
+        Some(d) if names_our_shim(env) => Ok(crate::ci_setup_rust::plain_of(d).to_string()),
         Some(d) => Ok(d.clone()),
         None => Ok(tool_cache::home(env)?.join("sccache").display().to_string()),
     }
@@ -651,12 +661,19 @@ pub fn start_server(
     ran
 }
 
-/// Before a typed step: starts our server when none listens. One that a compile starts in the middle of a step is below that step for a
-/// moment, and a failed step ends what was seen below it. Where none is installed nothing is said either; [`prepare`] starts none where
-/// the cache is declined.
+/// Before a typed step: starts our server when none listens, and asks one that does with a test compile, as every gate does; one that
+/// doesn't answer is passed by for a while ([`probe`]), and a person reads why. A server that a compile starts in the middle of a step is
+/// below that step for a moment, and a failed step ends what was seen below it. Where none is installed nothing is said either;
+/// [`prepare`] asks none where the cache is declined. A step has one word of it, why the cache is off; what else there is to say about a
+/// server that works (other base folders, another release) is left to the gates and to `sccache env`.
 pub fn start_before_step(env: &HashMap<String, String>) {
-    if !listening(env) && install_path(env).is_ok_and(|bin| bin.is_file()) {
-        let _ = prepare_and_say(env, Install::Never);
+    if install_path(env).is_ok_and(|bin| bin.is_file()) {
+        let _ = say_off(prepare_in(
+            env,
+            Install::ServerOnly,
+            std::env::current_dir().ok().as_deref(),
+            &|_| {},
+        ));
     }
 }
 
@@ -882,17 +899,6 @@ const SHIM_DIR: &str = "shim";
 /// `clang-cl` (and `cl`, or any compiler with `--target=...-windows-msvc`) past sccache. A `rustc` call always goes to sccache. The
 /// cost: the Windows cross C compiles are not cached. The documented cc-rs range is 1.8 to 1.11 ([`CC_RANGE`]; a test reads every
 /// lockfile).
-/// The shim's format number: a worktree whose tool is older than the installed shim never replaces a newer one.
-const SHIM_FORMAT: u32 = 4;
-
-/// The format number a shim file declares (`0` when it declares none: written before the number existed).
-fn shim_format_of(text: &str) -> u32 {
-    text.lines()
-        .find_map(|l| l.strip_prefix("# paddock-sccache-shim-format: "))
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(0)
-}
-
 fn shim_text(bin: &Path) -> String {
     let real = bin.display().to_string().replace('\'', r"'\''");
     // The key variables and the client variables of the one list (CI's setup-rust uses the same CLIENT_ENV).
@@ -905,7 +911,6 @@ fn shim_text(bin: &Path) -> String {
     let client_env: String = CLIENT_ENV.iter().map(|(k, v)| format!("export {k}={v}; ")).collect();
     format!(
         "#!/bin/bash\n\
-# paddock-sccache-shim-format: {format}\n\
 # Written by `./dev sccache env` (tools/paddock-dev/src/local_sccache.rs, shim_text): sccache for everything but a Windows (MSVC) C compile.\n\
 # A compile goes to sccache only when OUR server listens (never sccache's own auto-start, which would run with the caller's\n\
 # environment, below the step that compiles). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
@@ -920,14 +925,14 @@ fn shim_text(bin: &Path) -> String {
 # answer a test compile (a stuck or very slow server still accepts connections, which `up` cannot tell): valid for {bypass} minutes, a file\n\
 # dated in the future counts as none, and one line says so per window (decision 815 of 2026-12-20).\n\
 port=${{SCCACHE_SERVER_PORT:-4226}}\n\
-run=\"${{0%/*}}/../../../../sccache-run\"\n\
+run=\"${{0%/*}}/../../../../../sccache-run\"\n\
+# cargo's first calls (`rustc -vV`, `--print ...`) drop stderr: what is to be said waits for a compile.\n\
+probing() {{ for a in \"$@\"; do case \"$a\" in -vV|--print|--print=*) return 0 ;; esac; done; return 1; }}\n\
 # No `dirname`, `basename` or `find` per compile unless a bypass file exists (measured: 25 ms against 9 ms a call).\n\
 fresh=\n\
 if [ -e \"$run/bypass-$port\" ]; then fresh=$(find \"$run/bypass-$port\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null); fi\n\
 if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$fresh\" ]; then\n\
-  # cargo's first calls (`rustc -vV`, `--print ...`) drop stderr: the line waits for a compile, and the window is not marked said by them.\n\
-  probing=0; for a in \"$@\"; do case \"$a\" in -vV|--print|--print=*) probing=1 ;; esac; done\n\
-  if [ -n \"$fresh\" ] && [ \"$probing\" = 0 ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
+  if [ -n \"$fresh\" ] && ! probing \"$@\" && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
   exec \"$@\"\n\
 fi\n\
 vars=c\n\
@@ -939,6 +944,13 @@ case \"${{1##*/}}\" in\n\
   *) for a in \"$@\"; do case \"$a\" in --target=*-windows-msvc) exec \"$@\" ;; esac; done ;;\n\
 esac\n\
 up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
+# Says why no server came up, once in {bypass} minutes.\n\
+said=\"$run/down-$port.said\"\n\
+tell() {{\n\
+  why=$1; shift\n\
+  if probing \"$@\" || [ -n \"$(find \"$said\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null)\" ]; then return; fi\n\
+  : 2>/dev/null >\"$said\"; echo \"sccache shim: no cache server listens on port $port and none could be started ($why); compiles run without the cache. Next: run \\`./dev sccache env\\`\" >&2\n\
+}}\n\
 if ! up; then\n\
   dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
   own=\"${{0%/*}}/../launch\"\n\
@@ -951,30 +963,46 @@ if ! up; then\n\
   fi\n\
   if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
     echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
-    \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
+    \"$dev\" sccache env >/dev/null 2>\"$run/start.out\" </dev/null\n\
+    why=$(grep . \"$run/start.out\" 2>/dev/null | tail -n 1)\n\
     rm -f \"$lock/pid\" \"$lock/pid.$$\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null\n\
+    if up; then rm -f \"$said\"; else tell \"${{why:-the launcher gave no reason}}\" \"$@\"; exec \"$@\"; fi\n\
   elif [ -f \"$lock/pid\" ] && [ ! -e \"$lock/said\" ] && [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +2 2>/dev/null)\" ]; then\n\
     : >\"$lock/said\" && echo \"sccache shim: the cache server start lock has been held for over 2 minutes by pid $(cat \"$lock/pid\" 2>/dev/null); compiles run uncached until it ends\" >&2\n\
+  elif [ ! -x \"$dev\" ]; then tell 'there is no launcher' \"$@\"; exec \"$@\"\n\
   fi\n\
   up || exec \"$@\"\n\
 fi\n\
 if [ \"$vars\" = rustc ]; then {key_env}exec '{real}' \"$@\"; fi\n\
 {client_env}exec '{real}' \"$@\"\n",
-        bypass = probe::BYPASS_MINUTES,
-        format = SHIM_FORMAT
+        bypass = probe::BYPASS_MINUTES
     )
 }
 
 /// The cc-rs versions the shim policy was written for, as (major, minor) bounds: 1.8 to 1.11.
 pub const CC_RANGE: ((u64, u64), (u64, u64)) = ((1, 8), (1, 11));
 
-/// Where the shim is: `<bin dir>/shim/sccache` on Unix; on any other OS the binary itself (the local sccache is Unix only).
+/// Where the shim is on Unix ([`shim_at`]); on any other OS it is the binary itself (the local sccache is Unix only).
 fn shim_for(bin: &Path, unix: bool) -> PathBuf {
-    if unix {
-        bin.with_file_name(SHIM_DIR).join("sccache")
+    if unix { shim_at(bin, &shim_text(bin)) } else { bin.to_path_buf() }
+}
+
+/// The place of the shim with this `text`: `<bin dir>/<key of the text>/shim/sccache`. A branch that changes the text writes a file of its
+/// own, so it never takes the shim from the worktrees that expect the other one.
+fn shim_at(bin: &Path, text: &str) -> PathBuf {
+    let key: String = Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    bin.with_file_name(key).join(SHIM_DIR).join("sccache")
+}
+
+/// The launcher copy that belongs to this tool's shim, beside the shim's folder ([`record_own_launch`]).
+fn launch_for(bin: &Path) -> PathBuf {
+    let shim = rustc_wrapper_for(bin);
+    let folder = if shim == bin {
+        bin.parent()
     } else {
-        bin.to_path_buf()
-    }
+        shim.parent().and_then(Path::parent)
+    };
+    folder.unwrap_or(Path::new("")).join("launch")
 }
 
 /// What `RUSTC_WRAPPER` names on this OS.
@@ -989,12 +1017,7 @@ fn write_shim(bin: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let text = shim_text(bin);
-    let existing = std::fs::read_to_string(&target);
-    if existing.as_ref().is_ok_and(|t| *t == text) {
-        return Ok(());
-    }
-    // An older tool in an older worktree never overwrites the shim a newer tool installed.
-    if existing.as_ref().is_ok_and(|t| shim_format_of(t) > SHIM_FORMAT) {
+    if std::fs::read_to_string(&target).is_ok_and(|t| t == text) {
         return Ok(());
     }
     Ok(paddock_env::write_atomic_created(&target, text.as_bytes(), &mut |tmp| {
@@ -1017,15 +1040,15 @@ pub(crate) fn launcher_for(from: &Path) -> Option<PathBuf> {
     dev.is_file().then_some(dev)
 }
 
-/// Puts a copy of the running tool beside the pinned sccache (`<tools>/sccache/<version>/launch`) so that the shim of this release starts
+/// Puts a copy of the running tool beside this tool's shim (`<tools>/sccache/<version>/<key of the shim>/launch`) so that the shim starts
 /// its own server through the tool that pins it, never through whichever checkout is the primary one (that checkout can be thousands of
 /// commits behind and pin an older sccache: after a reboot it would start the old release again). Returns the path and whether a copy
 /// was written. A copy is made when none is there, or its size differs, or `exe` is newer; it is written beside under another name and
 /// renamed over, so a shim running it keeps its inode (rule 112: a program that runs is never rewritten in place). The copy is one
-/// file per pinned release, replaced by the next tool of the same pin and removed with the release folder; declared in
+/// file per text of the shim. [`prepare`] makes only a missing one; `restart` replaces it, and it leaves with the release folder; declared in
 /// docs/kept-folders.toml (`sccache-launcher`). Not a hard link on macOS (rule 112): the same copy `tool_cache` makes for a hold.
 pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(PathBuf, bool)> {
-    let dest = bin.with_file_name("launch");
+    let dest = launch_for(bin);
     let (have, want) = (std::fs::metadata(&dest).ok(), std::fs::metadata(exe)?);
     let current = have
         .as_ref()
@@ -1047,19 +1070,57 @@ pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(Path
     Ok((dest, true))
 }
 
+/// Makes sure that the shim finds a program to start our server with: a copy of `exe` beside it ([`record_own_launch`]), and in the file
+/// `launcher`, which every shim reads when it has no copy, that one or else the primary checkout's `./dev` (`exe` is `None` for a test
+/// program). Both are shared, so what is there stays: only `restart` moves them to this tool.
+fn keep_a_launcher(bin: &Path, run: &Path, exe: Option<&Path>, cwd: Option<&Path>) {
+    let launch = launch_for(bin);
+    if !launch.is_file()
+        && let Some(exe) = exe
+    {
+        match record_own_launch(bin, exe) {
+            Ok(_) => eprintln!("local-sccache: the launcher for this tool's shim is {}", launch.display()),
+            Err(e) => eprintln!(
+                "::warning::local-sccache: the launcher {} could not be made: {e}. Next: make its folder writable and run `./dev sccache env` again",
+                launch.display()
+            ),
+        }
+    }
+    let named = std::fs::read_to_string(run.join("launcher")).unwrap_or_default();
+    if Path::new(named.trim()).is_file() {
+        return;
+    }
+    if launch.is_file() {
+        let _ = std::fs::write(run.join("launcher"), launch.display().to_string());
+    } else if let Some(cwd) = cwd {
+        record_launcher(run, cwd);
+    }
+}
+
 /// Records [`launcher_for`] in the run folder for the shim; returns whether one was written (nothing is written, and an older file stays,
 /// when there is none).
 pub(crate) fn record_launcher(run: &Path, from: &Path) -> bool {
     launcher_for(from).is_some_and(|dev| std::fs::write(run.join("launcher"), dev.display().to_string()).is_ok())
 }
 
-/// What [`ensure_machine_config`] found or did.
+/// When [`ensure_machine_config`] may name another wrapper than the one the file names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// Only when the named one is gone: the file is shared, and the caller may be a branch that never lands.
+    WhenBroken,
+    /// Always: `./dev sccache restart`, the one command that moves the machine to this tool's release.
+    Always,
+}
+
+/// What [`ensure_machine_config`] found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MachineConfig {
     /// The file was made or updated (it is this tool's own).
     Written,
     /// The file already says this.
     Current,
+    /// The file names this other wrapper, which is there and stays.
+    Other(PathBuf),
     /// A file of somebody else's is there; it is not touched.
     Foreign,
 }
@@ -1076,12 +1137,18 @@ const MACHINE_CONFIG_MARK: &str = "# Written by `./dev sccache env` (local_sccac
 /// # Errors
 ///
 /// The file or its folder cannot be written.
-pub fn ensure_machine_config(root: &Path, shim: &Path) -> std::io::Result<MachineConfig> {
+pub fn ensure_machine_config(root: &Path, shim: &Path, allowed: Move) -> std::io::Result<MachineConfig> {
     let file = root.join(".cargo").join("config.toml");
     let text = format!("{MACHINE_CONFIG_MARK}\n[build]\nrustc-wrapper = {:?}\n", shim.display().to_string());
     match std::fs::read_to_string(&file) {
         Ok(t) if t == text => return Ok(MachineConfig::Current),
         Ok(t) if !t.starts_with(MACHINE_CONFIG_MARK) => return Ok(MachineConfig::Foreign),
+        Ok(t) if allowed == Move::WhenBroken => {
+            // Only "it is not there" makes it broken; one that can't be looked at stays (ER-33).
+            if let Some(named) = wrapper_named_in(&t).filter(|p| !matches!(p.try_exists(), Ok(false))) {
+                return Ok(MachineConfig::Other(named));
+            }
+        }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
@@ -1091,6 +1158,12 @@ pub fn ensure_machine_config(root: &Path, shim: &Path) -> std::io::Result<Machin
         std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
     })?;
     Ok(MachineConfig::Written)
+}
+
+/// The wrapper that the text of the machine file names.
+fn wrapper_named_in(text: &str) -> Option<PathBuf> {
+    let config: toml::Table = text.parse().ok()?;
+    Some(PathBuf::from(config.get("build")?.get("rustc-wrapper")?.as_str()?))
 }
 
 /// Writes the machine file for a ready wrapper and says so (one line; a failure is a warning with its next step, never a stop).
@@ -1104,13 +1177,19 @@ pub fn say_machine_config(env: &HashMap<String, String>, ready: &Ready) {
         );
         return;
     };
-    match ensure_machine_config(&root, &shim) {
+    match ensure_machine_config(&root, &shim, Move::WhenBroken) {
         Ok(MachineConfig::Written) => eprintln!(
             "local-sccache: every cargo below {} now uses the wrapper ({}/.cargo/config.toml); an explicit RUSTC_WRAPPER still wins",
             root.display(),
             root.display()
         ),
         Ok(MachineConfig::Current) => {}
+        Ok(MachineConfig::Other(named)) => eprintln!(
+            "::notice::local-sccache: a bare cargo below {} goes on with the wrapper {}, which other worktrees use too; this tool's own builds use {}. Next: nothing, or `./dev sccache restart` from the main checkout once this wrapper has landed",
+            root.display(),
+            named.display(),
+            shim.display()
+        ),
         Ok(MachineConfig::Foreign) => eprintln!(
             "::warning::local-sccache: {}/.cargo/config.toml is not this tool's, so it is not changed. Next: add `[build] rustc-wrapper = \"{}\"` to it, or move it",
             root.display(),
@@ -1264,7 +1343,7 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
     if bin.is_file() && version_of(&bin, env).as_deref() == Some(SCCACHE_VERSION) {
         return Ok(bin);
     }
-    if install == Install::Never {
+    if install != Install::OnDemand {
         return Err(format!(
             "it is not installed at {}. Next: run `./dev sccache env` once on this machine (it installs the pinned release)",
             bin.display()
@@ -1293,15 +1372,14 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
 /// Makes the wrapper ready: the pinned binary, one server on the default port for the chosen backend (started when none runs). Never
 /// fails a build: every problem is an [`Outcome::Off`] with its cause and next step.
 pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
-    prepare_in(env, install, std::env::current_dir().ok().as_deref())
+    prepare_in(env, install, std::env::current_dir().ok().as_deref(), &|l| eprintln!("{l}"))
 }
 
 /// [`prepare`] for the repository `cwd` is in: its worktrees are the server's base folders. The tests pass a folder of their own,
 /// so no test reads the machine's real worktree list (ER-14, ER-46).
-fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>) -> Outcome {
+fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>, say: &dyn Fn(&str)) -> Outcome {
     let real = listener_command;
     let kids = listener_has_children;
-    let say = |l: &str| eprintln!("{l}");
     prepare_look(
         env,
         install,
@@ -1309,7 +1387,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
         &Look {
             program_of: &real,
             has_children: &kids,
-            say: &say,
+            say,
             idle_window: Duration::from_secs(1),
             listener_id: &probe::listener_id,
             limits: probe::Limits::real(),
@@ -1332,11 +1410,11 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         }
     };
     if let Some(f) = &fallback {
-        eprintln!(
+        (look.say)(&format!(
             "::{}::local-sccache: the shared S3 cache is not used: {}; this build uses the local disk cache only. Next: docs/dev-setup.md, \"Local sccache\"",
             if f.warn { "warning" } else { "notice" },
             f.why
-        );
+        ));
     }
     let creds = match &backend {
         Backend::S3(_) | Backend::Tiered { .. } => match read_creds(env) {
@@ -1396,7 +1474,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         return off(bypass_text(&port_text, Some(age)), true);
     }
     let log = error_log(&run);
-    let basedirs = basedir_vars(&cwd.map(worktree_roots).unwrap_or_default(), cfg!(windows));
+    let mut roots = cwd.map(worktree_roots).unwrap_or_default();
+    if roots.is_empty() && !listening(env) {
+        // A compile that finds no server may stand in a crate's own folder, outside every repository: the new server gets the last one's.
+        let last = std::fs::read_to_string(stamp_file(&run)).unwrap_or_default();
+        roots = stamp_bases(&last).into_iter().map(String::from).collect();
+    }
+    let basedirs = basedir_vars(&roots, cfg!(windows));
     let server = Server {
         bin: &bin,
         run: &run,
@@ -1522,7 +1606,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
         // - a server started with other base folders or another key prefix (a worktree came or went, or the prefix changed).
         let plain_for_chain = matches!(&backend, Backend::Tiered { dir, .. }
-            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", dir.strip_suffix("-s3").unwrap_or(dir))));
+            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::plain_of(dir))));
         let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
         let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
         let ours_by_stats = backend.matches_stats(&stats.stdout)
@@ -1629,13 +1713,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             }
         }
     }
-    eprintln!(
+    (look.say)(&format!(
         "local-sccache: sccache {SCCACHE_VERSION} on, {}{}, ready in {:.1} s; server log {}",
         backend.describe(),
         creds.as_ref().map_or(String::new(), |c| format!(", credentials {}", c.status())),
         started.elapsed().as_secs_f64(),
         log.display()
-    );
+    ));
     let shim = match install {
         Install::OnDemand => write_shim(&bin).map_err(|e| {
             format!(
@@ -1644,32 +1728,13 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             )
         }),
         Install::Never => check_shim(&bin),
+        Install::ServerOnly => Ok(()),
     };
     if let Err(why) = shim {
         return off(why, true);
     }
     if matches!(install, Install::OnDemand) {
-        // The shim of this release starts its server through this very tool (`launch`); the file `launcher` (what an older shim reads) is
-        // pointed there too, and falls back to the primary checkout's `./dev` only when this program cannot be copied (a test program).
-        let own = tool_cache::self_exe()
-            .map_err(|e| e.to_string())
-            .and_then(|exe| record_own_launch(&bin, &exe).map_err(|e| e.to_string()));
-        match own {
-            Ok((launch, replaced)) => {
-                if replaced {
-                    eprintln!(
-                        "local-sccache: the launcher for the shim of sccache {SCCACHE_VERSION} is now {}",
-                        launch.display()
-                    );
-                }
-                let _ = std::fs::write(run.join("launcher"), launch.display().to_string());
-            }
-            Err(_) => {
-                if let Some(cwd) = cwd {
-                    record_launcher(&run, cwd);
-                }
-            }
-        }
+        keep_a_launcher(&bin, &run, tool_cache::self_exe().ok().as_deref(), cwd);
     }
     Outcome::Ready(Ready {
         vars: ready_vars(&bin, &backend, &basedirs),
@@ -1795,7 +1860,10 @@ fn put_launch_right(bin: &Path, run: &Path, setup: &Setup) -> Result<Option<Path
     std::fs::write(run.join("launcher"), launch.display().to_string())
         .map_err(|e| format!("the launcher file in {} could not be written: {e}", run.display()))?;
     if let Some(root) = &setup.root
-        && matches!(ensure_machine_config(root, &rustc_wrapper_for(bin)), Ok(MachineConfig::Written))
+        && matches!(
+            ensure_machine_config(root, &rustc_wrapper_for(bin), Move::Always),
+            Ok(MachineConfig::Written)
+        )
     {
         eprintln!(
             "local-sccache: the shared configuration {}/.cargo/config.toml now names the shim of {SCCACHE_VERSION}",
@@ -1869,13 +1937,13 @@ fn after_start(
         }
     }
     if let Some(root) = &setup.root {
-        match ensure_machine_config(root, &rustc_wrapper_for(bin)) {
+        match ensure_machine_config(root, &rustc_wrapper_for(bin), Move::Always) {
             Ok(MachineConfig::Written) => fixed.push(format!(
                 "the shared configuration {}/.cargo/config.toml named another shim, now {}",
                 root.display(),
                 rustc_wrapper_for(bin).display()
             )),
-            Ok(MachineConfig::Current) => {}
+            Ok(MachineConfig::Current | MachineConfig::Other(_)) => {}
             Ok(MachineConfig::Foreign) => fixed.push(format!(
                 "the shared configuration {}/.cargo/config.toml is not this tool's, so it was left as it is and may name another shim",
                 root.display()
@@ -2101,7 +2169,11 @@ fn already_running_read_only_warning(env: &HashMap<String, String>, log: &Path) 
 
 /// [`prepare`], and the warning for a failure (once per call), as the tools that start builds use it.
 pub fn prepare_and_say(env: &HashMap<String, String>, install: Install) -> Option<Ready> {
-    match prepare(env, install) {
+    say_off(prepare(env, install))
+}
+
+fn say_off(outcome: Outcome) -> Option<Ready> {
+    match outcome {
         Outcome::Ready(r) => Some(r),
         Outcome::Off { reason, warn } => {
             if warn {
@@ -2169,7 +2241,7 @@ pub fn apply(call: ToolCall, ready: &Ready) -> ToolCall {
 
 /// A build that runs without the cache because the server did not answer or cannot be used: `PADDOCK_SCCACHE=off`, which the shim
 /// honours (the worktree's cargo configuration names the shim even when this tool sets no `RUSTC_WRAPPER`). A choice ([`declined`]: CI,
-/// `PADDOCK_SCCACHE=off`, a wrapper the caller set, our own shim in a shell that loaded `sccache env` included) is left as it is.
+/// `PADDOCK_SCCACHE=off`, another wrapper that the caller set) is left as it is.
 pub fn apply_off(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
     if declined(env).is_some() {
         return call;
@@ -2260,7 +2332,7 @@ mod tests {
     fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
         static HERE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         let here = HERE.get_or_init(|| tempfile::tempdir().unwrap());
-        prepare_in(env, install, Some(here.path()))
+        prepare_in(env, install, Some(here.path()), &|_| {})
     }
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -2560,10 +2632,11 @@ mod tests {
         assert_eq!(calls(&bin), Vec::<String>::new(), "no --start-server, no --stop-server");
     }
 
-    /// A typed step finds our server up; nothing is started where one listens, where the cache is declined or where none is installed.
+    /// A typed step finds our server up: one that listens is asked whether it answers, and none is started beside it. Nothing at all is asked
+    /// where the cache is declined or where none is installed.
     #[cfg(unix)]
     #[test]
-    fn a_typed_step_starts_the_server_only_when_none_listens_and_it_is_wanted_and_installed() {
+    fn a_typed_step_asks_the_server_that_listens_and_starts_one_only_where_none_does() {
         let (_h, e, bin) = fake(0, None);
         let with = |k: &str, v: &str| {
             let mut e = e.clone();
@@ -2573,9 +2646,14 @@ mod tests {
         start_before_step(&with("PADDOCK_SCCACHE", "off"));
         start_before_step(&with("CI", "true"));
         start_before_step(&with("PADDOCK_DEV_HOME", "/nowhere"));
+        assert_eq!(bin.calls().unwrap(), Vec::<Vec<String>>::new(), "nothing is asked of it");
         let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         start_before_step(&with("SCCACHE_SERVER_PORT", &up.local_addr().unwrap().port().to_string()));
-        assert_eq!(bin.calls().unwrap(), Vec::<Vec<String>>::new(), "nothing is asked of it");
+        assert!(
+            bin.calls().unwrap().iter().any(|c| c[0] == "--show-adv-stats"),
+            "the server that listens is asked"
+        );
+        assert_eq!(calls(&bin), Vec::<String>::new(), "none is started beside it");
         start_before_step(&e);
         assert_eq!(calls(&bin), ["--start-server"]);
     }
@@ -2654,6 +2732,10 @@ mod tests {
             Outcome::Off { reason, warn } => assert!(warn && reason.contains("Next: run `./dev sccache env`"), "{reason}"),
             Outcome::Ready(_) => panic!("no shim"),
         }
+        assert!(
+            matches!(prepare_in(&e, Install::ServerOnly, None, &|_| {}), Outcome::Ready(_)),
+            "a typed step does without: its cargo has the machine's wrapper"
+        );
         assert!(!rustc_wrapper_for(bin.program()).exists());
         assert!(
             matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)),
@@ -3073,7 +3155,7 @@ mod tests {
         /// [`fresh`] with the stand-in launcher shaped by `shape` (a test that needs it to hold or to answer in a special way).
         fn fresh_with_dev(shape: impl FnOnce(StandIn) -> StandIn) -> Fresh {
             let d = tempfile::tempdir().unwrap();
-            // The tool cache's layout: <home>/tools/sccache/<version>/{sccache,shim/sccache} and <home>/sccache-run.
+            // The tool cache's layout: <home>/tools/sccache/<version>/{sccache,<key>/shim/sccache} and <home>/sccache-run.
             let home = d.path().join("home");
             let bin_dir = home.join("tools").join("sccache").join("0.22.0");
             let run = home.join("sccache-run");
@@ -3137,7 +3219,8 @@ mod tests {
         fn with_no_server_the_shim_starts_through_its_own_release_launcher_and_not_the_recorded_one() {
             let f = fresh();
             std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
-            let own = StandIn::new(f.sccache.dir(), "launch").records_args().install().unwrap();
+            let own = launch_for(f.sccache.program());
+            let own = StandIn::new(own.parent().unwrap(), "launch").records_args().install().unwrap();
             assert!(f.compile(super::free_port()), "the build never fails because the cache is down");
             assert_eq!(
                 own.calls().unwrap(),
@@ -3192,6 +3275,25 @@ mod tests {
             let up = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             assert!(f.call(up.local_addr().unwrap().port(), &compile).success);
             assert_eq!(f.sccache.calls().unwrap(), [compile]);
+        }
+
+        /// When no server comes up, a person reads once why, and not in a call whose words cargo drops.
+        #[test]
+        fn a_server_that_does_not_come_up_is_said_once_with_the_launchers_reason() {
+            let f = fresh_with_dev(|dev| dev.stderr("starting\nthe cache folder is not writable\n"));
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let down = super::free_port();
+            assert_eq!(
+                f.call(down, &[&f.rustc.program().to_string_lossy(), "-vV"]).stderr,
+                "",
+                "cargo drops these words"
+            );
+            let first = f.compile_output(down).stderr;
+            assert!(
+                first.contains("the cache folder is not writable") && first.contains("./dev sccache env") && first.lines().count() == 1,
+                "{first}"
+            );
+            assert_eq!(f.compile_output(down).stderr, "", "said once");
         }
 
         /// What a person asks of `sccache` itself is no compile: it reaches the program with nobody listening too, and starts nothing.
@@ -3254,7 +3356,8 @@ mod tests {
         fn with_no_server_and_no_launcher_the_compile_runs_plain_rustc() {
             let f = fresh();
             let down = super::free_port(); // a port nothing listens on and nobody else is given
-            assert!(f.compile(down));
+            let ran = f.compile_output(down);
+            assert!(ran.success && ran.stderr.contains("there is no launcher"), "{}", ran.stderr);
             assert_eq!(f.rustc.calls().unwrap().len(), 1);
             assert_eq!(f.sccache.calls().unwrap().len(), 0);
         }
@@ -3355,7 +3458,7 @@ mod tests {
             std::fs::write(&bin, "x").unwrap();
             let why = check_shim(&bin).unwrap_err();
             assert!(why.contains("Next: run `./dev sccache env`"), "{why}");
-            assert!(!d.path().join(SHIM_DIR).exists(), "the check wrote it");
+            assert!(!rustc_wrapper_for(&bin).exists(), "the check wrote it");
             write_shim(&bin).unwrap();
             check_shim(&bin).unwrap();
             std::fs::write(rustc_wrapper_for(&bin), "#!/bin/sh\nexec old\n").unwrap();
@@ -3367,7 +3470,7 @@ mod tests {
     fn off_unix_the_wrapper_is_the_binary_itself_and_on_unix_a_shim_beside_it() {
         let bin = Path::new("/t/sccache/0.20.1/sccache");
         assert_eq!(shim_for(bin, false), bin);
-        assert_eq!(shim_for(bin, true), Path::new("/t/sccache/0.20.1/shim/sccache"));
+        assert_eq!(shim_for(bin, true), shim_at(bin, &shim_text(bin)));
     }
 
     #[test]
@@ -3378,11 +3481,49 @@ mod tests {
             why.contains("cc-rs") && why.contains("clang-cl") && why.contains("./dev sccache env"),
             "{why}"
         );
-        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.20.1/shim/sccache")])).unwrap();
-        assert!(!ours.contains("cc-rs"), "our own shim is not the cause: {ours}");
+        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.20.1/shim/sccache")]));
+        assert_eq!(ours, None, "our own shim is what this tool sets itself");
         // Positive control: another wrapper gets the short message.
         let other = declined(&env(&[("RUSTC_WRAPPER", "/opt/bin/other")])).unwrap();
         assert!(!other.contains("cc-rs"), "{other}");
+    }
+
+    /// A compile that finds no server hands the launcher what its step was given: [`Backend::build_vars`] names the folder of the first level,
+    /// which is not the folder that this tool derives the levels from.
+    #[test]
+    fn a_step_that_names_our_wrapper_asks_for_the_same_cache_as_the_tool_that_prepared_it() {
+        let ours = ("RUSTC_WRAPPER", "/t/sccache/0.22.0/0123456789ab/shim/sccache");
+        let tier = crate::ci_setup_rust::s3_tier_of("/c/sccache");
+        for dir in ["/c/sccache", tier.as_str()] {
+            assert_eq!(cache_dir(&env(&[ours, ("SCCACHE_DIR", dir)])).unwrap(), "/c/sccache");
+        }
+        // Positive control: a folder that the person named is taken as it is.
+        assert_eq!(cache_dir(&env(&[("SCCACHE_DIR", tier.as_str())])).unwrap(), tier);
+    }
+
+    /// The compile that finds no server may stand in a crate's own folder, which is no repository: the server gets the base folders that the last
+    /// one had, or its entries would fit no other worktree for as long as it lives.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_from_outside_a_repository_keeps_the_base_folders_of_the_last_one() {
+        let (h, e, _bin) = fake(0, None);
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(stamp_file(&run), "prefix=x\nbases=/v/wt/a:/v/wt/b\n").unwrap();
+        let outside = h.path().join("registry");
+        std::fs::create_dir_all(&outside).unwrap();
+        let Outcome::Ready(ready) = prepare_in(&e, Install::Never, Some(&outside), &|_| {}) else {
+            panic!("the fake server is ready")
+        };
+        assert!(
+            ready.vars.contains(&("SCCACHE_BASEDIRS".into(), "/v/wt/a:/v/wt/b".into())),
+            "{:?}",
+            ready.vars
+        );
+        assert_eq!(
+            stamp_bases(&std::fs::read_to_string(stamp_file(&run)).unwrap()),
+            ["/v/wt/a", "/v/wt/b"]
+        );
     }
 
     /// The shim policy was written for cc-rs 1.8 to 1.11 ([`CC_RANGE`]); a lockfile outside it needs its behaviour re-read first.
@@ -3906,7 +4047,7 @@ mod tests {
             &main,
             &["worktree", "add", "-q", "-b", "old-shots", root.join("old-shots").to_str().unwrap()],
         );
-        assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main)), Outcome::Ready(_)));
+        assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main), &|_| {}), Outcome::Ready(_)));
         assert_eq!(
             calls(&bin),
             ["--start-server"],
@@ -4010,7 +4151,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("wt");
         let shim = Path::new("/h/tools/sccache/0.20.1/shim/sccache");
-        assert_eq!(ensure_machine_config(&root, shim).unwrap(), MachineConfig::Written);
+        assert_eq!(ensure_machine_config(&root, shim, Move::Always).unwrap(), MachineConfig::Written);
         let file = root.join(".cargo").join("config.toml");
         let text = std::fs::read_to_string(&file).unwrap();
         let parsed: toml::Table = text.parse().unwrap();
@@ -4020,20 +4161,20 @@ mod tests {
             "{text}"
         );
         assert_eq!(
-            ensure_machine_config(&root, shim).unwrap(),
+            ensure_machine_config(&root, shim, Move::Always).unwrap(),
             MachineConfig::Current,
             "the same file is left alone"
         );
         let moved = Path::new("/h2/shim/sccache");
         assert_eq!(
-            ensure_machine_config(&root, moved).unwrap(),
+            ensure_machine_config(&root, moved, Move::Always).unwrap(),
             MachineConfig::Written,
             "ours is updated"
         );
         assert!(std::fs::read_to_string(&file).unwrap().contains("/h2/shim/sccache"));
         std::fs::write(&file, "[build]\njobs = 3\n").unwrap();
         assert_eq!(
-            ensure_machine_config(&root, shim).unwrap(),
+            ensure_machine_config(&root, shim, Move::Always).unwrap(),
             MachineConfig::Foreign,
             "somebody's own config stays"
         );
@@ -4049,7 +4190,7 @@ mod tests {
         let exe = d.path().join("paddock-dev");
         std::fs::write(&exe, b"tool v1").unwrap();
         let (launch, made) = record_own_launch(&bin, &exe).unwrap();
-        assert!(made && launch == bin.with_file_name("launch"));
+        assert!(made && launch == launch_for(&bin));
         assert_eq!(std::fs::read(&launch).unwrap(), b"tool v1");
         let inode = std::fs::metadata(&launch).unwrap().ino();
         let (_, again) = record_own_launch(&bin, &exe).unwrap();
@@ -4065,9 +4206,86 @@ mod tests {
             "renamed over, not rewritten in place"
         );
         assert_eq!(
-            std::fs::read_dir(bin.parent().unwrap()).unwrap().count(),
+            std::fs::read_dir(launch.parent().unwrap()).unwrap().count(),
             1,
             "no temporary file is left"
+        );
+    }
+
+    /// The files a machine's builds share, and how often a branch may change them: a wrapper and a launcher that work stay as they are, whoever
+    /// prepares next. Only `restart` moves them.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_of_another_branch_changes_nothing_that_the_others_use() {
+        let (h, e, bin) = fake(0, None);
+        // What the tool of main left: the shared configuration names its wrapper, which has a launcher.
+        let root = h.path().join("worktrees");
+        let theirs = bin.dir().join("0123456789ab").join(SHIM_DIR).join("sccache");
+        let launch = bin.dir().join("0123456789ab").join("launch");
+        for f in [&theirs, &launch] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "of main").unwrap();
+        }
+        assert_eq!(ensure_machine_config(&root, &theirs, Move::Always).unwrap(), MachineConfig::Written);
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("launcher"), launch.display().to_string()).unwrap();
+        let shared = |f: &Path| std::fs::read_to_string(f).unwrap();
+        let config = root.join(".cargo").join("config.toml");
+        let before = (shared(&config), shared(&theirs), shared(&launch), shared(&run.join("launcher")));
+
+        // This tool, a branch with another wrapper text, prepares.
+        let mine = rustc_wrapper_for(bin.program());
+        assert_ne!(mine, theirs);
+        let Outcome::Ready(ready) = prepare(&e, Install::OnDemand) else {
+            panic!("the fake server is ready")
+        };
+        assert_eq!(
+            ensure_machine_config(&root, &mine, Move::WhenBroken).unwrap(),
+            MachineConfig::Other(theirs.clone())
+        );
+        // A gate and a typed step prepare too.
+        for install in [Install::Never, Install::ServerOnly] {
+            assert!(matches!(prepare(&e, install), Outcome::Ready(_)), "{install:?}");
+        }
+        let after = (shared(&config), shared(&theirs), shared(&launch), shared(&run.join("launcher")));
+        assert_eq!(before, after);
+        // Its own builds use its own wrapper, which has a launcher of its own.
+        assert!(ready.vars.contains(&("RUSTC_WRAPPER".into(), mine.display().to_string())));
+        assert!(mine.is_file());
+        // The launcher too: a branch makes one for its own wrapper, and one that is there stays, whichever tool of that wrapper comes next.
+        let (first, second) = (h.path().join("first"), h.path().join("second-tool"));
+        std::fs::write(&first, "first").unwrap();
+        std::fs::write(&second, "second tool").unwrap();
+        for exe in [&first, &second] {
+            keep_a_launcher(bin.program(), &run, Some(exe), None);
+            assert_eq!(shared(&launch_for(bin.program())), "first");
+        }
+        assert_eq!((shared(&launch), shared(&run.join("launcher"))), (before.2, before.3));
+
+        // Positive control: a wrapper that is gone is replaced, or no cargo below the root would build.
+        std::fs::remove_file(&theirs).unwrap();
+        assert_eq!(
+            ensure_machine_config(&root, &mine, Move::WhenBroken).unwrap(),
+            MachineConfig::Written
+        );
+        assert!(shared(&config).contains(&mine.display().to_string()));
+        std::fs::remove_file(&launch).unwrap();
+        keep_a_launcher(bin.program(), &run, Some(&second), None);
+        assert_eq!(shared(&run.join("launcher")), launch_for(bin.program()).display().to_string());
+    }
+
+    /// Each text of the wrapper has a place of its own, so two tools never write the same file with different words.
+    #[test]
+    fn the_wrappers_place_follows_from_its_text() {
+        let bin = Path::new("tools/sccache/0.22.0/sccache");
+        let place = shim_at(bin, "one");
+        assert_eq!(place, shim_at(bin, "one"));
+        assert_ne!(place, shim_at(bin, "two"));
+        assert!(
+            place.starts_with("tools/sccache/0.22.0") && place.ends_with("shim/sccache"),
+            "{}",
+            place.display()
         );
     }
 
@@ -4287,7 +4505,7 @@ mod tests {
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(run.join("launcher"), "/old/main/dev").unwrap();
-        let launch = r.bin.program().with_file_name("launch");
+        let launch = launch_for(r.bin.program());
         let stopped = older.dir().join("stopped");
         let pinned = r.bin.program().display().to_string();
         let who = move |_: u16| Some(if stopped.exists() { pinned.clone() } else { program.clone() });
@@ -4420,7 +4638,7 @@ mod tests {
         let bin = install_path(&env).unwrap();
         let run = run_folder(&env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
-        let launch = bin.with_file_name("launch");
+        let launch = launch_for(&bin);
         let root = home.path().join("root");
         let config = root.join(".cargo").join("config.toml");
         std::fs::create_dir_all(config.parent().unwrap()).unwrap();

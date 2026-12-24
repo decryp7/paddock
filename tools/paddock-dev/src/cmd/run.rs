@@ -26,7 +26,7 @@ pub(super) fn line(typed: &[String]) -> Flow {
     let env = crate::process_env::vars().collect();
     let cwd = std::env::current_dir().unwrap_or_default();
     // A step that this tool started itself has asked already (`run_step::run`).
-    let asked = paddock_run::runner::held_value(&paddock_run::boot::env_get).is_some();
+    let asked = paddock_run::runner::part_of(&paddock_run::boot::env_get).is_some();
     if let Some(root) = (!asked).then(|| crate::run_step::top(&cwd)).flatten() {
         let _ = crate::disk::self_clean::on_heavy_step(&root, &env);
         let _ = crate::env_health::on_heavy_step(&root, &env);

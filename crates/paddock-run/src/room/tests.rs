@@ -155,6 +155,31 @@ fn others_and_work_that_goes_first() {
     assert_eq!((room.late, room.waited.as_secs()), (Some(Why::Behind), 600));
 }
 
+/// Somebody sets the clock of the machine while a step waits: that makes the longest wait neither longer nor shorter.
+#[test]
+fn a_wait_is_not_measured_by_the_time_of_day() {
+    for to in [1, 9_000_000] {
+        let machine = Machine(Mutex::new(vec![(Some(0.0), None)]));
+        let clock = FakeClock::at_secs(1_000_000);
+        let set = Cell::new(false);
+        let world = World {
+            load: &machine,
+            clock: &clock,
+            line: &Others::default(),
+            need: &|| 8 * GB,
+            first: false,
+            stopped: &|| false,
+            say: &|_| {
+                if !set.replace(true) {
+                    clock.set_secs(to);
+                }
+            },
+        };
+        let secs = wait(&world, &Limits::default()).waited.as_secs();
+        assert!((600..=604).contains(&secs), "set to {to}: {secs} s");
+    }
+}
+
 #[test]
 fn a_waiter_that_is_told_to_stop_stops() {
     let (machine, clock) = (

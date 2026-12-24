@@ -1,4 +1,5 @@
 //! The judge may end a program only when its proofs stand in the benchmarks (ADR 0131): the setting alone switches nothing on.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_dev::run_settings::{JudgeMode, RUNS, Settings};
 use std::path::Path;
@@ -13,7 +14,10 @@ fn missing(benchmarks: &str) -> Vec<&'static str> {
     let measured = |proof: &&str| {
         table.lines().any(|line| {
             let mut cells = line.trim().trim_matches('|').split('|').map(str::trim);
-            cells.next() == Some(proof) && cells.next().is_some_and(|v| v.contains(|c: char| c.is_ascii_digit()) && !v.contains("not measured"))
+            cells.next() == Some(proof)
+                && cells
+                    .next()
+                    .is_some_and(|v| v.contains(|c: char| c.is_ascii_digit()) && !v.contains("not measured"))
         })
     };
     PROOFS.into_iter().filter(|p| !measured(p)).collect()
@@ -37,7 +41,10 @@ fn tree_the_judge_ends_nothing_before_its_proofs_are_written_down() {
     let benchmarks = read("docs/benchmarks.md");
     let mode = Settings::parse(&read(RUNS)).unwrap().judge;
     assert_eq!(refused(mode, &benchmarks), None);
-    assert!(!missing(&benchmarks).contains(&"Replay"), "the table is not found: this test would see nothing");
+    assert!(
+        !missing(&benchmarks).contains(&"Replay"),
+        "the table is not found: this test would see nothing"
+    );
 }
 
 /// One proof less, and the mode is refused with its name.
@@ -45,7 +52,10 @@ fn tree_the_judge_ends_nothing_before_its_proofs_are_written_down() {
 fn each_proof_is_needed() {
     let table = |without: &str| {
         let row = |p: &&str| format!("| {p} | {} |\n", if *p == without { "not measured" } else { "3 runs, 0 ended" });
-        format!("# B\n{TABLE}\n| Proof | Measured |\n|---|---|\n{}\n## Next\n| T4 | 1 |\n", PROOFS.iter().map(row).collect::<String>())
+        format!(
+            "# B\n{TABLE}\n| Proof | Measured |\n|---|---|\n{}\n## Next\n| T4 | 1 |\n",
+            PROOFS.iter().map(row).collect::<String>()
+        )
     };
     assert_eq!(refused(JudgeMode::End, &table("")), None);
     for proof in PROOFS {

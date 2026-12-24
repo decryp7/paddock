@@ -6,7 +6,7 @@
 //!   the held handles. A test's `Reaper`, the job ledger and the slot holder implement it.
 //! - [`Unit`]: what an owner knows about its processes, held by identity ([`ProcessId`]: pid plus start time, rule 53): the roots
 //!   it started, the descendants it saw, the groups it made by their leader's identity, a marker its children carry in their
-//!   environment, folders it made, when it began, and identities it must spare.
+//!   environment, folders it made, and when it began.
 //! - [`members`]: the pure rule over one read of the process table ([`Seen`] rows). It reads no process and signals none.
 //!
 //! A process is a member only if it started at or after the unit began (except roots and descendants the owner saw itself), runs
@@ -79,7 +79,6 @@ pub struct Unit {
     roots: Vec<ProcessId>,
     below: BTreeSet<ProcessId>,
     groups: BTreeSet<ProcessId>,
-    spared: BTreeSet<ProcessId>,
     marker: Option<(String, String)>,
     folders: Vec<String>,
 }
@@ -94,7 +93,6 @@ impl Unit {
             roots: Vec::new(),
             below: BTreeSet::new(),
             groups: BTreeSet::new(),
-            spared: BTreeSet::new(),
             marker: None,
             folders: Vec::new(),
         }
@@ -125,11 +123,6 @@ impl Unit {
     /// Sets the `NAME=value` the unit's children carry in their environment.
     pub fn set_marker(&mut self, name: &str, value: &str) {
         self.marker = Some((name.to_owned(), value.to_owned()));
-    }
-
-    /// Never a member, whatever it carries (a slot holder that leaves its group by design).
-    pub fn spare(&mut self, id: ProcessId) {
-        self.spared.insert(id);
     }
 
     /// When the unit began: only a process that started at or after it can be a member.
@@ -178,7 +171,7 @@ pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
     let mut out = Vec::new();
     for row in table
         .iter()
-        .filter(|r| !r.zombie && r.id.pid() != unit.owner && !unit.spared.contains(&r.id))
+        .filter(|r| !r.zombie && r.id.pid() != unit.owner)
     {
         let since = row.id.started() >= unit.since;
         let ours = row.same_user || cfg!(windows);

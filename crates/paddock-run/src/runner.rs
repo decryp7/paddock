@@ -6,15 +6,18 @@ use crate::capture::{self, RunLog};
 use crate::exit;
 use crate::launch::{self, By, NotRun, Own, Started, Step, Still, Target};
 use crate::log::Field;
-use crate::programs::Title;
+use crate::programs::{Span, Title};
 use crate::room::{self, Admission, Asks};
 use crate::running::RunMark;
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
+#[cfg(any(not(unix), test))]
+pub(crate) use log::CLEANER;
 pub(crate) use log::LOCAL_CMD;
+pub(crate) use log::clean_run_logs;
 use log::{Passed, not_recorded, open_run_log, record, safe_tail};
-use paddock_proc::{command, lower_priority};
+use paddock_proc::{ProcessId, command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -39,30 +42,35 @@ pub struct RunOpts {
 /// A stop request (SIGINT/SIGTERM): the exit code to leave with, or None.
 pub type Stop<'a> = &'a (dyn Fn() -> Option<i32> + Sync);
 
-/// The variable `run` hands the command it runs: `<run id>:<pid>` of the run. A `run` that inherits it from a live one is a part of
-/// that step (`run -- ./dev gen check`).
+/// The variable `run` hands the command it runs: `<run id>:<pid>-<start>`, the run and the process that holds it. A `run` that inherits it
+/// from a live one is a part of that step (`run -- ./dev gen check`).
 pub const HELD_VAR: &str = "DEVKIT_RUN_HELD";
-/// Its name in a run of an older tree.
-const HELD_BEFORE: &str = "THROTTLE_HELD";
+/// Its name in a run of an older tree, which wrote no start.
+pub const HELD_BEFORE: &str = "THROTTLE_HELD";
 
-/// The step that the environment `get` says this process is a part of, whichever tree's run says so.
-pub fn held_value(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    get(HELD_VAR).or_else(|| get(HELD_BEFORE))
+/// The mark of a step of this process, for [`HELD_VAR`]. `None` where the system does not say when this process started: a mark without
+/// that is not believed, so what the step starts is a step of its own.
+pub(crate) fn mark(run_id: &str) -> Option<String> {
+    let me = ProcessId::of(std::process::id())?;
+    Some(format!("{run_id}:{}", Span::program(me).as_str()))
 }
 
-/// The run a `DEVKIT_RUN_HELD` value names, when that process is still alive: `Some(text)` for a part of that step, `None` for a step of its
-/// own (no marker, a malformed one, or a run that is gone: a marker left in a shell that outlived its run).
-pub fn held_by(h: &Session, value: Option<&str>) -> Option<String> {
-    held_by_procs(h.procs.as_ref(), value)
-}
-
-/// [`held_by`] over a process table alone: for a caller that decides before it has a [`Session`] (the shim's nested pass-through).
-pub fn held_by_procs(procs: &dyn crate::procs::Procs, value: Option<&str>) -> Option<String> {
-    let v = value?.trim();
-    let (_, pid) = v.rsplit_once(':')?;
-    let pid: u32 = pid.parse().ok()?;
-    (!crate::procs::is_gone(procs, pid, crate::procs::RecordedStart::Unknown))
-        .then(|| v.to_string())
+/// The step that the environment `get` says this process is a part of, whichever tree's run says so. `None` for a step of its own: no mark,
+/// one that cannot be read, or one of a run that is gone, also when its pid belongs to another program by now (a mark left in a shell that
+/// outlived its run; rule 53).
+pub fn part_of(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let holder = |mark: &str| Some(mark.trim().rsplit_once(':')?.1.to_string());
+    let ours = get(HELD_VAR).filter(|mark| {
+        let id = holder(mark).and_then(|h| Span::read(&h)?.process());
+        id.is_some_and(ProcessId::may_be_alive)
+    });
+    ours.or_else(|| {
+        get(HELD_BEFORE).filter(|mark| {
+            let pid = holder(mark).and_then(|h| h.parse().ok());
+            // conformance: pid-liveness — an older tree's mark names no start; whoever has the pid counts as its run
+            pid.is_some_and(|pid: u32| paddock_proc::presence(pid).may_be_alive())
+        })
+    })
 }
 
 /// A run that is a part of the step `outer` ([`HELD_VAR`]): the same limits and stop handling as a run of its own, and its exit code is
@@ -92,8 +100,8 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    // It belongs to a step that has waited, or that did not have to.
-    let room = Admission::of(None, &asks(args, &opts), &|| false);
+    // To be part of a step says nothing about the wait: the step hands that on by itself, and one that needed none leaves it to what it starts.
+    let room = Admission::of(Some(h), &asks(args, &opts), &|| stop().is_some());
     let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), &room);
     close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
     let code = ended.code();
@@ -568,7 +576,10 @@ fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) 
     cmd.env(crate::programs::RUN_ID_VAR, h.log.run_id());
     // A `run` of this command is a part of this step (run_nested); a nested run passes on the marker it was given.
     if !nested {
-        cmd.env(HELD_VAR, format!("{}:{}", h.log.run_id(), h.pid));
+        match mark(h.log.run_id()) {
+            Some(mark) => cmd.env(HELD_VAR, mark),
+            None => cmd.env_remove(HELD_VAR),
+        };
     }
     // No thread or job number is set for the step here (user decisions 605 to 607, 613, 652; one that waited too long has one): every tool uses its own default, the operating
     // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
@@ -584,36 +595,24 @@ fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) 
     }
 }
 
-/// The caller's stop as the launcher asks for it: the signal, once, and every `further` one, which the launcher takes for a second stop or
-/// for the first one again. `heard` is told the code of the first.
-pub(crate) fn each_once<'a>(
-    stop: Stop<'a>,
-    further: impl Fn() -> bool + 'a,
-    mut heard: impl FnMut(i32) + 'a,
-) -> impl FnMut() -> Option<i32> + 'a {
+/// The caller's stop as the launcher asks for it: the signal, once, and every further one, which the launcher takes for a second stop or for
+/// the first one again.
+fn signals<'a>(h: &'a Session, stop: Stop<'a>) -> impl FnMut() -> Option<i32> + 'a {
     let mut told = false;
     move || {
         let code = stop()?;
         // Looked at from the first time on, so that "a further signal" is one after the signal that asked for the stop.
-        let further = further();
+        let further = (h.signalled)();
         if std::mem::replace(&mut told, true) {
             return further.then_some(code - exit::SIGNAL);
         }
-        heard(code);
-        Some(code - exit::SIGNAL)
-    }
-}
-
-/// [`each_once`] of the run `h`, which logs the first.
-fn signals<'a>(h: &'a Session, stop: Stop<'a>) -> impl FnMut() -> Option<i32> + 'a {
-    let heard = |code| {
         h.log.warn(
             "run.run",
             "stop requested: ending the command and everything it started",
             &[("ExitCode", Field::from(code))],
         );
-    };
-    each_once(stop, || (h.signalled)(), heard)
+        Some(code - exit::SIGNAL)
+    }
 }
 
 /// Starts the command through the launcher and waits for it.
@@ -650,7 +649,7 @@ fn exec(
     let program = h.own(&args.raw()[0]).to_string();
     let log = Arc::clone(&h.log);
     let step = Step {
-        target: Some(Arc::clone(&target) as Arc<dyn Target>),
+        target: Arc::clone(&target) as Arc<dyn Target>,
         limit: opts.run_max,
         // Always read: with a limit it ends a hung command, without one it only tells the longest time (decision 411).
         still: opts.stall.map_or(Still::Measured, Still::Ends),
@@ -764,10 +763,8 @@ mod tests {
         let h = Session::new(
             cfg,
             Arc::clone(&clock),
-            Arc::new(OsProcs),
             Arc::new(crate::machine::FakeLoad::new(1.0)),
             Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
-            std::process::id(),
             Arc::new(|_: &str| {}),
         );
         assert_eq!(run(&h, request(), &args, RunOpts::default(), &|| None), 0);
@@ -785,7 +782,6 @@ mod tests {
         );
     }
 
-    use crate::procs::OsProcs;
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
@@ -828,10 +824,8 @@ mod tests {
         let h = Session::new(
             cfg,
             Arc::clone(&clock),
-            Arc::new(OsProcs),
             Arc::new(crate::machine::FakeLoad::new(1.0)),
             Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
-            std::process::id(),
             Arc::new(move |m: &str| kept.lock().unwrap().push(m.into())),
         );
         let path = dir.path().join("20261223T000000.000Z-sh.log");
@@ -1087,10 +1081,8 @@ mod tests {
         let h = Session::new(
             h.cfg,
             h.clock,
-            h.procs,
             h.load,
             h.log,
-            h.pid,
             Arc::new(move |m: &str| kept.lock().unwrap().push(m.into())),
         );
         (h.say)(&format!("cannot open /x/{value}"));
