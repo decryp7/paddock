@@ -236,6 +236,23 @@ fn a_step_without_a_first_line_shows_no_command() {
     assert!(!shown(&mut f));
 }
 
+/// Many scripts begin with a comment or with `set`: the command is the first line that does something.
+#[test]
+fn the_command_shown_is_no_comment_and_no_setting_of_the_shell() {
+    let mut f = red_run();
+    let script = [
+        "::group::Run # Why this step is here.",
+        "2026-12-23T10:00:55.1000000Z # Why this step is here.",
+        "2026-12-23T10:00:55.2000000Z set -euo pipefail",
+        "2026-12-23T10:00:55.3000000Z cargo build --locked",
+        "2026-12-23T10:00:55.4000000Z shell: bash {0}",
+    ]
+    .join("\n");
+    f.log(1, &RED_LOG.replace("::group::Run cargo build --locked", &script));
+    let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
+    assert!(text.contains("its command: cargo build --locked"), "{text}");
+}
+
 #[test]
 fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
     let mut f = red_run();
@@ -491,7 +508,11 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
         &step_span(),
     );
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-    std::fs::write(own, "{\"Event\":\"command\",\"Command\":\"cargo test\",\"Again\":\"cargo test\",\"Folder\":\"/w/it's\"}\n").unwrap();
+    std::fs::write(
+        own,
+        "{\"Event\":\"command\",\"Command\":\"cargo test\",\"Again\":\"cargo test\",\"Folder\":\"/w/it's\"}\n",
+    )
+    .unwrap();
     let around = Landing {
         events: &events,
         runs: runs.path(),

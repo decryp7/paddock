@@ -407,11 +407,23 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     Ok((value, text.join("\n")))
 }
 
-/// The command of a step as its job's log shows it: `::group::Run <the first line of its script>`.
+/// The command of a step as its job's log shows it: `::group::Run <the first line of its script>`, then the script. A comment and a `set` of
+/// the shell's options say nothing of what ran, and are passed over.
 fn command_of(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
-    let first = lines.iter().find_map(|l| l.trim_start().strip_prefix("::group::Run "))?;
-    Some(first.trim().to_string()).filter(|c| !c.is_empty())
+    let at = lines.iter().position(|l| l.trim_start().starts_with("::group::Run "))?;
+    let first = lines[at].trim_start().strip_prefix("::group::Run ")?;
+    // The script ends where the runner names its shell; without that line, what follows is not known to be script.
+    let after = &lines[at + 1..];
+    let script = after
+        .iter()
+        .position(|l| l.starts_with("shell: "))
+        .map_or(&after[..0], |end| &after[..end]);
+    std::iter::once(first)
+        .chain(script.iter().map(String::as_str))
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("set -"))
+        .map(String::from)
 }
 
 /// Of each red job whether an earlier run failed the same way, in one line.
