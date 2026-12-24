@@ -4,7 +4,7 @@
 //! steps with the job's own list of them.
 
 use super::{
-    End, Event, Fact, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, file_of, span_of,
+    End, Event, Fact, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, span_of,
 };
 use paddock_proc::ProcessId;
 use std::collections::BTreeMap;
