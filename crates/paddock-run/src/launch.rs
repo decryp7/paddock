@@ -46,8 +46,8 @@ use machine::Machine;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
 use paddock_proc::{
-    FailedStart, Looker, ProcessId, RunState, Supervised, TreeRow, TreeTotals, kill_tree, pass_on,
-    program_name, run_state, tree_progress,
+    FailedStart, Leftover, Looker, ProcessId, RunState, Supervised, TreeRow, TreeTotals, kill_tree,
+    pass_on, program_name, run_state, tree_progress,
 };
 use record::Writer;
 use std::io::Read;
@@ -363,6 +363,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let peak = watched.as_ref().and_then(|w| w.peak);
     let mut left: Vec<ProcessId> = Vec::new();
     let mut names = None;
+    let mut leftover = Leftover::Nobody;
     let status = if peeked.is_none() {
         // The launcher's own part failed; the step did not. Wait for it as a shell would.
         child.wait()
@@ -379,11 +380,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         if well {
             child.let_go();
         } else {
-            child.kill();
-            // One that left the step's group is ended by itself.
-            for id in left.iter().filter(|id| id.confirmed_running()) {
-                kill_tree(*id);
-            }
+            leftover = end_all(&mut child, &left);
         }
         peeked
     };
@@ -401,8 +398,13 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     if let Some(names) = names {
         tell(&names);
     }
+    if let Some(told) = told_of(&leftover) {
+        tell(&told);
+    }
     if let Some(eyes) = eyes {
         facts.extend(Service::waited_for(LOG, target.held(), AnswerWord::Ok).map(Fact::Service));
+        let (fact, still) = recorded_of(leftover);
+        facts.extend(fact);
         let end = Finish {
             end: end_of(status, by, took),
             left,
@@ -411,6 +413,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                 (false, By::Itself) => Outcome::SteppedDown,
                 (false, _) => Outcome::Cancelled,
             },
+            still,
             totals: watched.and_then(|w| w.totals),
             facts,
         };
@@ -436,6 +439,51 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
 
 /// The service a step waited for while its log's disk was behind.
 const LOG: &str = "run-log";
+
+/// Ends the step's tree and what it left outside of it (`left`), and says who still runs.
+fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
+    let mut leftover = child.kill();
+    // One that left the step's group is ended by itself.
+    for id in left.iter().filter(|id| id.confirmed_running()) {
+        leftover = leftover.and(kill_tree(*id).left());
+    }
+    #[cfg(test)]
+    if let Some(told) = LEFTOVER.take() {
+        return told;
+    }
+    leftover
+}
+
+/// The line for the person when a step's end did not end everybody, or may not have.
+fn told_of(leftover: &Leftover) -> Option<String> {
+    const NEXT: &str = "Look at the machine's list of programs before you start the step again";
+    match leftover {
+        Leftover::Nobody => None,
+        Leftover::Programs(ids) => {
+            let names: Vec<String> = ids.iter().map(|id| named(*id)).collect();
+            Some(format!(
+                "{} of the step's programs did not end and may still use its files: {}. {NEXT}",
+                ids.len(),
+                names.join(", ")
+            ))
+        }
+        Leftover::NotKnown(why) => Some(format!(
+            "whether a program of the step still runs is not known: {why}. {NEXT}"
+        )),
+    }
+}
+
+/// The same for the record: the fact, and whose end says that they still run.
+fn recorded_of(leftover: Leftover) -> (Option<Fact>, Vec<ProcessId>) {
+    match leftover {
+        Leftover::Nobody => (None, Vec::new()),
+        Leftover::Programs(ids) => {
+            let count = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+            (Some(Fact::Leftover(Ok(count))), ids)
+        }
+        Leftover::NotKnown(_) => (Some(Fact::Leftover(Err(Unread::Failed))), Vec::new()),
+    }
+}
 
 /// What a step left running, for one line of the log: a reader sees why a program is there, or is gone.
 fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
@@ -463,6 +511,8 @@ fn named(id: ProcessId) -> String {
 
 #[cfg(test)]
 thread_local! {
+    /// What the next [`end_all`] on this thread says: no test can make a program that the system does not end.
+    static LEFTOVER: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Each look below a stopped command that the step on this thread took: when, and whether the command had ended.
     static LOOKS: std::cell::RefCell<Vec<(Instant, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -854,6 +904,8 @@ struct Finish {
     end: End,
     left: Vec<ProcessId>,
     left_as: Outcome,
+    /// Those that were told to end and still run.
+    still: Vec<ProcessId>,
     totals: Option<TreeTotals>,
     /// What the step's caller and the launcher know of it.
     facts: Vec<Fact>,
@@ -1047,6 +1099,7 @@ impl Watcher {
         let rest = Rest {
             left: &end.left,
             outcome: end.left_as,
+            still: &end.still,
         };
         let (step, said) = tree.finish(at, output, end.totals, &end.end, &rest);
         self.write(said);

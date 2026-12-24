@@ -164,7 +164,7 @@ fn stream(
     }) {
         Ok(g) => std::sync::Arc::new(g),
         Err(e) => {
-            tool.kill();
+            tool.kill().logged(&program);
             return Err(e);
         }
     };

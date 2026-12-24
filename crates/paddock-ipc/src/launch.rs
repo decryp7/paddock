@@ -213,13 +213,13 @@ impl Child {
         while process.is_running() && end.is_some_and(|e| Instant::now() < e) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        process.kill();
+        process.kill().logged("a child process");
     }
 
     /// Ends its tree now.
     pub fn kill(&self) {
         self.peer.close();
-        lock(&self.process).kill();
+        lock(&self.process).kill().logged("a child process");
     }
 }
 

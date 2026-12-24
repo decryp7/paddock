@@ -823,7 +823,7 @@ mod tests {
             tree.as_micros() >= u128::from(later),
             "the tree includes the root"
         );
-        child.kill();
+        drop(child.kill());
         assert_eq!(os.cpu_micros(u32::MAX - 1), None, "no such process");
     }
 

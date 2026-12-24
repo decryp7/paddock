@@ -195,6 +195,7 @@ fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read
     let rest = Rest {
         left: &[],
         outcome: Outcome::Released,
+        still: &[],
     };
     let (_, said) = tree.finish(4_000_000, 0, None, &good(), &rest);
     assert!(
@@ -285,6 +286,7 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
     let rest = Rest {
         left: &[],
         outcome: Outcome::Released,
+        still: &[],
     };
     let end = End {
         left: Left::Code(0),
@@ -321,6 +323,7 @@ fn bytes_nobody_read_are_not_a_zero() {
     let rest = Rest {
         left: &[],
         outcome: Outcome::Released,
+        still: &[],
     };
     let (step, _) = tree.finish(1, 0, Some(totals), &good(), &rest);
     assert_eq!(
@@ -378,6 +381,7 @@ fn a_look_in_which_nothing_moved_is_idle_and_one_that_could_not_see_is_not() {
         let rest = Rest {
             left: &[],
             outcome: Outcome::Released,
+            still: &[],
         };
         tree.finish(9_000_000, output, None, &good(), &rest).0
     };
@@ -460,6 +464,7 @@ fn what_a_step_left_is_written_with_what_became_of_it() {
         let rest = Rest {
             left: &[seen, new],
             outcome,
+            still: &[],
         };
         let (_, said) = tree.finish(2_000_000, 0, None, &good(), &rest);
         assert_eq!(started(&said).len(), 3);
@@ -477,6 +482,94 @@ fn what_a_step_left_is_written_with_what_became_of_it() {
             assert!(end.outcome.fits(end.left));
         }
     }
+}
+
+/// A program that was told to end and still runs is not written as ended, also when only the end itself found it.
+#[test]
+fn a_program_that_did_not_end_is_written_as_still_running() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, ends, stays, late) = (id(1, 1), id(2, 2), id(3, 3), id(4, 4));
+    let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+    look(&mut tree, 1, &[row(root, None, 1, Some(0), 0)], 0);
+    let rest = Rest {
+        left: &[ends, stays],
+        outcome: Outcome::SteppedDown,
+        still: &[stays, late],
+    };
+    let (_, said) = tree.finish(2_000_000, 0, None, &good(), &rest);
+    let said: Vec<_> = ended(&said)
+        .into_iter()
+        .map(|(span, end)| {
+            assert!(end.outcome.fits(end.left));
+            (span.to_string(), end.outcome, end.left)
+        })
+        .collect();
+    let still = Left::Unread(Unread::StillRunning);
+    assert_eq!(
+        said,
+        [
+            (
+                "2-2".into(),
+                Outcome::SteppedDown,
+                Left::Unread(Unread::NotOffered)
+            ),
+            ("3-3".into(), Outcome::NotEnded, still),
+            ("4-4".into(), Outcome::NotEnded, still),
+        ]
+    );
+}
+
+/// The end of a step tells the person and the record who still runs, or that nobody knows; when nobody is left it says nothing.
+#[test]
+fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
+    let mut helper = Supervised::spawn(me("sleep")).unwrap();
+    let id = helper.process().unwrap();
+    for (answer, line, fact) in [
+        (Leftover::Nobody, None, None),
+        (
+            Leftover::Programs(vec![id]),
+            Some(format!("({}). Look at the machine's list", id.pid())),
+            Some(Ok(1)),
+        ),
+        (
+            Leftover::NotKnown("no answer".into()),
+            Some("is not known: no answer. Look at the machine's list".into()),
+            Some(Err(Unread::Failed)),
+        ),
+    ] {
+        LEFTOVER.set(Some(answer.clone()));
+        let target = Arc::new(Errors::default());
+        let (ended, r) = launched_to(target.clone(), "sleep", None, true);
+        assert_eq!(ended.by, By::Stop(15));
+        assert!(LEFTOVER.take().is_none(), "the step's end asked");
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        let told = said
+            .lines()
+            .filter(|l| l.contains("Look at the machine's list"));
+        assert_eq!(
+            told.count(),
+            usize::from(line.is_some()),
+            "{answer:?}: {said}"
+        );
+        if let Some(line) = &line {
+            assert!(said.contains(line.as_str()), "{said}");
+        }
+        let facts: Vec<_> = r
+            .lines
+            .iter()
+            .filter_map(|l| match &l.event {
+                Event::Fact(Fact::Leftover(n)) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(facts, Vec::from_iter(fact), "{answer:?}");
+        let still = programs_of(&r)
+            .into_iter()
+            .any(|(p, end)| p == id && end.outcome == Outcome::NotEnded);
+        assert_eq!(still, answer == Leftover::Programs(vec![id]));
+    }
+    assert_eq!(helper.kill(), Leftover::Nobody);
 }
 
 fn a_line(trace: &str, event: Event) -> Line {
@@ -877,10 +970,38 @@ fn a_killed_test_leaves_no_program_behind() {
 /// How long a program lives that stands for one that does not end: longer than any wait for its end, or its natural end would pass for ours.
 const SLEEPER: Duration = paddock_testkit::HANG_GUARD.saturating_mul(2);
 
+/// A target that keeps the step's errors and the launcher's own lines.
+#[derive(Default)]
+struct Errors(std::sync::Mutex<Vec<u8>>);
+
+impl Target for Errors {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap().extend_from_slice(piece);
+        Ok(())
+    }
+    fn one_place(&self) -> bool {
+        false
+    }
+}
+
 /// Runs the child in `what`, told to stop as soon as it runs when `stopped`, and gives its record.
 fn launched(what: &str, limit: Option<Duration>, stopped: bool) -> (Ended, StepRecord) {
+    launched_to(Arc::new(Own), what, limit, stopped)
+}
+
+/// [`launched`], with its output for `target`.
+fn launched_to(
+    target: Arc<dyn Target>,
+    what: &str,
+    limit: Option<Duration>,
+    stopped: bool,
+) -> (Ended, StepRecord) {
     let dir = tempfile::tempdir().unwrap();
     let step = Step {
+        target,
         limit,
         ..Step::new(me(what), "cc", title("build"), Work::Test)
     };
@@ -1720,22 +1841,8 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
 #[cfg(unix)]
 #[test]
 fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
-    #[derive(Default)]
-    struct Said(std::sync::Mutex<Vec<u8>>);
-    impl Target for Said {
-        fn out(&self, _: &[u8]) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn err(&self, piece: &[u8]) -> std::io::Result<()> {
-            self.0.lock().unwrap().extend_from_slice(piece);
-            Ok(())
-        }
-        fn one_place(&self) -> bool {
-            false
-        }
-    }
     let dir = tempfile::tempdir().unwrap();
-    let said = Arc::new(Said::default());
+    let said = Arc::new(Errors::default());
     let target: Arc<dyn Target> = said.clone();
     let (output, _ends) = Output::start(&target).unwrap();
     let record = Record {

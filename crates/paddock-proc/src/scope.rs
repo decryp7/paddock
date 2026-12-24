@@ -614,7 +614,7 @@ impl Scope {
                     None => HowEnded::Ended,
                 });
             }
-            child.kill_on(os);
+            child.kill_on(os).logged(&slot.program);
         }
         slots
             .iter()
@@ -810,7 +810,7 @@ impl Owned for Held {
                     let how = child
                         .exit_status()
                         .map_or(HowEnded::Ended, |st| HowEnded::Exited(Some(st)));
-                    child.kill();
+                    child.kill().logged(&s.program);
                     s.how = Some(how);
                     how
                 })
