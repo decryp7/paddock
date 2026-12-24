@@ -124,7 +124,8 @@ fn subject(class: &'static str) -> Subject {
             let dir = recorded(&fx, &rel, "x");
             std::fs::remove_file(record::path_of(&dir)).unwrap();
             std::fs::create_dir(dir.join("crates")).unwrap();
-            std::fs::write(dir.join("crates/CACHEDIR.TAG"), "Signature").unwrap();
+            let mark = if class == "orphan" { "CACHEDIR.TAG" } else { "crates/CACHEDIR.TAG" };
+            std::fs::write(dir.join(mark), "Signature").unwrap();
             age_tree(&dir, long_ago());
             (dir, vec![fx.root.clone()])
         }
@@ -834,10 +835,11 @@ fn a_folder_without_a_record_is_asked_its_own_row() {
         (
             "ours: a marker",
             |s| {
-                std::fs::remove_file(s.path.join("crates/CACHEDIR.TAG")).unwrap();
+                let gone = ["CACHEDIR.TAG", "crates/CACHEDIR.TAG"].map(|m| std::fs::remove_file(s.path.join(m)).is_ok());
+                assert!(gone.contains(&true));
                 age_tree(&s.path, long_ago());
             },
-            "no cargo or node",
+            "it has no cargo",
         ),
         ("ours: a repository", |s| only_copy(&s.fx, &s.path), "git repository"),
         (

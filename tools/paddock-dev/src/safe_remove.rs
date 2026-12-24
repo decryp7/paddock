@@ -1701,7 +1701,7 @@ mod partly_removed {
         ] {
             let d = tempfile::tempdir().unwrap();
             let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
-            let dir = root.join("orphan");
+            let dir = root.join("gen-check/gone-1a2b3c4d");
             let roots = std::slice::from_ref(&root);
             for f in [mark, "locked/held", "crates/debug/lib", "other/free"] {
                 std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
@@ -1733,9 +1733,9 @@ mod partly_removed {
             }
             // The folder itself denied: what was taken comes back.
             locked(0o700);
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+            std::fs::set_permissions(dir.parent().unwrap(), std::fs::Permissions::from_mode(0o500)).unwrap();
             let got = ask(8);
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(dir.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(matches!(got, Err(Refusal::Partly(_))), "{mark}: {got:?}");
             assert_eq!(crate::disk::orphan::ours(&dir, roots, None), Ok(()), "{mark}: found again");
             assert!(ask(1).is_err_and(|e| e.to_string().contains("in the last 7 days")), "{mark}");

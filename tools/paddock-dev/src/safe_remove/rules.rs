@@ -11,7 +11,7 @@
 //! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
 //! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | 7 days, none once it is merged or its landing or agent names it; a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
 //! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
-//! | orphan build folder | no owner record, cargo or node markers, no repository itself; directly under a root and not kept on purpose, or named by its worktree's key | 7 days | | current folder, open file | nothing unsaved |
+//! | orphan build folder | no owner record, no repository itself; directly under a root with cargo's mark at its top and not kept on purpose, or named by a worktree's key with a cargo or node mark in it or one folder down | 7 days | | current folder, open file | nothing unsaved |
 //! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
 
 use super::{Reason, WALK_ENTRIES, WALK_LIMIT};

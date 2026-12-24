@@ -344,7 +344,7 @@ key = "none (that is why it is an orphan)"
 lock = "none: removed only after the orphan row of `safe_remove/rules.rs` is asked afresh right before (7 days at any depth, no current folder or open file of a process, no unsaved git work inside)"
 owner = "./dev disk clean (user decision 168, 2026-11-29), started by the machine itself: the first heavy `./dev` step of a process starts it detached when the last clean is 7+ days old or the dev disk is above 70% (disk/self_clean.rs; user decision 2026-11-29, ER-62: no CI job and no machine path in CI)"
 cap = "the disk stays under 70% used (ER-24); `disk clean --apply` says so and names the next step when it does not"
-eviction = "an unrecorded direct child of a root, or of its gen-check with the name of a worktree's key, with cargo or node markers (.rustc_info.json, CACHEDIR.TAG, node_modules), nothing written in it for 7 days and not open in any process; never git repositories or worktrees, CI slots, runners, sccache, VMs, Docker or the caches in this register (disk/orphan.rs PROTECTED); not measured (lsof unreadable) keeps it; a folder named by a worktree's key is asked the same row when that worktree goes"
+eviction = "an unrecorded direct child of a root, or of its gen-check with the name of a worktree's key, with cargo's mark at its top (.rustc_info.json, CACHEDIR.TAG; under a worktree's key also one folder down, when only folders lie at the top), nothing written in it for 7 days and not open in any process; never git repositories or worktrees, CI slots, runners, sccache, VMs, Docker or the caches in this register (disk/orphan.rs PROTECTED); not measured (lsof unreadable) keeps it; a folder named by a worktree's key is asked the same row when that worktree goes"
 sites = []
 
 [[entry]]
