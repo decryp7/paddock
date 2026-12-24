@@ -534,6 +534,8 @@ pub struct RunReport {
     /// The tests the results file of the run (nextest's JUnit in [`ARTIFACT`], never the log text) shows ran, as `<binary id> <test>`;
     /// the reason when the file could not be read.
     pub ran: Result<Vec<String>, String>,
+    /// What the proof step of a rehearsal printed, `None` when the job log does not hold it.
+    pub release_path: Option<String>,
     /// The verdict.
     pub verdict: Verdict,
 }
@@ -664,6 +666,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has not finished".to_string()),
             differences: Vec::new(),
             ran: Err("the run has not finished".to_string()),
+            release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has not finished ({})", info.status)),
         });
     }
@@ -688,6 +691,7 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
             counts: Counts::Log("the run has no job that ran".to_string()),
             differences: Vec::new(),
             ran: Err("the run has no job that ran".to_string()),
+            release_path: None,
             verdict: Verdict::NotMeasured(format!("run {run} has no job that ran (conclusion {:?})", info.conclusion)),
         });
     };
@@ -746,8 +750,31 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         counts,
         differences,
         ran,
+        release_path: log.as_deref().and_then(release_path),
         verdict,
     })
+}
+
+/// What the step `The release path was taken` of run-test.yml printed. The runner writes the step's own text into the log too (`echo "::notice::...`),
+/// and a test's output is indented: only a line that starts with the notice is the proof.
+fn release_path(log: &str) -> Option<String> {
+    let of = |raw: &str| {
+        plain(raw)
+            .strip_prefix("::notice::release path taken on ")
+            .map(|t| t.trim_end().to_string())
+    };
+    log.lines().find_map(of)
+}
+
+/// [`read`] for a rehearsal of the release path: without its proof in the log a green run is not measured (ER-33).
+pub fn read_rehearsal(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, String> {
+    let mut report = read(client, run, asked)?;
+    if report.verdict == Verdict::Green && report.release_path.is_none() {
+        let why =
+            "the tests passed, but the log has no line \"release path taken on\", so nothing shows that the job took the path of a release";
+        report.verdict = Verdict::NotMeasured(why.to_string());
+    }
+    Ok(report)
 }
 
 /// `<binary id>@stress-<n> <test>` as a `--stress-count` run may write the class of a test: the name without the stress suffix, which is
@@ -843,6 +870,9 @@ impl RunReport {
             )),
             None => t.push_str(&format!("iterations: no summary in the log (asked {})\n", self.asked)),
         }
+        if let Some(p) = &self.release_path {
+            t.push_str(&format!("release path taken on {p}\n"));
+        }
         if let Some(e) = &self.job_error {
             t.push_str(&format!("job failed: {e}\n"));
         }
@@ -883,6 +913,7 @@ impl RunReport {
             "job_error": self.job_error,
             "asked": self.asked,
             "head": self.head,
+            "release_path": self.release_path,
             "tests": tests,
             "counts": match &self.counts { Counts::Results => json!("results"), Counts::Log(why) => json!({"log": why}) },
             "count_differences": self.differences,
@@ -1034,6 +1065,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
                 .with_hint(format!("Wait on it with `./dev wait --ci-run {run} --max <duration>`.")));
         }
     }
+    let read = if req.rehearsal { read_rehearsal } else { read };
     let report = read(&mut Client::new(&mut http, &a.server, &a.repo, &token), run, req.stress).map_err(|e| {
         end("not measured");
         CliError::failure(format!("run {run} could not be read: {e}.")).with_hint("Check the network, then read the run on the server.")

@@ -417,6 +417,38 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
     assert!(r.text().contains("artifact run-test-results is missing"), "{}", r.text());
 }
 
+/// A rehearsal is green only with its proof in the log. The log also holds the step's own text, and a test may print the words (ER-33).
+#[test]
+fn a_rehearsal_without_the_notice_of_its_proof_is_not_measured() {
+    let text = "2026-12-24T13:39:39.62Z echo \"::notice::release path taken on $RUNNER_OS: ./dev is $tool\"\n";
+    let notice = "2026-12-24T13:39:39.63Z ::notice::release path taken on macOS: ./dev is /t/bin-source/ab/paddock-dev\n";
+    let printed_by_a_test = format!("    {}", &notice[25..]);
+    let rehearsed = |log: &str| {
+        let mut f = served(log, "success", false);
+        read_rehearsal(&mut client(&mut f), 7, 2).unwrap()
+    };
+    let proven = rehearsed(&format!("{text}{notice}{GREEN}"));
+    assert_eq!(proven.verdict, Verdict::Green);
+    assert!(
+        proven.text().contains("release path taken on macOS: ./dev is /t/bin-source"),
+        "{}",
+        proven.text()
+    );
+    for log in [GREEN.to_string(), format!("{text}{GREEN}"), format!("{GREEN}{printed_by_a_test}")] {
+        let r = rehearsed(&log);
+        assert!(
+            matches!(&r.verdict, Verdict::NotMeasured(w) if w.contains("release path")),
+            "{:?}\n{log}",
+            r.verdict
+        );
+    }
+    // A failed test stays red, and an ordinary run needs no proof.
+    let mut f = served(RED, "failure", false);
+    assert_eq!(read_rehearsal(&mut client(&mut f), 7, 3).unwrap().verdict, Verdict::Red);
+    let mut f = served(GREEN, "success", false);
+    assert_eq!(read(&mut client(&mut f), 7, 2).unwrap().verdict, Verdict::Green);
+}
+
 /// A test that prints a lot fills the job log, which the server cuts off before nextest's summary (runs 11869 and 11870). The results
 /// file still has every case of every iteration.
 #[test]

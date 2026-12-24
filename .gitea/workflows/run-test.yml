@@ -183,7 +183,7 @@ jobs:
             case "$SCCACHE_DIR" in "$RUNNER_TEMP"/*) ;; *) bad "the compile cache is $SCCACHE_DIR, not a folder of this job";; esac
             [ -z "${PADDOCK_CI_LANE_ROOT:-}" ] || bad "the job took a lane of the shared mount ($PADDOCK_CI_LANE_ROOT)"
           fi
-          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the compile cache is $SCCACHE_DIR"
+          echo "::notice::release path taken on $RUNNER_OS: ./dev is $tool, the compile cache is $SCCACHE_DIR${PADDOCK_CI_SLOT:+, kept by slot $PADDOCK_CI_SLOT for every job}"
 
       # success(): never after a failed input check (a bad workspace must not reach working-directory).
       - name: Tests (stress)

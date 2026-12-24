@@ -4,6 +4,7 @@
 //! matching (ER-42).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::ci_runs::run_test::{ARTIFACT, INPUTS, WORKFLOW};
+use std::sync::LazyLock;
 use yaml_rust2::{Yaml, YamlLoader};
 
 fn workflow() -> String {
@@ -525,6 +526,23 @@ fn the_concurrency_group_names_the_system_and_never_cancels_a_run() {
 
 // ---- the rehearsal of the release path ----
 
+/// The secrets of the repository this job may name: the read-only download token and the compile cache's keys.
+const SECRETS: [&str; 3] = [
+    "BUILD_INPUTS_TOKEN",
+    "PADDOCK_SCCACHE_S3_ACCESS_KEY_ID",
+    "PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY",
+];
+
+/// Every use of `secrets` in `text` that is not one of [`SECRETS`] by its name: another name, `secrets['X']`, `toJSON(secrets)`, `inherit`.
+fn other_secrets(text: &str) -> Vec<String> {
+    static WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)\bsecrets\b(\.\w+)?").unwrap());
+    let name = |m: regex::Match| m.as_str().split_once('.').map(|(_, n)| n.to_string());
+    WORD.find_iter(text)
+        .filter(|m| !name(*m).is_some_and(|n| SECRETS.contains(&n.as_str())))
+        .map(|m| m.as_str().to_string())
+        .collect()
+}
+
 /// What of a rehearsal's wiring is missing in `text`; empty when all of it is there.
 fn rehearsal_problems(text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
@@ -558,15 +576,19 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
             );
         }
     }
+    let proof = steps.iter().find(|s| s["name"].as_str() == Some("The release path was taken"));
+    want(
+        proof.is_some_and(|s| {
+            s["if"].as_str() == Some("${{ success() && inputs.rehearsal == true }}") && s["continue-on-error"].is_badvalue()
+        }),
+        "the proof runs in every rehearsal",
+    );
     let mut all = Vec::new();
     strings(doc, &mut all);
+    let others: Vec<String> = all.iter().flat_map(|s| other_secrets(s)).collect();
     want(
-        !all.iter().any(|s| {
-            ["SIGNING", "RELEASE_TOKEN", "RELEASE_BOT", "UPDATER", "publish-release"]
-                .iter()
-                .any(|w| s.contains(w))
-        }),
-        "nothing that signs or publishes is named",
+        others.is_empty(),
+        &format!("only the job's three secrets are named, not {others:?}"),
     );
     p
 }
@@ -582,7 +604,32 @@ fn a_rehearsal_takes_the_release_path_with_no_credential_and_nothing_to_publish(
         ("inputs.rehearsal == true && '1' || ''", "''", "says that it is"),
         ("inputs.rehearsal != true && secrets", "secrets", "download credential"),
         ("          fresh: ", "          stale: ", "made anew"),
-        ("CARGO_TERM_COLOR: never", "K: ${{ secrets.RELEASE_TOKEN }}", "signs or publishes"),
+        (
+            "success() && inputs.rehearsal == true }}\n        env:",
+            "false }}\n        env:",
+            "the proof runs",
+        ),
+        (
+            "CARGO_TERM_COLOR: never",
+            "K: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}",
+            "DEV_TOOL_PUBLISH_TOKEN",
+        ),
+        (
+            "CARGO_TERM_COLOR: never",
+            "K: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}",
+            "DEV_TOOL_CI_PUBLISH_TOKEN",
+        ),
+        ("CARGO_TERM_COLOR: never", "K: ${{ secrets.DOCKER_PASSWORD }}", "DOCKER_PASSWORD"),
+        (
+            "CARGO_TERM_COLOR: never",
+            "K: ${{ secrets['RELEASE_TOKEN'] }}",
+            "only the job's three secrets",
+        ),
+        (
+            "CARGO_TERM_COLOR: never",
+            "K: ${{ toJSON(secrets) }}",
+            "only the job's three secrets",
+        ),
     ];
     for (from, to, want) in cases {
         let broken = real.replacen(from, to, 1);
@@ -626,6 +673,8 @@ fn the_proof_step_refuses_a_job_that_ran_as_a_branch_does() {
         ("PADDOCK_DEV", "D:\\ci\\bin-source\\ab\\paddock-dev.exe"),
     ];
     assert!(run_step(step, "unused", &windows).0, "a host's kept folder is its slot's");
+    let (ok, said) = run_step(step, "unused", &[&windows[..], &[("PADDOCK_CI_SLOT", "s1")]].concat());
+    assert!(ok && said.contains("sccache-s1, kept by slot s1 for every job"), "{said}");
     for (tool, env, want) in [
         ("/h/bin/ab/paddock-dev", with(&[]), "not one built from source"),
         (
