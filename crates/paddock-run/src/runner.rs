@@ -1213,7 +1213,7 @@ mod tests {
         let disk = std::thread::spawn(move || {
             paddock_testkit::wait::wait_until("held for longer than the limit", || {
                 // clock: data — the disk goes on once the hold has passed the limit, however long that takes
-                look.held() > stall + Duration::from_secs(1)
+                look.held() > stall + stall / 3
             });
             drop(go);
         });
