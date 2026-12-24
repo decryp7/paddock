@@ -129,6 +129,7 @@ mod safe_remove_lint;
 mod sample_repo;
 mod says_none;
 mod sccache_eviction;
+mod sccache_survives;
 mod setup;
 mod setup_rust;
 mod slots;

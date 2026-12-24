@@ -14,8 +14,8 @@ Covers 1675, 1132, 1539, 1207, 1540, 1541, 1640, 1655, 1677 (typed commands), 16
 - **Delete first, move second.** The queue has been off since decision 584. About 7,000 lines go before anything is renamed.
 - **A push check becomes a recorded run like a CI job:** each row is a step. That is most of 1684.
 - **The short wait follows 696 and 700:** wait only while the machine is really full, landing work first, no counting, the same in CI, where the runs of a landing don't wait.
-- **The register of helper programs comes before the judge.** Without it a healthy compile can look idle.
-- **One branch, one landing, everything in it** (928). The sum is **174 to 205 hours** on the list's scale, with trials and reviews; 22 to 28 of them are the shell twins of 670. The first version said 94 and had left out the register, the trials, the placing of the program, what steps 4 to 9 leave open and the twins.
+- **No list of programs to spare** (decision of 24 December 2026). The compile cache's server is started before the step, so no step's end reaches it. Whether a healthy compile can look idle is measured in T4.
+- **One branch, one landing, everything in it** (928). The sum is **161 to 191 hours** on the list's scale, with trials and reviews; 22 to 28 of them are the shell twins of 670. The first version said 94 and had left out the register, the trials, the placing of the program, what steps 4 to 9 leave open and the twins.
 
 ## 1. What exists
 
@@ -26,7 +26,7 @@ Covers 1675, 1132, 1539, 1207, 1540, 1541, 1640, 1655, 1677 (typed commands), 16
 | Step 10 | `ci.yml` names the launcher 43 times in 73 `run:` steps; most of the others are short shell. Shared actions: 62 `run:` steps, only `app-gates` uses it (7). Other workflows: `publish.yml` (3), `debrief.yml` (1) |
 | Step 11 | limits in `docs/runs.toml` (30 min step, 15 min test, 15 min processor time), `mode = "report"`. The launcher writes "no judge" on every line. `HangWatch` counts time, not looks |
 | Step 12 | `pre_push/stall.rs` (531 lines) and `history.rs` (260) still there, report-only since November (1135) |
-| Step 13 and its register | nothing; watcher design, revision 6 |
+| Step 13, the watcher | nothing; watcher design, revision 6 (its register is dropped, section 7) |
 | Step 14 | C201 reads test code only |
 | Queue | off, but complete: lock, slots, tickets, load gate, replay: 4,082 lines in ten modules, 3,009 lines of tests |
 | `paddock-shim` | 1,100 lines, installed nowhere, takes a slot from the queue that is off |
@@ -97,14 +97,14 @@ All in one branch, one landing (928). Each part is one or more commits, moves ap
 | 4 | **npm in CI in the view:** the setup step tells what the npm and Angular caches answered, `npm ci` runs as a step (1054). **And what steps 4 to 9 leave open** (second row of section 1). New fields raise the record's version once; the reader keeps version 1 for 14 days | `.gitea/actions/node-caches`, `facts.rs`, `programs.rs`, `land/events.rs`, `paddock-log`, a sample repository with its own `runs.toml` | – | 13 to 15 |
 | 5 | **The short wait,** section 5 | `wait.rs`, `machine.rs` | `review/ok-to-build.sh`, the text of 584 and the limit of two builds in AGENTS.md and docs/dev-setup.md | 8 to 9 |
 | 6 | **Typed commands,** section 6, with the four cases of section 2. The front knows no project, so `front install` writes the folders of the program that installs it (`dir`, `runs`) into its settings file; until then its records go to the per-user folder and no view shows them. *Test:* a typed command is in `./dev runs` | `front/` | – | 8 to 9 |
-| 7 | **The register of helper programs** (838, package 5 of the watcher design), section 7 | `paddock-proc` (`usage.rs`, `tree.rs`, `sys.rs`, `guardian/unix.rs`), `docs/known-helpers.toml`, its generator | – | 14 to 16 |
+| 7 | **The compile cache's server first,** section 7 | `local_sccache.rs`, `ci_setup_rust.rs`, `cmd/run.rs` | – | 1 to 2 |
 | 8 | **The judge,** section 7: counts looks, a spin in processor time; reports | `paddock-proc/hang.rs`, `launch/tree.rs` | every fixed limit of section 7; `classify` and `DEFAULT_SECS` in `quiet.rs` | 13 to 15 |
 | 9 | **The two old judges go** | – | `stall.rs`, `history.rs`, their switch, `step-history.jsonl` | 2 to 3 |
 | 10 | **The test watcher,** section 8. **Its first hour is the try on Windows** | the seven `.config/nextest.toml` left after part 2 and their generator, C114, amendment to ADR 0121 | `terminate-after` in all seven files | 18 |
 | 11 | **The remaining CI steps,** and a check that a step which starts a program named in `[kinds]` goes through the launcher; section 7 (10 to 12). **The five shell twins go** with their parity tests (670), section 7a (22 to 28) | workflows, shared actions, a new check; the `dev` script, `ci_isolation/`, `ci_setup_rust.rs`, Debrief's two CI scripts | `build-jobs.sh`, `sccache-stats.sh`, `build-folder.sh`, `job-isolation.sh`, `kit.sh` (1,013 lines) and what only `kit.sh` chooses (about 1,000 more), `kit.test.mjs`, `job-isolation.test.mjs`, `parity-twins.test.mjs` | 32 to 40 |
 | 12 | **C201 reads product code,** about 170 places, with 1090 | `check/c201.rs`, `conformance/c201.toml` | – | 8 to 9 |
 | 13 | **Trials, their fixes, three reviews, the landing** | – | – | 12 to 20 |
-| | **Sum** | | **about 13,000 lines and the tests of the twins** | **174 to 205** |
+| | **Sum** | | **about 13,000 lines and the tests of the twins** | **161 to 191** |
 
 - **The try on Windows needs no other part.** It can run on day one on a throwaway ref. If it fails, only the wrapper line of part 10 changes.
 - **Why more than the review's 135 to 155:** the twins of 670 (22 to 28), what steps 4 to 9 leave open (10 to 12) and 1655's generator (3) were in nobody's sum, and 696 on the runners and for landing work was not in part 5. If the fix round of feat/ci-shim-2 brings one of the open points, its hours fall away.
@@ -173,9 +173,11 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 - **Known gaps, shown in the view:** full paths, tool managers, `npm` on Windows (a `.cmd` file).
 - **Hand-over:** the user adds one line to the shell's settings or allows it. Until then the front is installed and unused.
 
-## 7. The judge, its register and its proof
+## 7. The judge and its proof
 
-**Register first (part 7).** `docs/known-helpers.toml` names the compile cache server and `mspdbsrv`, told apart by command line, and a generator builds it into the program. A helper is never ours to end. Its work counts only for the client in our tree that waits for it. The filter sits inside the two shared listings; signals to a whole group spare it. Tests 5 to 17 and 19 of the watcher design come with it. The main controls: a slow compile through the real server is alive, and dead without the helper's children in the sum; a stuck client beside a busy server is still found; with the entry removed the server is ended and the test goes red.
+**The server first (part 7).** `run` keeps no list of programs to spare: "yes, drop the list and take the simple way" (decision of 24 December 2026, which takes the register out of 838). `./dev` starts the compile cache's server before the step, through one function here and in CI, without a mark of who started it. So it stands in no group and no job of the step, and a step's end ends its own programs and asks for nobody's name. *Tests, with the real sccache:* a failed, a stopped and a hard-ended step leave the server answering, on all three systems. *Control on Windows:* a server that a step starts ends with it. A cache server that a program starts in the middle of a step ends with that step at worst; the next compile starts another or runs without.
+
+**What the judge does not see.** While a client waits, the compiler works below the server, outside the step's tree. **T4 measures it:** the longest silence of a step and of a test during which a cache client (`sccache` with arguments) lived in its tree, per system, each with the kind of step or the test's name. The limits are 30 minutes and 15. Only when one such silence passes half of them (15 minutes for a step, 7.5 for a test) is the server's work for that client added to the sum, as a change of its own with its own review; below that nothing is built. T4 also says whether `mspdbsrv` ran.
 
 **The judge (part 8).** Limits as in ADR 0131: 30 minutes for a step, 15 for a test, 15 minutes of processor time for a spin, which macOS only reports.
 
@@ -243,7 +245,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 ## 8. The test watcher (part 10)
 
 1. **First hour, on Windows, with our pinned nextest 0.9.149:** a wrapper named in the settings with `relative-to = "workspace-root"` (the page says since 0.9.99), found without `.exe` or with it; exit code; output reaching nextest; cancel (the start times are measured, condition 3 of section 2). **Before anything is built here:** the whole cost on the real Windows job of the crates, with and without the watcher, the same commit, a few pairs, written beside what the watcher gives there. By the start times it is not small: 700 starts with 14 at once took 6.7 to 7.6 s, so about 10 ms per test and 50 s for 5,000 tests. More than about 3 % of the job: look for a cheaper way first and ask the coordinator. If it fails: cargo's `runner` setting, which also wraps the listing of tests.
-2. **Then** the watcher design's packages 1 to 4: it takes no pipes, waits for nothing at the start, ends only its own test's tree and never a helper. One generated block in all seven files (the eighth goes with `tools/throttle`). The generator fills in the path to `.run/`, because it differs by depth: one level up from `crates`, two from `tools/paddock-dev` and the apps. *Test:* each path leads to the same file. A run without the copy in `.run/` stops at once and names `./dev worktree ready`.
+2. **Then** the watcher design's packages 1 to 4: it takes no pipes, waits for nothing at the start, ends only its own test's tree, a server that a client in this test started included. One generated block in all seven files (the eighth goes with `tools/throttle`). The generator fills in the path to `.run/`, because it differs by depth: one level up from `crates`, two from `tools/paddock-dev` and the apps. *Test:* each path leads to the same file. A run without the copy in `.run/` stops at once and names `./dev worktree ready`.
 3. **Per try of a test:** time, processor time and verdict in the record (the last open one of the ten additions).
 4. **C114 changes** from "15 minutes in every file" to "no `terminate-after` and no `global-timeout`".
 
@@ -257,7 +259,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 ## 10. No longer needed
 
 Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev load`'s look at slots, the second build before a push with its release workflow and installer, the "heavy tool" CI steps, `row-timings.tsv`, `step-history.jsonl`, two judges, the limits per kind of command, `terminate-after`.
-**One in, one out:** new are the short wait, the register, the check for unwrapped steps and the test wrapper.
+**One in, one out:** new are the short wait, the check for unwrapped steps and the test wrapper.
 
 ## 11. Risks
 
@@ -265,7 +267,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 2. **A crash of the launcher is now a crash of `./dev`.** The launcher already goes on without a record when it fails; the same tests must cover the push rows.
 3. **Ending a healthy program.** Section 7 is the answer.
 4. **One program is the front, the watcher and `./dev`.** What it does under another name depends on nothing else of `./dev` (section 2), and the names are looked at first; a change in `./dev`'s own start can still make every test slower, so its start is measured again before part 10 on all three systems. The way back is the small program, which the crate has already.
-5. **Reading another program's command line** can be refused. Such a program is "not known", never a helper.
+5. **The compile cache's work is outside the step's tree.** T4 measures the longest silence with a client alive (section 7).
 6. **The release path changes** (section 7a). T9 and rule 54 come before T4, the tag rehearsal right after the landing; no app release is planned until the foundation is done.
 7. **Size:** about 13,000 lines, most deleted or moved, in a branch that lives for days. Main is merged in daily.
 
@@ -307,7 +309,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 | 759 | CI as a dynamic workflow | not this branch; the short shell steps wait for it |
 | 829 | jobs that publish or sign get no launcher | done; the new steps in part 11 |
 | 833, 835, 891, 902, 908, 910, 921 | one generic shim, full plan, order, nothing left out | in this branch as a whole |
-| 836, 838, 968 | watcher and register | in parts 7 and 10 |
+| 836, 838, 968 | watcher and register | watcher in part 10; the register dropped on 24 December 2026, part 7 is the start of the server before the step |
 | 928, 929 | one branch, one landing, batched | done here: no early cut, no second branch |
 | 1053 | old run logs are never cleaned up | done in feat/ci-shim-2 (1676: 14 days) |
 | 1054, 1684 | npm in CI, push rows | in parts 4 and 3 |
@@ -342,7 +344,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 | Reviews M1, M2 | in part 13, for what is new here |
 | E: other CI steps, check for unwrapped steps | in part 11 |
 | H: C201 | in part 12 |
-| R: helper register | in part 7 |
+| R: helper register | dropped (24 December 2026), section 7 |
 | F: judge, check against `end`, `waiting` | in part 8; old judges in part 9 |
 | G: watcher; `./dev`'s program tried as the wrapper | in part 10, first hour; it is the first choice now |
 | M3 with another reviewer | in part 13 |

@@ -612,7 +612,6 @@ impl Server<'_> {
         server_env(
             c,
             &[self.backend.vars(), self.basedirs.clone()].concat(),
-            true,
             matches!(self.backend, Backend::S3(_) | Backend::Tiered { .. }),
             creds,
         )
@@ -620,24 +619,44 @@ impl Server<'_> {
 }
 
 /// The one place a sccache server gets its environment (ER-22, rule 55: the agents' local server and CI's setup-rust both start
-/// through it): `settings` (what the server runs with), [`survival_vars`] when `survive`, and the credentials in `creds`, which only
-/// the server gets and the logged command masks. `s3` turns the metadata lookup off.
-pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], survive: bool, s3: bool, creds: &[(String, String)]) -> ToolCall {
+/// through it): `settings` (what the server runs with), [`survival_vars`], and the credentials in `creds`, which only the server gets
+/// and the logged command masks. `s3` turns the metadata lookup off.
+pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], s3: bool, creds: &[(String, String)]) -> ToolCall {
     for (k, v) in CLIENT_ENV {
         c = c.env(k, v);
     }
     for (k, v) in settings {
         c = c.env(k.as_str(), v.as_str());
     }
-    if survive {
-        for (k, v) in survival_vars(s3) {
-            c = c.env(k.as_str(), v.as_str());
-        }
+    for (k, v) in survival_vars(s3) {
+        c = c.env(k.as_str(), v.as_str());
     }
     for (k, v) in creds {
         c = c.env(k.as_str(), v.as_str()).secret(v.as_str());
     }
     c
+}
+
+/// Starts the server, on this machine and in CI: the only way this tool does. It is called before a step and never by one, so the server
+/// stands in no step's group or job, and a [`ToolCall`] hands on no mark of who started it: a step's end needs no list of what to spare.
+/// The server outlives its starter and would hold a pipe of it open, so what the start prints goes to `log`, which is gone afterwards.
+/// `call` gives the program with [`server_env`] and one argument; `run` runs it.
+pub fn start_server(
+    call: impl FnOnce(&str) -> ToolCall,
+    log: &Path,
+    run: impl FnOnce(&ToolCall) -> Result<crate::ci_tool::Ran, String>,
+) -> Result<crate::ci_tool::Ran, String> {
+    let ran = run(&call("--start-server").output(Output::File(log.to_path_buf())));
+    let _ = std::fs::remove_file(log);
+    ran
+}
+
+/// Before a typed step: starts our server when none listens. One that a compile starts in the middle of a step is below that step for a
+/// moment, and a failed step ends what was seen below it. Nothing is done where the cache is declined or not installed.
+pub fn start_before_step(env: &HashMap<String, String>) {
+    if declined(env).is_none() && !listening(env) && install_path(env).is_ok_and(|bin| bin.is_file()) {
+        let _ = prepare_and_say(env, Install::Never);
+    }
 }
 
 /// The checkouts a local server should treat as one: exactly this repository's worktrees, the main checkout included
@@ -863,7 +882,7 @@ const SHIM_DIR: &str = "shim";
 /// cost: the Windows cross C compiles are not cached. The documented cc-rs range is 1.8 to 1.11 ([`CC_RANGE`]; a test reads every
 /// lockfile).
 /// The shim's format number: a worktree whose tool is older than the installed shim never replaces a newer one.
-const SHIM_FORMAT: u32 = 3;
+const SHIM_FORMAT: u32 = 4;
 
 /// The format number a shim file declares (`0` when it declares none: written before the number existed).
 fn shim_format_of(text: &str) -> u32 {
@@ -887,9 +906,9 @@ fn shim_text(bin: &Path) -> String {
         "#!/bin/bash\n\
 # paddock-sccache-shim-format: {format}\n\
 # Written by `./dev sccache env` (tools/paddock-dev/src/local_sccache.rs, shim_text): sccache for everything but a Windows (MSVC) C compile.\n\
-# A rustc compile goes to sccache only when OUR server listens (never sccache's own auto-start, which would run with the caller's\n\
-# environment). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
-# down the compile runs plain rustc, so a build never fails because of the cache. The start lock holds its starter's pid: a lock whose\n\
+# A compile goes to sccache only when OUR server listens (never sccache's own auto-start, which would run with the caller's\n\
+# environment, below the step that compiles). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
+# down the compiler runs by itself, so a build never fails because of the cache. The start lock holds its starter's pid: a lock whose\n\
 # starter is gone is taken at once, a live starter keeps it whatever its age, and one without a pid goes after two minutes.\n\
 # Known limits (all small, none worth more machinery): `kill -0` fails also for a live process of another account, which reads as dead,\n\
 # right here because the folder is in the user's home and its starter is this user's; a pid that another process reused after its\n\
@@ -910,34 +929,35 @@ if [ \"${{PADDOCK_SCCACHE:-}}\" = off ] || [ -n \"$fresh\" ]; then\n\
   if [ -n \"$fresh\" ] && [ \"$probing\" = 0 ] && [ ! -e \"$run/bypass-$port.said\" ]; then : >\"$run/bypass-$port.said\" 2>/dev/null && echo \"sccache shim: the cache server on port $port did not answer a test compile; compiles run without the cache for up to {bypass} minutes (or until \\`./dev sccache restart\\`)\" >&2; fi\n\
   exec \"$@\"\n\
 fi\n\
+vars=c\n\
 case \"${{1##*/}}\" in\n\
-  rustc | rustc.exe)\n\
-    up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
-    if ! up; then\n\
-      dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
-      own=\"${{0%/*}}/../launch\"\n\
-      if [ -x \"$own\" ]; then dev=$own; fi\n\
-      lock=\"$run/start.lock\"\n\
-      if [ -f \"$lock/pid\" ]; then\n\
-        kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null; }}\n\
-      else\n\
-        find \"$lock\" -maxdepth 0 -mmin +2 -exec rmdir {{}} \\; 2>/dev/null\n\
-      fi\n\
-      if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
-        echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
-        \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
-        rm -f \"$lock/pid\" \"$lock/pid.$$\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null\n\
-      elif [ -f \"$lock/pid\" ] && [ ! -e \"$lock/said\" ] && [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +2 2>/dev/null)\" ]; then\n\
-        : >\"$lock/said\" && echo \"sccache shim: the cache server start lock has been held for over 2 minutes by pid $(cat \"$lock/pid\" 2>/dev/null); compiles run uncached until it ends\" >&2\n\
-      fi\n\
-    fi\n\
-    if up; then {key_env}exec '{real}' \"$@\"; fi\n\
-    exec \"$@\" ;;\n\
+  rustc | rustc.exe) vars=rustc ;;\n\
   clang-cl | clang-cl.exe | cl | cl.exe) exec \"$@\" ;;\n\
+  # An option of sccache itself (`--show-stats`) is no compile.\n\
+  -*) exec '{real}' \"$@\" ;;\n\
+  *) for a in \"$@\"; do case \"$a\" in --target=*-windows-msvc) exec \"$@\" ;; esac; done ;;\n\
 esac\n\
-for a in \"$@\"; do\n\
-  case \"$a\" in --target=*-windows-msvc) exec \"$@\" ;; esac\n\
-done\n\
+up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
+if ! up; then\n\
+  dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
+  own=\"${{0%/*}}/../launch\"\n\
+  if [ -x \"$own\" ]; then dev=$own; fi\n\
+  lock=\"$run/start.lock\"\n\
+  if [ -f \"$lock/pid\" ]; then\n\
+    kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null; }}\n\
+  else\n\
+    find \"$lock\" -maxdepth 0 -mmin +2 -exec rmdir {{}} \\; 2>/dev/null\n\
+  fi\n\
+  if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
+    echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
+    \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
+    rm -f \"$lock/pid\" \"$lock/pid.$$\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null\n\
+  elif [ -f \"$lock/pid\" ] && [ ! -e \"$lock/said\" ] && [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +2 2>/dev/null)\" ]; then\n\
+    : >\"$lock/said\" && echo \"sccache shim: the cache server start lock has been held for over 2 minutes by pid $(cat \"$lock/pid\" 2>/dev/null); compiles run uncached until it ends\" >&2\n\
+  fi\n\
+  up || exec \"$@\"\n\
+fi\n\
+if [ \"$vars\" = rustc ]; then {key_env}exec '{real}' \"$@\"; fi\n\
 {client_env}exec '{real}' \"$@\"\n",
         bypass = probe::BYPASS_MINUTES,
         format = SHIM_FORMAT
@@ -1404,7 +1424,6 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     let fresh_start: bool;
     'once: {
         let start_log = run.join(format!("start-{}.log", std::process::id()));
-        // The server outlives this process and would hold a pipe open, so its starter writes to a file.
         let mut started_here = false;
         // A server already listening is not started again: the start would only fail with "Address in use" and write that to the
         // running server's error log, the log every warning names (247 times in two days, docs/research/2026-11-19-sccache.md).
@@ -1418,17 +1437,12 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         } else {
             // The server holds its log open, so only one of our starts can move a log that grew past its limit.
             rotate_log(&log, LOG_LIMIT);
-            server
-                .call("--start-server")
-                .output(Output::File(start_log.clone()))
-                .run(env, &mut std::io::sink())
-                .map(|mut s| {
-                    started_here = s.success;
-                    s.success |= already_running(&s);
-                    s
-                })
+            start_server(|arg| server.call(arg), &start_log, |c| c.run(env, &mut std::io::sink())).map(|mut s| {
+                started_here = s.success;
+                s.success |= already_running(&s);
+                s
+            })
         };
-        let _ = std::fs::remove_file(&start_log);
         fresh_start = started_here;
         if started_here {
             // A fresh server answers for itself: an earlier bypass was about the one it replaces.
@@ -2545,6 +2559,47 @@ mod tests {
         assert_eq!(calls(&bin), Vec::<String>::new(), "no --start-server, no --stop-server");
     }
 
+    /// A typed step finds our server up; nothing is started where one listens, where the cache is declined or where none is installed.
+    #[cfg(unix)]
+    #[test]
+    fn a_typed_step_starts_the_server_only_when_none_listens_and_it_is_wanted_and_installed() {
+        let (_h, e, bin) = fake(0, None);
+        let with = |k: &str, v: &str| {
+            let mut e = e.clone();
+            e.insert(k.into(), v.into());
+            e
+        };
+        start_before_step(&with("PADDOCK_SCCACHE", "off"));
+        start_before_step(&with("CI", "true"));
+        start_before_step(&with("PADDOCK_DEV_HOME", "/nowhere"));
+        let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        start_before_step(&with("SCCACHE_SERVER_PORT", &up.local_addr().unwrap().port().to_string()));
+        assert_eq!(bin.calls().unwrap(), Vec::<Vec<String>>::new(), "nothing is asked of it");
+        start_before_step(&e);
+        assert_eq!(calls(&bin), ["--start-server"]);
+    }
+
+    /// The marks by which a step, a test or a runner ends what it started stay behind, or the server would end with the one that started it.
+    #[test]
+    fn the_server_gets_no_mark_of_who_started_it() {
+        let marks = [
+            ("PADDOCK_SCOPE_1_2_3", "1"),
+            ("PADDOCK_REAPER_ID", "mark"),
+            (paddock_env::lifeline::VAR, "1"),
+            ("RUNNER_TRACKING_ID", "mark"),
+        ];
+        let parent = env(&[&marks[..], &[("PATH", "/usr/bin")]].concat());
+        let local = Backend::Local {
+            dir: "/c".into(),
+            size: "1G".into(),
+        };
+        let child = child_of("--start-server", &local, &parent);
+        assert!(last(&child, "PATH").is_some(), "positive control: what is on the list is handed on");
+        for (mark, _) in marks {
+            assert_eq!(last(&child, mark), None, "{child:?}");
+        }
+    }
+
     #[cfg(unix)]
     fn calls(bin: &paddock_testkit::Installed) -> Vec<String> {
         bin.calls()
@@ -3051,8 +3106,13 @@ mod tests {
 
             /// [`Fresh::compile`] with the whole result (the shim's own words are on its stderr).
             fn compile_output(&self, port: u16) -> crate::ci_tool::Ran {
+                self.call(port, &[self.rustc.program().to_string_lossy().as_ref(), "--crate-name", "x"])
+            }
+
+            /// The wrapper called with `args`, in the same shell.
+            fn call(&self, port: u16, args: &[&str]) -> crate::ci_tool::Ran {
                 ToolCall::new(self.shim.to_string_lossy())
-                    .args([self.rustc.program().to_string_lossy().as_ref(), "--crate-name", "x"])
+                    .args(args.iter().copied())
                     .env("PATH", "/usr/bin:/bin")
                     .env("SCCACHE_SERVER_PORT", port.to_string())
                     .run(&HashMap::new(), &mut std::io::sink())
@@ -3108,6 +3168,39 @@ mod tests {
             );
             assert_eq!(f.rustc.calls().unwrap().len(), 1, "plain rustc ran the compile");
             assert!(!f.run.join("start.lock").exists(), "the start lock is released");
+        }
+
+        /// A C compile asks what a rustc compile asks. sccache's own start would put a server below the step that compiles, with the step's
+        /// marks and the caller's environment, and the step's end would end it.
+        #[test]
+        fn a_c_compile_with_no_server_starts_ours_or_runs_the_compiler_itself() {
+            let f = fresh();
+            let cc = StandIn::new(f.dev.dir(), "cc").records_args().install().unwrap();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let compile = [cc.program().to_string_lossy().into_owned(), "-c".into(), "x.c".into()];
+            let compile = compile.each_ref().map(String::as_str);
+            assert!(f.call(super::free_port(), &compile).success);
+            assert_eq!(f.dev.calls().unwrap(), [["sccache", "env"]], "our launcher is asked");
+            assert_eq!(
+                f.sccache.calls().unwrap(),
+                Vec::<Vec<String>>::new(),
+                "sccache is not, so it starts nothing"
+            );
+            assert_eq!(cc.calls().unwrap(), [["-c", "x.c"]], "the compiler ran");
+            // Positive control: with a server the compile goes to sccache, whole.
+            let up = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            assert!(f.call(up.local_addr().unwrap().port(), &compile).success);
+            assert_eq!(f.sccache.calls().unwrap(), [compile]);
+        }
+
+        /// What a person asks of `sccache` itself is no compile: it reaches the program with nobody listening too, and starts nothing.
+        #[test]
+        fn an_option_of_sccache_itself_is_handed_on_without_a_server() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            assert!(f.call(super::free_port(), &["--show-stats"]).success);
+            assert_eq!(f.sccache.calls().unwrap(), [["--show-stats"]]);
+            assert_eq!(f.dev.calls().unwrap(), Vec::<Vec<String>>::new(), "no server is started for it");
         }
 
         /// Live-loss repro (case 6, reviewed ADR NEW-owned-records rev. 2): the shim removes a `start.lock` older than two minutes
@@ -4500,8 +4593,17 @@ mod tests {
         for (k, v) in CI_KEY_ENV {
             assert!(shim.contains(&format!("export {k}={v}; ")), "the shim does not export {k}");
         }
-        // Exported before the one `exec` of a rustc compile.
-        assert!(shim.find("export SCCACHE_IGNORE_SERVER_IO_ERROR").unwrap() < shim.find("exec 'tools-home").unwrap());
+        // Exported before each `exec` of a compile, rustc's and a C compiler's.
+        let compiles = &shim[shim.find("[ \"$vars\" = rustc ]").unwrap()..];
+        let execs: Vec<&str> = compiles
+            .split_inclusive("exec 'tools-home")
+            .filter(|t| t.contains("exec "))
+            .collect();
+        assert_eq!(execs.len(), 2, "{compiles}");
+        assert!(
+            execs.iter().all(|t| t.contains("export SCCACHE_IGNORE_SERVER_IO_ERROR")),
+            "{compiles}"
+        );
     }
 
     /// The pair (release, setup format) changes together: a release pin of 0.22.0 or later carries format 3 or later.
@@ -4583,6 +4685,30 @@ mod tests {
         let err = restart_with(&r.env, paddock_testkit::wait::HANG_GUARD, &ours, Duration::ZERO).unwrap_err();
         assert!(err.contains("newer tool"), "{err}");
         assert_eq!(calls(&r.bin), Vec::<String>::new());
+    }
+
+    /// The audit that bans every other start: a second way could start the server below a step, or with a mark of who started it.
+    #[test]
+    fn no_other_code_starts_the_server() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = crate::git::git_text(root, &["ls-files", "src/*.rs"]).unwrap();
+        let mut found = Vec::new();
+        for file in files.lines() {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            // The `//` lines name it, and a file of tests is no production code.
+            let lines = crate::check::lex::rust::production_lines(&text);
+            let starts = lines
+                .iter()
+                .filter(|l| l.contains("\"--start-server\"") && !l.trim_start().starts_with("//"));
+            found.extend(starts.map(|l| (file.to_string(), l.trim().to_string())));
+        }
+        assert_eq!(
+            found,
+            [(
+                "src/local_sccache.rs".to_string(),
+                "let ran = run(&call(\"--start-server\").output(Output::File(log.to_path_buf())));".to_string()
+            )]
+        );
     }
 
     /// The audit that bans every other stop (user decision 723): the file holds one `--stop-server` call outside its tests, inside `restart_with`.

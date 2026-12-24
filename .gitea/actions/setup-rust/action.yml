@@ -351,6 +351,9 @@ runs:
         else
           echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
         fi
+        # The server stays until the job ends, a silent hour of tests included (the Rust twin: survival_vars).
+        export SCCACHE_IDLE_TIMEOUT=0
+        SETTINGS+=("SCCACHE_IDLE_TIMEOUT=0")
         sccache --version
         # A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings.
         sccache --stop-server >/dev/null 2>&1 || true

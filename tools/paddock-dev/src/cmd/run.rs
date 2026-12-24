@@ -30,6 +30,7 @@ pub(super) fn line(typed: &[String]) -> Flow {
     if let Some(root) = (!asked).then(|| crate::run_step::top(&cwd)).flatten() {
         let _ = crate::disk::self_clean::on_heavy_step(&root, &env);
         let _ = crate::env_health::on_heavy_step(&root, &env);
+        crate::local_sccache::start_before_step(&env);
     }
     let code = paddock_run::program::command_line(typed, &crate::run_step::around(&cwd, &env));
     Flow::Exit(paddock_run::exit::process_exit(code, cfg!(windows)))
