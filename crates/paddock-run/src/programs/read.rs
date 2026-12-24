@@ -174,6 +174,17 @@ pub fn read_step(trace: &Id, span: &Span, bytes: &[u8]) -> Result<StepRecord, St
     Ok(step)
 }
 
+/// The start of the name of a file that says a step of the run has no record ([`crate::launch::not_recorded`]).
+pub const UNRECORDED: &str = "unrecorded-";
+
+/// What a view says for such a file.
+pub fn unrecorded(note: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&note[..note.len().min(2000)]);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let text: String = words.join(" ").chars().take(300).collect();
+    format!("a step is not recorded: {text}")
+}
+
 /// The record of a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunRecord {
@@ -297,6 +308,14 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
             Some(None) => out
                 .refused
                 .push(format!("{name}: no usable span in its name")),
+            None if name.starts_with(UNRECORDED) => {
+                // A plain file of its own, and no more of it than the line keeps.
+                let note = std::fs::symlink_metadata(entry.path())
+                    .is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES as u64);
+                let note = note.then(|| std::fs::read(entry.path()).ok()).flatten();
+                out.refused
+                    .push(note.map_or_else(|| format!("{name}: not readable"), |n| unrecorded(&n)));
+            }
             None => {}
         }
     }

@@ -99,6 +99,8 @@ pub struct Step {
     pub started: Option<Started>,
     /// Its wait for room, for the record.
     pub waited: Option<&'static crate::room::Room>,
+    /// A step that was to be given one thread, having waited too long, and whose command takes no number: it runs as it was typed.
+    pub unthreaded: bool,
 }
 
 /// Who is told the command's identity; `None` when the system does not give it.
@@ -130,6 +132,7 @@ impl Step {
             at_terminal: false,
             started: None,
             waited: None,
+            unthreaded: false,
         }
     }
 }
@@ -217,6 +220,22 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
     (code, format!("cannot run `{program}`: {e}"))
 }
 
+/// Leaves beside the records of the run `trace` that the step `step` has none, and why, so that whoever reads them sees "not measured"
+/// and not nothing (ER-33). Where the folder itself cannot be written, only the caller's line on the screen says it.
+pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
+    let dir = folder.join(trace.as_str());
+    let name = format!(
+        "{}{}-{}.txt",
+        read::UNRECORDED,
+        std::process::id(),
+        SystemClock.now_micros()
+    );
+    let text = crate::mask::Secrets::of(paddock_env::vars())
+        .own(&format!("{step}: {why}"))
+        .to_string();
+    let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(name), text));
+}
+
 /// Runs `step` and writes it into `record`, when there is one.
 pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, NotRun> {
     let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(record, &step)));
@@ -236,7 +255,9 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         at_terminal,
         started,
         waited,
+        unthreaded,
     } = step;
+    let step_name = title.as_str().to_string();
     let Ready {
         output,
         ends,
@@ -275,6 +296,9 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         started(child.process());
     }
     let recorded = record.is_some();
+    let said_at = record
+        .as_ref()
+        .map(|(r, _)| (r.folder.clone(), r.trace.clone(), step_name.clone()));
     let facts = record.as_ref().map(|(_, files)| files.facts.clone());
     let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
         let printed = Arc::clone(&output);
@@ -360,6 +384,15 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                 };
                 tell_wait(&facts, service, room.waited, answer);
             }
+            // What the wait could not do, so that a reader of the record sees it as the screen did.
+            if let Some(room) = waited {
+                if room.alone.is_some() {
+                    tell_wait(&facts, "room-others", room.waited, AnswerWord::Unreachable);
+                }
+                if unthreaded {
+                    tell_wait(&facts, "room-threads", room.waited, AnswerWord::Unchanged);
+                }
+            }
         }
         let end = Finish {
             end: end_of(status, by, took),
@@ -375,7 +408,11 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             tell(&format!("the record of this step is not whole: {why}"));
         }
     } else if recorded {
-        tell("this step is not recorded: its process could not be looked at");
+        let why = "its process could not be looked at";
+        tell(&format!("this step is not recorded: {why}"));
+        if let Some((folder, trace, step)) = &said_at {
+            not_recorded(folder, trace, step, why);
+        }
     }
     Ok(Ended {
         status,

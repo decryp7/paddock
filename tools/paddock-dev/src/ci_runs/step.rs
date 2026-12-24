@@ -68,7 +68,7 @@ struct Recorder {
 impl Recorder {
     /// The recorder of the job `get` describes, for the checkout at `root`. `None`: its steps are not recorded, and one line says why
     /// when the switch asked for it.
-    fn here(get: &dyn Fn(&str) -> Option<String>, root: Option<&Path>) -> Option<Recorder> {
+    fn here(get: &dyn Fn(&str) -> Option<String>, root: Option<&Path>, step: &str) -> Option<Recorder> {
         if !launch::is_on(get) {
             return None;
         }
@@ -76,6 +76,11 @@ impl Recorder {
             Ok(found) => found,
             Err(why) => {
                 launch::say(&format!("this step is not recorded: {why}"));
+                // Also where the records are read, when the job says where that is.
+                if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
+                    let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
+                    launch::not_recorded(&folder, &trace, step, &why);
+                }
                 None
             }
         }
@@ -117,7 +122,15 @@ impl Recorder {
             launch::say("other jobs of this runner are seen only when they share a folder: none is named in DEVKIT_RUN_DIR");
         }
         let need = History::of_memory(&run.cfg.root).highest(&self.key(step));
-        let room = room::once(|| room_for(run, step, need, stopped));
+        let room = room::once(|| {
+            let mut room = room_for(run, step, need, stopped);
+            if !self.shared {
+                // For the record too, not only the line above.
+                room.alone
+                    .get_or_insert_with(|| "no folder is shared with this runner's other jobs".into());
+            }
+            room
+        });
         if let Err(e) = std::fs::write(&done, "") {
             launch::say(&format!("the next step of this job looks for room again: {}: {e}", done.display()));
         }
@@ -174,13 +187,19 @@ impl Recorder {
             });
             // A line of `ci run` is a shell's: no number of threads is put into it.
             if step.waited.is_some_and(|r| r.late.is_some()) {
+                step.unthreaded = true;
                 launch::say("threads unchanged: the command takes no number, or an unknown one");
             }
         }
         if step.waited.is_some() {
             step.command.env(room::PASSED_VAR, "1");
         }
-        let ended = recorded(step, record, &mut || next())?;
+        let ended = recorded(step, record, &mut || next()).inspect_err(|e| {
+            // The step runs without a record: its reader is told so beside the records of the others.
+            if let NotRun::Unrecorded(_, why) = e {
+                launch::not_recorded(&self.folder, &self.trace, &title, why);
+            }
+        })?;
         self.learn(&title, work, &ended);
         Ok(ended)
     }
@@ -293,7 +312,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
 
 /// [`Recorder::here`] for `ci run`, which finds its checkout itself.
 pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<dyn Records>> {
-    Some(Box::new(Recorder::here(get, Some(root))?))
+    Some(Box::new(Recorder::here(get, Some(root), "the lines of ci run")?))
 }
 
 /// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).
@@ -351,11 +370,11 @@ pub fn run(args: &StepArgs) -> i32 {
     let get = |name: &str| std::env::var(name).ok();
     let dir = std::env::current_dir().unwrap_or_default();
     let program = args.command.first().cloned().unwrap_or_default();
-    let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref()) else {
+    let title = Title::given(args.name.as_deref());
+    let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
         return bare(command_of(&args.command), &program);
     };
     let told = Told::listen();
-    let title = Title::given(args.name.as_deref());
     let stopped = Cell::new(None);
     let room = recorder.room(title.as_str(), args.kind, &args.command, &|| {
         stopped.set(stopped.get().or_else(|| told.next()));
@@ -367,12 +386,14 @@ pub fn run(args: &StepArgs) -> i32 {
     }
     let late = room.is_some_and(|r| r.late.is_some());
     let one = late.then(|| room::with_threads(&args.command, 1));
+    let unthreaded = matches!(one, Some(None));
     if let Some(None) = one {
         launch::say("threads unchanged: the command takes no number, or an unknown one");
     }
     let argv = one.flatten().unwrap_or_else(|| args.command.clone());
     let mut step = Step::new(command_of(&argv), program.clone(), title, args.kind);
     step.waited = room;
+    step.unthreaded = unthreaded;
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);
     if !args.made.is_empty() {
         let (root, patterns) = (recorder.root.clone(), args.made.clone());

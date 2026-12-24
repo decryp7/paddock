@@ -848,6 +848,7 @@ fn exec(
             None => "threads unchanged: the command takes no number, or an unknown one".into(),
         });
     }
+    let unthreaded = room.is_some_and(|r| r.late.is_some()) && matches!(changed, Some((_, None)));
     let args = &changed
         .and_then(|(_, words)| Some(Argv::new(words?)))
         .unwrap_or_else(|| given.argv.clone());
@@ -873,6 +874,7 @@ fn exec(
         low: opts.low,
         at_terminal: h.cfg.stdin_inherit && std::io::stdin().is_terminal(),
         waited: room,
+        unthreaded,
         started: Some(Box::new(move |id| {
             if let Some(told) = told {
                 told(id);
