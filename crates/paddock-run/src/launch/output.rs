@@ -297,10 +297,9 @@ impl Output {
             if done {
                 return true;
             }
-            if let Some(signal) = stop() {
-                if !stopped {
-                    *by = By::Stop(signal);
-                }
+            // A step that was stopped waits for [`LAST_OUTPUT`] at most: a stop heard again here is most often the same one, passed on by a parent.
+            if let Some(signal) = stop().filter(|_| !stopped) {
+                *by = By::Stop(signal);
                 return false;
             }
             if stopped && begun.elapsed() >= LAST_OUTPUT {
@@ -362,6 +361,27 @@ impl Rest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that was stopped hears the same stop again, passed on by a parent: what is left of its output still comes through.
+    #[test]
+    fn a_stop_that_comes_again_does_not_cut_the_last_output() {
+        let stream = Arc::new(Stream {
+            bytes: AtomicU64::new(0),
+            writing: AtomicBool::new(true),
+            over: AtomicBool::new(false),
+        });
+        let output = Output {
+            streams: vec![Arc::clone(&stream)],
+            builds: Arc::default(),
+        };
+        let mut by = By::Stop(15);
+        let through = output.drain(&mut by, &mut || {
+            // Everything is written by the time the wait looks again.
+            stream.over.store(true, Ordering::SeqCst);
+            Some(15)
+        });
+        assert!(through);
+    }
 
     /// The turn, counted from 1, at which the rest of a stream is done; `now` says what each turn finds.
     fn done_at(now: impl Fn(u64) -> (bool, bool, u64)) -> Option<u64> {

@@ -218,8 +218,10 @@ fn the_numbers_come_from_a_variable_then_the_settings_file_then_the_code() {
     );
     let want = Limits {
         idle: 20.0,
+        // clock: data — the value read from the settings
         look: Duration::from_secs(1),
         memory_mb: 1536,
+        // clock: data — the value read from the settings
         longest: Duration::from_secs(60),
         ..Limits::default()
     };
@@ -317,6 +319,7 @@ fn threads_go_where_the_command_takes_them() {
 #[test]
 fn a_step_that_comes_when_the_wait_is_over_has_nothing_of_it() {
     let long = || Room {
+        // clock: data — what a made-up wait says it took
         waited: Duration::from_secs(600),
         why: Some(Why::Behind),
         late: Some(Why::Behind),

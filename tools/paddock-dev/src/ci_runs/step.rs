@@ -13,7 +13,9 @@ use paddock_run::history::History;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
 use paddock_run::mask::Secrets;
 use paddock_run::program::Around;
-use paddock_run::programs::{About, FileName, Id, Key, Made, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Unread, Version, Work};
+use paddock_run::programs::{
+    About, Asked, FileName, Id, Key, Made, MissReason, Missing, Reuse, ReuseAnswer, Slug, Span, Title, Unread, Version, Work,
+};
 use paddock_run::room::{self, Room};
 use paddock_run::runner::room_for;
 use paddock_run::session::Session;
@@ -199,54 +201,88 @@ fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun>
     launch::run(step, Some(record), stop)
 }
 
-/// The files below `root` that `patterns` name, each with its size and checksum, or without them when they were not measured by `until`.
+/// The files below `root` that `patterns` name, each with its size and checksum, or without them when they were not measured by `until`; and
+/// each pattern that names none. What a log says of it, the record says too (ER-33).
 fn made(root: &Path, patterns: &[String], until: Instant) -> Vec<Made> {
-    let mut files = Vec::new();
-    for pattern in patterns {
+    let (mut files, mut out) = (Vec::new(), Vec::new());
+    for (n, pattern) in patterns.iter().enumerate() {
+        // One that cannot stand in a record is named by its place among the patterns.
+        let Some(asked) = Asked::new(pattern).or_else(|| Asked::new(&format!("pattern {}", n + 1))) else {
+            continue;
+        };
         let found = crate::ci_host::kept_clone::glob_expand(root, pattern);
         if found.is_empty() {
             launch::say(&format!("this step made no file {pattern}"));
+            out.push(Made::Missed {
+                asked: asked.clone(),
+                why: Missing::NotThere,
+            });
         }
-        files.extend(found);
+        files.extend(found.into_iter().map(|file| (asked.clone(), file)));
     }
-    let sum = |file: &Path| -> Result<(u64, String), String> {
+    let sum = |file: &Path| -> Sum {
         let sha = crate::release_isolation::crates::sha256_file(file).map_err(|e| e.to_string())?;
         Ok((file.metadata().map_err(|e| e.to_string())?.len(), sha))
     };
-    measured(files, sum, until)
+    out.extend(measured(files, sum, until));
+    out
 }
 
-/// Each of `files` with what `sum` says of it by `until`. A file that `sum` could not read, or has not read by then, is not measured.
-fn measured(files: Vec<PathBuf>, sum: impl Fn(&Path) -> Result<(u64, String), String> + Send + 'static, until: Instant) -> Vec<Made> {
+/// What `sum` said of one file.
+type Sum = Result<(u64, String), String>;
+
+/// The answer for each of `count` files, from `next`, which gives the place of a file with what was said of it, or `None` when it waited
+/// long enough. A file without an answer stays `None`. The place goes with the answer: one that comes just after the wait for its file
+/// still lands there, never at the next one.
+fn gather(count: usize, mut next: impl FnMut() -> Option<(usize, Sum)>) -> Vec<Option<Sum>> {
+    let mut got: Vec<Option<Sum>> = (0..count).map(|_| None).collect();
+    while got.iter().any(Option::is_none) {
+        let Some((place, sum)) = next() else { break };
+        if let Some(slot) = got.get_mut(place) {
+            *slot = Some(sum);
+        }
+    }
+    got
+}
+
+/// Each of `files`, under the pattern that named it, with what `sum` says of it by `until`. A file that `sum` could not read, or has not
+/// read by then, is not measured.
+fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 'static, until: Instant) -> Vec<Made> {
     let (say, answers) = std::sync::mpsc::channel();
-    let asked = files.clone();
+    let paths: Vec<PathBuf> = files.iter().map(|(_, file)| file.clone()).collect();
     // Left behind when a read takes too long: the process ends soon after.
     std::thread::spawn(move || {
         // per-item: each file is read once for its checksum
-        for file in &asked {
-            if say.send(sum(file)).is_err() {
+        for (place, file) in paths.iter().enumerate() {
+            if say.send((place, sum(file))).is_err() {
                 return;
             }
         }
     });
+    let got = gather(files.len(), || {
+        answers.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+    });
     let mut out = Vec::new();
-    for file in &files {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        let answer = answers.recv_timeout(until.saturating_duration_since(Instant::now()));
+    for ((asked, file), answer) in files.into_iter().zip(got) {
         let why = match &answer {
-            Ok(Ok(_)) => None,
-            Ok(Err(why)) => Some(why.clone()),
-            Err(_) => Some("it was not read in time".into()),
+            Some(Ok(_)) => None,
+            Some(Err(why)) => Some(why.clone()),
+            None => Some("it was not read in time".into()),
         };
         if let Some(why) = why {
             launch::say(&format!("{} is not measured: {why}", file.display()));
         }
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let Some(name) = FileName::new(&name) else {
             launch::say(&format!("{} is not in the record: its name cannot stand in one", file.display()));
+            out.push(Made::Missed {
+                asked,
+                why: Missing::NameRefused,
+            });
             continue;
         };
-        let answer = answer.ok().and_then(Result::ok);
-        out.push(Made {
+        let answer = answer.and_then(Result::ok);
+        out.push(Made::File {
             file: name,
             bytes: answer.as_ref().map(|(bytes, _)| *bytes).ok_or(Unread::Failed),
             sha256: answer.and_then(|(_, sha)| Key::new(&sha)).ok_or(Unread::Failed),
@@ -422,7 +458,10 @@ mod tests {
     fn a_file_that_is_not_measured_in_time_says_so() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let held = std::sync::Mutex::new(held);
-        let files = vec![PathBuf::from("out/quick.bin"), PathBuf::from("out/slow.bin")];
+        let asked = Asked::new("out/*.bin").unwrap();
+        let files = ["out/quick.bin", "out/slow.bin"]
+            .map(|f| (asked.clone(), PathBuf::from(f)))
+            .to_vec();
         let got = measured(
             files,
             move |file| {
@@ -435,8 +474,51 @@ mod tests {
             Instant::now() + paddock_testkit::HANG_GUARD.min(Duration::from_millis(200)),
         );
         drop(hold);
-        let shown: Vec<_> = got.iter().map(|m| (m.file.as_str(), m.bytes.is_ok(), m.sha256.is_ok())).collect();
+        let shown: Vec<_> = got
+            .iter()
+            .map(|m| match m {
+                Made::File { file, bytes, sha256 } => (file.as_str(), bytes.is_ok(), sha256.is_ok()),
+                Made::Missed { .. } => ("missed", false, false),
+            })
+            .collect();
         assert_eq!(shown, [("quick.bin", true, true), ("slow.bin", false, false)]);
+    }
+
+    /// An answer lands at the file it is for, also when the one before it never came; after a wait that ran out, nothing is taken.
+    #[test]
+    fn an_answer_lands_at_its_own_file_and_at_no_other() {
+        let got = |said: Vec<Option<(usize, Sum)>>| -> Vec<Option<u64>> {
+            let mut said = said.into_iter();
+            let got = gather(3, move || said.next().flatten());
+            got.into_iter().map(|a| a.and_then(Result::ok).map(|s| s.0)).collect()
+        };
+        let sum = |place: usize, size| Some((place, Ok((size, "ab".repeat(32)))));
+        assert_eq!(got(vec![sum(1, 2), None]), [None, Some(2), None], "file 0 never answered");
+        assert_eq!(
+            got(vec![None, sum(0, 1), sum(1, 2)]),
+            [None, None, None],
+            "what comes after the limit"
+        );
+        assert_eq!(got(vec![sum(2, 3), sum(0, 1), sum(1, 2)]), [Some(1), Some(2), Some(3)]);
+    }
+
+    /// What was asked for and is not in the record leaves a fact that says so, not only a line in the log.
+    #[cfg(unix)]
+    #[test]
+    fn a_pattern_without_a_file_and_a_refused_name_are_in_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/a#b.bin"), "x").unwrap();
+        let patterns = ["out/*.bin", "out/none-*"].map(String::from);
+        let got = made(dir.path(), &patterns, Instant::now() + paddock_testkit::HANG_GUARD);
+        let missed = |asked: &str, why| Made::Missed {
+            asked: Asked::new(asked).unwrap(),
+            why,
+        };
+        assert_eq!(
+            got,
+            [missed("out/none-*", Missing::NotThere), missed("out/*.bin", Missing::NameRefused)]
+        );
     }
 
     /// A run that goes before others holds its runners already, and full processors are usual there.

@@ -1035,17 +1035,15 @@ impl RemoteJob {
 
     /// Appends the verdicts to the first-week log beside the state folder's other records; a failed write is a warning, never a verdict.
     fn log(&self, state: &Path, entries: &[crate::ci_runs::remote_log::Entry]) {
-        use std::io::Write;
         let path = state.join("remote-rows.tsv");
         let new = !path.exists();
         let wrote = std::fs::create_dir_all(state).and_then(|()| {
-            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&path)?;
             if new {
-                writeln!(f, "{}", crate::ci_runs::remote_log::HEADER)?;
+                paddock_env::append_line(&path, crate::ci_runs::remote_log::HEADER)?;
             }
             entries
                 .iter()
-                .try_for_each(|e| writeln!(f, "{}", crate::ci_runs::remote_log::line(e)))
+                .try_for_each(|e| paddock_env::append_line(&path, crate::ci_runs::remote_log::line(e)))
         });
         if let Err(e) = wrote {
             eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());
@@ -1132,11 +1130,10 @@ fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
 
 /// One line per run in `queue-times.log` beside the gate logs: how long its steps waited for a build folder and ran.
 fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
-    use std::io::Write;
     let queued: f64 = timings.values().map(|t| t.queued).sum();
     let ran: f64 = timings.values().map(|t| t.ran).sum();
     let line = format!(
-        "{} sha={} base={} heavy_steps={} queued_s={queued:.1} ran_s={ran:.1}\n",
+        "{} sha={} base={} heavy_steps={} queued_s={queued:.1} ran_s={ran:.1}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
@@ -1145,11 +1142,7 @@ fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::c
         timings.len()
     );
     let _ = std::fs::create_dir_all(state);
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.join("queue-times.log"))
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+    let _ = paddock_env::append_line(&state.join("queue-times.log"), line);
 }
 
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.
@@ -1685,20 +1678,14 @@ pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state:
             continue;
         }
         let line = format!(
-            "{} user={} gate={id} reason={reason}\n",
+            "{} user={} gate={id} reason={reason}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             std::env::var("USER").unwrap_or_default()
         );
         let _ = std::fs::create_dir_all(state);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(state.join("overrides.log"))
-        {
-            let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-        }
+        let _ = paddock_env::append_line(&state.join("overrides.log"), line);
         v.excused_by = Some(std::env::var("USER").unwrap_or_else(|_| "a person".into()));
     }
 }
@@ -2272,22 +2259,17 @@ fn node_env_problem(windows_throwaway: bool, read: &dyn Fn(&str) -> Option<Strin
 /// One line per decision about a known commit, in the state folder: the shas, the remote, how fresh the ref lookup was and which
 /// evidence decided (ER-27). A failed write is not an error of the push.
 fn log_known(state: &Path, pushed: &[String], remote: Option<&str>, trail: &[String]) {
-    use std::io::Write;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let line = format!(
-        "{now} shas={} remote={} | {}\n",
+        "{now} shas={} remote={} | {}",
         pushed.join(","),
         remote.unwrap_or("-"),
         trail.join(" | ")
     );
     let _ = std::fs::create_dir_all(state);
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.join("known-commits.log"))
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+    let _ = paddock_env::append_line(&state.join("known-commits.log"), line);
 }
 
 #[cfg(test)]

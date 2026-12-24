@@ -62,7 +62,7 @@ Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and r
 | `reuse` | `Key`, `KeyKind`, `Hit`, `ReusedFrom`, `Reason` |
 | `service` | `Service`, `Tries`, `DurationMs`, `Answer` |
 | `build` | `Program`, `Built`, `Fresh`, `FromCache`, `Stale` |
-| `output` | `File`, `Bytes`, `Sha256` |
+| `output` | `File`, `Bytes`, `Sha256`; or `Asked`, `Missing` |
 | `record.end` | `Lines`, `Dropped` |
 
 - **Version and strictness.** Every line carries `V`, now 2. The reader takes 1 and 2 and refuses a file of any other version as a whole, naming its version. An unknown event or key, a
@@ -72,7 +72,7 @@ Built with this text: `crates/paddock-run/src/programs.rs` (types, writing and r
   14 days after the tool that writes 2 has landed (`READ` in `crates/paddock-run/src/programs.rs`, and its test).
 - **The run in `step.start`** (`About`): `Purpose` and `Repeats` are what the caller set in `DEVKIT_PURPOSE` and `DEVKIT_REPEATS`; in CI the purpose is the run's role when nobody said another, and a rerun of failed jobs repeats the
   run it names. `SessionId` is the value of the one variable that `session` in `docs/runs.toml` names, on a developer's machine only. `Commit` is CI's; on a developer's machine it is `null`. What is secret in the purpose is taken out.
-- **What a step made** (`output`): the caller names the files (`ci step --made '<pattern>'`), the launcher writes name, size and SHA-256 once the command has ended well. They come after `step.end`, which is written first, and have 60 s of their own: a file not read in that time has its name, and its size and checksum are not measured.
+- **What a step made** (`output`): the caller names the files (`ci step --made '<pattern>'`), the launcher writes name, size and SHA-256 once the command has ended well. They come after `step.end`, which is written first, and have 60 s of their own: a file not read in that time has its name, and its size and checksum are not measured. A pattern that names no file, and a file whose name cannot stand in a record, each leave a line with the pattern and why (`not there`, `name refused`).
 - **The tools' versions and what each cache step found** are one value per job, so they stand in the job's result record (`metrics` of `record.json`: `tools`, `caches`), not in a step. The programs come from `tools` in `docs/runs.toml`; the
   caches write their line through `conformance/ci/cache-report.sh`, a host's kept folders through `ci node-caches`.
 - **To do a step again:** on a developer's machine the file that never leaves it has the folder beside the masked command, and `./dev runs log <landing>` prints both as one line. In CI `runs log --errors` prints the first line of the failed step's

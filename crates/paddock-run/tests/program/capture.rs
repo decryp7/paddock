@@ -122,6 +122,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         .answers(
             Actions::new()
                 .writes_atomically(&kid_pid.to_string_lossy(), "{pid}\n")
+                // clock: expires — a stand-in that writes nothing until it is ended
                 .sleeps(NAP),
         )
         .install()
@@ -131,6 +132,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
             Actions::new()
                 .writes_atomically(&top_pid.to_string_lossy(), "{pid}\n")
                 .spawns(&Spawn::new("napkid"))
+                // clock: expires — a stand-in that writes nothing until it is ended
                 .sleeps(NAP),
         )
         .install()
@@ -143,6 +145,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
         .answers(
             Actions::new()
                 .writes_atomically(&other_pid.to_string_lossy(), "{pid}\n")
+                // clock: expires — a stand-in that writes nothing until it is ended
                 .sleeps(NAP),
         )
         .install()
@@ -404,6 +407,7 @@ fn a_run_removes_the_old_days_of_the_troubleshooting_log() {
         logs.join("run.2020-01-02.log"),
         logs.join("notes.txt"),
     );
+    // clock: data — the age a file is given
     let long_ago = std::time::SystemTime::now() - Duration::from_secs(15 * 86_400);
     for (file, is_old) in [(&old, true), (&new, false), (&other, true)] {
         let f = std::fs::File::create(file).unwrap();

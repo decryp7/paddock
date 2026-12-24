@@ -43,7 +43,16 @@ fn start(w: &World, name: &str, env: &[(&str, &str)]) -> Guard {
 #[test]
 fn three_that_start_together_start_one_after_the_other() {
     let w = World::new();
-    let env = [&ROOM[..], &[("DEVKIT_RUN_WAIT_APART", "2")]].concat();
+    // The long look, which a step that waited takes, is kept short: else it alone holds the starts apart and nothing shows the place kept.
+    let env = [
+        &ROOM[..],
+        &[
+            ("DEVKIT_RUN_WAIT_APART", "2"),
+            ("DEVKIT_RUN_WAIT_LOOK", "0.2"),
+        ],
+    ]
+    .concat();
+    let before = std::time::SystemTime::now();
     let mut all: Vec<Guard> = ["A", "B", "C"].map(|n| start(&w, n, &env)).into();
     let mut at = Vec::new();
     wait_until("all three have started", || {
@@ -58,10 +67,17 @@ fn three_that_start_together_start_one_after_the_other() {
         assert!(g.finish().success());
     }
     at.sort();
-    for pair in at.windows(2) {
-        let apart = pair[1].duration_since(pair[0]).unwrap();
-        // The place is kept from before the program starts, which takes a moment of its own.
-        assert!(apart > Duration::from_millis(1500), "{apart:?}: {at:?}");
+    // The place is kept for two seconds before the next may start. Counted from before any of them started, so that a slow start makes the
+    // gaps longer and never shorter; a tenth is left for the coarseness of a file's time.
+    for (after_others, started) in at.iter().enumerate().skip(1) {
+        // clock: data — a lower bound from before any start: load lengthens it
+        let since = started.duration_since(before).unwrap();
+        // clock: data — a lower bound from before any start: load lengthens it
+        let at_least = Duration::from_millis(1900) * u32::try_from(after_others).unwrap();
+        assert!(
+            since >= at_least,
+            "{since:?} for the start after {after_others}: {at:?}"
+        );
     }
 }
 
@@ -73,7 +89,15 @@ fn work_that_goes_first_starts_before_those_who_wait() {
     let Front::Mine(Some(front)) = line.front() else {
         panic!("nobody else is here");
     };
-    let env = [&ROOM[..], &[("DEVKIT_RUN_WAIT_APART", "2")]].concat();
+    // The long look, which a step that waited takes, is kept short: else it alone holds the starts apart and nothing shows the place kept.
+    let env = [
+        &ROOM[..],
+        &[
+            ("DEVKIT_RUN_WAIT_APART", "2"),
+            ("DEVKIT_RUN_WAIT_LOOK", "0.2"),
+        ],
+    ]
+    .concat();
     let first = [&env[..], &[("DEVKIT_RUN_FIRST", "1")]].concat();
     let mut all = vec![start(&w, "A", &env), start(&w, "B", &env)];
     // Both wait before the third one comes.

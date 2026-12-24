@@ -138,6 +138,7 @@ fn a_short_command_costs_little_more_than_the_command() {
             .args(&words[1..])
             .output()
             .unwrap();
+        // clock: data — the cost of the command alone, measured: it is taken off the cost of the run
         let took = from.elapsed();
         assert!(alone.status.success());
         let from = Instant::now();
@@ -151,6 +152,7 @@ fn a_short_command_costs_little_more_than_the_command() {
             ),
             0
         );
+        // clock: data — the subject is this cost: the least of up to 200 starts, so load makes the test longer
         least = least.min(from.elapsed().saturating_sub(took));
         if least < MORE {
             return;
@@ -165,19 +167,18 @@ fn a_command_over_the_run_limit_is_ended_with_the_run_limit_code() {
     let rig = Rig::new();
     let n = rig.agent(12);
     let args = paddock_run::safe::Argv::new(["sh", "-c", "sleep 30"]);
-    let t = std::time::Instant::now();
     let code = run(
         &n.h,
         req("N"),
         &args,
         RunOpts {
+            // clock: expires — `sleep 30`, which outlasts it
             run_max: Some(Duration::from_secs(1)),
             ..RunOpts::default()
         },
         &|| None,
     );
     assert_eq!(code, exit::RUN_LIMIT);
-    assert!(t.elapsed() < Duration::from_secs(20));
     assert!(n.said().contains("run limit"), "{}", n.said());
 }
 

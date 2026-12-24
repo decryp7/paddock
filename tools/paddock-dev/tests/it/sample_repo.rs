@@ -2,7 +2,7 @@
 //! makes. What the views make of such a repository's runs is in `src/runs/sample_tests.rs`.
 #![allow(clippy::unwrap_used)]
 
-use paddock_run::programs::{About, Event, Fact, Id, read};
+use paddock_run::programs::{About, Event, Fact, Id, Made, Missing, read};
 
 const SETTINGS: &str = include_str!("../fixtures/sample-repo/docs/runs.toml");
 
@@ -64,14 +64,24 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
         assert_eq!(commit.as_ref().unwrap().as_str(), "5a".repeat(20));
         assert!(host.as_ref().unwrap().cores.is_ok_and(|n| n > 0) && session.is_none());
         made.extend(step.lines.iter().filter_map(|l| match &l.event {
-            Event::Fact(Fact::Output(m)) => Some((
-                m.file.as_str().to_string(),
-                m.bytes.unwrap(),
-                m.sha256.as_ref().unwrap().as_str().to_string(),
+            Event::Fact(Fact::Output(Made::File { file, bytes, sha256 })) => Some((
+                file.as_str().to_string(),
+                bytes.unwrap(),
+                sha256.as_ref().unwrap().as_str().to_string(),
             )),
             _ => None,
         }));
     }
     let sum = "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5";
     assert_eq!(made, [("part-1.0.bin".to_string(), 5, sum.to_string())]);
+    let missed: Vec<(&str, Missing)> = run
+        .steps
+        .iter()
+        .flat_map(|s| &s.lines)
+        .filter_map(|l| match &l.event {
+            Event::Fact(Fact::Output(Made::Missed { asked, why })) => Some((asked.as_str(), *why)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(missed, [("out/none-*", Missing::NotThere)]);
 }

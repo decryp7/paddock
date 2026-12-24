@@ -253,7 +253,7 @@ fn facts() -> [FactLine; 5] {
             from_cache: Err(Unread::NotOffered),
             stale: Ok(Stale::Source),
         }),
-        Fact::Output(Made {
+        Fact::Output(Made::File {
             file: FileName::new("Demo App_1.0.0_x64-setup.exe").unwrap(),
             bytes: Ok(5_242_880),
             sha256: Ok(Key::new(&"0f".repeat(32)).unwrap()),
@@ -698,6 +698,7 @@ fn a_service_has_a_plain_name_and_never_an_address_or_a_token() {
         "Registry",
         "s3--x",
         "-s3",
+        // clock: data — a name that is no slug
         "3s",
         "",
     ] {
@@ -1558,4 +1559,24 @@ fn a_run_says_what_it_is_for() {
     // Not a word of it can be kept: no purpose, and not the title of a step without a name.
     let path = |k: &str| (k == "DEVKIT_PURPOSE").then(|| "/a/b".into());
     assert_eq!(About::of(path, None, &secrets), About::default());
+}
+
+/// What was asked for and is not there is a line of its own, and reads back as written.
+#[test]
+fn a_file_that_was_asked_for_and_is_not_there_reads_back() {
+    for why in [Missing::NotThere, Missing::NameRefused] {
+        let line = FactLine {
+            at: at(1.0),
+            fact: Fact::Output(Made::Missed {
+                asked: Asked::new("out/part-*.bin").unwrap(),
+                why,
+            }),
+        };
+        assert_eq!(
+            FactLine::parse(line.text().as_bytes()).as_ref(),
+            Ok(&line),
+            "{}",
+            line.text()
+        );
+    }
 }

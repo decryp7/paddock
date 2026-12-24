@@ -118,6 +118,11 @@ impl Keys {
         }
     }
 
+    /// Whether the line has `key`: for a line that says one of two things, each with keys of its own.
+    pub(super) fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
     fn take(&mut self, key: &'static str) -> Result<Value, Refusal> {
         self.0.remove(key).ok_or(Refusal::Missing(key))
     }

@@ -7,8 +7,6 @@
 use crate::clock::Clock;
 use crate::safe::Safe;
 use serde_json::{Map, Value, json};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -147,10 +145,8 @@ impl Logger {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-                // One write for the line and its end: the threads of a run share the file, and two writes let them in between.
-                let _ = f.write_all(format!("{line}\n").as_bytes());
-            }
+            // The threads and the programs of a run share the file.
+            let _ = paddock_env::append_line(path, &line);
         }
         if self.verbose {
             let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();
