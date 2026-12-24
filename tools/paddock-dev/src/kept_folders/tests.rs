@@ -478,3 +478,15 @@ fn deny_delete(file: &Path) {
         .unwrap();
     assert!(status.success());
 }
+
+/// Whether a run holds a lane that cannot be looked at is not known; one that is gone holds nothing.
+#[test]
+fn a_lane_that_cannot_be_looked_at_is_not_free() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("file"), "x").unwrap();
+    assert!(lanes::hold(&d.path().join("file/ready-check-lane-0")).is_err());
+    assert!(matches!(
+        lanes::hold(&d.path().join("ready-check-lane-0")),
+        Ok(lanes::Hold::NotALane)
+    ));
+}

@@ -770,6 +770,12 @@ mod real {
         let e = g.remove_incremental(&k).unwrap_err();
         assert!(e.why.contains("git could not be read"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
+        // One that cannot be looked at (its parent is a file here) is not known to be gone.
+        std::fs::write(tmp.path().join("file"), "x").unwrap();
+        r.link = tmp.path().join("file/w").display().to_string();
+        record::write(&dir, &r).unwrap();
+        age(&dir, 10 * IN_USE_SECS);
+        assert!(g.remove_incremental(&k).unwrap_err().why.contains("git could not be read"));
         // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = tmp.path().join("gone").display().to_string();

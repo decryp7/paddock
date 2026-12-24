@@ -92,11 +92,10 @@ thread_local! {
     pub(crate) static WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// When `meta`'s file was written; a time the file system cannot give counts as now.
 fn secs(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
+        .map_or(u64::MAX, |t| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
 }
 
 /// The newest modification time at or below `dir`, at any depth; links are not followed, and their own
@@ -152,12 +151,23 @@ pub fn last_mark(dir: &Path) -> Result<u64, Reason> {
     let mut newest = record::read(dir)
         .map_err(|e| format!("its owner record is unreadable ({e})"))?
         .map_or(0, |r| r.last_used);
-    if let Ok(text) = std::fs::read_to_string(dir.join(".git"))
-        && let Some(git_dir) = text.trim().strip_prefix("gitdir:")
-    {
+    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
+    let file = dir.join(".git");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        // A repository of its own, or none: its files are the walk's.
+        Err(e) if missing(&e) || file.is_dir() => String::new(),
+        Err(e) => return Err(unread(&file, e)),
+    };
+    if let Some(git_dir) = text.trim().strip_prefix("gitdir:") {
         let git_dir: PathBuf = dir.join(git_dir.trim());
-        for f in ["HEAD", "logs/HEAD"] {
-            newest = newest.max(std::fs::symlink_metadata(git_dir.join(f)).map_or(0, |m| secs(&m)));
+        for f in ["HEAD", "logs/HEAD"].map(|f| git_dir.join(f)) {
+            match std::fs::symlink_metadata(&f) {
+                Ok(m) => newest = newest.max(secs(&m)),
+                Err(e) if missing(&e) => {}
+                Err(e) => return Err(unread(&f, e)),
+            }
         }
     }
     Ok(newest)
@@ -181,6 +191,18 @@ pub fn untouched_for(dir: &Path, age: Duration, now: u64) -> Result<bool, Reason
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mark of the git folder that is missing says nothing; one that cannot be looked at may be new.
+    #[test]
+    fn a_git_mark_that_cannot_be_looked_at_gives_no_age() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("file"), "x").unwrap();
+        for (git_dir, known) in [("gone", true), ("file/below", false)] {
+            let at = d.path().join(git_dir);
+            std::fs::write(d.path().join(".git"), format!("gitdir: {}", at.display())).unwrap();
+            assert_eq!(last_mark(d.path()).is_ok(), known, "{git_dir}: {:?}", last_mark(d.path()));
+        }
+    }
 
     /// What the walk did not see may be new: a limit and a folder it cannot read are refusals, never "old".
     #[test]

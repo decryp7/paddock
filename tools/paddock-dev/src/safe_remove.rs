@@ -437,7 +437,8 @@ fn judge(
         }
     }
     // Repositories inside. Removing a link removes nothing it points at.
-    let repos = if rule.repositories && !fixture && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("it cannot be read ({e})"))?;
+    let repos = if rule.repositories && !fixture && meta.is_dir() {
         find_repos(&real, limit, entries)?
     } else {
         Vec::new()
@@ -607,7 +608,8 @@ fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathB
                 repos.push(d.clone());
                 continue;
             }
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let kind = entry.file_type().map_err(|e| format!("{} cannot be read ({e})", p.display()))?;
+            if kind.is_dir() {
                 stack.push(p);
             }
         }

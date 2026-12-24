@@ -113,7 +113,7 @@ pub enum Hold {
 pub fn hold(dir: &Path) -> Result<Hold, String> {
     // The name first: only a lane or a slot needs the repository (no git start for any other folder).
     let (lane, slot) = (lane_index(dir), land_slot_index(dir));
-    if (lane.is_none() && slot.is_none()) || !dir.exists() {
+    if (lane.is_none() && slot.is_none()) || crate::worktree::expiry::is_gone(dir) {
         return Ok(Hold::NotALane);
     }
     let repo = Repo::discover(dir).map_err(|e| e.to_string())?;

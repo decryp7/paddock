@@ -68,7 +68,7 @@ pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<
         }
         // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
         // a failing git would classify it as work with nothing to lose.
-        if !rec.link.is_empty() && Path::new(&rec.link).is_dir() && !seen.facts.git_ok {
+        if !rec.link.is_empty() && !crate::worktree::expiry::is_gone(Path::new(&rec.link)) && !seen.facts.git_ok {
             return Err(format!("git could not be read for the worktree it serves ({})", rec.link));
         }
     }
