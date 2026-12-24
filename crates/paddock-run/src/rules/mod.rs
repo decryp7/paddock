@@ -8,20 +8,20 @@
 //!
 //! # What it does not see (the engine reads commands, it is not a shell)
 //!
-//! What runs is built at run time: variables and `$IFS` that make up a command (`X=-f; git push $X`, `git${IFS}push`), aliases and
-//! functions defined in the same line and called there, `git -c alias.x=...` that expands to a push, an interpreter
-//! (`python3 -c 'os.system(...)'`), and look-alike characters (`gіt`). The table of samples has them, so that a change that starts
-//! refusing one is a decision. Quoting, line continuations, `$(...)`, backticks, `bash -c` and `eval` (after any wrapper word), and
-//! heredoc bodies are read.
+//! What an interpreter does (`python3 -c 'os.system(...)'`), an alias of git itself (`git -c alias.x=...`), a changed `IFS`, and look-alike
+//! characters (`gіt`). The table of samples has them, so that a change that starts refusing one is a decision. Quoting, line
+//! continuations, `$(...)`, backticks, `bash -c` and `eval` (after any wrapper word), heredoc bodies, and variables and aliases that the
+//! line sets are read.
 //!
 //! # Structure
 //!
-//! [`input`] parses an agent's tool call, [`lex`] reads a command line, one file per coded rule stands behind the `Rule` trait (a new
+//! [`input`] parses an agent's tool call, [`lex`] reads a command line and [`walk`] follows it, one file per coded rule stands behind the `Rule` trait (a new
 //! rule is a new file and one line in `built_in`), [`copy`] is the file in force, [`decision`] is the answer and [`hook`] the program an agent's hook starts.
 
 pub mod copy;
 pub mod decision;
 pub mod file;
+mod git;
 pub mod hook;
 pub mod input;
 pub mod lex;
@@ -32,17 +32,30 @@ mod no_pgrep_wait;
 pub mod no_plain_cargo_test;
 mod no_unbounded_wait;
 mod no_unscoped_cleanup;
+pub mod see;
+pub mod walk;
 
 use decision::Denial;
 use file::Rules;
 use input::ToolCall;
-use lex::Script;
+use lex::{LexError, Script};
+use walk::{Start, Step, walk};
 
 /// What is asked about: one tool call of an agent.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Ask<'a> {
-    /// The commands of a shell call; `None` for any other tool.
+    /// The line of a shell call; `None` for any other tool, and where a program asks about the one call it stands before.
     pub script: Option<&'a Script>,
+    /// The commands it starts.
+    pub steps: &'a [Step],
+    /// The machine it runs on.
+    pub see: &'a dyn See,
+}
+
+/// What a rule may ask the machine. The real one is the shell's; a test has its own.
+pub trait See {
+    /// A variable of the shell that will run the command.
+    fn var(&self, name: &str) -> Option<String>;
 }
 
 /// A rule that is code. It says what it saw and why that does harm, in words that fit every project; what to do instead stands in the
@@ -69,16 +82,25 @@ fn built_in(id: &str) -> Option<Box<dyn Rule>> {
 pub const UNREADABLE: &str = "unreadable-command";
 
 /// Decides one tool call: the first rule of the project's file that refuses wins.
-pub fn decide(call: &ToolCall, rules: &Rules) -> Option<Denial> {
+pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
     let said = |(rule, reason)| Denial { rule, reason };
     let command = match (call.tool_name.as_str(), call.command.as_deref()) {
         ("Bash", Some(cmd)) => cmd,
-        _ => return rules.first(&Ask::default()).map(said),
+        _ => {
+            let ask = Ask {
+                script: None,
+                steps: &[],
+                see,
+            };
+            return rules.first(&ask).map(said);
+        }
     };
-    match Script::parse(command) {
-        Ok(script) => rules
+    match read(command, call.cwd.as_deref(), rules.starters(), see) {
+        Ok((script, steps)) => rules
             .first(&Ask {
                 script: Some(&script),
+                steps: &steps,
+                see,
             })
             .map(said),
         Err(why) => Some(Denial {
@@ -88,5 +110,51 @@ pub fn decide(call: &ToolCall, rules: &Rules) -> Option<Denial> {
                  split it, or write it into a file and run the file."
             ),
         }),
+    }
+}
+
+/// A line as the rules see it.
+fn read(
+    line: &str,
+    folder: Option<&str>,
+    starters: &[String],
+    see: &dyn See,
+) -> Result<(Script, Vec<Step>), LexError> {
+    let script = Script::parse(line)?;
+    let start = Start {
+        folder,
+        starters,
+        var: &|name| see.var(name),
+    };
+    let steps = walk(&script, &start)?;
+    Ok((script, steps))
+}
+
+#[cfg(test)]
+pub(crate) mod try_out {
+    use super::*;
+
+    /// A machine that knows nothing.
+    pub struct Nothing;
+
+    impl See for Nothing {
+        fn var(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    /// What `question` says to `line`, typed in `/w`.
+    pub fn asked<T>(line: &str, starters: &[String], question: impl FnOnce(&Ask) -> T) -> T {
+        let (script, steps) = read(line, Some("/w"), starters, &Nothing).unwrap();
+        question(&Ask {
+            script: Some(&script),
+            steps: &steps,
+            see: &Nothing,
+        })
+    }
+
+    /// What `rule` says to `line`.
+    pub fn verdict(rule: &dyn Rule, line: &str) -> Option<String> {
+        asked(line, &["*/dev".into()], |ask| rule.check(ask))
     }
 }

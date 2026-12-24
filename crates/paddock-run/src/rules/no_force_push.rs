@@ -1,14 +1,8 @@
 //! no-force-push: shared history is never rewritten.
 //!
-//! Ported from `.claude/hooks/no-force-push.sh`, whose regexes are the oracle (`oracle_tests`). The shell hook matched the text
-//! `git [options] push ... -f|--force|--force-with-lease[=x]|--force-if-includes` and `git push ... +src:dst` with no `;`, `&` or
-//! `|` in between; this rule reads the commands: any simple command with a `git` word, global options (an option may take the
-//! next word as its value, `-c remote.*.push=+...` counts), `push` or `send-pack`, and a force flag, `--mirror` or a `+refspec`
-//! among the rest of its words. The shell hook missed a `+branch`
-//! refspec with no colon and combined short flags (`-fu`, `-uf`, `-vf`); both are denied here (closed on purpose, recorded in
-//! `oracle_tests::DIFFERENCES`).
+//! A `git push` or `send-pack` with a force flag, `--mirror`, a `+refspec`, or a `-c remote.<name>.push=+...` that forces a plain one.
 
-use crate::rules::lex::{Word, basename};
+use crate::rules::git::Git;
 use crate::rules::{Ask, Rule};
 
 /// Refuses a force push.
@@ -18,45 +12,18 @@ const SEEN: &str = "A force push replaces commits that others may already have."
 
 impl Rule for NoForcePush {
     fn check(&self, ask: &Ask) -> Option<String> {
-        let forced = ask.script?.commands().any(|cmd| {
-            cmd.words
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| basename(&w.text) == "git")
-                .any(|(k, _)| force_pushes(&cmd.words[k + 1..]))
+        let forced = ask.steps.iter().any(|step| {
+            Git::of(step, ask.see).is_some_and(|git| {
+                matches!(git.command, "push" | "send-pack")
+                    && (git
+                        .options
+                        .iter()
+                        .any(|(name, value)| *name == "-c" && config_forces_push(value))
+                        || git.texts().any(|t| is_force_flag(t) || is_force_refspec(t)))
+            })
         });
         forced.then(|| SEEN.to_string())
     }
-}
-
-/// `words` follow a `git` word: options, `push` (or `send-pack`), then arguments.
-fn force_pushes(words: &[Word]) -> bool {
-    let mut config_forces = false;
-    let mut k = 0;
-    while let Some(word) = words.get(k) {
-        let t = word.text.as_str();
-        if t == "push" || t == "send-pack" {
-            return config_forces
-                || words[k + 1..]
-                    .iter()
-                    .any(|w| is_force_flag(&w.text) || is_force_refspec(&w.text));
-        }
-        if !(t.starts_with('-') && t.len() > 1) {
-            return false;
-        }
-        k += 1;
-        // An option may take the next word as its value, unless that word is the subcommand.
-        if let Some(value) = words
-            .get(k)
-            .filter(|n| n.text != "push" && n.text != "send-pack" && !n.text.starts_with('-'))
-        {
-            if t == "-c" && config_forces_push(&value.text) {
-                config_forces = true;
-            }
-            k += 1;
-        }
-    }
-    false
 }
 
 /// `-c remote.<name>.push=+...` and `-c remote.<name>.mirror=true` make a plain `git push` a force. (Git config names are
@@ -87,15 +54,10 @@ fn is_force_refspec(t: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::lex::Script;
+    use crate::rules::try_out::verdict;
 
     fn denies(cmd: &str) -> bool {
-        let script = Script::parse(cmd).unwrap();
-        NoForcePush
-            .check(&Ask {
-                script: Some(&script),
-            })
-            .is_some()
+        verdict(&NoForcePush, cmd).is_some()
     }
 
     #[test]

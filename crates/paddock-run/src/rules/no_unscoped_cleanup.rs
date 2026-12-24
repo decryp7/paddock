@@ -207,13 +207,9 @@ impl Rule for NoUnscopedCleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::lex::Script;
 
     fn verdict(cmd: &str) -> Option<String> {
-        let script = Script::parse(cmd).unwrap();
-        NoUnscopedCleanup.check(&Ask {
-            script: Some(&script),
-        })
+        crate::rules::try_out::verdict(&NoUnscopedCleanup, cmd)
     }
 
     #[test]

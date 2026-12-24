@@ -13,6 +13,7 @@
 //! quoted `cargo` word is an argument (a commit message, a grep pattern), not a command, and is skipped.
 
 use crate::rules::lex::{LexError, Script, Word, basename};
+use crate::rules::walk::{Start, Step, walk};
 use crate::rules::{Ask, Rule};
 
 /// Refuses a plain `cargo test`.
@@ -26,25 +27,29 @@ const VALUED: &[&str] = &["-C", "--config", "-Z", "--color"];
 
 impl Rule for NoPlainCargoTest {
     fn check(&self, ask: &Ask) -> Option<String> {
-        plain_cargo_test(ask.script?).then(|| SEEN.to_string())
+        plain_cargo_test(ask.steps).then(|| SEEN.to_string())
     }
 }
 
-/// Whether a parsed command runs a plain `cargo test` (see the module): the one reading the hook and the CI check share (ER-22).
-pub fn plain_cargo_test(script: &Script) -> bool {
-    script.commands().any(|cmd| {
-        cmd.words
+fn plain_cargo_test(steps: &[Step]) -> bool {
+    steps.iter().any(|step| {
+        step.words
             .iter()
             .enumerate()
             .filter(|(_, w)| !w.quoted && basename(&w.text) == "cargo")
-            .any(|(k, _)| runs_plain_tests(&cmd.words[k + 1..]))
+            .any(|(k, _)| runs_plain_tests(&step.words[k + 1..]))
     })
 }
 
-/// Whether a command line runs a plain `cargo test`, or why it cannot be read. The CI
-/// model's lines are checked with this (`ci_run::tests::no_ci_line_runs_a_plain_cargo_test`).
+/// Whether a command line runs a plain `cargo test`, or why it cannot be read: the one reading the rule and the check of the CI files share
+/// (`ci_run::tests::no_ci_line_runs_a_plain_cargo_test`).
 pub fn runs_plain_cargo_test(command: &str) -> Result<bool, LexError> {
-    Script::parse(command).map(|script| plain_cargo_test(&script))
+    let start = Start {
+        folder: None,
+        starters: &[],
+        var: &|_| None,
+    };
+    Ok(plain_cargo_test(&walk(&Script::parse(command)?, &start)?))
 }
 
 /// `words` follow a `cargo` word: a `+toolchain`, cargo's own options, then the subcommand and its arguments.
@@ -76,12 +81,7 @@ mod tests {
     use super::*;
 
     fn denies(cmd: &str) -> bool {
-        let script = Script::parse(cmd).unwrap();
-        NoPlainCargoTest
-            .check(&Ask {
-                script: Some(&script),
-            })
-            .is_some()
+        crate::rules::try_out::verdict(&NoPlainCargoTest, cmd).is_some()
     }
 
     #[test]

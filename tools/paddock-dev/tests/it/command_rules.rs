@@ -1,9 +1,9 @@
 //! This repository's command rules (`.agent-commands.toml`) on one table of samples (`fixtures/command-rules/samples.tsv`): every case of the
 //! guards in `.claude/hooks` that they replace, with that guard's answer and ours, and samples of our own.
 
-use paddock_run::rules::decide;
 use paddock_run::rules::file::Rules;
 use paddock_run::rules::input::ToolCall;
+use paddock_run::rules::{See, decide};
 use serde_json::json;
 
 const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
@@ -49,6 +49,15 @@ fn places(text: &str) -> String {
     ]
     .iter()
     .fold(text.to_string(), |t, (name, place)| t.replace(name, place))
+}
+
+/// The machine of the samples.
+struct Machine;
+
+impl See for Machine {
+    fn var(&self, name: &str) -> Option<String> {
+        (name == "HOME").then(|| "/home/me".into())
+    }
 }
 
 fn unescape(text: &str) -> String {
@@ -103,7 +112,7 @@ fn answer(s: &Sample, rules: &Rules) -> String {
         call["agent_id"] = json!("a1");
     }
     let call = ToolCall::parse(&call.to_string()).unwrap();
-    decide(&call, rules).map_or("-".into(), |d| d.rule)
+    decide(&call, rules, &Machine).map_or("-".into(), |d| d.rule)
 }
 
 #[test]

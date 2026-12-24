@@ -167,17 +167,20 @@ impl Rules {
                 When::WrappedBy(tool, wrappers) => {
                     hit(script?.commands().any(|c| wrapped(c, tool, wrappers)))
                 }
-                When::Arguments(tool, starts) => hit(script?.commands().any(|cmd| {
-                    let (word, call) = match cmd.program(&self.starters).split_first() {
-                        Some((word, call)) => (word, plain(call, &tool.valued)),
-                        None => return false,
-                    };
-                    tool.is(word) && starts.iter().any(|s| begins(&call, s))
+                When::Arguments(tool, starts) => hit(ask.steps.iter().any(|step| {
+                    let call = plain(step.args(), &tool.valued);
+                    step.words.first().is_some_and(|w| tool.is(w))
+                        && starts.iter().any(|s| begins(&call, s))
                 })),
             }?;
             let space = if seen.is_empty() { "" } else { " " };
             Some((r.id.clone(), format!("{seen}{space}{}", r.words)))
         })
+    }
+
+    /// The words that start a program which starts the command behind its `--`.
+    pub(super) fn starters(&self) -> &[String] {
+        &self.starters
     }
 
     /// How many rules hold.
@@ -438,12 +441,7 @@ instead = "how"
     fn a_call_of_a_tool_is_judged_by_its_first_words() {
         let rules = Rules::parse(FILE).unwrap();
         let refused = |line: &str| {
-            let script = Script::parse(line).unwrap();
-            let ask = Ask {
-                script: Some(&script),
-                ..Ask::default()
-            };
-            rules.first(&ask)
+            crate::rules::try_out::asked(line, &rules.starters, |ask| rules.first(ask))
         };
         assert_eq!(refused("t update"), Some(("r".into(), "why how".into())));
         for yes in [

@@ -52,15 +52,9 @@ impl Rule for NoUnboundedWait {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::lex::Script;
 
     fn denies(cmd: &str) -> bool {
-        let script = Script::parse(cmd).unwrap();
-        NoUnboundedWait
-            .check(&Ask {
-                script: Some(&script),
-            })
-            .is_some()
+        crate::rules::try_out::verdict(&NoUnboundedWait, cmd).is_some()
     }
 
     #[test]

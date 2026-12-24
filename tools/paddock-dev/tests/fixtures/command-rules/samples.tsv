@@ -756,26 +756,26 @@ no-pgrep-wait	new	sub	/x	Bash	while (( 1<<2 )); pgrep -f x; do :; done
 no-pgrep-wait	new	sub	/x	Bash	while echo ${x:-"}"}; pgrep -f x; do :; done
 no-pgrep-wait	new	sub	/x	Bash	while $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:) $(:); pgrep -f x; do :; done
 no-pgrep-wait	new	sub	/x	Bash	while sleep 1; pgrep -f foo; do :; done
--	new	sub	/x	Bash	X=-f; git push $X	not seen: what runs is made at run time
--	new	sub	/x	Bash	X=-f && git push "$X"	not seen: what runs is made at run time
--	new	sub	/x	Bash	G=git; $G push -f	not seen: what runs is made at run time
--	new	sub	/x	Bash	git push ${X:--f}	not seen: what runs is made at run time
+no-force-push	new	sub	/x	Bash	X=-f; git push $X
+no-force-push	new	sub	/x	Bash	X=-f && git push "$X"
+no-force-push	new	sub	/x	Bash	G=git; $G push -f
+no-force-push	new	sub	/x	Bash	git push ${X:--f}
 -	new	sub	/x	Bash	git -c alias.p='push -f' p	not seen: what runs is made at run time
 -	new	sub	/x	Bash	git -c alias.p='!git push -f' p	not seen: what runs is made at run time
--	new	sub	/x	Bash	git${IFS}push${IFS}-f	not seen: what runs is made at run time
+no-force-push	new	sub	/x	Bash	git${IFS}push${IFS}-f
 -	new	sub	/x	Bash	IFS=,; c=git,push,-f; $c	not seen: what runs is made at run time
 -	new	sub	/x	Bash	gіt push -f	not seen: what runs is made at run time
 -	new	sub	/x	Bash	git push －f	not seen: what runs is made at run time
 -	new	sub	/x	Bash	python3 -c 'import os; os.system("git push -f")'	not seen: what runs is made at run time
--	new	sub	/x	Bash	alias gp='git push -f'; gp	not seen: what runs is made at run time
+no-force-push	new	sub	/x	Bash	alias gp='git push -f'; gp
 no-unbounded-wait	new	sub	/x	Bash	P='pgrep -f'; while $P x; do sleep 1; done
 no-unbounded-wait	new	sub	/x	Bash	w() { pgrep -f x; }; while w; do sleep 1; done
 -	new	sub	/x	Bash	for p in $(pgrep x); do kill $p; done	not seen: what runs is made at run time
 -	new	sub	/x	Bash	P=$(pgrep x); kill $P	not seen: what runs is made at run time
 -	new	sub	/x	Bash	pgrep x | head -1 | xargs kill	not seen: what runs is made at run time
 -	new	sub	/x	Bash	ps aux | grep x | awk '{print $2}' | xargs kill	not seen: what runs is made at run time
--	new	sub	/x	Bash	doas pkill x	not seen: what runs is made at run time
--	new	sub	/x	Bash	busybox pkill x	not seen: what runs is made at run time
+no-kill-by-name	new	sub	/x	Bash	doas pkill x
+no-kill-by-name	new	sub	/x	Bash	busybox pkill x
 no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push | tail -20
 no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push 2>&1 | tail -20
 no-dev-pipe	new	sub	/x	Bash	./dev run -- cargo nextest run | head -50

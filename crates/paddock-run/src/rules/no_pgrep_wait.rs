@@ -145,15 +145,9 @@ fn polls_full_command_line(cmd: &Simple) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::lex::Script;
 
     fn denies(cmd: &str) -> bool {
-        let script = Script::parse(cmd).unwrap();
-        NoPgrepWait
-            .check(&Ask {
-                script: Some(&script),
-            })
-            .is_some()
+        crate::rules::try_out::verdict(&NoPgrepWait, cmd).is_some()
     }
 
     #[test]

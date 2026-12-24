@@ -50,11 +50,37 @@ impl std::fmt::Display for LexError {
     }
 }
 
+/// What stands in a [`Hole`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fill {
+    /// `$name` and `${name}`, also `$!`, `$$`, `$1`...
+    Var(String),
+    /// `${name:-text}` and `${name-text}`.
+    VarOr(String, String),
+    /// `$(...)`, backticks, arithmetic and every other `${...}`.
+    Made,
+}
+
+/// A place in a word that the shell fills in when the line runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hole {
+    /// Where it stands in [`Word::text`], in bytes.
+    pub at: usize,
+    /// How long it is there; a substitution takes no room.
+    pub len: usize,
+    /// What fills it.
+    pub fill: Fill,
+    /// It holds what other commands print: which ones, as far as the line shows them ([`super::walk`] knows; the lexer says `None`).
+    pub from: Option<Vec<std::ops::Range<usize>>>,
+}
+
 /// One word of a command with its quotes removed. Nothing is expanded.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Word {
     /// The text after quote removal (command substitutions stay out of it).
     pub text: String,
+    /// What the shell fills in, in the order of the text. A `$` that is only text (`'$x'`, `\$x`) is not among them.
+    pub holes: Vec<Hole>,
     /// The source of every `$(...)`, backtick and `<(...)` inside the word.
     pub subs: Vec<String>,
     /// The word is `NAME=value` with the name unquoted.
@@ -93,6 +119,8 @@ pub struct Simple {
     pub docs: Vec<String>,
     /// Substitutions in redirection targets (`> $(...)`), which run too.
     pub subs: Vec<String>,
+    /// The files its redirections write to (`> file`, `2>> file`, `&> file`).
+    pub writes: Vec<Word>,
 }
 
 /// One element of a parsed command line.
@@ -151,14 +179,16 @@ fn past_wrappers(mut words: &[Word]) -> &[Word] {
     while let Some((word, rest)) = words.split_first() {
         valued = match basename(&word.text) {
             _ if word.assignment => valued,
-            "sudo" => &[
+            "sudo" | "doas" => &[
                 "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
             ],
             "env" => &["-u", "-C", "-S"],
             "nice" => &["-n"],
             "timeout" | "gtimeout" => &["-s", "-k"],
             "time" => &["-o", "-f"],
-            "command" | "exec" | "nohup" | "builtin" | "caffeinate" => &[],
+            "ionice" => &["-c", "-n", "-p"],
+            "stdbuf" => &["-i", "-o", "-e"],
+            "command" | "exec" | "nohup" | "builtin" | "caffeinate" | "setsid" | "busybox" => &[],
             _ if PREFIX.contains(&word.text.as_str()) => &[],
             _ => break,
         };
@@ -184,7 +214,8 @@ impl Simple {
         while let Some((first, rest)) = words.split_first() {
             let name = basename(&first.text);
             let valued: &[&str] = match name {
-                "xargs" => &["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"],
+                "xargs" => &["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J"],
+                "parallel" => &["-j", "-n", "-a", "-I", "-S", "--jobs", "--arg-file"],
                 "npx" => &["-p", "--package"],
                 _ => {
                     let starts = matches!(name, "run" | "throttle" | "heavy")
@@ -242,15 +273,36 @@ impl Simple {
     /// Shell text this command runs: the argument of `eval`, of a shell's `-c` (a shell may stand after any word: `xargs sh -c`,
     /// `find -exec bash -c`, `nohup sh -c`, `ssh host bash -c`), of `env -S`, and the input of a shell that reads a heredoc or
     /// here-string.
-    fn nested_sources(&self) -> Vec<String> {
+    ///
+    /// `piped` are the heredocs of the command before it in the pipeline (`cat <<EOF | sh`).
+    fn nested_sources(&self, piped: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         let w = &self.words;
         let cmd = self.command();
-        if let Some(first) = cmd.first()
-            && basename(&first.text) == "eval"
-        {
-            let joined: Vec<&str> = cmd[1..].iter().map(|w| w.text.as_str()).collect();
-            out.push(joined.join(" "));
+        if let Some((first, args)) = cmd.split_first() {
+            let joined = |words: &[Word]| {
+                let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+                words.join(" ")
+            };
+            match basename(&first.text) {
+                "eval" => out.push(joined(args)),
+                "watch" => out.push(joined(past_options(args, &["-n", "--interval"]))),
+                // `script -c 'command' file`, or `script file command...`.
+                "script" => match args
+                    .iter()
+                    .position(|w| matches!(w.text.as_str(), "-c" | "--command"))
+                {
+                    Some(at) => out.extend(args.get(at + 1).map(|w| w.text.clone())),
+                    None => {
+                        let behind = past_options(
+                            args,
+                            &["-F", "-t", "-T", "-I", "-O", "-B", "-E", "-o", "-m"],
+                        );
+                        out.push(joined(behind.get(1..).unwrap_or_default()));
+                    }
+                },
+                _ => {}
+            }
         }
         let mut shell_reads_stdin = false;
         for (k, word) in w.iter().enumerate() {
@@ -278,7 +330,7 @@ impl Simple {
             }
         }
         if out.is_empty() && shell_reads_stdin {
-            out.extend(self.docs.iter().cloned());
+            out.extend(self.docs.iter().chain(piped).cloned());
         }
         out
     }
@@ -349,7 +401,7 @@ fn parse_into(
     let mut items = Vec::new();
     let mut cur = Simple::default();
     let mut slots: Vec<usize> = Vec::new();
-    let (mut skip_target, mut here_string) = (false, false);
+    let (mut skip_target, mut here_string) = (None, false);
     let flush = |cur: &mut Simple, slots: &mut Vec<usize>, items: &mut Vec<Item>| {
         for s in slots.drain(..) {
             if let Some(b) = bodies.get(s) {
@@ -359,16 +411,22 @@ fn parse_into(
                 cur.subs.extend(subs.iter().cloned());
             }
         }
-        if !cur.words.is_empty() || !cur.docs.is_empty() || !cur.subs.is_empty() {
+        if !(cur.words.is_empty()
+            && cur.docs.is_empty()
+            && cur.subs.is_empty()
+            && cur.writes.is_empty())
+        {
             items.push(Item::Cmd(std::mem::take(cur)));
         }
     };
     for tok in toks {
         match tok {
-            Tok::Word(w) if skip_target => {
+            Tok::Word(w) if skip_target.is_some() => {
                 // A redirection target is a file name; a substitution in it still runs.
-                skip_target = false;
-                cur.subs.extend(w.subs);
+                cur.subs.extend(w.subs.iter().cloned());
+                if skip_target.take() == Some(true) {
+                    cur.writes.push(w);
+                }
             }
             Tok::Word(w) if here_string => {
                 here_string = false;
@@ -376,11 +434,11 @@ fn parse_into(
                 cur.subs.extend(w.subs);
             }
             Tok::Word(w) => cur.words.push(w),
-            Tok::Redir => skip_target = true,
+            Tok::Redir { writes } => skip_target = Some(writes),
             Tok::HereString => here_string = true,
             Tok::HereDoc(slot) => slots.push(slot),
             Tok::Sep(s) => {
-                skip_target = false;
+                skip_target = None;
                 here_string = false;
                 flush(&mut cur, &mut slots, &mut items);
                 items.push(Item::Sep(s));
@@ -388,14 +446,20 @@ fn parse_into(
         }
     }
     flush(&mut cur, &mut slots, &mut items);
+    let (mut docs, mut piped): (Vec<String>, Vec<String>) = Default::default();
     for item in items {
+        match &item {
+            Item::Cmd(c) => docs.clone_from(&c.docs),
+            Item::Sep(Sep::Pipe) => piped = std::mem::take(&mut docs),
+            _ => piped.clear(),
+        }
         let nested: Vec<String> = match &item {
             Item::Cmd(c) => c
                 .words
                 .iter()
                 .flat_map(|w| w.subs.iter().cloned())
                 .chain(c.subs.iter().cloned())
-                .chain(c.nested_sources())
+                .chain(c.nested_sources(&std::mem::take(&mut piped)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -419,7 +483,10 @@ type Lexed = (Vec<Tok>, Vec<String>, Vec<Vec<String>>);
 enum Tok {
     Word(Word),
     Sep(Sep),
-    Redir,
+    /// A redirection; the next word is its target. `writes`: it makes or changes that file.
+    Redir {
+        writes: bool,
+    },
     HereString,
     HereDoc(usize),
 }
@@ -437,6 +504,76 @@ struct Lexer {
     arith_work: usize,
     /// How deep the lexer's own recursion is (see `MAX_LEX_NEST`).
     nest: usize,
+}
+
+impl Word {
+    /// Adds `text` that the shell replaces by what `fill` says.
+    fn hole(&mut self, text: &str, fill: Fill) {
+        self.holes.push(Hole {
+            at: self.text.len(),
+            len: text.len(),
+            fill,
+            from: None,
+        });
+        self.text.push_str(text);
+    }
+
+    /// Adds `other` behind it, with what is open in it.
+    pub(super) fn append(&mut self, other: &Word) {
+        let shift = self.text.len();
+        self.holes.extend(other.holes.iter().map(|h| Hole {
+            at: h.at + shift,
+            ..h.clone()
+        }));
+        self.text.push_str(&other.text);
+    }
+
+    /// The bytes `range` of it, with what is open there.
+    pub(super) fn part(&self, range: std::ops::Range<usize>) -> Word {
+        let inside = |h: &&Hole| h.at >= range.start && h.at + h.len <= range.end;
+        let holes = self.holes.iter().filter(inside).map(|h| Hole {
+            at: h.at - range.start,
+            ..h.clone()
+        });
+        Word {
+            holes: holes.collect(),
+            text: self.text[range.clone()].to_string(),
+            quoted: self.quoted,
+            ..Word::default()
+        }
+    }
+
+    /// The line does not show what stands here when it runs.
+    pub fn open(&self) -> bool {
+        !self.holes.is_empty()
+    }
+}
+
+/// The variable's name at the start of `s`, behind a `$`: a name, or one of the shell's own (`$!`, `$$`, `$1`).
+fn var_name(s: &[char]) -> String {
+    match s.first() {
+        Some(c) if c.is_ascii_alphabetic() || *c == '_' => s
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+            .collect(),
+        Some(c) if c.is_ascii_digit() || "!$?#@*-".contains(*c) => c.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// What `${inner}` stands for.
+fn braced(inner: &str) -> Fill {
+    let name = var_name(&inner.chars().collect::<Vec<_>>());
+    match &inner[name.len()..] {
+        _ if name.is_empty() => Fill::Made,
+        "" => Fill::Var(name),
+        rest => match rest.strip_prefix(":-").or(rest.strip_prefix('-')) {
+            Some(text) if !text.contains(['$', '`', '\'', '"', '\\']) => {
+                Fill::VarOr(name, text.to_string())
+            }
+            _ => Fill::Made,
+        },
+    }
 }
 
 fn is_meta(c: char) -> bool {
@@ -498,7 +635,7 @@ impl Lexer {
                         if self.peek(0) == Some('>') {
                             self.i += 1;
                         }
-                        self.toks.push(Tok::Redir);
+                        self.toks.push(Tok::Redir { writes: true });
                     }
                     _ => {
                         self.i += 1;
@@ -571,10 +708,12 @@ impl Lexer {
             // Process substitution: a word that runs a command.
             self.i += 2;
             let sub = self.balanced("process substitution")?;
-            self.toks.push(Tok::Word(Word {
+            let mut word = Word {
                 subs: vec![sub],
                 ..Word::default()
-            }));
+            };
+            word.hole("", Fill::Made);
+            self.toks.push(Tok::Word(word));
             return Ok(());
         }
         if c == '<' && self.peek(1) == Some('<') {
@@ -601,11 +740,13 @@ impl Lexer {
             return Ok(());
         }
         self.i += 1;
-        if matches!(self.peek(0), Some('>' | '&' | '|')) || (c == '<' && self.peek(0) == Some('>'))
-        {
+        let next = self.peek(0);
+        if matches!(next, Some('>' | '&' | '|')) {
             self.i += 1;
         }
-        self.toks.push(Tok::Redir);
+        // `>&1` and `<&3` name a descriptor.
+        let writes = (c == '>' || next == Some('>')) && next != Some('&');
+        self.toks.push(Tok::Redir { writes });
         Ok(())
     }
 
@@ -678,27 +819,7 @@ impl Lexer {
                     plain_prefix = false;
                     w.quoted = true;
                     self.i += 2;
-                    let mut text = String::new();
-                    loop {
-                        match self.peek(0) {
-                            None => return Err(LexError::Unterminated("$' quote")),
-                            Some('\\') => {
-                                self.i += 1;
-                                if let Some(n) = self.peek(0) {
-                                    text.push(n);
-                                    self.i += 1;
-                                }
-                            }
-                            Some('\'') => {
-                                self.i += 1;
-                                break;
-                            }
-                            Some(ch) => {
-                                text.push(ch);
-                                self.i += 1;
-                            }
-                        }
-                    }
+                    let text = self.ansi_c()?;
                     w.text.push_str(&text);
                 }
                 '$' | '`' => {
@@ -750,20 +871,24 @@ impl Lexer {
                     }
                 }
                 w.subs.push(text);
+                w.hole("", Fill::Made);
             }
             (Some('$'), Some('(')) if self.peek(2) == Some('(') => {
                 // `$(( ... ))`: arithmetic.
                 self.i += 3;
                 let subs = self.arith()?;
                 w.subs.extend(subs);
+                w.hole("", Fill::Made);
             }
             (Some('$'), Some('(')) => {
                 self.i += 2;
                 let sub = self.balanced("$(")?;
                 w.subs.push(sub);
+                w.hole("", Fill::Made);
             }
             (Some('$'), Some('{')) => {
                 self.i += 2;
+                let start = self.i;
                 let mut depth = 1;
                 while let Some(ch) = self.peek(0) {
                     self.i += 1;
@@ -791,6 +916,8 @@ impl Lexer {
                         '}' => {
                             depth -= 1;
                             if depth == 0 {
+                                let inner: String = self.s[start..self.i - 1].iter().collect();
+                                w.hole(&format!("${{{inner}}}"), braced(&inner));
                                 return Ok(());
                             }
                         }
@@ -800,8 +927,14 @@ impl Lexer {
                 return Err(LexError::Unterminated("${"));
             }
             _ => {
-                w.text.push('$');
                 self.i += 1;
+                let name = var_name(&self.s[self.i..]);
+                self.i += name.len();
+                if name.is_empty() {
+                    w.text.push('$');
+                } else {
+                    w.hole(&format!("${name}"), Fill::Var(name));
+                }
             }
         }
         Ok(())
@@ -865,6 +998,47 @@ impl Lexer {
             self.i += 1;
         }
         Err(LexError::Unterminated(what))
+    }
+
+    /// After `$'`: the text up to the closing quote, with the escapes a shell knows (`\n`, `\x6b`, `\153`, `\u006b`).
+    fn ansi_c(&mut self) -> Result<String, LexError> {
+        let start = self.i;
+        self.ansi_c_skip()?;
+        let body: String = self.s[start..self.i - 1].iter().collect();
+        let mut out = String::new();
+        let mut rest = body.as_str();
+        while let Some((before, behind)) = rest.split_once('\\') {
+            out.push_str(before);
+            let Some(c) = behind.chars().next() else {
+                break;
+            };
+            let (skip, radix, most) = match c {
+                'x' => (1, 16, 2),
+                'u' => (1, 16, 4),
+                'U' => (1, 16, 8),
+                _ => (0, 8, 3),
+            };
+            let digits = &behind[skip..];
+            let len = digits
+                .chars()
+                .take(most)
+                .take_while(|d| d.is_digit(radix))
+                .count();
+            let code = u32::from_str_radix(&digits[..len], radix).ok();
+            if let Some(made) = code.and_then(char::from_u32) {
+                out.push(made);
+                rest = &digits[len..];
+            } else {
+                out.push(match c {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                });
+                rest = &behind[c.len_utf8()..];
+            }
+        }
+        Ok(out + rest)
     }
 
     /// After `$'`: skips to the closing quote; a backslash escapes the next character (`\'`).
@@ -1324,27 +1498,21 @@ mod tests {
 
     #[test]
     fn quotes_inside_a_parameter_expansion_are_honoured() {
-        assert_eq!(
-            cmds("echo ${x:-\"}\"}; ls"),
-            vec![vec!["echo", ""], vec!["ls"]]
-        );
-        assert_eq!(
-            cmds("echo ${y:-'}'}; ls"),
-            vec![vec!["echo", ""], vec!["ls"]]
-        );
-        assert_eq!(
-            cmds("echo ${z:-\\}}; ls"),
-            vec![vec!["echo", ""], vec!["ls"]]
-        );
-        assert_eq!(
-            cmds("echo ${a:-${b:-x}}; ls"),
-            vec![vec!["echo", ""], vec!["ls"]]
-        );
-        // in double quotes a single quote is text
-        assert_eq!(
-            cmds("echo \"${x:-'}\"; ls"),
-            vec![vec!["echo", ""], vec!["ls"]]
-        );
+        for word in [
+            r#"${x:-"}"}"#,
+            "${y:-'}'}",
+            r"${z:-\}}",
+            "${a:-${b:-x}}",
+            // in double quotes a single quote is text
+            "\"${x:-'}\"",
+        ] {
+            let read = cmds(&format!("echo {word}; ls"));
+            assert_eq!(
+                (read[0].len(), &read[1][..]),
+                (2, &["ls".to_string()][..]),
+                "{word}"
+            );
+        }
         // a substitution in the default runs
         assert!(cmds("echo ${x:-$(a b)}").contains(&vec!["a".to_string(), "b".to_string()]));
         assert!(matches!(

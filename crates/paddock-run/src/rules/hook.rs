@@ -9,7 +9,7 @@
 use super::decision::Denial;
 use super::file::Rules;
 use super::input::ToolCall;
-use super::{UNREADABLE, decide};
+use super::{See, UNREADABLE, decide};
 use std::io::{Read, Write};
 
 /// The most standard input read.
@@ -22,9 +22,10 @@ pub fn pre_tool_use(
     out: &mut dyn Write,
     err: &mut dyn Write,
     rules: &Rules,
+    see: &dyn See,
 ) -> i32 {
     let denial = match read(stdin) {
-        Ok(call) => decide(&call, rules),
+        Ok(call) => decide(&call, rules, see),
         Err(why) => Some(Denial {
             rule: UNREADABLE.into(),
             reason: format!(
@@ -57,10 +58,17 @@ fn read(stdin: &mut dyn Read) -> Result<ToolCall, String> {
 mod tests {
     use super::*;
     use crate::rules::lex::MAX_SOURCE;
+    use crate::rules::try_out::Nothing;
 
     fn run(stdin: &[u8]) -> (i32, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = pre_tool_use(&mut &stdin[..], &mut out, &mut err, &Rules::default());
+        let code = pre_tool_use(
+            &mut &stdin[..],
+            &mut out,
+            &mut err,
+            &Rules::default(),
+            &Nothing,
+        );
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -99,7 +107,13 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        pre_tool_use(&mut Broken, &mut out, &mut Vec::new(), &Rules::default());
+        pre_tool_use(
+            &mut Broken,
+            &mut out,
+            &mut Vec::new(),
+            &Rules::default(),
+            &Nothing,
+        );
         assert!(!out.is_empty());
     }
 

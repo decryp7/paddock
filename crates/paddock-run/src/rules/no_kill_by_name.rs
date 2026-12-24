@@ -249,13 +249,9 @@ impl Rule for NoKillByName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::lex::Script;
 
     fn verdict(cmd: &str) -> Option<String> {
-        let script = Script::parse(cmd).unwrap();
-        NoKillByName.check(&Ask {
-            script: Some(&script),
-        })
+        crate::rules::try_out::verdict(&NoKillByName, cmd)
     }
 
     #[test]
