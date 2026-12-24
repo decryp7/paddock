@@ -174,6 +174,20 @@ impl Chain {
 
 /// Ends chains while they run, `rounds` times, and sees that nobody goes on once that is done. `start` starts one.
 pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::Supervised) {
+    // What the end says of its own times stands in the test's output.
+    struct Said;
+    impl log::Log for Said {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            println!("{}", record.args());
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&Said).is_ok() {
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     // In a container nobody else may reap the links, and they fill the process table.
     crate::own::become_child_subreaper();
     let dir = tempfile::tempdir().unwrap();

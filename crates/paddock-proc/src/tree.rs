@@ -320,12 +320,15 @@ pub(crate) fn kill_tree_on(
     root_is_ours: bool,
     members: Option<Vec<ProcessId>>,
 ) -> TreeEnding {
+    let begun = std::time::Instant::now();
     let kids = match members {
         Some(m) => m.into_iter().filter(|p| p.pid() != root.pid()).collect(),
         None => usage::descendants(&os.table(), root),
     };
+    let listed = begun.elapsed();
     // Read before anything is ended, while the processes still run.
     let names = os.names();
+    let named = begun.elapsed();
     let mut out = Vec::with_capacity(kids.len() + 1);
     let root_holder = if root_is_ours {
         Holder::Same
@@ -355,7 +358,13 @@ pub(crate) fn kill_tree_on(
         }
         h @ Holder::Other(_) => out.push((root, Ending::of(h, false))),
     }
+    let grouped = begun.elapsed();
     out.extend(kids.into_iter().map(|kid| (kid, os.end(kid))));
+    log::debug!(
+        "Tree of {root}: {} programs below it, listed after {listed:?}, named after {named:?}, its group ended after {grouped:?}, all after {:?}",
+        out.len() - 1,
+        begun.elapsed()
+    );
     for (id, e) in &out {
         log_ending(*id, Some(root), *e, &names);
     }
@@ -425,15 +434,22 @@ fn handed_on(group: u32, leader: Option<ProcessId>) -> bool {
 #[cfg(unix)]
 pub(crate) fn end_whole_group(group: u32, leader: Option<ProcessId>) -> Leftover {
     let mut seen = SeenEnded::default();
+    let begun = std::time::Instant::now();
     let empty = || {
         if handed_on(group, leader) {
             return true;
         }
+        let looked = begun.elapsed();
         let listed = crate::sys::group_pids(group).map(|pids| {
             let ids = pids.into_iter().map(ProcessId::of);
             ids.map(|id| (id, id.is_some_and(crate::own::has_ended)))
-                .collect()
+                .collect::<Vec<_>>()
         });
+        log::debug!(
+            "Group {group}: {:?} listed, a look from {looked:?} to {:?}",
+            listed.as_ref().map(Vec::len),
+            begun.elapsed()
+        );
         seen.everyone(listed)
     };
     let done = end_until(
