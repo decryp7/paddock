@@ -414,8 +414,8 @@ fn bare(mut command: Command, program: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::super::role::Role;
-    use std::time::Duration;
     use super::*;
+    use std::time::Duration;
 
     /// A file whose checksum is not there in time is named, with no size and no checksum (ER-33).
     #[test]
