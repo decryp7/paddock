@@ -846,55 +846,6 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
     );
 }
 
-/// Rounds of a chain below: one signal to the group missed a link in about one round of three on a Mac.
-const CHAIN_ROUNDS: usize = 20;
-
-/// A step whose programs each start the next one and end is ended whole: a link that is being started while the group is ended doesn't
-/// escape with the next ones. The chain has a fixed length, so what a failing test leaves ends by itself.
-fn a_chain_ends_whole(guarded: bool) {
-    let _acting = ActAsUser::here();
-    let dir = tempfile::tempdir().unwrap();
-    let chain = |name: &str| {
-        let last = dir.path().join(name);
-        let mut cmd = crate::command("/bin/sh");
-        cmd.env("LAST", &last).stdout(std::process::Stdio::piped()).args([
-            "-c",
-            r#"f() { [ $1 -gt 0 ] || { : >"$LAST"; return; }; f $(($1 - 1)) & }; f 1500; exec sleep 30"#,
-        ]);
-        (Supervised::spawn(cmd).unwrap(), last)
-    };
-    for round in 0..CHAIN_ROUNDS {
-        let (mut s, last) = chain(&format!("last-{round}"));
-        let mut output = s.take_stdout().unwrap();
-        assert_eq!(s.guard.is_some(), guarded);
-        let group = s.group_leader().unwrap().pid();
-        let members = || crate::sys::group_pids(group).unwrap();
-        // The leader, the shell and a link of the chain.
-        paddock_testkit::wait_for("the chain to run", || {
-            (members().len() > if guarded { 2 } else { 1 }).then_some(())
-        });
-        s.kill();
-        // Every link holds the output, so it closes when nobody is left.
-        std::io::copy(&mut output, &mut std::io::sink()).unwrap();
-        let listed = members();
-        let ended = |p: &u32| crate::sys::is_zombie(*p);
-        assert!(
-            listed.is_empty(),
-            "round {round}: {} listed, of them {} that only wait to be reaped, last {}",
-            listed.len(),
-            listed.iter().filter(|p| ended(p)).count(),
-            last.exists()
-        );
-        assert!(
-            !last.exists(),
-            "round {round}: the chain ran to its own end"
-        );
-    }
-    // Positive control: a chain that nobody ends does get there.
-    let (_step, last) = chain("control");
-    paddock_testkit::wait_for("the last link", || last.exists().then_some(()));
-}
-
 /// The number of a group that is over can be another program's by now.
 #[test]
 fn a_group_whose_number_another_process_has_is_not_signalled() {
@@ -911,15 +862,44 @@ fn a_group_whose_number_another_process_has_is_not_signalled() {
     s.kill();
 }
 
+/// Rounds of the chains below: one signal to the group missed a link in about one round of three on a Mac.
+const CHAIN_ROUNDS: usize = 20;
+
+/// A shell whose links are its forks, faster than programs, and which stays itself. `dash` nests no function deeper than 1000.
+fn shell_chain(links: u32, file: &Path) -> Supervised {
+    let mut cmd = crate::command("/bin/sh");
+    cmd.env("LINKS", file).stdout(Stdio::piped()).args([
+        "-c",
+        r#"f() { printf . >>"$LINKS"; [ $1 -le 1 ] || f $(($1 - 1)) & }; f "$0"; exec sleep 30"#,
+        &links.to_string(),
+    ]);
+    Supervised::spawn(cmd).unwrap()
+}
+
 #[test]
 fn a_guarded_step_that_keeps_starting_programs_is_ended_whole() {
     enable_in_test_binary(ENTRY);
-    a_chain_ends_whole(true);
+    let _acting = ActAsUser::here();
+    let cut = crate::testchild::chains_end_whole(CHAIN_ROUNDS, |links, file| {
+        let step = shell_chain(links, file);
+        assert!(step.guard.is_some());
+        step
+    });
+    if cut == 0 {
+        paddock_testkit::not_measured!("every chain was over before its step was ended");
+    }
 }
 
 #[test]
 fn an_unguarded_step_that_keeps_starting_programs_is_ended_whole() {
-    a_chain_ends_whole(false);
+    let cut = crate::testchild::chains_end_whole(CHAIN_ROUNDS, |links, file| {
+        let step = shell_chain(links, file);
+        assert!(step.guard.is_none());
+        step
+    });
+    if cut == 0 {
+        paddock_testkit::not_measured!("every chain was over before its step was ended");
+    }
 }
 
 /// Tests never write into the user's folders (ER-14): a test binary's guardian has no log unless the test names one.

@@ -6100,6 +6100,17 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **Check:** the two tests `..._is_ended_whole` and `a_chain_of_programs_ends_...` in `paddock-proc`. A group is ended only through
   `tree::end_whole_group`, which signals until whoever is listed had ended before the look.
 
+## In a CI container nobody reaps an orphan, so a group is never empty (2026-12-25, Linux runs 11984 and 11988)
+
+- **Seen:** two tests waited 300 s for a step's process group to be empty, and a third said that a chain of programs had outlived its step.
+- **Cause:** the first process of the job's container is `sleep`, which reaps nobody. All 1000 processes listed were zombies. They also pile
+  up: with 3,400 to 55,000 of them `Supervised::kill`, which reads the process table before it signals, took 0.2 to 2.9 s, and the short
+  chain had reached its own end by then. After the end nobody was left, so the product was right and the tests were wrong.
+- **Hidden behind it:** `dash` nests no function deeper than 1000, so the shell chain of 1500 had never reached its last link on Linux.
+- **What let it through:** the tests ran on a Mac only, where `launchd` reaps orphans and `sh` is another shell.
+- **Rule:** judge a group by who runs, not by who is listed, and an end by what goes on after it, not by how far the step had got.
+- **Check:** `testchild::chains_end_whole` counts the links after the end. If every chain was over before that, it says "not measured".
+
 ## A file that all worktrees share changed with an unlanded branch (2026-12-24; ER-21)
 
 - **Seen:** 10 of 16 gate runs of other worktrees built without the compile cache for an evening.
