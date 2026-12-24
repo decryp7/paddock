@@ -9,7 +9,7 @@
 //! 2. the job's own `incremental` folders (a job's own folder is never removed whole);
 //! 3. whole kept build folders that are not in use.
 //!
-//! A CI host's folders are bounded by the slot acquire, not here (`ci_isolation/slotflow.rs`, `dev ci isolation`): it
+//! A CI host's folders are bounded by the slot acquire, not here (`ci_isolation/slotflow.rs`, `conformance/ci/job-isolation.sh`): it
 //! sweeps folders unused for 14 days, evicts idle slots under 30 GB free and refuses a job under 50 GiB free. In CI health prunes only
 //! the job's own incremental data at the emergency level, and warns. It deletes no file inside a folder by age: a build script's
 //! `OUT_DIR` that cargo still believes fresh would be left without its files.

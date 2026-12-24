@@ -118,9 +118,6 @@ pub struct Declared {
     /// The one operating system an `os` run was narrowed to (`linux`, `windows`, `macos`; ci.yml's `os` input): such a run is never
     /// the complete run of its commit, whatever it ran (ER-15: only a complete run counts).
     pub os: Option<String>,
-    /// A run that took the release path on purpose (ci.yml's `release_path` input, T9 of the twins part): it exercises the tag's
-    /// path without a tag, so it is never the complete run of a commit and no landing, push to main or tag may rest on it (ER-8, ER-15).
-    pub release_path: bool,
     /// What the run did.
     pub ran: Scope,
     /// What a push to main does for this tree.
@@ -158,11 +155,6 @@ impl Declared {
         }
     }
 
-    /// This declaration for a run that took the release path on purpose (`PLAN_RELEASE_PATH`).
-    pub fn with_release_path(self, on: bool) -> Declared {
-        Declared { release_path: on, ..self }
-    }
-
     /// The scope line.
     pub fn line(&self) -> String {
         let mut v = json!({"v": VERSION, "workflow": self.workflow, "rerun": self.rerun, "ran": self.ran.json(), "need": self.need.json(),
@@ -173,9 +165,6 @@ impl Declared {
         }
         if let Some(os) = &self.os {
             v["os"] = json!(os);
-        }
-        if self.release_path {
-            v["release_path"] = json!(true);
         }
         if !self.inactive.is_empty() {
             v["inactive"] = json!(self.inactive);
@@ -195,9 +184,6 @@ impl Declared {
     pub fn complete(&self) -> Result<(), String> {
         if self.rerun {
             return Err("it is a rerun of an earlier run's failures".into());
-        }
-        if self.release_path {
-            return Err("it took the release path on purpose (the release_path input): a run that tests the tag's path is no run of the commit's own gates".into());
         }
         if let Some(os) = &self.os {
             return Err(format!(
@@ -387,11 +373,6 @@ fn parse(text: &str) -> Result<Declared, String> {
             Value::String(s) if !s.is_empty() => Some(s.clone()),
             other => return Err(format!("the scope line's os is {other}, not a name")),
         },
-        release_path: match &v["release_path"] {
-            Value::Null => false,
-            Value::Bool(b) => *b,
-            other => return Err(format!("the scope line's release_path is {other}, not a flag")),
-        },
         ran: Scope::parse(&v["ran"], "ran")?,
         need: Scope::parse(&v["need"], "need")?,
         need_whole: v["need_whole"].as_bool().ok_or("the scope line has no need_whole flag")?,
@@ -531,7 +512,6 @@ pub fn ci_scope(ran: Scope, rerun: bool, need: Scope, need_whole: bool) -> Decla
         workflow: "ci.yml".into(),
         rerun,
         os: None,
-        release_path: false,
         ran,
         need,
         need_whole,
@@ -575,7 +555,6 @@ pub fn app_scope(workflow: &str, app: &str, full: bool, run: bool, since_run: bo
         workflow: workflow.into(),
         rerun: since_run,
         os: None,
-        release_path: false,
         ran,
         need,
         need_whole: true,
@@ -628,12 +607,6 @@ pub fn test_complete_8610() -> String {
 /// The line of [`TEST_COMPLETE`] from an `os=linux` run: it covers its `need` here, but it is one operating system's part only.
 #[cfg(test)]
 pub const TEST_OS_ONLY: &str = "plan scope: {\"v\":3,\"workflow\":\"ci.yml\",\"rerun\":false,\"os\":\"linux\",\"ran\":{\"jobs\":[\"conformance\"],\"engines\":[\"chromium\",\"webkit\"],\"apps\":[],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need\":{\"jobs\":[\"conformance\"],\"engines\":[\"chromium\",\"webkit\"],\"apps\":[],\"whole\":true,\"os_full\":true,\"smoke\":[],\"affected\":[]},\"need_whole\":true,\"expected\":{\"conformance (checks, release scripts)\":{\"job\":\"conformance\",\"leg\":{},\"projects\":[\"conformance\"]}}}\n";
-
-/// The line of [`TEST_COMPLETE`] from a run with the `release_path` input on (T9): it covers its `need`, but it took the tag's path on purpose.
-#[cfg(test)]
-pub fn test_release_path() -> String {
-    TEST_COMPLETE.replacen("\"rerun\":false,", "\"rerun\":false,\"release_path\":true,", 1)
-}
 
 /// A ci.yml scope line of a run that missed one engine (WebKit): not complete.
 #[cfg(test)]
@@ -748,22 +721,6 @@ mod tests {
         // Positive control: the same run with no os is complete, and a line with a malformed os is refused.
         assert_eq!(declared(true, &[]).complete(), Ok(()));
         assert!(read_err(&TEST_OS_ONLY.replace("\"linux\"", "7")).contains("os"));
-    }
-
-    #[test]
-    fn a_run_with_the_release_path_input_is_never_complete_and_the_flag_survives_the_line() {
-        let d = declared(true, &[]).with_release_path(true);
-        assert!(d.line().contains("\"release_path\":true"));
-        let back = read(&d.line()).unwrap().unwrap();
-        assert!(back.release_path);
-        assert!(back.complete().unwrap_err().contains("release path"), "{:?}", back.complete());
-        assert!(back.complete_for_tag().is_err());
-        // Positive control: the same run without it is complete, and its line has no such key (older lines read as off).
-        let off = declared(true, &[]);
-        assert_eq!(off.complete(), Ok(()));
-        assert!(!off.line().contains("release_path"));
-        assert!(read_err(&test_release_path().replace("\"release_path\":true", "\"release_path\":\"yes\"")).contains("release_path"));
-        assert!(read(&test_release_path()).unwrap().unwrap().complete().is_err());
     }
 
     /// The run that switched the macOS crate job off because every target of it reused a pass.
@@ -992,7 +949,6 @@ mod tests {
             workflow: "ci.yml".into(),
             rerun: false,
             os: None,
-            release_path: false,
             ran: Scope {
                 whole: true,
                 os_full: true,

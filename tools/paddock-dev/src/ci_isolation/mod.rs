@@ -8,7 +8,7 @@
 //! dev ci isolation tmpdir setup | remove | sweep
 //! ```
 //!
-//! The contract is the shell script's (deleted, 670), case for case (`conformance/test/job-isolation.test.mjs` runs against this tool): a value
+//! The contract is the shell script's, case for case (`conformance/test/job-isolation.test.mjs` runs against both): a value
 //! command (`path`, `temp`, `owns`, `port`, `pattern`, `slots`, `status`) prints exactly its value on standard output; every
 //! message goes to standard error; `acquire` appends the same lines to `$GITHUB_ENV`; failures are one `::error::job-isolation:`
 //! annotation with the cause and the next step. Exit codes: 0, 1 for a failure (also what a refused `owns` or `pattern` answers),

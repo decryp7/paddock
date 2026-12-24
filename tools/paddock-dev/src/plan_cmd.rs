@@ -726,7 +726,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
-        .with_release_path(env("PLAN_RELEASE_PATH").is_some_and(|v| v == "true"))
         .line();
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.

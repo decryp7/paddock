@@ -661,8 +661,7 @@ impl RunKind {
         if get("base").is_some() {
             return RunKind::Member;
         }
-        // A run that takes the release path on purpose tests the tag's path, not the commit: one part, never a complete run.
-        if get("os").is_some() || get("app").is_some() || get("release_path").is_some_and(|v| v == "true") {
+        if get("os").is_some() || get("app").is_some() {
             return RunKind::Part;
         }
         RunKind::Full
@@ -1733,9 +1732,6 @@ mod tests {
         assert_eq!(RunKind::of(&kv(&[("since_run", "8868")])), RunKind::Since(8868));
         assert_eq!(RunKind::of(&kv(&[("base", "abc")])), RunKind::Member);
         assert_eq!(RunKind::of(&kv(&[("os", "linux")])), RunKind::Part);
-        // The release_path input (T9): a part, so a failed-first guard and the full-run readers never count it as the full run.
-        assert_eq!(RunKind::of(&kv(&[("release_path", "true")])), RunKind::Part);
-        assert_eq!(RunKind::of(&kv(&[("release_path", "false")])), RunKind::Full);
         for kind in [RunKind::Full, RunKind::Since(8868), RunKind::Member, RunKind::Part] {
             let id = new_dispatch_id(&kind, false);
             let tag = DispatchTag::of_title(&format!("ci [dispatch {id}]")).unwrap();
