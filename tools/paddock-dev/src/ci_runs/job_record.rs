@@ -1024,7 +1024,8 @@ mod tests {
             attempt: 1,
             output: None,
         };
-        write(&args(d.path())).unwrap();
+        // Not `write`: in a recorded job that adds the versions of the tools.
+        write_for(&args(d.path()), None, &|_| None).unwrap();
         let bare: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
         assert!(bare.get("metrics").is_none(), "{bare}");
         std::fs::write(
