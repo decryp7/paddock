@@ -5324,6 +5324,20 @@ the first column, 27 for the second), so read the differences and not the times.
 - With two rows of plain git in the same run (200 calls each, load 24) their medians differed by 0.1 to 0.3 ms.
 - Not measured: Windows and Linux.
 
+### The wait for the look of the helper (2026-12-25, feat/run-land)
+
+Whether the front must wait until its helper looks at the process that becomes the tool. Mac mini (M4 Pro, 14 cores, macOS 27.3.1), debug builds of the small program at
+cf381ec8c0 without the wait, `./dev` with it; the tool is a C program that returns 1 at once; `xargs -P` starts the calls; each call's record is read afterwards. 1-minute load 5 to 9.
+
+| Calls at a time | Records without an exit code, no wait | With the wait (at most 100 ms) |
+|---|---|---|
+| 60 | 13, 4 and 5 of 3,000 | 0 of 3,000, twice |
+| 8 | 0 of 1,000 | not measured |
+| 1 | 0 of 1,000 | not measured |
+
+No call had a wrong exit code of its own. The wait stays; `a_tool_that_ends_at_once_is_on_record_with_its_exit_code` makes the late look certain (9,000 open files of
+the caller, which the helper closes first) and is red without it.
+
 ## The start of `./dev`'s program by the name it is called (2026-12-24, feat/run)
 
 Whether the front of a typed tool and the watcher around a test need a small program of their own. Mac mini (14 cores, macOS 27.3), release builds at a836b07b8a and the

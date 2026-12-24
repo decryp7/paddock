@@ -7,6 +7,7 @@ Conventional Commits; one semver tag for the whole repo.
 ### `paddock-run`: a fault in the recording never stops a typed command
 
 - On macOS and Linux the front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` now becomes the tool: the same process, so its terminal, its signals, `nohup`, job control and its exit status are as without the front. On Windows it waits for the tool in the same console and leaves a Ctrl-C to it.
+- The tool also finds a closed input or output, an ignored closed pipe and the name it was typed by as the caller left them. A search by the words of a command (`pkill -f server.js`) finds the tool alone and no longer the helper beside it.
 - The record is made beside the tool, by a small process of its own (a thread on Windows): a crash there, a full disk or one that does not answer costs the record and nothing else. A command that is not on record leaves a line in the troubleshooting log.
 - `front install` without names no longer puts `git` in the folder: its front costs each call about 7 ms, over the limit of 5. `front install <dir> git` still does.
 - A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.

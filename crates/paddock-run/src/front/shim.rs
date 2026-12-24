@@ -100,7 +100,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
-    let mut real = real_command(&real, args, &own);
+    let mut real = real_command(&real, argv0, args, &own);
     // A rule that refuses a command (part 6b) is asked here, before anything starts. A refusal is an answer and ends the front with its own
     // code and a next step. A rule that cannot be asked is a fault of ours like one of the record, and lets the command run.
     let plan = plan(
@@ -122,9 +122,20 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     recorded(real, record, move |why| missing(&run_id, why))
 }
 
-/// The call of the real tool: the caller's words, and which fronts it came through.
-fn real_command(real: &Path, args: &[OsString], own: &Own) -> Command {
+/// The call of the real tool: the caller's words, what else the caller left it, and which fronts it came through.
+fn real_command(real: &Path, argv0: &OsStr, args: &[OsString], own: &Own) -> Command {
     let mut cmd = attached_command(real);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // The name as it was typed. A path is the front's own, and a tool that looks beside itself for its files would look there.
+        if explicit_dir(argv0).is_none() {
+            cmd.arg0(argv0);
+        }
+        crate::front::as_left::give_back(&mut cmd);
+    }
+    #[cfg(not(unix))]
+    let _ = argv0;
     cmd.args(args).env(PASSED_VAR, own.passed());
     cmd
 }

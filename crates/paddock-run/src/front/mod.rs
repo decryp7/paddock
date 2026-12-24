@@ -14,6 +14,8 @@
 //!   with no record.
 
 #[cfg(unix)]
+mod as_left;
+#[cfg(unix)]
 mod helper;
 pub mod install;
 pub mod project;

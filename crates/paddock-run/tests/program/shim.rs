@@ -533,6 +533,106 @@ fn a_signal_that_the_caller_ignores_is_ignored_by_the_tool() {
     assert_eq!(said(""), "");
 }
 
+/// What a program finds when it starts and Rust's own start-up changes before any code of ours runs: a closed pipe that is ignored, a stream
+/// that is closed. And the name it was called by.
+#[test]
+fn the_tool_finds_what_the_caller_left() {
+    let r = rig();
+    // A program and no script: the system opens a script in the first closed stream, and tells it the name of its file.
+    let real = r.w.path("real/cargo");
+    std::fs::remove_file(&real).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", &real).unwrap();
+    let said = |line: &str| {
+        let mut c = TestCommand::new("/bin/sh");
+        base_env(&mut c, &r.w);
+        let asks = concat!(
+            r#"for n in 0 1; do if [ -e /dev/fd/$n ]; then echo open >&2; else echo closed >&2; fi; done; "#,
+            "kill -PIPE $$; echo lived >&2"
+        );
+        c.env("F", r.shims.join("cargo"))
+            .env("R", &real)
+            .env("T", asks)
+            .env("PATH", r.path_var())
+            .args(["-c", line]);
+        String::from_utf8_lossy(&c.output().unwrap().stderr).replace('\n', " ")
+    };
+    for (left, finds) in [
+        ("trap '' PIPE; exec PROGRAM <&- >&-", "closed closed lived "),
+        ("exec PROGRAM </dev/null", "open open "),
+    ] {
+        for program in [r#""$R""#, r#""$F""#] {
+            let line = left.replace("PROGRAM", &format!("{program} -c \"$T\""));
+            assert_eq!(said(&line), finds, "{line}");
+        }
+    }
+    assert_eq!(said("cargo -c 'echo $0 >&2'"), "cargo ");
+    // Called by a path it is told its own: one that looks beside itself for its files must not find the front's.
+    let own = said(r#""$F" -c 'echo $0 >&2'"#);
+    assert_eq!(Path::new(own.trim()), real);
+}
+
+/// A tool that ends at once has ended before a helper with much to let go of could look at it, so the front waits for the look.
+#[test]
+fn a_tool_that_ends_at_once_is_on_record_with_its_exit_code() {
+    let r = rig();
+    let real = r.w.path("real/cargo");
+    std::fs::remove_file(&real).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", &real).unwrap();
+    // The caller's open files are the tool's too, and the helper closes them before anything else.
+    let caller = concat!(
+        "use Fcntl; my @all; for (1..9000) { open(my $f, '<', '/dev/null') or die $!; fcntl($f, F_SETFD, 0); push @all, $f } ",
+        "exec $ENV{FRONT}, 'build'"
+    );
+    // A look can be late on a busy machine, and without the wait one can be in time: most of them decide.
+    for _ in 0..5 {
+        let mut c = TestCommand::new("/bin/sh");
+        base_env(&mut c, &r.w);
+        c.env("FRONT", r.shims.join("cargo"))
+            .env("CALLER", caller)
+            .env("PATH", r.path_var())
+            .env("DEVKIT_RECORD", "1")
+            .args(["-c", r#"ulimit -n 10000 && exec perl -e "$CALLER""#]);
+        let out = c.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+    }
+    wait_until("the helpers have ended", || {
+        leaked_in(r.w.dir.path()).is_empty()
+    });
+    let known = ended(&r).len();
+    assert!(known > 2, "{known} of 5 records have an exit code");
+}
+
+/// Who looks for a program by the words of its command finds the program alone: `pkill -f server.js` would end the helper with it, and its
+/// record had no end.
+#[test]
+fn a_search_by_the_words_of_the_command_finds_the_tool_alone() {
+    let r = rig();
+    let lines = |of: &str| {
+        let mut all = paddock_proc::command("ps");
+        let out = all.args(["-A", "-o", "args="]).output().unwrap();
+        let all = String::from_utf8_lossy(&out.stdout).into_owned();
+        let all = all.lines().filter(|l| l.contains(of));
+        all.map(str::to_string).collect::<Vec<_>>()
+    };
+    let word = r.w.path("server.js");
+    let mut g = r.start(
+        &["run", word.to_str().unwrap()],
+        &[
+            ("DEVKIT_RECORD", "1"),
+            ("WAIT_FLAG", r.w.flag().to_str().unwrap()),
+        ],
+    );
+    let shims = r.shims.to_str().unwrap();
+    wait_until("the helper is there, under the name of the tool", || {
+        lines(shims).iter().any(|l| l.trim_end().ends_with("cargo"))
+    });
+    let found = lines(word.to_str().unwrap());
+    assert_eq!(found.len(), 1, "{found:?}");
+    r.w.release();
+    assert!(g.finish().success());
+}
+
 /// A shell stops its loop at a Ctrl-C only when it sees that the command died by the signal.
 #[test]
 fn a_tool_that_a_signal_ends_has_ended_by_that_signal() {
