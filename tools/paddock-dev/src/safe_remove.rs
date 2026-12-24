@@ -259,12 +259,49 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
             eprintln!("{warning}");
         }
     } else {
-        std::fs::remove_dir_all(path).map_err(|e| format!("it could not be removed: {e}"))?; // the one deleting call
+        let delete = || std::fs::remove_dir_all(path); // the one deleting call
+        let mut gone = delete();
+        if gone.is_err() && record::read(path).is_ok_and(|r| r.is_some_and(|r| crate::kept_folders::declared_scratch(&r.owner))) {
+            unlock(path);
+            gone = delete();
+        }
+        gone.map_err(|e| format!("it could not be removed: {e}"))?;
     }
     Ok(Removed {
         path: path.to_path_buf(),
         proof,
     })
+}
+
+/// Lifts what a test left at or below `dir` that denies its removal: a folder its owner may not write, and on macOS an access
+/// list (`deny delete`). Links are not followed. For folders that are scratch by declaration only.
+pub(crate) fn unlock(dir: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut chmod = paddock_env::command::command("/bin/chmod");
+        chmod.args(["-R", "-N"]).arg(dir);
+        // Best effort: the removal that follows says what still denies it.
+        let _ = paddock_proc::run_bounded(chmod, paddock_proc::Limits::new(Duration::from_secs(60)).max_output(1 << 12));
+    }
+    #[cfg(unix)]
+    owner_may_write(dir);
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+#[cfg(unix)]
+fn owner_may_write(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if !meta.is_dir() {
+        return;
+    }
+    let mut mode = meta.permissions();
+    mode.set_mode(mode.mode() | 0o700);
+    let _ = std::fs::set_permissions(dir, mode);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        owner_may_write(&e.path());
+    }
 }
 
 /// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which

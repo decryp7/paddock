@@ -451,6 +451,48 @@ fn a_test_temp_folder_is_removable_whatever_repository_it_holds() {
     }
 }
 
+/// The removal of a folder that is scratch by declaration lifts what a test left that denies it. Another owner's folder is
+/// left as it is, permissions and all.
+#[cfg(unix)]
+#[test]
+fn a_scratch_folder_is_removed_though_a_test_left_something_that_denies_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let tmp = paddock_dev::kept_folders::TEST_TMP_OWNER;
+    for (name, owner, goes) in [("c1", tmp, true), ("c2", "implementer:probe", false)] {
+        let dir = test_tmp_with_repo(&fx, name, owner, false);
+        std::fs::remove_dir_all(dir.join("full-checkout-abc123")).unwrap();
+        let locked = dir.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("x"), b"x").unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let chmod = paddock_env::command::command("/bin/chmod")
+                .args(["+a", "everyone deny delete"])
+                .arg(locked.join("x"))
+                .status();
+            assert!(chmod.unwrap().success());
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = paddock_dev::safe_remove::remove_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+        assert_eq!(r.is_ok(), goes, "{name}: {r:?}");
+        assert_eq!(locked.join("x").exists(), !goes, "{name}");
+        if !goes {
+            // So the fixture itself can be removed.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+            #[cfg(target_os = "macos")]
+            assert!(
+                paddock_env::command::command("/bin/chmod")
+                    .arg("-N")
+                    .arg(locked.join("x"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+}
+
 /// Positive controls: the same repository under another owner is kept (it could be anyone's work), and a test temp folder that a
 /// process is inside is kept too.
 #[test]
@@ -496,6 +538,32 @@ fn a_throttled_command_gets_its_own_temp_folder_which_is_gone_when_it_fails() {
     assert!(tmp.file_name().unwrap().to_string_lossy().starts_with('r'), "{tmp:?}");
     assert!(!tmp.exists(), "the run's folder is gone with the run, left file and all");
     assert!(tmp.parent().unwrap().is_dir(), "the worktree's folder stays");
+
+    // A test that runs the tool with a HOME of its own has it inside its run's folder, so below the worktree's: that must not
+    // keep the inner run's folder.
+    let home = tmp.parent().unwrap().join("home");
+    let out = fx
+        .cmd_text(
+            &fx.primary,
+            &[
+                "throttle",
+                "--",
+                "sh",
+                "-c",
+                "echo \"$TMPDIR\" > \"$1\"",
+                "sh",
+                seen.to_str().unwrap(),
+            ],
+        )
+        .env("PADDOCK_DEV_TARGETS", &dt)
+        .env("PADDOCK_THROTTLE", "env")
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    let inner = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+    assert!(inner.starts_with(dt.join("tt")) && !inner.exists(), "{inner:?}: {err}");
 }
 
 /// Roadmap 1683: agent notes and copies get a place with an owner: recorded, linked to the worktree, gone with it on `drop`.

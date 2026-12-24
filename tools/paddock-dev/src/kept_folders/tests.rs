@@ -426,7 +426,8 @@ fn a_worktree_inside_the_test_temp_container_gets_no_folder_of_its_own() {
     assert!(real_one.is_some(), "control: a worktree outside the container gets one");
 }
 
-/// A test that leaves a folder nobody may write must not keep the run's folder for ever.
+/// A test that leaves a folder nobody may write, or a file whose access list denies its removal (paddock-env's own ACL test did,
+/// on every run), must not keep the run's folder for ever.
 #[cfg(unix)]
 #[test]
 fn a_run_folder_is_removed_though_a_test_left_a_folder_without_write_permission() {
@@ -438,8 +439,20 @@ fn a_run_folder_is_removed_though_a_test_left_a_folder_without_write_permission(
     let locked = run.path().join("checkout/locked");
     std::fs::create_dir_all(&locked).unwrap();
     std::fs::write(locked.join("x"), b"x").unwrap();
+    #[cfg(target_os = "macos")]
+    deny_delete(&locked.join("x"));
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
     let path = run.path().to_path_buf();
     drop(run);
     assert!(!path.exists());
+}
+
+#[cfg(target_os = "macos")]
+fn deny_delete(file: &Path) {
+    let status = paddock_env::command::command("/bin/chmod")
+        .args(["+a", "everyone deny delete"])
+        .arg(file)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }

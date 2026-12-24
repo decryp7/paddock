@@ -188,35 +188,15 @@ fn lock_of(dir: &Path) -> PathBuf {
 /// Removes a run's folder and then its lock file; `lock` is released in between (Windows cannot delete a held file).
 fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), String> {
     let parent = dir.parent().ok_or("it has no parent")?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let remove = |p: &Path| crate::safe_remove::remove_under(parent, p, home.as_deref());
+    // No home here: `parent` is the worktree's folder we derived, and a test's own HOME lies inside a run's folder below it.
+    let remove = |p: &Path| crate::safe_remove::remove_under(parent, p, None);
     if remove(dir).is_err() {
-        // A test that leaves a folder without write permission would keep the whole run folder.
-        make_writable(dir);
+        // What a test left that denies the removal would keep the whole run folder.
+        crate::safe_remove::unlock(dir);
         remove(dir).map_err(|e| e.to_string())?;
     }
     drop(lock);
     remove(&lock_of(dir)).map(|_| ()).map_err(|e| e.to_string())
-}
-
-/// Gives the owner every permission on each folder at or below `dir`; links are not followed.
-fn make_writable(dir: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
-        if !meta.is_dir() {
-            return;
-        }
-        let mut mode = meta.permissions();
-        mode.set_mode(mode.mode() | 0o700);
-        let _ = std::fs::set_permissions(dir, mode);
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            make_writable(&e.path());
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
 }
 
 /// A run folder's name: `r` and six hex digits (short: it is part of every socket path in `TMPDIR`).

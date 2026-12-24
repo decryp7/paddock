@@ -1217,6 +1217,13 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(made.open_file("g").is_ok());
+        // Lifted again: it would keep the temp folder from being removed.
+        let status = crate::command::command("/bin/chmod")
+            .arg("-N")
+            .arg(&g)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }
 

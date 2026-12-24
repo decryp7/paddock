@@ -6084,3 +6084,6 @@ Rule: a check's positive control (the case where the signal must show) is run on
   per folder. Build output in idle worktrees and each push's `gen-check` folder had nothing that removed them.
 - **Rule:** whatever a run makes it removes at its end, and a worktree inside a scratch folder gets no scratch folder of its own. A folder that
   is scratch by declaration is removed by its own age, never after a git proof. A folder keyed by something that lives once goes with it.
+- **And a test's own surroundings can keep a folder:** a test that sets `HOME` inside its run's folder made the root check refuse the removal
+  of every nested run's folder, and a `deny delete` access entry that paddock-env's own ACL test left kept its temp folder for ever. The
+  removal of a run's folder reads no `HOME`, lifts what denies it for folders that are scratch by declaration only, and the test lifts its entry.
