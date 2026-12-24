@@ -34,9 +34,8 @@ jobs:
             "installed Git: $inst  ($ver)"
             $work = Split-Path (Split-Path $env:RUNNER_TEMP)
             $root = Split-Path $work
-            $dst = Join-Path $root ('git-private\' + $ver)
+            $dst = Join-Path $root ('git-private\' + $ver + '-' + (Get-Date -Format 'HHmmss'))
             $part = $dst + '.part'
-            foreach ($d in @($part, $dst)) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
             New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
             $st = Get-ChildItem $inst -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum
             "installed size: $([int]($st.Sum/1MB)) MB in $($st.Count) files (listing took $([int]$sw.ElapsedMilliseconds) ms)"
@@ -70,7 +69,7 @@ jobs:
             "installed /tmp: $(Ask $bi $fi 'cygpath -w /tmp')"
             "copy      /tmp: $(Ask $bc $fc 'cygpath -w /tmp')"
             "copy      /  : $(Ask $bc $fc 'cygpath -w /')"
-            Remove-Item -Recurse -Force $fi, $fc
+            [IO.Directory]::Delete($fi, $true); [IO.Directory]::Delete($fc, $true)
             "after both TMP folders are deleted:"
             "installed bash true -> [$(Ask $bi $fi 'true')]   (control: must warn)"
             "copy      bash true -> [$(Ask $bc $fc 'true')]   (must be quiet)"
