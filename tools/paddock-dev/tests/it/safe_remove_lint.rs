@@ -145,16 +145,12 @@ fn a_checkout_under_a_folder_named_src_does_not_change_what_is_scanned() {
 /// entry whose file no longer does it fails the test.
 const KEPT_FOLDER_REMOVERS: &[(&str, &str)] = &[
     (
-        "tools/paddock-dev/src/env_health/folders.rs",
-        "the one judgement (`in_use`) and the removals under it",
-    ),
-    (
         "tools/paddock-dev/src/pre_push/kept.rs",
-        "it takes the cargo locks of a folder before it prunes, but it is NOT proven safe: it can still remove a folder under another push's running tests (no record, no process check). FOLLOW-UP: route it through `in_use`",
+        "it takes the cargo locks of a folder before it prunes, but it is NOT proven safe: it can still remove a folder under another push's running tests (no record, no process check). FOLLOW-UP: route it through `safe_remove::Kind::KeptBuild`",
     ),
     (
         "tools/paddock-dev/src/ci_host/prune.rs",
-        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `in_use`",
+        "the explicit `ci prune-folder` and `prune-build-folder --max-gb` commands and the uploaded installers' removal; FOLLOW-UP: route the cap through `safe_remove::Kind::KeptBuild`",
     ),
 ];
 
@@ -194,7 +190,7 @@ fn a_kept_build_folder_is_removed_only_through_env_health_or_a_listed_caller() {
     let unlisted: Vec<_> = found.iter().filter(|f| !KEPT_FOLDER_REMOVERS.iter().any(|(a, _)| a == f)).collect();
     assert!(
         unlisted.is_empty(),
-        "these files remove from a kept build folder without `env_health::folders::in_use`: {unlisted:?}. Remove through `RealGround` (it judges the folder again and holds its locks)."
+        "these files remove from a kept build folder without the one removal: {unlisted:?}. Remove through `safe_remove::remove_kind` (`Kind::KeptBuild`; it judges the folder again and holds its cargo locks)."
     );
     let stale: Vec<_> = KEPT_FOLDER_REMOVERS
         .iter()
@@ -250,10 +246,6 @@ const LIGHTER_CALLERS: &[(&str, &str)] = &[
     ),
     ("tools/paddock-dev/src/ci_setup_rust.rs", "the toolchain mount on a runner"),
     ("tools/paddock-dev/src/deps_cache.rs", "entries of the shared npm cache"),
-    (
-        "tools/paddock-dev/src/env_health/folders.rs",
-        "kept build folders, after their own judgement (`in_use`)",
-    ),
     (
         "tools/paddock-dev/src/heavy_install.rs",
         "a tool install's work folder and old installs",

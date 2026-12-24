@@ -14,7 +14,7 @@
 //! the job's own incremental data at the emergency level, and warns. It deletes no file inside a folder by age: a build script's
 //! `OUT_DIR` that cargo still believes fresh would be left without its files.
 //!
-//! Every removal asks the ground, which judges the folder again and holds its cargo locks (`folders::in_use`); a disk that cannot be
+//! Every removal asks the ground, which asks the one removal (`safe_remove`): it judges the folder again and holds its cargo locks; a disk that cannot be
 //! read stops the prune with a note (ER-33).
 //!
 //! A warning level only names the biggest kept folders and deletes nothing.

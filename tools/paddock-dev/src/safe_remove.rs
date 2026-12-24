@@ -163,6 +163,16 @@ pub enum Kind<'a> {
         /// The linked worktree it is in.
         worktree: &'a Path,
     },
+    /// The recorded build folder `build`, or an `incremental` cache in it: what `./dev health check` takes when the disk is full.
+    KeptBuild {
+        /// The build folder.
+        build: &'a Path,
+    },
+    /// An `incremental` cache of `build`, the running job's own build folder.
+    OwnCache {
+        /// The build folder.
+        build: &'a Path,
+    },
     /// An entry of the temp folder `root` that `decl` claims; a folder, a file or a link.
     TempEntry {
         /// The temp folder.
@@ -364,6 +374,9 @@ fn judge(
             crate::disk::idle::ours(worktree, path)?;
             (Class::BuildOutput, real)
         }
+        Kind::KeptBuild { build } => (Class::KeptBuild, kept_build(build, path, roots)?),
+        Kind::OwnCache { build } if *build == path => return Err("the job's own folder is never removed whole".into()),
+        Kind::OwnCache { build } => (Class::OwnCache, kept_build(build, path, roots)?),
         Kind::Worktree { .. } => {
             let real = winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))?;
             let l = linked.ok_or("it is not a linked worktree")?;
@@ -383,6 +396,11 @@ fn judge(
         repos.insert(0, real);
         return Ok(Proof { linked_worktree, repos });
     }
+    // A cache is in use when anything uses its build folder.
+    let whole = match kind {
+        Kind::KeptBuild { build } => winpath::real_verbatim(build).map_err(|e| format!("its real path cannot be resolved ({e})"))?,
+        _ => real.clone(),
+    };
     // Age.
     if let Some(age) = rule.age.map(|a| a.max(min_age)) {
         let young = match kind {
@@ -392,8 +410,8 @@ fn judge(
             }
             _ if class == Class::TestTmp && worktree_is_gone(path) => false,
             _ => {
-                let used = record::read(path).ok().flatten().map_or(0, |r| r.last_used);
-                used > seen.now.saturating_sub(age.as_secs()) || !rules::untouched_for(&real, age, seen.now)?
+                let used = record::read(&whole).ok().flatten().map_or(0, |r| r.last_used);
+                used > seen.now.saturating_sub(age.as_secs()) || !rules::untouched_for(&whole, age, seen.now)?
             }
         };
         if young {
@@ -409,11 +427,14 @@ fn judge(
                 }
             }
             Kind::BuildOutput { worktree } => crate::disk::idle::holder(worktree, &seen.processes, lane_taken)?,
+            Kind::KeptBuild { build } => serves_nobody(build, &seen.processes)?,
+            // Cargo's locks, which the removal holds.
+            Kind::OwnCache { .. } => {}
             _ => no_live_run(&real)?,
         }
     }
     // Processes.
-    let inside = |folders: &[PathBuf]| procs::any_inside(folders, path) || procs::any_inside(folders, &real);
+    let inside = |folders: &[PathBuf]| procs::any_inside(folders, path) || procs::any_inside(folders, &whole);
     if rule.current_folder {
         let folders = seen
             .processes
@@ -430,7 +451,7 @@ fn judge(
             .map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
         let top = match kind {
             Kind::BuildOutput { worktree } => winpath::real(worktree).unwrap_or_else(|_| worktree.to_path_buf()),
-            _ => real.clone(),
+            _ => whole.clone(),
         };
         if open.iter().any(|p| p.starts_with(&top) || p.starts_with(path)) {
             return Err("a process has a folder or file inside".into());
@@ -468,6 +489,38 @@ fn listed_in(root: &Path, path: &Path) -> Result<PathBuf, Reason> {
         return Ok(path.to_path_buf());
     }
     winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))
+}
+
+/// The real path of `path` when it is the build folder `build` with its record, or an `incremental` cache in it.
+fn kept_build(build: &Path, path: &Path, roots: &[PathBuf]) -> Result<PathBuf, Reason> {
+    let real = under_root(build, roots, home_dir().as_deref())?;
+    if path == build {
+        return match record::read(build).map_err(|e| format!("its owner record is unreadable ({e})"))? {
+            Some(r) if r.kind == record::Kind::Build && class_of_record(build) == Ok(Class::Recorded) => Ok(real),
+            Some(_) => Err("its owner record is not a build folder's".into()),
+            None => Err("it has no owner record".into()),
+        };
+    }
+    if !crate::ci_host::prune::incremental_folders(build).iter().any(|f| f == path) {
+        return Err("it is no `incremental` cache of its build folder".into());
+    }
+    under_root(path, std::slice::from_ref(&build.to_path_buf()), home_dir().as_deref())
+}
+
+/// Refuses while the worktree a build folder serves is held, or may be: one that is not there and not known to be gone counts as held.
+fn serves_nobody(build: &Path, processes: &ProcessFolders) -> Result<(), Reason> {
+    use crate::worktree::expiry::{Place, place};
+    let rec = record::read(build).map_err(|e| format!("its owner record is unreadable ({e})"))?;
+    let Some(rec) = rec.filter(|r| !r.link.is_empty()) else {
+        return Ok(());
+    };
+    let worktree = Path::new(&rec.link);
+    let serves = |why: String| format!("it serves the worktree {}: {why}", worktree.display());
+    match place(worktree) {
+        Place::Gone => Ok(()),
+        Place::Unknown(why) => Err(serves(why)),
+        Place::There => crate::disk::idle::holder(worktree, processes, false).map_err(serves),
+    }
 }
 
 /// Whether the folder's record names a worktree that is no longer there.
@@ -820,13 +873,19 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         Kind::BuildOutput { worktree } => Some(crate::disk::idle::hold_for_removal(worktree)?),
         _ => None,
     };
+    let _builds = match kind {
+        Kind::KeptBuild { build } | Kind::OwnCache { build } => {
+            crate::env_health::folders::hold_locks(build).map_err(|lock| format!("{} is held by a build", lock.display()))?
+        }
+        _ => Vec::new(),
+    };
     // The lock and the claim as they are before the questions; a walk takes seconds, so both are read again after it.
     let linked = linked_target(kind, path)?;
     let held = holders_to_recheck(kind, linked.as_ref(), path)?;
     let lane_taken = matches!(_build_lane, Some(crate::kept_folders::lanes::Hold::Taken(_)));
     let looked_at = Looked::at(path);
     let proof = judge(kind, linked.as_ref(), path, roots, seen, WALK_LIMIT, WALK_ENTRIES, lane_taken)?;
-    let looked_at = looked_at.map_err(|e| format!("it cannot be opened ({e})"))?;
+    let mut looked_at = looked_at.map_err(|e| format!("it cannot be opened ({e})"))?;
     (seen.looked)();
     looked_at.still_there()?;
     if let Some(l) = linked {
@@ -861,16 +920,28 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
             // Our own delete is no use of the worktree: the folder that held the output keeps its time, so the next output of the
             // same idle worktree is still judged by what others wrote.
             let held_in = match kind {
-                Kind::BuildOutput { .. } => path.parent().and_then(|p| Some((p, p.metadata().ok()?.modified().ok()?))),
+                Kind::BuildOutput { .. } | Kind::KeptBuild { .. } | Kind::OwnCache { .. } => {
+                    path.parent().and_then(|p| Some((p, p.metadata().ok()?.modified().ok()?)))
+                }
                 _ => None,
             };
             let mark = match kind {
                 Kind::Orphan { .. } => crate::disk::orphan::marker(path),
                 _ => None,
             };
+            // A build that starts the moment cargo's locks are deleted finds no folder, not half of one.
+            let aside = matches!(kind, Kind::KeptBuild { build } if *build == path).then(|| aside_path(path));
+            if let Some(aside) = &aside {
+                looked_at.set_aside(aside)?;
+            }
             let folder = looked_at.folder().ok_or_else(|| "it is not a folder".to_string())?;
             (seen.removing)();
             let mut gone = delete_folder(&looked_at, folder, scratch, mark.as_deref());
+            if let (Some(aside), Err(Refusal::Kept(why))) = (&aside, &mut gone)
+                && let Err(e) = std::fs::rename(aside, path)
+            {
+                why.push_str(&format!("; it is at {} now and could not be put back ({e})", aside.display()));
+            }
             if let (Kind::Orphan { .. }, Err(Refusal::Partly(p))) = (kind, &mut gone) {
                 p.next.push_str(if crate::disk::orphan::swept(path, roots) {
                     "; its build mark remains, so a clean takes it once it is 7 days old again"
@@ -1093,6 +1164,13 @@ fn take(folder: &Folder, p: &Path, taken: &mut Taken) -> Result<(), Denied> {
     holder.remove(&name, what).map_err(at(p))?;
     taken.push((p.to_path_buf(), bytes));
     Ok(())
+}
+
+/// Where a build folder is set aside while it is deleted: a sibling, so the rename is one step, named after the folder and this process.
+/// It keeps its owner record to the last, so a removal that stops leaves a folder `./dev disk clean` finds.
+pub fn aside_path(dir: &Path) -> PathBuf {
+    let name = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    dir.with_file_name(format!("{name}.removing-{}", std::process::id()))
 }
 
 /// Lifts what a test left at or below `dir` that denies its removal: a folder its owner may not write, and on macOS an access

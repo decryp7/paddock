@@ -539,7 +539,7 @@ fn git_config_keys_are_read_from_the_machines_git_configuration() {
 mod real {
     use super::super::check::{Failed, Ground, Kept, run};
     use super::super::config::Config;
-    use super::super::folders::{IN_USE_SECS, RealGround, in_use_with};
+    use super::super::folders::{IN_USE_SECS, RealGround};
     use super::super::judge::Level;
     use crate::disk::record::{self, Kind, Record};
     use paddock_env::held_lock::{HeldLock, Mode};
@@ -556,6 +556,16 @@ mod real {
         std::fs::File::open(p).unwrap().set_modified(t).unwrap();
     }
 
+    /// [`age`] of everything at and below `p`, the deepest first.
+    fn age_all(p: &Path, secs: u64) {
+        if p.is_dir() {
+            for e in std::fs::read_dir(p).unwrap().flatten() {
+                age_all(&e.path(), secs);
+            }
+        }
+        age(p, secs);
+    }
+
     /// A build folder with a record last used `idle` seconds ago, an incremental cache and a lock file.
     fn build_folder(dt: &Path, name: &str, idle: u64) -> PathBuf {
         let dir = dt.join(name);
@@ -563,10 +573,11 @@ mod real {
         std::fs::write(dir.join("debug/incremental/x/blob"), vec![0u8; 4096]).unwrap();
         std::fs::write(dir.join("debug/keep.rlib"), b"keep").unwrap();
         std::fs::write(dir.join("debug/.cargo-build-lock"), b"").unwrap();
+        age_all(&dir, idle);
         let mut r = Record::new(Kind::Build, "builder:test");
         r.last_used = now() - idle;
         record::write(&dir, &r).unwrap();
-        age(&dir, idle);
+        age_all(&dir, idle);
         dir
     }
 
@@ -578,10 +589,6 @@ mod real {
             disk_path: dt.to_path_buf(),
             df: "df".into(),
         }
-    }
-
-    fn no_processes() -> Result<Vec<PathBuf>, String> {
-        Ok(Vec::new())
     }
 
     fn kept_of(g: &mut RealGround<'_>, dir: &Path) -> Kept {
@@ -678,7 +685,7 @@ mod real {
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        let aside = super::super::folders::aside_path(&dir);
+        let aside = crate::safe_remove::aside_path(&dir);
         assert_eq!(aside.parent(), dir.parent(), "under the same root");
         std::fs::rename(&dir, &aside).unwrap();
         let found = crate::disk::scan::discover_in(std::slice::from_ref(&dt), &[]);
@@ -703,13 +710,13 @@ mod real {
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let r = g.remove_folder(&k);
-        let aside = super::super::folders::aside_path(&dir);
+        let aside = crate::safe_remove::aside_path(&dir);
         std::fs::set_permissions(aside.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
         std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
         let Err(e) = r else {
             return; // running as a user that ignores permissions
         };
-        assert!(e.why.contains("set aside"), "{}", e.why);
+        assert!(e.why.contains(".removing-"), "{}", e.why);
         assert!(!dir.exists(), "the folder is not left half-deleted under its own name");
         assert!(record::read(&aside).unwrap().is_some(), "the owner record is with the leftover");
     }
@@ -743,6 +750,7 @@ mod real {
         // `debug/incremental` goes first (sorted); `release/` is read-only, so its `incremental` cannot be removed.
         std::fs::create_dir_all(dir.join("release/incremental/y")).unwrap();
         std::fs::write(dir.join("release/incremental/y/blob"), b"x").unwrap();
+        age_all(&dir, 10 * IN_USE_SECS);
         std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o555)).unwrap();
         age(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
@@ -788,24 +796,25 @@ mod real {
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = not_a_repo.display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
+        age_all(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("git could not be read"), "{}", e.why);
+        assert!(e.why.contains("its repository cannot be read"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
         // One that cannot be looked at (its parent is a file here) is not known to be gone.
         std::fs::write(tmp.path().join("file"), "x").unwrap();
         r.link = tmp.path().join("file/w").display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
-        assert!(g.remove_incremental(&k).unwrap_err().why.contains("git could not be read"));
+        age_all(&dir, 10 * IN_USE_SECS);
+        let e = g.remove_incremental(&k).unwrap_err();
+        assert!(e.why.contains("it serves the worktree"), "{}", e.why);
         // A link to a folder that is gone is a build folder with no worktree: nothing to lose, so it may go.
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = tmp.path().join("gone").display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
+        age_all(&dir, 10 * IN_USE_SECS);
         assert!(g.remove_incremental(&k).is_ok());
     }
 
@@ -843,31 +852,55 @@ mod real {
         assert!(!k.in_use, "idle at the listing");
         assert!(record::touch(&dir));
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("was used"), "{}", e.why);
+        assert!(e.why.contains("written in the last 2 hours"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
     }
 
+    /// At 85 % is when builds run and a disk is short: a folder with work in it, or one just written in, stays whatever the disk says.
     #[test]
-    fn a_process_inside_or_a_process_list_that_cannot_be_read_means_busy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dt = tmp.path().join("dev-targets");
-        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        let env = HashMap::new();
-        let mut g = ground(&env, &dt);
-        let k = kept_of(&mut g, &dir);
-        assert!(in_use_with(&k, g.now, &no_processes).is_ok());
-        let e = in_use_with(&k, g.now, &|| Err("lsof failed".to_string())).err().unwrap();
-        assert!(e.contains("cannot be read") && e.contains("lsof failed"), "{e}");
-        let inside = dir.join("debug");
-        let e = in_use_with(&k, g.now, &|| Ok(vec![inside.clone()])).err().unwrap();
-        assert!(e.contains("a process is inside"), "{e}");
+    fn a_folder_with_work_in_it_or_just_written_in_is_not_pruned() {
+        let mut wrong = Vec::new();
+        for (what, word) in [("a repository", "no remote"), ("written deep inside", "written in the last")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dt = tmp.path().join("dev-targets");
+            let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+            if what == "a repository" {
+                for clone in [dir.join("clone"), dir.join("debug/incremental/clone")] {
+                    std::fs::create_dir_all(&clone).unwrap();
+                    git(&clone, &["init", "-q", "-b", "main"]);
+                    git(&clone, &["commit", "-q", "--allow-empty", "-m", "the only copy"]);
+                }
+                age_all(&dir, 10 * IN_USE_SECS);
+            } else {
+                std::fs::create_dir_all(dir.join("debug/deps/x/y")).unwrap();
+                age_all(&dir, 10 * IN_USE_SECS);
+                std::fs::write(dir.join("debug/deps/x/y/now"), b"a test run's file").unwrap();
+            }
+            age(&dir, 10 * IN_USE_SECS);
+            let env = HashMap::new();
+            let mut g = ground(&env, &dt);
+            let k = kept_of(&mut g, &dir);
+            for (step, got) in [("incremental", g.remove_incremental(&k)), ("whole", g.remove_folder(&k))] {
+                if !got.as_ref().is_err_and(|e| e.why.contains(word) && e.freed == 0) || !dir.join("debug/keep.rlib").exists() {
+                    wrong.push(format!("{what}, {step}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     fn git(dir: &Path, args: &[&str]) {
         let mut cmd = crate::git_env::git();
         cmd.arg("-C")
             .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "maintenance.auto=false",
+            ])
             .args(args);
         let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60)).max_output(1 << 16)).unwrap();
         assert!(out.success(), "{args:?}: {}", out.stderr_text());
@@ -888,12 +921,12 @@ mod real {
         let mut r = record::read(&dir).unwrap().unwrap();
         r.link = wt.display().to_string();
         record::write(&dir, &r).unwrap();
-        age(&dir, 10 * IN_USE_SECS);
+        age_all(&dir, 10 * IN_USE_SECS);
         let env = HashMap::new();
         let mut g = ground(&env, &dt);
         let k = kept_of(&mut g, &dir);
         let e = g.remove_incremental(&k).unwrap_err();
-        assert!(e.why.contains("worktree it serves is live"), "{}", e.why);
+        assert!(e.why.contains("it serves the worktree") && e.why.contains("is locked"), "{}", e.why);
         assert!(dir.join("debug/incremental/x/blob").exists());
     }
 

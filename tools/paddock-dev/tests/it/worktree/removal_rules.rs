@@ -64,6 +64,8 @@ struct Subject {
     run_lock: Option<InstanceLock>,
     /// Locks and children that live as long as the row.
     held: Vec<InstanceLock>,
+    /// Cargo's lock of a running build.
+    cargo: Option<std::fs::File>,
     /// What another agent does while the removal looks.
     meanwhile: fn(&Subject),
     /// What another agent does while git removes the worktree.
@@ -129,6 +131,25 @@ fn subject(class: &'static str) -> Subject {
             age_tree(&dir, long_ago());
             (dir, vec![fx.root.clone()])
         }
+        // What a full disk takes: a recorded build folder that serves a worktree, a cache in it, and a cache of the job's own folder.
+        "kept-build" | "kept-cache" | "own-cache" => {
+            worktree = fx.add("w");
+            assert_eq!(fx.dev(&["worktree", "release", worktree.to_str().unwrap()]).code, 0);
+            let dir = recorded(&fx, "w-crates", "dev:worktree-build");
+            std::fs::create_dir_all(dir.join("debug/incremental/x")).unwrap();
+            std::fs::write(dir.join("debug/incremental/x/blob"), "x").unwrap();
+            std::fs::write(dir.join("debug/.cargo-lock"), "").unwrap();
+            let mut r = record::read(&dir).unwrap().unwrap();
+            r.link = worktree.display().to_string();
+            record::write(&dir, &r).unwrap();
+            age_tree(&dir, long_ago());
+            let path = if class == "kept-build" {
+                dir
+            } else {
+                dir.join("debug/incremental")
+            };
+            (path, vec![fx.root.clone()])
+        }
         "run-tmp" => {
             let dir = fx.root.join("tt/abc/r000001");
             std::fs::create_dir_all(&dir).unwrap();
@@ -160,6 +181,7 @@ fn subject(class: &'static str) -> Subject {
         open: Ok(Vec::new()),
         run_lock,
         held: Vec::new(),
+        cargo: None,
         meanwhile: |_| {},
         during: |_| {},
     }
@@ -168,6 +190,7 @@ fn subject(class: &'static str) -> Subject {
 impl Subject {
     fn remove(&self) -> Result<(), String> {
         let repo = Repo::discover(&self.fx.primary).unwrap();
+        let build = self.build();
         let kind = match self.class {
             "run-tmp" => Kind::RunTmp(self.run_lock.as_ref()),
             "build-output" | "lane-output" => Kind::BuildOutput { worktree: &self.worktree },
@@ -175,6 +198,8 @@ impl Subject {
                 repo: &repo,
                 allow: Allow::default(),
             },
+            "kept-build" | "kept-cache" => Kind::KeptBuild { build: &build },
+            "own-cache" => Kind::OwnCache { build: &build },
             "orphan" => Kind::Orphan { worktree: None },
             "keyed" => Kind::Orphan {
                 worktree: Some(&self.worktree),
@@ -192,6 +217,21 @@ impl Subject {
         safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    fn lock_cargo(&mut self) {
+        let f = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(self.build().join("debug/.cargo-lock"))
+            .unwrap();
+        f.try_lock().unwrap();
+        self.cargo = Some(f);
+    }
+
+    /// The build folder of the kept classes.
+    fn build(&self) -> PathBuf {
+        self.fx.root.join("w-crates")
     }
 
     fn claim(&self) {
@@ -371,6 +411,91 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         },
         "holds this lane",
     ),
+    (
+        "kept-build",
+        "ours: a record",
+        |s| std::fs::remove_file(record::path_of(&s.path)).unwrap(),
+        "no owner record",
+    ),
+    (
+        "kept-cache",
+        "ours: an incremental cache",
+        |s| s.path = s.build().join("a"),
+        "no `incremental` cache",
+    ),
+    (
+        "own-cache",
+        "ours: never the whole folder",
+        |s| s.path = s.build(),
+        "never removed whole",
+    ),
+    (
+        "kept-build",
+        "age at any depth",
+        |s| std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap(),
+        "written in the last 2 hours",
+    ),
+    (
+        "kept-cache",
+        "age: the rest of its build folder",
+        |s| std::fs::write(s.build().join("a/b/c/file"), "now\n").unwrap(),
+        "written in the last 2 hours",
+    ),
+    ("kept-build", "holder: a running build", |s| s.lock_cargo(), "held by a build"),
+    ("own-cache", "holder: a running build", |s| s.lock_cargo(), "held by a build"),
+    ("kept-build", "holder: its worktree's lock", |s| s.lock(), "is locked"),
+    ("kept-cache", "holder: its worktree's claim", |s| s.claim(), "claimed"),
+    (
+        "kept-build",
+        "holder: its worktree's disk is away",
+        |s| {
+            let mut r = record::read(&s.path).unwrap().unwrap();
+            r.link = s.fx.root.join("no-such-disk/wt/w").display().to_string();
+            record::write(&s.path, &r).unwrap();
+            age_tree(&s.path, long_ago());
+        },
+        "it serves the worktree",
+    ),
+    (
+        "kept-build",
+        "process in its worktree",
+        |s| s.processes = Ok(vec![s.worktree.clone()]),
+        "works in the worktree",
+    ),
+    (
+        "kept-cache",
+        "process in its build folder",
+        |s| s.processes = Ok(vec![s.build().join("a")]),
+        "current folder",
+    ),
+    (
+        "kept-build",
+        "unknown processes",
+        |s| s.processes = Err("no list".into()),
+        "not known",
+    ),
+    (
+        "kept-cache",
+        "open file in its build folder",
+        |s| s.open = Ok(vec![s.build().join("a/b/c/file")]),
+        "folder or file inside",
+    ),
+    (
+        "kept-build",
+        "unknown open files",
+        |s| s.open = Err("no list".into()),
+        "cannot be read",
+    ),
+    (
+        "kept-build",
+        "repository",
+        |s| {
+            only_copy(&s.fx, &s.path.join("a/clone"));
+            age_tree(&s.path, long_ago());
+        },
+        "no remote",
+    ),
+    ("own-cache", "repository", |s| only_copy(&s.fx, &s.path.join("clone")), "no remote"),
     (
         "worktree",
         "age: a gone owner's lock, used lately",
@@ -891,6 +1016,9 @@ fn a_subject_with_nothing_wrong_goes() {
         "lane-output",
         "worktree",
         "recorded-worktree",
+        "kept-build",
+        "kept-cache",
+        "own-cache",
     ] {
         let s = subject(class);
         let got = s.remove();
@@ -912,6 +1040,8 @@ fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
         "build-output",
         "recorded-worktree",
         "worktree",
+        "kept-build",
+        "kept-cache",
     ] {
         for (what, link) in [("another folder", false), ("a link", true)] {
             if link && cfg!(windows) {

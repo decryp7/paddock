@@ -9,6 +9,8 @@
 //! | agent scratch | owner record | 14 days | | current folder, open file | declared scratch: not asked |
 //! | run temp folder | run name below `tt` | the run ended: its lock is the caller's | the run's lock | the lock is the proof | declared scratch: not asked |
 //! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
+//! | kept build folder, or an `incremental` cache in it, for a full disk | a build folder's owner record | 2 hours, the whole build folder | cargo's locks; lock, claim, lane of the worktree it serves | current folder, open file | nothing unsaved in what goes |
+//! | an `incremental` cache of the running job's own build folder | the caller is the job | | cargo's locks | the job is the user | nothing unsaved |
 //! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | 7 days, none once it is merged or its landing or agent names it; a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
 //! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
 //! | orphan build folder | no owner record, no repository itself; directly under a root with cargo's mark at its top and not kept on purpose, or named by a worktree's key with a cargo or node mark in it or one folder down | 7 days | | current folder, open file | nothing unsaved |
@@ -22,6 +24,9 @@ use std::time::{Duration, Instant};
 
 /// Seven days: the age at which a worktree, its build output and an orphan build folder count as no longer in use.
 pub const IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Two hours: a build folder written in since then may have a build or a test run in it.
+pub const IN_USE: Duration = Duration::from_secs(crate::env_health::folders::IN_USE_SECS);
 
 /// The age of a test temp folder that may go.
 pub const TEST_TMP_AGE: Duration = Duration::from_secs(48 * 60 * 60);
@@ -39,6 +44,10 @@ pub enum Class {
     RunTmp,
     /// A cargo `target` or `node_modules` inside a worktree.
     BuildOutput,
+    /// A recorded build folder, or an `incremental` cache in it, that a full disk takes.
+    KeptBuild,
+    /// An `incremental` cache of the running job's own build folder.
+    OwnCache,
     /// A linked worktree.
     Worktree,
     /// An entry our tools and tests leave in the OS temp folder ([`crate::disk::temp`]).
@@ -72,6 +81,8 @@ pub const fn rule(class: Class) -> Rule {
         Class::Scratch => (Some(crate::kept_folders::SCRATCH_MAX_AGE), false, true, true, false),
         Class::RunTmp => (None, true, false, false, false),
         Class::BuildOutput => (Some(IDLE), true, true, true, true),
+        Class::KeptBuild => (Some(IN_USE), true, true, true, true),
+        Class::OwnCache => (None, true, false, false, true),
         // Asked with the worktree's other questions: a merged one, a named one and one whose lock ran out need not wait again.
         Class::Worktree => (Some(IDLE), true, true, false, true),
         // The age is the floor; a prefix may ask for more. The names the declaration lists as fixtures are not asked for repositories.

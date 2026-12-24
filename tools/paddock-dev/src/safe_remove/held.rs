@@ -48,6 +48,24 @@ impl Looked {
         self.folder.as_ref()
     }
 
+    /// Gives the folder the name `aside`, when it still stands at its path. Everything after goes on under that name.
+    pub(super) fn set_aside(&mut self, aside: &Path) -> Result<(), Reason> {
+        self.still_there()?;
+        std::fs::rename(&self.path, aside).map_err(|e| format!("it could not be set aside ({e}); nothing was removed"))?;
+        let was = std::mem::replace(&mut self.path, aside.to_path_buf());
+        if let Err(why) = self.still_there() {
+            let back = std::fs::rename(aside, &was);
+            return Err(match back {
+                Ok(()) => why,
+                Err(e) => format!("{why}; it is at {} now and could not be put back ({e})", aside.display()),
+            });
+        }
+        if let Some(folder) = &mut self.folder {
+            folder.path = aside.to_path_buf();
+        }
+        Ok(())
+    }
+
     /// Whether the same thing stands at its path.
     pub(super) fn still_there(&self) -> Result<(), Reason> {
         match object_of(&self.path) {

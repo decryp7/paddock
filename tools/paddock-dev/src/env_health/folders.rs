@@ -1,4 +1,4 @@
-//! The kept build folders of this machine, the one judgement of whether one is in use, and the one way health removes from them.
+//! The kept build folders of this machine, and the one way health removes from them.
 //!
 //! - **In a CI job** the job's own folder (`$PADDOCK_BUILD_FOLDER`, only when `ci isolation owns <folder> target` says it is a
 //!   `target-<name>-<slot>` folder of this job's slot). Another slot's folder belongs to a job that may be running: it is never named
@@ -6,74 +6,24 @@
 //! - **On a developer machine** the folders with an owner record of kind `build` directly in the dev-targets folder (what
 //!   `./dev worktree build-dir` makes) or in its `gen-check`; not in CI, where that walk is no business of a job (as `self_clean::skip_reason`).
 //!
-//! **[`in_use`] is the one judgement** (ER-22), called by every removal here, right before it and while it holds the folder's cargo
-//! locks: a held `.cargo-build-lock` or `.cargo-lock` (a running build; an unreadable folder in the tree counts as held too), a record used within
-//! [`IN_USE_SECS`] (the later of the record's `last_used` and the folder's own time), a worktree the folder serves that
-//! `disk::state::inspect` calls live (locked, owned, a train, a process inside), a process inside the folder, and anything that cannot be
-//! read (ER-33: unknown is busy). A removal is refused when it says busy. Every delete goes through
-//! [`crate::safe_remove::remove_under`] (only under the folder's root, never through a link), and `tests/it/safe_remove_lint.rs`
-//! bans `remove_under` on a kept build folder from anywhere else.
+//! Whether one is in use is the one removal's to say ([`crate::safe_remove::remove_kind`], the kept build row of
+//! [`crate::safe_remove::rules`]): cargo's locks, two hours without a write at any depth, no process or open file in it, nobody holds the
+//! worktree it serves, no repository with unsaved work in what goes; not known is in use (ER-33).
 
 use super::check::{Failed, Ground, Kept};
 use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
-use crate::disk::state::{self, Context, State};
-use crate::safe_remove::remove_under;
+use crate::disk::state;
+use crate::safe_remove::{self, Refusal};
+use crate::worktree::procs;
 use paddock_env::held_lock::{HeldLock, Mode};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 /// A kept folder used within this many seconds may have a build running in it.
 pub const IN_USE_SECS: u64 = 2 * 3600;
-
-/// A folder found idle, with its cargo locks held: dropping it lets a build start again.
-pub struct Idle {
-    _locks: Vec<HeldLock>,
-}
-
-/// The one judgement: `Ok` when `k` is idle (its locks are held until the result is dropped, so no build starts meanwhile), else why it
-/// is in use or why that could not be established. It re-reads everything now; a [`Kept`] from an earlier listing is only a hint.
-pub fn in_use(k: &Kept, now: u64) -> Result<Idle, String> {
-    in_use_with(k, now, &|| crate::worktree::procs::process_folders())
-}
-
-/// [`in_use`] with the scan of the folders processes are in given (a test gives its own). It is asked only for a folder that is not the
-/// job's own, and an `Err` answer means busy.
-pub fn in_use_with(k: &Kept, now: u64, process_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<Idle, String> {
-    let locks = hold_locks(&k.path).map_err(|lock| format!("{} is held by a build", lock.display()))?;
-    if !k.own {
-        let rec = record::read(&k.path)
-            .map_err(|e| format!("its owner record cannot be read ({e})"))?
-            .ok_or("it has no owner record now")?;
-        if rec.kind != Kind::Build {
-            return Err("its owner record is no longer a build folder's".into());
-        }
-        let last_used = rec.last_used.max(state::mtime(&k.path));
-        if now.saturating_sub(last_used) < IN_USE_SECS {
-            return Err(format!("it was used {} s ago", now.saturating_sub(last_used)));
-        }
-        let procs = process_folders().map_err(|e| format!("which processes run where cannot be read ({e})"))?;
-        if crate::worktree::procs::any_inside(&procs, &k.path) {
-            return Err("a process is inside it".into());
-        }
-        let ctx = Context {
-            now,
-            live_secs: IN_USE_SECS,
-            process_folders: Some(procs),
-        };
-        let seen = state::inspect(&k.path, Some(&rec), &ctx);
-        if seen.state == State::Live {
-            return Err("the worktree it serves is live (locked, owned, a train, used lately, or a process is inside it)".into());
-        }
-        // A worktree the record names that is there, but whose git state could not be read, is not known to be idle (ER-33): without this
-        // a failing git would classify it as work with nothing to lose.
-        if !rec.link.is_empty() && !crate::worktree::expiry::is_gone(Path::new(&rec.link)) && !seen.facts.git_ok {
-            return Err(format!("git could not be read for the worktree it serves ({})", rec.link));
-        }
-    }
-    Ok(Idle { _locks: locks })
-}
 
 /// The real machine.
 pub struct RealGround<'a> {
@@ -90,14 +40,6 @@ pub struct RealGround<'a> {
 }
 
 impl RealGround<'_> {
-    fn home(&self) -> Option<PathBuf> {
-        self.env
-            .get("HOME")
-            .or_else(|| self.env.get("USERPROFILE"))
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
-    }
-
     /// The job's own kept folder: only one `ci isolation owns` accepts as this slot's.
     pub fn own(&self) -> Option<Kept> {
         let dir = self
@@ -163,20 +105,23 @@ impl Ground for RealGround<'_> {
     }
 
     fn remove_incremental(&mut self, k: &Kept) -> Result<u64, Failed> {
-        let _idle = in_use(k, self.now)?;
-        let home = self.home();
+        let kind = if k.own {
+            safe_remove::Kind::OwnCache { build: &k.path }
+        } else {
+            safe_remove::Kind::KeptBuild { build: &k.path }
+        };
+        let open = OnceCell::new();
+        let open = || open.get_or_init(procs::open_paths).clone();
+        let seen = safe_remove::Seen {
+            open: &open,
+            ..safe_remove::Seen::with(procs::process_folders())
+        };
         let mut freed = 0;
         for f in incremental_folders(&k.path) {
-            let (a, b) = sizes(&f);
-            if let Err(e) = remove_under(&k.path, &f, home.as_deref()) {
-                // Part of it may be gone: what is left is measured, and what went is reported with the error.
-                let (a2, b2) = sizes(&f);
-                return Err(Failed {
-                    freed: freed + (a.max(b)).saturating_sub(a2.max(b2)),
-                    why: e.to_string(),
-                });
-            }
-            freed += a.max(b);
+            freed += remove(&kind, &f, k, &seen).map_err(|e| Failed {
+                freed: freed + e.freed,
+                why: e.why,
+            })?;
         }
         Ok(freed)
     }
@@ -192,52 +137,28 @@ impl Ground for RealGround<'_> {
                     .into(),
             );
         }
-        let _idle = in_use(k, self.now)?;
-        let (a, b) = sizes(&k.path);
-        let before = a.max(b);
-        // Renamed aside under its root while the locks are held, then deleted: a build that starts the moment the locks go finds no
-        // folder, not half of one. The owner record goes with it, and a leftover after an error is still a folder with its record in the
-        // dev-targets folder, which `./dev disk clean` finds and cleans.
-        let aside = aside_path(&k.path);
-        std::fs::rename(&k.path, &aside).map_err(|e| format!("it could not be set aside ({e}); nothing was removed"))?;
-        // Everything but the owner record first, the record last: a delete that is killed or fails leaves a folder `disk clean` still
-        // recognises as a build folder (its record), never a record-less orphan.
-        let home = self.home();
-        let result = (|| -> Result<(), String> {
-            let mut children: Vec<PathBuf> = std::fs::read_dir(&aside)
-                .map_err(|e| e.to_string())?
-                .map(|e| e.map(|e| e.path()).map_err(|e| e.to_string()))
-                .collect::<Result<_, _>>()?;
-            children.sort();
-            let rec_path = record::path_of(&aside);
-            for c in children.iter().filter(|c| **c != rec_path) {
-                remove_under(&aside, c, home.as_deref()).map_err(|e| e.to_string())?;
-            }
-            remove_under(&k.root, &aside, home.as_deref())
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })();
-        match result {
-            Ok(()) => Ok(before),
-            Err(e) => {
-                let (a2, b2) = sizes(&aside);
-                Err(Failed {
-                    freed: before.saturating_sub(a2.max(b2)),
-                    why: format!(
-                        "it was set aside as {} and is left there for `./dev disk clean`: {e}",
-                        aside.display()
-                    ),
-                })
-            }
-        }
+        let kind = safe_remove::Kind::KeptBuild { build: &k.path };
+        remove(&kind, &k.path, k, &safe_remove::Seen::with(procs::process_folders()))
     }
 }
 
-/// Where a folder is set aside while it is deleted: a sibling under the same root (one file system, so the rename is atomic), named
-/// after the folder and this process.
-pub fn aside_path(dir: &Path) -> PathBuf {
-    let name = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    dir.with_file_name(format!("{name}.removing-{}", std::process::id()))
+/// Removes `path`, which is `k`'s folder or a cache in it, through the one removal; the bytes freed.
+fn remove(kind: &safe_remove::Kind<'_>, path: &Path, k: &Kept, seen: &safe_remove::Seen<'_>) -> Result<u64, Failed> {
+    let (a, b) = sizes(path);
+    let before = a.max(b);
+    match safe_remove::remove_kind(kind, path, std::slice::from_ref(&k.root), seen) {
+        Ok(_) => Ok(before),
+        Err(why) => Err(Failed {
+            freed: match &why {
+                Refusal::Kept(_) => 0,
+                Refusal::Partly(p) => {
+                    let (a, b) = sizes(&p.dir);
+                    before.saturating_sub(a.max(b))
+                }
+            },
+            why: why.to_string(),
+        }),
+    }
 }
 
 /// The cargo lock files cargo takes in a build folder.
