@@ -192,6 +192,53 @@ fn pid_from(f: &std::path::Path) -> Recorded {
     paddock_testkit_start::recorded::read_pid_file(f, "the background process")
 }
 
+/// A person who pressed Ctrl-C is told what the run still waits for, and a second press ends that wait.
+#[test]
+fn a_stop_that_waits_says_for_what_and_a_second_one_ends_it() {
+    use std::io::BufRead as _;
+    let w = World::new();
+    let pidfile = w.path("deaf.pid");
+    // The command ends on the signal; its helper does not hear it, and writes its number only once that is so.
+    let script = format!(
+        r#"sh -c 'trap "" TERM; echo $$ > {}; exec sleep 60' & wait"#,
+        pidfile.display()
+    );
+    let mut g = run(&w, &["S", "--", "sh", "-c", &script]);
+    let helper = pid_from(&pidfile).expect_running("the helper");
+    let err = g.child.stderr.take().expect("piped");
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = send.send(line);
+        }
+    });
+    let said = |what: &str| {
+        let mut before = Vec::new();
+        loop {
+            let line = lines
+                .recv_timeout(HANG_GUARD)
+                .unwrap_or_else(|why| panic!("{what:?} was never said ({why}): {before:#?}"));
+            if line.contains(what) {
+                return line;
+            }
+            before.push(line);
+        }
+    };
+    let id = ProcessId::of(g.pid()).expect("it runs");
+    assert!(ask(id));
+    let waiting = said("launcher: waiting for ");
+    assert!(
+        waiting.contains("sleep (") && waiting.contains("Stop again"),
+        "{waiting}"
+    );
+    assert!(ask(id));
+    said("stopped again");
+    assert_eq!(g.finish().code(), Some(143));
+    let gone = std::panic::catch_unwind(|| wait_until("the helper to end", || helper.has_ended()));
+    let _ = paddock_proc::end(helper);
+    assert!(gone.is_ok(), "the helper still runs");
+}
+
 #[test]
 fn a_background_process_holding_stderr_does_not_hold_the_run() {
     let w = World::new();

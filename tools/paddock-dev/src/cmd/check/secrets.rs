@@ -1,6 +1,5 @@
 use crate::cmd::{Flow, Io};
 use paddock_cli::Exit;
-use std::io::Write as _;
 use std::path::PathBuf;
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]

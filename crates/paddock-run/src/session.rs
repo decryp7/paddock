@@ -27,6 +27,8 @@ pub struct Session {
     pub pid: u32,
     /// Where human-readable lines go (stderr in the program).
     pub say: Arc<dyn Fn(&str) + Send + Sync>,
+    /// Whether a signal to stop has arrived since this was asked last; a caller that cannot tell answers no.
+    pub signalled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// What a request to run is.
@@ -79,6 +81,7 @@ impl Session {
             log,
             pid,
             say,
+            signalled: Arc::new(|| false),
         }
     }
 

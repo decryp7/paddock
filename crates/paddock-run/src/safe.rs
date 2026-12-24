@@ -617,6 +617,7 @@ mod repeat_tests {
     }
 
     /// The command of a record on this machine that did not run as printed: a filter with brackets, a bar and a dollar.
+    #[cfg(unix)]
     const AUDITS: [&str; 9] = [
         "cargo",
         "nextest",

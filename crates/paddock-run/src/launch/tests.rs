@@ -979,7 +979,9 @@ fn a_helper_started_during_a_stop_is_gone_afterwards() {
     let mut command = me("starts one late");
     command.env(DEAF, &file);
     let step = Step::new(command, "cc", title("build"), Work::Test);
-    let (mut sent, mut looked, mut released, mut helper) = (false, false, false, None);
+    let (mut sent, mut turns, mut released, mut helper) = (false, 0, false, None);
+    // The launcher looks below every LOOK_BELOW and sleeps a TURN at least between two questions: so many questions hold one look.
+    let holds_a_look = LOOK_BELOW.as_millis() / TURN.as_millis() + 1;
     let mut stop = || {
         if !sent {
             sent = file.with_extension("ready").exists();
@@ -991,8 +993,8 @@ fn a_helper_started_during_a_stop_is_gone_afterwards() {
                 .map(|r| r.expect_running("the helper"));
             return None;
         }
-        // One turn of the launcher lies between: it has had its look.
-        if !std::mem::replace(&mut looked, true) {
+        turns += 1;
+        if turns <= holds_a_look {
             return None;
         }
         if !std::mem::replace(&mut released, true) {
@@ -1321,5 +1323,25 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
             assert!(why.contains(".clef") && step.program == "gone")
         }
         _ => panic!("a file is no folder"),
+    }
+}
+
+/// Each look below a stopped command reads every process of the machine: seldom, and once more when the command has ended.
+#[test]
+fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() {
+    let ms = |n| Some(Duration::from_millis(n));
+    for (since, ended, looked_at_end, due) in [
+        (None, false, false, true),
+        (ms(5), false, false, false),
+        (ms(50), false, false, true),
+        (ms(5), true, false, true),
+        (ms(5), true, true, false),
+        (ms(50), true, true, true),
+    ] {
+        assert_eq!(
+            look_due(since, ended, looked_at_end),
+            due,
+            "{since:?} {ended} {looked_at_end}"
+        );
     }
 }

@@ -14,7 +14,7 @@
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
-//! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included, and gives the step's result |
+//! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a second signal ends the wait |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
@@ -66,6 +66,10 @@ const LOOK_PART: u32 = 100;
 pub const TURN: Duration = Duration::from_millis(5);
 /// The time a command has after a stop before its programs are ended.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long a wait for a stop is before it is said what it waits for.
+const NOTICED: Duration = Duration::from_secs(1);
+/// How often the programs below a stopped command are looked for.
+const LOOK_BELOW: Duration = Duration::from_millis(50);
 /// What the end of a step may wait for its record.
 const LAST_LINES: Duration = Duration::from_secs(5);
 /// What measuring the files that a step made may take, after the step's end is written.
@@ -292,6 +296,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         by: By::Itself,
         kill_at: None,
         below: Vec::new(),
+        stopped_at: None,
+        said_waiting: false,
+        looked: None,
+        looked_at_end: false,
     };
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn.wait()));
     let mut by = turn.by;
@@ -400,13 +408,7 @@ fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
     if left.is_empty() {
         return None;
     }
-    let names: Vec<String> = left
-        .iter()
-        .map(|id| {
-            let name = program_name(*id).unwrap_or_else(|| "?".into());
-            format!("{name} ({})", id.pid())
-        })
-        .collect();
+    let names: Vec<String> = left.iter().map(|id| named(*id)).collect();
     let what = if well {
         "goes on, but can no longer print into this log"
     } else {
@@ -417,6 +419,18 @@ fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
         left.len(),
         names.join(", ")
     ))
+}
+
+/// A program for a line to a person: its name and number.
+fn named(id: ProcessId) -> String {
+    let name = program_name(id).unwrap_or_else(|| "?".into());
+    format!("{name} ({})", id.pid())
+}
+
+/// Whether the programs below a stopped command are to be looked for again: each look reads every process of the machine, so it is taken
+/// seldom, and once more when the command has ended.
+fn look_due(since_last: Option<Duration>, ended: bool, looked_at_end: bool) -> bool {
+    since_last.is_none_or(|passed| passed >= LOOK_BELOW) || (ended && !looked_at_end)
 }
 
 fn file_name(program: &str) -> &str {
@@ -505,6 +519,12 @@ struct Turn<'a, 'b> {
     kill_at: Option<Instant>,
     /// The programs below the command when it was stopped.
     below: Vec<ProcessId>,
+    /// When it was told to stop, and whether it has been said since what that waits for.
+    stopped_at: Option<Instant>,
+    said_waiting: bool,
+    /// When the programs below were looked for last, and whether that was after the command had ended.
+    looked: Option<Instant>,
+    looked_at_end: bool,
 }
 
 impl Turn<'_, '_> {
@@ -518,6 +538,11 @@ impl Turn<'_, '_> {
             if let Some(signal) = (self.stop)() {
                 // A second one, or one that cannot be passed on, ends it at once.
                 let first = self.by == By::Itself;
+                if first {
+                    self.stopped_at = Some(Instant::now());
+                } else if self.stop_waits() {
+                    self.tell("stopped again: ending what still runs now");
+                }
                 self.by = By::Stop(signal);
                 let told = self.child.process().filter(|_| first);
                 let passed = told.is_some_and(|id| {
@@ -543,7 +568,12 @@ impl Turn<'_, '_> {
             }
             // While a stop waits, the programs below are looked for again: one that is started now is ended with the rest.
             if self.stop_waits() {
-                self.look_below();
+                let since = self.looked.map(|at| at.elapsed());
+                if look_due(since, ended.is_some(), self.looked_at_end) {
+                    self.look_below();
+                    (self.looked, self.looked_at_end) = (Some(Instant::now()), ended.is_some());
+                }
+                self.say_what_it_waits_for(ended.is_none());
             }
             // The command has ended, and no program below it runs any more.
             if ended.is_some() && !self.below.iter().any(|id| id.confirmed_running()) {
@@ -562,6 +592,39 @@ impl Turn<'_, '_> {
     /// Whether the command was told to stop and the time it has for that is not over. The programs below it have the same time.
     fn stop_waits(&self) -> bool {
         matches!(self.by, By::Stop(_)) && self.kill_at.is_some()
+    }
+
+    /// One line, once the wait for a stop is long enough to be noticed: which programs, for how long still, and what ends it.
+    fn say_what_it_waits_for(&mut self, command_runs: bool) {
+        let noticed = self.stopped_at.is_some_and(|at| at.elapsed() >= NOTICED);
+        let Some(until) = self.kill_at.filter(|_| noticed && !self.said_waiting) else {
+            return;
+        };
+        let root = self.child.process().filter(|_| command_runs);
+        let below = self
+            .below
+            .iter()
+            .filter(|id| Some(**id) != root && id.confirmed_running());
+        let names: Vec<String> = root.iter().chain(below).map(|id| named(*id)).collect();
+        if names.is_empty() {
+            return;
+        }
+        self.said_waiting = true;
+        let left = until
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            .ceil();
+        self.tell(&format!(
+            "waiting for {}, told to stop; ended in {left} s at the latest. Stop again to end them now.",
+            names.join(", ")
+        ));
+    }
+
+    /// A line beside the step's output; not while nobody takes that, because the line would hold the stop up too.
+    fn tell(&self, what: &str) {
+        if !self.output.is_writing() {
+            say_to(self.target, what);
+        }
     }
 
     /// Takes in what runs below the command and below the programs known there. A program whose parent ends within one turn of having

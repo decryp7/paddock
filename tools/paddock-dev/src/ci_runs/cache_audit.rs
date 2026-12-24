@@ -241,9 +241,8 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../conformance/ci")
             .join(script);
-        let mut c = paddock_proc::command("bash");
+        let mut c = paddock_testkit::TestCommand::new("bash");
         c.arg(path).args(args).env("DEVKIT_RECORD", "1").env("RUNNER_TEMP", temp.path());
-        c.env_remove("GITHUB_STEP_SUMMARY").env_remove("PADDOCK_ACTIONS_CACHE_DOWN");
         for (k, v) in env {
             c.env(k, v);
         }
