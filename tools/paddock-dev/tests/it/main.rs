@@ -140,6 +140,7 @@ mod test_features;
 mod test_markers;
 mod test_results_producers;
 mod tree;
+mod tree_ending_order;
 mod wait_worktree;
 mod workflow_steps;
 mod worktree;
