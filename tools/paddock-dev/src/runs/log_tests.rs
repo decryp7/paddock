@@ -478,6 +478,26 @@ fn a_job_with_a_step_that_is_not_recorded_does_not_count_as_wholly_read() {
     }
 }
 
+/// Why a run is red is asked of the records too: a step nobody has a record of may be the one that failed.
+#[test]
+fn a_failed_job_with_a_step_that_is_not_recorded_says_so_where_its_failure_is_shown() {
+    let mut f = red_run();
+    let whole = record(None);
+    let note: &[u8] = b"Test the parts: no thread";
+    f.zip(
+        &format!("{API}/artifacts/90/zip"),
+        zip_of_all(
+            &[(&file_name(), whole.as_bytes()), ("ci-7-1-crate/unrecorded-7-9.txt", note)],
+            false,
+        ),
+    );
+    let (_, text) = errors(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
+    assert!(
+        text.contains("not measured: a step is not recorded: Test the parts: no thread"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_record_that_is_cut_shows_its_step_and_no_program() {
     let mut f = red_run();

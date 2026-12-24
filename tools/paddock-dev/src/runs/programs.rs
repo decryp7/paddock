@@ -357,8 +357,22 @@ impl JobPrograms {
                 ));
             }
         }
-        out.extend(self.refused.iter().map(|r| format!("not measured: {r}")));
+        out.extend(self.unrecorded());
         out
+    }
+
+    /// The steps and files of which nothing is here, each in a line.
+    fn unrecorded(&self) -> impl Iterator<Item = String> + '_ {
+        self.refused.iter().map(|r| format!("not measured: {r}"))
+    }
+
+    /// Everything of the job that is missing, for a view that shows only some of its steps: a step nobody saw may be the one it looks for.
+    pub fn gaps(&self) -> Vec<String> {
+        let cut = self.steps.iter().filter_map(|s| {
+            let gap = s.gap.as_ref()?;
+            Some(format!("{}: not measured, the record is not whole: {gap}", s.title))
+        });
+        cut.chain(self.unrecorded()).collect()
     }
 
     /// The same for a program.

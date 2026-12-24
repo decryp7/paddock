@@ -392,6 +392,7 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
                 .iter()
                 .cloned()
                 .chain(p.steps.iter().filter_map(ended_badly))
+                .chain(p.gaps())
                 .collect(),
             Err(why) => vec![format!("its programs are not measured: {why}")],
         };

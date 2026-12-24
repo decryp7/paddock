@@ -114,14 +114,27 @@ pub fn again(log: &Path) -> Option<String> {
         let none = not_recorded(files_of(log));
         return none.first().map(|why| format!("no line to repeat it: not measured, {why}"));
     };
-    let facts = read_local(&std::fs::read_to_string(file).ok()?);
-    let folder = facts.folder?.replace('\'', r"'\''");
+    let text = match text_of(&file) {
+        Ok(text) => text,
+        Err(why) => return Some(format!("no line to repeat it: not measured, {why}")),
+    };
+    let facts = read_local(&text);
+    let Some(folder) = facts.folder else {
+        return Some("no line to repeat it: not measured, the record does not say where it ran".to_string());
+    };
+    let folder = folder.replace('\'', r"'\''");
     Some(match facts.again {
         Some(Ok(line)) => format!("(cd '{folder}' && {line})"),
         // says-none: the record itself says why it holds no line
         Some(Err(why)) => format!("no line to repeat it: {why}"),
         None => "no line to repeat it: not measured, the record does not hold one".to_string(),
     })
+}
+
+/// The text of a file of a record, or why there is none to show.
+fn text_of(file: &Path) -> Result<String, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    std::fs::read_to_string(file).map_err(|e| format!("{name} cannot be read: {e}"))
 }
 
 /// What the notes among `files` say is not recorded.
@@ -152,11 +165,13 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
     let mut root = None;
     for file in files_of(&f.path) {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let text = || std::fs::read_to_string(&file).unwrap_or_default();
-        if is_local(&file) {
-            out.facts = read_local(&text());
-        } else if name.starts_with("programs-") {
-            (root, out.programs) = alive(&text());
+        if !is_local(&file) && !name.starts_with("programs-") {
+            continue;
+        }
+        match text_of(&file) {
+            Err(why) => out.missing.push(why),
+            Ok(text) if is_local(&file) => out.facts = read_local(&text),
+            Ok(text) => (root, out.programs) = alive(&text),
         }
     }
     (out, root)

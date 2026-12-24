@@ -261,3 +261,32 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
     assert_eq!(view.json()["ci"]["runs"][1]["jobs"][2]["step"], "Tests");
     assert_eq!(stamp("20261223T100000.000Z"), Some(START));
 }
+
+/// A record that is there and cannot be read says so, running or not (ER-33).
+#[test]
+fn a_local_record_that_cannot_be_read_is_said_to_be_not_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = RunLog::create(
+        "land-1",
+        dir.path(),
+        &"pre-push-5".into(),
+        "20261223T100000.000Z",
+        &"x".into(),
+        Keep::Off,
+    )
+    .unwrap();
+    // A folder where a file of the record belongs cannot be read as one.
+    let run = record_of(log.path()).join("land-1");
+    std::fs::create_dir_all(run.join("local-1-1-1.clef")).unwrap();
+    std::fs::create_dir_all(run.join("programs-1-1-1.clef")).unwrap();
+    let again = super::watch::again(log.path()).unwrap_or_default();
+    assert!(again.contains("not measured"), "{again}");
+    let view = View {
+        local: Watcher::default().look(dir.path()),
+        landing: Ok(None),
+        ci: None,
+    };
+    let lines = view.text(START).join("\n");
+    assert!(lines.contains("not measured: programs-1-1-1.clef cannot be read"), "{lines}");
+    assert!(lines.contains("not measured: local-1-1-1.clef cannot be read"), "{lines}");
+}
