@@ -571,7 +571,7 @@ moved_to = "nothing: ADR 0103's step bounds stay a review rule"
 [[retired]]
 id = "C127"
 commit = "2ff2d766f"
-moved_to = "nothing: computed deletes go through paddock-dev's `remove_under` (the shell helper conformance/ci/safe-rm.sh is deleted, 670)"
+moved_to = "nothing: computed deletes go through paddock-dev's `remove_under`"
 
 [[retired]]
 id = "C129"

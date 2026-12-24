@@ -4,16 +4,17 @@
 //! test's own: a shell it starts and the `sleep` that shell starts, ended by the test, nothing else.
 // windows-twin: none: the shell tree needs `sh` and `sleep`; the ending order is one code path in paddock-proc for every system
 #![cfg(unix)]
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_proc::{Ending, Supervised, descendants_of, kill_tree};
-use std::process::Command;
+use paddock_testkit::TestCommand;
 
 #[test]
 fn a_tree_is_ended_root_first_and_every_process_below_it_after() {
-    let mut cmd = Command::new("sh");
+    let mut cmd = TestCommand::new("sh");
     cmd.args(["-c", "sleep 600 & wait"]);
-    let mut tree = Supervised::spawn(cmd).unwrap();
+    let (plain, _private) = cmd.into_parts();
+    let mut tree = Supervised::spawn(plain).unwrap();
     let root = tree.process().unwrap();
     // The condition the test needs: the shell has started its `sleep`.
     paddock_testkit::lock::await_held("the shell has started its sleep", || !descendants_of(root).is_empty());
