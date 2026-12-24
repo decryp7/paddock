@@ -282,6 +282,8 @@ pub enum Ending {
     NotOurs(StartTime),
     /// It is ours but the OS refused (no rights, or it ended meanwhile).
     Refused,
+    /// It is a helper program of the register (`docs/known-helpers.toml`): never ours to end, so nothing was done to it.
+    Spared,
 }
 
 impl Ending {

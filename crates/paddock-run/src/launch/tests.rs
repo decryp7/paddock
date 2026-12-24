@@ -1401,3 +1401,45 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
         );
     }
 }
+
+/// A step that fails beside a helper program of the register (the compile cache server, here a stand-in under its name) leaves the helper
+/// running: the launcher ends what the step left behind, and the helper is not that.
+#[cfg(unix)]
+#[test]
+fn a_failed_step_leaves_the_helper_in_its_group_running() {
+    use paddock_testkit::{Actions, Scratch, Spawn, StandIn};
+    let scratch = Scratch::new();
+    let bin = scratch.work().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pid_file = scratch.work().join("helper.pid");
+    StandIn::new(&bin, "sccache")
+        .answers(Actions::new().sleeps(paddock_testkit::stand_in::MAX_SLEEP))
+        .install()
+        .expect("the helper stand-in");
+    let leader = StandIn::new(&bin, "leader")
+        .answers(
+            Actions::new()
+                .spawns(&Spawn::new("sccache").pid_file(&pid_file))
+                .exit(3),
+        )
+        .install()
+        .expect("the leader stand-in");
+    let step = Step::new(
+        paddock_proc::command(leader.program()),
+        "cc",
+        title("build"),
+        Work::Test,
+    );
+    let ended = run(step, None, &mut || None).unwrap_or_else(|e| match e {
+        NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
+    });
+    assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
+    let helper = read_pid_file(&pid_file, "the helper").expect_running("the helper");
+    // conformance: ordered — `run` has returned: what it ends is ended, and a spared helper cannot end by itself
+    assert!(
+        helper.confirmed_running(),
+        "the launcher ended a helper program of the register"
+    );
+    let _none = paddock_proc::helper::use_register(&[]);
+    kill_tree(helper);
+}

@@ -568,7 +568,8 @@ impl Supervised {
         let found = self.group_leader().map(group_members);
         let mut found = found.unwrap_or_default();
         found.retain(|id| !own(id));
-        found
+        // A helper program of the register is not what this child left: it is not ours to end, nor ours to name as ended.
+        crate::helper::without_helpers(found)
     }
 
     /// Lets the rest of a child's tree run on: for a child that ended well and left a helper for later on purpose. Waits for the child,

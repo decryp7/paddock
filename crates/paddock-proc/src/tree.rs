@@ -140,6 +140,7 @@ pub(crate) fn log_ending(id: ProcessId, tree: Option<ProcessId>, e: Ending, name
             log::warn!("{id}{of} not ended; the pid's holder now: {chain}");
         }
         Ending::Refused => log::warn!("Could not end {id}{of}: the system refused; {chain}"),
+        Ending::Spared => log::info!("{id}{of} is a helper program of the register: not ended"),
     }
 }
 
@@ -300,6 +301,13 @@ pub(crate) fn kill_tree_on(
     };
     // Read before anything is ended, while the processes still run.
     let names = os.names();
+    // A root that is a helper is not ended, and neither is its group (a helper that leads its own group has its work in it): the one
+    // decision of `helper::may_end`. A caller that started the helper itself says so with `root_is_ours`.
+    if !crate::helper::may_end(root, root_is_ours) {
+        let out = vec![(root, Ending::Spared)];
+        log_ending(root, Some(root), Ending::Spared, &names);
+        return out;
+    }
     let mut out = Vec::with_capacity(kids.len() + 1);
     let root_holder = if root_is_ours {
         Holder::Same
@@ -467,6 +475,10 @@ pub fn ask(id: ProcessId) -> bool {
 /// did not take the request (Windows: a console process without a window cannot be closed politely; the caller may
 /// [`end`] it), `Gone` or `NotOurs` when nothing was sent because the pid is free or was handed on.
 pub fn ask_outcome(id: ProcessId) -> Ending {
+    if !crate::helper::may_end(id, false) {
+        log::info!("{id} is a helper program of the register: not asked to stop");
+        return Ending::Spared;
+    }
     #[cfg(target_os = "linux")]
     let (found, sent) = match crate::sys::signal_by_pidfd(id, crate::sys::SIGTERM) {
         Some(Ending::Ended) => (Holder::Same, true),
@@ -539,6 +551,10 @@ pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
 /// Ends one process now (SIGKILL, `TerminateProcess`), without touching its group or children, if its pid still belongs
 /// to it; a pid handed on is skipped with a warning.
 pub fn end(id: ProcessId) -> Ending {
+    if !crate::helper::may_end(id, false) {
+        log::info!("{id} is a helper program of the register: not ended");
+        return Ending::Spared;
+    }
     end_on(&RealOs, id)
 }
 
