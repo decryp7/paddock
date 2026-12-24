@@ -148,8 +148,15 @@ struct Shared {
 #[cfg(windows)]
 fn default_sampler(root: ProcessId, job: Option<Arc<crate::job::Job>>) -> Sampler {
     if let Some(job) = job {
-        return Arc::new(move |_| match job.pids() {
-            Some(pids) => usage::tree_memory_of(&usage::OsSource::default(), &pids),
+        return Arc::new(move |_| match job.members() {
+            // The job's members without the helper programs of the register and what runs below them: their memory is not this tree's.
+            Some(members) => {
+                let pids: Vec<u32> = crate::helper::without_helpers(members)
+                    .iter()
+                    .map(|m| m.pid())
+                    .collect();
+                usage::tree_memory_of(&usage::OsSource::default(), &pids)
+            }
             None => usage::tree_memory_from(&usage::OsSource::default(), root),
         });
     }

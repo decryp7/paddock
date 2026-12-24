@@ -211,10 +211,20 @@ impl Job {
     }
 }
 
+/// The most passes [`Job::end_but_helpers`] makes: a process that starts the next one before it ends is caught by a later pass, and a
+/// fork bomb cannot keep it going.
+const PASSES: usize = 16;
+
 impl Job {
-    /// Ends every process in the job now, through the job's handle: no pid is looked up, so none can have been handed on
-    /// (ADR 0033). The job stays open; closing it later ends whatever joined since.
+    /// Ends every process in the job now, except the helper programs of the register (`docs/known-helpers.toml`) and what runs below
+    /// them: through the job's handle when no helper is a member (no pid is looked up, so none can have been handed on, ADR 0033);
+    /// otherwise each other member by identity, again and again until a pass finds none, and then the job lets go, so closing its handle
+    /// ends nothing more. This one function is the job's only way to end its members: the memory watcher, the scope's end, the test
+    /// reaper and the close of the handle all come here (a helper in the job is never ours to end).
     pub(crate) fn terminate(&self) {
+        if self.end_but_helpers() {
+            return;
+        }
         // SAFETY: a valid job handle owned by `self`.
         // conformance: pid-kill — a job handle this value owns: no pid is looked up
         if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
@@ -223,6 +233,48 @@ impl Job {
                 io::Error::last_os_error()
             );
         }
+    }
+
+    /// When a helper program of the register is a member: ends the others and lets the job go (true). False when no helper is a member
+    /// (or the register is empty, or the members cannot be listed): the caller then ends the whole job through its handle.
+    fn end_but_helpers(&self) -> bool {
+        if crate::helper::known_helpers().is_empty() {
+            return false;
+        }
+        let Some(all) = self.members() else {
+            return false;
+        };
+        let mut rest = crate::helper::without_helpers(all.clone());
+        if rest.len() == all.len() {
+            return false;
+        }
+        for _ in 0..PASSES {
+            for id in &rest {
+                crate::tree::end_on(&crate::tree::RealOs, *id);
+            }
+            rest = self
+                .members()
+                .map(crate::helper::without_helpers)
+                .unwrap_or_default();
+            if rest.is_empty() {
+                break;
+            }
+        }
+        log::info!(
+            "a helper program of the register is in the job: the others are ended and the job lets go"
+        );
+        if let Err(why) = self.let_go() {
+            log::warn!("the job could not be let go, so closing it ends its helper: {why}");
+        }
+        true
+    }
+}
+
+impl Drop for Job {
+    /// Closing the handle ends every member (kill on close): a helper among them is never ours to end, so the others end by identity
+    /// first and the job lets go ([`Job::terminate`]).
+    fn drop(&mut self) {
+        self.end_but_helpers();
     }
 }
 

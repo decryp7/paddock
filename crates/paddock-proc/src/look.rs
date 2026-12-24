@@ -161,6 +161,9 @@ pub(crate) fn is_console_host(name: &[u16]) -> bool {
 /// The members of a job that are programs, by a listing taken after them: one it does not name has ended since. All of them without one.
 #[cfg(any(windows, test))]
 pub(crate) fn programs(members: Vec<ProcessId>, listed: Option<&[Listed]>) -> Vec<ProcessId> {
+    // A helper program of the register is no program of a tree (the one rule of `helper::without_helpers`), so the job's rows, what it
+    // left behind and what it measures never name one.
+    let members = crate::helper::without_helpers(members);
     let Some(listed) = listed else {
         return members;
     };
