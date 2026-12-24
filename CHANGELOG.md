@@ -13,6 +13,7 @@ Conventional Commits; one semver tag for the whole repo.
 - A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.
 - Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
 - A step whose record stalls or fails once the command runs is no longer held or ended by it.
+- The log of a run that was stopped says so; on Windows it could say that the disk had taken nothing for 10 s.
 - One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.
 - A run reads only the environment it was given: its session, purpose, parent step and secrets come from there.
 - The crate shows only what another crate uses: `cli`, `guard` (but `build_dirs`), `log`, `places`, `quiet`, `running`, `userdb` and the parts of `front` but `coverage` are its own, and its fakes are behind `test-support` (rule 99).
