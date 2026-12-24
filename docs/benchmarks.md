@@ -5345,6 +5345,46 @@ the first column, 27 for the second), so read the differences and not the times.
 - With two rows of plain git in the same run (200 calls each, load 24) their medians differed by 0.1 to 0.3 ms.
 - Not measured: Windows and Linux.
 
+### What could make a typed git cheaper (2026-12-25, feat/run-land)
+
+Same Mac, git and random order, release builds at ef282ba950, `git --version` 300 times each, 1-minute load 10. "Late" links two of the system's libraries, IOKit and
+CoreFoundation, so that they are set up at their first use (`-delay_framework`) and leaves out those that nothing uses (`-dead_strip_dylibs`).
+
+| | median more than git | fastest |
+|---|---|---|
+| `./dev`'s program, recorded, as it is | +5.6 ms | +4.7 |
+| `./dev`'s program, recorded, late | +4.1 | +3.5 |
+| the small program, recorded, as it is | +4.7 | +4.0 |
+| the small program, recorded, late | +3.3 | +2.9 |
+
+With other work on the Mac, and beside git's own trace (`GIT_TRACE2_EVENT` with a folder), median more than git (fastest):
+
+| | `--version`, load 20 | `rev-parse HEAD`, load 86 | `status`, load 70 |
+|---|---|---|---|
+| git a second time (the noise) | +0.2 (-0.1) | +0.3 (+0.3) | +5.0 (+3.6) |
+| git with its own trace | +0.5 (+0.3) | +1.1 (+1.2) | +3.8 (+1.0) |
+| `./dev`'s program, as it is | +8.2 (+5.0) | +11.0 (+9.2) | +13.5 (+9.8) |
+| `./dev`'s program, late | +5.6 (+3.8) | +8.1 (+5.2) | +13.3 (+11.4) |
+
+- **git stays out of the front.** Late loading saves about 1.4 ms, but a busy Mac is over the 5 ms again. It is not built in: for a `cargo` that runs for seconds it changes
+  nothing, and the linker warns at every build that our lowest macOS version (11) is too old for it. Worth another look where the program starts once per test.
+- **git's own trace is cheaper than any front** and also sees a git that a script starts or that is called by its path. It writes the whole command line, commit messages
+  included, without a mask, makes one file per git process that nobody removes, and needs a line in the user's own git settings. It can't refuse a command.
+
+### The wait for the look of the helper (2026-12-25, feat/run-land)
+
+Whether the front must wait until its helper looks at the process that becomes the tool. Mac mini (M4 Pro, 14 cores, macOS 27.3.1), debug builds of the small program at
+cf381ec8c0 without the wait, `./dev` with it; the tool is a C program that returns 1 at once; `xargs -P` starts the calls; each call's record is read afterwards. 1-minute load 5 to 9.
+
+| Calls at a time | Records without an exit code, no wait | With the wait (at most 100 ms) |
+|---|---|---|
+| 60 | 13, 4 and 5 of 3,000 | 0 of 3,000, twice |
+| 8 | 0 of 1,000 | not measured |
+| 1 | 0 of 1,000 | not measured |
+
+No call had a wrong exit code of its own. The wait stays; `a_tool_that_ends_at_once_is_on_record_with_its_exit_code` makes the late look certain (9,000 open files of
+the caller, which the helper closes first) and is red without it.
+
 ## The start of `./dev`'s program by the name it is called (2026-12-24, feat/run)
 
 Whether the front of a typed tool and the watcher around a test need a small program of their own. Mac mini (14 cores, macOS 27.3), release builds at a836b07b8a and the

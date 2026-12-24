@@ -15,8 +15,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
-/// What the front waits at most for a helper to look, in milliseconds. It touches no disk before that, so this is only for a machine that does
-/// not let it run; the tool then starts first, and one that ends at once has no exit code in its record.
+/// What the front waits at most for a helper to look, in milliseconds. A tool that ends at once can end before that: without the wait 22 of
+/// 9,000 records had no exit code, 60 calls at a time (docs/benchmarks.md). The helper touches no disk until then, so the end of this time is
+/// only for one that the machine does not let run, or that somebody has paused; the tool then starts all the same.
 const LOOKS: libc::c_int = 100;
 
 /// This process, as its helper sees it.
@@ -126,6 +127,7 @@ fn helper(me: ProcessId, say: PipeWriter, work: impl FnOnce(Tool)) -> ! {
         leave_the_caller(say)?;
         let tool = Tool(watch(me));
         looks_now()?;
+        crate::front::as_left::keep_only_the_name();
         work(tool);
         Ok::<(), Error>(())
     });

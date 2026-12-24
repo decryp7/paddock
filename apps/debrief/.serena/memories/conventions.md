@@ -14,7 +14,7 @@
 
 ## UI style
 - Standalone components, signals, SignalStores; backend reached only via DI-token services (never `invoke` in components); mock backends lazy-loaded via `core/mock-registry`, never in the Tauri build.
-- i18n: `$localize`/`i18n` with explicit `@@` ids; WCAG 2.2 AA (axe in Playwright); CDK key managers for listboxes/roving focus; icons via `<debrief-icon>` (MatIconRegistry `debrief` namespace, inline SVG, CSP forbids fetched icons).
+- i18n: `$localize`/`i18n` with explicit `@@` ids; CDK key managers for listboxes/roving focus; icons via `<debrief-icon>` (MatIconRegistry `debrief` namespace, inline SVG, CSP forbids fetched icons).
 - Never bind log text with `[innerHTML]`.
 - Mock backend mimics the contract; it is never the behaviour reference.
 

@@ -47,6 +47,8 @@ pub enum Mode {
     PrintEnv,
     /// Print a line, then exit with code 3.
     Exit3,
+    /// Work until the system has counted [`WORKED`] of processor time for it, then exit with code 3.
+    Works,
     /// Write `CHILD:complaint` to stderr and exit with code 1 at once, reading nothing (a `git cat-file` outside a repository).
     Complain,
     /// Ignore SIGTERM, print `ready`, sleep (Unix).
@@ -69,6 +71,10 @@ pub enum Mode {
 #[cfg(target_os = "macos")]
 pub const FREED_BYTES: usize = 512 << 20;
 
+/// How much processor time the [`Mode::Works`] child has used when it ends: several of the system's ticks, 10 ms on Linux and 16 ms on Windows.
+/// A child that ends sooner than a tick may be counted with none at all.
+pub const WORKED: Duration = Duration::from_millis(60);
+
 impl Mode {
     fn name(self) -> &'static str {
         match self {
@@ -79,6 +85,7 @@ impl Mode {
             Mode::Chain => "chain",
             Mode::PrintEnv => "print_env",
             Mode::Exit3 => "exit3",
+            Mode::Works => "works",
             Mode::Complain => "complain",
             Mode::IgnoreTerm => "ignore_term",
             Mode::Polite => "polite",
@@ -318,6 +325,17 @@ fn helper_main() {
         }
         "exit3" => {
             say("bye");
+            std::process::exit(3);
+        }
+        "works" => {
+            use crate::ProcessSource;
+            let enough = u64::try_from(WORKED.as_micros()).unwrap_or(u64::MAX);
+            // One that cannot read itself ends at once, and the test says that the time is missing.
+            let system = crate::OsSource::default();
+            while system
+                .cpu_micros(std::process::id())
+                .is_some_and(|used| used < enough)
+            {}
             std::process::exit(3);
         }
         "complain" => {

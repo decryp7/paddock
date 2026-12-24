@@ -15,6 +15,10 @@ name = "run"
 path = "src/bin/run.rs"
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
+[features]
+# What tests need of this crate and nobody else gets (rule 99). Only from `[dev-dependencies]`, never in a shipped build (C170).
+test-support = []
+
 [dependencies]
 # Process identity (pid + OS start time, rule 53 / ADR 0033), kill_tree, lower_priority: shared, not copied (ER-22).
 paddock-proc = { workspace = true }
@@ -39,6 +43,8 @@ ctrlc = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+paddock-run = { path = ".", features = ["test-support"] }
 paddock-testkit = { workspace = true }
 paddock-testkit-start = { workspace = true }
 tempfile = "3"

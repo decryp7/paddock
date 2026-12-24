@@ -5,7 +5,7 @@
 use crate::procutil::*;
 use paddock_env::Os;
 use paddock_run::config::Config;
-use paddock_run::places::Host;
+use paddock_run::testing::Host;
 use std::fs;
 use std::path::{Path, PathBuf};
 

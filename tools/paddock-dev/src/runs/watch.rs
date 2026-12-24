@@ -9,6 +9,7 @@ use crate::log_text::plain;
 use crate::looked::Looked;
 use paddock_proc::ProcessId;
 use paddock_run::capture::{Found, record_of, running};
+use paddock_run::front::coverage::Coverage;
 use paddock_run::launch::{LocalFacts, read_local};
 use paddock_run::programs::read::{RunRecord, file_bytes};
 use paddock_run::programs::{Event, Line};
@@ -300,6 +301,8 @@ pub fn ci(c: &mut Client<'_>) -> Result<Vec<CiRun>, String> {
 pub struct View {
     /// The commands on this machine.
     pub local: Result<Vec<Local>, String>,
+    /// Which typed commands are among them; `None` when nobody looked.
+    pub typed: Option<Coverage>,
     /// The landing that is under way.
     pub landing: Result<Option<Landing>, String>,
     /// The CI's runs, and when the server was asked; `None` when it was not to be.
@@ -311,6 +314,7 @@ impl Default for View {
     fn default() -> View {
         View {
             local: Ok(Vec::new()),
+            typed: None,
             landing: Ok(None),
             ci: None,
         }
@@ -366,6 +370,7 @@ impl View {
                 }
             }
         }
+        out.extend(self.typed.iter().flat_map(|t| t.text("./dev run front install")));
         match &self.landing {
             Ok(None) => {}
             Err(why) => out.push(format!("landing: not measured: {why}")),
@@ -419,7 +424,7 @@ impl View {
         });
         let here: Option<Vec<Value>> = self.local.as_ref().ok().map(|all| all.iter().map(local).collect());
         json!({
-            "local": here, "localNotMeasured": self.local.as_ref().err(),
+            "local": here, "localNotMeasured": self.local.as_ref().err(), "typed": self.typed.as_ref().map(Coverage::json),
             "landing": self.landing.as_ref().ok().and_then(Option::as_ref).map(|l| json!({"id": l.id, "steps": l.steps})),
             "landingNotMeasured": self.landing.as_ref().err(), "ci": ci,
         })

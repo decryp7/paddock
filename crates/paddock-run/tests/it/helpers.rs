@@ -3,9 +3,9 @@
 
 use paddock_run::clock::{Clock, FakeClock};
 use paddock_run::config::Config;
-use paddock_run::log::Logger;
 use paddock_run::machine::FakeLoad;
 use paddock_run::session::{Request, Session};
+use paddock_run::testing::Logger;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -44,7 +44,7 @@ impl Rig {
     }
 
     pub fn cfg(&self) -> Config {
-        let (mut c, _) = Config::from_env(&|_| None, &paddock_run::places::Host::none());
+        let (mut c, _) = Config::from_env(&|_| None, &paddock_run::testing::Host::none());
         c.root = self.root().to_path_buf();
         c
     }

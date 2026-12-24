@@ -4675,6 +4675,7 @@ dependencies = [
  "libc",
  "paddock-env",
  "paddock-proc",
+ "paddock-run",
  "paddock-testkit",
  "paddock-testkit-start",
  "paddock-workspace-hack",

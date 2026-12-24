@@ -65,7 +65,7 @@ proptest! {
     #[test]
     fn guard_paths_never_panic(dir in ".{0,80}") {
         let cwd = std::path::Path::new("/");
-        let _ = paddock_run::guard::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
-        let _ = paddock_run::guard::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
+        let _ = paddock_run::testing::violation(std::slice::from_ref(&dir), Some(&paddock_testkit::path::abs(["home", "x"])), cwd);
+        let _ = paddock_run::build_dirs(Some(&dir), Some(&dir), &[dir.clone(), "--target-dir".into(), dir.clone()]);
     }
 }

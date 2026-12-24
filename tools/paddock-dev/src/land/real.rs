@@ -1331,6 +1331,12 @@ impl Ports for Real {
         }
     }
 
+    fn front_changed(&mut self, old: &str, new: &str) -> Result<bool, String> {
+        let root = self.root.clone();
+        let args = ["diff", "--name-only", old, new, "--", "crates/paddock-run"];
+        Ok(!self.git_ok("front-changed", &root, &args)?.is_empty())
+    }
+
     fn clean(&mut self, branch: &str) -> Result<String, String> {
         let root = self.root.clone();
         let mut said = Vec::new();

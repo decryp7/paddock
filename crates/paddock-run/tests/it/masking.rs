@@ -84,7 +84,7 @@ fn masking_free_text() {
 
 #[test]
 fn guard_config_reader() {
-    use paddock_run::guard::{config_target_dirs, target_dir_in};
+    use paddock_run::testing::{config_target_dirs, target_dir_in};
     assert_eq!(
         target_dir_in("[build]\njobs = 2\ntarget-dir = \"/x/y\" # c\n").as_deref(),
         Some("/x/y")

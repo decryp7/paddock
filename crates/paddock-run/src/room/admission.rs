@@ -9,7 +9,7 @@ use crate::running::RunMark;
 use crate::session::Session;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What is known of a step before it starts.
 #[derive(Debug, Clone, Copy, Default)]
@@ -31,12 +31,26 @@ pub struct Asks<'a> {
 }
 
 /// How a step starts.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Admission {
     room: Option<Arc<Room>>,
     settled: bool,
     /// The number of threads, and the command line with it; `None`: the command takes no number.
     threads: Option<(u32, Option<Vec<String>>)>,
+    /// When the wait was over.
+    over: Instant,
+}
+
+impl Default for Admission {
+    /// A step that asks nobody, let go now.
+    fn default() -> Admission {
+        Admission {
+            room: None,
+            settled: false,
+            threads: None,
+            over: Instant::now(),
+        }
+    }
 }
 
 impl Admission {
@@ -45,9 +59,7 @@ impl Admission {
         let waits = h.filter(|h| !asks.settled && !h.cfg.waited);
         let heavy = matches!(asks.work, Some(Work::Compile | Work::Test)) || is_heavy(asks.words);
         let room = waits.filter(|_| heavy).and_then(|h| {
-            let need = asks.key.and_then(|key| memory(h).highest(key));
-            let need = need.map_or(h.cfg.wait.memory_mb, |bytes| bytes.div_ceil(1 << 20));
-            OF_THIS_RUN.wait(need, stopped, |need| look(h, asks, need, stopped))
+            OF_THIS_RUN.wait(asks.key, stopped, |steps| look(h, asks, steps, stopped))
         });
         let late = room.as_ref().is_some_and(|r| r.late.is_some());
         let threads = if late { Some(1) } else { asks.threads };
@@ -55,7 +67,13 @@ impl Admission {
             settled: waits.is_none() || heavy,
             threads: threads.map(|n| (n, with_threads(asks.words, n))),
             room,
+            over: Instant::now(),
         }
+    }
+
+    /// How long ago it let the step go: how long the step has run, without its wait.
+    pub fn ago(&self) -> Duration {
+        self.over.elapsed()
     }
 
     /// Whether it waited or looked, so that what comes after it does not.
@@ -131,9 +149,16 @@ fn memory(h: &Session) -> History {
     History::of_memory(&h.cfg.root)
 }
 
-/// Waits for room with `need` MiB free, and says and logs what is missing and who works meanwhile.
-fn look(h: &Session, asks: &Asks<'_>, need: &dyn Fn() -> u64, stopped: &dyn Fn() -> bool) -> Room {
+/// Waits for room with as much memory free as the neediest of `steps` needs, and says and logs what is missing and who works meanwhile.
+/// What they need is asked at each look: another process may have learned it meanwhile.
+fn look(h: &Session, asks: &Asks<'_>, steps: &Steps<'_>, stopped: &dyn Fn() -> bool) -> Room {
     let name = asks.name;
+    let memory = memory(h);
+    let need_of = |step: &Option<String>| {
+        let known = step.as_ref().and_then(|key| memory.highest(key));
+        known.map_or(h.cfg.wait.memory_mb, |bytes| bytes.div_ceil(1 << 20))
+    };
+    let need = || steps.now().iter().map(need_of).max().unwrap_or_default();
     let say = |missing: &str| {
         let who = RunMark::running(&h.cfg.root);
         let who = if who.is_empty() {
@@ -148,7 +173,7 @@ fn look(h: &Session, asks: &Asks<'_>, need: &dyn Fn() -> u64, stopped: &dyn Fn()
     let mut room = super::Ask {
         root: &h.cfg.root,
         limits: h.cfg.wait,
-        need,
+        need: &need,
         first: h.cfg.first,
         load: h.load.as_ref(),
         clock: h.clock.as_ref(),
@@ -196,8 +221,18 @@ pub(super) struct Once {
 
 struct State {
     phase: Phase,
-    /// The most free memory that any of them needs, MiB.
-    need: u64,
+    /// The steps that wait together, by the name under which the memory they need is known.
+    steps: Vec<Option<String>>,
+}
+
+/// Those who wait together. Only their names: a number read when one came would be old when the wait ends.
+pub(super) struct Steps<'a>(&'a Once);
+
+impl Steps<'_> {
+    /// Who waits by now.
+    pub(super) fn now(&self) -> Vec<Option<String>> {
+        self.0.state().steps.clone()
+    }
 }
 
 enum Phase {
@@ -214,7 +249,7 @@ impl Once {
         Once {
             state: Mutex::new(State {
                 phase: Phase::Nobody,
-                need: 0,
+                steps: Vec::new(),
             }),
             over: Condvar::new(),
         }
@@ -224,19 +259,22 @@ impl Once {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits with `wait`, which asks how much memory they need by then, or with the one who waits already. `None`: that is over. One that
+    /// Waits with `wait`, which asks who waits by then, or with the one who waits already. `None`: that is over. One that
     /// is `stopped` meanwhile waits no longer; when it is the one who looked, the next one looks.
     pub(super) fn wait(
         &self,
-        need: u64,
+        step: Option<&str>,
         stopped: &dyn Fn() -> bool,
-        wait: impl FnOnce(&dyn Fn() -> u64) -> Room,
+        wait: impl FnOnce(&Steps<'_>) -> Room,
     ) -> Option<Arc<Room>> {
         let mut state = self.state();
         if matches!(state.phase, Phase::Over(_)) {
             return None;
         }
-        state.need = state.need.max(need);
+        let step = step.map(String::from);
+        if !state.steps.contains(&step) {
+            state.steps.push(step);
+        }
         loop {
             match &state.phase {
                 Phase::Nobody => break,
@@ -256,7 +294,7 @@ impl Once {
             once: self,
             room: None,
         };
-        let room = Arc::new(wait(&|| self.state().need));
+        let room = Arc::new(wait(&Steps(self)));
         turn.room = (!stopped()).then(|| Arc::clone(&room));
         Some(room)
     }
@@ -296,12 +334,12 @@ mod tests {
     #[test]
     fn a_step_that_comes_when_the_wait_is_over_has_nothing_of_it() {
         let once = Once::new();
-        let first = once.wait(1, &|| false, |_| long());
+        let first = once.wait(None, &|| false, |_| long());
         assert!(
             first.is_some_and(|r| r.late.is_some()),
             "the control: the step that waited is told"
         );
-        assert!(once.wait(1, &|| false, |_| long()).is_none());
+        assert!(once.wait(None, &|| false, |_| long()).is_none());
     }
 
     /// Two steps of one process: the second one's need counts for the look of the first, and its own stop ends its wait at once.
@@ -312,19 +350,21 @@ mod tests {
         let (go, may_go) = channel::<()>();
         std::thread::scope(|s| {
             let first = s.spawn(move || {
-                once.wait(5, &|| false, |need| {
-                    let before = need();
+                once.wait(Some("a"), &|| false, |steps| {
+                    let before = steps.now();
                     begun.send(()).unwrap();
                     may_go.recv().unwrap();
-                    assert_eq!((before, need()), (5, 9));
+                    let named = |s: &str| Some(s.to_string());
+                    assert_eq!(before, [named("a")]);
+                    assert_eq!(steps.now(), [named("a"), named("b")]);
                     long()
                 })
             });
             has_begun.recv().unwrap();
-            let looks = |_: &dyn Fn() -> u64| -> Room { panic!("the first one looks") };
-            let stopped = once.wait(9, &|| true, looks).unwrap();
+            let looks = |_: &Steps<'_>| -> Room { panic!("the first one looks") };
+            let stopped = once.wait(Some("b"), &|| true, looks).unwrap();
             assert!(stopped.late.is_none(), "it has nothing of a wait it left");
-            let second = s.spawn(move || once.wait(7, &|| false, looks));
+            let second = s.spawn(move || once.wait(Some("a"), &|| false, looks));
             go.send(()).unwrap();
             assert!(first.join().unwrap().unwrap().late.is_some());
             // It waited with the first, or came when that was over.
@@ -333,22 +373,49 @@ mod tests {
         });
     }
 
+    /// What a step needs is asked at each look: another process, that ran it meanwhile, has just learned that it needs more than is free.
+    #[test]
+    fn the_memory_a_step_needs_is_not_older_than_the_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        cfg.wait.longest = Duration::from_secs(60);
+        let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        let load = Arc::new(crate::machine::FakeLoad::new(1.0));
+        load.set_idle(Some(0.0));
+        let (root, calm) = (cfg.root.clone(), Arc::clone(&load));
+        let learned = move |_: &str| {
+            History::of_memory(&root).add("k", 1 << 40, 1).unwrap();
+            calm.set_idle(Some(90.0));
+        };
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(learned));
+        let asks = Asks {
+            key: Some("k"),
+            ..Asks::default()
+        };
+        let room = Once::new().wait(asks.key, &|| false, |steps| {
+            look(&h, &asks, steps, &|| false)
+        });
+        assert_eq!(room.unwrap().late, Some(Why::Memory(64 * 1024)));
+    }
+
     /// One that is stopped, or fails, leaves the look to the next.
     #[test]
     fn a_look_without_an_answer_is_taken_over() {
         let once = Once::new();
         let stop = AtomicBool::new(false);
-        let left = once.wait(1, &|| stop.load(Ordering::SeqCst), |_| {
+        let left = once.wait(None, &|| stop.load(Ordering::SeqCst), |_| {
             stop.store(true, Ordering::SeqCst);
             Room::default()
         });
         assert!(left.is_some());
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            once.wait(1, &|| false, |_| panic!("the test's own panic"))
+            once.wait(None, &|| false, |_| panic!("the test's own panic"))
         }));
         assert!(failed.is_err());
         assert!(
-            once.wait(1, &|| false, |_| long())
+            once.wait(None, &|| false, |_| long())
                 .is_some_and(|r| r.late.is_some())
         );
     }
@@ -388,6 +455,7 @@ mod tests {
             })),
             settled: true,
             threads: Some((1, line.map(words))),
+            over: Instant::now(),
         };
         let services = |a: &Admission| -> Vec<String> {
             let of = |f: &Fact| match f {

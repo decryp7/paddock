@@ -83,6 +83,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The program that `tool` runs when it is found in the folder `dir`.
+pub(super) fn tool_in(dir: &Path, tool: &str) -> Option<PathBuf> {
+    names(tool)
+        .into_iter()
+        .map(|n| dir.join(n))
+        .find(|file| is_runnable(file))
+}
+
 /// The real `tool`: the first runnable file with its name in a `path` folder that is neither the shim's own folder nor a shim of this call.
 /// `None` when there is none, which the caller says with the next step.
 pub fn find_real(tool: &str, path: &OsStr, own: &Own) -> Option<PathBuf> {

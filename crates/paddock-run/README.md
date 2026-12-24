@@ -81,17 +81,19 @@ its time and its exit code, never its output; of git only the subcommand. A bare
 program can know what it means, so give a script its secrets in variables.
 
 - **On macOS and Linux the front becomes the tool** (`exec`): the same process, so the terminal, signals, job control, an ignored signal
-  (`nohup`) and the exit status are the tool's own. Stopping the front is stopping the tool.
+  (`nohup`), a closed input, the name it was called by and the exit status are the tool's own. Stopping the front is stopping the tool.
 - **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
   its tool running there.
 - **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
-  record (on Windows a thread of the front, which is given 100 ms at the end). When that fails, or the disk does not answer, the command is
-  not on record, and the troubleshooting log says so.
+  record; `ps` shows it as the bare name of the tool. (On Windows it is a thread of the front, which gets up to 200 ms at the end.) When the
+  record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
+  `front::coverage` counts it for a view.
 - On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end.
 - Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
 - Where nothing is recorded, the tool runs with nothing beside it.
 - `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
-  ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)).
+  ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)). Without one nothing sees a typed
+  `git`, nor one that a script starts: `front::coverage` names every tool for which that is so.
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
 

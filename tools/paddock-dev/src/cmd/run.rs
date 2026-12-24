@@ -23,13 +23,16 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
 
 /// `run` of the command line `typed`, on this machine.
 pub(super) fn line(typed: &[String]) -> Flow {
-    let env = crate::process_env::vars().collect();
+    let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
     let cwd = std::env::current_dir().unwrap_or_default();
     // A step that this tool started itself has asked already (`run_step::run`).
     let asked = paddock_run::runner::part_of(&paddock_run::boot::env_get).is_some();
     if let Some(root) = (!asked).then(|| crate::run_step::top(&cwd)).flatten() {
         let _ = crate::disk::self_clean::on_heavy_step(&root, &env);
         let _ = crate::env_health::on_heavy_step(&root, &env);
+        if let Err(why) = crate::worktree::build_dir::record_named(typed, &root, &|k| env.get(k).cloned()) {
+            eprintln!("::warning::run: the build folder has no owner, so nothing removes it with this worktree: {why}");
+        }
         crate::local_sccache::start_before_step(&env);
     }
     let code = paddock_run::program::command_line(typed, &crate::run_step::around(&cwd, &env));

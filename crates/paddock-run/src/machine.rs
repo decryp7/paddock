@@ -186,6 +186,7 @@ fn idle_between(before: (u64, u64), now: (u64, u64)) -> Option<f64> {
 }
 
 /// A load made by hand, for tests.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct FakeLoad(
     Mutex<Option<[f64; 3]>>,
@@ -193,6 +194,7 @@ pub struct FakeLoad(
     Mutex<Option<u64>>,
 );
 
+#[cfg(any(test, feature = "test-support"))]
 impl FakeLoad {
     /// A load of `one` (the other averages equal it), the idle share that goes with it ([`FakeLoad::set`]) and 64 GiB of memory available.
     pub fn new(one: f64) -> FakeLoad {
@@ -234,6 +236,7 @@ impl FakeLoad {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl LoadSource for FakeLoad {
     fn load(&self) -> Option<[f64; 3]> {
         self.0.lock().ok().and_then(|m| *m)

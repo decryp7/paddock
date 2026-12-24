@@ -155,6 +155,34 @@ fn others_and_work_that_goes_first() {
     assert_eq!((room.late, room.waited.as_secs()), (Some(Why::Behind), 600));
 }
 
+/// Work that goes first comes while a step looks at a machine with room: the step lets it go first.
+#[test]
+fn work_that_goes_first_counts_also_when_it_comes_during_a_look() {
+    struct Later<'a>(&'a FakeClock);
+    impl Line for Later<'_> {
+        fn front(&self) -> Front {
+            Front::Without("a test".into())
+        }
+        fn first_waits(&self) -> bool {
+            // It comes after the step was let through to its look, and has its room soon.
+            (1..2000).contains(&self.0.passed().as_millis())
+        }
+    }
+    let machine = Machine(Mutex::new(vec![(Some(90.0), Some(64 * GB))]));
+    let clock = FakeClock::at_secs(1);
+    let world = World {
+        load: &machine,
+        clock: &clock,
+        line: &Later(&clock),
+        need: &|| 8 * GB,
+        first: false,
+        stopped: &|| false,
+        say: &|_| {},
+    };
+    let room = wait(&world, &Limits::default());
+    assert_eq!((room.why, room.late), (Some(Why::First), None));
+}
+
 /// Somebody sets the clock of the machine while a step waits: that makes the longest wait neither longer nor shorter.
 #[test]
 fn a_wait_is_not_measured_by_the_time_of_day() {
