@@ -1324,23 +1324,13 @@ mod presence_tests {
         c.spawn().expect("a child that exits at once")
     }
 
-    /// Blocks until the child has exited without reaping it (Unix: `waitid(WNOWAIT)`, so it stays a zombie; Windows: the
+    /// Blocks until the child has exited without reaping it (Unix: [`crate::sys::peek_child`], so it stays a zombie; Windows: the
     /// process object lives on while the `Child` holds its handle).
     fn wait_exited_keeping_it(child: &mut Child) {
         #[cfg(unix)]
-        {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid siginfo_t and a pid of our own child; WNOWAIT leaves the child waitable.
-            let rc = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    libc::id_t::from(child.id()),
-                    &raw mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            assert_eq!(rc, 0, "waitid: {}", std::io::Error::last_os_error());
-        }
+        paddock_testkit::wait::wait_for("the child's end", || {
+            crate::sys::peek_child(child.id()).unwrap()
+        });
         #[cfg(windows)]
         {
             child.wait().expect("the child exits");
