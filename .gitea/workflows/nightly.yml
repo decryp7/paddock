@@ -298,7 +298,6 @@ jobs:
   # The inputs are copied from each app's installers job in <app>-release.yml; conformance/test/release-verdict.test.mjs fails when
   # they drift apart. Debrief builds its installers in debrief.yml (its schedule has `full`), the demos have manual releases only.
   installers-gate:
-    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     name: installers gate (main or the toolchain image changed since the last nightly build?)
     needs: [gate]
     runs-on: ubuntu-latest
@@ -345,7 +344,7 @@ jobs:
   installers-dyno:
     name: installers (Dyno, no publish)
     needs: [installers-gate]
-    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'dyno') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -395,7 +394,7 @@ jobs:
   installers-spotter:
     name: installers (Spotter, no publish)
     needs: [installers-gate]
-    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'spotter') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -428,7 +427,7 @@ jobs:
   installers-pitcrew:
     name: installers (Pitcrew, no publish)
     needs: [installers-gate]
-    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'pitcrew') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -459,7 +458,7 @@ jobs:
   installers-pitwall:
     name: installers (Pitwall, no publish)
     needs: [installers-gate]
-    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
+    if: ${{ needs.installers-gate.outputs.run == 'true' && contains(fromJSON(needs.installers-gate.outputs.apps), 'pitwall') }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -501,7 +500,7 @@ jobs:
   installers-verdict:
     name: installers verdict (the nightly built the listed ones, or it fails)
     needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
-    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
+    if: ${{ always() }}
     permissions:
       contents: read
       actions: read

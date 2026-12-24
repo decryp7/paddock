@@ -1239,7 +1239,7 @@ jobs:
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [plan, rust-lint]
-    if: false
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && needs.plan.outputs.installers == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle') && github.event_name == 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -1581,7 +1581,7 @@ jobs:
 
   release:
     name: release
-    if: false
+    if: needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/debrief-v')
     needs: [plan, bundle, tauri-smoke, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, keychain]
     runs-on: ubuntu-latest
     # The release is written with RELEASE_TOKEN.
