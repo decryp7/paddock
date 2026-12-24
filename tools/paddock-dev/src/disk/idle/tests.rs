@@ -103,7 +103,6 @@ fn args(w: &World, apply: bool) -> CleanArgs {
         apply,
         dry_run: !apply,
         scheduled: false,
-        gen_check_cap: None,
     }
 }
 
@@ -291,7 +290,7 @@ fn the_process_list_is_read_once_a_pass_and_again_only_before_a_removal_and_each
     reads.set(0);
     run_probed(&args(&w, true), &|_| None, &mut |_| {}, &mut |_| {}, &probes).unwrap();
     assert_eq!(reads.get(), 4, "once for the pass and once before each of the three removals");
-    for phase in ["release locks", "gen-check cap", "folders", "idle build output", "temp folder"] {
+    for phase in ["release locks", "folders", "idle build output", "temp folder"] {
         assert!(
             lines.iter().any(|l| l.contains(&format!("phase {phase} took"))),
             "{phase}: {lines:?}"
@@ -353,7 +352,7 @@ fn the_main_checkout_has_no_build_output_that_is_ours() {
     let w = world();
     std::fs::create_dir_all(w.primary.join("node_modules")).unwrap();
     record::write(&w.primary, &Record::new(Kind::Worktree, "implementer:t")).unwrap();
-    let got = ours(&w.primary, &w.primary.join("node_modules"), false);
+    let got = ours(&w.primary, &w.primary.join("node_modules"));
     assert_eq!(got, Err("it is not in a linked worktree".to_string()));
 }
 
@@ -361,9 +360,9 @@ fn the_main_checkout_has_no_build_output_that_is_ours() {
 fn only_a_worktree_record_makes_a_build_output_ours() {
     let w = world();
     let dir = worktree(&w, "recorded", 30);
-    assert_eq!(ours(&dir, &dir.join("node_modules"), false), Ok(()), "control");
+    assert_eq!(ours(&dir, &dir.join("node_modules")), Ok(()), "control");
     record::write(&dir, &Record::new(Kind::Build, "dev:worktree-build")).unwrap();
-    let got = ours(&dir, &dir.join("node_modules"), false);
+    let got = ours(&dir, &dir.join("node_modules"));
     assert_eq!(got, Err("its worktree has no worktree record".to_string()));
 }
 

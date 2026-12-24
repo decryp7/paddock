@@ -4,7 +4,7 @@
 //!   `target-<name>-<slot>` folder of this job's slot). Another slot's folder belongs to a job that may be running: it is never named
 //!   here.
 //! - **On a developer machine** the folders with an owner record of kind `build` directly in the dev-targets folder (what
-//!   `./dev worktree build-dir` makes); not in CI, where that walk is no business of a job (as `self_clean::skip_reason`).
+//!   `./dev worktree build-dir` makes) or in its `gen-check`; not in CI, where that walk is no business of a job (as `self_clean::skip_reason`).
 //!
 //! **[`in_use`] is the one judgement** (ER-22), called by every removal here, right before it and while it holds the folder's cargo
 //! locks: a held `.cargo-build-lock` or `.cargo-lock` (a running build; an unreadable folder in the tree counts as held too), a record used within
@@ -120,9 +120,19 @@ impl Ground for RealGround<'_> {
     fn kept(&mut self) -> Result<Vec<Kept>, String> {
         let mut v: Vec<Kept> = self.own().into_iter().collect();
         let Some(dt) = &self.dev_targets else { return Ok(v) };
-        let entries = std::fs::read_dir(dt).map_err(|e| format!("{} cannot be listed: {e}", dt.display()))?;
+        let list = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+                .map_err(|e| (e.kind(), format!("{} cannot be listed: {e}", dir.display())))
+        };
+        let mut entries = list(dt).map_err(|(_, why)| why)?;
+        // A machine without a `./dev gen check` has no container.
+        match list(&dt.join(crate::disk::config::GEN_CHECK)) {
+            Ok(keyed) => entries.extend(keyed),
+            Err((std::io::ErrorKind::NotFound, _)) => {}
+            Err((_, why)) => return Err(why),
+        }
         for e in entries {
-            let e = e.map_err(|e| format!("{} cannot be listed: {e}", dt.display()))?;
             let path = e.path();
             if !e.file_type().is_ok_and(|t| t.is_dir()) || v.iter().any(|k| k.path == path) {
                 continue;

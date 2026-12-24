@@ -1,5 +1,5 @@
 //! The `merge ready-check` lanes as the host sees them (user decision 368; docs/kept-folders.toml, entry `ready-check-lane-builds`): which
-//! worktree is a lane, the lane's lock, and the lane's build folders, so that an eviction (`gen_check::enforce`, `worktree::expiry::held_reason`)
+//! worktree is a lane, the lane's lock, and the lane's build folders, so that an eviction (`worktree::expiry::held_reason`)
 //! can respect a lane without depending on `merge_check` (layer `ci`, C178). `merge_check::ready_check::scratch` holds and uses the lanes.
 //!
 //! One build folder per lane and per workspace, never one shared by the lanes: cargo judges a path crate fresh by mtimes, and
@@ -81,7 +81,7 @@ pub fn build_folders(lane: &Path) -> Vec<PathBuf> {
 /// (`<dev-targets>/gen-check/<lane key>/<workspace>`) and each of its `worktree build-dir` folders (`<dev-targets>/<lane key>-<workspace>`),
 /// found by their owner records ([`super::folders_of`], the reader `worktree drop` uses). Its test-tmp folder is not a build.
 pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
-    let gen_check = dev_targets.join(super::gen_check::CONTAINER);
+    let gen_check = dev_targets.join(crate::disk::config::GEN_CHECK);
     let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
     let mut out = Vec::new();
     // per-item: one folder read per recorded folder of the lane (a handful), no process

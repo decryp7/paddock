@@ -46,21 +46,16 @@ pub fn build_outputs(worktree: &Path) -> Vec<PathBuf> {
 
 /// Whether `output` is a build output of the linked worktree `worktree` that the next build makes again (the "ours" question of
 /// [`crate::safe_remove::Kind::BuildOutput`]): a `.git` file, untracked and ignored, and one of [`build_outputs`] of a worktree with its
-/// record, or (`over_cap`) one of the lane's [`lanes::build_folders`], whose size cap takes it.
-pub fn ours(worktree: &Path, output: &Path, over_cap: bool) -> Result<(), String> {
-    let listed = if over_cap {
-        lanes::build_folders(worktree)
-    } else {
-        let rec = record::read(worktree).map_err(|e| format!("its worktree's owner record is unreadable ({e})"))?;
-        if rec.is_none_or(|r| r.kind != Kind::Worktree) {
-            return Err("its worktree has no worktree record".to_string());
-        }
-        build_outputs(worktree)
-    };
+/// record.
+pub fn ours(worktree: &Path, output: &Path) -> Result<(), String> {
+    let rec = record::read(worktree).map_err(|e| format!("its worktree's owner record is unreadable ({e})"))?;
+    if rec.is_none_or(|r| r.kind != Kind::Worktree) {
+        return Err("its worktree has no worktree record".to_string());
+    }
     if !std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.is_file()) {
         return Err("it is not in a linked worktree".to_string());
     }
-    if !listed.iter().any(|o| o == output) {
+    if !build_outputs(worktree).iter().any(|o| o == output) {
         return Err("it is no cargo or node output of its worktree".to_string());
     }
     match regenerable(worktree, std::slice::from_ref(&output.to_path_buf()))?.1.pop() {
@@ -70,20 +65,13 @@ pub fn ours(worktree: &Path, output: &Path, over_cap: bool) -> Result<(), String
 }
 
 /// Who holds the worktree of a build output: a lock that still holds, a claim in the owner map, or a `merge ready-check` or `land`
-/// run (not asked when `lane_taken`: the caller holds that lock). `over_cap`, the lane's size cap, asks only that it is a lane.
-pub fn holder(worktree: &Path, processes: &ProcessFolders, over_cap: bool, lane_taken: bool) -> Result<(), String> {
+/// run (not asked when `lane_taken`: the caller holds that lock).
+pub fn holder(worktree: &Path, processes: &ProcessFolders, lane_taken: bool) -> Result<(), String> {
     let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
     let me = key(worktree);
     let list = worktrees(&repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
     if !list.iter().any(|w| key(Path::new(&w.path)) == me) {
         return Err("git does not list its worktree".to_string());
-    }
-    // The lane's size cap: the caller holds the lane's lock, which is what says nobody else is in it.
-    if over_cap {
-        return match lanes::lane_index(worktree) {
-            Some(_) => Ok(()),
-            None => Err("it is not a lane".to_string()),
-        };
     }
     let owners = OwnerStore::open(&repo.common_dir)
         .read()

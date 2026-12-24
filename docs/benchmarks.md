@@ -4447,6 +4447,7 @@ one run each, wall time, not interleaved, so a guide and not a claim (ER-28). Th
 Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
 
 ## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
+The limit is gone since 24 December 2026 (decision 804 of 2026-12-19: no fixed limits); the numbers stay as history.
 Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
 read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:
 - 59 per-worktree folders, 653.9 GiB in all. Median 5.5 GiB, 90th percentile 26.8 GiB, largest 51.3 GiB (`charts-round-10`); the two

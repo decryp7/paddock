@@ -37,10 +37,6 @@ pub struct CleanArgs {
     /// for typing.
     #[arg(long, hide = true, requires = "apply")]
     pub scheduled: bool,
-    /// The gen-check cap in bytes, for a test that cannot make 200 GiB (the production cap is
-    /// [`crate::kept_folders::gen_check::CAP_BYTES`]). Not for typing.
-    #[arg(long, hide = true, value_name = "BYTES")]
-    pub gen_check_cap: Option<u64>,
 }
 
 /// Why a folder may not be removed, `None` when it may. `kind` and `state` are the freshly worked-out ones.
@@ -95,52 +91,6 @@ fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) 
         }
     }
     (json!(data), text)
-}
-
-/// Brings the gen-check kept folders under their cap ([`crate::kept_folders::gen_check`]).
-fn cap_gen_check(
-    s: &Settings,
-    apply: bool,
-    cap: Option<u64>,
-    processes: &safe_remove::ProcessFolders,
-    note: &mut dyn FnMut(&str),
-) -> (serde_json::Value, String) {
-    use crate::kept_folders::gen_check;
-    let out = gen_check::enforce(&s.roots, cap.unwrap_or(gen_check::CAP_BYTES), !apply, processes);
-    let mut text = String::new();
-    let verb = if apply { "removed" } else { "would remove" };
-    for (p, bytes) in &out.removed {
-        text.push_str(&format!(
-            "{verb} {} ({}, gen-check over its cap, least recently used)\n",
-            p.display(),
-            gib(*bytes)
-        ));
-        if apply {
-            note(&format!(
-                "disk clean: removed {} ({}, gen-check over its cap)",
-                p.display(),
-                gib(*bytes)
-            ));
-        }
-    }
-    for (p, why) in &out.kept {
-        text.push_str(&format!("{} {} ({why})\n", why.word(), p.display()));
-    }
-    if out.still_over {
-        text.push_str(&format!(
-            "::warning::gen-check is still over its {} cap after the unheld folders went: the rest belong to locked worktrees with a live owner or to running processes. Next step: finish or drop those worktrees.\n",
-            gib(gen_check::CAP_BYTES)
-        ));
-    }
-    let data = json!({
-        "total": out.total,
-        "cap": cap.unwrap_or(gen_check::CAP_BYTES),
-        "removed": out.removed.iter().map(|(p, b)| json!({"path": p.display().to_string(), "bytes": b})).collect::<Vec<_>>(),
-        "kept": safe_remove::refused_rows(&out.kept, false),
-        "failed": safe_remove::refused_rows(&out.kept, true),
-        "still_over": out.still_over,
-    });
-    (data, text)
 }
 
 /// Runs `clean`.
@@ -219,17 +169,14 @@ pub fn run_probed(
         s.jobs
     ));
     // User decision 380: the locks whose owner is proven gone are released first (the same checks as `./dev worktree clean`), so the
-    // worktrees they held are folders this pass can judge; then the gen-check container is brought under its cap.
+    // worktrees they held are folders this pass can judge.
     let mut since = Instant::now();
     let (released, released_text) = release_expired_locks(&s, a.apply, note);
     text.push_str(&released_text);
     phase("release locks", &mut since, note);
-    let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, &seen, note);
-    text.push_str(&capped_text);
-    // What the two passes left part way counts with the rest.
-    let earlier = released.as_array().into_iter().flatten().chain([&capped]);
+    // What that pass left part way counts with the rest.
+    let earlier = released.as_array().into_iter().flatten();
     failed.extend(earlier.flat_map(|r| r["failed"].as_array().cloned().unwrap_or_default()));
-    phase("gen-check cap", &mut since, note);
     let found = discover(&s);
     let mut lists = Listed::default();
     // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
@@ -437,7 +384,7 @@ pub fn run_probed(
     phase("temp folder", &mut since, note);
     Ok(Report::new(
         json!({"apply": a.apply, "removed": removed, "kept": kept, "failed": failed, "bytes": total, "temp": temp, "released_locks": released,
-               "gen_check": capped, "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
+               "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
         text,
     ))
 }
@@ -568,10 +515,7 @@ fn idle_build_output(
         // per-item: one judgement, size and removal per idle output (a handful a worktree)
         for path in outputs {
             let p = path.display().to_string();
-            let kind = safe_remove::Kind::BuildOutput {
-                worktree: &worktree,
-                over_cap: false,
-            };
+            let kind = safe_remove::Kind::BuildOutput { worktree: &worktree };
             let roots = std::slice::from_ref(&worktree);
             let bytes = size(&path);
             let result = if apply {
@@ -676,7 +620,6 @@ mod tests {
             apply: false,
             dry_run: false,
             scheduled: false,
-            gen_check_cap: None,
         };
         (d, a)
     }

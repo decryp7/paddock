@@ -162,8 +162,6 @@ pub enum Kind<'a> {
     BuildOutput {
         /// The linked worktree it is in.
         worktree: &'a Path,
-        /// A size cap takes it, under the lane lock the caller holds: neither the age nor the lane is asked.
-        over_cap: bool,
     },
     /// An entry of the temp folder `root` that `decl` claims; a folder, a file or a link.
     TempEntry {
@@ -361,9 +359,9 @@ fn judge(
             }
             (Class::RunTmp, real)
         }
-        Kind::BuildOutput { worktree, over_cap } => {
+        Kind::BuildOutput { worktree } => {
             let real = under_root(path, std::slice::from_ref(&worktree.to_path_buf()), home_dir().as_deref())?;
-            crate::disk::idle::ours(worktree, path, *over_cap)?;
+            crate::disk::idle::ours(worktree, path)?;
             (Class::BuildOutput, real)
         }
         Kind::Worktree { .. } => {
@@ -388,8 +386,7 @@ fn judge(
     // Age.
     if let Some(age) = rule.age.map(|a| a.max(min_age)) {
         let young = match kind {
-            Kind::BuildOutput { over_cap: true, .. } => false,
-            Kind::BuildOutput { worktree, .. } => {
+            Kind::BuildOutput { worktree } => {
                 let since = seen.now.saturating_sub(age.as_secs());
                 rules::last_sign(worktree, since + 1)? > since
             }
@@ -411,7 +408,7 @@ fn judge(
                     return Err("the run holds no lock on it, so whether the run ended is not known".into());
                 }
             }
-            Kind::BuildOutput { worktree, over_cap } => crate::disk::idle::holder(worktree, &seen.processes, *over_cap, lane_taken)?,
+            Kind::BuildOutput { worktree } => crate::disk::idle::holder(worktree, &seen.processes, lane_taken)?,
             _ => no_live_run(&real)?,
         }
     }
@@ -423,7 +420,7 @@ fn judge(
             .as_ref()
             .map_err(|e| format!("the process list cannot be read ({e}), so whether something uses it is not known"))?;
         // For a build output, a process anywhere in its worktree may be about to use it.
-        let in_worktree = matches!(kind, Kind::BuildOutput { worktree, .. } if procs::any_inside(folders, worktree));
+        let in_worktree = matches!(kind, Kind::BuildOutput { worktree } if procs::any_inside(folders, worktree));
         if inside(folders) || in_worktree {
             return Err("a process has its current folder inside".into());
         }
@@ -432,7 +429,7 @@ fn judge(
         let open = (seen.open)()
             .map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
         let top = match kind {
-            Kind::BuildOutput { worktree, .. } => winpath::real(worktree).unwrap_or_else(|_| worktree.to_path_buf()),
+            Kind::BuildOutput { worktree } => winpath::real(worktree).unwrap_or_else(|_| worktree.to_path_buf()),
             _ => real.clone(),
         };
         if open.iter().any(|p| p.starts_with(&top) || p.starts_with(path)) {
@@ -740,7 +737,7 @@ fn standing(repo: &Repo, k: &str, map: &crate::worktree::owners::OwnerMap) -> Re
 fn holders_to_recheck(kind: &Kind<'_>, linked: Option<&Linked>, path: &Path) -> Result<Option<Standing>, Reason> {
     let (repo, dir) = match (kind, linked) {
         (_, Some(l)) => (l.repo.clone(), path),
-        (Kind::BuildOutput { worktree, over_cap: false }, _) => match Repo::discover(worktree) {
+        (Kind::BuildOutput { worktree }, _) => match Repo::discover(worktree) {
             Ok(r) => (r, *worktree),
             Err(_) => return Ok(None),
         },
@@ -820,7 +817,7 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
 pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<(Removed, LaneHeld), Refusal> {
     // The lane is taken before the questions, so no run starts between the answer and the delete.
     let _build_lane = match kind {
-        Kind::BuildOutput { worktree, over_cap: false } => Some(crate::disk::idle::hold_for_removal(worktree)?),
+        Kind::BuildOutput { worktree } => Some(crate::disk::idle::hold_for_removal(worktree)?),
         _ => None,
     };
     // The lock and the claim as they are before the questions; a walk takes seconds, so both are read again after it.
@@ -851,7 +848,7 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         }
         _ => {
             // A build output's delete is long, so the map's lock is not held over it: asked again right before.
-            if let Kind::BuildOutput { worktree, over_cap: false } = kind {
+            if let Kind::BuildOutput { worktree } = kind {
                 let repo = Repo::discover(worktree).map_err(|e| format!("its repository cannot be read ({e})"))?;
                 unchanged(&repo, &key(worktree), held.as_ref(), |_, _| Ok(()))?;
             }

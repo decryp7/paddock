@@ -148,16 +148,6 @@ fn subject(class: &'static str) -> Subject {
                 _ => (worktree.join("node_modules"), vec![worktree.clone()]),
             }
         }
-        // A `merge ready-check` lane's own build folder, which its size cap may take while it is new.
-        "lane-cap" => {
-            worktree = fx.add("ready-check-lane-0");
-            std::fs::write(fx.primary.join(".git/info/exclude"), "target/\n").unwrap();
-            std::fs::create_dir_all(worktree.join("crates/target/debug")).unwrap();
-            std::fs::write(worktree.join("crates/Cargo.toml"), "[workspace]\n").unwrap();
-            fx.git(&worktree, &["add", "crates/Cargo.toml"]);
-            std::fs::write(worktree.join("crates/target/debug/a"), "x").unwrap();
-            (worktree.join("crates/target"), vec![worktree.clone()])
-        }
         other => panic!("{other}"),
     };
     Subject {
@@ -180,10 +170,7 @@ impl Subject {
         let repo = Repo::discover(&self.fx.primary).unwrap();
         let kind = match self.class {
             "run-tmp" => Kind::RunTmp(self.run_lock.as_ref()),
-            "build-output" | "lane-output" | "lane-cap" => Kind::BuildOutput {
-                worktree: &self.worktree,
-                over_cap: self.class == "lane-cap",
-            },
+            "build-output" | "lane-output" => Kind::BuildOutput { worktree: &self.worktree },
             "worktree" => Kind::Worktree {
                 repo: &repo,
                 allow: Allow::default(),
@@ -383,21 +370,6 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
             s.held.push(l);
         },
         "holds this lane",
-    ),
-    (
-        "lane-cap",
-        "process in the lane",
-        |s| s.processes = Ok(vec![s.worktree.clone()]),
-        "current folder",
-    ),
-    (
-        "lane-cap",
-        "ours: one of the lane's build folders",
-        |s| {
-            std::fs::create_dir_all(s.worktree.join("other/target")).unwrap();
-            s.path = s.worktree.join("other/target");
-        },
-        "no cargo or node output",
     ),
     (
         "worktree",
@@ -917,7 +889,6 @@ fn a_subject_with_nothing_wrong_goes() {
         "run-tmp",
         "build-output",
         "lane-output",
-        "lane-cap",
         "worktree",
         "recorded-worktree",
     ] {

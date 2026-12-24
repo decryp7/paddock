@@ -612,6 +612,31 @@ mod real {
         assert!(g.size_of(&old) >= 4096);
     }
 
+    /// The `gen-check` folders have no limit of their own any more, so the 85 % step has to see them.
+    #[test]
+    fn the_folders_of_gen_check_are_kept_build_folders_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let keyed = build_folder(&dt.join("gen-check"), "w-1a2b3c4d", 10 * IN_USE_SECS);
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &keyed);
+        assert!(g.remove_folder(&k).unwrap() > 0);
+        assert!(!keyed.exists() && dt.join("gen-check").is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if !paddock_testkit::denied::modes_bind() {
+                paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+            }
+            let shut = |mode| std::fs::set_permissions(dt.join("gen-check"), std::fs::Permissions::from_mode(mode)).unwrap();
+            shut(0o000);
+            let listed = g.kept();
+            shut(0o755);
+            assert!(listed.is_err(), "a container that cannot be read is not an empty one");
+        }
+    }
+
     #[test]
     fn a_ci_job_does_not_walk_the_dev_targets_folder() {
         let tmp = tempfile::tempdir().unwrap();

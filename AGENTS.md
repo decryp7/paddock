@@ -89,9 +89,9 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   for 7 days (the lock made, a commit or checkout, a file at any depth): a gone session alone frees nothing, since after a restart every session
   is gone (`worktree claim` renews it); its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
   inside. Anything else is listed with its reason and kept, an unpushed one never removed. `./dev disk clean` runs the same release first
-  (`inventory::release_expired`, one call per repository), then brings `<root>/gen-check` under its 200 GiB cap, least recently used first and
-  never a folder whose worktree is locked by a live owner or has a process inside (`kept_folders::gen_check`, docs/kept-folders.toml;
-  measured in docs/benchmarks.md, "gen-check cap"). The integrator's train and sync worktrees keep following `clean --landed` above. The
+  (`inventory::release_expired`, one call per repository). `<root>/gen-check` has no size limit of its own (decision 804 of 2026-12-19): its
+  folders go with their worktree, one without a record after 7 days, and the least recently used first when `./dev health check` prunes at 85%
+  (docs/kept-folders.toml). The integrator's train and sync worktrees keep following `clean --landed` above. The
   code is `tools/paddock-dev/src/worktree/expiry.rs`; do not add a second liveness test for a lock (ER-22).
 - **New rules take their number at landing (user, 2026-11-25; `./dev land` does it).** A branch writes a new rule in docs/rules.md
   as `NEW-<slug>.` and cites it as `rule NEW-<slug>`, and never picks a number. `./dev land` numbers it on the merged tree, after the merge check

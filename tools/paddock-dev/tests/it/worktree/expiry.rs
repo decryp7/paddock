@@ -1,5 +1,5 @@
 //! A lock whose owner is gone (user decision 380, ER-21): `worktree clean` releases it when the owner's session is proven gone and the
-//! work is pushed, clean, unstashed and unused; `disk clean` does the same and keeps the gen-check folders under their cap.
+//! work is pushed, clean, unstashed and unused; `disk clean` does the same on its way.
 //! Throw-away repositories only (ER-14); the "owner" is a `sleep` the test starts and ends.
 use super::Fixture;
 use super::list_clean::Inside;
@@ -312,70 +312,6 @@ fn disk_clean_releases_the_same_locks_before_it_judges_folders() {
         "a live owner keeps its worktree: {}",
         r.json
     );
-}
-
-/// A gen-check folder of `name` serving `worktree`, `kib` KiB, last used `last_used` seconds ago.
-fn gen_check_folder(fx: &Fixture, name: &str, worktree: &Path, kib: usize, ago_secs: u64) -> PathBuf {
-    use paddock_dev::disk::record::{self, Kind, Record};
-    let dir = fx.root.join("gen-check").join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("artifact"), vec![7u8; kib * 1024]).unwrap();
-    let mut rec = Record::new(Kind::Build, "dev:gen-check");
-    rec.link = paddock_dev::worktree::git::key(worktree);
-    rec.last_used = paddock_dev::worktree::note::now_secs() - ago_secs;
-    record::write(&dir, &rec).unwrap();
-    dir
-}
-
-#[test]
-fn gen_check_over_its_cap_loses_the_least_recently_used_folder_and_never_a_live_one() {
-    let fx = Fixture::new();
-    let live_session = Session::start();
-    let live_wt = add_owned(&fx, "live", &live_session);
-    // Three worktrees with work no remote has (disk clean's own judgement keeps them: unsaved) and no lock: nobody holds them.
-    let unsaved = |name: &str| {
-        let w = fx.add(name);
-        fx.commit_in(&w, &format!("{name}.txt"));
-        assert_eq!(fx.dev(&["worktree", "release", p(&w)]).code, 0);
-        w
-    };
-    let (w_old, w_mid, w_new) = (unsaved("w-old"), unsaved("w-mid"), unsaved("w-new"));
-    // 4 x 100 KiB against a 250 KiB cap: the live one is the oldest and stays; the oldest unheld goes, then the next, until it fits.
-    let live = gen_check_folder(&fx, "live-aaaa", &live_wt, 100, 9_000);
-    let oldest = gen_check_folder(&fx, "oldest-bbbb", &w_old, 100, 8_000);
-    let middle = gen_check_folder(&fx, "middle-cccc", &w_mid, 100, 5_000);
-    let newest = gen_check_folder(&fx, "newest-dddd", &w_new, 100, 100);
-    let index = fx.root.join("index.sqlite");
-    let args = [
-        "disk",
-        "clean",
-        "--apply",
-        "--gen-check-cap",
-        "256000",
-        "--root",
-        p(&fx.root),
-        "--index",
-        p(&index),
-        "--live-hours",
-        "0",
-        "--jobs",
-        "2",
-    ];
-    let r = super::run_of(fx.cmd(&fx.primary, &args).output().unwrap());
-    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(
-        live.exists(),
-        "a folder whose worktree is locked by a live owner is never evicted: {}",
-        r.json
-    );
-    assert!(
-        !oldest.exists() && !middle.exists(),
-        "least recently used first, until it fits: {}",
-        r.json
-    );
-    assert!(newest.exists(), "the newest stays once the total fits: {}", r.json);
-    assert_eq!(r.json["gen_check"]["removed"].as_array().unwrap().len(), 2, "{}", r.json);
-    assert_eq!(r.json["gen_check"]["still_over"], false);
 }
 
 /// After a restart every note names a session that is gone. A claim writes the claiming session into the note, so the owner is alive

@@ -18,7 +18,6 @@
 //! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
 //! through the project's own lexer).
 
-pub mod gen_check;
 pub mod lanes;
 
 use crate::disk::measure::folder_size;
