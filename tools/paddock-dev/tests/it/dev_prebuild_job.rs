@@ -295,7 +295,11 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
         let (a, b) = t.split_at(at);
         format!(
             "{a}{}",
-            b.replacen("      - uses: ./.gitea/actions/git-private", "      - uses: ./.gitea/actions/other-action", 1)
+            b.replacen(
+                "      - uses: ./.gitea/actions/git-private",
+                "      - uses: ./.gitea/actions/other-action",
+                1
+            )
         )
     });
     broken("the job holds the publish token and shares its private Git with other jobs", &|t| {

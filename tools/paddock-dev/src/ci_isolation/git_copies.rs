@@ -338,7 +338,10 @@ mod tests {
     #[test]
     fn the_marked_fstab_lines_of_the_action_take_the_usertemp_line_out() {
         let lines = marked_lines("fstab");
-        assert!(lines.contains("$_ -notmatch 'usertemp'") && lines.contains("WriteAllLines($fstab"), "{lines}");
+        assert!(
+            lines.contains("$_ -notmatch 'usertemp'") && lines.contains("WriteAllLines($fstab"),
+            "{lines}"
+        );
     }
 
     /// Nightly 11848 and its fix, on the real Git bash: a bash of job A runs with TMP on A's folder, the folder goes when A ends, and the
@@ -350,7 +353,10 @@ mod tests {
     fn a_bash_of_a_copy_keeps_its_tmp_when_the_first_bashs_temp_folder_goes() {
         let faulty = run_the_two_jobs(false);
         println!("with the usertemp line: {faulty:?}");
-        assert!(faulty.0.contains("could not find /tmp"), "the control did not show the fault: {faulty:?}");
+        assert!(
+            faulty.0.contains("could not find /tmp"),
+            "the control did not show the fault: {faulty:?}"
+        );
         let fixed = run_the_two_jobs(true);
         println!("after the action's fstab lines: {fixed:?}");
         assert!(!fixed.0.contains("could not find /tmp"), "{fixed:?}");
@@ -402,7 +408,11 @@ mod tests {
         std::fs::create_dir(&short).unwrap();
         let bash = |tmp: &Path, script: &str| {
             let mut c = paddock_proc::command(copy.join("usr\\bin\\bash.exe"));
-            c.args(["-c", script]).current_dir(d.path()).env("TMP", tmp).env("TEMP", tmp).env_remove("TMPDIR");
+            c.args(["-c", script])
+                .current_dir(d.path())
+                .env("TMP", tmp)
+                .env("TEMP", tmp)
+                .env_remove("TMPDIR");
             c
         };
         // `read` waits in bash itself (no child process); closing its input, a panic included, ends it.
@@ -416,7 +426,11 @@ mod tests {
         let alive = holder.try_wait().unwrap().is_none();
         println!("holder alive: {alive}, its /tmp: {}", seen.trim());
         assert!(alive, "the holder is not alive");
-        assert_eq!(seen.trim().ends_with("job-a-tmp"), !with_the_action, "the holder's table is not the expected one: {seen}");
+        assert_eq!(
+            seen.trim().ends_with("job-a-tmp"),
+            !with_the_action,
+            "the holder's table is not the expected one: {seen}"
+        );
         std::fs::remove_dir_all(&short).unwrap();
         let other = d.path().join("job-b-tmp");
         std::fs::create_dir(&other).unwrap();
@@ -444,7 +458,11 @@ mod tests {
         let job = |script: &Path, n: u32| {
             let (path, env) = (d.path().join(format!("path-{n}")), d.path().join(format!("env-{n}")));
             let out = paddock_proc::command("powershell")
-                .args(["-NoProfile", "-Command", "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"])
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))",
+                ])
                 .env("GIT_PRIVATE_PS", script)
                 .env("PADDOCK_GIT_SCOPE", "kept")
                 .env("RUNNER_TEMP", &temp)
@@ -459,7 +477,11 @@ mod tests {
         };
         let (said, env, path) = job(&ps1, 1);
         assert!(said.contains("git-private: made "), "{said}");
-        let copy = PathBuf::from(env.lines().find_map(|l| l.strip_prefix("PADDOCK_GIT_PRIVATE=")).expect("a private copy"));
+        let copy = PathBuf::from(
+            env.lines()
+                .find_map(|l| l.strip_prefix("PADDOCK_GIT_PRIVATE="))
+                .expect("a private copy"),
+        );
         assert!(path.trim().ends_with("\\bin") && path.contains("paddock-git"), "{path}");
         assert!(owner_key(&copy).is_some() && copy.join("used").is_file() && copy.join("tmp").is_dir());
         let (said, _, _) = job(&ps1, 2);
@@ -472,11 +494,17 @@ mod tests {
         .unwrap();
         let (said, env, _) = job(&ps1, 3);
         assert!(said.contains("::warning::") && said.contains("did not pass its check"), "{said}");
-        assert!(env.contains("PADDOCK_GIT_PRIVATE_FALLBACK=") && !env.contains("PADDOCK_GIT_PRIVATE="), "{env}");
+        assert!(
+            env.contains("PADDOCK_GIT_PRIVATE_FALLBACK=") && !env.contains("PADDOCK_GIT_PRIVATE="),
+            "{env}"
+        );
         let without = d.path().join("without-the-check.ps1");
         assert!(text.contains("Assert-Copy $dst"), "the check at the job's start");
         std::fs::write(&without, text.replace("Assert-Copy $dst", "")).unwrap();
         let (said, env, _) = job(&without, 4);
-        assert!(env.contains("PADDOCK_GIT_PRIVATE="), "the control: without the check the broken copy is taken: {said}");
+        assert!(
+            env.contains("PADDOCK_GIT_PRIVATE="),
+            "the control: without the check the broken copy is taken: {said}"
+        );
     }
 }

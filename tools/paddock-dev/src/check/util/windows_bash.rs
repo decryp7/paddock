@@ -79,7 +79,12 @@ pub fn bash_before_git_bash(workflow_text: &str) -> Vec<BashStep> {
     }
     for (i, l) in workflow_text.lines().enumerate() {
         if !COMMENT_START.is_match(l) && GIT_FOLDER.is_match(l) {
-            out.push(BashStep { job: String::new(), step: String::new(), line: i + 1, why: "names Git's folder itself" });
+            out.push(BashStep {
+                job: String::new(),
+                step: String::new(),
+                line: i + 1,
+                why: "names Git's folder itself",
+            });
         }
     }
     out
