@@ -22,6 +22,8 @@ fn every_regenerate_command_of_the_registry_passes_the_guard_hook() {
     let blocked: Vec<String> = reg
         .generators
         .iter()
+        // `none: <why>` is a sentence, no command.
+        .filter(|g| !g.regenerate.starts_with("none"))
         .filter(|g| runs_plain_cargo_test(&g.regenerate) || runs_plain_cargo_test(&g.regenerate_line()))
         .map(|g| format!("{}: {}", g.id, g.regenerate))
         .collect();
