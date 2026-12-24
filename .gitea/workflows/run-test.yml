@@ -197,7 +197,7 @@ jobs:
           mkdir -p "$t/pkg dir"
           "$dev" --print-binary
           code="console.log(JSON.stringify(process.argv.slice(1))); console.error('to stderr'); if (process.env.WANT) process.exit(Number(process.env.WANT));"
-          echo '{"name":"q","version":"1.0.0","private":true,"scripts":{"args":"node -p process.argv.slice(1).join()","fail":"exit 4"}}' > "$t/pkg dir/package.json"
+          echo '{"name":"q","version":"1.0.0","private":true,"scripts":{"args":"echo said","fail":"exit 4"}}' > "$t/pkg dir/package.json"
           cd "$t/pkg dir" || exit 1
           same() {
             local name=$1; shift
@@ -210,6 +210,7 @@ jobs:
               else bad=$((bad+1)); echo "DIFFERENT [$name] record='$rec' exit $want -> $got"; diff "$t/o0" "$t/o1"; diff "$t/e0" "$t/e1"; fi
             done
           }
+          DEVKIT_RECORD=1 "$dev" ci step --name "first step" --kind test -- node --version
           same "plain words" node -e "$code" -- a "b c" "it's" 'd"e' '$HOME' '%PATH%' 'x&y|z<>^' '' 'end\' 'a\"b' 'ünï'
           same "nextest filter" node -e "$code" -- -E 'test(=a::b) & !package(/^x-\d+$/) | (test(c))'
           same "msys path" node -e "$code" -- /c/Users --root=/tmp/x "//FI"
