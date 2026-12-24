@@ -1065,7 +1065,10 @@ impl RealExec {
             && let Ok(pin) = crate::local_sccache::install_path(&self.env)
             && pin.is_file()
         {
-            call = call.env("PADDOCK_SCCACHE_BIN", pin.to_string_lossy().to_string());
+            call = call.env(
+                paddock_ci_config::settings::PADDOCK_SCCACHE_BIN.name,
+                pin.to_string_lossy().to_string(),
+            );
         }
         // A cargo gate that names its build folder as configuration never also gets it as a variable (the variable would win over
         // the configuration and sccache hashes it), and compiles through the local sccache when there is one.
