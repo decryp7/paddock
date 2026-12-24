@@ -6,6 +6,7 @@ use super::Fixture;
 use paddock_dev::disk::record::{self, Kind as RecordKind, Record};
 use paddock_dev::safe_remove::{self, Allow, Kind, Seen};
 use paddock_dev::worktree::git::{Repo, key};
+use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -65,7 +66,7 @@ struct Subject {
     /// Locks and children that live as long as the row.
     held: Vec<InstanceLock>,
     /// Cargo's lock of a running build.
-    cargo: Option<std::fs::File>,
+    cargo: Option<HeldLock>,
     /// What another agent does while the removal looks.
     meanwhile: fn(&Subject),
     /// What another agent does while git removes the worktree.
@@ -227,8 +228,8 @@ impl Subject {
             .write(true)
             .open(self.build().join("debug/.cargo-lock"))
             .unwrap();
-        f.try_lock().unwrap();
-        self.cargo = Some(f);
+        self.cargo = HeldLock::try_lock(f, Mode::Exclusive).unwrap();
+        assert!(self.cargo.is_some());
     }
 
     /// The build folder of the kept classes.
@@ -685,7 +686,8 @@ fn own_git_dir(s: &Subject) -> PathBuf {
 /// What a linked worktree holds that neither its changed files nor its commits show.
 #[test]
 fn a_linked_worktree_keeps_what_its_files_and_commits_do_not_show() {
-    let hidden: [(&str, fn(&Subject), &str); 5] = [
+    type Hide = fn(&Subject);
+    let hidden: [(&str, Hide, &str); 5] = [
         ("a pushed commit", |_| {}, ""),
         (
             "a rebase that stopped, with what it set aside",
