@@ -203,13 +203,13 @@ fn build_look_for_mspdbsrv() {
         built_own = cargo(&own, &["build"]);
     });
     println!("LOOK control /Zi built={built_own}: {control:?}");
-    assert!(built && built_own, "NOT MEASURED: a build failed");
+    assert!(built && built_own, "the look failed: a build failed");
     assert!(
         aws.contains_key("cl.exe"),
-        "NOT MEASURED: no compile of aws-lc-sys was seen: {aws:?}"
+        "the look failed: no compile of aws-lc-sys was seen: {aws:?}"
     );
     assert!(
         control.contains_key("mspdbsrv.exe"),
-        "NOT MEASURED: the look sees no mspdbsrv where one must run: {control:?}"
+        "the look failed: the look sees no mspdbsrv where one must run: {control:?}"
     );
 }
