@@ -604,6 +604,7 @@ pub(crate) fn table_looks(
     let Some(mut sys) = usage::new_system_with(make) else {
         return vec![Presence::Unknown; pids.len()];
     };
+    // conformance: pid-liveness — the table's part of ProcessId::presence: its callers compare the start time of the holder
     let ids: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
     // Each once: a pid that stands twice is not read at all (a handed-on pid beside its new holder).
     let mut once = ids.clone();

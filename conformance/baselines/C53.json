@@ -178,11 +178,6 @@
   },
   {
    "file": "crates/paddock-proc/src/tree.rs",
-   "line": 352,
-   "hash": "3c3dbe2e4f732c83"
-  },
-  {
-   "file": "crates/paddock-proc/src/tree.rs",
    "line": 795,
    "hash": "61e7f8d799a1d659"
   },
