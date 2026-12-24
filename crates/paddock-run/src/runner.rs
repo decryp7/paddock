@@ -1094,6 +1094,32 @@ mod tests {
         }
     }
 
+    /// A screen that takes everything and shows nothing. What [`talks_much`] says on the test's own output buries the message of a
+    /// failed test: the CI log was cut off before it (run 11868, ER-27).
+    #[cfg(unix)]
+    struct Unshown;
+    #[cfg(unix)]
+    impl Target for Unshown {
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn err(&self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+
+    /// `args` as a step is given them, with its output [`Unshown`].
+    #[cfg(unix)]
+    fn unshown(args: &Argv) -> Given<'static> {
+        Given {
+            target: Arc::new(Unshown),
+            ..Given::of(args)
+        }
+    }
+
     /// More than the log's buffer and a pipe hold, from a command that names `mark`.
     #[cfg(unix)]
     fn talks_much(mark: &str) -> Argv {
@@ -1140,7 +1166,7 @@ mod tests {
         let over = run_into(
             &h,
             &req,
-            Given::of(&args),
+            unshown(&args),
             opts,
             &|| None,
             Some(Arc::clone(&log)),
@@ -1189,7 +1215,7 @@ mod tests {
         let over = run_into(
             &h,
             &request(),
-            Given::of(&args),
+            unshown(&args),
             RunOpts::default(),
             &stop,
             Some(Arc::clone(&log)),
@@ -1325,7 +1351,7 @@ mod tests {
         let over = run_into(
             &h,
             &request(),
-            Given::of(&args),
+            unshown(&args),
             RunOpts::default(),
             &|| None,
             Some(Arc::clone(&log)),
