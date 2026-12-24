@@ -736,6 +736,71 @@ fn a_record_that_stalls_holds_no_stream_of_the_caller() {
     assert_eq!(ends(&r, 1), [0]);
 }
 
+/// Runs `run -- sh -c line` with `silent` as a file that is opened and never answers, made before or by the command itself, and gives its errors.
+/// The step has to end by itself: after 50 s the file answers, and the test fails.
+fn a_step_with_a_silent_file(r: &Rig, silent: &Path, line: &str, env: &[(&str, &str)]) -> String {
+    let (ended, wait) = std::sync::mpsc::channel();
+    let file = silent.to_path_buf();
+    let answers = std::thread::spawn(move || {
+        // clock: data — the test's own end, when the step does not end: the disk answers
+        let by_itself = wait.recv_timeout(Duration::from_secs(50)).is_ok();
+        // Whoever waits for the file goes on, and whoever comes later finds a plain one.
+        let open = std::fs::File::options().read(true).write(true).open(&file);
+        std::fs::remove_file(&file).unwrap();
+        drop(open.unwrap());
+        by_itself
+    });
+    let mut c = TestCommand::new(BIN);
+    base_env(&mut c, &r.w);
+    c.env("SILENT", silent).envs(env.iter().copied());
+    c.args(["--name", "A", "--", "sh", "-c", line]);
+    let out = c.output().unwrap();
+    let _ = ended.send(());
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        answers.join().unwrap(),
+        "only the disk's answer ended it: {err}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    err
+}
+
+/// The troubleshooting log is on a disk that never answers: it stood still until somebody read that file.
+#[test]
+fn a_silent_troubleshooting_log_does_not_hold_a_step() {
+    let r = rig();
+    let log = r.w.path("silent");
+    let made = paddock_proc::command("mkfifo").arg(&log).status();
+    assert!(made.unwrap().success());
+    let env = [("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
+    let err = a_step_with_a_silent_file(&r, &log, "exit 0", &env);
+    assert!(err.contains("does not answer"), "{err}");
+}
+
+/// The record ends without the facts of the tools, and the step after 10 s and not after 70.
+#[test]
+fn a_silent_file_of_facts_does_not_hold_a_step() {
+    let r = rig();
+    let line = format!(
+        r#"mv "${0}" "$SILENT.old"; mkfifo "$SILENT"; ln -s "$SILENT" "${0}""#,
+        paddock_run::programs::FACTS_FILE_VAR,
+    );
+    let env = [("DEVKIT_RECORD", "1")];
+    let err = a_step_with_a_silent_file(&r, &r.w.path("silent"), &line, &env);
+    assert!(err.contains("its disk does not answer"), "{err}");
+}
+
+/// What a step teaches the next one is not worth waiting for.
+#[test]
+fn a_silent_history_does_not_hold_a_step() {
+    let r = rig();
+    let history = r.w.root().join("history.tsv");
+    let line = r#"rm -f "$SILENT"; mkfifo "$SILENT""#;
+    let env = [("DEVKIT_RUN_ROW", "tests x")];
+    let err = a_step_with_a_silent_file(&r, &history, line, &env);
+    assert!(err.contains("does not answer"), "{err}");
+}
+
 /// ssh and git ask at the terminal, whatever their input is.
 #[test]
 fn a_tool_with_a_pipe_as_its_input_can_ask_at_the_terminal() {

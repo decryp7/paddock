@@ -1,0 +1,140 @@
+//! The small writes of a run into the state folder: its troubleshooting log, what its steps teach the next run. None of them is worth a run that
+//! stands still, so one thread does them, one after the other, and who asks for one waits a moment at most.
+//!
+//! The wait is there because a program may end right after its last line. A disk that does not answer costs that moment once: from then on
+//! nobody waits, until it has answered again. What was asked for meanwhile is still done, in its order.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// How long one write is waited for.
+const MOMENT: Duration = Duration::from_secs(2);
+/// The most writes that wait for a disk that does not answer; what comes on top is left out.
+const MOST: usize = 1000;
+
+type Work = Box<dyn FnOnce() + Send>;
+
+#[derive(Debug, Default)]
+struct State {
+    waiting: AtomicUsize,
+    silent: AtomicBool,
+}
+
+/// The way to the disk of one run. The thread starts with the first write and ends when this is dropped and everything is done.
+#[derive(Default)]
+pub(crate) struct Disk {
+    way: Mutex<Option<Sender<Work>>>,
+    state: Arc<State>,
+}
+
+impl Disk {
+    /// Does `work` on the disk's thread, and what it answers; `None` when that is not known: it is left out, or not done yet.
+    pub fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        self.run_within(MOMENT, work)
+    }
+
+    fn run_within<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let state = &self.state;
+        if state.waiting.load(Ordering::SeqCst) >= MOST {
+            return None;
+        }
+        let (say, answer) = channel();
+        let work = Box::new(move || drop(say.send(work())));
+        state.waiting.fetch_add(1, Ordering::SeqCst);
+        self.way()?.send(work).ok()?;
+        if self.is_silent() {
+            return answer.try_recv().ok();
+        }
+        let answer = answer.recv_timeout(limit).ok();
+        if answer.is_none() {
+            state.silent.store(true, Ordering::SeqCst);
+        }
+        answer
+    }
+
+    /// Whether it did not answer the last time somebody waited, and has not since.
+    pub fn is_silent(&self) -> bool {
+        self.state.silent.load(Ordering::SeqCst)
+    }
+
+    /// The thread's own end of the way; `None` when the system gives no thread.
+    fn way(&self) -> Option<Sender<Work>> {
+        let mut way = self.way.lock().unwrap_or_else(PoisonError::into_inner);
+        if way.is_none() {
+            let (send, asked) = channel::<Work>();
+            let state = Arc::clone(&self.state);
+            let thread = std::thread::Builder::new().name("run-disk".into());
+            thread
+                .spawn(move || {
+                    for work in asked {
+                        // A panic costs its own answer and no other write.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                        state.waiting.fetch_sub(1, Ordering::SeqCst);
+                        state.silent.store(false, Ordering::SeqCst);
+                    }
+                })
+                .ok()?;
+            *way = Some(send);
+        }
+        way.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A disk that does not answer is waited for once, and what was asked for meanwhile is done in its order when it answers.
+    #[test]
+    fn a_silent_disk_costs_one_wait_and_no_write() {
+        let disk = Disk::default();
+        let (go, wait) = channel::<()>();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        // clock: expires — the disk does not answer
+        let moment = Duration::from_millis(20);
+        let first = disk.run_within(moment, move || wait.recv().is_err());
+        assert_eq!(first, None);
+        // Who waits for the writes that follow gets their answer: the disk answers then.
+        let (asked, all) = channel();
+        let answers = std::thread::spawn(move || {
+            // clock: data — the test's own end, when a write is waited for
+            let _ = all.recv_timeout(Duration::from_secs(10));
+            drop(go);
+        });
+        for n in 0..3 {
+            let done = Arc::clone(&done);
+            // clock: absence — a second wait for a disk that is known to be silent
+            let more = disk.run_within(Duration::from_secs(20), move || {
+                done.lock().unwrap().push(n)
+            });
+            assert_eq!(more, None);
+        }
+        asked.send(()).unwrap();
+        answers.join().unwrap();
+        paddock_testkit::wait::wait_until("the disk has done it all", || {
+            done.lock().unwrap().len() == 3 && !disk.state.silent.load(Ordering::SeqCst)
+        });
+        assert_eq!(*done.lock().unwrap(), [0, 1, 2]);
+        assert_eq!(disk.run_within(paddock_testkit::HANG_GUARD, || 7), Some(7));
+    }
+
+    #[test]
+    fn a_silent_disk_keeps_a_bounded_number_of_writes() {
+        let disk = Disk::default();
+        let (go, wait) = channel::<()>();
+        // clock: expires — the disk does not answer
+        let moment = Duration::from_millis(1);
+        disk.run_within(moment, move || wait.recv().is_err());
+        for _ in 0..MOST + 5 {
+            disk.run_within(moment, || ());
+        }
+        assert_eq!(disk.state.waiting.load(Ordering::SeqCst), MOST);
+        drop(go);
+    }
+}

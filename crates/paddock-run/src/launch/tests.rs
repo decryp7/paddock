@@ -1597,6 +1597,8 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
             panic!("{disk}: it did not run")
         };
         assert_eq!(ended.by, by, "{disk}");
+        // Who waits for the same disk next is told that it had its time.
+        assert_eq!(ended.silent, disk == local::faults::STALLS);
         if code.is_some() {
             assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
         }

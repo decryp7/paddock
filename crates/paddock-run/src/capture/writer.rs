@@ -292,7 +292,7 @@ fn still_waits(
     };
     let after_stop = match stopped {
         Some(stop) => left(stop, AFTER_STOP)
-            .ok_or_else(|| "the run was stopped before the disk had taken it".to_string())?,
+            .ok_or_else(|| "nobody could wait until the disk had taken it".to_string())?,
         None => Duration::MAX,
     };
     left(moved, stuck)
@@ -375,7 +375,8 @@ impl RunLog {
         self.shared.lock().held()
     }
 
-    /// The run is being stopped: no output waits for the disk from now on, and [`RunLog::finish`] waits only for a moment.
+    /// The run is being stopped, or its disk has kept it waiting already: no output waits for the disk from now on, and [`RunLog::finish`] waits only for
+    /// a moment.
     pub fn let_go(&self) {
         self.shared.lock().let_go.get_or_insert_with(Instant::now);
         self.shared.moved.notify_all();
@@ -403,6 +404,9 @@ impl RunLog {
 impl Drop for RunLog {
     /// One that was not finished keeps what came, without an end record.
     fn drop(&mut self) {
+        if self.shared.lock().ended {
+            return;
+        }
         self.shared.add(Piece::End(String::new()));
         self.shared.finished(STUCK);
     }
@@ -667,7 +671,7 @@ mod tests {
     /// A stop frees both streams at once, however long a stuck disk may take otherwise, and the end waits no longer than a moment.
     #[test]
     fn a_stop_lets_go_of_the_output_and_of_the_end() {
-        let never = Duration::from_secs(3600);
+        let never = Duration::from_secs(50);
         // clock: absence — a stream waits out a stuck disk although the run is stopped
         let (_, lost, ..) = much_output(false, never, |shared, go| {
             until_held(shared);
@@ -676,7 +680,7 @@ mod tests {
             paddock_testkit::wait::wait_until("the streams go on", || shared.lock().holds == 0);
             // clock: absence — the end waits out a stuck disk although the run is stopped
             let end = shared.finished(never);
-            assert!(end.why.is_some_and(|w| w.contains("was stopped")));
+            assert!(end.why.is_some_and(|w| w.contains("nobody could wait")));
             drop(go);
         });
         assert!(lost.bytes > 0);
@@ -693,7 +697,7 @@ mod tests {
         let stuck = Duration::from_micros(5 * stop);
         // clock: data — a moment of the table, nothing waits
         let micros = |n: u64| Ok(Duration::from_micros(n));
-        let stopped = || Err("the run was stopped before the disk had taken it".to_string());
+        let stopped = || Err("nobody could wait until the disk had taken it".to_string());
         let took_nothing = || Err("the disk took nothing for 10 s".to_string());
         for (now, moved, stop_at, expected) in [
             (0, 0, None, micros(5 * stop)),
@@ -725,18 +729,42 @@ mod tests {
         let stop = std::thread::spawn(move || {
             paddock_testkit::wait::wait_until("the end waits", || beside.lock().ends > 0);
             beside.lock().let_go = Some(Instant::now());
-            // The disk goes on, and never comes to the end.
+            // The disk goes on, and does not come to the end before the test's own.
+            // clock: data — the test's own end
+            let until = Instant::now() + Duration::from_secs(50);
             while beside.lock().let_go.is_some() {
-                beside.lock().written += 1;
+                let mut q = beside.lock();
+                q.written += 1;
+                q.done = Instant::now() > until;
                 beside.moved.notify_all();
             }
         });
         // clock: absence — the end waits for the slow disk although the run is stopped
-        let end = shared.finished(Duration::from_secs(3600));
+        let end = shared.finished(Duration::from_secs(60));
         shared.lock().let_go = None;
         stop.join().unwrap();
         let why = end.why.unwrap();
-        assert!(why.contains("was stopped"), "{why}");
+        assert!(why.contains("nobody could wait"), "{why}");
+    }
+
+    /// The end of a stuck log is waited for once: what is let go of the log afterwards waits no second time.
+    #[test]
+    fn a_log_that_was_given_up_is_not_waited_for_again() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let disk = Disk {
+            to: Arc::default(),
+            go: wait,
+            fails: false,
+        };
+        let log = RunLog::over("x".into(), true, disk, Secrets::default()).unwrap();
+        log.let_go();
+        let lost = log.finish(&Safe::default(), &end());
+        assert!(lost.why.is_some(), "the control: it was given up");
+        let shared = Arc::clone(&log.shared);
+        let waits = shared.lock().ends;
+        drop(log);
+        assert_eq!(shared.lock().ends, waits);
+        drop(go);
     }
 
     /// A log's file that notes, as it is closed, whether the writer had said before that it is done.

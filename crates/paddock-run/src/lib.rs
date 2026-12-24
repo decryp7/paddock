@@ -10,6 +10,7 @@ pub mod capture;
 mod cli;
 pub mod clock;
 pub mod config;
+mod disk;
 pub mod exit;
 pub mod front;
 mod guard;

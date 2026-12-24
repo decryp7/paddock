@@ -279,9 +279,17 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
         ..asks(&given.argv, &opts)
     };
     let room = Admission::of(Some(h), &asks, &|| stop().is_some());
-    let _mark = begin(h, &name);
+    let mark = begin(h, &name);
     (h.say)(&format!("{name} starts"));
-    run_into(h, req, given, opts, stop, run_log, &room)
+    let over = run_into(h, req, given, opts, stop, run_log, &room);
+    h.log.on_disk(move || drop(mark));
+    if h.log.is_silent() {
+        let root = h.cfg.root.display();
+        (h.say)(&format!(
+            "the disk of {root} does not answer: what happened in this run is not in its troubleshooting log. The command itself is not affected"
+        ));
+    }
+    over
 }
 
 /// What `opts` say of the step `argv` before it starts.
@@ -335,6 +343,10 @@ fn close(
         held_secs: Some(held.as_secs_f64()),
     };
     if let Some(l) = run_log {
+        // One limit for the whole end: it lies beside the record, whose disk was waited for already.
+        if launched.is_some_and(|l| l.silent) {
+            l.let_go();
+        }
         let lost = l.finish(&summary, &end);
         if lost != capture::Lost::default() {
             let why = lost
@@ -358,7 +370,8 @@ fn close(
 /// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at.
 fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) -> std::io::Result<()> {
     room::learn(h, row.as_str(), peak)?;
-    crate::history::History::of(&h.cfg).record(row, secs, h.now())
+    let (history, row, now) = (crate::history::History::of(&h.cfg), row.clone(), h.now());
+    h.on_disk(move || history.record(&row, secs, now))
 }
 
 /// [`step`] with its log open, and its wait behind it.
@@ -808,6 +821,11 @@ mod tests {
     }
 
     fn held_run() -> Held {
+        held_run_in("logs")
+    }
+
+    /// [`held_run`] with its log in the folder `name`.
+    fn held_run_in(name: &str) -> Held {
         let dir = tempfile::tempdir().unwrap();
         let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
         cfg.root = dir.path().to_path_buf();
@@ -821,7 +839,8 @@ mod tests {
             Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
             Arc::new(move |m: &str| kept.lock().unwrap().push(m.into())),
         );
-        let path = dir.path().join("20261223T000000.000Z-sh.log");
+        let path = dir.path().join(name).join("20261223T000000.000Z-sh.log");
+        std::fs::create_dir(dir.path().join(name)).unwrap();
         let (go, wait) = channel();
         let disk = Disk {
             file: std::fs::File::create(&path).unwrap(),
@@ -980,12 +999,36 @@ mod tests {
         // machine's matter. A run that was not let go waits for the disk until that "took nothing".
         let said = said.lock().unwrap().join("\n");
         assert!(
-            said.contains("the run was stopped before the disk had taken it"),
+            said.contains("nobody could wait until the disk had taken it"),
             "{said}"
         );
         paddock_testkit::wait::wait_until("everything it started is gone", || {
             paddock_proc::processes_mentioning(&mark).is_empty()
         });
+    }
+
+    /// The record and the log lie on one disk. When the end has waited for the record in vain, it gives the log a moment and not the whole time
+    /// again.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_was_silent_for_the_record_is_not_waited_for_as_long_again() {
+        let mut held = held_run_in(crate::launch::faults::STALLS);
+        held.h.cfg.record = true;
+        let over = run_into(
+            &held.h,
+            &request(),
+            unshown(&Argv::new(["sh", "-c", "exit 3"])),
+            RunOpts::default(),
+            &|| None,
+            Some(Arc::clone(&held.log)),
+            &Admission::default(),
+        );
+        drop(held.go);
+        crate::launch::faults::ANSWER.store(true, Ordering::SeqCst);
+        assert_eq!(over.end.exit, 3);
+        // Which limit ended the wait for the log says it, not a clock: one that nobody cut short "took nothing for 10 s".
+        let said = held.said.lock().unwrap().join("\n");
+        assert!(said.contains("nobody could wait"), "{said}");
     }
 
     /// The person at the screen has read a line before the log makes its writer wait.

@@ -139,10 +139,11 @@ impl Admission {
 ///
 /// When the history cannot be written; it is as it was then.
 pub fn learn(h: &Session, key: &str, peak: Option<u64>) -> std::io::Result<()> {
-    match peak {
-        Some(bytes) if bytes > 0 => memory(h).add(key, bytes, h.now()),
-        _ => Ok(()),
-    }
+    let Some(bytes) = peak.filter(|bytes| *bytes > 0) else {
+        return Ok(());
+    };
+    let (memory, key, now) = (memory(h), key.to_string(), h.now());
+    h.on_disk(move || memory.add(&key, bytes, now))
 }
 
 fn memory(h: &Session) -> History {
