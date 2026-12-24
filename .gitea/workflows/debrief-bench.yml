@@ -173,6 +173,7 @@ jobs:
             exit 1
           fi
           unset DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR
+          # no launcher: it only sets the variables that the script above printed
           eval "$duckdb_env"
           : "${DUCKDB_LIB_DIR:?fetch-libduckdb.sh did not set DUCKDB_LIB_DIR}"
           echo "DUCKDB_LIB_DIR=$DUCKDB_LIB_DIR" >> "$GITHUB_ENV"
@@ -267,6 +268,7 @@ jobs:
             exit 1
           fi
           unset DUCKDB_LIB_DIR DUCKDB_INCLUDE_DIR
+          # no launcher: it only sets the variables that the script above printed
           eval "$duckdb_env"
           : "${DUCKDB_LIB_DIR:?fetch-libduckdb.sh did not set DUCKDB_LIB_DIR}"
           echo "DUCKDB_LIB_DIR=$DUCKDB_LIB_DIR" >> "$GITHUB_ENV"

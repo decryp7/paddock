@@ -49,7 +49,6 @@ runs:
         # The install itself is ./dev's (the repository root's wrapper, present in every checkout): one install per runner at a time.
         PADDOCK_DEV_SCRIPT: ${{ github.action_path }}/../../../dev
       run: |
-        # before the launcher: it installs the toolchain that the tool is built with
         set -euo pipefail
         command -v rustup >/dev/null || { echo "::error::rustup is not installed on this runner"; exit 1; }
         # One source for the version: the root rust-toolchain.toml (rule 55). A job that names a toolchain (the fuzz jobs' nightly) keeps it.
@@ -73,11 +72,13 @@ runs:
         # installs the pinned one below.
         if [ -f "${PADDOCK_CI_RELEASE_FILE:-/etc/paddock-ci-release}" ] && [ -z "$TARGETS" ]; then
           for name in "$TOOLCHAIN" stable; do
+            # no launcher: the tool is built with the toolchain this step finds or installs
             toolchains=$(rustup toolchain list 2>/dev/null || true)
             if [ "$name" != stable ] && ! grep -q "^${name}-" <<<"$toolchains"; then continue; fi
             # probe-quiet: a toolchain that is not installed answers empty, and an empty answer is not the wanted version (the loop goes on)
             have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}')
             if [ "$TOOLCHAIN" = stable ] || [ "$have" = "$TOOLCHAIN" ]; then
+              # no launcher: as above
               installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true)
               missing=0
               for c in $COMPONENTS; do grep -q "^$c-" <<<"$installed" || missing=1; done
@@ -96,6 +97,7 @@ runs:
         # the lock (CI run 8060: two Windows jobs installed 1.100.0 at once and left cargo-clippy "not applicable"; ER-26). It prints the
         # one ::error:: line with the cause and the next step itself.
         sh "$PADDOCK_DEV_SCRIPT" --install-toolchain "$TOOLCHAIN" "$COMPONENTS" "$TARGETS" || exit 1
+        # no launcher: as above
         rustup default "$TOOLCHAIN"
         settle "$TOOLCHAIN"
         rustc --version

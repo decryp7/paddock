@@ -3,13 +3,10 @@
 //! it signs. Read from the parsed workflows, never by text matching.
 #![allow(clippy::unwrap_used)]
 
-use crate::job_credentials::words_of;
-use crate::workflow_steps::{actions, parse, root, starts_on_a_tag, workflows};
-use paddock_dev::run_settings::{Kind, Settings};
+use crate::launched_commands::{unread_in, unseen_in};
+use crate::workflow_steps::{actions, parse, starts_on_a_tag, workflows};
 use paddock_run::programs::RECORD_VAR;
-use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::collections::BTreeSet;
 use yaml_rust2::Yaml;
 
 /// The one value that switches it on: not on a tag, not in a release that was started by hand, not in a rehearsal of one.
@@ -151,82 +148,20 @@ fn a_switch_beside_a_publishing_secret_is_found() {
     assert_eq!(problems("x.yml", &with(quiet, ON)), Vec::<String>::new());
 }
 
-/// Why a step does not use the launcher: it runs before `./dev` is there.
-const BEFORE: &str = "# before the launcher: ";
-
-/// Programs that start the one named after them.
-const STARTERS: [&str; 4] = ["env", "xvfb-run", "dbus-run-session", "exec"];
-
-/// The programs whose steps go through the launcher: the first four kinds of `[kinds]`, and `npx`, which starts one of them.
-fn needs_launcher(word: &str) -> bool {
-    static SETTINGS: LazyLock<Settings> = LazyLock::new(|| Settings::read(&root()).unwrap());
-    word == "npx" || SETTINGS.kind_of(word).is_some_and(|k| k != Kind::Tool)
-}
-
-/// Whether the words only ask a program for its version: `cargo clippy --version`, not `cargo install x --version 1.2`.
-fn asks_version(words: &[&str]) -> bool {
-    let at = words.iter().position(|w| *w == "--version");
-    at.is_some_and(|n| words.get(n + 1).is_none_or(|next| next.contains('>')))
-}
-
-/// The shell functions a script defines: each name, and whether it runs its command through the launcher.
-fn functions(code: &str) -> BTreeMap<String, bool> {
-    static HEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)(\w+)\(\)\s*\{").unwrap());
-    let mut out = BTreeMap::new();
-    let mut lines = code.lines();
-    while let Some(line) = lines.next() {
-        let Some(head) = HEAD.captures(line) else { continue };
-        let mut body = line.to_string();
-        if !line.trim_end().ends_with('}') {
-            let end = format!("{}}}", &head[1]);
-            body.extend(lines.by_ref().take_while(|l| *l != end));
-        }
-        out.insert(head[2].to_string(), body.contains(" ci step "));
-    }
-    out
-}
-
-/// What of one step no launcher sees, or a reason with nothing in it.
-fn unseen_in(run: &str) -> Vec<String> {
-    if let Some((_, why)) = run.split_once(BEFORE) {
-        let given = !why.lines().next().unwrap_or_default().trim().is_empty();
-        return if given {
-            vec![]
-        } else {
-            vec![format!("`{BEFORE}` without a reason")]
-        };
-    }
-    let code: String = run
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let code = code.replace("\\\n", " ");
-    let functions = functions(&code);
-    let mut out = Vec::new();
-    for words in words_of(&code) {
-        let before = |w: &&str| matches!(*w, "if" | "!" | "then" | "else" | "do" | "{") || (w.contains('=') && !w.starts_with('-'));
-        let command: Vec<&str> = words.iter().map(String::as_str).skip_while(before).collect();
-        let Some(first) = command.first() else { continue };
-        let named = match functions.get(*first) {
-            Some(true) => false,
-            Some(false) => command.iter().any(|w| needs_launcher(w)),
-            None if STARTERS.contains(first) => {
-                !command.windows(2).any(|w| w == ["ci", "step"]) && command.iter().any(|w| needs_launcher(w))
-            }
-            None => needs_launcher(first),
-        };
-        if named && !asks_version(&command) {
-            out.push(format!("`{}` runs without `ci step`", command.join(" ")));
-        }
-    }
-    out
-}
-
 /// Whether the step runs on a tag only, where nothing is recorded.
 fn on_a_tag_only(step: &Yaml) -> bool {
     let when = step["if"].as_str().unwrap_or_default().trim_start_matches("${{").trim();
     when.starts_with("startsWith(github.ref, 'refs/tags/")
+}
+
+/// What of a step no launcher sees, read as its shell's text: its own, else the first of `defaults` that names one, else bash.
+fn unseen_of(step: &Yaml, defaults: [&Yaml; 2]) -> Vec<String> {
+    let run = step["run"].as_str().unwrap_or_default();
+    let of_defaults = || defaults.iter().find_map(|d| d["defaults"]["run"]["shell"].as_str());
+    match step["shell"].as_str().or_else(of_defaults).unwrap_or("bash") {
+        shell if shell.split_whitespace().next() == Some("bash") => unseen_in(run),
+        shell => unread_in(shell, run),
+    }
 }
 
 /// What is wrong with the steps of one workflow: a build command no launcher sees, a job that keeps no record of its steps, and a
@@ -247,11 +182,8 @@ fn unseen(file: &str, text: &str) -> Vec<String> {
         }
         let run = |s: &Yaml| s["run"].as_str().unwrap_or_default().to_string();
         for (n, step) in steps.iter().enumerate().filter(|(_, s)| !on_a_tag_only(s)) {
-            out.extend(
-                unseen_in(&run(step))
-                    .into_iter()
-                    .map(|w| format!("{file} {name}, step {}: {w}", n + 1)),
-            );
+            let found = unseen_of(step, [job, &y]);
+            out.extend(found.into_iter().map(|w| format!("{file} {name}, step {}: {w}", n + 1)));
         }
         let launched = steps.iter().any(|s| [" ci step ", " ci run "].iter().any(|c| run(s).contains(c)));
         let kept = steps
@@ -279,46 +211,17 @@ fn every_build_command_of_a_recorded_job_goes_through_the_launcher() {
     let mut all: Vec<String> = workflows().iter().flat_map(|(file, text)| unseen(file, text)).collect();
     for (name, action) in actions() {
         for step in action["runs"]["steps"].as_vec().into_iter().flatten() {
-            let found = unseen_in(step["run"].as_str().unwrap_or_default());
+            let found = unseen_of(step, [&Yaml::BadValue, &Yaml::BadValue]);
             all.extend(found.into_iter().map(|w| format!("the action {name}: {w}")));
         }
     }
+    let read = workflows().len() + actions().len();
+    println!("read {read} workflows and actions");
     assert!(all.is_empty(), "{} places:\n{}", all.len(), all.join("\n"));
 }
 
 #[test]
-fn the_control_finds_each_command_no_launcher_sees() {
-    let of = |run: &str| unseen_in(run).len();
-    for bare in [
-        "npm ci",
-        "if ! A=1 cargo test 2>&1 | tee x; then",
-        "rustup component add clippy",
-        "dpkg-deb -x a b",
-        "npx ng build",
-        "cargo install x --version 1.2 --locked",
-        "xvfb-run -a cargo nextest run",
-        "env -u A cargo nextest run",
-        "x=$(cargo nextest list)",
-        "cargo \\\n  test",
-        "step() {\n  \"$@\"\n}\nstep cargo test",
-        "listed() { cargo nextest list; }\nlisted",
-        "# before the launcher: \ncargo build",
-    ] {
-        assert_eq!(of(bare), 1, "{bare}");
-    }
-    for fine in [
-        "./dev ci step --name x -- cargo test",
-        "env -u A ../dev ci step --name x -- cargo test",
-        "step() {\n  \"$dev\" ci step --name x -- \"$@\"\n}\nstep cargo test",
-        "# before the launcher: it builds the tool\ncargo build",
-        "cargo clippy --version || { echo \"run rustup component add clippy\"; }",
-        "have=$(cargo mutants --version 2>/dev/null)",
-        "command -v cargo",
-        "node x.mjs",
-        "./dev ci run crates fmt",
-    ] {
-        assert_eq!(of(fine), 0, "{fine}");
-    }
+fn the_control_finds_a_job_without_the_switch_or_the_record() {
     let job = |head: &str, tail: &str| {
         let steps = format!("jobs:\n  a:\n    steps:\n      - run: ./dev ci step --name x -- cargo test\n{tail}");
         unseen("x.yml", &format!("on:\n  schedule:\n    - cron: '1 1 * * *'\n{head}{steps}")).len()
@@ -333,4 +236,38 @@ fn the_control_finds_each_command_no_launcher_sees() {
     assert_eq!(unseen("x.yml", &tag.replace("tags: ['v*']", "branches: [main]")).len(), 1);
     let only = "on:\n  schedule:\n    - cron: '1 1 * * *'\njobs:\n  a:\n    steps:\n      - if: startsWith(github.ref, 'refs/tags/v')\n        run: cargo test\n";
     assert_eq!(unseen("x.yml", only).len(), 0);
+}
+
+/// The workflows a rehearsal calls that are not told so: they would record where a tag does not.
+fn not_told(rehearsal: &Yaml, called: impl Fn(&str) -> Yaml) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, job) in rehearsal["jobs"].as_hash().unwrap() {
+        let name = name.as_str().unwrap();
+        let Some(file) = job["uses"].as_str().map(|u| u.rsplit('/').next().unwrap()) else {
+            continue;
+        };
+        if called(file)["on"]["workflow_call"]["inputs"]["rehearsal"]["type"].as_str() != Some("boolean") {
+            out.push(format!("{file} declares no input `rehearsal` ({name})"));
+        }
+        if job["with"]["rehearsal"].as_bool() != Some(true) {
+            out.push(format!("{name} calls {file} without `rehearsal: true`"));
+        }
+    }
+    out
+}
+
+#[test]
+fn each_workflow_a_rehearsal_calls_knows_it_is_one() {
+    let all = workflows();
+    let read = |file: &str| parse(&all.iter().find(|(f, _)| f == file).unwrap().1);
+    let rehearsal = read("tag-rehearsal.yml");
+    let calls = rehearsal["jobs"]
+        .as_hash()
+        .unwrap()
+        .values()
+        .filter(|j| !j["uses"].is_badvalue())
+        .count();
+    assert!(calls >= 5, "the scan found only {calls} called workflows: it is broken");
+    assert_eq!(not_told(&rehearsal, read), Vec::<String>::new());
+    assert_eq!(not_told(&rehearsal, |_| parse("on:\n  workflow_call:\n")).len(), calls);
 }

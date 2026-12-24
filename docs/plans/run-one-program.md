@@ -185,7 +185,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 
 **Three proofs that it looked:** (1) at least 90 % of the looks due, at most 5 % not measured, none missing for a step over 10 s. (2) T5 has a control that must end a program. (3) The 4,355 recorded silences, numbers only, go through the judge on a fake clock before part 8 starts: 0 ended at 30 and 15 minutes, 17 at 5.
 
-**The remaining CI steps (part 11, built):** one trial job per system ran first, because of quoting on Windows (run 11948: twelve commands, each with and without a record, no difference). A step before `./dev` exists says `# before the launcher: <why>`. No new check: the test `every_build_command_of_a_recorded_job_goes_through_the_launcher` (`tools/paddock-dev/tests/it/ci_step_switch.rs`) reads every workflow and shared action and names each step that starts a program of `[kinds]` without the launcher, and each recorded job without the step `job-record`. It lets through what is never recorded: a release, a step for a tag, a job that signs or publishes. The build of `./dev` itself records its files (`--made`, `dev-tool.yml`). A rehearsal records nothing, as a release.
+**The remaining CI steps (part 11, built):** one trial job per system ran first, because of quoting on Windows (run 11948: twelve commands, each with and without a record, no difference). A command that runs before `./dev` exists, or that the test cannot read, has `# no launcher: <why>` right above it; that excuses this one command. No new check: the test `every_build_command_of_a_recorded_job_goes_through_the_launcher` (`tools/paddock-dev/tests/it/ci_step_switch.rs`) reads every workflow and shared action and names each program of `[kinds]` that no `ci step` stands before, whatever else does (`launched_commands.rs`; what it cannot read is `not measured` and red), and each recorded job without the step `job-record`. It lets through what is never recorded: a release, a step for a tag, a job that signs or publishes. The build of `./dev` itself records its files (`--made`, `dev-tool.yml`). A rehearsal records nothing, as a release.
 
 **Trials,** on throwaway refs `trial/run-<name>` (the head plus one commit, one ref per run), which go on the user's delete list:
 
@@ -347,7 +347,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 | G: watcher; `./dev`'s program tried as the wrapper | in part 10, first hour; it is the first choice now |
 | M3 with another reviewer | in part 13 |
 | 3: one switch, empty for release and secret jobs, test with control | done; new workflows in part 11 |
-| 3: `# before the launcher: <why>` | built in part 11 |
+| 3: `# no launcher: <why>` | built in part 11 |
 | 4: sample repository | in part 4 for `ci step` and `runs why`: `tools/paddock-dev/tests/fixtures/sample-repo`. The program of a few lines from the crate alone is `src/bin/run.rs`, tested by the crates job. Parts 5 and 6 add the wait and the front |
 | 4: other fixed limits | in part 8 |
 | 4: five named losses | stay, named: short steps show only the server's time; no week of real use; macOS spin only named; publish jobs and ready-made actions unrecorded. Typed commands are no loss any more |

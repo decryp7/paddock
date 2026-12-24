@@ -1,0 +1,425 @@
+//! Which commands of a CI step start a listed program without the launcher (`ci step ... -- <command>`). Read from the parse tree of
+//! tree-sitter-bash, and turned round on purpose: a listed program at any word of a command is a finding whatever stands before it
+//! (`timeout 60 cargo test`), unless the launcher does, or the command is known to start nothing ([`STARTS_NOTHING`]). What cannot be read
+//! (a program named by a variable, text a shell reads from elsewhere, a script that does not parse) is `not measured`: a finding too.
+//!
+//! Not seen: what a script of the repository starts, and a command in the quoted text that an unknown program gets as one argument.
+#![allow(clippy::unwrap_used)]
+
+use crate::workflow_steps::root;
+use paddock_dev::run_settings::{Kind, Settings};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+use tree_sitter::{Node, Parser};
+
+/// Why the command right below it is right as it is: it runs before `./dev` is there, or it is one that cannot be read here.
+const REASON: &str = "# no launcher:";
+
+/// Commands that start no program they are given the name of. A command that is not here counts as one that does.
+const STARTS_NOTHING: [&str; 17] = [
+    "[",
+    "cache-report.sh",
+    "cat",
+    "cp",
+    "echo",
+    "export",
+    "grep",
+    "hash",
+    "local",
+    "ls",
+    "mkdir",
+    "printf",
+    "read",
+    "rm",
+    "test",
+    "type",
+    "which",
+];
+
+/// Shells: the text after `-c` is a script, and one from standard input cannot be read here.
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
+/// The variable job-isolation puts the job's own `./dev` in.
+const PINNED: &str = "PADDOCK_DEV";
+
+/// The listed programs: the first four kinds of `[kinds]` in docs/runs.toml, `npx`, which starts one of them, and cargo's other tools.
+fn is_listed(name: &str) -> bool {
+    static SETTINGS: LazyLock<Settings> = LazyLock::new(|| Settings::read(&root()).unwrap());
+    match SETTINGS.kind_of(name) {
+        Some(kind) => kind != Kind::Tool || name == "npx",
+        None => name.starts_with("cargo-"),
+    }
+}
+
+/// The program a word names: its file name, without Windows' endings.
+fn program(word: &str) -> &str {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.trim_end_matches('}');
+    [".cmd", ".exe", ".ps1"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)
+}
+
+/// One command of a script.
+struct Command {
+    /// Its words without quotes; the first is the program.
+    words: Vec<String>,
+    /// Where it starts: line and column.
+    at: (usize, usize),
+    /// The shell function it stands in.
+    function: Option<String>,
+}
+
+/// One script, read.
+#[derive(Default)]
+struct Script {
+    commands: Vec<Command>,
+    /// The words given to a variable, by its name: one list for each place that gives it some.
+    values: BTreeMap<String, Vec<Vec<String>>>,
+    functions: BTreeSet<String>,
+    /// Each comment line, by its line.
+    comments: BTreeMap<usize, String>,
+    unread: bool,
+}
+
+/// The text of a node without quotes and escapes.
+fn plain(n: Node, src: &str) -> String {
+    src[n.byte_range()].replace(['"', '\'', '\\'], "")
+}
+
+impl Script {
+    fn read(run: &str) -> Script {
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_bash::LANGUAGE.into()).unwrap();
+        let src = without_expressions(run);
+        let tree = parser.parse(&src, None).unwrap();
+        let mut out = Script {
+            unread: tree.root_node().has_error(),
+            ..Script::default()
+        };
+        out.visit(tree.root_node(), &src, None);
+        out
+    }
+
+    fn visit(&mut self, n: Node, src: &str, function: Option<&str>) {
+        let line = n.start_position().row;
+        let mut own = None;
+        match n.kind() {
+            "command" => {
+                let mut c = n.walk();
+                let name = n.child_by_field_name("name").map(|w| plain(w, src));
+                let arguments = n.children_by_field_name("argument", &mut c);
+                // A script in quotes keeps the quotes inside it.
+                let script = |w: Node| match w.kind() {
+                    "raw_string" => src[w.byte_range()].trim_matches('\'').to_string(),
+                    "string" => src[w.byte_range()].trim_matches('"').replace("\\\"", "\""),
+                    _ => plain(w, src),
+                };
+                self.commands.push(Command {
+                    words: name.into_iter().chain(arguments.map(script)).collect(),
+                    at: (line, n.start_position().column),
+                    function: function.map(str::to_string),
+                });
+            }
+            "function_definition" => own = n.child_by_field_name("name").map(|w| plain(w, src)),
+            "variable_assignment" => {
+                if let (Some(k), Some(v)) = (n.child_by_field_name("name"), n.child_by_field_name("value")) {
+                    let mut c = v.walk();
+                    let words = match v.kind() {
+                        "array" => v.named_children(&mut c).map(|w| plain(w, src)).collect(),
+                        _ if src[v.byte_range()].contains(['$', '`']) => vec![plain(v, src)],
+                        _ => plain(v, src).split_whitespace().map(str::to_string).collect(),
+                    };
+                    self.values.entry(plain(k, src)).or_default().push(words);
+                }
+            }
+            "comment" => {
+                self.comments.insert(line, src[n.byte_range()].to_string());
+            }
+            _ => {}
+        }
+        self.functions.extend(own.clone());
+        let mut c = n.walk();
+        for child in n.children(&mut c) {
+            self.visit(child, src, own.as_deref().or(function));
+        }
+    }
+
+    /// The words a word may stand for: itself, or each list its variable is given in this script. `None`: it cannot be read.
+    fn meanings(&self, word: &str) -> Option<Vec<Vec<String>>> {
+        self.meanings_below(word, 4)
+    }
+
+    /// As [`Script::meanings`], through at most `depth` variables that name each other.
+    fn meanings_below(&self, word: &str, depth: usize) -> Option<Vec<Vec<String>>> {
+        // `$root/dev` and `${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}` are read: the file name is plain text.
+        if !program(word).contains(['$', '`', '(', '{']) {
+            return Some(vec![vec![word.to_string()]]);
+        }
+        let name = word.strip_prefix('$')?.trim_start_matches('{').trim_end_matches('}');
+        let name = name.trim_end_matches("[@]");
+        if name == PINNED {
+            return Some(vec![vec!["./dev".to_string()]]);
+        }
+        let mut out = Vec::new();
+        for words in self.values.get(name)? {
+            let Some((first, rest)) = words.split_first() else {
+                out.push(Vec::new());
+                continue;
+            };
+            let known = self.meanings_below(first, depth.checked_sub(1)?)?;
+            out.extend(known.into_iter().map(|m| [m, rest.to_vec()].concat()));
+        }
+        Some(out)
+    }
+
+    /// Where a command calls the tool: `./dev`, `bash dev`, or a variable that holds it.
+    fn dev_call(&self, words: &[String]) -> Option<usize> {
+        let all_dev = |w: &String| {
+            self.meanings(w)
+                .is_some_and(|all| all.iter().all(|m| m.last().is_some_and(|l| program(l) == "dev")))
+        };
+        let is_path = |n: usize| words[n].contains(['/', '$']) || (n > 0 && SHELLS.contains(&program(&words[n - 1])));
+        (0..words.len()).find(|n| is_path(*n) && all_dev(&words[*n]))
+    }
+
+    /// What a command starts besides the launcher and what the launcher starts: the words before a call of the tool, and those that a
+    /// command of the tool other than `ci step` is given after `--`.
+    fn outside<'a>(&self, words: &'a [String]) -> [&'a [String]; 2] {
+        let Some(at) = self.dev_call(words) else { return [words, &[]] };
+        let shell = at > 0 && SHELLS.contains(&program(&words[at - 1]));
+        let before = &words[..at - usize::from(shell)];
+        let own = &words[at + 1..];
+        let given = own.iter().position(|w| w == "--").map_or(own.len(), |n| n + 1);
+        match own {
+            [a, b, ..] if a == "ci" && b == "step" => [before, &[]],
+            _ => [before, &own[given..]],
+        }
+    }
+
+    /// Whether a function hands its arguments to the launcher, and to nothing else.
+    fn forwards(&self, function: &str) -> bool {
+        let given = |w: &String| w == "$@";
+        let of = |c: &&Command| c.function.as_deref() == Some(function) && c.words.iter().any(given);
+        let mut handed = self.commands.iter().filter(of).peekable();
+        handed.peek().is_some() && handed.all(|c| !self.outside(&c.words).concat().iter().any(given))
+    }
+
+    /// What is wrong with one command, its first word read.
+    fn judge(&self, c: &Command) -> Option<String> {
+        let not_read = || {
+            Some(format!(
+                "not measured: `{}` starts a program that cannot be read",
+                c.words.join(" ")
+            ))
+        };
+        let (first, rest) = c.words.split_first()?;
+        // `"$@"` in a function: its calls are judged.
+        if first == "$@" && c.function.is_some() {
+            return None;
+        }
+        let Some(all) = self.meanings(first) else { return not_read() };
+        all.into_iter().find_map(|m| {
+            let words = [m, rest.to_vec()].concat();
+            self.outside(&words).into_iter().find_map(|w| self.judge_words(w))
+        })
+    }
+
+    /// What is wrong with words that no launcher stands before.
+    fn judge_words(&self, words: &[String]) -> Option<String> {
+        let first = words.first()?;
+        let text = words.join(" ");
+        let shell = words.iter().position(|w| SHELLS.contains(&program(w)));
+        let script = |n: usize| words.get(n + 1).and_then(|w| self.meanings(w)).unwrap_or_default().concat();
+        let harmless = |w: &String| STARTS_NOTHING.contains(&program(w));
+        if harmless(first) || matches!(words, [c, v, ..] if c == "command" && ["-v", "-V"].contains(&v.as_str())) {
+            return None;
+        }
+        if shell == Some(0) && script(0).first().is_some_and(harmless) {
+            return None;
+        }
+        if self.functions.contains(first) && self.forwards(first) {
+            return None;
+        }
+        if let Some(n) = words.iter().position(|w| is_listed(program(w))) {
+            // It only asks for the version: `cargo clippy --version`, not `cargo install x --version 1.2` or `cargo run -- --version`.
+            let asks = words.last().is_some_and(|w| ["--version", "-vV", "-V"].contains(&w.as_str()));
+            let only = asks && n + 1 < words.len() && !words.iter().any(|w| w == "--");
+            return (!only).then(|| format!("`{text}` runs without `ci step`"));
+        }
+        let inner = match (first.as_str(), shell) {
+            ("eval", _) => words[1..].join(" "),
+            ("trap", _) => words.get(1).cloned().unwrap_or_default(),
+            (_, Some(n)) => {
+                let options = words[n + 1..].iter().take_while(|w| w.starts_with(['-', '+'])).count();
+                let short = |c: char| words[n + 1..][..options].iter().any(|w| !w.starts_with("--") && w.contains(c));
+                match words.get(n + 1 + options) {
+                    Some(text) if short('c') => text.clone(),
+                    Some(_) if !short('s') => return None,
+                    _ => return Some(format!("not measured: `{text}` reads its script from standard input")),
+                }
+            }
+            _ => return None,
+        };
+        let below = unseen_in(&inner);
+        (!below.is_empty()).then(|| format!("in `{text}`: {}", below.join("; ")))
+    }
+}
+
+/// `${{ ... }}` as a variable, so that a program it names is one that cannot be read.
+fn without_expressions(run: &str) -> String {
+    let mut out = String::new();
+    let mut rest = run;
+    while let Some((before, after)) = rest.split_once("${{") {
+        out.push_str(before);
+        out.push_str("${EXPRESSION}");
+        rest = after.split_once("}}").map_or("", |(_, rest)| rest);
+    }
+    out + rest
+}
+
+/// What of a script for another shell (cmd, PowerShell) cannot be told: no parser reads it here, so a listed program at any word is one.
+pub fn unread_in(shell: &str, run: &str) -> Vec<String> {
+    let words = run.split(|c: char| c.is_whitespace() || "()&|;\"'`".contains(c));
+    let named: BTreeSet<&str> = words.map(program).filter(|w| is_listed(w)).collect();
+    let line = |w: &str| format!("not measured: a script for `{shell}` names `{w}`");
+    named.into_iter().map(line).collect()
+}
+
+/// What of one step no launcher sees, and what of it cannot be read.
+pub fn unseen_in(run: &str) -> Vec<String> {
+    let script = Script::read(run);
+    let mut out = Vec::new();
+    if script.unread {
+        out.push("not measured: the script cannot be parsed".to_string());
+    }
+    // The reasons, by the line of the command each stands above; it excuses the first finding of that line.
+    let mut reasons: BTreeMap<usize, bool> = BTreeMap::new();
+    for (line, text) in &script.comments {
+        let Some(why) = text.strip_prefix(REASON) else { continue };
+        if why.trim().is_empty() {
+            out.push(format!("`{REASON}` without a reason"));
+            continue;
+        }
+        let below = (line + 1..).find(|l| !script.comments.contains_key(l)).unwrap();
+        reasons.insert(below, false);
+    }
+    let mut commands: Vec<&Command> = script.commands.iter().collect();
+    commands.sort_by_key(|c| c.at);
+    for c in commands {
+        let Some(found) = script.judge(c) else { continue };
+        match reasons.get_mut(&c.at.0) {
+            Some(used @ false) => *used = true,
+            _ => out.push(found),
+        }
+    }
+    let idle = reasons.iter().filter(|(_, used)| !**used);
+    out.extend(idle.map(|(l, _)| format!("the reason above line {} excuses nothing", l + 1)));
+    out
+}
+
+#[test]
+fn a_listed_program_is_found_whatever_stands_before_it() {
+    for bare in [
+        "npm ci",
+        "if ! A=1 cargo test 2>&1 | tee x; then :; fi",
+        "rustup component add clippy",
+        "dpkg-deb -x a b",
+        "npx ng build",
+        "cargo install x --version 1.2 --locked",
+        "cargo \\\n  test",
+        "~/.cargo/bin/cargo.exe test",
+        "xvfb-run -a cargo nextest run",
+        "env -u A cargo nextest run",
+        "timeout 600 cargo bench",
+        "time cargo bench",
+        "nice -n 10 cargo bench",
+        "command cargo bench",
+        "sudo -E cargo bench",
+        "coproc cargo bench",
+        "some-new-wrapper --x cargo bench",
+        "RUSTFLAGS=\"-C debuginfo=0 -D warnings\" cargo bench",
+        "while ! cargo test; do sleep 1; done",
+        "until cargo test; do sleep 1; done",
+        "if a; then b; elif cargo test; then c; fi",
+        "x=$(cargo nextest list)",
+        "echo \"$(cargo nextest list)\"",
+        "bash -c \"cargo test\"",
+        "bash -ec 'cd x && cargo test'",
+        "eval \"cargo test\"",
+        "cargo-fuzz build",
+        "\"cargo\" test",
+        "CARGO=cargo\n$CARGO test",
+        "step() {\n  \"$@\"\n}\nstep cargo test",
+        "listed() { cargo nextest list; }\nlisted",
+        "step() { ./dev ci step --name x -- \"$@\"; \"$@\"; }\nstep cargo test",
+        "cargo test && ./dev ci step --name x -- cargo test",
+        "./dev run x -- cargo test",
+        "trap 'cargo test' EXIT",
+        "cargo run -- --version",
+        "run=(nice cargo)\n\"${run[@]}\" test",
+        "timeout 9 cargo x ./dev ci step --name x -- cargo test",
+        "other ci step --name x -- cargo test",
+        "# no launcher: it builds the tool\ncargo build\ncargo test",
+        "# no launcher: it builds the tool\ncargo build; cargo test",
+    ] {
+        let found = unseen_in(bare);
+        assert!(found.len() == 1 && !found[0].contains("not measured"), "{bare}: {found:?}");
+    }
+}
+
+#[test]
+fn a_command_that_the_launcher_starts_or_that_starts_nothing_is_fine() {
+    for fine in [
+        "./dev ci step --name x -- cargo test",
+        "env -u A ../dev ci step --name x -- xvfb-run -a cargo test",
+        "\"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev\" ci step --name x -- cargo test",
+        "dev=\"$GITHUB_WORKSPACE/dev\"\n\"$dev\" ci step --name x -- bash -c 'cargo test'",
+        "step() {\n  \"$dev\" ci step --name x -- \"$@\"\n}\ndev=./dev\nstep cargo test",
+        "# no launcher: it builds the tool\ncargo build",
+        "cargo clippy --version || { echo \"run rustup component add clippy\"; }",
+        "have=$(cargo mutants --version 2>/dev/null)",
+        "command -v cargo",
+        "echo cargo test",
+        "node x.mjs",
+        "./dev ci run crates fmt",
+        "../../dev audit npm",
+        "bash dev ci isolation path npm",
+        "if a; then D=(\"$PADDOCK_DEV\"); else D=(bash \"$x/dev\"); fi\n\"${D[@]}\" ci slot npm",
+        "r=\"$x/cache-report.sh\"\nbash \"$r\" line npm",
+        "bash x.sh a",
+        "bash -c 'echo done'",
+    ] {
+        assert_eq!(unseen_in(fine), Vec::<String>::new(), "{fine}");
+    }
+}
+
+#[test]
+fn what_cannot_be_read_is_not_measured_and_a_finding() {
+    for unread in [
+        "$TOOL test",
+        "\"$(which x)\" test",
+        "${{ inputs.prepare }}",
+        "bash -c \"$SCRIPT\"",
+        "bash <<EOF\ncargo test\nEOF",
+        "bash <<< \"cargo test\"",
+        "echo \"cargo test\" | bash",
+        "curl x | sh -s -- a",
+        "x() { \"$1\" test; }",
+        "A=$A\n$A test",
+        "if cargo",
+    ] {
+        let found = unseen_in(unread);
+        assert!(found.iter().any(|f| f.contains("not measured")), "{unread}: {found:?}");
+    }
+}
+
+#[test]
+fn a_script_for_another_shell_that_names_a_program_is_not_measured() {
+    assert_eq!(unread_in("cmd", "whoami\necho npm_config_audit=false>>x").len(), 0);
+    assert_eq!(unread_in("pwsh", "& C:\\x\\cargo.exe test").len(), 1);
+}
+
+#[test]
+fn a_reason_needs_words_and_a_command_below_it() {
+    assert_eq!(unseen_in("# no launcher:\ncargo build").len(), 2);
+    assert_eq!(unseen_in("# no launcher: it builds the tool\necho x").len(), 1);
+}
