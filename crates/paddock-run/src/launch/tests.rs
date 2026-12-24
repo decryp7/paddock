@@ -1402,11 +1402,11 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
     }
 }
 
-/// A step that fails beside a helper program of the register (the compile cache server, here a stand-in under its name) leaves the helper
-/// running: the launcher ends what the step left behind, and the helper is not that.
+/// A step that ends beside a helper program of the register (the compile cache server, here a stand-in under its name) leaves the helper
+/// running: the launcher ends what the step left behind, and the helper is not that. `stop`: the step is stopped from outside (its
+/// leader, a client of the helper, is ended by the signal) and not left to fail by itself.
 #[cfg(unix)]
-#[test]
-fn a_failed_step_leaves_the_helper_in_its_group_running() {
+fn a_step_ends_beside_a_helper(stop: bool) {
     use paddock_testkit::{Actions, Scratch, Spawn, StandIn};
     let scratch = Scratch::new();
     let bin = scratch.work().join("bin");
@@ -1416,12 +1416,14 @@ fn a_failed_step_leaves_the_helper_in_its_group_running() {
         .answers(Actions::new().sleeps(paddock_testkit::stand_in::MAX_SLEEP))
         .install()
         .expect("the helper stand-in");
+    let mut actions = Actions::new().spawns(&Spawn::new("sccache").pid_file(&pid_file));
+    actions = if stop {
+        actions.sleeps(paddock_testkit::stand_in::MAX_SLEEP)
+    } else {
+        actions.exit(3)
+    };
     let leader = StandIn::new(&bin, "leader")
-        .answers(
-            Actions::new()
-                .spawns(&Spawn::new("sccache").pid_file(&pid_file))
-                .exit(3),
-        )
+        .answers(actions)
         .install()
         .expect("the leader stand-in");
     let step = Step::new(
@@ -1430,10 +1432,23 @@ fn a_failed_step_leaves_the_helper_in_its_group_running() {
         title("build"),
         Work::Test,
     );
-    let ended = run(step, None, &mut || None).unwrap_or_else(|e| match e {
+    // The launcher asks while the command runs: the first question, once the helper runs, is the moment to stop it.
+    let mut due = stop;
+    let mut asked = || {
+        if due && pid_file.is_file() {
+            due = false;
+            return Some(15);
+        }
+        None
+    };
+    let ended = run(step, None, &mut asked).unwrap_or_else(|e| match e {
         NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
     });
-    assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
+    if stop {
+        assert_eq!(ended.by, By::Stop(15));
+    } else {
+        assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
+    }
     let helper = read_pid_file(&pid_file, "the helper").expect_running("the helper");
     // conformance: ordered — `run` has returned: what it ends is ended, and a spared helper cannot end by itself
     assert!(
@@ -1442,4 +1457,16 @@ fn a_failed_step_leaves_the_helper_in_its_group_running() {
     );
     let _none = paddock_proc::helper::use_register(&[]);
     kill_tree(helper);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_step_leaves_the_helper_in_its_group_running() {
+    a_step_ends_beside_a_helper(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_step_ends_its_client_and_leaves_the_helper_running() {
+    a_step_ends_beside_a_helper(true);
 }

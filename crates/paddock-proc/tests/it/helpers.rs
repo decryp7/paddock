@@ -342,28 +342,192 @@ fn a_stuck_client_beside_a_busy_server_is_still_found() {
     );
 }
 
-/// Where the real server runs: not in the group of its starter, so a group signal cannot reach it (test 10).
+/// Where the real server runs: not in the group of its starter, so a group signal cannot reach it (test 10). The server is found by the
+/// port only this test's server was given (it is in its environment), never by its name: the machine's own server is not taken for it,
+/// and when it cannot be found the test says so.
 #[cfg(unix)]
 #[test]
 fn the_real_server_leaves_the_group_of_its_starter() {
     let server = server_or_not_measured!();
     let ours = paddock_proc::own::group_of(std::process::id());
+    let port = server.port.to_string();
     let found = paddock_testkit::wait::poll_for(paddock_testkit::wait::HANG_GUARD, || {
-        paddock_proc::snapshot().keys().copied().find_map(|pid| {
-            let id = ProcessId::of(pid)?;
-            let cmd = paddock_proc::helper::read(id)?;
-            // The server of this test: the pinned program with no arguments, in the group we did not start.
-            let ours_not = matches!(
-                paddock_proc::helper::role(&cmd),
-                paddock_proc::helper::Role::Helper(_)
-            ) && paddock_proc::program_name(id).as_deref()
-                == server.bin.file_name().and_then(|n| n.to_str())
-                && paddock_proc::own::group_of(pid) != ours;
-            ours_not.then_some(id)
-        })
+        paddock_proc::own::look(Some(("SCCACHE_SERVER_PORT", port.as_str())), &[])
+            .into_iter()
+            .find(|row| {
+                row.carries
+                    && !row.zombie
+                    && matches!(
+                        paddock_proc::helper::os_role(row.id),
+                        paddock_proc::helper::Role::Helper(_)
+                    )
+            })
     });
-    assert!(
-        found.is_some(),
-        "no cache server runs outside this test's group"
+    let Some(row) = found else {
+        paddock_testkit::not_measured!(
+            "the test's own cache server could not be found by its port",
+            "the system does not give the environment of the server (a program of the system hides it), so its group cannot be judged"
+        )
+    };
+    assert_ne!(
+        row.group, ours,
+        "the server stayed in the group of its starter, where a group signal reaches it"
     );
+}
+
+/// A helper stand-in started by this test, as a program of its own: what a caller finds when a tree it names has a helper for a root.
+fn lone_helper() -> (Scratch, Child, ProcessId) {
+    let scratch = Scratch::new();
+    let bin = scratch.work().join("bin");
+    std::fs::create_dir_all(&bin).expect("the stand-in folder");
+    let program = install(&bin, "sccache", None, true);
+    let child = command(&program).spawn().expect("the helper starts");
+    // conformance: recorded-pid — a child of this test that sleeps until the test ends it: its pid cannot be handed on
+    let id = ProcessId::of(child.id()).expect("the helper runs");
+    (scratch, child, id)
+}
+
+#[test]
+fn a_tree_whose_root_is_a_helper_is_not_ended() {
+    let (_scratch, _child, id) = lone_helper();
+    let ended = kill_tree(id);
+    assert_eq!(
+        ended,
+        vec![(id, paddock_proc::Ending::Spared)],
+        "a helper that is the root of a tree was not spared"
+    );
+    // conformance: ordered — kill_tree has returned and a spared helper cannot end by itself
+    assert!(id.confirmed_running(), "the helper was ended as a root");
+    end_on_purpose(id);
+}
+
+#[test]
+fn control_a_root_that_is_not_a_helper_is_ended() {
+    let (_scratch, _child, id) = lone_helper();
+    {
+        let _none = use_register(&[]);
+        kill_tree(id);
+    }
+    wait_until("the root ends", || id.has_ended());
+}
+
+/// A scope that ends finds what its marker names: a helper started below its child carries the marker too, and is not ended with it.
+#[test]
+fn a_scope_that_ends_leaves_a_helper_that_carries_its_marker() {
+    let scratch = Scratch::new();
+    let bin = scratch.work().join("bin");
+    std::fs::create_dir_all(&bin).expect("the stand-in folder");
+    let pid_file = scratch.work().join("helper.pid");
+    install(&bin, "sccache", None, true);
+    let leader = install(
+        &bin,
+        "leader",
+        Some(Spawn::new("sccache").pid_file(&pid_file)),
+        true,
+    );
+    let folder = Scratch::new();
+    let scope = paddock_proc::scope::Scope::new("helper", folder.work().as_path()).expect("scope");
+    let held = scope.start(command(&leader)).expect("the leader starts");
+    let helper = pid_from(&pid_file);
+    let summary = scope.finish();
+    drop(held);
+    assert!(
+        summary.reports.iter().all(|r| r.id != Some(helper)),
+        "the scope reported the helper as one of its members: {summary:?}"
+    );
+    // conformance: ordered — finish has returned: what it ends is ended, and a spared helper cannot end by itself
+    assert!(helper.confirmed_running(), "the scope ended the helper");
+    end_on_purpose(helper);
+}
+
+/// How a supervised child holding a helper is ended: the child itself, then the rest of its tree (a job on Windows, a guarded group
+/// elsewhere).
+#[derive(Clone, Copy)]
+enum Way {
+    Kill,
+    Drop,
+}
+
+/// A supervised leader that starts a helper stand-in, ended by `way`: the helper runs on, the leader does not.
+fn supervised_with_a_helper(way: Way) {
+    let scratch = Scratch::new();
+    let bin = scratch.work().join("bin");
+    std::fs::create_dir_all(&bin).expect("the stand-in folder");
+    let pid_file = scratch.work().join("helper.pid");
+    install(&bin, "sccache", None, true);
+    let leader = install(
+        &bin,
+        "leader",
+        Some(Spawn::new("sccache").pid_file(&pid_file)),
+        true,
+    );
+    let mut supervised =
+        paddock_proc::Supervised::spawn(command(&leader)).expect("the leader starts");
+    let leader_id = supervised.process().expect("the leader runs");
+    let helper = pid_from(&pid_file);
+    match way {
+        Way::Kill => supervised.kill(),
+        Way::Drop => drop(supervised),
+    }
+    wait_until("the leader ends", || leader_id.has_ended());
+    // conformance: ordered — the ending is complete: the leader is gone, and a spared helper cannot end by itself
+    assert!(
+        helper.confirmed_running(),
+        "a supervised child's ending ended the helper in its tree"
+    );
+    end_on_purpose(helper);
+}
+
+#[test]
+fn killing_a_supervised_child_leaves_the_helper_in_its_tree() {
+    supervised_with_a_helper(Way::Kill);
+}
+
+#[test]
+fn dropping_a_supervised_child_leaves_the_helper_in_its_tree() {
+    supervised_with_a_helper(Way::Drop);
+}
+
+#[test]
+fn what_a_child_left_behind_never_names_a_helper() {
+    let scratch = Scratch::new();
+    let bin = scratch.work().join("bin");
+    std::fs::create_dir_all(&bin).expect("the stand-in folder");
+    let pid_file = scratch.work().join("helper.pid");
+    install(&bin, "sccache", None, true);
+    let leader = install(
+        &bin,
+        "leader",
+        Some(Spawn::new("sccache").pid_file(&pid_file)),
+        false,
+    );
+    let mut supervised =
+        paddock_proc::Supervised::spawn(command(&leader)).expect("the leader starts");
+    let helper = pid_from(&pid_file);
+    assert!(supervised.wait().is_some(), "the leader did not end");
+    let left = supervised.left_behind();
+    assert!(
+        !left.contains(&helper),
+        "the helper is named as left behind, and so would be ended: {left:?}"
+    );
+    // The control: with the entry removed it is what the child left.
+    {
+        let _none = use_register(&[]);
+        assert!(supervised.left_behind().contains(&helper));
+    }
+    drop(supervised);
+    end_on_purpose(helper);
+}
+
+#[test]
+fn ending_one_process_or_asking_one_to_stop_spares_a_helper() {
+    let (_scratch, _child, id) = lone_helper();
+    assert_eq!(paddock_proc::end(id), paddock_proc::Ending::Spared);
+    assert_eq!(paddock_proc::ask_outcome(id), paddock_proc::Ending::Spared);
+    // conformance: ordered — both calls have returned and a spared helper cannot end by itself
+    assert!(
+        id.confirmed_running(),
+        "a helper was ended or asked to stop"
+    );
+    end_on_purpose(id);
 }

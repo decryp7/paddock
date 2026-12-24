@@ -296,7 +296,6 @@ fn a_hang_panics_with_its_message_and_the_try_form_returns_it() {
 
 /// What the reaper ends at the end of a test is what the test started: a helper program of the register (the compile cache server, here a
 /// stand-in under its name) that a test's program started in its group is not that, and stays.
-#[cfg(unix)]
 #[test]
 fn the_reaper_leaves_a_helper_program_of_the_register_running() {
     use paddock_testkit::{Actions, Spawn, StandIn};
