@@ -8,6 +8,7 @@ Conventional Commits; one semver tag for the whole repo.
 
 - On macOS and Linux the front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` now becomes the tool: the same process, so its terminal, its signals, `nohup`, job control and its exit status are as without the front. On Windows it waits for the tool in the same console and leaves a Ctrl-C to it.
 - The record is made beside the tool, by a small process of its own (a thread on Windows): a crash there, a full disk or one that does not answer costs the record and nothing else. A command that is not on record leaves a line in the troubleshooting log.
+- A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.
 - Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
 - A step whose record stalls or fails once the command runs is no longer held or ended by it.
 - One place decides who waits for room (`room::Admission`), for `run` and for CI steps. Whatever it decides is handed on, so what a landing's step or a second step of a job starts does not wait again.

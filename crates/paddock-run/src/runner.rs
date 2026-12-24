@@ -100,8 +100,8 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    // It belongs to a step that has waited, or that did not have to.
-    let room = Admission::of(None, &asks(args, &opts), &|| false);
+    // To be part of a step says nothing about the wait: the step hands that on by itself, and one that needed none leaves it to what it starts.
+    let room = Admission::of(Some(h), &asks(args, &opts), &|| stop().is_some());
     let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), &room);
     close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
     let code = ended.code();

@@ -579,6 +579,25 @@ fn a_tool_with_a_pipe_as_its_input_can_ask_at_the_terminal() {
     assert!(g.finish().success());
 }
 
+/// An agent or a server that was started with `npx` or `node` runs for days: a build below it waits for room like any other.
+#[test]
+fn a_build_below_a_typed_tool_waits_for_room() {
+    let r = rig();
+    exe(&r.w.path("real/vitest"), "#!/bin/sh\necho \"build $*\"\n");
+    let line = format!("exec {BIN} --max-wait 1 --name A -- vitest a b c");
+    exe(&r.w.path("real/npx"), &format!("#!/bin/sh\n{line}\n"));
+    let mut c = in_a_shell(&r, "", r#""$F/npx" agent"#);
+    c.env_remove("DEVKIT_RUN_ROOM")
+        .env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096");
+    let out = c.output().unwrap();
+    let (said, err) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(err.contains("no room after"), "{said}{err}");
+    assert!(said.contains("build --maxWorkers=1 a b c"), "{said}{err}");
+}
+
 /// Runs `line` in a shell that has a terminal of its own: the program, what is typed there, and whether it shows a text.
 fn at_a_terminal(r: &Rig, line: &str) -> (Guard, std::process::ChildStdin, impl Fn(&str) -> bool) {
     let mut c = TestCommand::new("script");
