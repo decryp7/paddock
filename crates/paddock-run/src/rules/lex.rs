@@ -128,54 +128,78 @@ pub fn basename(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
+/// `words` from the first on that is no option; an option of `valued` takes the next word with it.
+fn past_options<'a>(words: &'a [Word], valued: &[&str]) -> &'a [Word] {
+    let mut at = 0;
+    while let Some(w) = words
+        .get(at)
+        .filter(|w| w.text.starts_with('-') && w.text.len() > 1)
+    {
+        at += if valued.contains(&w.text.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    words.get(at..).unwrap_or_default()
+}
+
+/// `words` from the command itself on ([`Simple::command`]).
+fn past_wrappers(mut words: &[Word]) -> &[Word] {
+    // The options of the last wrapper that take a value in the next word: `env` takes more of them behind an assignment.
+    let mut valued: &[&str] = &[];
+    while let Some((word, rest)) = words.split_first() {
+        valued = match basename(&word.text) {
+            _ if word.assignment => valued,
+            "sudo" => &[
+                "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
+            ],
+            "env" => &["-u", "-C", "-S"],
+            "nice" => &["-n"],
+            "timeout" | "gtimeout" => &["-s", "-k"],
+            "time" => &["-o", "-f"],
+            "command" | "exec" | "nohup" | "builtin" | "caffeinate" => &[],
+            _ if PREFIX.contains(&word.text.as_str()) => &[],
+            _ => break,
+        };
+        words = past_options(rest, valued);
+        if matches!(basename(&word.text), "timeout" | "gtimeout") {
+            words = words.get(1..).unwrap_or_default(); // the duration
+        }
+    }
+    words
+}
+
 impl Simple {
     /// The words from the command itself on: assignments, `!`, reserved words (`do`, `then`, `while`...) and wrappers (`sudo`,
     /// `env`, `command`, `exec`, `nohup`, `nice`, `timeout`, `gtimeout`) with their options are skipped.
     pub fn command(&self) -> &[Word] {
-        let w = &self.words;
-        let mut i = 0;
-        while let Some(word) = w.get(i) {
-            let name = basename(&word.text);
-            if word.assignment || PREFIX.contains(&word.text.as_str()) {
-                i += 1;
-                continue;
-            }
-            // Options of a wrapper that take a value in the next word.
-            let (wrapper, valued): (bool, &[&str]) = match name {
-                "sudo" => (
-                    true,
-                    &[
-                        "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
-                    ],
-                ),
-                "env" => (true, &["-u", "-C", "-S"]),
-                "nice" => (true, &["-n"]),
-                "timeout" | "gtimeout" => (true, &["-s", "-k"]),
-                "command" | "exec" | "nohup" | "builtin" => (true, &[]),
-                _ => (false, &[]),
-            };
-            if !wrapper {
-                break;
-            }
-            i += 1;
-            while let Some(opt) = w.get(i) {
-                if opt.assignment && name == "env" {
-                    i += 1;
-                } else if opt.text.starts_with('-') && opt.text.len() > 1 {
-                    i += if valued.contains(&opt.text.as_str()) {
-                        2
-                    } else {
-                        1
-                    };
-                } else {
-                    break;
+        past_wrappers(&self.words)
+    }
+
+    /// The words from the program on that really starts: past [`Self::command`]'s wrappers, `xargs`, `npx`, and `run` and every program of
+    /// `starters` (globs), which start the command behind their `--`.
+    pub fn program(&self, starters: &[String]) -> &[Word] {
+        let mut words = self.command();
+        while let Some((first, rest)) = words.split_first() {
+            let name = basename(&first.text);
+            let valued: &[&str] = match name {
+                "xargs" => &["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"],
+                "npx" => &["-p", "--package"],
+                _ => {
+                    let starts = matches!(name, "run" | "throttle" | "heavy")
+                        || starters.iter().any(|s| super::file::glob(s, &first.text));
+                    let behind = rest.iter().position(|w| w.text == "--");
+                    match behind.filter(|_| starts) {
+                        Some(at) => words = past_wrappers(&rest[at + 1..]),
+                        None => break,
+                    }
+                    continue;
                 }
-            }
-            if matches!(name, "timeout" | "gtimeout") {
-                i += 1; // the duration
-            }
+            };
+            words = past_wrappers(past_options(rest, valued));
         }
-        w.get(i..).unwrap_or(&[])
+        words
     }
 
     /// The command line starts a `while` or `until` loop: its condition follows.

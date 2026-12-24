@@ -9,28 +9,15 @@
 //! pid you started yourself, by pid plus start time through `./dev` or `paddock_proc`. Like the other rules it answers every caller
 //! and reads commands, not text (`bash -c`, `sudo`, `xargs` wrappers are seen through).
 
-use crate::rules::Rule;
-use crate::rules::decision::Denial;
-use crate::rules::input::ToolCall;
-use crate::rules::lex::{Item, Script, Sep, Simple, Word, basename};
+use crate::rules::lex::{Item, Sep, Simple, Word, basename};
+use crate::rules::{Ask, Rule};
 use regex::Regex;
 use std::sync::OnceLock;
 
 /// Refuses name-based process kills.
 pub struct NoKillByName;
 
-const REASON: &str = "Blocked: don't end processes by name (rule 53): `pkill`, `killall`, `taskkill /IM`, `Stop-Process -Name` or a kill of \
-`$(pgrep ...)` can hit another user's or agent's processes, and a name can be reused. Kill only what you started: keep the pid of \
-your own child and `kill <pid>` it, or end it by pid plus start time (`./dev` tools, `paddock_proc::ProcessId`, `Supervised`).";
-
-impl NoKillByName {
-    fn denial(&self) -> Denial {
-        Denial {
-            rule: self.id(),
-            reason: REASON.to_string(),
-        }
-    }
-}
+const SEEN: &str = "This ends processes by their name, or by a listing of names: it can hit those of another user or agent, and a name can be used again.";
 
 fn is_lookup(name: &str) -> bool {
     matches!(name, "pgrep" | "pidof")
@@ -233,12 +220,8 @@ fn ps_stop_by_name(t: &str) -> bool {
 }
 
 impl Rule for NoKillByName {
-    fn id(&self) -> &'static str {
-        "no-kill-by-name"
-    }
-
-    fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
-        let script = script?;
+    fn check(&self, ask: &Ask) -> Option<String> {
+        let script = ask.script?;
         let mut prev_lookup = false;
         let mut prev_get_process = false;
         let mut piped = false;
@@ -246,7 +229,7 @@ impl Rule for NoKillByName {
             match item {
                 Item::Cmd(cmd) => {
                     if name_based(cmd, piped && prev_lookup, piped && prev_get_process) {
-                        return Some(self.denial());
+                        return Some(SEEN.to_string());
                     }
                     prev_lookup = cmd
                         .command()
@@ -266,14 +249,13 @@ impl Rule for NoKillByName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::lex::Script;
 
-    fn call() -> ToolCall {
-        ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{}}"#).unwrap()
-    }
-
-    fn verdict(cmd: &str) -> Option<Denial> {
+    fn verdict(cmd: &str) -> Option<String> {
         let script = Script::parse(cmd).unwrap();
-        NoKillByName.check(&call(), Some(&script))
+        NoKillByName.check(&Ask {
+            script: Some(&script),
+        })
     }
 
     #[test]
@@ -334,9 +316,7 @@ mod tests {
             "pgrep stress | xargs kill",
             "pidof stress | xargs -r kill -9",
         ] {
-            let d = verdict(line).unwrap_or_else(|| panic!("allowed: {line}"));
-            assert_eq!(d.rule, "no-kill-by-name");
-            assert!(d.reason.contains("pid plus start time"), "{line}");
+            assert!(verdict(line).is_some(), "{line}");
         }
     }
 
@@ -380,12 +360,5 @@ mod tests {
         ] {
             assert!(verdict(line).is_none(), "refused: {line}");
         }
-    }
-
-    #[test]
-    fn it_ignores_other_tools() {
-        let edit =
-            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
-        assert!(NoKillByName.check(&edit, None).is_none());
     }
 }

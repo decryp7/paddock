@@ -1,16 +1,18 @@
-//! The table of samples (`fixtures/samples.tsv`): every case of the guards that these rules replace, with their answer and ours.
+//! This repository's command rules (`.agent-commands.toml`) on one table of samples (`fixtures/command-rules/samples.tsv`): every case of the
+//! guards in `.claude/hooks` that they replace, with that guard's answer and ours, and samples of our own.
 
-use super::decide;
-use super::input::ToolCall;
+use paddock_run::rules::decide;
+use paddock_run::rules::file::Rules;
+use paddock_run::rules::input::ToolCall;
 use serde_json::json;
 
-const TABLE: &str = include_str!("fixtures/samples.tsv");
+const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
+const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
 /// The rules of the table that are not built yet; empty when this work is done.
 const NOT_BUILT: &[&str] = &[
     "no-foreign-containers",
     "no-foreign-kill",
-    "no-local-installs",
     "no-hook-bypass",
     "no-protected-config",
     "no-main-checkout-writes",
@@ -90,7 +92,7 @@ fn samples() -> Vec<Sample> {
 }
 
 /// The id of the rule that refuses the sample, `-` when none does.
-fn answer(s: &Sample) -> String {
+fn answer(s: &Sample, rules: &Rules) -> String {
     let field = match s.tool {
         "Bash" => "command",
         "NotebookEdit" => "notebook_path",
@@ -101,27 +103,20 @@ fn answer(s: &Sample) -> String {
         call["agent_id"] = json!("a1");
     }
     let call = ToolCall::parse(&call.to_string()).unwrap();
-    decide(&call, &[]).map_or("-".to_string(), |d| d.rule.to_string())
+    decide(&call, rules).map_or("-".into(), |d| d.rule)
 }
 
 #[test]
 fn every_sample_gets_its_answer() {
+    let rules = Rules::parse(RULES).unwrap();
     let mut wrong = Vec::new();
     for s in samples().iter().filter(|s| !NOT_BUILT.contains(&s.now)) {
-        let got = answer(s);
+        let got = answer(s, &rules);
         if got != s.now {
-            wrong.push(format!(
-                "{} instead of {} (before: {}): {:?}",
-                got, s.now, s.before, s.text
-            ));
+            wrong.push(format!("{} instead of {} (before: {}): {:?}", got, s.now, s.before, s.text));
         }
     }
-    assert!(
-        wrong.is_empty(),
-        "{} wrong\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// Every case of the old guards that they refused stands in the table (counted when their tests were read out), and where our answer is
@@ -137,4 +132,24 @@ fn no_refusal_of_the_old_guards_is_missing_and_every_difference_has_its_reason()
         .map(|s| s.text.as_str())
         .collect();
     assert!(silent.is_empty(), "no reason: {silent:#?}");
+}
+
+/// No rule stands in the file without a sample that needs it.
+#[test]
+fn without_any_one_rule_the_table_has_a_wrong_answer() {
+    let (tools, rules) = RULES.split_at(RULES.find("[[rule]]").unwrap());
+    let rules: Vec<&str> = rules.split("[[rule]]").skip(1).collect();
+    let all = samples();
+    for (n, gone) in rules.iter().enumerate() {
+        let mut text = tools.to_string();
+        for (_, rule) in rules.iter().enumerate().filter(|(k, _)| *k != n) {
+            text += &format!("[[rule]]{rule}");
+        }
+        let less = Rules::parse(&text).unwrap();
+        let wrong = all
+            .iter()
+            .filter(|s| !NOT_BUILT.contains(&s.now))
+            .any(|s| answer(s, &less) != s.now);
+        assert!(wrong, "no sample needs this rule:{gone}");
+    }
 }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Denial {
     /// The id of the rule that refused (`no-pgrep-wait`).
-    pub rule: &'static str,
+    pub rule: String,
     /// What the agent reads: the cause and the next step (ER-27).
     pub reason: String,
 }
@@ -45,7 +45,7 @@ mod tests {
     #[test]
     fn the_refusal_is_the_documented_object() {
         let d = Denial {
-            rule: "r",
+            rule: "r".into(),
             reason: "because".into(),
         };
         let v: Value = serde_json::from_str(&d.json()).unwrap();

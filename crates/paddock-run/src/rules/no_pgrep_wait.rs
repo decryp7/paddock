@@ -6,34 +6,18 @@
 //! `-f` or `--full` inside the condition of a loop (the commands from the keyword up to its `do`), or in its body where the result
 //! decides the loop.
 
-use crate::rules::Rule;
-use crate::rules::decision::Denial;
-use crate::rules::input::ToolCall;
-use crate::rules::lex::{Item, Script, Sep, Simple, basename};
+use crate::rules::lex::{Item, Sep, Simple, basename};
 use crate::rules::loops::{Loop, loops};
+use crate::rules::{Ask, Rule};
 
 /// Refuses a wait loop that polls `pgrep -f` (it matches the loop's own command line and never ends).
 pub struct NoPgrepWait;
 
-const REASON: &str = "Blocked: don't wait with pgrep -f (it matches its own command line). Wait on the job's own completion \
-notification, the log of its run (`./dev wait --run <log>`), or `./dev wait --pid/--file/--ci-run ... --max <duration>`.";
-
-impl NoPgrepWait {
-    fn denial(&self) -> Denial {
-        Denial {
-            rule: self.id(),
-            reason: REASON.to_string(),
-        }
-    }
-}
+const SEEN: &str = "This loop waits with `pgrep -f`, which finds the command line of the loop itself, so it never ends.";
 
 impl Rule for NoPgrepWait {
-    fn id(&self) -> &'static str {
-        "no-pgrep-wait"
-    }
-
-    fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
-        let script = script?;
+    fn check(&self, ask: &Ask) -> Option<String> {
+        let script = ask.script?;
         let items = &script.items;
         let cmd_at = |at: usize| match &items[at] {
             Item::Cmd(cmd) => Some(cmd),
@@ -54,7 +38,7 @@ impl Rule for NoPgrepWait {
         loops(script)
             .iter()
             .any(polls_the_loop)
-            .then(|| self.denial())
+            .then(|| SEEN.to_string())
     }
 }
 
@@ -161,14 +145,15 @@ fn polls_full_command_line(cmd: &Simple) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn call() -> ToolCall {
-        ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{}}"#).unwrap()
-    }
+    use crate::rules::lex::Script;
 
     fn denies(cmd: &str) -> bool {
         let script = Script::parse(cmd).unwrap();
-        NoPgrepWait.check(&call(), Some(&script)).is_some()
+        NoPgrepWait
+            .check(&Ask {
+                script: Some(&script),
+            })
+            .is_some()
     }
 
     #[test]
@@ -252,23 +237,6 @@ mod tests {
         assert!(!denies("echo 'while pgrep -f x; do :; done'"));
         assert!(!denies("cat <<EOF\nwhile pgrep -f x; do :; done\nEOF"));
         assert!(denies("bash <<EOF\nwhile pgrep -f x; do :; done\nEOF"));
-    }
-
-    #[test]
-    fn it_ignores_other_tools_and_calls_without_a_command() {
-        let edit =
-            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
-        assert!(NoPgrepWait.check(&edit, None).is_none());
-    }
-
-    #[test]
-    fn the_reason_names_the_cause_and_the_next_step() {
-        let script = Script::parse("while pgrep -f x; do :; done").unwrap();
-        let d = NoPgrepWait.check(&call(), Some(&script)).unwrap();
-        assert_eq!(d.rule, "no-pgrep-wait");
-        assert!(
-            d.reason.contains("matches its own command line") && d.reason.contains("./dev wait")
-        );
     }
 
     #[test]

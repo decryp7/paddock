@@ -8,40 +8,24 @@
 //! refspec with no colon and combined short flags (`-fu`, `-uf`, `-vf`); both are denied here (closed on purpose, recorded in
 //! `oracle_tests::DIFFERENCES`).
 
-use crate::rules::Rule;
-use crate::rules::decision::Denial;
-use crate::rules::input::ToolCall;
-use crate::rules::lex::{Script, Word, basename};
+use crate::rules::lex::{Word, basename};
+use crate::rules::{Ask, Rule};
 
 /// Refuses a force push.
 pub struct NoForcePush;
 
-impl NoForcePush {
-    fn denial(&self) -> Denial {
-        Denial {
-            rule: self.id(),
-            reason: REASON.to_string(),
-        }
-    }
-}
-
-const REASON: &str = "Blocked: force pushes are never allowed (shared history is not rewritten). Push a new branch instead (for \
-example <branch>-v2) and report it.";
+const SEEN: &str = "A force push replaces commits that others may already have.";
 
 impl Rule for NoForcePush {
-    fn id(&self) -> &'static str {
-        "no-force-push"
-    }
-
-    fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
-        let forced = script?.commands().any(|cmd| {
+    fn check(&self, ask: &Ask) -> Option<String> {
+        let forced = ask.script?.commands().any(|cmd| {
             cmd.words
                 .iter()
                 .enumerate()
                 .filter(|(_, w)| basename(&w.text) == "git")
                 .any(|(k, _)| force_pushes(&cmd.words[k + 1..]))
         });
-        forced.then(|| self.denial())
+        forced.then(|| SEEN.to_string())
     }
 }
 
@@ -103,14 +87,15 @@ fn is_force_refspec(t: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn call() -> ToolCall {
-        ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{}}"#).unwrap()
-    }
+    use crate::rules::lex::Script;
 
     fn denies(cmd: &str) -> bool {
         let script = Script::parse(cmd).unwrap();
-        NoForcePush.check(&call(), Some(&script)).is_some()
+        NoForcePush
+            .check(&Ask {
+                script: Some(&script),
+            })
+            .is_some()
     }
 
     #[test]
@@ -230,19 +215,6 @@ mod tests {
         ] {
             assert!(!denies(line), "{line}");
         }
-    }
-
-    #[test]
-    fn it_ignores_calls_without_a_script() {
-        assert!(NoForcePush.check(&call(), None).is_none());
-    }
-
-    #[test]
-    fn the_reason_names_the_cause_and_the_next_step() {
-        let script = Script::parse("git push -f").unwrap();
-        let d = NoForcePush.check(&call(), Some(&script)).unwrap();
-        assert_eq!(d.rule, "no-force-push");
-        assert!(d.reason.contains("shared history") && d.reason.contains("new branch"));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! writes one line to standard error with the rule and the cause, never the command.
 
 use super::decision::Denial;
-use super::file::DataRule;
+use super::file::Rules;
 use super::input::ToolCall;
 use super::{UNREADABLE, decide};
 use std::io::{Read, Write};
@@ -21,12 +21,12 @@ pub fn pre_tool_use(
     stdin: &mut dyn Read,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    project: &[DataRule],
+    rules: &Rules,
 ) -> i32 {
     let denial = match read(stdin) {
-        Ok(call) => decide(&call, project),
+        Ok(call) => decide(&call, rules),
         Err(why) => Some(Denial {
-            rule: UNREADABLE,
+            rule: UNREADABLE.into(),
             reason: format!(
                 "The hook could not read this call ({why}), so no rule could judge it. Try it once more; if it comes back, stop and tell the \
                  user what stands here."
@@ -60,7 +60,7 @@ mod tests {
 
     fn run(stdin: &[u8]) -> (i32, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = pre_tool_use(&mut &stdin[..], &mut out, &mut err, &[]);
+        let code = pre_tool_use(&mut &stdin[..], &mut out, &mut err, &Rules::default());
         (
             code,
             String::from_utf8(out).unwrap(),
@@ -99,7 +99,7 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        pre_tool_use(&mut Broken, &mut out, &mut Vec::new(), &[]);
+        pre_tool_use(&mut Broken, &mut out, &mut Vec::new(), &Rules::default());
         assert!(!out.is_empty());
     }
 

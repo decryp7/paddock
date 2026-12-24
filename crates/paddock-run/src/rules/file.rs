@@ -1,14 +1,35 @@
-//! A project's own command rules: one TOML file parsed once into typed rules (the engine is generic, the project's file says what to
-//! refuse).
+//! A project's rules file: which rules hold there and what each says, read once into typed rules. A rule that is not in the file does not
+//! hold.
 //!
-//! Parse at the edge: an unknown key, a [[rule]] naming a tool that is not declared, an empty reason or list, or a repeated id is a
-//! [`ConfigError`] that names the rule.
+//! It is read strictly: an unknown key, an unknown rule or kind, a tool that is not declared, an empty reason or list or a repeated id is a
+//! [`ConfigError`] that names the rule. Half a file is no file.
+//!
+//! ```toml
+//! [[tool]]                       # a program the rules speak of
+//! name = "installer"
+//! commands = ["rustup", "*/rustup"]  # the words that start it; `*` stands for any text
+//! valued = ["--config"]          # its options that take the next word as their value (optional)
+//! runs_what_follows = true       # `tool ... -- command` starts that command (optional)
+//!
+//! [[rule]]
+//! id = "no-installs"
+//! kind = "arguments"             # the tool is called with one of `starts`: its first word, then the others somewhere behind it
+//! tool = "installer"
+//! starts = [["update"], ["toolchain", "add"], ["default", "*"]]   # `[]`: any call
+//! reason = "Agents don't install toolchains."
+//! instead = "Stop and say what is missing."
+//! ```
+//!
+//! The other kinds: `pipe-into` (the tool's output goes through one of `into`), `wrapped-by` (one of `wrappers` stands before the tool) and
+//! `built-in`: a rule of this crate, by its id. That one says itself what it saw; `instead` is the project's next step and `reason`, when
+//! given, why it matters there.
 
-use super::Rule;
-use super::decision::Denial;
-use super::input::ToolCall;
-use super::lex::{Item, Script, Sep, Simple, basename};
+use super::lex::{Item, Script, Sep, Simple, Word, basename};
+use super::{Ask, Rule, built_in};
 use std::collections::HashSet;
+
+/// The largest rules file read.
+pub const MAX_FILE: usize = 256 * 1024;
 
 /// Why a rules file was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,28 +37,50 @@ pub struct ConfigError(pub String);
 
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "agent command rules: {}", self.0)
+        write!(f, "command rules: {}", self.0)
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
-    PipeInto,
-    WrappedBy,
+/// A program the rules speak of.
+#[derive(Debug, Clone, Default)]
+struct Tool {
+    name: String,
+    commands: Vec<String>,
+    valued: Vec<String>,
 }
 
-/// One refusal, typed.
-#[derive(Debug, Clone)]
-pub struct DataRule {
-    id: &'static str,
-    kind: Kind,
-    commands: Vec<String>,
-    names: Vec<String>,
-    reason: String,
+impl Tool {
+    fn is(&self, word: &Word) -> bool {
+        self.commands.iter().any(|p| glob(p, &word.text))
+    }
+}
+
+/// When a rule refuses.
+enum When {
+    PipeInto(Tool, Vec<String>),
+    WrappedBy(Tool, Vec<String>),
+    Arguments(Tool, Vec<Vec<String>>),
+    BuiltIn(Box<dyn Rule>),
+}
+
+/// One rule that holds.
+struct Held {
+    id: String,
+    when: When,
+    /// Why, and what to do instead, in the project's words.
+    words: String,
+}
+
+/// The rules that hold in one project.
+#[derive(Default)]
+pub struct Rules {
+    held: Vec<Held>,
+    /// The words that start a program which starts the command behind its `--`.
+    starters: Vec<String>,
 }
 
 /// `*` matches any text; everything else is literal.
-fn glob(pattern: &str, text: &str) -> bool {
+pub(super) fn glob(pattern: &str, text: &str) -> bool {
     let parts: Vec<&str> = pattern.split('*').collect();
     let (first, last) = (parts[0], parts[parts.len() - 1]);
     if parts.len() == 1 {
@@ -59,64 +102,188 @@ fn glob(pattern: &str, text: &str) -> bool {
     true
 }
 
-impl DataRule {
-    fn runs_tool(&self, cmd: &Simple) -> bool {
-        cmd.command()
-            .first()
-            .is_some_and(|w| !w.quoted && self.commands.iter().any(|p| glob(p, &w.text)))
-    }
-
-    fn is_named(&self, cmd: &Simple) -> bool {
-        cmd.command()
-            .first()
-            .is_some_and(|w| self.names.iter().any(|n| basename(&w.text) == n))
-    }
-
-    fn matches(&self, script: &Script) -> bool {
-        match self.kind {
-            Kind::WrappedBy => script.commands().any(|cmd| {
-                let words = &cmd.words;
-                words
-                    .iter()
-                    .position(|w| !w.quoted && self.names.iter().any(|n| basename(&w.text) == n))
-                    .is_some_and(|k| {
-                        words[k + 1..]
-                            .iter()
-                            .any(|w| !w.quoted && self.commands.iter().any(|p| glob(p, &w.text)))
-                    })
-            }),
-            Kind::PipeInto => {
-                let mut in_pipeline = false;
-                for item in &script.items {
-                    match item {
-                        Item::Cmd(cmd) => {
-                            if in_pipeline && self.is_named(cmd) {
-                                return true;
-                            }
-                            if self.runs_tool(cmd) {
-                                in_pipeline = true;
-                            }
-                        }
-                        Item::Sep(Sep::Pipe) | Item::Enter | Item::Leave => {}
-                        Item::Sep(_) => in_pipeline = false,
-                    }
-                }
-                false
-            }
-        }
-    }
+fn any(words: &[Word], names: &[String]) -> bool {
+    words
+        .first()
+        .is_some_and(|w| names.iter().any(|n| basename(&w.text) == n))
 }
 
-impl Rule for DataRule {
-    fn id(&self) -> &'static str {
-        self.id
+/// The words of `call` (behind the tool) that are no options, from the subcommand on.
+fn plain<'a>(call: &'a [Word], valued: &[String]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut words = call.iter().map(|w| w.text.as_str());
+    while let Some(w) = words.next() {
+        let option = w.starts_with('-') || (out.is_empty() && w.starts_with('+'));
+        if !option {
+            out.push(w);
+        } else if valued.iter().any(|v| v == w) {
+            words.next();
+        }
+    }
+    out
+}
+
+/// Whether `call` begins with the first word of `start` and has the others behind it, in their order.
+fn begins(call: &[&str], start: &[String]) -> bool {
+    let Some((first, others)) = start.split_first() else {
+        return true;
+    };
+    let mut call = call.iter();
+    call.next().is_some_and(|w| glob(first, w)) && others.iter().all(|o| call.any(|w| glob(o, w)))
+}
+
+/// Whether a pipeline of `script` runs `tool` and one of `into` behind it.
+fn piped_into(script: &Script, tool: &Tool, into: &[String]) -> bool {
+    let mut behind_it = false;
+    script.items.iter().any(|item| match item {
+        Item::Cmd(cmd) => {
+            let hit = behind_it && any(cmd.command(), into);
+            behind_it |= cmd.command().first().is_some_and(|w| tool.is(w));
+            hit
+        }
+        Item::Sep(Sep::Pipe) | Item::Enter | Item::Leave => false,
+        Item::Sep(_) => {
+            behind_it = false;
+            false
+        }
+    })
+}
+
+fn wrapped(cmd: &Simple, tool: &Tool, wrappers: &[String]) -> bool {
+    let wrapper = |w: &Word| !w.quoted && wrappers.iter().any(|n| basename(&w.text) == n);
+    let at = cmd.words.iter().position(wrapper);
+    at.is_some_and(|at| cmd.words[at + 1..].iter().any(|w| !w.quoted && tool.is(w)))
+}
+
+impl Rules {
+    /// The first refusal of `ask`: the id of the rule and what the caller reads.
+    pub(super) fn first(&self, ask: &Ask) -> Option<(String, String)> {
+        self.held.iter().find_map(|r| {
+            let script = ask.script;
+            let hit = |found: bool| found.then(String::new);
+            let seen = match &r.when {
+                When::BuiltIn(rule) => rule.check(ask),
+                When::PipeInto(tool, into) => hit(piped_into(script?, tool, into)),
+                When::WrappedBy(tool, wrappers) => {
+                    hit(script?.commands().any(|c| wrapped(c, tool, wrappers)))
+                }
+                When::Arguments(tool, starts) => hit(script?.commands().any(|cmd| {
+                    let (word, call) = match cmd.program(&self.starters).split_first() {
+                        Some((word, call)) => (word, plain(call, &tool.valued)),
+                        None => return false,
+                    };
+                    tool.is(word) && starts.iter().any(|s| begins(&call, s))
+                })),
+            }?;
+            let space = if seen.is_empty() { "" } else { " " };
+            Some((r.id.clone(), format!("{seen}{space}{}", r.words)))
+        })
     }
 
-    fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
-        self.matches(script?).then(|| Denial {
-            rule: self.id,
-            reason: self.reason.clone(),
-        })
+    /// How many rules hold.
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Whether none does.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Reads a rules file.
+    ///
+    /// # Errors
+    ///
+    /// The first thing in it that is not understood.
+    pub fn parse(text: &str) -> Result<Rules, ConfigError> {
+        if text.len() > MAX_FILE {
+            return err(format!("the file is over {} KiB", MAX_FILE >> 10));
+        }
+        // What a rule says is printed into terminals.
+        if text
+            .chars()
+            .any(|c| c.is_control() && !"\n\r\t".contains(c))
+        {
+            return err("the file has a control character".into());
+        }
+        let root: toml::Table = text
+            .parse()
+            .map_err(|e| ConfigError(format!("not TOML: {e}")))?;
+        if let Some(bad) = root.keys().find(|k| !matches!(k.as_str(), "tool" | "rule")) {
+            return err(format!("unknown key `{bad}` (allowed: tool, rule)"));
+        }
+        let mut out = Rules::default();
+        let mut tools: Vec<Tool> = Vec::new();
+        for t in tables(&root, "tool")? {
+            let f = Fields::of(
+                t,
+                "tool",
+                "name",
+                &["commands", "valued", "runs_what_follows"],
+            )?;
+            let tool = Tool {
+                name: f.name.clone(),
+                commands: f.strings("commands")?,
+                valued: if t.contains_key("valued") {
+                    f.strings("valued")?
+                } else {
+                    Vec::new()
+                },
+            };
+            match t.get("runs_what_follows") {
+                None | Some(toml::Value::Boolean(false)) => {}
+                Some(toml::Value::Boolean(true)) => out.starters.extend(tool.commands.clone()),
+                Some(_) => return f.err("`runs_what_follows` is true or false"),
+            }
+            tools.push(tool);
+        }
+        let mut ids = HashSet::new();
+        for t in tables(&root, "rule")? {
+            let kind = t.get("kind").and_then(toml::Value::as_str).unwrap_or("");
+            let keys: &[&str] = match kind {
+                "pipe-into" => &["tool", "into"],
+                "wrapped-by" => &["tool", "wrappers"],
+                "arguments" => &["tool", "starts"],
+                "built-in" => &[],
+                _ => {
+                    return err(format!(
+                        "unknown kind `{kind}` (allowed: arguments, built-in, pipe-into, wrapped-by)"
+                    ));
+                }
+            };
+            let keys = [&["kind", "reason", "instead"], keys].concat();
+            let f = Fields::of(t, "rule", "id", &keys)?;
+            if !ids.insert(f.name.clone()) {
+                return f.err("the id is used twice");
+            }
+            let tool = || {
+                let name = f.string("tool")?;
+                let tool = tools.iter().find(|t| t.name == name).cloned();
+                tool.ok_or_else(|| f.wrong(&format!("tool `{name}` is not declared")))
+            };
+            let when = match kind {
+                "pipe-into" => When::PipeInto(tool()?, f.strings("into")?),
+                "wrapped-by" => When::WrappedBy(tool()?, f.strings("wrappers")?),
+                "arguments" => When::Arguments(tool()?, f.lists("starts")?),
+                _ => match built_in(&f.name) {
+                    Some(rule) => When::BuiltIn(rule),
+                    None => return f.err("there is no built-in rule of this name"),
+                },
+            };
+            let mut words = f.string("instead")?;
+            if kind != "built-in" || t.contains_key("reason") {
+                words = format!("{} {words}", f.string("reason")?);
+            }
+            out.held.push(Held {
+                id: f.name,
+                when,
+                words,
+            });
+        }
+        if out.is_empty() {
+            return err("there is no [[rule]] in the file".into());
+        }
+        Ok(out)
     }
 }
 
@@ -124,176 +291,201 @@ fn err<T>(msg: String) -> Result<T, ConfigError> {
     Err(ConfigError(msg))
 }
 
-/// The tables of `key`, refusing keys outside `allowed` (a typo must not silently drop a field).
-fn tables<'a>(
-    root: &'a toml::Table,
-    key: &str,
-    allowed: &[&str],
-) -> Result<Vec<&'a toml::Table>, ConfigError> {
+/// The tables of `key`.
+fn tables<'a>(root: &'a toml::Table, key: &str) -> Result<Vec<&'a toml::Table>, ConfigError> {
     let Some(v) = root.get(key) else {
         return Ok(Vec::new());
     };
-    let Some(items) = v.as_array() else {
-        return err(format!("`{key}` must be an array of tables ([[{key}]])"));
-    };
-    let mut out = Vec::new();
-    for item in items {
-        let Some(t) = item.as_table() else {
-            return err(format!("`{key}` must be an array of tables ([[{key}]])"));
+    let items: Option<Vec<_>> = v
+        .as_array()
+        .and_then(|items| items.iter().map(toml::Value::as_table).collect());
+    items.ok_or_else(|| ConfigError(format!("`{key}` must be written as [[{key}]]")))
+}
+
+/// One table, with what it is for the errors.
+struct Fields<'a> {
+    table: &'a toml::Table,
+    what: &'static str,
+    name: String,
+}
+
+impl<'a> Fields<'a> {
+    /// `table`, named by its key `name`, with no key but that and `allowed`.
+    fn of(
+        table: &'a toml::Table,
+        what: &'static str,
+        name: &str,
+        allowed: &[&str],
+    ) -> Result<Fields<'a>, ConfigError> {
+        let mut f = Fields {
+            table,
+            what,
+            name: "?".into(),
         };
-        if let Some(bad) = t.keys().find(|k| !allowed.contains(&k.as_str())) {
-            return err(format!(
-                "unknown field `{bad}` in [[{key}]] (allowed: {})",
-                allowed.join(", ")
-            ));
+        f.name = f.string(name)?;
+        match table
+            .keys()
+            .find(|k| *k != name && !allowed.contains(&k.as_str()))
+        {
+            Some(bad) => f.err(&format!("unknown key `{bad}`")),
+            None => Ok(f),
         }
-        out.push(t);
     }
-    Ok(out)
+
+    fn wrong(&self, why: &str) -> ConfigError {
+        ConfigError(format!("{} `{}`: {why}", self.what, self.name))
+    }
+
+    fn err<T>(&self, why: &str) -> Result<T, ConfigError> {
+        Err(self.wrong(why))
+    }
+
+    fn string(&self, key: &str) -> Result<String, ConfigError> {
+        let text = self.table.get(key).and_then(toml::Value::as_str);
+        let text = text.filter(|s| !s.trim().is_empty()).map(str::to_string);
+        text.ok_or_else(|| self.wrong(&format!("`{key}` is needed, as a text that is not empty")))
+    }
+
+    fn strings(&self, key: &str) -> Result<Vec<String>, ConfigError> {
+        let list = self.table.get(key).and_then(texts);
+        list.filter(|l| !l.is_empty())
+            .ok_or_else(|| self.wrong(&format!("`{key}` is needed, as a list of texts")))
+    }
+
+    fn lists(&self, key: &str) -> Result<Vec<Vec<String>>, ConfigError> {
+        let lists = self.table.get(key).and_then(toml::Value::as_array);
+        let lists: Option<Vec<_>> = lists.and_then(|l| l.iter().map(texts).collect());
+        lists
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| self.wrong(&format!("`{key}` is needed, as a list of lists of texts")))
+    }
 }
 
-fn string(t: &toml::Table, what: &str, key: &str) -> Result<String, ConfigError> {
-    match t.get(key).and_then(toml::Value::as_str) {
-        Some(s) if !s.trim().is_empty() => Ok(s.to_string()),
-        _ => err(format!(
-            "{what}: `{key}` is needed and must be a non-empty string"
-        )),
-    }
-}
-
-fn strings(t: &toml::Table, what: &str, key: &str) -> Result<Vec<String>, ConfigError> {
-    let list = t.get(key).and_then(toml::Value::as_array);
-    let out: Vec<String> = list
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    if out.is_empty() || out.len() != list.map_or(0, Vec::len) || out.iter().any(|s| s.is_empty()) {
-        return err(format!(
-            "{what}: `{key}` is needed and must be a non-empty list of non-empty strings"
-        ));
-    }
-    Ok(out)
-}
-
-/// Parses a rules file into typed rules.
-pub fn parse(text: &str) -> Result<Vec<DataRule>, ConfigError> {
-    let root: toml::Table = text
-        .parse()
-        .map_err(|e| ConfigError(format!("not TOML: {e}")))?;
-    if let Some(bad) = root.keys().find(|k| !matches!(k.as_str(), "tool" | "rule")) {
-        return err(format!(
-            "unknown top-level key `{bad}` (allowed: tool, rule)"
-        ));
-    }
-    let mut tools: Vec<(String, Vec<String>)> = Vec::new();
-    for t in tables(&root, "tool", &["name", "commands"])? {
-        let name = string(t, "a [[tool]]", "name")?;
-        let commands = strings(t, &format!("tool `{name}`"), "commands")?;
-        tools.push((name, commands));
-    }
-    let mut ids = HashSet::new();
-    let mut rules = Vec::new();
-    for t in tables(
-        &root,
-        "rule",
-        &[
-            "id", "kind", "tool", "into", "wrappers", "reason", "instead",
-        ],
-    )? {
-        let id = string(t, "a [[rule]]", "id")?;
-        let what = format!("rule `{id}`");
-        if !ids.insert(id.clone()) {
-            return err(format!("{what}: the id is used twice"));
-        }
-        let (kind, key) = match string(t, &what, "kind")?.as_str() {
-            "pipe-into" => (Kind::PipeInto, "into"),
-            "wrapped-by" => (Kind::WrappedBy, "wrappers"),
-            other => {
-                return err(format!(
-                    "{what}: unknown kind `{other}` (allowed: pipe-into, wrapped-by)"
-                ));
-            }
-        };
-        let tool = string(t, &what, "tool")?;
-        let Some((_, commands)) = tools.iter().find(|(n, _)| *n == tool) else {
-            return err(format!("{what}: tool `{tool}` is not declared"));
-        };
-        let names = strings(t, &what, key)?;
-        let reason = string(t, &what, "reason")?;
-        let instead = string(t, &what, "instead")?;
-        rules.push(DataRule {
-            // One leak per rule per process: the rules are parsed once .
-            id: Box::leak(id.into_boxed_str()),
-            kind,
-            commands: commands.clone(),
-            names,
-            reason: format!("{reason} {instead}"),
-        });
-    }
-    Ok(rules)
+/// A list of texts that are not empty.
+fn texts(v: &toml::Value) -> Option<Vec<String>> {
+    let text = |v: &toml::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    v.as_array()?.iter().map(text).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const FILE: &str = r#"
+[[tool]]
+name = "t"
+commands = ["t", "*/t"]
+valued = ["--with"]
+[[tool]]
+name = "starter"
+commands = ["*/dev"]
+runs_what_follows = true
+[[rule]]
+id = "r"
+kind = "arguments"
+tool = "t"
+starts = [["update"], ["self", "update"], ["add", "big*"]]
+reason = "why"
+instead = "how"
+"#;
+
     #[test]
-    fn a_bad_file_fails_clearly() {
-        let tool = "[[tool]]\nname='t'\ncommands=['*/t']\n";
-        let rule = |extra: &str| {
-            format!(
-                "{tool}[[rule]]\nid='r'\nkind='pipe-into'\ntool='t'\nreason='why'\ninstead='how'\n{extra}"
-            )
-        };
-        assert!(parse(&rule("into=['tail']\n")).is_ok());
-        for (text, needle) in [
-            ("not toml [", "not TOML"),
-            (&rule(""), "`into` is needed"),
-            (&rule("into=['tail']\nbogus=1\n"), "unknown field `bogus`"),
+    fn a_file_that_is_not_understood_in_full_is_refused_and_says_where() {
+        assert_eq!(Rules::parse(FILE).map(|r| r.len()).unwrap(), 1);
+        let again = format!("{FILE}{}", &FILE[FILE.find("[[rule]]").unwrap()..]);
+        for (from, to, said) in [
+            ("[[tool]]", "[[tool", "not TOML"),
+            ("[[tool]]", "[[tools]]", "unknown key `tools`"),
+            ("[[tool]]\nname = \"t\"", "[tool]\nname = \"t\"", ""),
+            ("starts =", "start =", "unknown key `start`"),
             (
-                &format!(
-                    "{}into=['tail']\n[[rule]]\nid='r'\nkind='pipe-into'\ntool='t'\ninto=['x']\nreason='a'\ninstead='b'\n",
-                    rule("")
-                ),
-                "used twice",
+                "runs_what_follows = true",
+                "runs_what_follows = 1",
+                "true or false",
             ),
+            ("[\"update\"], ", "[\"update\", 1], ", "list of lists"),
             (
-                &rule("into=['tail']\n").replace("tool='t'\nreason", "tool='nope'\nreason"),
-                "tool `nope` is not declared",
+                "[[\"update\"], [\"self\", \"update\"], [\"add\", \"big*\"]]",
+                "[]",
+                "list of lists",
             ),
+            ("tool = \"t\"", "tool = \"u\"", "tool `u` is not declared"),
+            ("\"why\"", "\" \"", "`reason` is needed"),
+            ("instead = \"how\"", "", "`instead` is needed"),
+            ("\"arguments\"", "\"sideways\"", "unknown kind `sideways`"),
             (
-                &rule("into=['tail']\n").replace("reason='why'", "reason=''"),
-                "`reason` is needed",
-            ),
-            (
-                &rule("into=['tail']\n").replace("'pipe-into'", "'sideways'"),
-                "unknown kind `sideways`",
-            ),
-            (
-                &rule("into=['tail']\n").replace("commands=['*/t']", "commands=[]"),
+                "commands = [\"t\", \"*/t\"]",
+                "commands = []",
                 "`commands` is needed",
             ),
+            ("\"why\"", "\"w\u{1b}[1mhy\"", "control character"),
         ] {
-            let e = parse(text).unwrap_err().to_string();
-            assert!(e.contains(needle), "{needle}: {e}");
+            assert!(FILE.contains(from), "{from}");
+            let e = Rules::parse(&FILE.replacen(from, to, 1)).err();
+            let e = e.unwrap_or_else(|| panic!("{to} was taken")).to_string();
+            assert!(e.contains(said), "{said}: {e}");
+        }
+        let said = |text: &str| Rules::parse(text).err().unwrap().to_string();
+        assert!(said(&again).contains("rule `r`: the id is used twice"));
+        assert!(said("").contains("no [[rule]]"));
+        assert!(said(&"#".repeat(MAX_FILE + 1)).contains("over 256 KiB"));
+        let built_in = "[[rule]]\nid='x'\nkind='built-in'\ninstead='y'\n";
+        assert!(said(built_in).contains("no built-in rule"));
+        assert!(Rules::parse(&built_in.replace("'x'", "'no-force-push'")).is_ok());
+    }
+
+    #[test]
+    fn a_call_of_a_tool_is_judged_by_its_first_words() {
+        let rules = Rules::parse(FILE).unwrap();
+        let refused = |line: &str| {
+            let script = Script::parse(line).unwrap();
+            let ask = Ask {
+                script: Some(&script),
+                ..Ask::default()
+            };
+            rules.first(&ask)
+        };
+        assert_eq!(refused("t update"), Some(("r".into(), "why how".into())));
+        for yes in [
+            "/bin/t -v update --now",
+            "t +old --with x update",
+            "t self update",
+            "t add --quick bigger",
+            "t add small bigger",
+            "FOO=1 env -u X t update",
+            "xargs -n 1 t update",
+            "./dev run --name x -- t update",
+            "sh -c 't update'",
+            "'t' update",
+        ] {
+            assert!(refused(yes).is_some(), "{yes}");
+        }
+        for no in [
+            "t",
+            "t list update",
+            "t --with update",
+            "t self",
+            "t add small",
+            "echo t update",
+            "t2 update",
+            "./dev run -- echo t update",
+        ] {
+            assert!(refused(no).is_none(), "{no}");
         }
     }
 
     #[test]
     fn globs_match_the_whole_word() {
-        assert!(
-            glob("*/dev", "./dev")
-                && glob("*/dev", "/a/b/dev")
-                && !glob("*/dev", "dev")
-                && !glob("*/dev", "./dev2")
-        );
-        assert!(
-            glob("paddock-dev-*", "paddock-dev-x")
-                && glob("a*b*c", "aXbYc")
-                && !glob("a*b*c", "acb")
-        );
+        for (pattern, text, want) in [
+            ("*/dev", "./dev", true),
+            ("*/dev", "/a/b/dev", true),
+            ("*/dev", "dev", false),
+            ("*/dev", "./dev2", false),
+            ("dev-*", "dev-x", true),
+            ("a*b*c", "aXbYc", true),
+            ("a*b*c", "acb", false),
+        ] {
+            assert_eq!(glob(pattern, text), want, "{pattern} {text}");
+        }
     }
 }

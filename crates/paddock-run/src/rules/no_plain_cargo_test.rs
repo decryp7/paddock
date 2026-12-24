@@ -12,38 +12,21 @@
 //! (it builds and runs nothing). Any `cargo` word counts, so a wrapper (`timeout`, `env`, `xvfb-run`, `nice`) does not hide it; a
 //! quoted `cargo` word is an argument (a commit message, a grep pattern), not a command, and is skipped.
 
-use crate::rules::Rule;
-use crate::rules::decision::Denial;
-use crate::rules::input::ToolCall;
 use crate::rules::lex::{LexError, Script, Word, basename};
+use crate::rules::{Ask, Rule};
 
 /// Refuses a plain `cargo test`.
 pub struct NoPlainCargoTest;
 
-const REASON: &str = "Blocked: plain `cargo test` has no per-test bound and no progress watchdog (rule 89; a hung test ran 3.5 h). \
-Run the tests through the bounded runner: `cargo nextest run` in the workspace (its .config/nextest.toml stops a test past its \
-bound and runs each test in its own process; the same filters: `cargo nextest run --test it worktree::`). Doctests stay \
-`cargo test --doc`.";
+const SEEN: &str =
+    "Plain `cargo test` has no limit for a test that hangs, and one process for all tests.";
 
 /// cargo's options that take the next word as their value when written apart (`-C dir`, `--config k=v`, `-Z flag`, `--color auto`).
 const VALUED: &[&str] = &["-C", "--config", "-Z", "--color"];
 
-impl NoPlainCargoTest {
-    fn denial(&self) -> Denial {
-        Denial {
-            rule: self.id(),
-            reason: REASON.to_string(),
-        }
-    }
-}
-
 impl Rule for NoPlainCargoTest {
-    fn id(&self) -> &'static str {
-        "no-plain-cargo-test"
-    }
-
-    fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
-        plain_cargo_test(script?).then(|| self.denial())
+    fn check(&self, ask: &Ask) -> Option<String> {
+        plain_cargo_test(ask.script?).then(|| SEEN.to_string())
     }
 }
 
@@ -92,13 +75,13 @@ fn runs_plain_tests(words: &[Word]) -> bool {
 mod tests {
     use super::*;
 
-    fn call() -> ToolCall {
-        ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{}}"#).unwrap()
-    }
-
     fn denies(cmd: &str) -> bool {
         let script = Script::parse(cmd).unwrap();
-        NoPlainCargoTest.check(&call(), Some(&script)).is_some()
+        NoPlainCargoTest
+            .check(&Ask {
+                script: Some(&script),
+            })
+            .is_some()
     }
 
     #[test]

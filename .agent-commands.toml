@@ -1,0 +1,105 @@
+# What a coding agent may not run in this repository, and what it does instead. `run` reads this file (crates/paddock-run/src/rules/file.rs
+# says how it is written); what is in force is the copy that a landing or `./dev run front install` takes from `origin/main`, so a change here
+# holds after it has landed. A rule of the kind `built-in` is code that says itself what it saw; the texts here add what to do.
+
+[[tool]]
+name = "dev"
+commands = ["*/dev", "paddock-dev", "*/paddock-dev", "paddock-dev-*", "*/paddock-dev-*"]
+runs_what_follows = true
+
+[[tool]]
+name = "cargo"
+commands = ["cargo", "*/cargo"]
+valued = ["-C", "--config", "-Z", "--color", "--manifest-path", "--target-dir"]
+
+[[tool]]
+name = "cargo-llvm-cov"
+commands = ["cargo-llvm-cov", "*/cargo-llvm-cov"]
+
+[[tool]]
+name = "rustup"
+commands = ["rustup", "*/rustup"]
+
+[[tool]]
+name = "playwright"
+commands = ["playwright", "*/playwright"]
+
+[[rule]]
+id = "no-pgrep-wait"
+kind = "built-in"
+instead = "Wait for the end of the job itself: its own notification, or `./dev wait --run <run log>`, `--pid <pid>` or `--ci-run <id>`, each with `--max <duration>`."
+
+[[rule]]
+id = "no-force-push"
+kind = "built-in"
+instead = "Push a new branch instead (for example <branch>-v2) and report it."
+
+[[rule]]
+id = "no-unscoped-cleanup"
+kind = "built-in"
+instead = "Remove what you made, by its name: `./dev worktree drop <path>`, `docker rm -f <your container>`. Merged worktrees go with `./dev worktree clean`."
+
+[[rule]]
+id = "no-kill-by-name"
+kind = "built-in"
+reason = "Rule 53: end only what you started."
+instead = "Keep the pid of your own child and `kill <pid>` it. If something else is in the way, say so and stop."
+
+[[rule]]
+id = "no-plain-cargo-test"
+kind = "built-in"
+reason = "One hung test ran 3.5 hours (rule 89)."
+instead = "Use `cargo nextest run` with the same filters. Doctests stay `cargo test --doc`."
+
+[[rule]]
+id = "no-unbounded-wait"
+kind = "built-in"
+instead = "Use `./dev wait ... --max <duration>`, a counted `for` loop, or `timeout 300 bash -c '...'` around the whole loop."
+
+[[rule]]
+id = "no-toolchain-installs"
+kind = "arguments"
+tool = "rustup"
+starts = [["install"], ["update"], ["self", "update"], ["default", "*"], ["toolchain", "install"], ["toolchain", "add"], ["component", "add"], ["target", "add"]]
+reason = "Agents don't change the toolchains of this machine: other work is running on them."
+instead = "If one is missing, say which and stop; the user installs it."
+
+[[rule]]
+id = "no-local-coverage"
+kind = "arguments"
+tool = "cargo"
+starts = [["llvm-cov"], ["install", "cargo-llvm-cov*"]]
+reason = "Coverage is measured in CI; here it would install tools and build everything a second time."
+instead = "Read the result of CI's llvm-cov step."
+
+[[rule]]
+id = "no-local-coverage-program"
+kind = "arguments"
+tool = "cargo-llvm-cov"
+starts = [[]]
+reason = "Coverage is measured in CI."
+instead = "Read the result of CI's llvm-cov step."
+
+[[rule]]
+id = "no-browser-installs"
+kind = "arguments"
+tool = "playwright"
+starts = [["install"], ["install-deps"]]
+reason = "Agents don't install browsers on this machine."
+instead = "If one is missing, say which and stop; the user installs it."
+
+[[rule]]
+id = "no-dev-pipe"
+kind = "pipe-into"
+tool = "dev"
+into = ["tail", "head", "less"]
+reason = "The pipe throws away the output you will need."
+instead = "Run the command alone: `run` prints the path of its run log first and a summary last; then read that file."
+
+[[rule]]
+id = "no-dev-timeout"
+kind = "wrapped-by"
+tool = "dev"
+wrappers = ["timeout", "gtimeout"]
+reason = "A `timeout` around `./dev` ends it and leaves behind what it started."
+instead = "Run `./dev ...` alone: `./dev run --stall <seconds> -- <command>` ends a command that hangs, and `./dev wait ... --max <duration>` ends by itself."

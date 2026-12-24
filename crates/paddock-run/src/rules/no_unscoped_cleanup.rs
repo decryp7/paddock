@@ -9,24 +9,18 @@
 //! (this folder is outside its scan, since the rule names the patterns to refuse them). Like the other rules it answers every caller
 //! and reads commands, not text.
 
-use crate::rules::Rule;
-use crate::rules::decision::Denial;
-use crate::rules::input::ToolCall;
-use crate::rules::lex::{Item, Script, Sep, Simple, Word, basename};
+use crate::rules::lex::{Item, Sep, Simple, Word, basename};
 use crate::rules::loops::loops;
+use crate::rules::{Ask, Rule};
 use regex::Regex;
 use std::sync::OnceLock;
 
 /// Refuses `git worktree prune` and the container engines' mass removals.
 pub struct NoUnscopedCleanup;
 
-const WORKTREE_REASON: &str = "Blocked: `git worktree prune` drops the record of every worktree whose folder is missing right now, also a \
-live agent's (ER-2). Remove your own worktree with `./dev worktree drop <path>` or release it with `./dev worktree release`; the \
-coordinator cleans merged ones with `./dev worktree clean` (unlocked, merged, clean, not in use; never force).";
-const DOCKER_REASON: &str = "Blocked: this removes containers, images or volumes that are not this task's (ER-14): a `prune`, or every \
-listed container. Stop and remove only what you started, by name or label: `docker rm -f <your-container>`, \
-`docker ps -q --filter label=<your-label> | xargs docker rm -f`. Containers are created with `--rm` and limits; never restart or \
-reconfigure shared Docker or OrbStack.";
+const WORKTREES: &str = "This drops worktrees that are not named: a `prune` also drops the record of one whose folder is only missing right now, and a forced \
+remove of a listing takes every worktree in it.";
+const CONTAINERS: &str = "This removes or stops containers, images or volumes by the kind and not by the name, so also those of others.";
 
 const KINDS: &[&str] = &[
     "system",
@@ -60,15 +54,6 @@ const GIT_VALUE_OPTS: &[&str] = &[
     "--super-prefix",
     "--config-env",
 ];
-
-impl NoUnscopedCleanup {
-    fn denial(&self, reason: &str) -> Denial {
-        Denial {
-            rule: self.id(),
-            reason: reason.to_string(),
-        }
-    }
-}
 
 /// The words after the `at`-th word, minus leading options (those in `value_opts` take a value; `--opt=value` is one word).
 fn after_options<'a>(words: &'a [Word], at: usize, value_opts: &[&str]) -> Vec<&'a str> {
@@ -177,12 +162,8 @@ fn forced_worktree_remove(cmd: &Simple) -> bool {
 }
 
 impl Rule for NoUnscopedCleanup {
-    fn id(&self) -> &'static str {
-        "no-unscoped-cleanup"
-    }
-
-    fn check(&self, _call: &ToolCall, script: Option<&Script>) -> Option<Denial> {
-        let script = script?;
+    fn check(&self, ask: &Ask) -> Option<String> {
+        let script = ask.script?;
         // A forced remove inside a loop, or on the other end of a pipe into xargs, removes whatever the list names.
         let in_loop = |at: usize| {
             loops(script)
@@ -197,7 +178,7 @@ impl Rule for NoUnscopedCleanup {
                     .is_some_and(|w| basename(&w.text) == "xargs")
                     && forced_worktree_remove(cmd);
                 if forced_worktree_remove(cmd) && (xargs || in_loop(at)) {
-                    return Some(self.denial(WORKTREE_REASON));
+                    return Some(WORKTREES.to_string());
                 }
             }
         }
@@ -207,10 +188,10 @@ impl Rule for NoUnscopedCleanup {
             match item {
                 Item::Cmd(cmd) => {
                     if worktree_prune(cmd) {
-                        return Some(self.denial(WORKTREE_REASON));
+                        return Some(WORKTREES.to_string());
                     }
                     if engine_refusal(cmd, prev.is_some_and(lists_all), piped) {
-                        return Some(self.denial(DOCKER_REASON));
+                        return Some(CONTAINERS.to_string());
                     }
                     prev = Some(cmd);
                     piped = false;
@@ -226,14 +207,13 @@ impl Rule for NoUnscopedCleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::lex::Script;
 
-    fn call() -> ToolCall {
-        ToolCall::parse(r#"{"tool_name":"Bash","tool_input":{}}"#).unwrap()
-    }
-
-    fn verdict(cmd: &str) -> Option<Denial> {
+    fn verdict(cmd: &str) -> Option<String> {
         let script = Script::parse(cmd).unwrap();
-        NoUnscopedCleanup.check(&call(), Some(&script))
+        NoUnscopedCleanup.check(&Ask {
+            script: Some(&script),
+        })
     }
 
     #[test]
@@ -248,9 +228,7 @@ mod tests {
             "echo a; git worktree prune; echo b",
             "git --git-dir=/x/.git worktree prune",
         ] {
-            let d = verdict(line).unwrap_or_else(|| panic!("allowed: {line}"));
-            assert_eq!(d.rule, "no-unscoped-cleanup");
-            assert!(d.reason.contains("./dev worktree clean"), "{line}");
+            assert!(verdict(line).is_some(), "{line}");
         }
     }
 
@@ -288,8 +266,7 @@ mod tests {
             "docker ps -q | xargs -r docker stop",
             "bash -c 'docker system prune -f'",
         ] {
-            let d = verdict(line).unwrap_or_else(|| panic!("allowed: {line}"));
-            assert!(d.reason.contains("by name or label"), "{line}");
+            assert!(verdict(line).is_some(), "{line}");
         }
     }
 
@@ -334,12 +311,5 @@ mod tests {
             assert_eq!(verdict(cmd).is_some(), expect == "deny", "{expect}: {cmd}");
         }
         assert!(rows >= 30, "only {rows} rows read");
-    }
-
-    #[test]
-    fn it_ignores_other_tools() {
-        let edit =
-            ToolCall::parse(r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#).unwrap();
-        assert!(NoUnscopedCleanup.check(&edit, None).is_none());
     }
 }
