@@ -1,25 +1,18 @@
-//! no-unscoped-cleanup (ER-2, ER-14): a cleanup touches only its own items.
+//! no-unscoped-cleanup: a cleanup touches only its own containers.
 //!
-//! Refused: `git worktree prune` (it drops the record of every worktree whose folder is missing at that moment, also a live agent's on
-//! a drive that is not mounted; a dry run, `-n` or `--dry-run`, is allowed), `docker` or `podman` `system|container|volume|image|
-//! network|builder|buildx prune`, and a mass removal of every listed container (`docker rm -f $(docker ps -aq)`, `docker ps -q |
-//! xargs docker stop`, `docker volume rm $(docker volume ls -q)`, `docker rmi $(docker images -q)`) unless the listing is narrowed by
-//! `-f` or `--filter` (also `--filter=`), and `git worktree remove --force`/`-f` inside a loop or under `xargs` (the 2026-11-10 shape). The next step is named in the refusal: `./dev worktree clean`
-//! for worktrees, a container's own name or label for containers. The same patterns in committed code are conformance check C115
-//! (this folder is outside its scan, since the rule names the patterns to refuse them). Like the other rules it answers every caller
-//! and reads commands, not text.
+//! Refused: `docker` or `podman` `system|container|volume|image|network|builder|buildx prune`, and a mass removal of every listed container
+//! (`docker rm -f $(docker ps -aq)`, `docker ps -q | xargs docker stop`, `docker rmi $(docker images -q)`) unless the listing is narrowed by `-f`
+//! or `--filter`. The same patterns in committed code are conformance check C115 (this folder is outside its scan, since the rule names the
+//! patterns to refuse them).
 
 use crate::rules::lex::{Item, Sep, Simple, Word, basename};
-use crate::rules::loops::loops;
 use crate::rules::{Ask, Rule};
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// Refuses `git worktree prune` and the container engines' mass removals.
+/// Refuses the container engines' mass removals.
 pub struct NoUnscopedCleanup;
 
-const WORKTREES: &str = "This drops worktrees that are not named: a `prune` also drops the record of one whose folder is only missing right now, and a forced \
-remove of a listing takes every worktree in it.";
 const CONTAINERS: &str = "This removes or stops containers, images or volumes by the kind and not by the name, so also those of others.";
 
 const KINDS: &[&str] = &[
@@ -43,18 +36,6 @@ const ENGINE_VALUE_OPTS: &[&str] = &[
     "-l",
     "--log-level",
 ];
-/// Git options that take the next word as their value.
-const GIT_VALUE_OPTS: &[&str] = &[
-    "-C",
-    "-c",
-    "--git-dir",
-    "--work-tree",
-    "--namespace",
-    "--exec-path",
-    "--super-prefix",
-    "--config-env",
-];
-
 /// The words after the `at`-th word, minus leading options (those in `value_opts` take a value; `--opt=value` is one word).
 fn after_options<'a>(words: &'a [Word], at: usize, value_opts: &[&str]) -> Vec<&'a str> {
     let mut out = Vec::new();
@@ -142,54 +123,14 @@ fn engine_refusal(cmd: &Simple, prev_lists_all: bool, piped: bool) -> bool {
     }
 }
 
-fn worktree_prune(cmd: &Simple) -> bool {
-    let words = cmd.command();
-    if words.first().map(|w| basename(&w.text)) != Some("git") {
-        return false;
-    }
-    let rest = after_options(words, 0, GIT_VALUE_OPTS);
-    matches!(rest.as_slice(), ["worktree", "prune", tail @ ..] if !tail.iter().any(|t| *t == "-n" || *t == "--dry-run"))
-}
-
-/// `git worktree remove` with `-f` or `--force` (a second force also counts).
-fn forced_worktree_remove(cmd: &Simple) -> bool {
-    let words = cmd.command();
-    let Some(at) = words.iter().position(|w| basename(&w.text) == "git") else {
-        return false;
-    };
-    let rest = after_options(words, at, GIT_VALUE_OPTS);
-    matches!(rest.as_slice(), ["worktree", "remove", tail @ ..] if tail.iter().any(|t| *t == "-f" || *t == "--force"))
-}
-
 impl Rule for NoUnscopedCleanup {
     fn check(&self, ask: &Ask) -> Option<String> {
         let script = ask.script?;
-        // A forced remove inside a loop, or on the other end of a pipe into xargs, removes whatever the list names.
-        let in_loop = |at: usize| {
-            loops(script)
-                .iter()
-                .any(|lp| lp.commands().any(|c| c == at))
-        };
-        for (at, item) in script.items.iter().enumerate() {
-            if let Item::Cmd(cmd) = item {
-                let xargs = cmd
-                    .command()
-                    .first()
-                    .is_some_and(|w| basename(&w.text) == "xargs")
-                    && forced_worktree_remove(cmd);
-                if forced_worktree_remove(cmd) && (xargs || in_loop(at)) {
-                    return Some(WORKTREES.to_string());
-                }
-            }
-        }
         let mut prev: Option<&Simple> = None;
         let mut piped = false;
         for item in &script.items {
             match item {
                 Item::Cmd(cmd) => {
-                    if worktree_prune(cmd) {
-                        return Some(WORKTREES.to_string());
-                    }
                     if engine_refusal(cmd, prev.is_some_and(lists_all), piped) {
                         return Some(CONTAINERS.to_string());
                     }
@@ -210,38 +151,6 @@ mod tests {
 
     fn verdict(cmd: &str) -> Option<String> {
         crate::rules::try_out::verdict(&NoUnscopedCleanup, cmd)
-    }
-
-    #[test]
-    fn git_worktree_prune_is_refused_in_every_shape() {
-        for line in [
-            "git worktree prune",
-            "git -C /repo worktree prune",
-            "git -c core.x=y worktree prune --expire now",
-            "cd /x && git worktree prune",
-            "/usr/bin/git worktree prune",
-            "bash -c 'git worktree prune'",
-            "echo a; git worktree prune; echo b",
-            "git --git-dir=/x/.git worktree prune",
-        ] {
-            assert!(verdict(line).is_some(), "{line}");
-        }
-    }
-
-    #[test]
-    fn other_worktree_commands_and_a_dry_run_are_allowed() {
-        for line in [
-            "git worktree list",
-            "git worktree remove /x/wt",
-            "git worktree add -b b /x/wt origin/main",
-            "git worktree prune -n",
-            "git worktree prune --dry-run",
-            "./dev worktree clean",
-            "echo git worktree prune",
-            "git log --oneline",
-        ] {
-            assert!(verdict(line).is_none(), "refused: {line}");
-        }
     }
 
     #[test]
@@ -304,7 +213,9 @@ mod tests {
                 continue;
             }
             rows += 1;
-            assert_eq!(verdict(cmd).is_some(), expect == "deny", "{expect}: {cmd}");
+            let worktrees = crate::rules::no_worktree_prune::NoWorktreePrune;
+            let said = verdict(cmd).or(crate::rules::try_out::verdict(&worktrees, cmd));
+            assert_eq!(said.is_some(), expect == "deny", "{expect}: {cmd}");
         }
         assert!(rows >= 30, "only {rows} rows read");
     }

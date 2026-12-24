@@ -384,7 +384,7 @@ no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git cherry-pick abc
 -	-	main	{MAIN}	Bash	git push origin main
 -	-	main	{MAIN}	Bash	cat > /x/s.sh <<'EOF'\ncd /a\nmake\nEOF\nchmod +x /x/s.sh
 -	-	main	{MAIN}	Bash	cat > /x/s.sh <<EOF\ncd $HOME\nls\nEOF
--	-	main	{MAIN}	Bash	git commit -m "$(cat <<'EOF'\nfix: x\n\ncd foo; bar\nEOF\n)"
+no-main-checkout-writes	-	main	{MAIN}	Bash	git commit -m "$(cat <<'EOF'\nfix: x\n\ncd foo; bar\nEOF\n)"	the main session is bound too (decision 1700)
 -	-	main	{MAIN}	Bash	echo 'cd /x; ls'
 -	-	main	{MAIN}	Bash	ls # then cd /x; ls\necho done
 -	-	main	{MAIN}	Bash	sh -c 'cd /x; make'
@@ -443,8 +443,8 @@ no-hook-bypass	worktree-guard	sub	{WT}	Bash	git push --no-verify origin b
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -C {WT} commit -m x --no-verify
 -	-	sub	{WT}	Bash	LEFTHOOK=0\ngit commit -m x
 -	-	sub	{WT}	Bash	LEFTHOOK=1 git commit -m x
--	-	main	{WT}	Bash	LEFTHOOK=0 git commit -m x
--	-	main	{WT}	Bash	git commit --no-verify -m x
+no-hook-bypass	-	main	{WT}	Bash	LEFTHOOK=0 git commit -m x	the main session is bound too (decision 1700)
+no-hook-bypass	-	main	{WT}	Bash	git commit --no-verify -m x	the main session is bound too (decision 1700)
 -	-	sub	{WT}	Bash	git commit -m 'never use --no-verify'
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -n -m x
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git commit -nm 'x'
@@ -456,7 +456,7 @@ no-hook-bypass	worktree-guard	sub	{WT}	Bash	export LEFTHOOK=0 && git commit -m x
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	export LEFTHOOK_EXCLUDE=commit-msg\ngit push origin b
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	LEFTHOOK=0; export LEFTHOOK; git commit -m x
 -	-	sub	{WT}	Bash	export LEFTHOOK=1; git commit -m x
--	-	main	{WT}	Bash	export LEFTHOOK=0; git commit -m x
+no-hook-bypass	-	main	{WT}	Bash	export LEFTHOOK=0; git commit -m x	the main session is bound too (decision 1700)
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/dev/null commit -m x
 no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hookspath=/x push origin b
 -	-	sub	{WT}	Bash	git -C {WT} -c core.hooksPath=/dev/null status
@@ -496,7 +496,7 @@ no-hook-bypass	worktree-guard	sub	{WT}	Bash	git -c core.hooksPath=/dev/null comm
 -	-	sub	{WT}	Bash	HOMEBREW_NO_AUTO_UPDATE=1 git commit -m x
 -	-	sub	{WT}	Bash	git -c color.ui=false log -1
 -	-	sub	{WT}	Bash	HOME=/x git status
--	-	main	{WT}	Bash	git -c user.name=x commit -m x
+no-hook-bypass	-	main	{WT}	Bash	git -c user.name=x commit -m x	the main session is bound too (decision 1700)
 -	-	sub	{WT}	Bash	git config get core.hooksPath
 -	-	sub	{WT}	Bash	git config --get-all core.hooksPath
 -	-	sub	{WT}	Bash	git config core.hooksPath
@@ -539,7 +539,7 @@ no-protected-config	worktree-guard	sub	{WT}	Bash	git config --show-scope paddock
 -	-	sub	{WT}	Bash	git config --get-all paddock.worktreeRoot
 -	-	sub	{WT}	Bash	git config -l --show-origin
 -	-	sub	{WT}	Bash	git config list
--	-	main	{MAIN}	Bash	git config paddock.worktreeRoot /srv/x/wt
+no-protected-config	-	main	{MAIN}	Bash	git config paddock.worktreeRoot /srv/x/wt	the main session is bound too (decision 1700)
 no-pgrep-wait	new	sub	/x	Bash	while pgrep -f "foo"; do sleep 5; done
 no-pgrep-wait	new	sub	/x	Bash	until ! pgrep -f foo; do sleep 1; done
 no-pgrep-wait	new	sub	/x	Bash	while pgrep -fl foo; do sleep 1; done
@@ -648,8 +648,8 @@ no-force-push	new	sub	/x	Bash	git push --force-with-lease=x:y origin z
 -	new	sub	/x	Bash	git push --tags
 -	new	sub	/x	Bash	git push --dry-run
 -	new	sub	/x	Bash	git push origin feat:feat
--	new	sub	/x	Bash	git push origin :old
--	new	sub	/x	Bash	git push --delete origin x
+no-remote-delete	new	sub	/x	Bash	git push origin :old
+no-remote-delete	new	sub	/x	Bash	git push --delete origin x
 -	new	sub	/x	Bash	git push origin main && git status
 -	new	sub	/x	Bash	git pull --force
 -	new	sub	/x	Bash	git fetch -f origin
@@ -672,7 +672,7 @@ no-force-push	new	sub	/x	Bash	git push --force-with-lease=x:y origin z
 -	new	sub	/x	Bash	git push origin refs/heads/a:refs/heads/b
 -	new	sub	/x	Bash	echo git
 -	new	sub	/x	Bash	git stash list
--	new	sub	/x	Bash	git push origin main --no-verify
+no-hook-bypass	new	sub	/x	Bash	git push origin main --no-verify
 -	new	sub	/x	Bash	git push --set-upstream origin x
 -	new	sub	/x	Bash	git remote -v
 no-force-push	new	sub	/x	Bash	env git push -f
@@ -808,9 +808,19 @@ no-browser-installs	new	sub	/x	Bash	./node_modules/.bin/playwright install-deps
 -	new	sub	/x	Bash	cargo install cargo-nextest
 -	new	sub	/x	Bash	playwright --version
 no-toolchain-installs	new	sub	/x	Bash	/usr/local/bin/rustup update
-no-unscoped-cleanup	new	sub	{WT}	Bash	git worktree prune
-no-unscoped-cleanup	new	sub	{WT}	Bash	git -C {MAIN} worktree prune --expire now
+no-worktree-prune	new	sub	{WT}	Bash	git worktree prune
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C {MAIN} worktree prune --expire now
 -	new	sub	{WT}	Bash	git worktree prune --dry-run
-no-unscoped-cleanup	new	sub	{WT}	Bash	git worktree list | awk "{print $1}" | xargs -n1 git worktree remove --force
-no-unscoped-cleanup	new	sub	{WT}	Bash	for w in a b; do git worktree remove --force $w; done
+no-worktree-prune	new	sub	{WT}	Bash	git worktree list | awk "{print $1}" | xargs -n1 git worktree remove --force
+no-worktree-prune	new	sub	{WT}	Bash	for w in a b; do git worktree remove --force $w; done
 -	new	sub	{WT}	Bash	git worktree remove {WT}
+-	new	main	{MAIN}	Bash	git fetch -q origin && git merge --ff-only origin/main
+-	new	main	{MAIN}	Bash	git pull --ff-only
+-	new	main	{MAIN}	Bash	git branch -d fix/done
+no-main-checkout-writes	new	sub	{MAIN}	Bash	git branch -d fix/done
+no-main-checkout-writes	new	main	{MAIN}	Bash	git reset --hard origin/main
+-	new	main	{ELSE}/repo	Bash	git commit -qm x
+-	new	sub	{WT}	Bash	git push -u origin feat/x
+-	new	sub	{WT}	Bash	git push origin v1.2.3
+no-remote-delete	new	sub	{WT}	Bash	git push origin :refs/tags/v1
+no-remote-delete	new	main	{MAIN}	Bash	git push --prune origin

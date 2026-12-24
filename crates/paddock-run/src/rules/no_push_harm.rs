@@ -1,29 +1,51 @@
-//! no-force-push: shared history is never rewritten.
+//! no-force-push and no-remote-delete: a typed `git push` (or `send-pack`) that does one of the two harms of [`Harm`].
 //!
-//! A `git push` or `send-pack` with a force flag, `--mirror`, a `+refspec`, or a `-c remote.<name>.push=+...` that forces a plain one.
+//! Force: a force flag, `--mirror`, a `+refspec`, or `-c remote.<name>.push=+...`, which forces a plain push. Delete: `--delete`, `-d`,
+//! `--prune`, `:branch`.
 
 use crate::rules::git::Git;
+use crate::rules::push::Harm;
 use crate::rules::{Ask, Rule};
 
-/// Refuses a force push.
-pub struct NoForcePush;
+/// Refuses a push that does this.
+pub struct NoPushHarm(pub Harm);
 
-const SEEN: &str = "A force push replaces commits that others may already have.";
-
-impl Rule for NoForcePush {
+impl Rule for NoPushHarm {
     fn check(&self, ask: &Ask) -> Option<String> {
-        let forced = ask.steps.iter().any(|step| {
-            Git::of(step, ask.see).is_some_and(|git| {
-                matches!(git.command, "push" | "send-pack")
-                    && (git
-                        .options
-                        .iter()
-                        .any(|(name, value)| *name == "-c" && config_forces_push(value))
-                        || git.texts().any(|t| is_force_flag(t) || is_force_refspec(t)))
-            })
+        let harms = ask.gits().any(|(_, git)| {
+            matches!(git.command, "push" | "send-pack")
+                && match self.0 {
+                    Harm::Force => forces(&git),
+                    Harm::Delete => git.texts().any(deletes),
+                }
         });
-        forced.then(|| SEEN.to_string())
+        harms.then(|| self.0.reason().to_string())
     }
+}
+
+fn forces(git: &Git) -> bool {
+    git.options
+        .iter()
+        .any(|(name, value)| *name == "-c" && config_forces_push(value))
+        || git.texts().any(|t| is_force_flag(t) || is_force_refspec(t))
+}
+
+/// `--delete` or `--prune` (or enough of it), `-d` among short flags, or `:branch`. A lone `:` pushes what exists on both sides.
+fn deletes(t: &str) -> bool {
+    match t.strip_prefix("--") {
+        Some(name) => {
+            (name.len() > 1 && "delete".starts_with(name))
+                || (name.len() > 2 && "prune".starts_with(name))
+        }
+        None if t.starts_with('-') => is_cluster_with(t, 'd'),
+        None => t.starts_with(':') && t.len() > 1,
+    }
+}
+
+fn is_cluster_with(t: &str, flag: char) -> bool {
+    // What follows an `o` is that option's value.
+    let flags = t[1..].split('o').next().unwrap_or("");
+    flags.chars().all(|c| c.is_ascii_alphanumeric()) && flags.contains(flag)
 }
 
 /// `-c remote.<name>.push=+...` and `-c remote.<name>.mirror=true` make a plain `git push` a force. (Git config names are
@@ -38,9 +60,7 @@ fn config_forces_push(setting: &str) -> bool {
 /// force pushes.
 fn is_force_flag(t: &str) -> bool {
     let Some(long) = t.strip_prefix("--") else {
-        return t
-            .strip_prefix('-')
-            .is_some_and(|c| c.chars().all(|x| x.is_ascii_alphanumeric()) && c.contains('f'));
+        return t.starts_with('-') && is_cluster_with(t, 'f');
     };
     let name = long.split('=').next().unwrap_or(long);
     name.starts_with("force") || (!name.is_empty() && "mirror".starts_with(name))
@@ -57,7 +77,7 @@ mod tests {
     use crate::rules::try_out::verdict;
 
     fn denies(cmd: &str) -> bool {
-        verdict(&NoForcePush, cmd).is_some()
+        verdict(&NoPushHarm(Harm::Force), cmd).is_some()
     }
 
     #[test]
@@ -269,6 +289,33 @@ mod tests {
             "'git' \"push\" '-f'",
         ] {
             assert!(denies(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_push_that_deletes_or_prunes_is_refused() {
+        let denies = |line: &str| verdict(&NoPushHarm(Harm::Delete), line).is_some();
+        for line in [
+            "git push origin --delete x",
+            "git push --del origin x",
+            "git push -d origin x",
+            "git push -qd origin x",
+            "git push origin :x",
+            "git push origin a :refs/tags/v1",
+            "git -C /r push origin --prune",
+            "B=x; git push origin :$B",
+        ] {
+            assert!(denies(line), "{line}");
+        }
+        for line in [
+            "git push origin :",
+            "git push --dry-run origin x",
+            "git push -o detail origin x",
+            "git push origin a:b",
+            "git branch -d x",
+            "git push origin main",
+        ] {
+            assert!(!denies(line), "{line}");
         }
     }
 }

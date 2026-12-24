@@ -19,7 +19,13 @@ const EMBEDDED: &str = include_str!("../../../../.agent-commands.toml");
 pub fn pre_tool_use(stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match Rules::parse(EMBEDDED) {
         Ok(_) => paddock_run::rules::hook::pre_tool_use(stdin, out, err, &|_| {
-            Ok((Rules::parse(EMBEDDED).map_err(|e| e.to_string())?, Machine))
+            {
+                // No repository is the one whose rules hold: this program is not in use any more, and goes with the old guards.
+                let see = Machine {
+                    common: Default::default(),
+                };
+                Ok((Rules::parse(EMBEDDED).map_err(|e| e.to_string())?, see))
+            }
         }),
         Err(e) => {
             let _ = writeln!(err, "{e}. Nothing runs until .agent-commands.toml is right.");

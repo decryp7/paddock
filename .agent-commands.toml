@@ -35,9 +35,35 @@ kind = "built-in"
 instead = "Push a new branch instead (for example <branch>-v2) and report it."
 
 [[rule]]
+id = "no-remote-delete"
+kind = "built-in"
+instead = "Leave it and name it in your report; the user deletes it."
+
+[[rule]]
+id = "no-hook-bypass"
+kind = "built-in"
+instead = "Run it without that. If a hook fails, repair what it found; if you cannot, stop and say what it printed."
+
+[[rule]]
+id = "no-protected-config"
+kind = "built-in"
+names = ["paddock.*", "devkit.*"]
+instead = "If the setting is wrong, say which value it needs and why; the user sets it."
+
+[[rule]]
+id = "no-main-checkout-writes"
+kind = "built-in"
+instead = "Work in your own worktree and name it: `git -C <worktree> ...`. `./dev worktree add <name>` makes one."
+
+[[rule]]
+id = "no-worktree-prune"
+kind = "built-in"
+instead = "`./dev worktree drop <path>` removes your own; `./dev worktree clean` those that are merged."
+
+[[rule]]
 id = "no-unscoped-cleanup"
 kind = "built-in"
-instead = "Remove what you made, by its name: `./dev worktree drop <path>`, `docker rm -f <your container>`. Merged worktrees go with `./dev worktree clean`."
+instead = "Remove what you made, by its name: `docker rm -f <your container>`."
 
 [[rule]]
 id = "no-kill-by-name"

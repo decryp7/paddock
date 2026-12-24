@@ -22,10 +22,10 @@
 //!
 //! The other kinds: `pipe-into` (the tool's output goes through one of `into`), `wrapped-by` (one of `wrappers` stands before the tool) and
 //! `built-in`: a rule of this crate, by its id. That one says itself what it saw; `instead` is the project's next step and `reason`, when
-//! given, why it matters there.
+//! given, why it matters there. Some take `names`: what they protect in this project.
 
 use super::lex::{Item, Script, Sep, Simple, Word, basename};
-use super::{Ask, Rule, built_in};
+use super::{Ask, NAMED, Rule, built_in};
 use std::collections::HashSet;
 
 /// The largest rules file read.
@@ -242,11 +242,13 @@ impl Rules {
         }
         let mut ids = HashSet::new();
         for t in tables(&root, "rule")? {
-            let kind = t.get("kind").and_then(toml::Value::as_str).unwrap_or("");
+            let text = |key| t.get(key).and_then(toml::Value::as_str).unwrap_or("");
+            let (id, kind) = (text("id"), text("kind"));
             let keys: &[&str] = match kind {
                 "pipe-into" => &["tool", "into"],
                 "wrapped-by" => &["tool", "wrappers"],
                 "arguments" => &["tool", "starts"],
+                "built-in" if NAMED.contains(&id) => &["names"],
                 "built-in" => &[],
                 _ => {
                     return err(format!(
@@ -264,11 +266,15 @@ impl Rules {
                 let tool = tools.iter().find(|t| t.name == name).cloned();
                 tool.ok_or_else(|| f.wrong(&format!("tool `{name}` is not declared")))
             };
+            let names = match NAMED.contains(&id) {
+                true => f.strings("names")?,
+                false => Vec::new(),
+            };
             let when = match kind {
                 "pipe-into" => When::PipeInto(tool()?, f.strings("into")?),
                 "wrapped-by" => When::WrappedBy(tool()?, f.strings("wrappers")?),
                 "arguments" => When::Arguments(tool()?, f.lists("starts")?),
-                _ => match built_in(&f.name) {
+                _ => match built_in(&f.name, &names) {
                     Some(rule) => When::BuiltIn(rule),
                     None => return f.err("there is no built-in rule of this name"),
                 },

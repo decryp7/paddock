@@ -26,18 +26,24 @@ pub mod hook;
 pub mod input;
 pub mod lex;
 pub mod loops;
-mod no_force_push;
+mod no_hook_bypass;
 mod no_kill_by_name;
+mod no_main_checkout_writes;
 mod no_pgrep_wait;
 pub mod no_plain_cargo_test;
+mod no_protected_config;
+mod no_push_harm;
 mod no_unbounded_wait;
 mod no_unscoped_cleanup;
+mod no_worktree_prune;
+pub mod push;
 pub mod see;
 pub mod status;
 pub mod walk;
 
 use decision::Denial;
 use file::Rules;
+use git::Git;
 use input::ToolCall;
 use lex::{LexError, Script, Simple, Word};
 use walk::{Start, Step, walk};
@@ -49,14 +55,41 @@ pub(crate) struct Ask<'a> {
     pub script: Option<&'a Script>,
     /// The commands it starts.
     pub steps: &'a [Step],
+    /// A subagent asks, not the main session.
+    pub sub: bool,
     /// The machine it runs on.
     pub see: &'a dyn See,
+}
+
+impl<'a> Ask<'a> {
+    /// Its calls of git, each with its step.
+    pub fn gits(&self) -> impl Iterator<Item = (&'a Step, Git<'a>)> + use<'a> {
+        let (steps, see) = (self.steps, self.see);
+        let git = move |step: &'a Step| Some((step, Git::of(step, see)?));
+        steps.iter().filter_map(git)
+    }
+}
+
+/// A checkout, as a rule asks about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Its folder.
+    pub root: String,
+    /// It is the main checkout of the repository whose rules hold, not a linked worktree and not another repository.
+    pub main: bool,
 }
 
 /// What a rule may ask the machine. The real one is the shell's; a test has its own.
 pub trait See {
     /// A variable of the shell that will run the command.
     fn var(&self, name: &str) -> Option<String>;
+
+    /// The checkout that `folder` lies in; `None` outside of one.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not known.
+    fn checkout(&self, folder: &str) -> Result<Option<Place>, String>;
 }
 
 /// A rule that is code. It says what it saw and why that does harm, in words that fit every project; what to do instead stands in the
@@ -66,15 +99,23 @@ pub(crate) trait Rule {
     fn check(&self, ask: &Ask) -> Option<String>;
 }
 
-/// The rule of this crate called `id`.
-fn built_in(id: &str) -> Option<Box<dyn Rule>> {
+/// The rules of this crate that take the project's own `names`.
+const NAMED: &[&str] = &["no-protected-config"];
+
+/// The rule of this crate called `id`, with the project's `names`.
+fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
     Some(match id {
-        "no-force-push" => Box::new(no_force_push::NoForcePush),
+        "no-force-push" => Box::new(no_push_harm::NoPushHarm(push::Harm::Force)),
+        "no-hook-bypass" => Box::new(no_hook_bypass::NoHookBypass),
         "no-kill-by-name" => Box::new(no_kill_by_name::NoKillByName),
+        "no-main-checkout-writes" => Box::new(no_main_checkout_writes::NoMainCheckoutWrites),
         "no-pgrep-wait" => Box::new(no_pgrep_wait::NoPgrepWait),
         "no-plain-cargo-test" => Box::new(no_plain_cargo_test::NoPlainCargoTest),
+        "no-protected-config" => Box::new(no_protected_config::NoProtectedConfig::new(names)),
+        "no-remote-delete" => Box::new(no_push_harm::NoPushHarm(push::Harm::Delete)),
         "no-unbounded-wait" => Box::new(no_unbounded_wait::NoUnboundedWait),
         "no-unscoped-cleanup" => Box::new(no_unscoped_cleanup::NoUnscopedCleanup),
+        "no-worktree-prune" => Box::new(no_worktree_prune::NoWorktreePrune),
         _ => return None,
     })
 }
@@ -85,12 +126,14 @@ pub const UNREADABLE: &str = "unreadable-command";
 /// Decides one tool call: the first rule of the project's file that refuses wins.
 pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
     let said = |(rule, reason)| Denial { rule, reason };
+    let sub = call.agent_id.is_some();
     let command = match (call.tool_name.as_str(), call.command.as_deref()) {
         ("Bash", Some(cmd)) => cmd,
         _ => {
             let ask = Ask {
                 script: None,
                 steps: &[],
+                sub,
                 see,
             };
             return rules.first(&ask).map(said);
@@ -101,6 +144,7 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
             .first(&Ask {
                 script: Some(&script),
                 steps: &steps,
+                sub,
                 see,
             })
             .map(said),
@@ -133,6 +177,8 @@ pub fn decide_call(
     let said = rules.first(&Ask {
         script: None,
         steps: &[step],
+        // The front does not know which of the two asks; a program that it stands for has no rule that would.
+        sub: true,
         see,
     });
     said.map(|(rule, reason)| Denial { rule, reason })
@@ -166,6 +212,10 @@ pub(crate) mod try_out {
         fn var(&self, _: &str) -> Option<String> {
             None
         }
+
+        fn checkout(&self, _: &str) -> Result<Option<Place>, String> {
+            Err("it cannot be read".into())
+        }
     }
 
     /// What `question` says to `line`, typed in `/w`.
@@ -174,6 +224,7 @@ pub(crate) mod try_out {
         question(&Ask {
             script: Some(&script),
             steps: &steps,
+            sub: true,
             see: &Nothing,
         })
     }
