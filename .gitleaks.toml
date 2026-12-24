@@ -267,24 +267,6 @@ regexes = [
   '''^3f2a9c0d1e7b4a55$''',
 ]
 
-[[allowlists]]
-description = "an invented value in a redaction test: the code under test must hide it"
-condition = "AND"
-targetRules = ["gitlab-pat"]
-paths = ['''^crates/paddock-throttle/tests/it/ported\.rs$''']
-regexes = [
-  '''^glpat-abcdefghijklmnopqrst$''',
-]
-
-[[allowlists]]
-description = "an invented value in a redaction test: the code under test must hide it"
-condition = "AND"
-targetRules = ["stripe-access-token"]
-paths = ['''^crates/paddock-throttle/tests/it/ported\.rs$''']
-regexes = [
-  '''^sk_live_abcdefghijklmnopqrstuvwx$''',
-]
-
 # TEMPORARY (user, 2026-11-20). Delete by: once commit 8b7d05e58 is on main, the history scan (commits on top of origin/main) no longer
 # reaches it; the next train removes this entry. The tree copy is already redacted (tests/fixtures/check/harvest/redact.mjs).
 [[allowlists]]
