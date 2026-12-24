@@ -1211,12 +1211,25 @@ mod tests {
         // An entry that only denies takes nothing away from owner-only.
         let g = d.join("g");
         made.write_atomic("g", b"x").unwrap();
+        // The entry is taken back in every ending, a panic too: with it the temp folder cannot be removed (ER-14).
+        struct Deletable<'a>(&'a std::path::Path);
+        impl Drop for Deletable<'_> {
+            fn drop(&mut self) {
+                let _ = crate::command::command("/bin/chmod")
+                    .args(["-N"])
+                    .arg(self.0)
+                    .status();
+            }
+        }
+        let back = Deletable(&g);
         let status = crate::command::command("/bin/chmod")
             .args(["+a", "everyone deny delete", g.to_str().unwrap()])
             .status()
             .unwrap();
         assert!(status.success());
         assert!(made.open_file("g").is_ok());
+        drop(back);
+        std::fs::remove_file(&g).unwrap();
     }
 }
 

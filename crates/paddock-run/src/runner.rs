@@ -1202,17 +1202,18 @@ mod tests {
             log,
             go,
         } = held_run();
-        let stall = Duration::from_millis(300);
+        // Long enough that a command is not this quiet before its first line on a slow machine: the launcher takes no clock.
+        // clock: absence — a command that the log holds up is ended as hung
+        let stall = Duration::from_secs(3);
         let opts = RunOpts {
-            // clock: absence — a command that the log holds up is ended as hung
             stall: Some(stall),
             ..RunOpts::default()
         };
         let look = Arc::clone(&log);
         let disk = std::thread::spawn(move || {
             paddock_testkit::wait::wait_until("held for longer than the limit", || {
-                // clock: data — how far past the limit the hold has to be before the disk goes on: a condition waited for
-                look.held() > 4 * stall
+                // clock: data — the disk goes on once the hold has passed the limit, however long that takes
+                look.held() > stall + Duration::from_secs(1)
             });
             drop(go);
         });
@@ -1231,13 +1232,20 @@ mod tests {
         disk.join().unwrap();
         let said = said.lock().unwrap().join("\n");
         assert_eq!(over.end.exit, 0, "{said}");
+        let told = said
+            .split_once("; the log's disk held this command for ")
+            .and_then(|(_, rest)| rest.split_once(" s"));
         assert!(
-            said.contains("; the log's disk held this command for 1 s"),
+            told.and_then(|(n, _)| n.parse::<u64>().ok())
+                .is_some_and(|n| n >= stall.as_secs()),
             "{said}"
         );
         assert!(!said.contains("not in the run log"), "{said}");
         let end = over.end;
-        assert!(end.held_secs.is_some_and(|s| s > 1.0), "{end:?}");
+        assert!(
+            end.held_secs.is_some_and(|s| s > stall.as_secs_f64()),
+            "{end:?}"
+        );
         let usual = crate::history::History::of(&h.cfg)
             .expected_secs("row")
             .expect("it passed");
@@ -1246,7 +1254,7 @@ mod tests {
             "the disk's time is none of the row's: {usual} of {end:?}"
         );
         assert!(
-            end.quiet_max_secs.is_none_or(|q| q < 1.0),
+            end.quiet_max_secs.is_none_or(|q| q < stall.as_secs_f64()),
             "the time held is no quiet time of the command: {end:?}"
         );
         let kept = std::fs::metadata(log.path()).unwrap().len();

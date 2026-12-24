@@ -383,6 +383,27 @@ mod tests {
         assert!(through);
     }
 
+    /// A stop ends the wait for a stream that never ends, at the first time it is asked.
+    #[test]
+    fn a_stop_ends_the_wait_for_output_at_once() {
+        let stream = Arc::new(Stream {
+            bytes: AtomicU64::new(0),
+            writing: AtomicBool::new(true),
+            over: AtomicBool::new(false),
+        });
+        let output = Output {
+            streams: vec![stream],
+            builds: Arc::default(),
+        };
+        let (mut by, mut asked) = (By::Itself, 0);
+        let through = output.drain(&mut by, &mut || {
+            asked += 1;
+            assert_eq!(asked, 1, "the wait went on after a stop");
+            Some(15)
+        });
+        assert!(!through && matches!(by, By::Stop(15)));
+    }
+
     /// The turn, counted from 1, at which the rest of a stream is done; `now` says what each turn finds.
     fn done_at(now: impl Fn(u64) -> (bool, bool, u64)) -> Option<u64> {
         let mut rest = Rest::new(100);

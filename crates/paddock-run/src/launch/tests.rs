@@ -986,7 +986,7 @@ fn a_waiting_stop_looks_below_seldom_and_once_more_at_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let (ready, release) = (dir.path().join("ready"), dir.path().join("release"));
     let script = format!(
-        r#"trap 'while [ ! -e {} ]; do sleep 0.01; done; exit 0' TERM; : > {}; sleep 60 & wait"#,
+        r#"trap 'while [ ! -e {} ]; do sleep 0.01; done; exit 0' TERM; sleep 60 & : > {}; wait"#,
         release.display(),
         ready.display()
     );
