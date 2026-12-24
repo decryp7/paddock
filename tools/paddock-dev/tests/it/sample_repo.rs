@@ -119,3 +119,27 @@ fn a_late_step_that_saw_no_other_job_says_so_in_its_record() {
         .collect();
     assert!(said.contains(&"room-others") && said.contains(&"room-threads"), "{said:?} {out:?}");
 }
+
+/// A step that could not be recorded at all still shows where the record is read: not measured, with why, never nothing.
+#[cfg(unix)]
+#[test]
+fn a_step_that_is_not_recorded_is_named_beside_the_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    std::fs::write(repo.join("docs/runs.toml"), "enabled = maybe\n").unwrap();
+    let mut c = crate::dev_bin::command();
+    c.args(["ci", "step", "--name", "Test the parts", "--", "true"]).current_dir(&repo);
+    c.env("GITHUB_JOB", "parts").env("GITHUB_RUN_ID", "3").env("DEVKIT_RECORD", "1");
+    c.env("RUNNER_TEMP", dir.path().join("temp"));
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let run = read::read_folder(&dir.path().join("temp/job-record"), &Id::new("ci-3-1-parts").unwrap());
+    let run = run.unwrap_or_else(|why| panic!("{why}: {out:?}"));
+    let [line] = &run.refused[..] else { panic!("{:?}", run.refused) };
+    assert!(
+        line.starts_with("a step is not recorded: Test the parts: ") && line.contains("runs.toml"),
+        "{line}"
+    );
+}

@@ -68,7 +68,7 @@ struct Recorder {
 impl Recorder {
     /// The recorder of the job `get` describes, for the checkout at `root`. `None`: its steps are not recorded, and one line says why
     /// when the switch asked for it.
-    fn here(get: &dyn Fn(&str) -> Option<String>, root: Option<&Path>) -> Option<Recorder> {
+    fn here(get: &dyn Fn(&str) -> Option<String>, root: Option<&Path>, step: &str) -> Option<Recorder> {
         if !launch::is_on(get) {
             return None;
         }
@@ -76,6 +76,11 @@ impl Recorder {
             Ok(found) => found,
             Err(why) => {
                 launch::say(&format!("this step is not recorded: {why}"));
+                // Also where the records are read, when the job says where that is.
+                if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
+                    let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
+                    launch::not_recorded(&folder, &trace, step, &why);
+                }
                 None
             }
         }
@@ -189,7 +194,12 @@ impl Recorder {
         if step.waited.is_some() {
             step.command.env(room::PASSED_VAR, "1");
         }
-        let ended = recorded(step, record, &mut || next())?;
+        let ended = recorded(step, record, &mut || next()).inspect_err(|e| {
+            // The step runs without a record: its reader is told so beside the records of the others.
+            if let NotRun::Unrecorded(_, why) = e {
+                launch::not_recorded(&self.folder, &self.trace, &title, why);
+            }
+        })?;
         self.learn(&title, work, &ended);
         Ok(ended)
     }
@@ -302,7 +312,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
 
 /// [`Recorder::here`] for `ci run`, which finds its checkout itself.
 pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<dyn Records>> {
-    Some(Box::new(Recorder::here(get, Some(root))?))
+    Some(Box::new(Recorder::here(get, Some(root), "the lines of ci run")?))
 }
 
 /// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).
@@ -360,11 +370,11 @@ pub fn run(args: &StepArgs) -> i32 {
     let get = |name: &str| std::env::var(name).ok();
     let dir = std::env::current_dir().unwrap_or_default();
     let program = args.command.first().cloned().unwrap_or_default();
-    let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref()) else {
+    let title = Title::given(args.name.as_deref());
+    let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
         return bare(command_of(&args.command), &program);
     };
     let told = Told::listen();
-    let title = Title::given(args.name.as_deref());
     let stopped = Cell::new(None);
     let room = recorder.room(title.as_str(), args.kind, &args.command, &|| {
         stopped.set(stopped.get().or_else(|| told.next()));
