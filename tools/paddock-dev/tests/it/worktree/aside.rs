@@ -333,22 +333,49 @@ fn a_folder_that_cannot_be_set_aside_stays_whole() {
 }
 
 /// A delete that was killed: the thing has its second name, so nobody can bring half of it back, and the next clean goes on with it,
-/// whatever its week says. Of a worktree git's entry goes with it.
+/// whatever its week says. Git's entry goes before the first file, so it stopped before both or between them.
 #[test]
 fn a_delete_that_stopped_is_finished_by_the_next_clean() {
+    for git_forgot in [false, true] {
+        let fx = Fixture::new();
+        let w = pushed(&fx);
+        let item = dropped(&fx, &w);
+        let at = PathBuf::from(item["at"].as_str().unwrap());
+        std::fs::rename(&at, at.with_file_name(".going")).unwrap();
+        if git_forgot {
+            fx.git(&fx.primary, &["worktree", "unlock", s(&at)]);
+            fx.git(&fx.primary, &["worktree", "remove", s(&at)]);
+            std::fs::remove_file(at.with_file_name(".going").join("README.md")).unwrap();
+        }
+        let back = disk(&fx, &["back", id(&item)]);
+        assert!(back.code != 0 && back.err.contains("being deleted") && !w.exists(), "{}", back.err);
+        let dry = disk(&fx, &["clean"]);
+        assert_eq!(dry.json["finished"][0]["id"], item["id"], "{}", dry.json);
+        let got = disk(&fx, &["clean", "--apply"]);
+        assert!(!at.parent().unwrap().exists(), "{} {}", got.json, got.err);
+        assert!(!fx.porcelain().contains(id(&item)), "{}", fx.porcelain());
+    }
+}
+
+/// It stopped before git let go, and somebody changed something in it since: it is no delete any more. The dry run says so too, and it
+/// gets its name back, so it can come back.
+#[test]
+fn a_stopped_delete_somebody_worked_in_is_given_up() {
     let fx = Fixture::new();
     let w = pushed(&fx);
     let item = dropped(&fx, &w);
     let at = PathBuf::from(item["at"].as_str().unwrap());
-    std::fs::rename(&at, at.with_file_name(".going")).unwrap();
-    std::fs::remove_file(at.with_file_name(".going").join("README.md")).unwrap();
-    let back = disk(&fx, &["back", id(&item)]);
-    assert!(back.code != 0 && back.err.contains("being deleted") && !w.exists(), "{}", back.err);
+    let going = at.with_file_name(".going");
+    std::fs::rename(&at, &going).unwrap();
+    std::fs::write(going.join("README.md"), "mine\n").unwrap();
     let dry = disk(&fx, &["clean"]);
-    assert_eq!(dry.json["finished"][0]["id"], item["id"], "{}", dry.json);
+    let none = dry.json["finished"].as_array().is_some_and(Vec::is_empty);
+    assert!(none && dry.err.contains("somebody worked in it"), "{} {}", dry.json, dry.err);
     let got = disk(&fx, &["clean", "--apply"]);
-    assert!(!at.parent().unwrap().exists(), "{} {}", got.json, got.err);
-    assert!(!fx.porcelain().contains(id(&item)), "{}", fx.porcelain());
+    assert!(at.is_dir() && got.err.contains("somebody worked in it"), "{} {}", got.json, got.err);
+    let back = disk(&fx, &["back", id(&item)]);
+    assert_eq!(back.code, 0, "{}", back.err);
+    assert_eq!(std::fs::read_to_string(w.join("README.md")).unwrap(), "mine\n");
 }
 
 /// A CI runner sweeps its temp folder with `disk temp` alone: what that sets aside has its week there, and the same command ends it.

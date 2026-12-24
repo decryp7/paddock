@@ -137,7 +137,12 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     for p in [&young, &unpushed, &dirty, &locked, &fx.primary] {
         assert!(p.is_dir(), "{p:?} must be kept");
     }
-    assert!(fx.porcelain().contains(".paddock-set-aside/merged-one-1/merged-one") && fx.porcelain().contains("dirty-one"));
+    // Its folder there has a time in its name.
+    let list = fx.porcelain();
+    let away = list
+        .lines()
+        .any(|l| l.contains(".paddock-set-aside/merged-one-") && l.ends_with("/merged-one"));
+    assert!(away && list.contains("dirty-one"), "{list}");
     assert!(
         go.err.contains("set aside") && go.err.contains("merged-one"),
         "every path is logged: {}",
