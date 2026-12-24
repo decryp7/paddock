@@ -33,6 +33,11 @@ jobs:
       - name: Git bash on PATH (Windows)
         shell: cmd
         run: echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      - name: the job's own temp folder, as the job-tmpdir action sets it for the steps after it
+        shell: cmd
+        run: |
+          echo TMP=%RUNNER_TEMP%>>"%GITHUB_ENV%"
+          echo TEMP=%RUNNER_TEMP%>>"%GITHUB_ENV%"
       - name: anchor
         if: inputs.anchor == 'true'
         shell: cmd
@@ -96,6 +101,11 @@ jobs:
       - name: Git bash on PATH (Windows)
         shell: cmd
         run: echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      - name: the job's own temp folder, as the job-tmpdir action sets it for the steps after it
+        shell: cmd
+        run: |
+          echo TMP=%RUNNER_TEMP%>>"%GITHUB_ENV%"
+          echo TEMP=%RUNNER_TEMP%>>"%GITHUB_ENV%"
       - name: anchor
         if: inputs.anchor == 'true'
         shell: cmd
