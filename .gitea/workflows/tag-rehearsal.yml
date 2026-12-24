@@ -125,6 +125,8 @@ jobs:
     needs: [guard, tag-checks]
     if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/setup-windows-tests.yml
+    with:
+      rehearsal: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}

@@ -57,6 +57,7 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       # 'true' when the app is not active (docs/ci-active-apps.toml): the verdict says so instead of failing a manual run.
       inactive: ${{ steps.plan.outputs.inactive }}
+    # A release's job: its steps are not recorded, so none goes through `ci step`.
     env:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}

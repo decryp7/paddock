@@ -34,6 +34,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
     env:
+      # A tag's job: its steps are not recorded, so none goes through `ci step`.
       # The garage image has only `stable`; rust-toolchain.toml names the pinned version, which rustup would download on every run.
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable

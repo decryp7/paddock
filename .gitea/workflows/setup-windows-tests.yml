@@ -25,6 +25,11 @@ on:
         required: false
         default: ""
   workflow_call:
+    inputs:
+      rehearsal:
+        description: "Called by a rehearsal of a tag (tag-rehearsal.yml): its steps are not recorded, as on the tag"
+        type: boolean
+        default: false
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false

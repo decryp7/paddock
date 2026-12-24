@@ -714,6 +714,7 @@ jobs:
 
       # A tag's release notes and SBOMs are made here, not in the release job: the tools are installed or compiled when the image lacks them,
       # which is foreign code, and this job has no credential. The release job downloads the files (tests/it/write_jobs.rs).
+      # On a tag nothing is recorded, so neither of the two steps goes through `ci step`.
       # git-cliff comes with the image.
       - name: Release notes (git-cliff)
         if: startsWith(github.ref, 'refs/tags/debrief-v')
@@ -1255,7 +1256,7 @@ jobs:
       # It signs: its steps are not recorded.
       DEVKIT_RECORD: ''
       # Only a tag builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 run of the installers is a branch
-      # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs keep the shell path (run 10226: +122 s, +133 s).
+      # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs build it from source too.
       # The download credential below has the same condition turned around: a leg that may not download gets an empty one.
       PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
     # Linux legs run in the paddock-ci image; Windows and macOS run on the host.
