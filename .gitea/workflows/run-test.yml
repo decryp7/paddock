@@ -196,11 +196,8 @@ jobs:
           t=$PWD/target-quoting; rm -rf "$t"; mkdir -p "$t"; bad=0; n=0
           mkdir -p "$t/pkg dir"
           "$dev" --print-binary
-          js=args.cjs
-          cat > "$t/pkg dir/$js" <<'JS'
-          console.log(JSON.stringify(process.argv.slice(2))); console.error('to stderr'); if (process.env.WANT) process.exit(Number(process.env.WANT));
-          JS
-          echo "{\"name\":\"q\",\"version\":\"1.0.0\",\"private\":true,\"scripts\":{\"args\":\"node $js\"}}" > "$t/pkg dir/package.json"
+          code="console.log(JSON.stringify(process.argv.slice(1))); console.error('to stderr'); if (process.env.WANT) process.exit(Number(process.env.WANT));"
+          echo '{"name":"q","version":"1.0.0","private":true,"scripts":{"args":"node -p process.argv.slice(1).join()","fail":"exit 4"}}' > "$t/pkg dir/package.json"
           cd "$t/pkg dir" || exit 1
           same() {
             local name=$1; shift
@@ -213,16 +210,16 @@ jobs:
               else bad=$((bad+1)); echo "DIFFERENT [$name] record='$rec' exit $want -> $got"; diff "$t/o0" "$t/o1"; diff "$t/e0" "$t/e1"; fi
             done
           }
-          same "plain words" node "$js" a "b c" "it's" 'd"e' '$HOME' '%PATH%' 'x&y|z<>^' '' 'end\' 'a\"b' 'ünï'
-          same "nextest filter" node "$js" -E 'test(=a::b) & !package(/^x-\d+$/) | (test(c))'
-          same "msys path" node "$js" /c/Users --root=/tmp/x "//FI"
+          same "plain words" node -e "$code" -- a "b c" "it's" 'd"e' '$HOME' '%PATH%' 'x&y|z<>^' '' 'end\' 'a\"b' 'ünï'
+          same "nextest filter" node -e "$code" -- -E 'test(=a::b) & !package(/^x-\d+$/) | (test(c))'
+          same "msys path" node -e "$code" -- /c/Users --root=/tmp/x "//FI"
           same "stdin" node -e 'process.stdin.pipe(process.stdout)'
           same "exit 7" bash -c 'exit 7'
-          WANT=3 same "exit 3 from node" node "$js"
+          WANT=3 same "exit 3 from node" node -e "$code" --
           same "npm --version" npm --version
           same "npx --version" npx --version
           same "npm run with words" npm run --silent args -- "b c" 'x-y' 'd"e'
-          WANT=4 same "npm run fails" npm run --silent args
+          same "npm run fails" npm run --silent fail
           same "cargo --version" cargo --version
           same "no such cargo command" cargo no-such-command
           "$dev" ci step --name "a program that is not there" --kind test -- no-such-program-here 2> "$t/e"; rc=$?
@@ -234,7 +231,7 @@ jobs:
           cd "$t/pkg dir" || exit 1
           # A fault in the recording: the record folder is a file, so nothing can be written.
           export RUNNER_TEMP="$t/broken"; mkdir -p "$RUNNER_TEMP"; echo x > "$RUNNER_TEMP/job-record"
-          DEVKIT_RECORD=1 "$dev" ci step --name "record is broken" --kind test -- node "$js" ok > "$t/o" 2> "$t/e"; rc=$?
+          DEVKIT_RECORD=1 "$dev" ci step --name "record is broken" --kind test -- node -e "$code" -- ok > "$t/o" 2> "$t/e"; rc=$?
           echo "broken record: exit=$rc out=$(cat "$t/o") said=$(cat "$t/e")"; [ $rc = 0 ] || bad=$((bad+1))
           DEVKIT_RECORD=1 "$dev" ci step --name "record is broken" --kind test -- bash -c 'exit 9' > "$t/o" 2> "$t/e"; rc=$?
           echo "broken record, red command: exit=$rc"; [ $rc = 9 ] || bad=$((bad+1))
