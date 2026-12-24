@@ -114,6 +114,20 @@ fn subject(class: &'static str) -> Subject {
             recorded(&fx, "scratch/notes", paddock_dev::kept_folders::SCRATCH_OWNER),
             vec![fx.root.clone()],
         ),
+        // A build folder without a record: directly under a root, or named by the key of a worktree that is gone.
+        "orphan" | "keyed" => {
+            worktree = fx.wt.join("gone");
+            let rel = match class {
+                "orphan" => "old-target".to_string(),
+                _ => format!("gen-check/{}", paddock_dev::kept_folders::worktree_key(&worktree)),
+            };
+            let dir = recorded(&fx, &rel, "x");
+            std::fs::remove_file(record::path_of(&dir)).unwrap();
+            std::fs::create_dir(dir.join("crates")).unwrap();
+            std::fs::write(dir.join("crates/CACHEDIR.TAG"), "Signature").unwrap();
+            age_tree(&dir, long_ago());
+            (dir, vec![fx.root.clone()])
+        }
         "run-tmp" => {
             let dir = fx.root.join("tt/abc/r000001");
             std::fs::create_dir_all(&dir).unwrap();
@@ -172,6 +186,10 @@ impl Subject {
             "worktree" => Kind::Worktree {
                 repo: &repo,
                 allow: Allow::default(),
+            },
+            "orphan" => Kind::Orphan { worktree: None },
+            "keyed" => Kind::Orphan {
+                worktree: Some(&self.worktree),
             },
             _ => Kind::Recorded,
         };
@@ -596,12 +614,88 @@ fn a_landing_checkout_is_kept_by_the_removal_itself() {
     }
 }
 
+/// D3: a build folder without a record is asked its row wherever it was found, and nobody writes it a record.
+#[test]
+fn a_folder_without_a_record_is_asked_its_own_row() {
+    let rows: &[(&str, Break, &str)] = &[
+        (
+            "ours: a marker",
+            |s| {
+                std::fs::remove_file(s.path.join("crates/CACHEDIR.TAG")).unwrap();
+                age_tree(&s.path, long_ago());
+            },
+            "no cargo or node",
+        ),
+        ("ours: a repository", |s| only_copy(&s.fx, &s.path), "git repository"),
+        (
+            "ours: a record",
+            |s| record::write(&s.path, &Record::new(RecordKind::Build, "someone")).unwrap(),
+            "has an owner record",
+        ),
+        (
+            "ours: a record that cannot be read",
+            |s| std::fs::write(record::path_of(&s.path), "not a record").unwrap(),
+            "unreadable",
+        ),
+        ("ours: below a root", |s| s.roots = vec![s.fx.primary.clone()], "allowed root"),
+        (
+            "age at any depth",
+            |s| std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap(),
+            "written in the last 7 days",
+        ),
+        ("process", |s| s.processes = Ok(vec![s.path.join("a")]), "current folder"),
+        ("unknown processes", |s| s.processes = Err("no list".into()), "cannot be read"),
+        (
+            "open file",
+            |s| s.open = Ok(vec![s.path.join("a/b/c/file")]),
+            "folder or file inside",
+        ),
+        ("unknown open files", |s| s.open = Err("no list".into()), "cannot be read"),
+        (
+            "repository",
+            |s| {
+                only_copy(&s.fx, &s.path.join("a/clone"));
+                age_tree(&s.path, long_ago());
+            },
+            "no remote",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for class in ["orphan", "keyed"] {
+        for (question, break_it, word) in rows {
+            let mut s = subject(class);
+            break_it(&mut s);
+            let before = std::fs::read(record::path_of(&s.path)).ok();
+            let got = s.remove();
+            let record = std::fs::read(record::path_of(&s.path)).ok();
+            if !(got.as_ref().is_err_and(|e| e.contains(word)) && s.path.exists() && record == before) {
+                wrong.push(format!("{class} / {question}: {got:?}, exists: {}", s.path.exists()));
+            }
+        }
+    }
+    // Where it lies: a name the tooling keeps, a folder further down, another worktree's key.
+    let mut s = subject("orphan");
+    let kept = s.fx.root.join("sccache-old");
+    std::fs::rename(&s.path, &kept).unwrap();
+    s.path = kept;
+    wrong.extend(s.remove().err().filter(|e| !e.contains("on purpose")));
+    let mut s = subject("keyed");
+    s.class = "orphan";
+    wrong.extend(s.remove().err().filter(|e| !e.contains("not directly under a root")));
+    s.class = "keyed";
+    s.worktree = s.fx.wt.join("another");
+    wrong.extend(s.remove().err().filter(|e| !e.contains("key does not name it")));
+    assert!(s.path.exists() && wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn a_subject_with_nothing_wrong_goes() {
     for class in [
         "recorded",
         "test-tmp",
         "scratch",
+        "orphan",
+        "keyed",
         "run-tmp",
         "build-output",
         "lane-output",

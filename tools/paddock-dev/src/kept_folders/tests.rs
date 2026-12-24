@@ -215,7 +215,7 @@ fn a_worktree_key_is_stable_and_differs_by_place() {
 }
 
 #[test]
-fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_or_unlinked() {
+fn a_folder_named_by_the_worktree_key_goes_with_it_once_nothing_used_it_for_seven_days() {
     // The 2026-12-03 drop of 100 worktrees left gen-check folders whose only record sat on the workspace folder, with no link.
     let d = tempfile::tempdir().unwrap();
     let wt = d.path().join("wt/alpha");
@@ -223,9 +223,28 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_though_its_record_is_missing_
     let keyed = d.path().join("gen-check").join(worktree_key(&wt));
     std::fs::create_dir_all(keyed.join("crates")).unwrap();
     std::fs::write(keyed.join("crates/artifact"), b"x").unwrap();
+    std::fs::write(keyed.join("crates/CACHEDIR.TAG"), b"Signature").unwrap();
     record::write(&keyed.join("crates"), &Record::new(Kind::Build, "dev:gen-check")).unwrap();
     let other = d.path().join("gen-check/beta-00000000");
     std::fs::create_dir_all(&other).unwrap();
+    // Written just now: the plan and the drop say why it stays and what a person does, and nobody writes it a record.
+    for ev in [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(vec![]))] {
+        assert!(ev.removed.is_empty() && ev.kept.len() == 1, "{ev:?}");
+        assert!(ev.kept[0].1.to_string().contains("in the last 7 days"), "{ev:?}");
+        assert!(keyed.is_dir() && record::read(&keyed) == Ok(None), "{ev:?}");
+    }
+    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.to_string();
+    assert!(said.contains("delete it by hand"), "{said}");
+    // A record that cannot be read is not overwritten: whose the folder is is not known.
+    std::fs::write(record::path_of(&keyed), "not a record").unwrap();
+    let ev = evict_with(d.path(), &wt, Ok(vec![]));
+    assert!(ev.removed.is_empty() && ev.kept[0].1.to_string().contains("unreadable"), "{ev:?}");
+    assert_eq!(std::fs::read_to_string(record::path_of(&keyed)).unwrap(), "not a record");
+    std::fs::remove_file(record::path_of(&keyed)).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+    for p in ["crates/artifact", "crates/CACHEDIR.TAG", "crates/.paddock-owner.toml", "crates", ""] {
+        paddock_testkit::file_time::set_folder_time(&keyed.join(p), old);
+    }
     let ev = evict_with(d.path(), &wt, Ok(vec![]));
     assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");
     assert!(other.exists(), "another worktree's keyed folder stays");

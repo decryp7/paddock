@@ -119,7 +119,10 @@ linked worktree nothing has written in for 7 days, where git ignores them and tr
 the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git
 repositories they hold. The newest file at any depth counts, and a claim keeps a worktree's build output. What each class of folder is asked
 before it goes is one table (`tools/paddock-dev/src/safe_remove/rules.rs`); an unknown answer keeps the folder. A dry run (the default) names
-each of them.
+each of them. A build folder without an owner record waits 7 days as well, also the one a dropped worktree leaves.
+
+A line `failed` names a folder that is partly removed, with what is left and the next step. When git stopped half way through a worktree, git
+no longer lists it: every later clean says `git lists none there` until a person has looked into the folder and deleted it.
 
 After a restart of the machine every lock note names a session that is gone. That frees nothing until a worktree was unused for 7 days.
 Claim each worktree still in use again

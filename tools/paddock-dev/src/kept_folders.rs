@@ -308,15 +308,30 @@ pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
         .filter(|(_, r)| r.link == wanted || key(Path::new(&r.link)) == wanted)
         .map(|(p, _)| p)
         .collect();
-    let name = worktree_key(worktree);
-    let named = containers.iter().filter(|c| *c != SCRATCH_CONTAINER).map(|c| dev_targets.join(c));
-    for base in std::iter::once(dev_targets.to_path_buf()).chain(named) {
-        let p = base.join(&name);
+    for p in keyed(dev_targets, worktree) {
         if p.is_dir() && !out.contains(&p) {
             out.push(p);
         }
     }
     out
+}
+
+/// Where a folder named by the key of `worktree` lies: directly under `dev_targets`, or in a container of it (agent scratch aside).
+pub fn keyed(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
+    let name = worktree_key(worktree);
+    let containers = crate::disk::config::DEFAULT_CONTAINERS.iter().filter(|c| **c != SCRATCH_CONTAINER);
+    std::iter::once(dev_targets.join(&name))
+        .chain(containers.map(|c| dev_targets.join(c).join(&name)))
+        .collect()
+}
+
+/// What the removal is asked for the folder `p` of `worktree`: one found by its name only has no record of its own (the one on its
+/// workspace folder does not count), and the name's hash proves whose it is. A record that cannot be read is the removal's to refuse.
+fn kind_of<'a>(p: &Path, worktree: &'a Path) -> crate::safe_remove::Kind<'a> {
+    match record::read(p) {
+        Ok(None) => crate::safe_remove::Kind::Orphan { worktree: Some(worktree) },
+        _ => crate::safe_remove::Kind::Recorded,
+    }
 }
 
 /// The most lookalikes one report names.
@@ -361,18 +376,27 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Refusal)
     out
 }
 
-/// What a drop of `worktree` would reclaim, removing nothing.
+/// What a drop of `worktree` would reclaim, removing nothing. A folder without a record is asked its questions; a recorded one is asked
+/// at the drop, when its worktree is gone, which changes the answer.
 pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
-    Eviction {
-        removed: folders_of(dev_targets, worktree)
-            .into_iter()
-            .map(|p| Evicted {
-                bytes: folder_size(&p, MEASURE_LIMIT).bytes,
-                path: p,
-            })
-            .collect(),
-        kept: lookalikes(dev_targets, worktree),
+    let mut out = Eviction::default();
+    let roots = [dev_targets.to_path_buf()];
+    for p in folders_of(dev_targets, worktree) {
+        let kind = kind_of(&p, worktree);
+        if matches!(kind, crate::safe_remove::Kind::Orphan { .. }) {
+            let seen = crate::safe_remove::Seen::with(crate::worktree::procs::process_folders());
+            if let Err(why) = crate::safe_remove::check_kind(&kind, &p, &roots, &seen) {
+                out.kept.push((p, why.into()));
+                continue;
+            }
+        }
+        out.removed.push(Evicted {
+            bytes: folder_size(&p, MEASURE_LIMIT).bytes,
+            path: p,
+        });
     }
+    out.kept.extend(lookalikes(dev_targets, worktree));
+    out
 }
 
 /// Removes the recorded folders of `worktree` through [`crate::safe_remove`] (the owner record proves the folder is ours; a folder a
@@ -386,14 +410,15 @@ pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_re
     let mut out = Eviction::default();
     let roots = [dev_targets.to_path_buf()];
     for p in folders_of(dev_targets, worktree) {
-        // A folder found by its name only has no record of its own (the one on its workspace folder does not count): the name's
-        // hash proves it is this worktree's, so it takes the record the removal needs.
-        if !matches!(record::read(&p), Ok(Some(_))) {
-            let _ = record_owner(&p, "dev:keyed", worktree);
-        }
         let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
-        match crate::safe_remove::remove_with(&p, &roots, processes.clone()) {
-            Ok(r) => out.removed.push(Evicted { path: r.path, bytes }),
+        let seen = crate::safe_remove::Seen::with(processes.clone());
+        match crate::safe_remove::remove_kind(&kind_of(&p, worktree), &p, &roots, &seen) {
+            Ok((r, _)) => out.removed.push(Evicted { path: r.path, bytes }),
+            // Nothing asks about it again there, so the line says what a person does.
+            Err(Refusal::Kept(why)) if matches!(record::read(&p), Ok(None)) && !crate::disk::orphan::swept(&p, &roots) => {
+                let why = format!("{why}; it has no owner record and no clean looks for it there: delete it by hand when nothing uses it");
+                out.kept.push((p, why.into()));
+            }
             Err(why) => out.kept.push((p, why)),
         }
     }

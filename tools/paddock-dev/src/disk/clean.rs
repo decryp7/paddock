@@ -240,11 +240,20 @@ pub fn run_probed(
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
         // An orphan build output (no owner record, cargo or node markers, idle seven days, open in no process): user decision 168.
         if f.record.is_none() && f.record_error.is_none() {
-            let now = crate::worktree::note::now_secs();
-            if super::orphan::judge(&f.path, &s.roots, now, &opened).is_err() {
+            if super::orphan::ours(&f.path, &s.roots, None).is_err() {
                 continue;
             }
             let p = f.path.display().to_string();
+            let kind = safe_remove::Kind::Orphan { worktree: None };
+            let seen_now = safe_remove::Seen {
+                open: &opened,
+                ..safe_remove::Seen::with(seen.clone())
+            };
+            // Ours but not to go now: said, with the reason, like every folder that is kept.
+            if let Err(why) = safe_remove::check_kind(&kind, &f.path, &s.roots, &seen_now) {
+                refused(&p, &why.into(), note, &mut text, &mut kept, &mut failed);
+                continue;
+            }
             let bytes = cached
                 .remove(&p)
                 .map(|r| r.bytes)
@@ -256,8 +265,13 @@ pub fn run_probed(
                 continue;
             }
             before_remove(&f.path);
-            match super::orphan::remove(&f.path, &s.roots, crate::worktree::note::now_secs()) {
-                Ok(()) => {
+            // Again, right before acting: processes, open files and the clock afresh.
+            let fresh = safe_remove::Seen {
+                open: probes.open,
+                ..safe_remove::Seen::with((probes.processes)())
+            };
+            match safe_remove::remove_kind(&kind, &f.path, &s.roots, &fresh) {
+                Ok(_) => {
                     note(&format!(
                         "disk clean: removed {p} ({}, orphan build output, idle 7+ days)",
                         gib(bytes)
@@ -268,6 +282,11 @@ pub fn run_probed(
                 }
                 Err(why) => refused(&p, &why, note, &mut text, &mut kept, &mut failed),
             }
+            continue;
+        }
+        if let Some(e) = &f.record_error {
+            let why = format!("its owner record is unreadable ({e})");
+            refused(&f.path.display().to_string(), &why.into(), note, &mut text, &mut kept, &mut failed);
             continue;
         }
         if let Some(why) = refusal(f, state) {
@@ -732,9 +751,14 @@ mod tests {
         dry.apply = false;
         let r = run(&dry, &|_| None, &mut |_| {}).unwrap();
         assert!(
-            r.text.contains("would remove") && r.text.contains("old-target") && !r.text.contains("young-target"),
+            r.text.lines().any(|l| l.starts_with("would remove") && l.contains("old-target")),
             "{}",
             r.text
+        );
+        let young_line = r.text.lines().find(|l| l.contains("young-target")).unwrap_or_default();
+        assert!(
+            young_line.starts_with("keep") && young_line.contains("in the last 7 days"),
+            "{young_line}"
         );
         assert!(old.is_dir(), "a dry run removes nothing");
         a.apply = true;
@@ -747,6 +771,52 @@ mod tests {
             "{}",
             r.data
         );
+    }
+
+    /// D3: the orphan pass asks the removal in the dry run too, and says what it keeps: a repository inside, a process, an unreadable
+    /// record. It asked only its own three questions and wrote the folder a record to pass the rest.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_orphan_is_kept_with_its_reason_by_the_dry_run_and_by_the_clean() {
+        let (d, a) = setup();
+        let root = d.path().join("dev-targets");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+        let clone = orphan_target(&root, "with-clone", 20);
+        // A repository git cannot read: whether it holds work is not known.
+        std::fs::create_dir(clone.join("debug/.git")).unwrap();
+        for p in ["debug/.git", "debug", ""] {
+            paddock_testkit::file_time::set_folder_time(&clone.join(p), old);
+        }
+        let busy = orphan_target(&root, "busy", 20);
+        let garbled = orphan_target(&root, "garbled", 20);
+        std::fs::write(record::path_of(&garbled), "not a record").unwrap();
+        for apply in [false, true] {
+            let a = CleanArgs { apply, ..a.clone() };
+            let (busy_in, open) = (busy.join("debug"), || Ok(Vec::new()));
+            let probes = Probes {
+                processes: &|| Ok(vec![busy_in.clone()]),
+                open: &open,
+            };
+            let r = run_probed(&a, &|_| None, &mut |_| {}, &mut |_| {}, &probes).unwrap();
+            for (dir, word) in [(&clone, "git could not say"), (&busy, "current folder"), (&garbled, "unreadable")] {
+                let row = r.data["kept"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|k| k["path"] == dir.display().to_string());
+                let why = row.map(|r| r["reason"].to_string()).unwrap_or_default();
+                assert!(
+                    why.contains(word) && dir.is_dir(),
+                    "apply {apply}, {}: {why}\n{}",
+                    dir.display(),
+                    r.text
+                );
+            }
+            assert!(
+                record::read(&clone) == Ok(None) && record::read(&busy) == Ok(None),
+                "no record was written"
+            );
+        }
     }
 
     /// ER-51, one clean-up: `disk clean` also sweeps the temp folder the environment names (`disk temp`), dry run and apply alike, and

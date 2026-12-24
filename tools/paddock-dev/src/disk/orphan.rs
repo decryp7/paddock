@@ -1,16 +1,13 @@
 //! Orphan build outputs (user decision 168, 2026-11-29): a folder directly under a root that carries no owner record but is plainly a
-//! build output (cargo or node markers), has not been written for [`MIN_IDLE_SECS`] and is open in no process, is removed by
-//! `./dev disk clean --apply` like a recorded stale build folder. Everything else without a record stays untouched: user folders,
-//! worktrees and repositories, and what the tooling keeps on purpose (CI slots, runners, sccache, VMs, Docker, the register's
-//! caches: [`PROTECTED`]).
-//!
-//! Not measured is not a pass (ER-33): when the processes' open files cannot be read, nothing is judged unused.
+//! build output (cargo or node markers) is removed by `./dev disk clean --apply` like a recorded stale build folder, and a folder named by
+//! the key of a worktree that goes ([`crate::kept_folders::worktree_key`]) with it. This module says which folder is one ([`ours`]); age,
+//! processes and repositories are the removal's questions, in the orphan row of [`crate::safe_remove::rules`]. Everything else without a
+//! record stays untouched: user folders, worktrees and repositories, and what the tooling keeps on purpose (CI slots, runners, sccache,
+//! VMs, Docker, the register's caches: [`PROTECTED`]).
 
+use super::record;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// An orphan must have been idle this long: seven days (user decision 168).
-pub const MIN_IDLE_SECS: u64 = 7 * 24 * 3600;
 
 /// Names (and `name-...` prefixes) of folders the tooling keeps on purpose or that belong to something else, never judged here:
 /// CI slots and runners, sccache, VMs, Docker and the declared caches (`docs/kept-folders.toml`).
@@ -44,15 +41,15 @@ fn protected(name: &str) -> bool {
     n.starts_with('.') || PROTECTED.iter().any(|p| n == *p || n.starts_with(&format!("{p}-")))
 }
 
-/// Whether `dir` or one of its children carries a build-output marker.
-pub fn has_markers(dir: &Path) -> bool {
-    let here = |d: &Path| MARKERS.iter().any(|m| d.join(m).symlink_metadata().is_ok());
-    if here(dir) {
-        return true;
-    }
-    std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && here(&e.path())))
-        .unwrap_or(false)
+/// What marks `dir` as a build output: a marker in it or in one of its folders.
+pub fn marker(dir: &Path) -> Option<PathBuf> {
+    let here = |d: &Path| MARKERS.iter().map(|m| d.join(m)).find(|m| m.symlink_metadata().is_ok());
+    here(dir).or_else(|| {
+        let folders = std::fs::read_dir(dir).ok()?.flatten();
+        folders
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .find_map(|e| here(&e.path()))
+    })
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -79,53 +76,40 @@ pub fn last_activity(dir: &Path) -> u64 {
     newest
 }
 
-/// `Ok(())` when the unrecorded folder `path` may be removed as an orphan build output, else why it is kept. `roots` are the roots
-/// `disk` tracks (only their direct children are judged), `now` seconds since the epoch, `open` reads the paths processes have open (asked last: it is the slow part).
-pub fn judge(path: &Path, roots: &[PathBuf], now: u64, open: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
-    if !roots.iter().any(|r| path.parent() == Some(r.as_path())) {
-        return Err("it is not directly under a root".into());
-    }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if protected(name) {
-        return Err("it is a folder the tooling keeps on purpose (CI, runners, sccache, VMs, Docker, caches)".into());
-    }
-    if path.join(".git").symlink_metadata().is_ok() {
-        return Err("it is a git repository or worktree".into());
-    }
-    if !has_markers(path) {
-        return Err("it has no cargo or node build markers".into());
-    }
-    let since = now.saturating_sub(MIN_IDLE_SECS);
-    let newest = crate::safe_remove::rules::newest_write(path, since + 1)?;
-    if newest > since {
-        return Err(format!(
-            "it was written {} day(s) ago (less than 7)",
-            now.saturating_sub(newest) / 86_400
-        ));
-    }
-    let open = open().map_err(|e| format!("the processes' open files cannot be read ({e}), so whether something uses it is not known"))?;
-    let real = paddock_env::winpath::real(path).unwrap_or_else(|_| path.to_path_buf());
-    if open.iter().any(|o| o.starts_with(path) || o.starts_with(&real)) {
-        return Err("a process has a file or folder in it open".into());
-    }
-    Ok(())
+/// Whether `disk clean` looks for orphans at `path`: directly under a root, and not a name the tooling keeps on purpose.
+pub fn swept(path: &Path, roots: &[PathBuf]) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str());
+    roots.iter().any(|r| path.parent() == Some(r.as_path())) && name.is_some_and(|n| !protected(n))
 }
 
-/// Removes the orphan `path` after judging it again now: it is given an owner record (kind build, last used when it was last written, so
-/// it reads as stale), which is what [`crate::safe_remove::remove`] proves a folder is the tooling's by, and the record is taken away
-/// again when the removal is refused (a folder with a record would otherwise be judged by the lighter 48-hour rule next time).
-pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), crate::safe_remove::Refusal> {
-    judge(path, roots, now, &crate::worktree::procs::open_paths)?;
-    let mut rec = super::record::Record::new(super::record::Kind::Build, "dev:disk-clean-orphan");
-    rec.last_used = last_activity(path);
-    rec.created = rec.last_used;
-    super::record::write(path, &rec)?;
-    crate::safe_remove::remove(path, roots).map(|_| ()).inspect_err(|why| {
-        // A partly removed one keeps its record: the next clean takes it by that.
-        if matches!(why, crate::safe_remove::Refusal::Kept(_)) {
-            let _ = std::fs::remove_file(super::record::path_of(path));
+/// `Ok(())` when `path` is a build output without an owner record that is the tooling's to remove: `disk clean` looks for it there
+/// ([`swept`]), or the key of `worktree` names it. `roots` are the roots `disk` tracks.
+pub fn ours(path: &Path, roots: &[PathBuf], worktree: Option<&Path>) -> Result<(), String> {
+    match worktree {
+        Some(w) => {
+            if !roots.iter().any(|r| crate::kept_folders::keyed(r, w).iter().any(|k| k == path)) {
+                return Err("the worktree's key does not name it".into());
+            }
         }
-    })
+        None if !roots.iter().any(|r| path.parent() == Some(r.as_path())) => return Err("it is not directly under a root".into()),
+        None if !swept(path, roots) => {
+            return Err("it is a folder the tooling keeps on purpose (CI, runners, sccache, VMs, Docker, caches)".into());
+        }
+        None => {}
+    }
+    match record::read(path) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err("it has an owner record".into()),
+        Err(e) => return Err(format!("its owner record is unreadable ({e})")),
+    }
+    match path.join(".git").symlink_metadata() {
+        Ok(_) => return Err("it is a git repository or worktree".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("whether it is a git repository is not known ({e})")),
+    }
+    marker(path)
+        .map(|_| ())
+        .ok_or_else(|| "it has no cargo or node build markers".into())
 }
 
 #[cfg(test)]
@@ -135,6 +119,17 @@ mod tests {
     use std::time::Duration;
 
     const NOW: u64 = 2_000_000_000;
+
+    /// What the one removal says about `dir`.
+    fn judge(dir: &Path, roots: &[PathBuf], now: u64, open: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
+        use crate::safe_remove::{Kind, Seen, check_kind};
+        let seen = Seen {
+            open,
+            now,
+            ..Seen::with(Ok(Vec::new()))
+        };
+        check_kind(&Kind::Orphan { worktree: None }, dir, roots, &seen).map(|_| ())
+    }
 
     /// A folder under a root with `marker` (a file name, or `None`) whose newest entry is `age_days` old.
     fn orphan(root: &Path, name: &str, marker: Option<&str>, age_days: u64) -> PathBuf {
@@ -193,7 +188,7 @@ mod tests {
         let r = roots(&d);
         let dir = orphan(&r[0], "young-target", Some(".rustc_info.json"), 6);
         let why = judge(&dir, &r, NOW, &|| Ok(Vec::new())).unwrap_err();
-        assert!(why.contains("less than 7"), "{why}");
+        assert!(why.contains("in the last 7 days"), "{why}");
     }
 
     #[test]
@@ -212,7 +207,7 @@ mod tests {
         let r = roots(&d);
         let dir = orphan(&r[0], "held-target", Some("CACHEDIR.TAG"), 30);
         let held = Ok(vec![dir.join("debug/out/lib.rlib")]);
-        assert!(judge(&dir, &r, NOW, &|| held.clone()).unwrap_err().contains("open"));
+        assert!(judge(&dir, &r, NOW, &|| held.clone()).unwrap_err().contains("file inside"));
         let unknown = Err("lsof printed nothing".to_string());
         assert!(judge(&dir, &r, NOW, &|| unknown.clone()).unwrap_err().contains("not known"));
         let elsewhere = Ok(vec![r[0].join("another/file")]);

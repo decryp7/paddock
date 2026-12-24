@@ -6093,6 +6093,10 @@ Rule: a check's positive control (the case where the signal must show) is run on
   scratch went with its worktree when a second old, an age read two folder levels, a gone session freed a lock at any age, a repository in an
   ignored output was deleted and a claim did not keep a build output. **Rule:** the caller names the class of folder and the one removal asks
   its row of one table (`safe_remove/rules.rs`); a test has one row per class and question, and each went red with its question taken out.
+- **And a refusal that is a sentence loses what it knows:** `git worktree remove` deletes until something denies it, stops with status 255 and
+  forgets the worktree all the same, and that was reported as kept and never named again; `git stash list` prints nothing and succeeds when the
+  stash's log cannot be read. **Rule:** a removal answers with a type (kept, or partly removed with what is left), what git did is read from
+  its status and its lists, and nobody writes a folder the record that lets it be removed: a folder without one has a row of its own.
 
 ## Git bash's `/tmp` is one table for all jobs of a Windows runner (2026-12-24, nightly 11848; run 11070; ER-21)
 

@@ -169,6 +169,11 @@ pub enum Kind<'a> {
         /// The declared prefixes.
         decl: &'a crate::disk::temp::Decl,
     },
+    /// A build folder without an owner record ([`crate::disk::orphan::ours`]).
+    Orphan {
+        /// The worktree whose key names it; `None`: it lies directly under a root.
+        worktree: Option<&'a Path>,
+    },
     /// A build folder directly in `root` that an agent left.
     AgentBuild {
         /// The folder the command lists.
@@ -336,6 +341,11 @@ fn judge(
                 },
                 real,
             )
+        }
+        Kind::Orphan { worktree } => {
+            let real = under_root(path, roots, home_dir().as_deref())?;
+            crate::disk::orphan::ours(path, roots, *worktree)?;
+            (Class::Orphan, real)
         }
         Kind::RunTmp(_) => {
             // No home here: the roots are the worktree's own folder, and a test's HOME lies inside a run's folder below it.
@@ -794,7 +804,7 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
         // A direct child of the listed folder (asked above); a link goes as a link.
         Kind::TempEntry { .. } | Kind::AgentBuild { .. } => {
             if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-                delete_folder(path, false)?;
+                delete_folder(path, false, None)?;
             } else {
                 std::fs::remove_file(path).map_err(|e| format!("it could not be removed: {e}"))?;
             }
@@ -817,7 +827,18 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
                 Kind::BuildOutput { .. } => path.parent().and_then(|p| Some((p, p.metadata().ok()?.modified().ok()?))),
                 _ => None,
             };
-            let gone = delete_folder(path, scratch);
+            let mark = match kind {
+                Kind::Orphan { .. } => crate::disk::orphan::marker(path),
+                _ => None,
+            };
+            let mut gone = delete_folder(path, scratch, mark.as_deref());
+            if let (Kind::Orphan { .. }, Err(Refusal::Partly(p))) = (kind, &mut gone) {
+                p.next.push_str(if crate::disk::orphan::swept(path, roots) {
+                    "; its build mark remains, so a clean takes it once it is 7 days old again"
+                } else {
+                    "; no clean looks for it there, so delete it by hand"
+                });
+            }
             if let Some((parent, was)) = held_in
                 && let Err(e) = paddock_env::file_time::set_modified(parent, was)
             {
@@ -872,48 +893,93 @@ fn remove_through_git(repo: &Repo, k: &str, locked: Option<&str>) -> Result<crat
 }
 
 /// The files that say what a folder is: its owner record and cargo's marks. They go last, so a removal that stops, or is killed,
-/// leaves a folder the next clean still knows.
+/// leaves a folder the next clean still knows. A folder without a record is known by one mark only, which may be a `node_modules` or
+/// lie one folder down ([`crate::disk::orphan::marker`]): that one goes last as well.
 const PROOFS: [&str; 3] = [record::FILE, "CACHEDIR.TAG", ".rustc_info.json"];
 
 /// Deletes the folder `dir`, the one deleting code for a folder that is no worktree. A `scratch` folder that denies it is unlocked
 /// and tried once more. A failure names the path that refused and what is left.
-fn delete_folder(dir: &Path, scratch: bool) -> Result<(), Refusal> {
-    let mut done = delete_once(dir);
+fn delete_folder(dir: &Path, scratch: bool, mark: Option<&Path>) -> Result<(), Refusal> {
+    let mut done = delete_once(dir, mark);
     if done.is_err() && scratch {
         unlock(dir);
-        done = delete_once(dir);
+        done = delete_once(dir, mark);
     }
     done.map_err(|(at, e)| {
         if at == dir && std::fs::read_dir(dir).is_err() {
             return Refusal::Kept(format!("it cannot be read ({e})"));
         }
         let again = if record::path_of(dir).is_file() {
-            "its owner record remains, so a later clean takes it again"
+            "; its owner record remains, so a later clean takes it again"
         } else {
-            "it has no owner record"
+            ""
         };
-        let next = format!(
-            "lift what denies the path (`ls -le` shows an access list, `chmod -N` and `chmod u+w` lift it), then run the clean again: {again}"
-        );
+        let next = format!("lift what denies the path (`ls -le` shows an access list, `chmod -N` and `chmod u+w` lift it){again}");
         Refusal::Partly(Partly::left_in(dir, &at, e.to_string(), next))
     })
 }
 
+/// A path that refused, and why.
+type Denied = (PathBuf, std::io::Error);
+
+fn at(p: &Path) -> impl FnOnce(std::io::Error) -> Denied {
+    let p = p.to_path_buf();
+    move |e| (p, e)
+}
+
 /// One try: everything but the proofs, then the proofs and the folder.
-fn delete_once(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
-    let at = |p: &Path| {
-        let p = p.to_path_buf();
-        move |e| (p, e)
-    };
+fn delete_once(dir: &Path, mark: Option<&Path>) -> Result<(), Denied> {
+    // In the order they go: the record is the last of them.
+    let mut last: Vec<PathBuf> = Vec::new();
+    for p in mark.into_iter().flat_map(Path::ancestors).take_while(|p| *p != dir) {
+        last.push(p.to_path_buf());
+    }
+    last.extend(PROOFS.iter().rev().map(|p| dir.join(p)).filter(|p| mark != Some(p)));
     let mut first = None;
-    for entry in std::fs::read_dir(dir).map_err(at(dir))? {
-        let entry = entry.map_err(at(dir))?;
-        if PROOFS.iter().any(|p| entry.file_name() == *p) {
+    clear(dir, &last, &mut first).map_err(at(dir))?;
+    if let Some(refused) = first {
+        return Err(refused);
+    }
+    let mut taken = Vec::new();
+    let done = last
+        .iter()
+        .try_for_each(|p| take(p, &mut taken))
+        .and_then(|()| std::fs::remove_dir(dir).map_err(at(dir)));
+    if done.is_err() {
+        // The folder stayed, so what says what it is goes back.
+        for (p, bytes) in taken.iter().rev() {
+            let back = match bytes {
+                Some(bytes) => std::fs::write(p, bytes),
+                None => std::fs::create_dir(p),
+            };
+            if let Err(e) = back {
+                eprintln!(
+                    "::warning::{} could not be written back ({e}); remove the folder by hand",
+                    p.display()
+                );
+            }
+        }
+    }
+    done
+}
+
+/// Deletes what is in `dir`, and leaves the `spared` paths and the folders they are in. `first` is the first path that refused.
+fn clear(dir: &Path, spared: &[PathBuf], first: &mut Option<Denied>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type();
+        if spared.contains(&path) {
+            // A spared folder is emptied: it says as much without its contents.
+            if kind.is_ok_and(|t| t.is_dir())
+                && let Err(e) = clear(&path, spared, first)
+            {
+                first.get_or_insert((path, e));
+            }
             continue;
         }
-        let path = entry.path();
         // `remove_dir_all` removes a link to a folder as a link, on Windows too; `remove_file` there does not.
-        let gone = match entry.file_type() {
+        let gone = match kind {
             Ok(t) if t.is_dir() || t.is_symlink() => std::fs::remove_dir_all(&path), // a deleting call of the one removal
             _ => remove_leaf(&path),
         };
@@ -923,32 +989,30 @@ fn delete_once(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
             first.get_or_insert(refused);
         }
     }
-    if let Some(refused) = first {
-        return Err(refused);
-    }
-    let proofs: Vec<(PathBuf, Vec<u8>)> = PROOFS
-        .iter()
-        .map(|p| dir.join(p))
-        .filter_map(|p| std::fs::read(&p).ok().map(|bytes| (p, bytes)))
-        .collect();
-    let done = proofs
-        .iter()
-        .try_for_each(|(p, _)| std::fs::remove_file(p).map_err(at(p)))
-        .and_then(|()| std::fs::remove_dir(dir).map_err(at(dir)));
-    if done.is_err() {
-        // The folder stayed, so what says what it is goes back.
-        for (p, bytes) in &proofs {
-            if !p.exists()
-                && let Err(e) = std::fs::write(p, bytes)
-            {
-                eprintln!(
-                    "::warning::{} could not be written back ({e}); remove the folder by hand",
-                    p.display()
-                );
-            }
-        }
-    }
-    done
+    Ok(())
+}
+
+/// Removes one proof, when it is there, and notes in `taken` what brings it back: a file's bytes, or `None` for a folder.
+fn take(p: &Path, taken: &mut Vec<(PathBuf, Option<Vec<u8>>)>) -> Result<(), Denied> {
+    let kind = match std::fs::symlink_metadata(p) {
+        Ok(m) => m.file_type(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(at(p)(e)),
+    };
+    let bytes = if kind.is_file() {
+        let bytes = std::fs::read(p).map_err(at(p))?;
+        remove_leaf(p).map_err(at(p))?;
+        Some(bytes)
+    } else if kind.is_dir() {
+        std::fs::remove_dir(p).map_err(at(p))?;
+        None
+    } else {
+        // A link named `node_modules`: an empty folder of that name says the same.
+        std::fs::remove_dir_all(p).map_err(at(p))?; // a deleting call of the one removal
+        None
+    };
+    taken.push((p.to_path_buf(), bytes));
+    Ok(())
 }
 
 /// Removes one file. Windows refuses a read-only one until the mark is taken off (`remove_dir_all` does that by itself).
@@ -1580,26 +1644,61 @@ mod partly_removed {
         assert!(!dir.exists());
     }
 
+    /// The hand-over's trap 6: an orphan is known by its marker alone, which may be a `node_modules` or lie one folder down. A removal
+    /// that stops leaves it, so the next clean finds the folder again.
     #[test]
-    fn a_partly_removed_orphan_keeps_the_record_it_was_given() {
+    fn a_partly_removed_orphan_keeps_what_marks_it() {
         if !paddock_testkit::denied::modes_bind() {
             paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
         }
-        let d = tempfile::tempdir().unwrap();
-        let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
-        let dir = root.join("orphan");
-        std::fs::create_dir_all(dir.join("locked")).unwrap();
-        std::fs::write(dir.join("locked/held"), "x").unwrap();
-        std::fs::write(dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
-        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 86_400);
-        for p in [dir.join("locked/held"), dir.join("locked"), dir.join("CACHEDIR.TAG"), dir.clone()] {
-            paddock_testkit::file_time::set_folder_time(&p, old);
+        for mark in [
+            "CACHEDIR.TAG",
+            "node_modules/pkg/index.js",
+            "crates/CACHEDIR.TAG",
+            "crates/node_modules/pkg/index.js",
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
+            let dir = root.join("orphan");
+            let roots = std::slice::from_ref(&root);
+            for f in [mark, "locked/held", "crates/debug/lib", "other/free"] {
+                std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(f), "x").unwrap();
+            }
+            let ask = |days: u64| {
+                let seen = Seen {
+                    open: &|| Ok(Vec::new()),
+                    now: crate::worktree::note::now_secs() + days * 86_400,
+                    ..Seen::with(Ok(Vec::new()))
+                };
+                remove_kind(&super::Kind::Orphan { worktree: None }, &dir, roots, &seen).map(|_| ())
+            };
+            // Twice: what marks it survives every try.
+            let locked = |mode| std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(mode)).unwrap();
+            locked(0o500);
+            for _ in 0..2 {
+                let got = ask(8);
+                assert!(
+                    matches!(&got, Err(Refusal::Partly(p)) if p.next.contains("7 days old again")),
+                    "{mark}: {got:?}"
+                );
+                assert!(
+                    !dir.join("other").exists() && !dir.join("crates/debug").exists(),
+                    "{mark}: the rest is gone"
+                );
+                assert_eq!(crate::disk::orphan::ours(&dir, roots, None), Ok(()), "{mark}: found again");
+                assert_eq!(record::read(&dir), Ok(None), "{mark}: nobody writes it a record");
+            }
+            // The folder itself denied: what was taken comes back.
+            locked(0o700);
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let got = ask(8);
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(matches!(got, Err(Refusal::Partly(_))), "{mark}: {got:?}");
+            assert_eq!(crate::disk::orphan::ours(&dir, roots, None), Ok(()), "{mark}: found again");
+            assert!(ask(1).is_err_and(|e| e.to_string().contains("in the last 7 days")), "{mark}");
+            assert_eq!(ask(8), Ok(()), "{mark}: a later clean takes it");
+            assert!(!dir.exists(), "{mark}");
         }
-        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o500)).unwrap();
-        let got = crate::disk::orphan::remove(&dir, std::slice::from_ref(&root), crate::worktree::note::now_secs());
-        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(matches!(got, Err(Refusal::Partly(_))), "{got:?}");
-        assert!(record::path_of(&dir).is_file() && dir.join("CACHEDIR.TAG").is_file(), "{got:?}");
-        assert_eq!(later(&root, &dir), Ok(()), "the next clean takes it by that record");
     }
 }

@@ -11,6 +11,7 @@
 //! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
 //! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
 //! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
+//! | orphan build folder | no owner record, cargo or node markers, no repository itself; directly under a root and not kept on purpose, or named by its worktree's key | 7 days | | current folder, open file | nothing unsaved |
 //! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
 
 use super::{Reason, WALK_ENTRIES, WALK_LIMIT};
@@ -41,6 +42,8 @@ pub enum Class {
     Worktree,
     /// An entry our tools and tests leave in the OS temp folder ([`crate::disk::temp`]).
     TempEntry,
+    /// A build folder without an owner record: directly under a root, or named by its worktree's key.
+    Orphan,
     /// A build folder an agent left beside the repository or in the home folder (`dev ci prune-agent-builds`).
     AgentBuild,
 }
@@ -72,7 +75,7 @@ pub const fn rule(class: Class) -> Rule {
         Class::Worktree => (None, true, true, false, true),
         // The age is the floor; a prefix may ask for more. The names the declaration lists as fixtures are not asked for repositories.
         Class::TempEntry => (Some(Duration::from_secs(24 * 60 * 60)), false, true, true, true),
-        Class::AgentBuild => (Some(IDLE), false, true, true, true),
+        Class::Orphan | Class::AgentBuild => (Some(IDLE), false, true, true, true),
     };
     Rule {
         age,
