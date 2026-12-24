@@ -471,7 +471,18 @@ pub fn finish(item: &Item, seen: &Seen<'_>, apply: bool) -> Finished {
             }
             0
         }
-        State::Going(_) => size(&item.dir().join(GOING)),
+        State::Going(note) => {
+            let going = item.dir().join(GOING);
+            // The delete itself asks this, and gives the thing its name back; a look only says it.
+            let asked = || match repo_of(note)? {
+                Some(repo) => pool::untouched(&repo, &item.dir(), &going, &note.head).map(|_| ()),
+                None => Ok(()),
+            };
+            if !apply && let Err(why) = asked() {
+                return Finished::Kept(why);
+            }
+            size(&going)
+        }
         State::Waits(note, at) => {
             // The dates first: they cost no walk.
             if let Err(why) = due(note, 0, seen.now) {
