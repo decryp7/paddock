@@ -5075,34 +5075,27 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children() {
-        // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache. It needs `lsof` and `ps`, which
-        // the Linux CI image lacks (run 10765): not measured there, never a pass (ER-33).
-        // conformance: real-scan — the test asks `lsof` about its own held port on a private port; no worktree scan, nothing of the machine's
+    fn the_command_line_of_the_process_listening_on_a_private_port_is_read_and_whether_it_has_children() {
+        // Each listener is a program of this test that has the socket as its standard input: no sccache, no real server, no cache. The test
+        // process itself can't be the one without children: under `cargo test` it holds all tests and what they start. It needs `lsof` and
+        // `ps`, which the Linux CI image lacks (run 10765): not measured there, never a pass (ER-33).
+        // conformance: real-scan — the test asks `lsof` about a private port of its own; no worktree scan, nothing of the machine's
         if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
             paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
         }
-        // In a process of its own: under `cargo test` one process runs all tests, and what the others start are its children too.
-        const ALONE: &str = "PADDOCK_DEV_TEST_LISTENER_ALONE";
-        if std::env::var_os(ALONE).is_none() {
-            let me = "local_sccache::tests::listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children";
-            let mut alone = paddock_proc::command(std::env::current_exe().unwrap());
-            alone.args(["--exact", me]).env(ALONE, "1");
-            let out = paddock_proc::run_bounded(alone, paddock_proc::Limits::hang_guarded()).unwrap();
-            let said = out.stdout_text();
-            assert!(out.success() && said.contains("1 passed"), "{said}");
-            return;
+        for (script, compiles) in [("exec sleep 30", false), ("sleep 30 & wait", true)] {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            let mut listener = paddock_proc::command("/bin/sh");
+            listener.args(["-c", script]).stdin(std::os::fd::OwnedFd::from(held));
+            let mut listener = paddock_proc::Supervised::spawn(listener).unwrap();
+            // The shell has become or started its `sleep` a moment after it was started itself.
+            paddock_testkit::wait::wait_until("the listener is as the script says", || {
+                let command = listener_command(port).expect("lsof and ps see it");
+                command.contains("sleep 30") && command.contains("wait") == compiles && listener_has_children(port) == compiles
+            });
+            assert_eq!(listener.kill(), paddock_proc::Leftover::Nobody);
         }
-        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = held.local_addr().unwrap().port();
-        let command = listener_command(port).expect("lsof and ps see this process");
-        assert!(command.contains("paddock_dev"), "the test program of this crate: {command}");
-        assert!(!listener_has_children(port), "a test process has no child here");
-        let mut child = paddock_proc::command("sleep").arg("30").spawn().unwrap();
-        let busy = listener_has_children(port);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(busy, "a child process of the listener is a compile running through it");
         // Nothing listens on a port nobody holds: not measured, so never ours and (for children) taken as busy.
         let free = free_port();
         assert!(listener_command(free).is_none() && listener_has_children(free));
