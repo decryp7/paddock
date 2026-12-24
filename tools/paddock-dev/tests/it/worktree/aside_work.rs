@@ -157,6 +157,8 @@ fn a_map_that_cannot_be_written_after_the_rename_does_not_hide_it() {
     }
     let fx = Fixture::new();
     let w = pushed(&fx);
+    // A claim, so that the removal has something to write into the map.
+    fx.git(&fx.primary, &["worktree", "lock", s(&w)]);
     assert_eq!(fx.claim(&w, "agent-1").code, 0);
     let git = fx.primary.join(".git");
     let mode = |m: u32| std::fs::set_permissions(&git, std::fs::Permissions::from_mode(m)).unwrap();
@@ -165,6 +167,14 @@ fn a_map_that_cannot_be_written_after_the_rename_does_not_hide_it() {
     mode(0o755);
     assert!(!w.exists(), "{} {}", got.json, got.err);
     assert!(got.code == 0 && got.json["aside"].is_string(), "{} {}", got.json, got.err);
+    // The claim is left over; the step the warning names clears it.
+    assert!(
+        got.err.contains("./dev worktree reassign") && fx.owner_of(&w).is_some(),
+        "{}",
+        got.err
+    );
+    assert_eq!(fx.dev(&["worktree", "reassign", s(&w)]).code, 0);
+    assert_eq!(fx.owner_of(&w), None);
     assert_eq!(disk(&fx, &["back", got.json["aside"].as_str().unwrap()]).code, 0);
 }
 

@@ -869,7 +869,8 @@ fn put_away(
             match (away, done) {
                 (Some(item), Err(why)) => {
                     eprintln!(
-                        "::warning::{} is set aside as {}, but its claim still stands: {why}. Next step: `./dev worktree release {0}`",
+                        "::warning::{} is set aside as {}, but its claim still stands: {why}. Next step: the coordinator clears it with \
+                         `./dev worktree reassign {0}`",
                         path.display(),
                         item.id
                     );
