@@ -51,3 +51,9 @@ test("a job that is recorded keeps the line for its record, any other keeps noth
   assert.equal(line({ DEVKIT_RECORD: '1' }).status, 0);
   assert.equal(readFileSync(kept, 'utf8'), 'cache-report: name=npm outcome=exact saved=pending key=k\n'.repeat(2));
 });
+
+test('a cache step that gave no key is said to be skipped, never left out and never a miss', () => {
+  const out = spawnSync('bash', [join(PADDOCK, 'conformance/ci/cache-report.sh'), 'line', 'npm', '', '', '', 'pending'], { encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /cache-report: name=npm outcome=skipped saved=n\/a key=none/);
+});
