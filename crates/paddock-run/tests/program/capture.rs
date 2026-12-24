@@ -262,7 +262,7 @@ fn a_secret_argument_is_nowhere_in_whatever_form_it_is_given() {
 }
 
 /// Everything below `dir`, as path and text.
-fn below(dir: &Path) -> Vec<(PathBuf, String)> {
+pub(crate) fn below(dir: &Path) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir)
         .into_iter()

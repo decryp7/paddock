@@ -1,14 +1,19 @@
-//! A run starts at once and never refuses for memory; its limits, and what its log and its lines hold. Fake load, real files in a temp folder;
+//! A build waits for room and never is refused; a run's limits, and what its log and its lines hold. Fake load, real files in a temp folder;
 //! the other "running" step is a real process (the count goes by identity).
 use crate::helpers::*;
+#[cfg(unix)]
 use paddock_proc::ProcessId;
 #[cfg(unix)]
 use paddock_run::exit;
-use paddock_run::runner::{LOW_MEMORY_MB, RunOpts, begin, run};
+use paddock_run::history::History;
+#[cfg(unix)]
+use paddock_run::runner::{Given, step};
+use paddock_run::runner::{RunOpts, room_for, run};
 use paddock_run::safe::Argv;
 use std::time::{Duration, Instant};
 
 /// Plants the "running" entry of another live process (a `sleep` the test started) and returns its handle.
+#[cfg(unix)]
 fn plant_other(rig: &Rig) -> paddock_testkit::TestChild {
     let child = paddock_testkit::TestCommand::new("sleep")
         .arg("60")
@@ -19,7 +24,7 @@ fn plant_other(rig: &Rig) -> paddock_testkit::TestChild {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join(format!("{}.{}", id.pid(), id.started().as_micros())),
-        b"",
+        b"other",
     )
     .unwrap();
     // A step that ended without removing its entry: not counted, and removed by the next count.
@@ -27,65 +32,101 @@ fn plant_other(rig: &Rig) -> paddock_testkit::TestChild {
     child
 }
 
-fn start(memory_mb: u64) -> (String, String, Vec<String>) {
+/// A build on a machine with `memory_mb` MiB free, beside another running step: its exit code, what was said, the log.
+#[cfg(unix)]
+fn build(memory_mb: u64) -> (i32, String, String) {
     let rig = Rig::new();
     rig.load.set_memory_mb(Some(memory_mb));
     let mut other = plant_other(&rig);
     let a = rig.agent(41);
-    let mark = begin(&a.h, &req("A"));
-    assert!(mark.is_some(), "the step is among the running ones");
-    let said = a.said();
+    let args = Argv::new(["vitest", "run"]);
+    let mut given = Given::of(&args);
+    // What the command was given, and that it was told not to wait again.
+    given.command = Box::new(|words| {
+        let mut c = paddock_proc::command("sh");
+        let script = r#"echo "$DEVKIT_RUN_ROOM" > "$0"; echo "$@" >> "$0""#;
+        c.args(["-c", script]).arg(rig.root().join("given"));
+        c.args(words);
+        c
+    });
+    let over = step(&a.h, &req("A"), given, RunOpts::default(), &|| None);
     let log = std::fs::read_to_string(rig.root().join("log-41.clef")).unwrap_or_default();
-    let left: Vec<String> = std::fs::read_dir(rig.root().join("running"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    drop(mark);
+    let left = std::fs::read_dir(rig.root().join("running")).unwrap();
+    assert_eq!(left.count(), 1, "only the other step's entry is left");
     let _ = other.kill();
     let _ = other.wait();
-    (said, log, left)
+    let given = std::fs::read_to_string(rig.root().join("given")).unwrap();
+    (over.end.exit, a.said(), log + "\n" + &given)
 }
 
+#[cfg(unix)]
 #[test]
-fn under_8_gib_one_warning_with_the_figure_and_the_running_steps_and_both_in_the_log() {
-    let (said, log, left) = start(4096);
+fn a_build_on_a_full_machine_waits_says_why_and_starts_with_one_thread_in_the_end() {
+    let (code, said, log) = build(4096);
+    assert_eq!(code, 0, "{said}");
+    let line = "A waits for room: only 4.0 GB of memory is free; it starts after";
+    assert!(said.contains(line), "{said}");
+    assert!(said.contains("Running now: other"), "{said}");
     assert!(
-        said.contains("::warning::run: A starts with 4.0 GiB"),
+        said.contains("::warning::run: A no room after 60"),
         "{said}"
     );
-    assert!(
-        said.contains("2 heavy steps running") && said.contains("not held back"),
-        "{said}"
-    );
-    assert_eq!(said.matches("::warning::").count(), 1, "{said}");
-    let record = log
-        .lines()
-        .find(|l| l.contains("admitted at once"))
-        .expect("the admission record");
-    assert!(
-        record.contains("\"AvailableMemoryMb\":4096") && record.contains("\"RunningSteps\":2"),
-        "{record}"
-    );
-    assert!(log.contains("low memory at the start of a step"), "{log}");
-    assert!(
-        !left.iter().any(|n| n.starts_with("4294967294")),
-        "an ended step's entry is removed: {left:?}"
-    );
+    assert!(log.ends_with("\n1\nvitest --maxWorkers=1 run\n"), "{log}");
+    let looked = log.lines().find(|l| l.contains("looked for room")).unwrap();
+    for part in [
+        "free memory 4.0 GB",
+        "\"NeededMemoryMb\":8192",
+        "\"Missing\":",
+    ] {
+        assert!(looked.contains(part), "{looked}");
+    }
 }
 
+#[cfg(unix)]
 #[test]
-fn with_enough_memory_nothing_is_warned_but_the_record_still_has_the_figures() {
-    let (said, log, _) = start(LOW_MEMORY_MB);
-    assert!(!said.contains("::warning::"), "{said}");
-    let record = log
-        .lines()
-        .find(|l| l.contains("admitted at once"))
-        .expect("the admission record");
+fn a_build_on_a_machine_with_room_starts_as_it_is() {
+    let (code, said, log) = build(9000);
+    assert_eq!(code, 0, "{said}");
     assert!(
-        record.contains(&format!("\"AvailableMemoryMb\":{LOW_MEMORY_MB}")),
-        "{record}"
+        !said.contains("room") && !said.contains("::warning::"),
+        "{said}"
     );
+    assert!(log.ends_with("\n1\nvitest run\n"), "{log}");
+}
+
+/// A stop that comes during the wait ends the step before its command exists.
+#[cfg(unix)]
+#[test]
+fn a_stop_during_the_wait_starts_nothing() {
+    let rig = Rig::new();
+    rig.load.set_memory_mb(Some(4096));
+    let a = rig.agent(45);
+    let args = Argv::new(["vitest", "run"]);
+    let mut given = Given::of(&args);
+    let made = std::sync::atomic::AtomicBool::new(false);
+    given.command = Box::new(|_| {
+        made.store(true, std::sync::atomic::Ordering::SeqCst);
+        paddock_proc::command("true")
+    });
+    let stop = || a.said().contains("waits for room").then_some(143);
+    let over = step(&a.h, &req("A"), given, RunOpts::default(), &stop);
+    assert_eq!((over.end.exit, over.by), (143, None), "{}", a.said());
+    assert!(!made.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// What the last good runs of the row needed is the limit, in the place of the machine's number.
+#[test]
+fn a_step_needs_what_its_last_runs_needed() {
+    let rig = Rig::new();
+    rig.load.set_memory_mb(Some(4096));
+    let memory = History::of_memory(rig.root());
+    for (row, bytes) in [("small", 1 << 30), ("large", 6 << 30)] {
+        memory.add(row, bytes, 1).unwrap();
+        let a = rig.agent(44);
+        let stopped = || a.said().contains("waits for room");
+        let room = room_for(&a.h, "A", memory.highest(row), &stopped);
+        assert_eq!(room.why.is_some(), row == "large", "{row}: {}", a.said());
+    }
 }
 
 /// A typed command of a few milliseconds must not wait for the next look of a slow loop. One quick start out of many proves it, so a

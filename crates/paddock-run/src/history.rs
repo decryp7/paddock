@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// The history's file name in the state folder.
 pub const FILE: &str = "history.tsv";
+/// The file name of [`History::of_memory`].
+pub const MEMORY_FILE: &str = "memory.tsv";
 /// Its name in an earlier state folder.
 pub const EARLIER_FILE: &str = "heavy-history.tsv";
 /// Most lines kept in all; the oldest go first.
@@ -90,6 +92,15 @@ impl History {
         }
     }
 
+    /// What the last good runs of each step needed of the memory, in bytes: the same file format, the bytes in the place of the
+    /// milliseconds. Only a recorded run knows it.
+    pub fn of_memory(root: &Path) -> History {
+        History {
+            path: root.join(MEMORY_FILE),
+            earlier: Vec::new(),
+        }
+    }
+
     /// The file.
     pub fn path(&self) -> &Path {
         &self.path
@@ -136,6 +147,11 @@ impl History {
 
     /// How long the row usually runs, in seconds: the slowest of its last [`SAMPLES`] runs; `None` when it has no history.
     pub fn expected_secs(&self, key: &str) -> Option<f64> {
+        self.highest(key).map(|ms| ms as f64 / 1000.0)
+    }
+
+    /// The highest value of the last [`SAMPLES`] runs of `key`.
+    pub fn highest(&self, key: &str) -> Option<u64> {
         let key = clean_key(key);
         if key.is_empty() {
             return None;
@@ -147,17 +163,25 @@ impl History {
             .map(|r| r.1)
             .collect();
         let last = &rows[rows.len().saturating_sub(SAMPLES)..];
-        last.iter().max().map(|ms| *ms as f64 / 1000.0)
+        last.iter().max().copied()
     }
 
     /// Adds a finished run and trims the file (oldest first). Err: the file could not be written; the run is not affected.
     pub fn record(&self, key: &Safe, secs: f64, epoch: u64) -> std::io::Result<()> {
-        let key = clean_key(key.as_str());
-        if key.is_empty() || !secs.is_finite() || secs < 0.0 {
+        if !secs.is_finite() || secs < 0.0 {
+            return Ok(());
+        }
+        self.add(key.as_str(), (secs * 1000.0).round() as u64, epoch)
+    }
+
+    /// [`History::record`] of any value.
+    pub fn add(&self, key: &str, value: u64, epoch: u64) -> std::io::Result<()> {
+        let key = clean_key(key);
+        if key.is_empty() {
             return Ok(());
         }
         let mut lines = self.read();
-        lines.push((epoch, (secs * 1000.0).round() as u64, key));
+        lines.push((epoch, value, key));
         let kept = trimmed(lines);
         let body: String = kept
             .iter()

@@ -563,6 +563,7 @@ mod real {
             why: "exit code 0".into(),
             status: None,
             log: None,
+            waited: Duration::ZERO,
         };
         assert_eq!(ran_from(&over, "a part".into(), true), Ran::OutputCap);
     }

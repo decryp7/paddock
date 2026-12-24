@@ -5,6 +5,7 @@ use crate::exit::{self, describe_exit, tail_text as tail_of};
 use crate::launch::{self, By, NotRun, Own, Record, Started, Step, Still, Target};
 use crate::log::Field;
 use crate::programs::{About, Id, Title};
+use crate::room::{self, Room};
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
@@ -25,6 +26,10 @@ pub struct RunOpts {
     pub run_max: Option<Duration>,
     /// End the command with [`exit::HUNG`] when it has written nothing and its process tree used no CPU and read or wrote no bytes for this long ([`crate::hang`]).
     pub stall: Option<Duration>,
+    /// Give the command this many threads, where it takes a number ([`room::with_threads`]).
+    pub threads: Option<u32>,
+    /// Do not wait for room, nor anything below this step ([`crate::room`]).
+    pub no_wait: bool,
 }
 
 /// A stop request (SIGINT/SIGTERM): the exit code to leave with, or None.
@@ -102,7 +107,7 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    let ended = exec(h, args, Given::of(args), opts, stop, true, run_log.clone());
+    let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), None);
     close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
     let Ended { code, desc, .. } = ended;
     (h.say)(&format!(
@@ -177,33 +182,30 @@ fn ms(a: Instant) -> u64 {
     u64::try_from(a.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Available memory under which a step that starts at once says so (MiB; decision 584 of 2026-12-17: it warns and never refuses).
-pub const LOW_MEMORY_MB: u64 = 8 * 1024;
-
-/// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` so the next step can count how many run at
-/// that moment. By identity (pid plus start time, rule 53): the file of a step that ended without removing it is not counted and is
-/// removed by whoever counts. Removed when the step ends.
+/// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` with its name, so that one that waits can say who
+/// works. Shown, never counted. By identity (pid plus start time, rule 53): the file of a step that ended without removing it is not shown
+/// and is removed by whoever looks. Removed when the step ends.
 #[derive(Debug)]
 pub struct RunMark(std::path::PathBuf);
 
 impl RunMark {
-    fn make(root: &std::path::Path) -> Option<RunMark> {
+    fn make(root: &std::path::Path, name: &Safe) -> Option<RunMark> {
         let id = paddock_proc::ProcessId::of(std::process::id())?;
         let dir = root.join("running");
         std::fs::create_dir_all(&dir).ok()?;
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
         let path = dir.join(format!("{}.{}.{n}", id.pid(), id.started().as_micros()));
-        std::fs::write(&path, b"").ok()?;
+        std::fs::write(&path, name.as_str()).ok()?;
         Some(RunMark(path))
     }
 
-    /// How many steps run now: the files whose process is confirmed running; a file whose process is confirmed gone is removed.
-    fn running(root: &std::path::Path) -> usize {
+    /// The names of the steps that run now: the files whose process is confirmed running; a file whose process is confirmed gone is removed.
+    fn running(root: &std::path::Path) -> Vec<String> {
         let Ok(dir) = std::fs::read_dir(root.join("running")) else {
-            return 0;
+            return Vec::new();
         };
-        let mut n = 0;
+        let mut names = Vec::new();
         for e in dir.filter_map(Result::ok) {
             let name = e.file_name().to_string_lossy().into_owned();
             let mut parts = name.split('.');
@@ -216,12 +218,14 @@ impl RunMark {
             };
             let id = paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(at));
             if id.confirmed_running() {
-                n += 1;
+                let said = std::fs::read_to_string(e.path()).unwrap_or_default();
+                names.push(if said.is_empty() { "?".into() } else { said });
             } else if id.has_ended() {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        n
+        names.sort();
+        names
     }
 }
 
@@ -231,42 +235,25 @@ impl Drop for RunMark {
     }
 }
 
-/// Starts a step: at once, whatever the machine does. The log gets what the machine had at that moment. The answer is the step's entry in the folder of running steps, removed when it is dropped.
-pub fn begin(h: &Session, req: &Request) -> Option<RunMark> {
-    (h.say)(&format!("{} starts at once (no queue)", req.name));
-    // A start is judged by what the machine had when each step started: the available memory and
-    // the number of steps running (this one included), in the log record; under 8 GiB also one warning. Never a refusal.
-    let mark = RunMark::make(&h.cfg.root);
-    let running = RunMark::running(&h.cfg.root);
-    let memory = h.load.available_memory_mb();
+/// Writes a step down among the running ones, until the answer is dropped, and what the machine had at that moment into the log.
+pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
+    let mark = RunMark::make(&h.cfg.root, name);
     h.log.info(
         "run.run",
-        "admitted at once",
+        "step starts",
         &[
-            ("Agent", Field::from(&req.name)),
-            ("AvailableMemoryMb", Field::from(memory)),
-            ("RunningSteps", Field::from(running)),
+            ("Agent", Field::from(name)),
+            (
+                "AvailableMemoryMb",
+                Field::from(h.load.available_memory_mb()),
+            ),
+            (
+                "RunningSteps",
+                Field::from(RunMark::running(&h.cfg.root).len()),
+            ),
             ("Load", Field::from(h.own(&load_now(h)))),
         ],
     );
-    if let Some(mb) = memory.filter(|m| *m < LOW_MEMORY_MB) {
-        let msg = format!(
-            "::warning::run: {} starts with {:.1} GiB of memory available (under {} GiB) and {running} heavy steps running; it is not held back",
-            req.name,
-            mb as f64 / 1024.0,
-            LOW_MEMORY_MB / 1024
-        );
-        (h.say)(&msg);
-        h.log.warn(
-            "run.memory",
-            "low memory at the start of a step",
-            &[
-                ("AvailableMemoryMb", Field::from(mb)),
-                ("RunningSteps", Field::from(running)),
-                ("LimitMb", Field::from(LOW_MEMORY_MB)),
-            ],
-        );
-    }
     mark
 }
 
@@ -277,24 +264,103 @@ fn load_now(h: &Session) -> String {
         .map_or_else(|| "unknown".into(), crate::machine::load_text)
 }
 
+/// Who asks for room ([`room`]), and what is said meanwhile: what is missing, and who works.
+pub fn room_for(h: &Session, name: &str, need: Option<u64>, stopped: &dyn Fn() -> bool) -> Room {
+    let say = |missing: &str| {
+        let who = RunMark::running(&h.cfg.root);
+        let who = if who.is_empty() {
+            "no step of this folder".into()
+        } else {
+            who.join(", ")
+        };
+        let line = format!("{name} {missing}. Running now: {who}");
+        (h.say)(&line);
+        h.log.info("run.room", h.own(&line), &[]);
+    };
+    let mut limits = h.cfg.wait;
+    if let Some(bytes) = need {
+        limits.memory_mb = bytes.div_ceil(1 << 20);
+    }
+    let room = room::Ask {
+        root: &h.cfg.root,
+        limits,
+        first: h.cfg.first,
+        load: h.load.as_ref(),
+        clock: h.clock.as_ref(),
+        stopped,
+        say: &say,
+    }
+    .wait();
+    h.log.info(
+        "run.room",
+        "looked for room",
+        &[
+            ("WaitedSeconds", Field::from(room.waited.as_secs_f64())),
+            ("Found", Field::from(h.own(&room.seen.text()))),
+            ("NeededMemoryMb", Field::from(limits.memory_mb)),
+            (
+                "Missing",
+                Field::from(room.late.map(|why| h.own(&why.to_string()))),
+            ),
+            ("Alone", Field::from(room.alone.as_ref().map(|a| h.own(a)))),
+        ],
+    );
+    if let Some(told) = room.text() {
+        let warning = if room.late.is_some() {
+            "::warning::run: "
+        } else {
+            ""
+        };
+        (h.say)(&format!("{warning}{name} {told}"));
+    }
+    room
+}
+
+/// The wait of a step before it starts. `None`: it does not wait, because it neither compiles nor tests, was told not to, or belongs to a run
+/// that has waited.
+fn wait_of(
+    h: &Session,
+    req: &Request,
+    args: &Argv,
+    opts: &RunOpts,
+    stop: Stop<'_>,
+) -> Option<&'static Room> {
+    if opts.no_wait || h.cfg.waited || !room::is_heavy(args.raw()) {
+        return None;
+    }
+    let need = req.row.as_ref();
+    let need =
+        need.and_then(|row| crate::history::History::of_memory(&h.cfg.root).highest(row.as_str()));
+    Some(room::once(|| {
+        room_for(h, req.name.as_str(), need, &|| stop().is_some())
+    }))
+}
+
 /// A command to start, where its output goes, and who is told that it runs.
-pub struct Given {
-    /// The command, with its environment and folder.
-    pub command: std::process::Command,
+pub struct Given<'a> {
+    /// The command line.
+    pub argv: Argv,
+    /// Makes the command of a command line, with its environment and folder: `run` may change the number of its threads first.
+    pub command: Make<'a>,
     /// Where its output goes, beside the run log.
     pub target: Arc<dyn Target>,
     /// Told who it is as soon as it has started.
     pub started: Option<Started>,
 }
 
-impl Given {
+/// See [`Given::command`].
+pub type Make<'a> = Box<dyn Fn(&[String]) -> std::process::Command + 'a>;
+
+impl Given<'_> {
     /// The command line `args` in this process's own folder, its output on this process's own.
-    pub fn of(args: &Argv) -> Given {
-        let words = args.raw();
-        let mut command = command(&words[0]);
-        command.args(&words[1..]);
+    pub fn of(args: &Argv) -> Given<'static> {
         Given {
-            command,
+            argv: args.clone(),
+            command: Box::new(|words| {
+                let mut command = command(&words[0]);
+                command.args(&words[1..]);
+                command
+            }),
             target: Arc::new(Own),
             started: None,
         }
@@ -314,20 +380,21 @@ pub struct Over {
     pub status: Option<std::process::ExitStatus>,
     /// Its run log.
     pub log: Option<PathBuf>,
+    /// How long it waited for room, before it started and not among its times.
+    pub waited: Duration,
 }
 
 /// Runs `args`. Returns the exit code.
 pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>) -> i32 {
-    step(h, &req, args, Given::of(args), opts, stop).end.exit
+    step(h, &req, Given::of(args), opts, stop).end.exit
 }
 
-/// Runs `given`, whose command line is `args`.
+/// Runs `given`.
 pub fn step(
     h: &Session,
     req: &Request,
-    args: &Argv,
-    given: Given,
-    opts: RunOpts,
+    given: Given<'_>,
+    mut opts: RunOpts,
     stop: Stop<'_>,
 ) -> Over {
     let name = req.name.clone();
@@ -344,9 +411,14 @@ pub fn step(
             ("StillSeconds", Field::from(secs(opts.stall))),
         ],
     );
-    let _mark = begin(h, req);
-    let run_log = open_run_log(h, &name, args);
-    run_into(h, req, args, given, opts, stop, run_log)
+    let run_log = open_run_log(h, &name, &given.argv);
+    let room = wait_of(h, req, &given.argv, &opts, stop);
+    if room.is_some_and(|r| r.late.is_some()) {
+        opts.threads = Some(1);
+    }
+    let _mark = begin(h, &name);
+    (h.say)(&format!("{name} starts"));
+    run_into(h, req, given, opts, stop, run_log, room)
 }
 
 /// The words for a disk that held the command up for more than a moment, so that nobody takes the disk for the command.
@@ -409,20 +481,30 @@ fn close(
     end
 }
 
-/// [`step`] with its log open.
+/// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at.
+fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) -> std::io::Result<()> {
+    use crate::history::History;
+    if let Some(bytes) = peak.filter(|b| *b > 0) {
+        History::of_memory(&h.cfg.root).add(row.as_str(), bytes, h.now())?;
+    }
+    History::of(&h.cfg).record(row, secs, h.now())
+}
+
+/// [`step`] with its log open, and its wait behind it.
 fn run_into(
     h: &Session,
     req: &Request,
-    args: &Argv,
-    given: Given,
+    given: Given<'_>,
     opts: RunOpts,
     stop: Stop<'_>,
     run_log: Option<Arc<RunLog>>,
+    room: Option<&'static Room>,
 ) -> Over {
     let name = &req.name;
+    let args = &given.argv.clone();
     let t2 = h.now();
     let t_run = Instant::now();
-    let ended = exec(h, args, given, opts, stop, false, run_log.clone());
+    let ended = exec(h, given, opts, stop, false, run_log.clone(), room);
     let ran = h.now().saturating_sub(t2);
     let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
     let end = close(h, name, args, &ended, t_run.elapsed(), run_log.as_ref());
@@ -432,16 +514,13 @@ fn run_into(
         tail,
         by,
         status,
+        peak,
         ..
     } = ended;
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
-        && let Err(e) = crate::history::History::of(&h.cfg).record(
-            row,
-            end.seconds - held.as_secs_f64(),
-            h.now(),
-        )
+        && let Err(e) = learn(h, row, end.seconds - held.as_secs_f64(), peak)
     {
         h.log.warn(
             "run.history",
@@ -507,6 +586,7 @@ fn run_into(
         why: desc,
         status,
         log: run_log.map(|l| l.path().to_path_buf()),
+        waited: room.map_or(Duration::ZERO, |r| r.waited),
     }
 }
 
@@ -639,6 +719,8 @@ struct Ended {
     status: Option<std::process::ExitStatus>,
     /// The longest stretch with no output and no CPU change, in seconds; `None` when the CPU could not be read (not measured).
     quiet_max: Option<f64>,
+    /// See [`launch::Ended::peak`].
+    peak: Option<u64>,
 }
 
 /// Where the output of `run`'s command goes: on to the caller, the end of the errors into memory, and into the run log. The log is last: it is
@@ -700,7 +782,7 @@ fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) 
     if !nested {
         cmd.env(HELD_VAR, format!("{}:{}", h.log.run_id(), h.pid));
     }
-    // No thread or job number is set for the step (user decisions 605 to 607, 613, 652): every tool uses its own default, the operating
+    // No thread or job number is set for the step here (user decisions 605 to 607, 613, 652; one that waited too long has one): every tool uses its own default, the operating
     // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
     // The prompt policy (ER-47, named: paddock_env::command::no_prompts): no standard input and no toolchain auto-install, so a
     // tool that asks "install X? [Y/n]" cannot hang for hours (cargo llvm-cov did, 2026-11-20). DEVKIT_RUN_STDIN=inherit opts in.
@@ -717,13 +799,38 @@ fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) 
 /// Starts the command through the launcher and waits for it; its words for how it ended.
 fn exec(
     h: &Session,
-    args: &Argv,
-    given: Given,
+    given: Given<'_>,
     opts: RunOpts,
     stop: Stop<'_>,
     nested: bool,
     run_log: Option<Arc<RunLog>>,
+    room: Option<&'static Room>,
 ) -> Ended {
+    let ended = |code: i32, desc: String| Ended {
+        code,
+        desc,
+        tail: None,
+        by: None,
+        status: None,
+        quiet_max: None,
+        peak: None,
+    };
+    // Told to stop while it waited for room.
+    if let Some(code) = stop() {
+        return ended(code, "stopped before it started".into());
+    }
+    let changed = opts
+        .threads
+        .map(|n| (n, room::with_threads(given.argv.raw(), n)));
+    if let Some((n, words)) = &changed {
+        (h.say)(&match words {
+            Some(_) => format!("the command gets {n} thread(s)"),
+            None => "threads unchanged: the command takes no number, or an unknown one".into(),
+        });
+    }
+    let args = &changed
+        .and_then(|(_, words)| Some(Argv::new(words?)))
+        .unwrap_or_else(|| given.argv.clone());
     let class = crate::quiet::classify(args.raw());
     let target = Arc::new(Passed {
         on: given.target,
@@ -731,8 +838,11 @@ fn exec(
         tail: h.cfg.stderr_tail.then(Mutex::default),
     });
     let agent = run_log.as_ref().map(|l| l.agent());
-    let (mut command, told) = (given.command, given.started);
+    let (mut command, told) = ((given.command)(args.raw()), given.started);
     dress(h, &mut command, opts.low, nested);
+    if room.is_some() || opts.no_wait {
+        command.env(room::PASSED_VAR, "1");
+    }
     let program = h.own(&args.raw()[0]).to_string();
     let log = Arc::clone(&h.log);
     let step = Step {
@@ -742,6 +852,7 @@ fn exec(
         still: opts.stall.map_or(Still::Measured, Still::Ends),
         low: opts.low,
         at_terminal: h.cfg.stdin_inherit && std::io::stdin().is_terminal(),
+        waited: room,
         started: Some(Box::new(move |id| {
             if let Some(told) = told {
                 told(id);
@@ -778,14 +889,6 @@ fn exec(
         }
         no_start => Err(no_start),
     });
-    let ended = |code: i32, desc: String| Ended {
-        code,
-        desc,
-        tail: None,
-        by: None,
-        status: None,
-        quiet_max: None,
-    };
     let ran = match ran {
         Ok(ran) => ran,
         Err(NotRun::NoStart(code, why)) => {
@@ -860,6 +963,7 @@ fn exec(
         by: Some(ran.by),
         status: ran.status,
         quiet_max: ran.quiet.map(|q| q.as_secs_f64()),
+        peak: ran.peak,
     }
 }
 
@@ -1036,11 +1140,11 @@ mod tests {
         let over = run_into(
             &h,
             &req,
-            &args,
             Given::of(&args),
             opts,
             &|| None,
             Some(Arc::clone(&log)),
+            None,
         );
         disk.join().unwrap();
         let said = said.lock().unwrap().join("\n");
@@ -1082,11 +1186,11 @@ mod tests {
         let over = run_into(
             &h,
             &request(),
-            &args,
             Given::of(&args),
             RunOpts::default(),
             &stop,
             Some(Arc::clone(&log)),
+            None,
         );
         let took = begun.elapsed();
         drop(go);
@@ -1216,11 +1320,11 @@ mod tests {
         let over = run_into(
             &h,
             &request(),
-            &args,
             Given::of(&args),
             RunOpts::default(),
             &|| None,
             Some(Arc::clone(&log)),
+            None,
         );
         assert_eq!(over.end.exit, 0);
         let (mut folders, mut text) = (vec![capture::record_of(log.path())], String::new());

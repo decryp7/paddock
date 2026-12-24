@@ -428,9 +428,11 @@ how long steps took, the marks of running steps, a troubleshooting log) and its 
 ([where it is on each system](../crates/paddock-run/README.md#where-things-are)). The history of `<dev-targets>/throttle` goes on by itself; that
 folder and a `throttle` settings folder are read by older worktrees only and can go once none is left.
 
-**How many at a time.** `run` starts every step at once and does not look at the machine yet. Until it does, at most two heavy builds run on
-this Mac at a time, and each starts behind `<dev-targets>/review/ok-to-build.sh --wait 900 && <command>`: exit code 1 means no, 2 means that it
-could not look. Two callers that ask in the same second both hear yes, so the limit of two is the caller's to keep.
+**How many at a time.** As many as the machine has room for. A run waits once, before its first compile or test step, while every processor is
+in use or too little memory is free, 10 minutes at most ([the short wait](../crates/paddock-run/README.md#the-short-wait)). `./dev run --look`
+says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 900` waits for a yes): ask it before starting
+another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
+a folder that all its jobs share, else each job looks for itself.
 
 ## Tests
 

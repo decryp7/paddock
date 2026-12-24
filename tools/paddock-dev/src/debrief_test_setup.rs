@@ -431,14 +431,16 @@ impl Steps for Real {
             command.extend(["-p".to_owned(), (*p).to_owned()]);
         }
         command.extend(["--config".into(), crate::cargo_target::config_value(&target.to_string_lossy())]);
-        let (program, args) = command.split_first().ok_or("no command")?;
-        let mut cmd = paddock_proc::command(program);
-        cmd.args(args).current_dir(app);
-        cmd.env("DUCKDB_LIB_DIR", lib).env("DUCKDB_INCLUDE_DIR", lib);
         let job = Job {
             name: "debrief-test-setup",
             given: Given {
-                command: cmd,
+                argv: paddock_run::safe::Argv::new(command),
+                command: Box::new(|words| {
+                    let mut cmd = paddock_proc::command(&words[0]);
+                    cmd.args(&words[1..]).current_dir(app);
+                    cmd.env("DUCKDB_LIB_DIR", lib).env("DUCKDB_INCLUDE_DIR", lib);
+                    cmd
+                }),
                 target: Arc::new(Own),
                 started: None,
             },

@@ -317,6 +317,68 @@ fn a_step_that_cannot_be_recorded_runs_all_the_same() {
     assert_eq!(run(&job, &|_| {}), "");
 }
 
+/// The first compile or test step of a job waits for room and says so in its record; the next ones do not, and a landing's never do.
+#[test]
+fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
+    let job = Job::new();
+    // No machine has this much memory free, so "full" does not depend on this one.
+    let waited = |name: &str, kind: &str, id: &str| {
+        let mut c = job.step(true, &["--name", name, "--kind", kind, "--", "git", "--version"]);
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        let out = c.output().unwrap();
+        assert!(out.status.success());
+        let said = text(&out.stderr);
+        assert_eq!(said.contains("threads unchanged"), said.contains("no room after"), "{said}");
+        said.contains("no room after")
+    };
+    std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+    let forget = || {
+        let files = std::fs::read_dir(job.dir.path().join("temp")).unwrap().flatten();
+        let mark = files.map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "room"));
+        std::fs::remove_file(mark.unwrap()).unwrap();
+    };
+    assert!(!waited("A", "test", "0123456789abcdef.full.landing"), "a landing holds its runner");
+    assert!(!waited("B", "setup", ""), "it neither compiles nor tests");
+    assert!(waited("C", "compile", ""), "the first one waits");
+    assert!(!waited("D", "test", ""), "the job has waited");
+    let waits = job.steps().concat().into_iter().filter_map(|l| match l.event {
+        Event::Fact(Fact::Service(s)) => Some(s.service.as_str().to_string()),
+        _ => None,
+    });
+    assert_eq!(waits.collect::<Vec<_>>(), ["room-memory"]);
+    forget();
+    assert!(waited("E", "test", ""), "control: without the mark it waits again");
+    forget();
+    // The longest wait ends in a start with one thread, where the command takes a number; and what it starts does not wait again.
+    #[cfg(unix)]
+    {
+        let tool = job.dir.path().join("vitest");
+        std::fs::write(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
+        std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut c = job.step(true, &["--name", "H", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        assert_eq!(text(&c.output().unwrap().stdout), "1 --maxWorkers=1 run\n");
+        forget();
+    }
+    let memory = paddock_run::history::History::of_memory(&job.dir.path().join("shared"));
+    memory.add("Quick checks / F", 1 << 20, 1).unwrap();
+    assert!(
+        !waited("F", "compile", ""),
+        "its last run needed little, and there is more than that"
+    );
+    // What a step needed is kept once it was looked at while it worked.
+    let held = r#"n=0; while [ $n -lt 40 ]; do n=$((n+1)); sleep 0.05; done"#;
+    let mut c = job.step(true, &["--name", "G", "--kind", "test", "--", "bash", "-c", held]);
+    c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+    assert!(c.output().unwrap().status.success());
+    assert!(memory.highest("Quick checks / G").is_some_and(|bytes| bytes > 0));
+}
+
 #[test]
 fn a_step_inside_a_step_has_a_record_of_its_own_below_the_first() {
     let job = Job::new();

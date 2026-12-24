@@ -5,11 +5,21 @@ use paddock_run::capture::read_end_of;
 use paddock_run::launch::{By, LogFile, Own, Target};
 use paddock_run::program::{Around, Job, job};
 use paddock_run::programs::{Event, Id};
-use paddock_run::runner::{Given, Over, RunOpts};
+use paddock_run::runner::{Given, Make, Over, RunOpts};
+use paddock_run::safe::Argv;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Makes a command that runs in `dir`.
+fn in_folder(dir: &Path) -> Make<'_> {
+    Box::new(move |words| {
+        let mut command = paddock_proc::command(&words[0]);
+        command.args(&words[1..]).current_dir(dir);
+        command
+    })
+}
 
 /// Runs `script` as the step `name` with its state below `dir`; its output is in `<dir>/<name>.txt` too.
 fn shell(
@@ -24,12 +34,11 @@ fn shell(
         runs: Some(dir.join("runs")),
         ..Around::default()
     };
-    let mut command = paddock_proc::command("sh");
-    command.args(["-c", script]).current_dir(dir);
     let kept = dir.join(format!("{name}.txt"));
     let target: Arc<dyn Target> = Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap()));
     let given = Given {
-        command,
+        argv: Argv::new(["sh", "-c", script]),
+        command: in_folder(dir),
         target,
         started: None,
     };
@@ -121,11 +130,7 @@ fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
     let none = job(
         Job {
             name: "none",
-            given: Given::of(&paddock_run::safe::Argv::new([dir
-                .path()
-                .join("none")
-                .display()
-                .to_string()])),
+            given: Given::of(&Argv::new([dir.path().join("none").display().to_string()])),
             opts: RunOpts::default(),
             row: None,
         },
@@ -159,10 +164,9 @@ fn a_low_step_runs_at_a_lower_priority() {
     let nice = |low: bool| {
         let seen = Arc::new(AtomicI32::new(-1));
         let found = Arc::clone(&seen);
-        let mut command = paddock_proc::command("sleep");
-        command.arg("600");
         let given = Given {
-            command,
+            argv: Argv::new(["sleep", "600"]),
+            command: in_folder(dir.path()),
             target: Arc::new(Own),
             started: Some(Box::new(move |id| {
                 let pid = id.unwrap().pid() as libc::id_t;
@@ -202,10 +206,9 @@ fn plain(
     env: &[(&str, &str)],
     stop: &(dyn Fn() -> Option<i32> + Sync),
 ) -> Over {
-    let mut command = paddock_proc::command("sh");
-    command.args(["-c", script]).current_dir(dir);
     let given = Given {
-        command,
+        argv: Argv::new(["sh", "-c", script]),
+        command: in_folder(dir),
         target,
         started: None,
     };
@@ -313,11 +316,10 @@ fn a_recorded_step_says_the_session_it_belongs_to() {
         session_var: Some("CARGO_PKG_NAME".into()),
         ..Around::default()
     };
-    let mut command = paddock_proc::command("sh");
-    command.args(["-c", "exit 0"]).current_dir(dir.path());
     let text = std::fs::File::create(dir.path().join("out.txt")).unwrap();
     let given = Given {
-        command,
+        argv: Argv::new(["sh", "-c", "exit 0"]),
+        command: in_folder(dir.path()),
         target: Arc::new(LogFile::new(text)),
         started: None,
     };

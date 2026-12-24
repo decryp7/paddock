@@ -165,7 +165,7 @@ fn supervised(
         cmdline: tool.into(),
         row: None,
     };
-    let _mark = begin(&h, &req);
+    let _mark = begin(&h, &req.name);
     let mut sinks = Sinks::new();
     sinks.add(Box::new(RunLogSink::new(
         &runs,

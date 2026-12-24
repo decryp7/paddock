@@ -300,27 +300,31 @@ impl Runner for Real {
             }
             _ => full.extend(argv.iter().cloned()),
         }
-        let Some((program, args)) = full.split_first() else {
+        if full.is_empty() {
             return Ran::Unavailable("the entry names no command".into());
-        };
-        let mut cmd = base_command(resolve(program), &self.env, dir);
-        // A cargo call got its build folder as configuration above (sccache hashes `CARGO_TARGET_DIR`: crate::cargo_target) and
-        // compiles through the local sccache; a program that starts cargo itself (a script, `npm`) keeps the variable, as there is no
-        // argument to put it in.
-        cmd.args(args);
-        if cargo {
-            cmd.env_remove("CARGO_TARGET_DIR").env_remove("CARGO_BUILD_TARGET_DIR");
-            // The same decision as the push gates: the wrapper's variables, or the shim told to run without the cache.
-            let call = crate::local_sccache::apply_or_off(crate::ci_tool::ToolCall::new("cargo"), self.wrapper.get(), &self.env);
-            cmd.envs(call.child_env(&HashMap::new()));
-        } else {
-            cmd.env("CARGO_TARGET_DIR", &target);
         }
+        let make = |words: &[String]| {
+            let mut cmd = base_command(resolve(&words[0]), &self.env, dir);
+            // A cargo call got its build folder as configuration above (sccache hashes `CARGO_TARGET_DIR`: crate::cargo_target) and
+            // compiles through the local sccache; a program that starts cargo itself (a script, `npm`) keeps the variable, as there is no
+            // argument to put it in.
+            cmd.args(&words[1..]);
+            if cargo {
+                cmd.env_remove("CARGO_TARGET_DIR").env_remove("CARGO_BUILD_TARGET_DIR");
+                // The same decision as the push gates: the wrapper's variables, or the shim told to run without the cache.
+                let call = crate::local_sccache::apply_or_off(crate::ci_tool::ToolCall::new("cargo"), self.wrapper.get(), &self.env);
+                cmd.envs(call.child_env(&HashMap::new()));
+            } else {
+                cmd.env("CARGO_TARGET_DIR", &target);
+            }
+            cmd
+        };
         let kept = Arc::new(Kept::default());
         let job = Job {
             name: &format!("gen-{}", spec.id),
             given: Given {
-                command: cmd,
+                argv: paddock_run::safe::Argv::new(full),
+                command: Box::new(make),
                 target: Arc::clone(&kept) as Arc<dyn Target>,
                 started: None,
             },

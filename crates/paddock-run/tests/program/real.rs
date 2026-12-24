@@ -514,7 +514,7 @@ fn a_run_inside_a_run_is_a_part_of_its_step() {
     let (code, _o, e) = run_out(&w, &["OUTER", "--", "sh", "-c", inner, BIN], &[]);
     assert_eq!(code, 7, "{e}");
     assert!(e.contains("INNER runs as a part of the step"), "{e}");
-    assert_eq!(e.matches("starts at once").count(), 1, "one step: {e}");
+    assert_eq!(e.matches(" starts\n").count(), 1, "one step: {e}");
     // Its log ends like every other's: a reader that waits for the end finds it.
     let of_inner = std::fs::read_dir(w.path("dev-targets/runs/INNER")).unwrap();
     let logs: Vec<_> = of_inner
@@ -533,7 +533,7 @@ fn a_run_inside_a_run_is_a_part_of_its_step() {
     let (code, _o, e) = run_out(&w, &["OUTER", "--", "sh", "-c", &without, BIN], &[]);
     assert_eq!(code, 7, "{e}");
     assert_eq!(
-        e.matches("starts at once").count(),
+        e.matches(" starts\n").count(),
         2,
         "control: without the marker it is a step of its own: {e}"
     );

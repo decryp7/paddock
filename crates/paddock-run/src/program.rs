@@ -187,6 +187,9 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         if let Some(f) = &r.log_file {
             cfg.log_file = Some(f.into());
         }
+        if let Some(secs) = r.max_wait {
+            cfg.wait.longest = std::time::Duration::from_secs_f64(secs);
+        }
     }
     if matches!(parsed, Cli::Dir) {
         // Only the folder on stdout (a caller reads it); what is wrong with a settings file goes to stderr.
@@ -208,9 +211,39 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             }
             0
         }
+        Cli::Look { max_wait } => look(&h, max_wait),
         Cli::Run(r) => start(&h, &r, &run_id),
         _ => exit::USAGE,
     }
+}
+
+/// `--look`: whether a step that compiles or tests would start now, or within `max_wait` seconds. The exit code: 0 yes, 1 no, 2 when neither
+/// the processor nor the memory can be read.
+fn look(h: &Session, max_wait: Option<f64>) -> i32 {
+    let mut limits = h.cfg.wait;
+    // One look at the least: a longest wait of nothing means no wait at all.
+    limits.longest = std::time::Duration::from_secs_f64(max_wait.unwrap_or(0.0).max(0.001));
+    let stop = stop_requests();
+    let room = crate::room::Ask {
+        root: &h.cfg.root,
+        limits,
+        first: false,
+        load: h.load.as_ref(),
+        clock: h.clock.as_ref(),
+        stopped: &|| stop().is_some(),
+        say: &|line| (h.say)(line),
+    }
+    .wait();
+    let seen = room.seen.text();
+    let unread = room.seen.idle.is_none() && room.seen.memory_mb.is_none();
+    let (code, answer) = match room.why {
+        _ if stop().is_some() => return stop().unwrap_or_default(),
+        Some(why) if room.late.is_some() => (1, format!("no: {why}; {seen}")),
+        _ if unread => (2, format!("not measured: {seen}")),
+        _ => (0, format!("yes: {seen}")),
+    };
+    println!("{answer}");
+    code
 }
 
 /// A step that another program runs in its own process: what `run <name> -- <command>` does, without a program between the two.
@@ -219,7 +252,7 @@ pub struct Job<'a> {
     pub name: &'a str,
     /// The command, with its environment, its folder, where its output goes and who is told that it runs. The lines `run` says about it go
     /// to the same place, as errors.
-    pub given: Given,
+    pub given: Given<'a>,
     /// Its limits. No [`RunOpts::stall`] is the one of its kind of command ([`crate::quiet`]).
     pub opts: RunOpts,
     /// The name under which the history keeps how long it takes.
@@ -242,9 +275,7 @@ pub fn job(
     let (mut cfg, warnings) = boot::config_of(around, env);
     // A program that runs several at once has one standard input for all of them.
     cfg.stdin_inherit = false;
-    let text = |s: &OsStr| s.to_string_lossy().into_owned();
-    let words = std::iter::once(given.command.get_program()).chain(given.command.get_args());
-    let args = crate::safe::Argv::new(words.map(text));
+    let args = given.argv.clone();
     if opts.stall.is_none() {
         opts.stall = crate::quiet::resolve(cfg.stall, crate::quiet::classify(args.raw()));
     }
@@ -254,10 +285,12 @@ pub fn job(
         let _ = target.err(format!("{}\n", boot::lines_of(NAME, m)).as_bytes());
     };
     let h = boot::session_with(cfg, &warnings, &run_id, Arc::new(say));
-    let cwd = given.command.get_current_dir().map(Path::to_path_buf);
+    let cwd = (given.command)(args.raw())
+        .get_current_dir()
+        .map(Path::to_path_buf);
     let cwd = cwd.or_else(|| std::env::current_dir().ok());
     let req = Request::new(&h.cfg, name, &cwd.unwrap_or_default(), &args, row);
-    step(&h, &req, &args, given, opts, stop)
+    step(&h, &req, given, opts, stop)
 }
 
 /// Runs the command of `r`, or refuses it.
@@ -311,7 +344,7 @@ fn start(h: &Session, r: &cli::RunArgs, run_id: &str) -> i32 {
     );
     if !r.without_effect.is_empty() {
         (h.say)(&format!(
-            "{}: no effect any more, every step starts at once; leave it out",
+            "{}: no effect any more, a step waits only while the machine is full; leave it out",
             r.without_effect.join(", ")
         ));
     }
@@ -335,6 +368,8 @@ fn start(h: &Session, r: &cli::RunArgs, run_id: &str) -> i32 {
             },
             crate::quiet::classify(command.raw()),
         ),
+        threads: r.threads,
+        no_wait: r.no_wait,
     };
     // Inside another run (DEVKIT_RUN_HELD from a live one): a part of that step.
     if let Some(outer) = crate::runner::held_by(h, crate::runner::held_value().as_deref()) {

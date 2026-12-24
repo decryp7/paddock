@@ -26,8 +26,12 @@ pub fn config(around: &Around) -> (Config, Vec<String>) {
 /// [`config`] of the environment `get`.
 pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Config, Vec<String>) {
     let host = Host::real(around);
-    let (mut cfg, warnings) = Config::from_env(get, &host);
-    cfg.record = records_here(get, &host);
+    let (mut cfg, mut warnings) = Config::from_env(get, &host);
+    let file = places::config_file(get, &host).and_then(|file| (host.read_file)(&file));
+    let (wait, wrong) = crate::room::Limits::of(get, file.as_deref());
+    warnings.extend(wrong);
+    cfg.wait = wait;
+    cfg.record = records_here(get, file.as_deref());
     cfg.secrets = crate::mask::Secrets::of(paddock_env::vars());
     cfg.set.clone_from(&around.set);
     cfg.session_var.clone_from(&around.session_var);
@@ -37,16 +41,14 @@ pub fn config_of(around: &Around, get: &dyn Fn(&str) -> Option<String>) -> (Conf
 /// Whether a command's programs are recorded beside its run log: only where this machine's own settings say so ([`places::record_from_config`]),
 /// and for one call where [`crate::programs::RECORD_VAR`] is `1`, or not where it is `0`. In CI the launcher of the step records them, without
 /// the command line and without the names of other programs.
-fn records_here(get: &dyn Fn(&str) -> Option<String>, host: &Host<'_>) -> bool {
+fn records_here(get: &dyn Fn(&str) -> Option<String>, file: Option<&str>) -> bool {
     if get("CI").is_some() {
         return false;
     }
     match get(crate::programs::RECORD_VAR).as_deref() {
         Some("1") => true,
         Some(v) if !v.is_empty() => false,
-        _ => places::config_file(get, host)
-            .and_then(|file| (host.read_file)(&file))
-            .is_some_and(|text| places::record_from_config(&text)),
+        _ => file.is_some_and(places::record_from_config),
     }
 }
 
@@ -123,19 +125,9 @@ mod tests {
         let on = |settings: &'static str, vars: &[(&str, &str)]| {
             let get = |k: &str| {
                 let of = |v: &&(&str, &str)| v.0 == k;
-                let home = (k == "HOME").then(|| "/h".to_string());
-                vars.iter().find(of).map(|v| v.1.to_string()).or(home)
+                vars.iter().find(of).map(|v| v.1.to_string())
             };
-            let read = move |p: &std::path::Path| {
-                // conformance: abs-path — the settings file of a modelled host whose HOME is /h, compared as path text
-                (p == std::path::Path::new("/h/.config/devkit-run/config.toml"))
-                    .then(|| settings.to_string())
-            };
-            let host = Host {
-                read_file: &read,
-                ..Host::none()
-            };
-            records_here(&get, &host)
+            records_here(&get, Some(settings))
         };
         let yes = "dir = '/x'\nrecord = true # mine\n";
         assert!(on(yes, &[]) && on("", &[("DEVKIT_RECORD", "1")]));

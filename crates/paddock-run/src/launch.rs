@@ -92,6 +92,8 @@ pub struct Step {
     pub at_terminal: bool,
     /// Told who the command is as soon as it has started.
     pub started: Option<Started>,
+    /// Its wait for room, for the record.
+    pub waited: Option<&'static crate::room::Room>,
 }
 
 /// Who is told the command's identity; `None` when the system does not give it.
@@ -122,6 +124,7 @@ impl Step {
             low: false,
             at_terminal: false,
             started: None,
+            waited: None,
         }
     }
 }
@@ -162,6 +165,8 @@ pub struct Ended {
     pub by: By,
     /// The longest time without a sign of life; `None` when nobody asked or it could not be read.
     pub quiet: Option<Duration>,
+    /// The most memory it and its programs used at once, in bytes, as far as the looks saw; `None` without a record.
+    pub peak: Option<u64>,
 }
 
 /// Who ended a step.
@@ -225,6 +230,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         low,
         at_terminal,
         started,
+        waited,
     } = step;
     let Ready {
         output,
@@ -294,6 +300,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let took = begun.elapsed();
     let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
     let watched = eyes.as_ref().and_then(Watch::last_look);
+    let peak = watched.as_ref().and_then(|w| w.peak);
     let mut left: Vec<ProcessId> = Vec::new();
     let mut names = None;
     let status = if peeked.is_none() {
@@ -336,7 +343,14 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     }
     if let Some(eyes) = eyes {
         if let Some(facts) = facts {
-            tell_held(&facts, target.held());
+            tell_wait(&facts, LOG, target.held(), AnswerWord::Ok);
+            if let Some((service, room)) = waited.and_then(|r| r.service().zip(Some(r))) {
+                let answer = match room.late {
+                    None => AnswerWord::Ok,
+                    Some(_) => AnswerWord::Silent,
+                };
+                tell_wait(&facts, service, room.waited, answer);
+            }
         }
         let end = Finish {
             end: end_of(status, by, took),
@@ -354,21 +368,26 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     } else if recorded {
         tell("this step is not recorded: its process could not be looked at");
     }
-    Ok(Ended { status, by, quiet })
+    Ok(Ended {
+        status,
+        by,
+        quiet,
+        peak,
+    })
 }
 
 /// The service a step waited for while its log's disk was behind.
 const LOG: &str = "run-log";
 
-/// The step stood still for `held` because of its own log.
-fn tell_held(facts: &Path, held: Duration) {
+/// The step waited `held` for `service`.
+fn tell_wait(facts: &Path, service: &str, held: Duration, answer: AnswerWord) {
     let duration_ms = ms(held);
-    if let Some(service) = Slug::new(LOG).filter(|_| duration_ms > 0) {
+    if let Some(service) = Slug::new(service).filter(|_| duration_ms > 0) {
         let fact = Fact::Service(Service {
             service,
             tries: 1,
             duration_ms,
-            answer: Answer::Word(AnswerWord::Ok),
+            answer: Answer::Word(answer),
         });
         // A record without it is still right about everything it says.
         let _ = tell_to(facts, [fact]);
@@ -665,6 +684,7 @@ enum Ask {
 struct Last {
     known: Vec<ProcessId>,
     totals: Option<TreeTotals>,
+    peak: Option<u64>,
 }
 
 /// The end of a step.
@@ -798,6 +818,7 @@ impl Watcher {
                     // The launcher that asked may have given up.
                     let _ = say.send(Last {
                         known: tree.known(),
+                        peak: tree.peak(),
                         totals: self.looker.totals(),
                     });
                     continue;

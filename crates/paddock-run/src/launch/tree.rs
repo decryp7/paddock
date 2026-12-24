@@ -217,6 +217,11 @@ impl<'a> Tree<'a> {
         self.known.keys().copied().collect()
     }
 
+    /// The most memory the step used at once, in bytes; `None`: it could not be read.
+    pub fn peak(&self) -> Option<u64> {
+        self.step.read.2.then_some(self.step.peak)
+    }
+
     /// The step's processor time so far, microseconds.
     pub fn cpu_micros(&self) -> u64 {
         self.step.work.cpu
