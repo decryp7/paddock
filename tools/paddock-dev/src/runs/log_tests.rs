@@ -461,6 +461,23 @@ fn the_steps_of_a_cancelled_job_are_read_from_its_log() {
     assert!(text.contains("its record step did not run"), "{text}");
 }
 
+/// A step that is not recorded is work nobody saw: its job is not counted as looked through, with other steps or with none.
+#[test]
+fn a_job_with_a_step_that_is_not_recorded_does_not_count_as_wholly_read() {
+    let note: (&str, &[u8]) = ("ci-7-1-crate/unrecorded-7-9.txt", b"Test the parts: no thread");
+    let whole = record(None);
+    for files in [
+        vec![(file_name(), whole.as_bytes().to_vec()), (note.0.into(), note.1.to_vec())],
+        vec![(note.0.into(), note.1.to_vec())],
+    ] {
+        let mut f = red_run();
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(n, c)| (n.as_str(), c.as_slice())).collect();
+        f.zip(&format!("{API}/artifacts/90/zip"), zip_of_all(&files, false));
+        let (_, text) = programs_of(&mut client(&mut f), RUN, &wanted(&["crate (linux)"])).unwrap();
+        assert!(text.contains("crate (linux): only its steps"), "{text}");
+    }
+}
+
 #[test]
 fn a_record_that_is_cut_shows_its_step_and_no_program() {
     let mut f = red_run();
