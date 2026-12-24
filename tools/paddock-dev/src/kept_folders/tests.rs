@@ -492,6 +492,27 @@ fn deny_delete(file: &Path) {
     assert!(status.success());
 }
 
+/// A container that cannot be read may hold a folder of the worktree: the drop says so instead of naming none.
+#[cfg(unix)]
+#[test]
+fn a_container_that_cannot_be_read_is_named_by_the_plan_and_the_eviction() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::denied::modes_bind() {
+        paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let shut = d.path().join("gen-check");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let wt = d.path().join("wt/alpha");
+    let said = [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(Vec::new()))];
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for ev in said {
+        let named = ev.kept.iter().any(|(p, why)| *p == shut && why.to_string().contains("not known"));
+        assert!(named, "{ev:?}");
+    }
+}
+
 /// Whether a run holds a lane that cannot be looked at is not known; one that is gone holds nothing.
 #[test]
 fn a_lane_that_cannot_be_looked_at_is_not_free() {

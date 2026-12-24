@@ -308,9 +308,16 @@ impl Eviction {
 /// worktree's whatever its record says. A folder with no record, with another worktree's link or of another kind is never named
 /// here by its record; see [`lookalikes`] for what stays.
 pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
+    folders_and_unread(dev_targets, worktree).0
+}
+
+/// [`folders_of`], and what could not be looked at: it may hold one of them.
+fn folders_and_unread(dev_targets: &Path, worktree: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, Refusal)>) {
     let wanted = key(worktree);
     let containers: Vec<String> = crate::disk::config::DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect();
-    let mut out: Vec<PathBuf> = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers)
+    let listing = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers);
+    let mut out: Vec<PathBuf> = listing
+        .found
         .into_iter()
         .filter_map(|f| f.record.map(|r| (f.path, r)))
         // Agent scratch is among them: the removal's scratch rule keeps it until its 14 days are over.
@@ -323,7 +330,7 @@ pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
             out.push(p);
         }
     }
-    out
+    (out, listing.unread.into_iter().map(|(p, why)| (p, why.into())).collect())
 }
 
 /// Where a folder named by the key of `worktree` lies: directly under `dev_targets`, or in a container of it (agent scratch aside).
@@ -389,9 +396,13 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Refusal)
 /// What a drop of `worktree` would reclaim, removing nothing. A folder without a record is asked its questions; a recorded one is asked
 /// at the drop, when its worktree is gone, which changes the answer.
 pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
-    let mut out = Eviction::default();
     let roots = [dev_targets.to_path_buf()];
-    for p in folders_of(dev_targets, worktree) {
+    let (folders, kept) = folders_and_unread(dev_targets, worktree);
+    let mut out = Eviction {
+        kept,
+        ..Eviction::default()
+    };
+    for p in folders {
         let kind = kind_of(&p, worktree);
         if matches!(kind, crate::safe_remove::Kind::Orphan { .. }) {
             let seen = crate::safe_remove::Seen::with(crate::worktree::procs::process_folders());
@@ -417,9 +428,13 @@ pub fn evict_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
 
 /// [`evict_for_worktree`] with the process list given (tests).
 pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_remove::ProcessFolders) -> Eviction {
-    let mut out = Eviction::default();
     let roots = [dev_targets.to_path_buf()];
-    for p in folders_of(dev_targets, worktree) {
+    let (folders, kept) = folders_and_unread(dev_targets, worktree);
+    let mut out = Eviction {
+        kept,
+        ..Eviction::default()
+    };
+    for p in folders {
         let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
         let seen = crate::safe_remove::Seen::with(processes.clone());
         match crate::safe_remove::remove_kind(&kind_of(&p, worktree), &p, &roots, &seen) {

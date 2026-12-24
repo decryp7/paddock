@@ -58,6 +58,7 @@ pub fn refusal(f: &Found, state: State) -> Option<String> {
 /// removed or kept and the report text. A repository that cannot be read is said, never fatal.
 fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
     let mut repos: Vec<String> = discover(s)
+        .found
         .into_iter()
         .filter_map(|f| f.record)
         .filter(|r| r.kind == Kind::Worktree && !r.repo.is_empty())
@@ -177,7 +178,12 @@ pub fn run_probed(
     // What that pass left part way counts with the rest.
     let earlier = released.as_array().into_iter().flatten();
     failed.extend(earlier.flat_map(|r| r["failed"].as_array().cloned().unwrap_or_default()));
-    let found = discover(&s);
+    let super::scan::Listing { found, unread } = discover(&s);
+    for (p, why) in &unread {
+        let line = format!("not read: {} ({why})", p.display());
+        note(&format!("disk clean: {line}"));
+        text.push_str(&format!("{line}\n"));
+    }
     let mut lists = Listed::default();
     // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
     let mut gone: Vec<PathBuf> = Vec::new();
@@ -384,6 +390,7 @@ pub fn run_probed(
     phase("temp folder", &mut since, note);
     Ok(Report::new(
         json!({"apply": a.apply, "removed": removed, "kept": kept, "failed": failed, "bytes": total, "temp": temp, "released_locks": released,
+               "not_read": unread.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
                "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
         text,
     ))
@@ -661,6 +668,41 @@ mod tests {
             .unwrap()
             .expect("stamped");
         assert!(done >= before);
+    }
+
+    /// A root or container that cannot be looked at is said, never taken for an empty one.
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_named_by_the_clean() {
+        let (d, mut a) = setup();
+        let away = d.path().join("no-such-disk");
+        a.common.roots.push(away.clone());
+        #[allow(unused_mut)]
+        let mut unread = vec![away];
+        #[cfg(unix)]
+        let shut = |mode: u32| {
+            use std::os::unix::fs::PermissionsExt;
+            let wt = d.path().join("dev-targets/wt");
+            std::fs::create_dir_all(&wt).unwrap();
+            std::fs::set_permissions(&wt, std::fs::Permissions::from_mode(mode)).unwrap();
+            wt
+        };
+        #[cfg(unix)]
+        if paddock_testkit::denied::modes_bind() {
+            unread.push(shut(0o000));
+        }
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        #[cfg(unix)]
+        shut(0o755);
+        assert_eq!(r.data["not_read"].as_array().map_or(0, Vec::len), unread.len(), "{}", r.data);
+        for p in unread {
+            let line = r.text.lines().find(|l| l.contains(&p.display().to_string()));
+            assert!(
+                line.is_some_and(|l| l.contains("not known") && l.contains("Next step")),
+                "{}: {}",
+                p.display(),
+                r.text
+            );
+        }
     }
 
     // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.

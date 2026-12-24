@@ -108,7 +108,11 @@ pub fn run(a: &AdoptArgs, env: &dyn Fn(&str) -> Option<String>) -> Result<Report
         wts.push(wt);
     }
     let worktree_paths: Vec<String> = wts.iter().map(|w| key(&w.path)).collect();
-    for f in discover(&s) {
+    let listing = discover(&s);
+    for (p, why) in &listing.unread {
+        text.push_str(&format!("not read: {} ({why})\n", p.display()));
+    }
+    for f in listing.found {
         if f.record.is_some() || f.record_error.is_some() || worktree_paths.contains(&key(&f.path)) {
             continue;
         }

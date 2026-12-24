@@ -688,7 +688,7 @@ mod real {
         let aside = crate::safe_remove::aside_path(&dir);
         assert_eq!(aside.parent(), dir.parent(), "under the same root");
         std::fs::rename(&dir, &aside).unwrap();
-        let found = crate::disk::scan::discover_in(std::slice::from_ref(&dt), &[]);
+        let found = crate::disk::scan::discover_in(std::slice::from_ref(&dt), &[]).found;
         let f = found.iter().find(|f| f.path == aside).expect("the leftover is found");
         assert_eq!(f.record.as_ref().map(|r| r.kind), Some(Kind::Build));
         let env = HashMap::new();

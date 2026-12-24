@@ -25,37 +25,70 @@ pub struct Found {
     pub record_error: Option<String>,
 }
 
-fn is_real_dir(p: &std::path::Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| m.is_dir())
+/// What a look at the roots gave: the folders, and what could not be looked at (what is in it is not known, never none).
+#[derive(Debug, Clone, Default)]
+pub struct Listing {
+    /// The folders.
+    pub found: Vec<Found>,
+    /// A root, container or entry that could not be read, with the sentence a report says.
+    pub unread: Vec<(PathBuf, String)>,
 }
 
-fn children(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_real_dir(p)).collect())
-        .unwrap_or_default();
-    v.sort();
-    v
+impl Listing {
+    /// The real folders directly in `dir`, sorted; what cannot be read goes to `unread`.
+    fn children(&mut self, dir: &std::path::Path) -> Vec<PathBuf> {
+        let mut unread = |p: PathBuf, e: std::io::Error| {
+            let next = if e.kind() == std::io::ErrorKind::NotFound {
+                "mount its disk, or take the root out of the settings when it is gone for good"
+            } else {
+                "let your user read it, then run the command again"
+            };
+            self.unread.push((
+                p,
+                format!("it cannot be read ({e}), so what is in it is not known. Next step: {next}"),
+            ));
+        };
+        let mut v = Vec::new();
+        match std::fs::read_dir(dir) {
+            Err(e) => unread(dir.to_path_buf(), e),
+            Ok(entries) => {
+                for e in entries {
+                    match e.and_then(|e| Ok((e.path(), e.file_type()?))) {
+                        Ok((p, t)) if t.is_dir() => v.push(p),
+                        Ok(_) => {}
+                        Err(e) => unread(dir.to_path_buf(), e),
+                    }
+                }
+            }
+        }
+        v.sort();
+        v
+    }
 }
 
-/// Every folder the tooling could have made, under every root that exists.
-pub fn discover(s: &Settings) -> Vec<Found> {
+/// Every folder the tooling could have made, under every root.
+pub fn discover(s: &Settings) -> Listing {
     discover_in(&s.roots, &s.containers)
 }
 
 /// [`discover`] over the given roots and container folder names (`wt`, `gen-check`: a folder with no record whose children are
 /// the tracked folders).
-pub fn discover_in(roots: &[PathBuf], containers: &[String]) -> Vec<Found> {
-    let mut out = Vec::new();
-    for root in roots.iter().filter(|r| r.is_dir()) {
-        for child in children(root) {
+pub fn discover_in(roots: &[PathBuf], containers: &[String]) -> Listing {
+    let mut out = Listing::default();
+    for root in roots {
+        for child in out.children(root) {
             let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-            let rec = record::read(&child);
-            if matches!(rec, Ok(None)) && containers.contains(&name) {
-                for inner in children(&child) {
-                    out.push(found(inner));
+            let container = containers.contains(&name);
+            match record::read(&child) {
+                Ok(None) if container => {
+                    let inner = out.children(&child);
+                    out.found.extend(inner.into_iter().map(found));
                 }
-            } else {
-                out.push(found(child));
+                // Its record cannot be reached: a container that is shut. The look at it says why.
+                Err(_) if container && std::fs::read_dir(&child).is_err() => {
+                    out.children(&child);
+                }
+                _ => out.found.push(found(child)),
             }
         }
     }
@@ -131,7 +164,9 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
     let started = Instant::now();
     let now = now_secs();
     let mut snap = Snapshot::default();
-    let found = discover(s);
+    let Listing { found, unread } = discover(s);
+    snap.notes
+        .extend(unread.into_iter().map(|(p, why)| format!("{}: {why}", p.display())));
     note(&format!("disk: {} folders under {} root(s)", found.len(), s.roots.len()));
     for f in &found {
         if let Some(e) = &f.record_error {
@@ -235,6 +270,7 @@ mod tests {
         let d = tree();
         let s = settings(&d.path().join("dev-targets"), &d.path().join("i.sqlite"));
         let names: Vec<String> = discover(&s)
+            .found
             .iter()
             .map(|f| paddock_testkit::path::text(f.path.strip_prefix(d.path().join("dev-targets")).unwrap()))
             .collect();
