@@ -6,7 +6,6 @@ use paddock_testkit::TestCommand;
 use paddock_testkit::stand_in::{Actions, Installed, StandIn};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
 
 /// `run front install`ed in a world with one stand-in `cargo`.
 struct Front {
@@ -86,9 +85,7 @@ fn no_real_tool_is_127() {
 /// This program as the stand-in tool or as another part of a test, by what [`PART`] says.
 const PART: &str = "FRONT_TEST_PART";
 const ME: &[&str] = &["front::a_part_of_another_test", "--exact", "--nocapture"];
-/// A part that nobody ends has ended by itself after this time.
-const LIFETIME: Duration = Duration::from_secs(50);
-/// What it ends with then.
+/// What a part ends with when its test is gone.
 const LEFT_ALONE: i32 = 9;
 
 impl Front {
@@ -106,8 +103,9 @@ impl Front {
 fn a_part_of_another_test() {
     let part = std::env::var(PART).unwrap_or_default();
     if !part.is_empty() {
+        // The test holds the other end of its input: that closes however the test ends.
         std::thread::spawn(|| {
-            std::thread::sleep(LIFETIME);
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
             std::process::exit(LEFT_ALONE)
         });
     }
@@ -126,6 +124,22 @@ fn a_part_of_another_test() {
     std::process::exit(code);
 }
 
+/// Nothing of these tests outlives a test that is stopped.
+#[test]
+fn a_part_ends_when_its_test_is_gone() {
+    let f = Front::with_me();
+    let mut c = f.command(ME);
+    c.env(PART, "waits")
+        .env("GO", f.w.flag())
+        .stdin(Stdio::piped());
+    let mut g = Guard {
+        child: Held::start(c),
+        label: "the front".into(),
+    };
+    drop(g.child.stdin.take());
+    assert_eq!(g.finish().code(), Some(LEFT_ALONE));
+}
+
 /// The record begins beside a command that runs, and the command's exit code is its own.
 #[test]
 fn a_command_that_runs_is_on_record() {
@@ -133,6 +147,7 @@ fn a_command_that_runs_is_on_record() {
     let mut c = f.command(ME);
     c.env("DEVKIT_RECORD", "1")
         .env(PART, "waits")
+        .stdin(Stdio::piped())
         .env("GO", f.w.flag());
     let mut g = Guard {
         child: Held::start(c),
@@ -197,6 +212,7 @@ mod windows {
             let path = [f.w.path("shims"), f.w.path("real")];
             c.args(ME)
                 .env(PART, "console")
+                .stdin(Stdio::piped())
                 .env("DEVKIT_RECORD", record)
                 .env("FRONT", &f.cargo)
                 .env("READY", f.w.path("ready"))

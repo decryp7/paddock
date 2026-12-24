@@ -253,7 +253,7 @@ mod tests {
             others(info);
         }));
         quiet_panics();
-        let long = Duration::from_secs(300);
+        let long = paddock_testkit::HANG_GUARD;
         type Record = Box<dyn FnOnce(&Receiver<Ended>) -> Result<(), String> + Send>;
         let gap = |limit, record: Record| {
             let (say, said) = channel();
@@ -262,7 +262,7 @@ mod tests {
                 took: Duration::ZERO,
             };
             Beside::start(record).finish(end, limit, move |why| say.send(why.to_string()).unwrap());
-            said.try_recv().ok()
+            said.recv().ok()
         };
         let failed = gap(long, Box::new(|_| panic!("the test's own panic")));
         assert_eq!(failed.unwrap(), "the part that writes it failed");
@@ -272,13 +272,13 @@ mod tests {
         assert_eq!(not_whole.unwrap(), "no room");
         let (answer, asked) = channel::<()>();
         let silent = gap(
-            Duration::from_millis(50),
+            Duration::ZERO,
             Box::new(move |_| {
                 let _ = asked.recv();
                 Ok(())
             }),
         );
-        assert!(silent.is_none_or(|why| why.contains("does not answer")));
+        assert_eq!(silent.unwrap(), "the disk of the run logs does not answer");
         drop(answer);
         // The control: a record that is made hears the end, and there is nothing to tell.
         let whole = gap(
