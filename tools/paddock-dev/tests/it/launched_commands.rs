@@ -15,6 +15,14 @@ use tree_sitter::{Node, Parser};
 /// Why the command right below it is right as it is: it runs before `./dev` is there, or it is one that cannot be read here.
 const REASON: &str = "# no launcher:";
 
+/// How each finding's next step begins.
+const WAY_OUT: &str = ". Next: ";
+
+/// A finding on one command, with what to do.
+fn finding(what: &str) -> String {
+    format!("{what}{WAY_OUT}put `./dev ci step --name <n> --kind <k> --` before it, or `{REASON} <why>` alone on the line above it")
+}
+
 /// Commands that start no program they are given the name of. A command that is not here counts as one that does.
 const STARTS_NOTHING: [&str; 17] = [
     "[",
@@ -51,11 +59,14 @@ fn is_listed(name: &str) -> bool {
     }
 }
 
-/// The program a word names: its file name, without Windows' endings.
+/// The program a word names: its file name, without Windows' endings in any case.
 fn program(word: &str) -> &str {
     let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.trim_end_matches('}');
-    [".cmd", ".exe", ".ps1"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)
+    match name.rsplit_once('.') {
+        Some((stem, end)) if ["bat", "cmd", "exe", "ps1"].contains(&end.to_ascii_lowercase().as_str()) => stem,
+        _ => name,
+    }
 }
 
 /// One command of a script.
@@ -75,7 +86,7 @@ struct Script {
     /// The words given to a variable, by its name: one list for each place that gives it some.
     values: BTreeMap<String, Vec<Vec<String>>>,
     functions: BTreeSet<String>,
-    /// Each comment line, by its line.
+    /// Each comment that stands alone on its line, by that line.
     comments: BTreeMap<usize, String>,
     unread: bool,
 }
@@ -131,7 +142,7 @@ impl Script {
                     self.values.entry(plain(k, src)).or_default().push(words);
                 }
             }
-            "comment" => {
+            "comment" if src.lines().nth(line).unwrap_or_default().trim_start().starts_with('#') => {
                 self.comments.insert(line, src[n.byte_range()].to_string());
             }
             _ => {}
@@ -203,47 +214,46 @@ impl Script {
         handed.peek().is_some() && handed.all(|c| !self.outside(&c.words).concat().iter().any(given))
     }
 
-    /// What is wrong with one command, its first word read.
-    fn judge(&self, c: &Command) -> Option<String> {
-        let not_read = || {
-            Some(format!(
-                "not measured: `{}` starts a program that cannot be read",
-                c.words.join(" ")
-            ))
+    /// What is wrong with one command, its first word read: one finding, or one for each command of a script it is given.
+    fn judge(&self, c: &Command) -> Vec<String> {
+        let Some((first, rest)) = c.words.split_first() else {
+            return Vec::new();
         };
-        let (first, rest) = c.words.split_first()?;
         // `"$@"` in a function: its calls are judged.
         if first == "$@" && c.function.is_some() {
-            return None;
+            return Vec::new();
         }
-        let Some(all) = self.meanings(first) else { return not_read() };
-        all.into_iter().find_map(|m| {
-            let words = [m, rest.to_vec()].concat();
-            self.outside(&words).into_iter().find_map(|w| self.judge_words(w))
-        })
+        let Some(all) = self.meanings(first) else {
+            let text = c.words.join(" ");
+            return vec![finding(&format!("not measured: `{text}` starts a program that cannot be read"))];
+        };
+        let words = all.into_iter().map(|m| [m, rest.to_vec()].concat());
+        let judged = words.flat_map(|words| self.outside(&words).map(|w| self.judge_words(w)));
+        judged.into_iter().find(|found| !found.is_empty()).unwrap_or_default()
     }
 
     /// What is wrong with words that no launcher stands before.
-    fn judge_words(&self, words: &[String]) -> Option<String> {
-        let first = words.first()?;
+    fn judge_words(&self, words: &[String]) -> Vec<String> {
+        let Some(first) = words.first() else { return Vec::new() };
         let text = words.join(" ");
         let shell = words.iter().position(|w| SHELLS.contains(&program(w)));
         let script = |n: usize| words.get(n + 1).and_then(|w| self.meanings(w)).unwrap_or_default().concat();
         let harmless = |w: &String| STARTS_NOTHING.contains(&program(w));
         if harmless(first) || matches!(words, [c, v, ..] if c == "command" && ["-v", "-V"].contains(&v.as_str())) {
-            return None;
+            return Vec::new();
         }
         if shell == Some(0) && script(0).first().is_some_and(harmless) {
-            return None;
+            return Vec::new();
         }
         if self.functions.contains(first) && self.forwards(first) {
-            return None;
+            return Vec::new();
         }
         if let Some(n) = words.iter().position(|w| is_listed(program(w))) {
             // It only asks for the version: `cargo clippy --version`, not `cargo install x --version 1.2` or `cargo run -- --version`.
             let asks = words.last().is_some_and(|w| ["--version", "-vV", "-V"].contains(&w.as_str()));
             let only = asks && n + 1 < words.len() && !words.iter().any(|w| w == "--");
-            return (!only).then(|| format!("`{text}` runs without `ci step`"));
+            let found = || finding(&format!("`{text}` runs without `ci step`"));
+            return (!only).then(found).into_iter().collect();
         }
         let inner = match (first.as_str(), shell) {
             ("eval", _) => words[1..].join(" "),
@@ -253,14 +263,13 @@ impl Script {
                 let short = |c: char| words[n + 1..][..options].iter().any(|w| !w.starts_with("--") && w.contains(c));
                 match words.get(n + 1 + options) {
                     Some(text) if short('c') => text.clone(),
-                    Some(_) if !short('s') => return None,
-                    _ => return Some(format!("not measured: `{text}` reads its script from standard input")),
+                    Some(_) if !short('s') => return Vec::new(),
+                    _ => return vec![finding(&format!("not measured: `{text}` reads its script from standard input"))],
                 }
             }
-            _ => return None,
+            _ => return Vec::new(),
         };
-        let below = unseen_in(&inner);
-        (!below.is_empty()).then(|| format!("in `{text}`: {}", below.join("; ")))
+        unseen_in(&inner).into_iter().map(|below| format!("in `{text}`: {below}")).collect()
     }
 }
 
@@ -280,7 +289,7 @@ fn without_expressions(run: &str) -> String {
 pub fn unread_in(shell: &str, run: &str) -> Vec<String> {
     let words = run.split(|c: char| c.is_whitespace() || "()&|;\"'`".contains(c));
     let named: BTreeSet<&str> = words.map(program).filter(|w| is_listed(w)).collect();
-    let line = |w: &str| format!("not measured: a script for `{shell}` names `{w}`");
+    let line = |w: &str| format!("not measured: a script for `{shell}` names `{w}`{WAY_OUT}use `shell: bash` for this step");
     named.into_iter().map(line).collect()
 }
 
@@ -289,14 +298,16 @@ pub fn unseen_in(run: &str) -> Vec<String> {
     let script = Script::read(run);
     let mut out = Vec::new();
     if script.unread {
-        out.push("not measured: the script cannot be parsed".to_string());
+        out.push(format!(
+            "not measured: the script cannot be parsed{WAY_OUT}write it in plainer bash, or as a script file that `ci step` starts"
+        ));
     }
-    // The reasons, by the line of the command each stands above; it excuses the first finding of that line.
+    // The reasons, by the line each stands above; it excuses the first finding of that line.
     let mut reasons: BTreeMap<usize, bool> = BTreeMap::new();
     for (line, text) in &script.comments {
         let Some(why) = text.strip_prefix(REASON) else { continue };
         if why.trim().is_empty() {
-            out.push(format!("`{REASON}` without a reason"));
+            out.push(format!("`{REASON}` without a reason{WAY_OUT}write the reason behind it"));
             continue;
         }
         let below = (line + 1..).find(|l| !script.comments.contains_key(l)).unwrap();
@@ -304,15 +315,14 @@ pub fn unseen_in(run: &str) -> Vec<String> {
     }
     let mut commands: Vec<&Command> = script.commands.iter().collect();
     commands.sort_by_key(|c| c.at);
-    for c in commands {
-        let Some(found) = script.judge(c) else { continue };
-        match reasons.get_mut(&c.at.0) {
+    for (line, found) in commands.iter().flat_map(|c| script.judge(c).into_iter().map(|f| (c.at.0, f))) {
+        match reasons.get_mut(&line) {
             Some(used @ false) => *used = true,
             _ => out.push(found),
         }
     }
     let idle = reasons.iter().filter(|(_, used)| !**used);
-    out.extend(idle.map(|(l, _)| format!("the reason above line {} excuses nothing", l + 1)));
+    out.extend(idle.map(|(l, _)| format!("the reason above line {} excuses nothing{WAY_OUT}remove it", l + 1)));
     out
 }
 
@@ -327,6 +337,8 @@ fn a_listed_program_is_found_whatever_stands_before_it() {
         "cargo install x --version 1.2 --locked",
         "cargo \\\n  test",
         "~/.cargo/bin/cargo.exe test",
+        "cargo.BAT test",
+        "npm.Cmd ci",
         "xvfb-run -a cargo nextest run",
         "env -u A cargo nextest run",
         "timeout 600 cargo bench",
@@ -363,6 +375,7 @@ fn a_listed_program_is_found_whatever_stands_before_it() {
     ] {
         let found = unseen_in(bare);
         assert!(found.len() == 1 && !found[0].contains("not measured"), "{bare}: {found:?}");
+        assert!(found[0].contains(WAY_OUT), "{found:?}");
     }
 }
 
@@ -409,17 +422,52 @@ fn what_cannot_be_read_is_not_measured_and_a_finding() {
     ] {
         let found = unseen_in(unread);
         assert!(found.iter().any(|f| f.contains("not measured")), "{unread}: {found:?}");
+        assert!(found.iter().all(|f| f.contains(WAY_OUT)), "{found:?}");
     }
 }
 
 #[test]
 fn a_script_for_another_shell_that_names_a_program_is_not_measured() {
     assert_eq!(unread_in("cmd", "whoami\necho npm_config_audit=false>>x").len(), 0);
-    assert_eq!(unread_in("pwsh", "& C:\\x\\cargo.exe test").len(), 1);
+    for (shell, run) in [
+        ("pwsh", "& C:\\x\\cargo.exe test"),
+        ("cmd", "call npm.CMD ci"),
+        ("cmd", "Cargo.bat test"),
+        ("pwsh", "./dev ci step --name x -- cargo test"),
+    ] {
+        let found = unread_in(shell, run);
+        assert!(
+            found.len() == 1 && found[0].contains(WAY_OUT) && found[0].contains("`shell: bash`"),
+            "{run}: {found:?}"
+        );
+    }
 }
 
 #[test]
 fn a_reason_needs_words_and_a_command_below_it() {
     assert_eq!(unseen_in("# no launcher:\ncargo build").len(), 2);
     assert_eq!(unseen_in("# no launcher: it builds the tool\necho x").len(), 1);
+    assert!(
+        unseen_in("# no launcher:\necho x\n# no launcher: y\necho x")
+            .iter()
+            .all(|f| f.contains(WAY_OUT))
+    );
+}
+
+#[test]
+fn a_reason_stands_alone_on_its_line_and_excuses_one_command() {
+    for (run, left) in [
+        ("# no launcher: x\n./dev ci step --name y -- cargo build # note\ncargo test", 2),
+        ("echo a # no launcher: x\ncargo test", 1),
+        ("cargo build # no launcher: x\ncargo test", 2),
+        ("# no launcher: x\n# more of it\ncargo test", 0),
+        ("# no launcher: x\nbash -c \"cargo build; cargo test; npm publish\"", 2),
+        ("bash -c \"cargo build; cargo test; npm publish\"", 3),
+        ("# no launcher: x\nbash -c 'cargo build'", 0),
+        ("bash -c '# no launcher: x\ncargo build\ncargo test'", 1),
+        ("eval 'cargo build; cargo test'", 2),
+    ] {
+        let found = unseen_in(run);
+        assert_eq!(found.len(), left, "{run}: {found:?}");
+    }
 }

@@ -74,7 +74,9 @@ fn problems(file: &str, y: &Yaml) -> Vec<String> {
         None | Some("") => {}
         Some(ON) if secrets.is_empty() => {}
         Some(ON) => out.push(format!("{file} {place}: records beside {secrets:?}; set {RECORD_VAR}: ''")),
-        Some(other) => out.push(format!("{file} {place}: {RECORD_VAR} is {other:?}, not the one value")),
+        Some(other) => out.push(format!(
+            "{file} {place}: {RECORD_VAR} is {other:?}; set it to {ON}, or to '' where nothing may be recorded"
+        )),
     };
     // A secret of the whole workflow is in every job.
     let shared = publishing(&y["env"]);
@@ -191,12 +193,12 @@ fn unseen(file: &str, text: &str) -> Vec<String> {
             .any(|s| s["uses"].as_str() == Some("./.gitea/actions/job-record") && s["if"].as_str() == Some("always()"));
         if launched && !recorded {
             out.push(format!(
-                "{file} {name}: its steps go through the launcher and {RECORD_VAR} is not set"
+                "{file} {name}: its steps go through the launcher and {RECORD_VAR} is not set; set it to {ON}"
             ));
         }
         if launched && !kept {
             out.push(format!(
-                "{file} {name}: no step `job-record` with `if: always()` keeps what its steps wrote down"
+                "{file} {name}: no step `job-record` with `if: always()` keeps what its steps wrote down; add it as the last step"
             ));
         }
     }
@@ -247,10 +249,12 @@ fn not_told(rehearsal: &Yaml, called: impl Fn(&str) -> Yaml) -> Vec<String> {
             continue;
         };
         if called(file)["on"]["workflow_call"]["inputs"]["rehearsal"]["type"].as_str() != Some("boolean") {
-            out.push(format!("{file} declares no input `rehearsal` ({name})"));
+            out.push(format!(
+                "{file} declares no input `rehearsal` ({name}); add one of type boolean under `workflow_call`"
+            ));
         }
         if job["with"]["rehearsal"].as_bool() != Some(true) {
-            out.push(format!("{name} calls {file} without `rehearsal: true`"));
+            out.push(format!("{name} calls {file} without `rehearsal: true`; add it under `with:`"));
         }
     }
     out
