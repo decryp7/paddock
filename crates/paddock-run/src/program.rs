@@ -298,12 +298,6 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         .collect();
     let mut h: Session = boot::session(cfg, &warnings, &run_id, "run");
     match parsed {
-        Cli::QuietReport => {
-            for line in crate::quiet::read_report(&h.cfg.runs_dir()).lines() {
-                println!("{line}");
-            }
-            0
-        }
         Cli::Look { max_wait } => look(&h, max_wait),
         Cli::Run(r) => start(&mut h, &r, &run_id),
         _ => exit::USAGE,
@@ -412,7 +406,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
             let hint = env_get("DEVKIT_RUN_BUILD_ROOT_HINT")
                 .unwrap_or_else(|| "a folder outside your home, e.g. on a work disk".into());
             eprintln!(
-                "ER-14: build dir inside ~ ({v}); use {hint} (DEVKIT_RUN_ALLOW_HOME_TARGET=1 overrides)"
+                "run: the build folder {v} is inside your home folder, so the command was not started. Next: use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"
             );
             h.log.warn(
                 "run.guard",
@@ -425,7 +419,7 @@ fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
                 run_id,
                 h.log.file().map(PathBuf::as_path),
                 exit::REFUSED,
-                &format!("refused: the build folder {v} is inside the home folder (ER-14)"),
+                &format!("refused: the build folder {v} is inside the home folder"),
                 &format!("use {hint}, or set DEVKIT_RUN_ALLOW_HOME_TARGET=1"),
             );
             return exit::REFUSED;

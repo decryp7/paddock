@@ -4627,7 +4627,7 @@ for 628 to 864 s and then went on; four of them passed. So these two waited for 
 not in the logs. The third, a `./dev ci` row, printed nothing: its cause is not known.
 
 What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
-three runs); or anything about a single test. To read it again: `throttle quiet-report`, and for the cut ones `"state":"hung"` in the last line of a log.
+three runs); or anything about a single test. To read it again: `quiet_max_secs` in the last line of each run log, and for the cut ones `"state":"hung"` in the last line of a log.
 
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 

@@ -371,7 +371,7 @@ pub fn writes_end_record(head: &str) -> Option<bool> {
 pub const END_TAIL_BYTES: u64 = 4096;
 
 /// How a command ended: the final record of its run log (user decision 422). One JSON line, written once, last, so a waiter
-/// reads it through [`read_end`] and never matches the queue lines above it (ER-42).
+/// reads it through [`read_end`] and never matches a line of the output above it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunEnd {
     /// The command's exit code.

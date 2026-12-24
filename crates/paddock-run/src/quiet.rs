@@ -1,13 +1,10 @@
-//! The hang detector's default limit per command class, and the report of the quiet gaps the runs measured (decision 411, ER-12).
+//! The hang detector's default limit per command class (decision 411, ER-12).
 //!
 //! Every run measures its longest stretch with no output and no CPU ([`crate::hang::HangWatch::measuring`]) and writes it, with its
-//! class, into the end record of its log ([`crate::capture::RunEnd`]). The limits below are set from those numbers with a wide margin
-//! and are the one declared place the default is read from; `run quiet-report` shows the measured maxima per class so a limit can
-//! be tightened on evidence. A limit is a hang detector, never a speed limit: it is minutes, not seconds, and `DEVKIT_RUN_STALL=0` turns
-//! the detector off.
+//! class, into the end record of its log ([`crate::capture::RunEnd`]). The limits below are the one place the default is read
+//! from: twice the limit before them, because two waits for a lock were ended at that one (docs/benchmarks.md, "Longest silence of a heavy
+//! step"). A limit is a hang detector, never a speed limit: it is minutes, not seconds, and `DEVKIT_RUN_STALL=0` turns the detector off.
 
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
 /// What kind of command a run is, by its program and (for cargo) its subcommand: the unit a limit is measured and set for.
@@ -29,17 +26,6 @@ pub enum Class {
     Other,
 }
 
-/// Every class, in the order the report lists them.
-pub const ALL: [Class; 7] = [
-    Class::CargoBuild,
-    Class::CargoTest,
-    Class::Cargo,
-    Class::Npm,
-    Class::Playwright,
-    Class::Git,
-    Class::Other,
-];
-
 impl Class {
     /// What such a command is for, as a record says it.
     pub fn work(self) -> crate::programs::Work {
@@ -51,7 +37,7 @@ impl Class {
         }
     }
 
-    /// The name written into the end record and shown in the report.
+    /// The name written into the end record.
     pub fn name(self) -> &'static str {
         match self {
             Class::CargoBuild => "cargo-build",
@@ -62,11 +48,6 @@ impl Class {
             Class::Git => "git",
             Class::Other => "other",
         }
-    }
-
-    /// The class named `name` in a record, if it is one of ours.
-    pub fn from_name(name: &str) -> Option<Class> {
-        ALL.into_iter().find(|c| c.name() == name)
     }
 }
 
@@ -98,11 +79,6 @@ pub fn classify(args: &[String]) -> Class {
         _ => Class::Other,
     }
 }
-
-/// Whether the limits below are still a guess: every one is [`FLOOR_SECS`], twice the limit before it. The longest silence of a good step
-/// is not known, because two waits for a lock were ended at that older limit. It stays so until `run quiet-report` shows enough runs
-/// to set them from evidence. The figures are in docs/benchmarks.md, "Throttle hang detector default" and "Longest silence of a heavy step".
-pub const PROVISIONAL: bool = true;
 
 /// What the limits rest on, said in the line of a run ended by the detector (ER-27).
 pub const BASIS: &str = "provisional: 30 min, the longest silence of a good step is not known; docs/benchmarks.md, Longest silence of a heavy step";
@@ -150,81 +126,6 @@ pub fn resolve(setting: Stall, class: Class) -> Option<Duration> {
     }
 }
 
-/// The longest quiet gap recorded for each class, with the number of runs that carried one and the number of end records read.
-#[derive(Debug, Default, PartialEq)]
-pub struct Report {
-    /// Per class: (runs with a measured gap, the longest gap in seconds).
-    pub classes: BTreeMap<Class, (u64, f64)>,
-    /// End records found (a log written before this measure has a record without a gap, or none).
-    pub records: u64,
-}
-
-impl Report {
-    /// Adds one end record's measure.
-    pub fn add(&mut self, class: Option<Class>, quiet_max: Option<f64>) {
-        self.records += 1;
-        if let (Some(c), Some(q)) = (class, quiet_max) {
-            let e = self.classes.entry(c).or_insert((0, 0.0));
-            e.0 += 1;
-            e.1 = e.1.max(q);
-        }
-    }
-
-    /// The report as lines: one per class with its runs, longest gap and the limit that applies.
-    pub fn lines(&self) -> Vec<String> {
-        let mut out = vec![format!(
-            "quiet gaps (no output and no CPU) of {} finished runs; limits are {}",
-            self.records,
-            if PROVISIONAL {
-                "provisional (30 min; the longest silence of a good step is not known)"
-            } else {
-                "set from these figures"
-            }
-        )];
-        for c in ALL {
-            let (n, max) = self.classes.get(&c).copied().unwrap_or((0, 0.0));
-            out.push(format!(
-                "{:<12} runs {:>6}  longest gap {:>8.1} s  default limit {:>6} s",
-                c.name(),
-                n,
-                max,
-                default_limit(c).as_secs()
-            ));
-        }
-        out
-    }
-}
-
-/// Reads the end record of every run log under `runs` (`<runs>/<agent>/<log>`) and adds it to a [`Report`]. A log without a record, or
-/// with one that has no gap, counts as a record read at most; nothing is written.
-pub fn read_report(runs: &Path) -> Report {
-    let mut r = Report::default();
-    let Ok(agents) = std::fs::read_dir(runs) else {
-        return r;
-    };
-    for agent in agents.flatten() {
-        let Ok(logs) = std::fs::read_dir(agent.path()) else {
-            continue;
-        };
-        for log in logs.flatten() {
-            let path = log.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !crate::capture::is_run_log(name) {
-                continue;
-            }
-            if let Some(end) = crate::capture::read_end_of(&path) {
-                r.add(
-                    end.class.as_deref().and_then(Class::from_name),
-                    end.quiet_max_secs,
-                );
-            }
-        }
-    }
-    r
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,13 +154,10 @@ mod tests {
     }
 
     #[test]
-    fn every_class_has_a_default_of_at_least_the_floor_and_a_name_that_reads_back() {
-        for c in ALL {
+    fn every_class_has_a_default_of_at_least_the_floor() {
+        for (c, _) in DEFAULT_SECS {
             assert!(default_limit(c) >= Duration::from_secs(FLOOR_SECS), "{c:?}");
-            assert_eq!(Class::from_name(c.name()), Some(c));
         }
-        assert_eq!(DEFAULT_SECS.len(), ALL.len());
-        assert_eq!(Class::from_name("nope"), None);
     }
 
     #[test]
@@ -282,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_quiet_run_under_the_class_limit_is_not_ended_and_one_over_it_is() {
-        for c in ALL {
+        for (c, _) in DEFAULT_SECS {
             let limit = default_limit(c).as_secs();
             assert_eq!(
                 first_hung_at(c, limit - 1),
@@ -304,24 +202,5 @@ mod tests {
         let limit = default_limit(Class::CargoBuild).as_secs();
         // Busy: the CPU sum moves every second for three limits' worth of time.
         assert!((0..=3 * limit).all(|s| w.observe(s * 1_000_000, 0, || Some(s)) == Verdict::Alive));
-    }
-
-    #[test]
-    fn the_report_keeps_the_longest_gap_per_class_and_counts_records_without_one() {
-        let mut r = Report::default();
-        r.add(Some(Class::Git), Some(3.0));
-        r.add(Some(Class::Git), Some(9.5));
-        r.add(Some(Class::Git), None);
-        r.add(None, Some(1.0));
-        assert_eq!(r.records, 4);
-        assert_eq!(r.classes.get(&Class::Git), Some(&(2, 9.5)));
-        let lines = r.lines();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("git") && l.contains("9.5")),
-            "{lines:?}"
-        );
-        assert_eq!(lines.len(), 1 + ALL.len());
     }
 }

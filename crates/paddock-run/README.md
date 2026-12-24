@@ -38,7 +38,6 @@ and variables the command gets on top of the caller's own. Its default is a prog
 ```sh
 run [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
 run dir                      # the state folder
-run quiet-report             # the longest quiet gap per kind of command
 run front install <dir>      # links that run cargo, npm, ... through this program
 ```
 
@@ -71,7 +70,7 @@ known token shapes, and passwords in addresses and options are `***`.
 
 A command whose whole process tree writes nothing, uses no CPU and does no I/O for the limit is ended, tree and all (exit 81). It detects a hang
 and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
-(`src/quiet.rs`, 30 minutes for each until `run quiet-report` has enough evidence for less). A paused program is not hung.
+(`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
 
 ## The front of a tool
 
