@@ -2,7 +2,7 @@
 //! roots or a worktree path goes through [`remove`], and it deletes only on positive proof, worked out again right before the
 //! removal and never taken from an index or an earlier look:
 //!
-//! - the folder has an owner record ([`crate::disk::record`]);
+//! - the folder is ours: it has an owner record ([`crate::disk::record`]), or the row of its class in [`rules`] says what stands for one;
 //! - it lies strictly below an allowed root, reached without a symlink (the folder itself is no symlink and its real path is
 //!   below the real root);
 //! - no process has its current folder at or below it;

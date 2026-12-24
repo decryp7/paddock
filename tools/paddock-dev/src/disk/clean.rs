@@ -880,7 +880,7 @@ mod tests {
             "{text}"
         );
         let mut idle = IdleOut::default();
-        idle.keep(Path::new("/a"), &partly(), 1);
+        idle.keep(Path::new("a"), &partly(), 1);
         assert_eq!((idle.kept.len(), idle.failed.len()), (0, 1), "{}", idle.text);
     }
 
