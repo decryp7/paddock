@@ -1036,15 +1036,7 @@ impl RemoteJob {
     /// Appends the verdicts to the first-week log beside the state folder's other records; a failed write is a warning, never a verdict.
     fn log(&self, state: &Path, entries: &[crate::ci_runs::remote_log::Entry]) {
         let path = state.join("remote-rows.tsv");
-        let new = !path.exists();
-        let wrote = std::fs::create_dir_all(state).and_then(|()| {
-            if new {
-                paddock_env::append_line(&path, crate::ci_runs::remote_log::HEADER)?;
-            }
-            entries
-                .iter()
-                .try_for_each(|e| paddock_env::append_line(&path, crate::ci_runs::remote_log::line(e)))
-        });
+        let wrote = std::fs::create_dir_all(state).and_then(|()| crate::ci_runs::remote_log::append(&path, entries));
         if let Err(e) = wrote {
             eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());
         }
