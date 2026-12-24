@@ -46,7 +46,6 @@ const NAMED: &[(&str, &str)] = &[
         ".claude/hooks/no-local-installs.test.sh",
         "shows that the hook sees through the alias",
     ),
-    (".gitleaks.toml", "names a file by its old path; the user's list"),
     ("conformance/src/checks/C113-timing-jobs.mjs", "constants of its own"),
     ("conformance/test/c115-scoped-cleanup.test.mjs", "a file name as an example"),
     ("crates/README.md", "says where the crate comes from"),

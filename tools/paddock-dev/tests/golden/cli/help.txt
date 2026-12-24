@@ -1816,6 +1816,7 @@ Commands:
   pre-push, --pre-push  ER-9's fast gates for what this push changes (fmt, host and Windows Clippy, conformance, commit-lint, lockfiles `--locked`), the commands CI runs, in parallel and bounded by load. A gate that could not run is "not measured" (exit 6), never a pass; a failure is one line with its next step (exit 5). The pre-push hook runs it
   new-id                The next free conformance check id, read from the working tree, every local branch, every branch of origin as the remote has it now (git ls-remote) and conformance/reserved/ (ER-21: two branches took the same id five times). `--reserve <branch>` takes the id on origin at once (a push of refs/paddock/check-ids/C<n>, which only one agent can create) and writes the reservation file
   registrations         What a new module or setting still lacks, in one list (decision 400): C175, C178 and the declaration table's order together, each with its writer (`./dev new module|setting`). Exits 1 when something is missing
+  secrets               Searches commits for secrets with the gitleaks version and settings of CI's job, before they are pushed. Exit 1: something was found; 6: this machine does not have that version (nothing is downloaded)
   lists                 The lists that name the Rust host's checks, written from the checks' own `impl Check` (user decision 2026-11-28, ER-40): `conformance.rust` of conformance/paddock.ci.json and the table of Rust checks in conformance/README.md. `--check` changes nothing and exits 1 with the difference when one is stale (`./dev gen check`, entry `rust-check-lists`)
   ipc-endpoints         C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks
   test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
@@ -1927,6 +1928,17 @@ Options:
       --json         Write exactly one JSON object to standard output (errors included)
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
   -h, --help         Print help
+
+=== check secrets
+Searches commits for secrets with the gitleaks version and settings of CI's job, before they are pushed. Exit 1: something was found; 6: this machine does not have that version (nothing is downloaded)
+
+Usage: dev check secrets [OPTIONS] --range <RANGE>
+
+Options:
+      --json           Write exactly one JSON object to standard output (errors included)
+      --range <RANGE>  The commits, as `<base>..<tip>`
+      --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
+  -h, --help           Print help
 
 === check lists
 The lists that name the Rust host's checks, written from the checks' own `impl Check` (user decision 2026-11-28, ER-40): `conformance.rust` of conformance/paddock.ci.json and the table of Rust checks in conformance/README.md. `--check` changes nothing and exits 1 with the difference when one is stale (`./dev gen check`, entry `rust-check-lists`)
