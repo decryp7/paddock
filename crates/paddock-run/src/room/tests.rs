@@ -66,6 +66,7 @@ fn waits(seen: &[(Option<f64>, Option<u64>)], line: &Others, first: bool) -> (Ro
         load: &machine,
         clock: &clock,
         line,
+        need: &|| 8 * GB,
         first,
         stopped: &|| false,
         say: &|l: &str| said.borrow_mut().push(l.to_string()),
@@ -154,6 +155,31 @@ fn others_and_work_that_goes_first() {
     assert_eq!((room.late, room.waited.as_secs()), (Some(Why::Behind), 600));
 }
 
+/// Somebody sets the clock of the machine while a step waits: that makes the longest wait neither longer nor shorter.
+#[test]
+fn a_wait_is_not_measured_by_the_time_of_day() {
+    for to in [1, 9_000_000] {
+        let machine = Machine(Mutex::new(vec![(Some(0.0), None)]));
+        let clock = FakeClock::at_secs(1_000_000);
+        let set = Cell::new(false);
+        let world = World {
+            load: &machine,
+            clock: &clock,
+            line: &Others::default(),
+            need: &|| 8 * GB,
+            first: false,
+            stopped: &|| false,
+            say: &|_| {
+                if !set.replace(true) {
+                    clock.set_secs(to);
+                }
+            },
+        };
+        let secs = wait(&world, &Limits::default()).waited.as_secs();
+        assert!((600..=604).contains(&secs), "set to {to}: {secs} s");
+    }
+}
+
 #[test]
 fn a_waiter_that_is_told_to_stop_stops() {
     let (machine, clock) = (
@@ -165,6 +191,7 @@ fn a_waiter_that_is_told_to_stop_stops() {
         load: &machine,
         clock: &clock,
         line: &Others::default(),
+        need: &|| 8 * GB,
         first: false,
         stopped: &|| clock.now_micros() > from + 20_000_000,
         say: &|_| {},
@@ -313,28 +340,6 @@ fn threads_go_where_the_command_takes_them() {
         );
     }
     assert_eq!(with_threads(&[], 1), None);
-}
-
-/// One long wait slows the steps that waited, and no step that comes when it is over.
-#[test]
-fn a_step_that_comes_when_the_wait_is_over_has_nothing_of_it() {
-    let long = || Room {
-        // clock: data — what a made-up wait says it took
-        waited: Duration::from_secs(600),
-        why: Some(Why::Behind),
-        late: Some(Why::Behind),
-        ..Room::default()
-    };
-    let first = once(long);
-    assert!(
-        first.late.is_some(),
-        "the control: the step that waited is told"
-    );
-    let next = once(long);
-    assert_eq!(
-        (next.waited, next.late, next.service(), next.text()),
-        (Duration::ZERO, None, None, None)
-    );
 }
 
 /// nextest's other names for the number of its tests, and what it refuses beside an archive.

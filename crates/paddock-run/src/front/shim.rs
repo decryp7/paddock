@@ -1,27 +1,28 @@
-//! One shim run: decide, run the real tool with the same arguments and streams, report events.
+//! One typed command: find the real tool, take its place, and have it recorded beside.
+//!
+//! On Unix the front becomes the tool (`exec`), as rustup's proxies do: the same process, with the caller's group, terminal and signals, and
+//! whoever waits for it sees how the tool itself ended. Windows has no such call: there the front waits for the tool in the same console and
+//! leaves a Ctrl-C to it, which is what those proxies do there.
 
 use crate::boot::{self, env_get};
-use crate::clock::{Clock, SystemClock};
-use crate::exit::{self, describe_exit};
-use crate::front::event::{RunEvent, Sinks};
-use crate::front::project::{self, Project};
-use crate::front::record::Typed;
+use crate::clock::SystemClock;
+use crate::exit;
+use crate::front::project;
+use crate::front::record::{Beside, Ended, Typed};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
-use crate::front::sinks::{RunLogSink, StallReport};
-use crate::hang::{HangWatch, Verdict};
-use crate::launch::TURN;
 use crate::log::Field;
 use crate::mask::Secrets;
-use crate::procs::OsProcs;
-use crate::program::Around;
-use crate::runner::{HELD_VAR, Stop, begin, held_by_procs, held_value};
-use crate::session::{Request, Session};
-use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
+use crate::programs::RUN_ID_VAR;
+use crate::runner::{HELD_VAR, begin, mark, part_of};
+use crate::session::Session;
+use paddock_env::command::attached_command;
+use paddock_proc::ProcessId;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// The tools that have a shim. Adding one is adding its name here (open/closed).
@@ -32,10 +33,6 @@ pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "git", "playwright
 pub const CHECK_ARG: &str = "--devkit-front-check";
 /// What it answers.
 pub const CHECK_SAID: &str = "front: ok";
-
-/// The default stall limit: a quarter of an hour of a tool tree using no CPU is unusual for a build; a long link or a network wait is
-/// reported, never ended (observe-by-default).
-const DEFAULT_STALL_SECS: u64 = 600;
 
 /// The tool a program was called as (`/x/shims/cargo`, `cargo.exe`, `cargo`), when it is one that has a shim.
 pub fn called_as(argv0: Option<&OsStr>) -> Option<&'static str> {
@@ -67,21 +64,20 @@ fn off(get: &dyn Fn(&str) -> Option<String>) -> bool {
 enum Plan {
     /// Run the real tool at once: nothing is taken or recorded.
     Straight,
-    /// Run it supervised and report it.
-    Supervise,
+    /// Run it with a record beside it.
+    Record,
 }
 
-fn plan(opted_out: bool, switched_off: bool, nested: Option<&str>) -> Plan {
-    // Three reasons, one outcome: the real tool runs at once with nothing taken or recorded.
-    if switched_off || opted_out || nested.is_some() {
+fn plan(opted_out: bool, switched_off: bool, nested: bool, records: bool) -> Plan {
+    if switched_off || opted_out || nested || !records {
         Plan::Straight
     } else {
-        Plan::Supervise
+        Plan::Record
     }
 }
 
-/// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with. `stop` is the caller's signal flags.
-pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>) -> i32 {
+/// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with.
+pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     if args == [OsStr::new(CHECK_ARG)] {
         println!("{CHECK_SAID}");
         return 0;
@@ -104,37 +100,31 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>)
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
-    let project = project::detect(&cwd, &|p| p.exists());
-    let nested = held_by_procs(&OsProcs, held_value().as_deref());
-    match plan(project.opted_out, off(&env_get), nested.as_deref()) {
-        Plan::Straight => straight(real_command(&real, args, &own)),
-        Plan::Supervise => {
-            // What the program that installed this folder told it of itself.
-            let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
-            let around = here
-                .ok()
-                .and_then(|e| e.parent().map(settings::read))
-                .unwrap_or_default();
-            let typed: Vec<String> = args
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            supervised(
-                tool,
-                &typed,
-                real_command(&real, args, &own),
-                &cwd,
-                &project,
-                &around,
-                stop,
-            )
-        }
+    let mut real = real_command(&real, args, &own);
+    // A rule that refuses a command (part 6b) is asked here, before anything starts. A refusal is an answer and ends the front with its own
+    // code and a next step. A rule that cannot be asked is a fault of ours like one of the record, and lets the command run.
+    let plan = plan(
+        project::opted_out(&cwd, &|p| p.exists()),
+        off(&env_get),
+        part_of(&env_get).is_some(),
+        boot::records(&env_get),
+    );
+    if plan == Plan::Straight {
+        return straight(real);
     }
+    let run_id = boot::run_id(&env_get, &SystemClock, std::process::id());
+    real.env(RUN_ID_VAR, &run_id);
+    if let Some(mark) = is_step(tool).then(|| mark(&run_id)).flatten() {
+        real.env(HELD_VAR, mark);
+    }
+    let typed = args.iter().map(|a| a.to_string_lossy().into_owned());
+    let record = record_of(tool, typed.collect(), cwd, run_id.clone());
+    recorded(real, record, move |why| missing(&run_id, why))
 }
 
 /// The call of the real tool: the caller's words, and which fronts it came through.
 fn real_command(real: &Path, args: &[OsString], own: &Own) -> Command {
-    let mut cmd = command(real);
+    let mut cmd = attached_command(real);
     cmd.args(args).env(PASSED_VAR, own.passed());
     cmd
 }
@@ -153,11 +143,11 @@ fn straight(mut cmd: Command) -> i32 {
     }
     #[cfg(not(unix))]
     {
-        cmd.stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
+        // A Ctrl-C goes to every program of the console, and what it means is the tool's to say. Only by a handler: the way that needs none is
+        // handed on to the tool, which would then not hear it either.
+        let _ = ctrlc::set_handler(|| {});
         match cmd.status() {
-            Ok(s) => describe_exit(s.code(), None).0,
+            Ok(s) => exit::describe_status(Some(s)).0,
             Err(e) => {
                 eprintln!(
                     "front: cannot run {}: {e}. Next: check that the file is executable",
@@ -169,186 +159,105 @@ fn straight(mut cmd: Command) -> i32 {
     }
 }
 
-fn stall_limit(get: &dyn Fn(&str) -> Option<String>) -> Option<Duration> {
-    let secs = get("DEVKIT_FRONT_STALL")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_STALL_SECS);
-    (secs > 0).then(|| Duration::from_secs(secs))
+/// Whether `tool` is a step that others wait for and that is shown while it runs. git is none: what it starts (a hook) waits for room and is
+/// recorded as its own.
+fn is_step(tool: &str) -> bool {
+    tool != "git"
 }
 
-fn supervised(
-    tool: &'static str,
-    typed: &[String],
-    mut cmd: Command,
-    cwd: &Path,
-    project: &Project,
-    around: &Around,
-    stop: Stop<'_>,
-) -> i32 {
-    // git is no heavy step: what it starts (a hook) waits for room and is recorded as its own, and nothing about it is watched.
-    let heavy = tool != "git";
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let run_id = boot::run_id(&boot::env_get, clock.as_ref(), std::process::id());
-    let (cfg, warnings) = boot::config(around);
-    let runs = cfg.runs_dir();
-    // The shim is silent: the tool's own output is all the user sees.
-    let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
-    let h: Session = boot::session_with(cfg, &warnings, &run_id, say);
-    // The record names the tool and the project, never the arguments (ER-27).
-    let req = Request {
-        name: tool.into(),
-        cwd: h.own(&crate::timefmt::oneline(&cwd.to_string_lossy())),
-        cmdline: tool.into(),
-        row: None,
-    };
-    let _mark = heavy.then(|| begin(&h, &req.name));
-    let mut sinks = Sinks::new();
-    sinks.add(Box::new(RunLogSink::new(
-        &runs,
-        Arc::clone(&clock),
-        Arc::clone(&h.log),
-        h.cfg.secrets.clone(),
-    )));
-    sinks.add(Box::new(StallReport::new(
-        Box::new(|m| eprintln!("front: {m}")),
-        Arc::clone(&h.log),
-        h.cfg.secrets.clone(),
-    )));
+/// The session of a record: what the program that installed this folder told the front of itself, and the machine's settings.
+fn session_of(run_id: &str) -> Session {
+    let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
+    let around = here
+        .ok()
+        .and_then(|e| e.parent().map(settings::read))
+        .unwrap_or_default();
+    let (cfg, warnings) = boot::config(&around);
+    // The front is silent: the tool's own output is all there is to see.
+    boot::session_with(cfg, &warnings, run_id, Arc::new(|_: &str| {}))
+}
 
-    cmd.env(crate::programs::RUN_ID_VAR, &run_id);
-    if heavy {
-        cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
+/// Everything about the record of `tool args`, for the thread beside the command: the settings, the session, the note that it runs, the
+/// record itself.
+fn record_of(
+    tool: &'static str,
+    args: Vec<String>,
+    cwd: PathBuf,
+    run_id: String,
+) -> impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static {
+    // The process that was typed: on Unix the tool's own.
+    let me = ProcessId::of(std::process::id());
+    move |ended| {
+        let me = me.ok_or("this process cannot be looked at")?;
+        let h = session_of(&run_id);
+        let _mark = is_step(tool).then(|| begin(&h, &tool.into()));
+        let typed = Typed::begin(&h, tool, &args, &cwd, me)?;
+        // Nobody sends an end when the front itself fails; then there is none to write.
+        typed.end(&ended.recv().map_err(|_| "the front has stopped")?)
     }
-    // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
-    cmd.stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    #[cfg(unix)]
-    {
-        use std::io::IsTerminal;
-        use std::os::unix::process::CommandExt;
-        // A terminal user keeps Ctrl-C going straight to the tool; otherwise it has its own group so a stop reaches its whole tree.
-        if heavy && !std::io::stdin().is_terminal() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the shim waits for the tool and passes its stop on"
-            )]
-            cmd.process_group(0);
-        }
-    }
-    let start_us = clock.now_micros();
-    let t0 = Instant::now();
-    let record = Typed::begin(&h, tool, typed, cwd);
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!(
-                "front: cannot run {}: {e}. Next: check that the file is executable",
-                cmd.get_program().display()
-            );
-            return if e.kind() == std::io::ErrorKind::NotFound {
-                exit::NOT_FOUND
-            } else {
-                exit::NOT_RUNNABLE
-            };
-        }
-    };
-    sinks.emit(&RunEvent::Started {
-        tool,
-        project: &project.name,
-        start_us,
-    });
-    h.log.info(
-        "run.shim",
-        "tool started",
-        &[("ChildPid", Field::from(child.id()))],
+}
+
+/// Keeps in the troubleshooting log that a typed command is not on record, or not whole, so that a view can say so.
+fn missing(run_id: &str, why: &str) {
+    let h = session_of(run_id);
+    let why = Field::from(h.own(why));
+    h.log.warn(
+        NOT_RECORDED,
+        "a typed command is not on record",
+        &[("Error", why)],
     );
-    let id = ProcessId::of(child.id());
-    let end_on_stall =
-        env_get("DEVKIT_FRONT_STALL_ACTION").is_some_and(|v| v.eq_ignore_ascii_case("end"));
-    let limit = stall_limit(&env_get).filter(|_| heavy);
-    let since = || u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let mut watch = limit.zip(id).map(|(l, _)| HangWatch::new(l, since()));
-    let (mut stopped, mut ended_by_stall, mut deadline) = (None, false, None::<Instant>);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) => {}
-            Err(_) => break None,
-        }
-        if stopped.is_none()
-            && let Some(code) = stop()
-        {
-            stopped = Some(code);
-            if let Some(id) = id {
-                let _ = kill_tree(id);
-            }
-            deadline = Some(Instant::now() + Duration::from_secs(10));
-        }
-        if stopped.is_none()
-            && !ended_by_stall
-            && let (Some(w), Some(id)) = (watch.as_mut(), id)
-        {
-            let now = since();
-            // Nothing is piped, so the byte count stays 0: only the CPU time and I/O of the tool's tree can show life.
-            if let Verdict::Hung(quiet) = w.observe(now, 0, || tree_progress(id)) {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a production read after the event that settles it: the hang verdict means the whole stall window passed with no CPU, and a stop lasts until the tool is resumed, so the read follows the window instead of racing a change; it only excuses a paused tool (App Tamer) and any other state ends it, as before"
-                )]
-                let paused = run_state(id) == RunState::Stopped;
-                if paused {
-                    w.touch(now);
-                } else {
-                    sinks.emit(&RunEvent::Stalled {
-                        tool,
-                        project: &project.name,
-                        quiet,
-                        pid: child.id(),
-                        ends: end_on_stall,
-                    });
-                    if end_on_stall {
-                        ended_by_stall = true;
-                        let _ = kill_tree(id);
-                        deadline = Some(Instant::now() + Duration::from_secs(10));
-                    } else {
-                        // Reported once per limit, not once per poll.
-                        w.touch(now);
-                    }
-                }
-            }
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
-            let _ = child.kill();
-            deadline = None;
-        }
-        std::thread::sleep(TURN);
-    };
-    let code = if let Some(c) = stopped {
-        c
-    } else if ended_by_stall {
-        exit::HUNG
-    } else if let Some(s) = status {
-        #[cfg(unix)]
-        let sig = std::os::unix::process::ExitStatusExt::signal(&s);
-        #[cfg(not(unix))]
-        let sig = None;
-        describe_exit(s.code(), sig).0
-    } else {
-        1
-    };
-    if let Some(record) = record {
-        record.end(code, t0.elapsed(), ended_by_stall);
-    }
-    sinks.emit(&RunEvent::Ended {
-        tool,
-        project: &project.name,
-        start_us,
-        duration: t0.elapsed(),
-        code,
+}
+
+/// The source of the log lines about typed commands that are not on record.
+pub const NOT_RECORDED: &str = "run.front";
+
+/// Runs `real` in this process's place, with `record` beside it; `gap` is told when the record is not whole. Returns only when `real` did not
+/// start.
+#[cfg(unix)]
+fn recorded(
+    real: Command,
+    record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+    gap: impl FnOnce(&str) + Send + 'static,
+) -> i32 {
+    let begun = Instant::now();
+    // Without a helper there is no record, and nobody to say so: the machine has no room for one more process.
+    let _ = crate::front::helper::beside(move |tool| {
+        let beside = Beside::start(record);
+        let how = tool.end();
+        let took = begun.elapsed();
+        let how = how
+            .map(|status| exit::describe_status(Some(status)).0)
+            .map_err(|why| why.to_string());
+        beside.finish(Ended { how, took }, LAST_LINES, gap);
     });
+    straight(real)
+}
+
+/// Runs `real` with `record` beside it, on a thread; `gap` is told when the record is not whole. The exit code.
+#[cfg(not(unix))]
+fn recorded(
+    real: Command,
+    record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+    gap: impl FnOnce(&str) + Send + 'static,
+) -> i32 {
+    crate::front::record::quiet_panics();
+    let beside = Beside::start(record);
+    let begun = Instant::now();
+    let code = straight(real);
+    let took = begun.elapsed();
+    beside.finish(
+        Ended {
+            how: Ok(code),
+            took,
+        },
+        LAST_LINES,
+        gap,
+    );
     code
 }
+
+/// What the end of a record may take. Beside a helper nobody waits for it; on Windows the caller does.
+const LAST_LINES: Duration = Duration::from_millis(if cfg!(unix) { 30_000 } else { 100 });
 
 #[cfg(test)]
 mod tests {
@@ -365,25 +274,12 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_passes_straight_through_when_off_opted_out_or_nested() {
-        assert_eq!(plan(false, false, None), Plan::Supervise);
-        assert!(plan(true, false, None) == Plan::Straight);
-        assert!(plan(false, true, None) == Plan::Straight);
-        assert!(plan(false, false, Some("r:1")) == Plan::Straight);
-    }
-
-    #[test]
-    fn the_stall_limit_has_a_default_and_zero_turns_it_off() {
-        assert_eq!(stall_limit(&|_| None), Some(Duration::from_secs(600)));
-        assert_eq!(stall_limit(&|_| Some("0".into())), None);
-        assert_eq!(
-            stall_limit(&|_| Some("5".into())),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(
-            stall_limit(&|_| Some("x".into())),
-            Some(Duration::from_secs(600))
-        );
+    fn the_plan_passes_straight_through_when_off_opted_out_nested_or_without_records() {
+        assert_eq!(plan(false, false, false, true), Plan::Record);
+        assert_eq!(plan(true, false, false, true), Plan::Straight);
+        assert_eq!(plan(false, true, false, true), Plan::Straight);
+        assert_eq!(plan(false, false, true, true), Plan::Straight);
+        assert_eq!(plan(false, false, false, false), Plan::Straight);
     }
 
     #[test]

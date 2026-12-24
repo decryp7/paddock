@@ -4,8 +4,6 @@
 /// What was asked.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
-    /// `quiet-report`: the longest quiet gap per command class from the end records of the run logs ([`crate::quiet`]).
-    QuietReport,
     /// `dir`: print the state folder this environment resolves to ([`crate::places`]), the one definition `./dev` asks.
     Dir,
     /// A command to run.
@@ -69,9 +67,7 @@ pub fn usage(called: &str) -> String {
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
-         {called} quiet-report   (the longest quiet gap per command class, from the end records of the run logs)
-       \
-         {called} front install <dir> [names]   (puts cargo, npm, npx, node and git, or the names given, into <dir>: each runs the tool through this program and records it; put <dir> first on PATH)
+         {called} front install <dir> [names]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running)
        \
          {called} front remove <dir>
 \
@@ -123,7 +119,6 @@ pub(crate) fn takes_a_value(option: &str) -> bool {
 pub fn parse(args: &[String]) -> Result<Cli, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
-        ["quiet-report"] => return Ok(Cli::QuietReport),
         ["dir"] => return Ok(Cli::Dir),
         ["--look"] => return Ok(Cli::Look { max_wait: None }),
         ["--look", "--max-wait", s] => {
@@ -271,7 +266,6 @@ mod tests {
 
     #[test]
     fn the_shapes_of_a_command_line() {
-        assert_eq!(p("quiet-report"), Ok(Cli::QuietReport));
         assert_eq!(p("dir"), Ok(Cli::Dir));
         for named in ["A -- cargo test -p x", "--name A -- cargo test -p x"] {
             let r = run(named);

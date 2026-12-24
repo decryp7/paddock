@@ -1,11 +1,10 @@
-//! A made-up machine: a clock that only moves when told to, a process table and a load made by hand. The files are real, in a temp folder.
+//! A made-up machine: a clock that only moves when told to and a load made by hand. The files are real, in a temp folder.
 #![allow(dead_code)]
 
 use paddock_run::clock::{Clock, FakeClock};
 use paddock_run::config::Config;
 use paddock_run::log::Logger;
 use paddock_run::machine::FakeLoad;
-use paddock_run::procs::FakeProcs;
 use paddock_run::session::{Request, Session};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -13,7 +12,6 @@ use std::sync::{Arc, Mutex};
 pub struct Rig {
     pub dir: tempfile::TempDir,
     pub clock: Arc<FakeClock>,
-    pub procs: Arc<FakeProcs>,
     pub load: Arc<FakeLoad>,
 }
 
@@ -37,7 +35,6 @@ impl Rig {
         Rig {
             dir: tempfile::tempdir().expect("tempdir"),
             clock: Arc::new(FakeClock::at_secs(now)),
-            procs: Arc::new(FakeProcs::new()),
             load: Arc::new(FakeLoad::new(1.0)),
         }
     }
@@ -56,13 +53,12 @@ impl Rig {
         self.clock.now_secs()
     }
 
-    /// A run with a made-up pid that "runs" since 100 s ago.
+    /// A run with a made-up pid.
     pub fn agent(&self, pid: u32) -> Agent {
         self.agent_with(pid, self.cfg())
     }
 
     pub fn agent_with(&self, pid: u32, cfg: Config) -> Agent {
-        self.procs.run(pid, self.now().saturating_sub(100));
         let said = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&said);
         let log = Arc::new(Logger::new(
@@ -75,10 +71,8 @@ impl Rig {
         let h = Session::new(
             cfg,
             self.clock.clone(),
-            self.procs.clone(),
             self.load.clone(),
             log,
-            pid,
             Arc::new(move |m: &str| {
                 if let Ok(mut v) = kept.lock() {
                     v.push(m.to_string());

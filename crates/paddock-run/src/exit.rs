@@ -48,6 +48,18 @@ pub fn stop_code(int: bool, term: bool, hup: bool) -> Option<i32> {
     }
 }
 
+/// [`describe_exit`] of a process that was waited for; `None`: the system did not say how it ended.
+pub fn describe_status(status: Option<std::process::ExitStatus>) -> (i32, String) {
+    let Some(status) = status else {
+        return (1, "could not wait for the command".into());
+    };
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
+    describe_exit(status.code(), signal)
+}
+
 /// (the code `run` exits with, a description). `code` is the exit code when the process exited by itself, `signal` the
 /// terminating signal (Unix).
 pub fn describe_exit(code: Option<i32>, signal: Option<i32>) -> (i32, String) {

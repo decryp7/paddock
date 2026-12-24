@@ -1,11 +1,10 @@
-//! What one run has at hand: its settings, the clock, the process table, the machine's figures, its log and its identity. The program and
+//! What one run has at hand: its settings, the clock, the machine's figures, its log and its identity. The program and
 //! the shim make it in [`crate::boot`]; a test makes it by hand.
 
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::log::Logger;
 use crate::machine::LoadSource;
-use crate::procs::Procs;
 use crate::safe::{Argv, Safe};
 use crate::timefmt::oneline;
 use std::path::Path;
@@ -17,14 +16,10 @@ pub struct Session {
     pub cfg: Config,
     /// Wall clock.
     pub clock: Arc<dyn Clock>,
-    /// The process table.
-    pub procs: Arc<dyn Procs>,
     /// The machine's load and memory.
     pub load: Arc<dyn LoadSource>,
     /// The troubleshooting log of this run.
     pub log: Arc<Logger>,
-    /// This run's pid (the real one, or a made-up one in tests).
-    pub pid: u32,
     /// Where human-readable lines go (stderr in the program).
     pub say: Arc<dyn Fn(&str) + Send + Sync>,
     /// Whether a signal to stop has arrived since this was asked last; a caller that cannot tell answers no.
@@ -64,10 +59,8 @@ impl Session {
     pub fn new(
         cfg: Config,
         clock: Arc<dyn Clock>,
-        procs: Arc<dyn Procs>,
         load: Arc<dyn LoadSource>,
         log: Arc<Logger>,
-        pid: u32,
         say: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Session {
         // Every line goes through here, whoever words it.
@@ -76,10 +69,8 @@ impl Session {
         Session {
             cfg,
             clock,
-            procs,
             load,
             log,
-            pid,
             say,
             signalled: Arc::new(|| false),
         }

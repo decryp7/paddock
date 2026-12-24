@@ -35,8 +35,12 @@ pub struct Config {
     pub secrets: crate::mask::Secrets,
     /// The hang detector's setting (`DEVKIT_RUN_STALL`, seconds; `--stall` wins): the class default unless set, 0 turns it off ([`crate::quiet`]).
     pub stall: crate::quiet::Stall,
-    /// The variable that holds the id of the agent program's session ([`crate::program::Around::session_var`]).
-    pub session_var: Option<String>,
+    /// Whether a CI system runs this ([`crate::runner::ci`]).
+    pub ci: bool,
+    /// The step that this run is started by ([`crate::launch::parent`]).
+    pub parent: Option<crate::programs::Span>,
+    /// What the environment says of the run, for its record.
+    pub about: crate::programs::About,
     /// When a step waits for room on the machine, and how long ([`crate::room`]).
     pub wait: crate::room::Limits,
     /// Whether this work goes first ([`crate::room::FIRST_VAR`]).
@@ -104,7 +108,9 @@ impl Config {
             copy: !flag("DEVKIT_RUN_NO_COPY") && !flag("THROTTLE_NO_COPY"),
             record: false,
             secrets: crate::mask::Secrets::default(),
-            session_var: None,
+            ci: false,
+            parent: None,
+            about: crate::programs::About::default(),
             wait: crate::room::Limits::default(),
             first: get(crate::room::FIRST_VAR).is_some_and(|v| v == "1"),
             waited: crate::room::passed(get),

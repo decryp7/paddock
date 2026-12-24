@@ -1,14 +1,18 @@
 //! The short wait: a run looks at the machine once, before its first compile or test step, and waits while the machine is full: every
 //! processor in use, or less free memory than such a step needs. Nothing is counted and nobody has a place in a queue. Whoever looks holds
 //! one lock and keeps it for a moment after the start, so waiters start one after the other and each sees what the last one brought. After
-//! the longest wait the step starts all the same, with one thread. What cannot be read holds nobody up.
+//! the longest wait the step starts all the same, with one thread. What cannot be read holds nobody up. Who waits, and what a step gets from
+//! it, is [`Admission`]'s to say.
+
+mod admission;
+
+pub use admission::{Admission, Asks, learn};
 
 use crate::clock::Clock;
 use crate::machine::LoadSource;
 use paddock_env::held_lock::{Attempt, HeldLock, Mode, is_held};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Set for what a run starts once it has waited, or was told not to, so that nothing below it waits.
@@ -23,7 +27,7 @@ pub struct Limits {
     pub idle: f64,
     /// The time over which that is read, when the first short look finds none.
     pub look: Duration,
-    /// The free memory a step needs, MiB.
+    /// The free memory a step needs when nothing is known of it, MiB.
     pub memory_mb: u64,
     /// How long after a start the next one may look.
     pub apart: Duration,
@@ -222,6 +226,8 @@ pub struct World<'a> {
     pub clock: &'a dyn Clock,
     /// Who looks next.
     pub line: &'a dyn Line,
+    /// The free memory needed, MiB, asked at each look: another step may have joined the wait.
+    pub need: &'a dyn Fn() -> u64,
     /// Whether this is work that goes first.
     pub first: bool,
     /// Whether the caller was asked to stop.
@@ -256,8 +262,8 @@ const SAY: Duration = Duration::from_secs(60);
 
 /// Waits until there is room.
 pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
-    let begun = world.clock.now_micros();
-    let waited = || Duration::from_micros(world.clock.now_micros().saturating_sub(begun));
+    let begun = world.clock.passed();
+    let waited = || world.clock.passed().saturating_sub(begun);
     let mut room = Room::default();
     let mut said: Option<Duration> = None;
     loop {
@@ -305,16 +311,24 @@ pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
 /// Looks at the machine. A machine with idle time shows it in a moment; only one without is looked at for [`Limits::look`]. A waiter always
 /// takes the long look.
 fn look(world: &World<'_>, limits: &Limits, room: &mut Room, long: bool) -> Option<Why> {
+    // Asked after each reading: one that joined the wait meanwhile counts.
+    let full = |seen: Seen| {
+        seen.full(&Limits {
+            memory_mb: (world.need)(),
+            ..*limits
+        })
+    };
     if !long {
         room.seen = read(world, SHORT);
-        if !matches!(room.seen.full(limits), Some(Why::Processor(_))) {
-            return room.seen.full(limits);
+        let why = full(room.seen);
+        if !matches!(why, Some(Why::Processor(_))) {
+            return why;
         }
     }
     // A longest wait that is nearly over makes the look short, and never none.
     let left = limits.longest.saturating_sub(room.waited);
     room.seen = read(world, limits.look.min(left).max(SHORT));
-    room.seen.full(limits)
+    full(room.seen)
 }
 
 /// The share of idle time over the next `during`, and the memory after it.
@@ -337,8 +351,10 @@ fn read(world: &World<'_>, during: Duration) -> Seen {
 pub struct Ask<'a> {
     /// The folder with the line: everyone who shares it waits in one.
     pub root: &'a Path,
-    /// The limits of the machine, the memory this step needs among them.
+    /// The limits of the machine.
     pub limits: Limits,
+    /// See [`World::need`].
+    pub need: &'a dyn Fn() -> u64,
     /// See [`World::first`].
     pub first: bool,
     /// See [`World::load`].
@@ -363,6 +379,7 @@ impl Ask<'_> {
             load: self.load,
             clock: self.clock,
             line: &line,
+            need: self.need,
             first: self.first,
             stopped: self.stopped,
             say: self.say,
@@ -413,22 +430,9 @@ impl Room {
     }
 }
 
-/// The wait of this process: its first compile or test step waits, others that come meanwhile wait with it, and later ones do not: they
-/// have nothing of it, neither the time nor its one thread.
-static OF_THIS_RUN: OnceLock<Room> = OnceLock::new();
-
 /// Whether what started this process has waited.
 pub fn passed(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(PASSED_VAR).is_some()
-}
-
-/// Waits with `wait` unless this process has waited; who comes while it waits, waits with it. The room is the same for all of them.
-pub fn once(wait: impl FnOnce() -> Room) -> &'static Room {
-    static OVER: OnceLock<Room> = OnceLock::new();
-    if OF_THIS_RUN.get().is_some() {
-        return OVER.get_or_init(Room::default);
-    }
-    OF_THIS_RUN.get_or_init(wait)
 }
 
 /// The subcommands of cargo that build, with the options that set their threads.

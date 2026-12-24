@@ -7,7 +7,7 @@
 //! |---|---|
 //! | the record cannot be opened | the step runs as if nobody recorded it; one line says why |
 //! | the command cannot start | 126 or 127, as from a shell |
-//! | a look, a sample or the record's thread fails | the step goes on; the record is not whole, and its reader sees that |
+//! | the record's first lines, a look, a sample or its thread fails or never comes back | the step goes on, its limit too; the record is not whole, and its reader sees that |
 //! | there is no room for a pipe or a thread | the step runs as if nobody recorded it; this is known before it starts |
 //! | who reads the output is slow | the step waits for it, as the command itself would |
 //! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
@@ -34,10 +34,11 @@ mod tree;
 use crate::clock::{Clock, SystemClock};
 use crate::exit;
 use crate::hang::{HangWatch, Verdict};
+use crate::mask::Secrets;
 use crate::programs::{
-    About, Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
-    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
-    Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
+    About, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
+    Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
+    Start, Title, Unread, Used, Work, file_of, read,
 };
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
@@ -52,7 +53,7 @@ use record::Writer;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -97,10 +98,8 @@ pub struct Step {
     pub at_terminal: bool,
     /// Told who the command is as soon as it has started.
     pub started: Option<Started>,
-    /// Its wait for room, for the record.
-    pub waited: Option<&'static crate::room::Room>,
-    /// A step that was to be given one thread, having waited too long, and whose command takes no number: it runs as it was typed.
-    pub unthreaded: bool,
+    /// What its caller knows of it, for the record.
+    pub facts: Vec<Fact>,
 }
 
 /// Who is told the command's identity; `None` when the system does not give it.
@@ -131,8 +130,7 @@ impl Step {
             low: false,
             at_terminal: false,
             started: None,
-            waited: None,
-            unthreaded: false,
+            facts: Vec::new(),
         }
     }
 }
@@ -221,8 +219,8 @@ pub fn no_start(program: &str, e: &std::io::Error) -> (i32, String) {
 }
 
 /// Leaves beside the records of the run `trace` that the step `step` has none, and why, so that whoever reads them sees "not measured"
-/// and not nothing (ER-33). Where the folder itself cannot be written, only the caller's line on the screen says it.
-pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
+/// and not nothing (ER-33). The values of `secrets` are taken out of it. Where the folder itself cannot be written, only the caller's line on the screen says it.
+pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str, secrets: &Secrets) {
     let dir = folder.join(trace.as_str());
     let name = format!(
         "{}{}-{}.txt",
@@ -230,9 +228,7 @@ pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
         std::process::id(),
         SystemClock.now_micros()
     );
-    let text = crate::mask::Secrets::of(paddock_env::vars())
-        .own(&format!("{step}: {why}"))
-        .to_string();
+    let text = secrets.own(&format!("{step}: {why}")).to_string();
     // The note goes where the record goes, which never holds a path: of each word only what follows its last separator stays.
     let text = text
         .split(' ')
@@ -253,13 +249,14 @@ pub fn run_or_unrecorded(
     record: Option<Record>,
     stop: Stop<'_>,
     said: &dyn Fn(&str),
+    secrets: &Secrets,
 ) -> Result<Ended, NotRun> {
     let at = record.as_ref().map(|r| (r.folder.clone(), r.trace.clone()));
     run(step, record, stop).or_else(|e| match e {
         NotRun::Unrecorded(step, why) => {
             said(&why);
             if let Some((folder, trace)) = &at {
-                not_recorded(folder, trace, &step.program, &why);
+                not_recorded(folder, trace, &step.program, &why, secrets);
             }
             run(*step, None, stop)
         }
@@ -285,8 +282,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         low,
         at_terminal,
         started,
-        waited,
-        unthreaded,
+        mut facts,
     } = step;
     let step_name = title.as_str().to_string();
     let Ready {
@@ -330,10 +326,10 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let said_at = record
         .as_ref()
         .map(|(r, _)| (r.folder.clone(), r.trace.clone(), step_name.clone()));
-    let facts = record.as_ref().map(|(_, files)| files.facts.clone());
     let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
         let printed = Arc::clone(&output);
-        Watcher::of(looker, record, files, title, work, printed, folder).start()
+        // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
+        Watch::start(move || Watcher::of(looker, record, files, title, work, printed, folder))
     });
     let mut turn = Turn {
         child: &mut child,
@@ -406,25 +402,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         tell(&names);
     }
     if let Some(eyes) = eyes {
-        if let Some(facts) = facts {
-            tell_wait(&facts, LOG, target.held(), AnswerWord::Ok);
-            if let Some((service, room)) = waited.and_then(|r| r.service().zip(Some(r))) {
-                let answer = match room.late {
-                    None => AnswerWord::Ok,
-                    Some(_) => AnswerWord::Silent,
-                };
-                tell_wait(&facts, service, room.waited, answer);
-            }
-            // What the wait could not do, so that a reader of the record sees it as the screen did.
-            if let Some(room) = waited {
-                if room.alone.is_some() {
-                    tell_wait(&facts, "room-others", room.waited, AnswerWord::Unreachable);
-                }
-                if unthreaded {
-                    tell_wait(&facts, "room-threads", room.waited, AnswerWord::Unchanged);
-                }
-            }
-        }
+        facts.extend(Service::waited_for(LOG, target.held(), AnswerWord::Ok).map(Fact::Service));
         let end = Finish {
             end: end_of(status, by, took),
             left,
@@ -434,6 +412,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                 (false, _) => Outcome::Cancelled,
             },
             totals: watched.and_then(|w| w.totals),
+            facts,
         };
         if let Err(why) = eyes.finish(end) {
             tell(&format!("the record of this step is not whole: {why}"));
@@ -443,7 +422,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         let why = "its process could not be looked at";
         tell(&format!("this step is not recorded: {why}"));
         if let Some((folder, trace, step)) = &said_at {
-            not_recorded(folder, trace, step, why);
+            // Words of this file alone: nothing in them can be a secret.
+            not_recorded(folder, trace, step, why, &Secrets::default());
         }
     }
     Ok(Ended {
@@ -456,21 +436,6 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
 
 /// The service a step waited for while its log's disk was behind.
 const LOG: &str = "run-log";
-
-/// The step waited `held` for `service`.
-fn tell_wait(facts: &Path, service: &str, held: Duration, answer: AnswerWord) {
-    let duration_ms = ms(held);
-    if let Some(service) = Slug::new(service).filter(|_| duration_ms > 0) {
-        let fact = Fact::Service(Service {
-            service,
-            tries: 1,
-            duration_ms,
-            answer: Answer::Word(answer),
-        });
-        // A record without it is still right about everything it says.
-        let _ = tell_to(facts, [fact]);
-    }
-}
 
 /// What a step left running, for one line of the log: a reader sees why a program is there, or is gone.
 fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
@@ -890,15 +855,39 @@ struct Finish {
     left: Vec<ProcessId>,
     left_as: Outcome,
     totals: Option<TreeTotals>,
+    /// What the step's caller and the launcher know of it.
+    facts: Vec<Fact>,
 }
 
 /// The way to the watcher.
-struct Watch(Mutex<Sender<Ask>>);
+struct Watch {
+    ask: Mutex<Sender<Ask>>,
+    /// Set once the watcher has written its first lines and looks.
+    looks: Arc<AtomicBool>,
+}
 
 impl Watch {
+    /// Makes the watcher on a thread of its own and lets it look.
+    fn start(watcher: impl FnOnce() -> Watcher + Send + 'static) -> Watch {
+        let (ask, asked) = channel();
+        let looks = Arc::new(AtomicBool::new(false));
+        let begun = Arc::clone(&looks);
+        // Without the thread nobody answers, and the end says so.
+        let thread = std::thread::Builder::new().name("launch-look".into());
+        drop(thread.spawn(move || {
+            let watcher = watcher();
+            begun.store(true, Ordering::SeqCst);
+            watcher.watch(&asked);
+        }));
+        Watch {
+            ask: Mutex::new(ask),
+            looks,
+        }
+    }
+
     fn ask<T>(&self, most: Duration, question: impl FnOnce(Sender<T>) -> Ask) -> Option<T> {
         let (say, answer) = channel();
-        self.0.lock().ok()?.send(question(say)).ok()?;
+        self.ask.lock().ok()?.send(question(say)).ok()?;
         // Longer than the writer's own limit, so that its reason arrives.
         answer.recv_timeout(most).ok()
     }
@@ -907,7 +896,11 @@ impl Watch {
         self.ask(LAST_LINES * 2, Ask::Last)
     }
 
+    /// [`Watch::last_look`] came before this, so a watcher that does not look yet has had that long for its first lines.
     fn finish(self, end: Finish) -> Result<(), String> {
+        if !self.looks.load(Ordering::SeqCst) {
+            return Err("its first lines could not be written".into());
+        }
         self.ask(LAST_LINES * 2 + MADE_TIME, |say| {
             Ask::Finish(Box::new(end), say)
         })
@@ -926,6 +919,7 @@ impl Watcher {
         printed: Arc<Output>,
         folder: PathBuf,
     ) -> Watcher {
+        let at = SystemClock.now_micros();
         let place = Place {
             trace: record.trace,
             span: files.span,
@@ -944,7 +938,6 @@ impl Watcher {
                 ..record.about
             },
         ));
-        let at = SystemClock.now_micros();
         let local = record.local;
         Watcher {
             looker,
@@ -960,14 +953,6 @@ impl Watcher {
             folder,
             made: record.made,
         }
-    }
-
-    fn start(self) -> Watch {
-        let (ask, asked) = channel();
-        // Without the thread nobody answers, and the end says so.
-        let thread = std::thread::Builder::new().name("launch-look".into());
-        drop(thread.spawn(move || self.watch(&asked)));
-        Watch(Mutex::new(ask))
     }
 
     fn line(&mut self, at: u64, event: Event) {
@@ -1042,6 +1027,9 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
+        for fact in &end.facts {
+            self.line(SystemClock.now_micros(), Event::Fact(fact.clone()));
+        }
         if let Some(build) = self.printed.builds.fact(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }

@@ -97,16 +97,16 @@ pub fn run(root: &Path, env: &HashMap<String, String>, around: &Around, job: Job
     let _ = crate::env_health::on_heavy_step(root, env);
     let stopped = || stop.load(Ordering::SeqCst).then_some(paddock_run::exit::TERM);
     #[expect(clippy::disallowed_methods, reason = "the one place that starts a long step")]
-    paddock_run::program::job(job, around, &|k| setting(env, k), &stopped)
+    paddock_run::program::job(job, around, &settings(env), &stopped)
 }
 
-/// A variable of `env`; an empty one is not set. A test of this crate never waits for room on the machine it runs on, unless its `env`
-/// names the variable itself (empty: it waits).
-fn setting(env: &HashMap<String, String>, k: &str) -> Option<String> {
-    if cfg!(test) && k == paddock_run::room::PASSED_VAR && !env.contains_key(k) {
-        return Some("1".into());
+/// `env`. A test of this crate never waits for room on the machine it runs on, unless its `env` names the variable itself (empty: it waits).
+fn settings(env: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut env = env.clone();
+    if cfg!(test) {
+        env.entry(paddock_run::room::PASSED_VAR.into()).or_insert_with(|| "1".into());
     }
-    env.get(k).filter(|v| !v.is_empty()).cloned()
+    env
 }
 
 /// The settings of `run` in a test: everything it keeps stands below `dir`.
@@ -127,9 +127,9 @@ mod tests {
     #[test]
     fn a_test_waits_for_room_only_when_it_asks() {
         let passed = paddock_run::room::PASSED_VAR;
-        assert_eq!(setting(&HashMap::new(), passed).as_deref(), Some("1"));
+        assert_eq!(settings(&HashMap::new()).get(passed).map(String::as_str), Some("1"));
         let asks = HashMap::from([(passed.to_string(), String::new())]);
-        assert_eq!(setting(&asks, passed), None);
+        assert_eq!(settings(&asks), asks);
     }
 
     /// The variable of the session comes from the repository's own settings.

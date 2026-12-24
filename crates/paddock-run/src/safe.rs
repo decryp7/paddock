@@ -128,17 +128,29 @@ const TOOLS: &[Tool] = &[
         names: &["npm"],
         subs: &["ci", "exec", "install", "run", "test"],
         after: After::Unknown,
+        code: &["-c", "--call"],
         ..PLAIN
     },
     Tool {
         names: &["npx"],
         after: After::Command,
         starts: true,
+        code: &["-c", "--call"],
         ..PLAIN
     },
     Tool {
         names: &["node"],
-        code: &["-e", "--eval", "-p", "--print", "-pe"],
+        // `--import` and its like take a file or, as `data:...`, the text itself.
+        code: &[
+            "-e",
+            "--eval",
+            "-p",
+            "--print",
+            "-pe",
+            "--import",
+            "--loader",
+            "--experimental-loader",
+        ],
         ..PLAIN
     },
     Tool {
@@ -363,7 +375,7 @@ fn command(words: &[String], out: &mut Vec<String>) {
             }
             return;
         }
-        if t.starts && !flag {
+        if t.starts && !flag && !state.waits() {
             return command(&rest[i..], out);
         }
         // `cargo run -- <what the program gets>`.

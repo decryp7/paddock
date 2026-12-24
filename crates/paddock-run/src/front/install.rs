@@ -10,8 +10,9 @@ use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// The names installed when none is given.
-pub const DEFAULT_NAMES: &[&str] = &["cargo", "npm", "npx", "node", "git"];
+/// The names installed when none is given. Not git: a front costs each call of it over 5 ms (docs/benchmarks.md), and it is called often and by
+/// other programs. Who wants it names it.
+pub const DEFAULT_NAMES: &[&str] = &["cargo", "npm", "npx", "node"];
 
 /// The start of the file name of a copy.
 const COPY: &str = "front-";

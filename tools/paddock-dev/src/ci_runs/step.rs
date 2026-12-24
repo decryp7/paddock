@@ -8,16 +8,14 @@ use crate::run_settings::Settings;
 use crate::stop_signals::Told;
 use clap::Args;
 use paddock_run::boot;
-use paddock_run::clock::{Clock, SystemClock};
-use paddock_run::history::History;
+use paddock_run::clock::SystemClock;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
 use paddock_run::mask::Secrets;
 use paddock_run::program::Around;
 use paddock_run::programs::{
     About, Asked, FileName, Id, Key, Made, MissReason, Missing, Reuse, ReuseAnswer, Slug, Span, Title, Unread, Version, Work,
 };
-use paddock_run::room::{self, Room};
-use paddock_run::runner::room_for;
+use paddock_run::room::{self, Admission, Asks};
 use paddock_run::session::Session;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -79,7 +77,7 @@ impl Recorder {
                 // Also where the records are read, when the job says where that is.
                 if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
                     let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
-                    launch::not_recorded(&folder, &trace, step, &why);
+                    launch::not_recorded(&folder, &trace, step, &why, &secrets());
                 }
                 None
             }
@@ -101,7 +99,7 @@ impl Recorder {
             job: Some(Title::given(Some(&var(get, "GITHUB_JOB")?))),
             about: about(get),
             run: waits(super::role::of_env(get)).then(|| {
-                let (cfg, wrong) = boot::config_of(&Around::default(), get);
+                let (cfg, wrong) = boot::config_of(&Around::default(), get, secrets());
                 let id = boot::run_id(get, &SystemClock, std::process::id());
                 boot::session(cfg, &wrong, &id, "run")
             }),
@@ -109,32 +107,29 @@ impl Recorder {
         }))
     }
 
-    /// Waits for room before the job's first compile or test step. Each step is a process of its own, so a file beside the records says that
-    /// one has waited. `None`: this one does not wait.
-    fn room(&self, step: &str, work: Work, words: &[String], stopped: &dyn Fn() -> bool) -> Option<&'static Room> {
-        let run = self.run.as_ref().filter(|r| !r.cfg.waited)?;
+    /// How the step `name` starts: the job's first compile or test step waits for room. Each step is a process of its own, so a file beside the
+    /// records says that one has waited. `words` is its command; empty for a line of a shell, whose number of threads nobody changes.
+    fn admit(&self, name: &str, work: Work, words: &[String], stopped: &dyn Fn() -> bool) -> Admission {
         let done = self.folder.with_extension(format!("{}.room", self.trace.as_str()));
-        // The kind, or the command's own words: a whole-workspace Clippy step is of the kind `check`.
-        if !(matches!(work, Work::Compile | Work::Test) || room::is_heavy(words)) || done.exists() {
-            return None;
-        }
-        if !self.shared {
-            launch::say("other jobs of this runner are seen only when they share a folder: none is named in DEVKIT_RUN_DIR");
-        }
-        let need = History::of_memory(&run.cfg.root).highest(&self.key(step));
-        let room = room::once(|| {
-            let mut room = room_for(run, step, need, stopped);
-            if !self.shared {
-                // For the record too, not only the line above.
-                room.alone
-                    .get_or_insert_with(|| "no folder is shared with this runner's other jobs".into());
-            }
-            room
-        });
-        if let Err(e) = std::fs::write(&done, "") {
+        let asks = Asks {
+            name,
+            key: Some(&self.key(name)),
+            work: Some(work),
+            words,
+            threads: None,
+            settled: done.exists(),
+            alone: (!self.shared).then_some("this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR"),
+        };
+        let admission = Admission::of(self.run.as_ref(), &asks, stopped);
+        if admission.has_looked()
+            && let Err(e) = std::fs::write(&done, "")
+        {
             launch::say(&format!("the next step of this job looks for room again: {}: {e}", done.display()));
         }
-        Some(room)
+        if let Some(said) = admission.text() {
+            launch::say(&said);
+        }
+        admission
     }
 
     /// The name under which a step's memory is known on this runner.
@@ -146,8 +141,8 @@ impl Recorder {
     fn learn(&self, step: &str, work: Work, ended: &Ended) {
         let good =
             matches!(work, Work::Compile | Work::Test | Work::Check) && ended.by == By::Itself && ended.status.is_some_and(|s| s.success());
-        if let (Some(run), Some(bytes), true) = (&self.run, ended.peak.filter(|b| *b > 0), good)
-            && let Err(e) = History::of_memory(&run.cfg.root).add(&self.key(step), bytes, SystemClock.now_secs())
+        if let (Some(run), true) = (&self.run, good)
+            && let Err(e) = room::learn(run, &self.key(step), ended.peak)
         {
             launch::say(&format!("the memory this step needed is not kept: {e}"));
         }
@@ -174,30 +169,15 @@ impl Recorder {
 }
 
 impl Recorder {
-    /// Runs `step` once there is room for it.
-    fn waited(&self, mut step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
+    /// Runs `step`, which may start now.
+    fn admitted(&self, room: &Admission, mut step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun> {
         let (title, work) = (step.title.as_str().to_string(), step.work);
-        // A stop is told once, so one that comes during the wait is kept for the command.
-        let (kept, asked) = (Cell::new(None), RefCell::new(stop));
-        let next = || kept.take().or_else(|| (asked.borrow_mut())());
-        if step.waited.is_none() {
-            step.waited = self.room(&title, step.work, &[], &|| {
-                kept.set(next());
-                kept.get().is_some()
-            });
-            // A line of `ci run` is a shell's: no number of threads is put into it.
-            if step.waited.is_some_and(|r| r.late.is_some()) {
-                step.unthreaded = true;
-                launch::say("threads unchanged: the command takes no number, or an unknown one");
-            }
-        }
-        if step.waited.is_some() {
-            step.command.env(room::PASSED_VAR, "1");
-        }
-        let ended = recorded(step, record, &mut || next()).inspect_err(|e| {
+        room.hand_on(&mut step.command);
+        step.facts = room.facts();
+        let ended = recorded(step, record, stop).inspect_err(|e| {
             // The step runs without a record: its reader is told so beside the records of the others.
             if let NotRun::Unrecorded(_, why) = e {
-                launch::not_recorded(&self.folder, &self.trace, &title, why);
+                launch::not_recorded(&self.folder, &self.trace, &title, why, &secrets());
             }
         })?;
         self.learn(&title, work, &ended);
@@ -208,7 +188,14 @@ impl Recorder {
 impl Records for Recorder {
     fn run(&self, step: Step, argv: &[String], dir: &Path, stop: Stop<'_>) -> Result<Ended, NotRun> {
         let record = self.record(&step.title, argv.to_vec(), dir);
-        self.waited(step, record, stop)
+        // A stop is told once, so one that comes during the wait is kept for the command.
+        let (kept, asked) = (Cell::new(None), RefCell::new(stop));
+        let next = || kept.take().or_else(|| (asked.borrow_mut())());
+        let room = self.admit(step.title.as_str(), step.work, &[], &|| {
+            kept.set(next());
+            kept.get().is_some()
+        });
+        self.admitted(&room, step, record, &mut || next())
     }
 }
 
@@ -315,9 +302,14 @@ pub fn records(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Box<
     Some(Box::new(Recorder::here(get, Some(root), "the lines of ci run")?))
 }
 
+/// What no line of a record may hold: a step of a job is a process of its own, whose environment is the job's.
+fn secrets() -> Secrets {
+    Secrets::of(paddock_env::vars())
+}
+
 /// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).
 fn about(get: &dyn Fn(&str) -> Option<String>) -> About {
-    let said = About::of(get, None, &Secrets::of(paddock_env::vars()));
+    let said = About::of(get, None, &secrets());
     About {
         purpose: said.purpose.or_else(|| Title::new(super::role::of_env(get).name())),
         commit: get("GITHUB_SHA").and_then(|sha| Version::new(&sha)),
@@ -376,7 +368,7 @@ pub fn run(args: &StepArgs) -> i32 {
     };
     let told = Told::listen();
     let stopped = Cell::new(None);
-    let room = recorder.room(title.as_str(), args.kind, &args.command, &|| {
+    let room = recorder.admit(title.as_str(), args.kind, &args.command, &|| {
         stopped.set(stopped.get().or_else(|| told.next()));
         stopped.get().is_some()
     });
@@ -384,22 +376,14 @@ pub fn run(args: &StepArgs) -> i32 {
         Told::end_by(signal);
         return paddock_run::exit::SIGNAL + signal;
     }
-    let late = room.is_some_and(|r| r.late.is_some());
-    let one = late.then(|| room::with_threads(&args.command, 1));
-    let unthreaded = matches!(one, Some(None));
-    if let Some(None) = one {
-        launch::say("threads unchanged: the command takes no number, or an unknown one");
-    }
-    let argv = one.flatten().unwrap_or_else(|| args.command.clone());
-    let mut step = Step::new(command_of(&argv), program.clone(), title, args.kind);
-    step.waited = room;
-    step.unthreaded = unthreaded;
+    let argv = room.words().unwrap_or(&args.command);
+    let step = Step::new(command_of(argv), program.clone(), title, args.kind);
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);
     if !args.made.is_empty() {
         let (root, patterns) = (recorder.root.clone(), args.made.clone());
         record.made = Some(Box::new(move |until| made(&root, &patterns, until)));
     }
-    match recorder.waited(step, record, &mut || told.next()) {
+    match recorder.admitted(&room, step, record, &mut || told.next()) {
         Ok(ended) => {
             if let By::Stop(signal) = ended.by {
                 Told::end_by(signal);
@@ -419,12 +403,7 @@ pub fn run(args: &StepArgs) -> i32 {
 
 /// The code a shell reports for how a step ended.
 fn code_of(ended: &Ended) -> i32 {
-    let Some(status) = ended.status else { return 1 };
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-    #[cfg(not(unix))]
-    let signal = None;
-    paddock_run::exit::describe_exit(status.code(), signal).0
+    paddock_run::exit::describe_status(ended.status).0
 }
 
 /// The command of `argv`. On Windows a bare name is looked up as the shell does it: `npm` is `npm.cmd`, which the system alone does not find.
@@ -532,7 +511,11 @@ mod tests {
         let mut command = crate::git_env::git();
         command.arg("--version");
         let step = Step::new(command, "git", title, Work::Test);
-        assert!(matches!(recorder.waited(step, record, &mut || None), Err(NotRun::Unrecorded(..))));
+        let room = Admission::default();
+        assert!(matches!(
+            recorder.admitted(&room, step, record, &mut || None),
+            Err(NotRun::Unrecorded(..))
+        ));
         let run = paddock_run::programs::read::read_folder(&recorder.folder, &recorder.trace).unwrap();
         let missing = run.parts().1;
         assert!(missing.len() == 1 && missing[0].contains("Test the parts"), "{missing:?}");

@@ -1,17 +1,21 @@
 //! The record of a typed command (decision 1677 of 2026-12-23): a run log that holds no output, and beside it the local record with the
 //! command line, masked. `./dev runs` reads both, as it does for a command run through `run`. It stays on this machine: a front writes
-//! none in CI, where the machine's settings record nothing. A record that cannot be made costs the command nothing.
+//! none in CI, where the machine's settings record nothing.
+//!
+//! **A record never stops a typed command.** Everything that reads or writes for it is done [`Beside`] the command, on a thread of its own
+//! (on Unix in a process of its own, `helper`): a panic there, a disk that does not answer or a full one costs the record, and the command
+//! starts and ends as it would without.
 
 use crate::capture::{self, Keep, RunEnd, RunLog};
 use crate::launch::{self, LocalCommand};
-use crate::log::Field;
 use crate::programs::{Id, Span};
-use crate::runner::LOCAL_CMD;
+use crate::runner::{LOCAL_CMD, clean_run_logs};
 use crate::safe::{Argv, Repeat};
 use crate::session::Session;
 use crate::timefmt::stamp_text;
 use paddock_proc::ProcessId;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 /// The options of git that take the next word, so that it is not taken for the subcommand.
@@ -51,29 +55,88 @@ fn words(tool: &str, args: &[String]) -> Vec<String> {
     std::iter::once(tool.to_string()).chain(kept).collect()
 }
 
+/// The thread of the record.
+const THREAD: &str = "front-record";
+
+/// How a typed command ended.
+pub struct Ended {
+    /// Its exit code as a shell tells it, or why nobody can say it.
+    pub how: Result<i32, String>,
+    /// How long it ran.
+    pub took: Duration,
+}
+
+/// The record in the making, beside the command.
+pub struct Beside {
+    end: Sender<Ended>,
+    done: Receiver<Result<(), String>>,
+}
+
+/// Runs `work` on the thread of the record; what it answers comes back, or nothing when it fails or there is no thread.
+fn on_its_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (say, done) = channel();
+    let thread = std::thread::Builder::new().name(THREAD.into());
+    drop(thread.spawn(move || say.send(work())));
+    done
+}
+
+impl Beside {
+    /// Runs `record` on a thread of its own. It is handed the command's end when that comes, and answers why there is no whole record.
+    pub fn start(
+        record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
+    ) -> Beside {
+        let (end, ended) = channel();
+        let done = on_its_thread(move || record(&ended));
+        Beside { end, done }
+    }
+
+    /// Tells the end, and waits `limit` at most until it is written. When there is no whole record, `gap` is told why, for as long again.
+    pub fn finish(self, end: Ended, limit: Duration, gap: impl FnOnce(&str) + Send + 'static) {
+        // Whoever is not there any more says so below.
+        let _ = self.end.send(end);
+        let why = match self.done.recv_timeout(limit) {
+            Ok(Ok(())) => return,
+            Ok(Err(why)) => why,
+            Err(RecvTimeoutError::Timeout) => "the disk of the run logs does not answer".into(),
+            Err(RecvTimeoutError::Disconnected) => "the part that writes it failed".into(),
+        };
+        let _ = on_its_thread(move || gap(&why)).recv_timeout(limit);
+    }
+}
+
+/// Keeps a panic of the record's threads off the command's errors, where the two share them: [`Beside::finish`] tells the record's own in plain
+/// words, and the clean-up is done again by the next command.
+#[cfg(any(not(unix), test))]
+pub fn quiet_panics() {
+    let others = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !matches!(
+            std::thread::current().name(),
+            Some(THREAD | crate::runner::CLEANER)
+        ) {
+            others(info);
+        }
+    }));
+}
+
 /// The record of one typed command, from its start to its end.
 pub struct Typed {
     log: RunLog,
 }
 
 impl Typed {
-    /// Writes the start of `tool args` in `cwd`. `None` when this machine records nothing, or it cannot be written (logged).
-    pub fn begin(h: &Session, tool: &str, args: &[String], cwd: &Path) -> Option<Typed> {
-        if !h.cfg.record {
-            return None;
-        }
-        Typed::make(h, tool, args, cwd)
-            .inspect_err(|why| {
-                h.log.warn(
-                    "run.shim",
-                    "this command is not recorded",
-                    &[("Error", Field::from(h.own(why)))],
-                );
-            })
-            .ok()
-    }
-
-    fn make(h: &Session, tool: &str, args: &[String], cwd: &Path) -> Result<Typed, String> {
+    /// Writes the start of `tool args` in `cwd`, which runs as the process `me`.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be written.
+    pub fn begin(
+        h: &Session,
+        tool: &str,
+        args: &[String],
+        cwd: &Path,
+        me: ProcessId,
+    ) -> Result<Typed, String> {
         let argv = Argv::new(words(tool, args));
         let secrets = &h.cfg.secrets;
         let command = LocalCommand {
@@ -86,7 +149,6 @@ impl Typed {
             },
         };
         let trace = Id::new(h.log.run_id()).ok_or("the run's id cannot name a folder")?;
-        let own = ProcessId::of(std::process::id()).ok_or("this process cannot be looked at")?;
         let now = h.clock.now_micros();
         let log = RunLog::create(
             h.log.run_id(),
@@ -97,25 +159,41 @@ impl Typed {
             Keep::Off,
         )
         .map_err(|e| format!("no run log: {e}"))?;
+        clean_run_logs(h, now);
         let path =
-            launch::local_file_of(&capture::record_of(log.path()), &trace, &Span::step(own, 1));
+            launch::local_file_of(&capture::record_of(log.path()), &trace, &Span::step(me, 1));
         launch::write_command(&path, &command, cwd, now)
             .map_err(|e| format!("no record of the command: {e}"))?;
         Ok(Typed { log })
     }
 
     /// Writes the end.
-    pub fn end(self, code: i32, took: Duration, hung: bool) {
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be written.
+    pub fn end(self, end: &Ended) -> Result<(), String> {
+        let exit = match &end.how {
+            Ok(code) => *code,
+            Err(why) => {
+                // No end record: that one says how a command ended.
+                self.log
+                    .note(&"front: the command has ended, and its exit code is not known".into());
+                return Err(why.clone());
+            }
+        };
         let end = RunEnd {
-            exit: code,
-            seconds: took.as_secs_f64(),
-            hung,
+            exit,
+            seconds: end.took.as_secs_f64(),
+            hung: false,
             class: None,
             quiet_max_secs: None,
             held_secs: None,
         };
-        // What it could not take is output, and none is kept.
-        let _ = self.log.finish(&Default::default(), &end);
+        let lost = self.log.finish(&Default::default(), &end);
+        lost.why.map_or(Ok(()), |why| {
+            Err(format!("its end could not be written: {why}"))
+        })
     }
 }
 
@@ -137,5 +215,79 @@ mod tests {
         assert_eq!(said("--version"), "git");
         // What stands where a subcommand would, and is none.
         assert_eq!(said("ghp_NotACommand1234"), "git");
+    }
+
+    /// A disk that is full by the time the command ends.
+    #[test]
+    fn an_end_that_cannot_be_written_is_said() {
+        struct Full;
+        impl std::io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let end = Ended {
+            how: Ok(0),
+            took: Duration::ZERO,
+        };
+        let ends_on = |disk: Box<dyn std::io::Write + Send>| {
+            let log = RunLog::over("x.log".into(), false, disk, Default::default()).unwrap();
+            Typed { log }.end(&end)
+        };
+        assert!(ends_on(Box::new(Full)).unwrap_err().contains("end"));
+        assert_eq!(ends_on(Box::new(std::io::sink())), Ok(()));
+    }
+
+    /// What the end tells a view when there is no whole record; the limit is only waited for by the one that never answers.
+    #[test]
+    fn a_record_that_fails_or_never_answers_ends_all_the_same_and_says_why() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static SAID: AtomicBool = AtomicBool::new(false);
+        let others = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let here = std::thread::current().name() == Some(THREAD);
+            SAID.fetch_or(here, Ordering::SeqCst);
+            others(info);
+        }));
+        quiet_panics();
+        let long = paddock_testkit::HANG_GUARD;
+        type Record = Box<dyn FnOnce(&Receiver<Ended>) -> Result<(), String> + Send>;
+        let gap = |limit, record: Record| {
+            let (say, said) = channel();
+            let end = Ended {
+                how: Ok(7),
+                took: Duration::ZERO,
+            };
+            Beside::start(record).finish(end, limit, move |why| say.send(why.to_string()).unwrap());
+            said.recv().ok()
+        };
+        let failed = gap(long, Box::new(|_| panic!("the test's own panic")));
+        assert_eq!(failed.unwrap(), "the part that writes it failed");
+        // The words of a panic are for who mends it, not for who reads what the command wrote.
+        assert!(!SAID.load(Ordering::SeqCst));
+        let not_whole = gap(long, Box::new(|_| Err("no room".into())));
+        assert_eq!(not_whole.unwrap(), "no room");
+        let (answer, asked) = channel::<()>();
+        let silent = gap(
+            Duration::ZERO,
+            Box::new(move |_| {
+                let _ = asked.recv();
+                Ok(())
+            }),
+        );
+        assert_eq!(silent.unwrap(), "the disk of the run logs does not answer");
+        drop(answer);
+        // The control: a record that is made hears the end, and there is nothing to tell.
+        let whole = gap(
+            long,
+            Box::new(|ended| match ended.recv() {
+                Ok(Ended { how: Ok(7), .. }) => Ok(()),
+                _ => Err("another end".into()),
+            }),
+        );
+        assert_eq!(whole, None);
     }
 }

@@ -117,7 +117,7 @@ fn the_home_guard_refuses_a_build_folder_inside_home() {
         &[("CARGO_TARGET_DIR", inside.to_str().unwrap())],
     );
     assert_eq!(code, 78, "{e}");
-    assert!(e.contains("ER-14") && w.out().is_empty());
+    assert!(e.contains("inside your home folder") && w.out().is_empty());
     let (code, _, _) = run_out(
         &w,
         &[

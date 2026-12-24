@@ -13,7 +13,7 @@ A program that calls `paddock_run::program::named` first thing in `main` answers
 
 | Called as | It is |
 | --- | --- |
-| `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` | the front of that tool: it finds the real one further along `PATH` and runs it |
+| `cargo`, `npm`, `npx`, `node`, `git`, `playwright`, `ng` | the front of that tool: it finds the real one further along `PATH` and runs it |
 | `run` | the program described here |
 | anything else | itself; a developer tool hands its subcommand `run` to `program::command_line` |
 
@@ -38,7 +38,6 @@ and variables the command gets on top of the caller's own. Its default is a prog
 ```sh
 run [--name NAME] [--low] [--no-copy] [--run-max S] [--stall S] [--verbose] [--log-file FILE] -- <command...>
 run dir                      # the state folder
-run quiet-report             # the longest quiet gap per kind of command
 run front install <dir>      # links that run cargo, npm, ... through this program
 ```
 
@@ -71,18 +70,30 @@ known token shapes, and passwords in addresses and options are `***`.
 
 A command whose whole process tree writes nothing, uses no CPU and does no I/O for the limit is ended, tree and all (exit 81). It detects a hang
 and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
-(`src/quiet.rs`, 30 minutes for each until `run quiet-report` has enough evidence for less). A paused program is not hung.
+(`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
 
 ## The front of a tool
 
 `run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`
-by itself: put it first to use the front, take it off to stop. The front passes arguments, streams and exit code through and says nothing of its
-own. It records tool, project, start, duration and exit code in `<runs>/front/<day>.log`, never the command line.
+by itself: put it first to use the front, take it off to stop. A typed command behaves as if the front were not there, and the front says
+nothing of its own. Where this machine records commands (`record = true` in its `config.toml`), a typed command is kept with its masked line,
+its time and its exit code, never its output; of git only the subcommand. A bare word behind a script (`node app.js <word>`) is kept too: no
+program can know what it means, so give a script its secrets in variables.
 
+- **On macOS and Linux the front becomes the tool** (`exec`): the same process, so the terminal, signals, job control, an ignored signal
+  (`nohup`) and the exit status are the tool's own. Stopping the front is stopping the tool.
+- **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
+  its tool running there.
+- **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
+  record (on Windows a thread of the front, which is given 100 ms at the end). When that fails, or the disk does not answer, the command is
+  not on record, and the troubleshooting log says so.
+- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end.
+- Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
+- Where nothing is recorded, the tool runs with nothing beside it.
+- `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
+  ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)).
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
-- After `DEVKIT_FRONT_STALL` seconds without CPU (600; 0 for never) it says so; it ends the tool only with
-  `DEVKIT_FRONT_STALL_ACTION=end`.
 
 ## The short wait
 
