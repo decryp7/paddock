@@ -95,12 +95,10 @@ jobs:
             docs/benchmarks
           filter: blob:none
 
-      - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
 
       # The same checks as the tool's (run_test::parse), before anything uses an input: a run started by hand from the web page too.
       - name: Check the inputs

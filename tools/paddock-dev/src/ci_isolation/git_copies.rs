@@ -313,7 +313,7 @@ mod tests {
                 "$ErrorActionPreference='Stop'; $part='{}'; $ownerName='{OWNER_FILE}'; $name='git-0123456789abcdef'; $ver='git version 2.55.0.windows.2'; $root='C:\\x'\n{lines}",
                 d.path().display()
             );
-            let out = std::process::Command::new("powershell")
+            let out = paddock_proc::command("powershell")
                 .args(["-NoProfile", "-Command", "Invoke-Expression $env:PS1"])
                 .env("PS1", script)
                 .output()
@@ -321,5 +321,162 @@ mod tests {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             assert_eq!(owner_key(d.path()).as_deref(), Some("git-0123456789abcdef"));
         }
+    }
+
+    /// The lines of git-private.ps1 between `# <mark>-begin` and `# <mark>-end`.
+    fn marked_lines(mark: &str) -> String {
+        let ps1 = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../.gitea/actions/git-private/git-private.ps1"
+        ))
+        .unwrap();
+        let (_, rest) = ps1.split_once(&format!("# {mark}-begin")).expect("begin mark");
+        let (lines, _) = rest.split_once(&format!("# {mark}-end")).expect("end mark");
+        lines.split_once('\n').map(|x| x.1).unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn the_marked_fstab_lines_of_the_action_take_the_usertemp_line_out() {
+        let lines = marked_lines("fstab");
+        assert!(lines.contains("$_ -notmatch 'usertemp'") && lines.contains("WriteAllLines($fstab"), "{lines}");
+    }
+
+    /// Nightly 11848 and its fix, on the real Git bash: a bash of job A runs with TMP on A's folder, the folder goes when A ends, and the
+    /// next bash of the same Git starts. Two small copies of this Git stand for the Git of the jobs, each with a mount table of its own, so
+    /// nothing else on the machine is touched: with the installed `usertemp` line the next bash warns (the fault, the control), after the
+    /// action's own fstab lines it is quiet and its /tmp is the folder inside the copy.
+    #[cfg(windows)]
+    #[test]
+    fn a_bash_of_a_copy_keeps_its_tmp_when_the_first_bashs_temp_folder_goes() {
+        let faulty = run_the_two_jobs(false);
+        println!("with the usertemp line: {faulty:?}");
+        assert!(faulty.0.contains("could not find /tmp"), "the control did not show the fault: {faulty:?}");
+        let fixed = run_the_two_jobs(true);
+        println!("after the action's fstab lines: {fixed:?}");
+        assert!(!fixed.0.contains("could not find /tmp"), "{fixed:?}");
+        assert!(fixed.1.ends_with("\\tmp") && fixed.1.contains("copy"), "{fixed:?}");
+    }
+
+    /// A holder bash (job A) with TMP on a folder, that folder removed, then a second bash (job B): B's stderr and its `/tmp`.
+    #[cfg(windows)]
+    fn run_the_two_jobs(with_the_action: bool) -> (String, String) {
+        use std::io::{BufRead, Write};
+        use std::process::Stdio;
+
+        // <root>/mingw64/libexec/git-core
+        let exec = paddock_proc::command("git").arg("--exec-path").output().unwrap();
+        let exec = PathBuf::from(String::from_utf8_lossy(&exec.stdout).trim());
+        let installed = exec.ancestors().nth(3).expect("the Git root above --exec-path");
+
+        let d = tempfile::tempdir().unwrap();
+        let copy = d.path().join("copy");
+        for folder in ["usr\\bin", "etc", "tmp"] {
+            std::fs::create_dir_all(copy.join(folder)).unwrap();
+        }
+        for e in std::fs::read_dir(installed.join("usr\\bin")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".dll") || name == "bash.exe" || name == "cygpath.exe" {
+                std::fs::copy(e.path(), copy.join("usr\\bin").join(&name)).unwrap();
+            }
+        }
+        // The two lines of an installed Git's etc\fstab (read on the runner, run 11853).
+        std::fs::write(
+            copy.join("etc\\fstab"),
+            "none / cygdrive binary,posix=0,noacl,user 0 0\nnone /tmp usertemp binary,posix=0,noacl 0 0\n",
+        )
+        .unwrap();
+        if with_the_action {
+            let script = format!(
+                "$ErrorActionPreference='Stop'; $part='{}'\n{}",
+                copy.display(),
+                marked_lines("fstab")
+            );
+            let out = paddock_proc::command("powershell")
+                .args(["-NoProfile", "-Command", "Invoke-Expression $env:PS1"])
+                .env("PS1", script)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let short = d.path().join("job-a-tmp");
+        std::fs::create_dir(&short).unwrap();
+        let bash = |tmp: &Path, script: &str| {
+            let mut c = paddock_proc::command(copy.join("usr\\bin\\bash.exe"));
+            c.args(["-c", script]).current_dir(d.path()).env("TMP", tmp).env("TEMP", tmp).env_remove("TMPDIR");
+            c
+        };
+        // `read` waits in bash itself (no child process); closing its input, a panic included, ends it.
+        let mut holder = bash(&short, "/usr/bin/cygpath -w /tmp; read line")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut seen = String::new();
+        std::io::BufReader::new(holder.stdout.take().unwrap()).read_line(&mut seen).unwrap();
+        let alive = holder.try_wait().unwrap().is_none();
+        println!("holder alive: {alive}, its /tmp: {}", seen.trim());
+        assert!(alive, "the holder is not alive");
+        assert_eq!(seen.trim().ends_with("job-a-tmp"), !with_the_action, "the holder's table is not the expected one: {seen}");
+        std::fs::remove_dir_all(&short).unwrap();
+        let other = d.path().join("job-b-tmp");
+        std::fs::create_dir(&other).unwrap();
+        let out = bash(&other, "/usr/bin/cygpath -w /tmp").output().unwrap();
+        holder.stdin.take().unwrap().write_all(b"\n").unwrap();
+        holder.wait().unwrap();
+        (
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
+    }
+
+    /// The action's script as the action runs it, on the real installed Git (one copy of about 400 MB in a scratch folder): a copy is made,
+    /// the next job finds it, and a copy found whose bash no longer keeps its own `/tmp` is one warning and the job goes on with the
+    /// installed Git. The control runs the script without that check at every job start: it takes the broken copy.
+    #[cfg(windows)]
+    #[test]
+    fn the_action_makes_a_copy_finds_it_and_refuses_one_that_fails_its_check() {
+        let ps1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/git-private/git-private.ps1");
+        let text = std::fs::read_to_string(&ps1).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let temp = d.path().join("work\\0123456789abcdef\\tmp");
+        std::fs::create_dir_all(&temp).unwrap();
+        // One job start: what the script said, and what it gave the job's later steps.
+        let job = |script: &Path, n: u32| {
+            let (path, env) = (d.path().join(format!("path-{n}")), d.path().join(format!("env-{n}")));
+            let out = paddock_proc::command("powershell")
+                .args(["-NoProfile", "-Command", "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"])
+                .env("GIT_PRIVATE_PS", script)
+                .env("PADDOCK_GIT_SCOPE", "kept")
+                .env("RUNNER_TEMP", &temp)
+                .env("GITHUB_PATH", &path)
+                .env("GITHUB_ENV", &env)
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            println!("job {n}: {said}");
+            assert!(out.status.success(), "{said}");
+            (said, std::fs::read_to_string(env).unwrap(), std::fs::read_to_string(path).unwrap())
+        };
+        let (said, env, path) = job(&ps1, 1);
+        assert!(said.contains("git-private: made "), "{said}");
+        let copy = PathBuf::from(env.lines().find_map(|l| l.strip_prefix("PADDOCK_GIT_PRIVATE=")).expect("a private copy"));
+        assert!(path.trim().ends_with("\\bin") && path.contains("paddock-git"), "{path}");
+        assert!(owner_key(&copy).is_some() && copy.join("used").is_file() && copy.join("tmp").is_dir());
+        let (said, _, _) = job(&ps1, 2);
+        assert!(said.contains("git-private: found "), "{said}");
+        // Broken after it was made: the usertemp line is back, so its bash's /tmp is the job's TMP again.
+        std::fs::write(
+            copy.join("etc\\fstab"),
+            "none / cygdrive binary,posix=0,noacl,user 0 0\nnone /tmp usertemp binary,posix=0,noacl 0 0\n",
+        )
+        .unwrap();
+        let (said, env, _) = job(&ps1, 3);
+        assert!(said.contains("::warning::") && said.contains("did not pass its check"), "{said}");
+        assert!(env.contains("PADDOCK_GIT_PRIVATE_FALLBACK=") && !env.contains("PADDOCK_GIT_PRIVATE="), "{env}");
+        let without = d.path().join("without-the-check.ps1");
+        assert!(text.contains("Assert-Copy $dst"), "the check at the job's start");
+        std::fs::write(&without, text.replace("Assert-Copy $dst", "")).unwrap();
+        let (said, env, _) = job(&without, 4);
+        assert!(env.contains("PADDOCK_GIT_PRIVATE="), "the control: without the check the broken copy is taken: {said}");
     }
 }

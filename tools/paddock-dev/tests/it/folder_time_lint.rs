@@ -54,12 +54,33 @@ fn gated_off_windows(attrs: &[syn::Attribute]) -> bool {
         .any(|c| (c.contains("unix") && !c.contains("not(unix")) || c.contains("not(windows)") || c.contains("not(target_os=\"windows\")"))
 }
 
-/// Whether `e` is a call of `File::open` (any path that ends in `File::open`).
+/// Whether `e` opens a read-only handle: a call of `File::open` (any path that ends in it), or `File::options()` /
+/// `OpenOptions::new()` with `.read(..)`, without `.write(..)` or `.append(..)`, ended by `.open(..)` (the fourth form of this class,
+/// found by the review of fix/nightly-tmp-windows-2 on 2026-12-24).
 fn is_file_open(e: &syn::Expr) -> bool {
+    if let syn::Expr::MethodCall(open) = e {
+        if open.method != "open" {
+            return false;
+        }
+        let (mut at, mut read) = (&*open.receiver, false);
+        while let syn::Expr::MethodCall(m) = at {
+            if m.method == "write" || m.method == "append" {
+                return false;
+            }
+            read |= m.method == "read";
+            at = &m.receiver;
+        }
+        return read && (is_call_of(at, "File", "options") || is_call_of(at, "OpenOptions", "new"));
+    }
+    is_call_of(e, "File", "open")
+}
+
+/// Whether `e` is a call of a path that ends in `owner::name`.
+fn is_call_of(e: &syn::Expr, owner: &str, name: &str) -> bool {
     let syn::Expr::Call(call) = e else { return false };
     let syn::Expr::Path(p) = &*call.func else { return false };
     let segs: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
-    segs.len() >= 2 && segs[segs.len() - 2] == "File" && segs[segs.len() - 1] == "open"
+    segs.len() >= 2 && segs[segs.len() - 2] == owner && segs[segs.len() - 1] == name
 }
 
 /// `e` without the `.unwrap()`, `.expect(..)`, `?` and parentheses around it.
@@ -315,6 +336,8 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         "#[cfg(test)]\nmod tests {\n    fn age(p: &Path) {\n        File::open(p).expect(\"open\").set_modified(t).unwrap();\n    }\n}\n",
         "#[test]\nfn t() -> std::io::Result<()> {\n    File::open(&p)?.set_modified(t)\n}\n",
         "#[test]\nfn t() {\n    let _ = std::fs::File::open(&p).and_then(|f| f.set_modified(t));\n}\n",
+        "#[test]\nfn t() {\n    File::options().read(true).open(&p).unwrap().set_modified(t).unwrap();\n}\n",
+        "#[test]\nfn t() {\n    let f = std::fs::OpenOptions::new().read(true).open(&p).unwrap();\n    f.set_modified(t).unwrap();\n}\n",
     ];
     for text in flagged {
         let found = hand_made(text, false).unwrap();
@@ -373,6 +396,7 @@ fn each_hand_made_form_is_found_and_the_allowed_forms_are_not() {
         // The shared setter, and a handle opened through `File::options` (outside this audit: writing a file's time that way works).
         "#[test]\nfn t() { paddock_testkit::file_time::set_folder_time(&p, t); }\n",
         "#[test]\nfn t() { File::options().write(true).open(&p).unwrap().set_modified(t).unwrap(); }\n",
+        "#[test]\nfn t() { File::options().read(true).write(true).open(&p).unwrap().set_modified(t).unwrap(); }\n",
         // A name bound again to a writable handle is not the opened one; a handle of another function is not followed.
         "fn touch(p: &Path) {\n    let f = File::open(p).unwrap();\n    let f = File::options().write(true).open(p).unwrap();\n    f.set_modified(t).unwrap();\n}\n",
         "fn a(p: &Path) { let f = File::open(p).unwrap(); drop(f); }\nfn b(f: &File) { f.set_modified(t).unwrap(); }\n",

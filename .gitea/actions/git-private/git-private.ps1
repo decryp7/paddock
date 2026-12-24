@@ -65,6 +65,13 @@ function Test-Copy($dir) {
   return ($lines.Count -gt 1) -and ($lines[0] -eq 'paddock-git-copy 1') -and ($lines -contains "key=$name") -and (Test-Path (Join-Path $dir 'usr\bin\bash.exe')) -and (Test-Path (Join-Path $dir 'cmd\git.exe'))
 }
 
+# Starts the bash and git of a copy. No `2>&1`: under 'Stop', PowerShell 5.1 turns a redirected stderr line of a program into an error.
+function Assert-Copy($dir) {
+  $tmpSeen = (& (Join-Path $dir 'usr\bin\bash.exe') -c 'export PATH=/usr/bin:$PATH; cygpath -w /tmp') -join ''
+  $verSeen = (& (Join-Path $dir 'cmd\git.exe') --version)
+  if (($tmpSeen.TrimEnd('\') -ne (Join-Path $dir 'tmp')) -or ($verSeen -ne $ver)) { Use-Installed "the copy $dir did not pass its check (/tmp is '$tmpSeen', git says '$verSeen')" }
+}
+
 $lock = $null
 try {
   New-Item -ItemType Directory -Force $parent | Out-Null
@@ -93,21 +100,23 @@ try {
     # owner-begin (a Windows test of tools/paddock-dev runs these lines and reads the file with git_copies::owner_key)
     [IO.File]::WriteAllLines((Join-Path $part $ownerName), @('paddock-git-copy 1', "key=$name", "git_version=$ver", "installed=$root", ('made_utc=' + (Get-Date).ToUniversalTime().ToString('o'))), [Text.Encoding]::ASCII)
     # owner-end
+    # fstab-begin (a Windows test of tools/paddock-dev runs these lines on a small copy and starts its bash)
     $fstab = Join-Path $part 'etc\fstab'
     [IO.File]::WriteAllLines($fstab, @(Get-Content $fstab | Where-Object { $_ -notmatch 'usertemp' }), [Text.Encoding]::ASCII)
+    # fstab-end
     New-Item -ItemType Directory -Force (Join-Path $part 'tmp') | Out-Null
-    # The check: its bash and git start from the copy, and its /tmp is the folder inside it.
-    $tmpSeen = (& (Join-Path $part 'usr\bin\bash.exe') -c 'export PATH=/usr/bin:$PATH; cygpath -w /tmp' 2>&1) -join ''
-    $verSeen = (& (Join-Path $part 'cmd\git.exe') --version)
-    if (($tmpSeen.TrimEnd('\') -ne (Join-Path $part 'tmp')) -or ($verSeen -ne $ver)) { Use-Installed "the new copy did not pass its check (/tmp is '$tmpSeen', git says '$verSeen')" }
+    Assert-Copy $part
     [IO.Directory]::Move($part, $dst)
   }
+  # At every job's start, for a copy found too: this job's bash and git come from it and its /tmp lies in it.
+  Assert-Copy $dst
+  # Inside the lock: two jobs never write the file at once.
+  [IO.File]::WriteAllText((Join-Path $dst 'used'), (Get-Date).ToUniversalTime().ToString('o'))
 } catch {
   Use-Installed "making the copy failed: $($_.Exception.Message)"
 } finally {
   if ($lock) { $lock.Dispose() }
 }
-[IO.File]::WriteAllText((Join-Path $dst 'used'), (Get-Date).ToUniversalTime().ToString('o'))
 Add-Content -Encoding ASCII -Path $env:GITHUB_PATH -Value (Join-Path $dst 'bin')
 Add-Content -Encoding ASCII -Path $env:GITHUB_ENV -Value ('PADDOCK_GIT_PRIVATE=' + $dst)
 Write-Host "git-private: $how $dst ($scope; $ver) in $([int]((Get-Date) - $started).TotalMilliseconds) ms"
