@@ -1,6 +1,6 @@
-// Job isolation (.gitea/actions/README.md, "Job isolation"; ADR 0025): conformance/ci/job-isolation.sh with a fake HOME, fake
-// runner folders and a fake clock (never the real CI home or runner), and the contract that every host job takes a slot and
-// that no CI file reaches a CI-home folder except through the script.
+// Job isolation (.gitea/actions/README.md, "Job isolation"; ADR 0025): `paddock-dev ci isolation` with a fake HOME, fake runner folders
+// and a fake clock (never the real CI home or runner), and the contract that every host job takes a slot and that no CI file reaches a
+// CI-home folder except through the tool. The shell script job-isolation.sh is gone (670, part 11): these cases ran against both.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -9,25 +9,21 @@ import { test } from 'node:test';
 import { parseJobs, parseSteps } from '../src/util/workflows.mjs';
 import { makeTempDir, PADDOCK } from './helpers.mjs';
 
-const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'job-isolation.sh');
 const TABLE = join(PADDOCK, 'conformance', 'ci', 'kept-folders.txt');
 const read = (p) => readFileSync(p, 'utf8');
 
 /**
- * The implementation under test. By default the shell script. With ISOLATION_CMD=<path of the paddock-dev binary> every case runs
- * against `paddock-dev ci isolation` instead (the Rust port, RT-1 of docs/plans/rust-tooling-2026-11-10.md, on origin/docs/rust-tooling-plan until it lands): the same cases, the
- * same fakes, the same assertions on exit codes, standard output and standard error. The cases that read the script's text
- * (bash-5 pitfalls, "no shell lock") are about the shell and run only when it is the implementation.
+ * The implementation under test: the paddock-dev binary named by ISOLATION_CMD, which `tools/paddock-dev/tests/it/conformance_js_cases.rs`
+ * sets to the one it was built with. Without it the cases that run the tool are skipped and said so (ER-33: not measured, never a pass).
  */
 const ISOLATION_CMD = process.env.ISOLATION_CMD || '';
-const RUST = ISOLATION_CMD !== '';
-/** Runs the implementation under test: `[args]` -> the finished process (stdout, stderr and status as text). */
+const NOT_MEASURED = ISOLATION_CMD ? false : 'NOT MEASURED: set ISOLATION_CMD to the paddock-dev binary (the Rust test conformance_js_cases does)';
+/** Runs the tool: `[args]` -> the finished process (stdout, stderr and status as text). */
 function isolation(args, env, tables = join(PADDOCK, 'conformance', 'ci')) {
-  if (RUST) return spawnSync(ISOLATION_CMD, ['ci', 'isolation', ...args], { env: { ...env, PADDOCK_CI_TABLES: tables }, encoding: 'utf8' });
-  return spawnSync('bash', [SCRIPT, ...args], { env, encoding: 'utf8' });
+  return spawnSync(ISOLATION_CMD, ['ci', 'isolation', ...args], { env: { ...env, PADDOCK_CI_TABLES: tables }, encoding: 'utf8' });
 }
 /** The command line `idle-run` is given to run for a sweep of a slot (what the fake dev logs after `--`). */
-const SWEEP_CMD = RUST ? '\\S+paddock-dev ci isolation sweep-slot' : 'bash \\S+job-isolation\\.sh sweep-slot';
+const SWEEP_CMD = '\\S+paddock-dev ci isolation sweep-slot';
 
 /**
  * A stand-in for `./dev ci slot` (paddock-dev), for these sequential tests of the shell wiring: a slot is a folder made with
@@ -111,7 +107,7 @@ function host() {
   return { root, ci: join(root, 'home', '.paddock-ci'), job, log: () => read(log) };
 }
 
-test('two jobs on one host get different slots from the OS-lock holder, and each points its temp folders at the runner\'s own folder for it', () => {
+test('two jobs on one host get different slots from the OS-lock holder, and each points its temp folders at the runner\'s own folder for it', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('aaaaaaaaaaaaaaaa');
   const b = h.job('bbbbbbbbbbbbbbbb');
@@ -141,7 +137,7 @@ test('two jobs on one host get different slots from the OS-lock holder, and each
   assert.ok(existsSync(b.exported().PADDOCK_SOCKET_BASE), 'and only its own');
 });
 
-test('slot affinity: the kind of job (workflow, job, OS) is passed to the holder as its key, and a job with no workflow name passes none', () => {
+test('slot affinity: the kind of job (workflow, job, OS) is passed to the holder as its key, and a job with no workflow name passes none', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('aaaaaaaaaaaaaaaa', { GITHUB_WORKFLOW: 'CI' });
   assert.equal(a.exec(['acquire']).status, 0);
@@ -151,7 +147,7 @@ test('slot affinity: the kind of job (workflow, job, OS) is passed to the holder
   assert.match(h.log(), new RegExp(`^ci slot acquire --max 4 --owner ${b.temp} --root ${h.ci}$`, 'm'), 'no GITHUB_WORKFLOW: no key');
 });
 
-test('the slot count follows PADDOCK_CI_SLOTS (the pool maximum); a full house waits, then fails and names the holders', () => {
+test('the slot count follows PADDOCK_CI_SLOTS (the pool maximum); a full house waits, then fails and names the holders', { skip: NOT_MEASURED }, () => {
   const h = host();
   const jobs = ['1', '2', '3', '4'].map((n) => h.job(n.repeat(16), { PADDOCK_CI_SLOTS: '3' }));
   for (const j of jobs.slice(0, 3)) assert.equal(j.exec(['acquire']).status, 0);
@@ -166,14 +162,10 @@ test('the slot count follows PADDOCK_CI_SLOTS (the pool maximum); a full house w
   assert.equal(jobs[3].exported().PADDOCK_CI_SLOT, 's2', 'the lowest free slot: its kept folders are the warmest');
   const bad = h.job('5'.repeat(16), { PADDOCK_CI_SLOTS: 'many' }).exec(['acquire']);
   assert.notEqual(bad.status, 0);
-  if (!RUST) {
-    assert.match(read(SCRIPT), /PADDOCK_CI_SLOT=.*\n(?:.*\n)*?.*PADDOCK_CI_SLOT_TOKEN=/, 'the token goes to the later steps');
-    assert.doesNotMatch(read(SCRIPT), /stale\(|\.stale-|PADDOCK_SLOT_MAX_AGE_MIN|mkdir "\$lock"/, 'no shell lock and no reclaim: the kernel frees a dead holder\'s lock');
-  }
   assert.match(read(join(h.root, 'work', '1'.repeat(16), 'github-env')), /^PADDOCK_CI_SLOT=s1\nPADDOCK_CI_SLOT_TOKEN=t1\d+$/m, 'the slot and its token go to the later steps');
 });
 
-test('a job that ends without its release frees its slot (the holder ends with the job folder); a release whose holder died fails loudly', () => {
+test('a job that ends without its release frees its slot (the holder ends with the job folder); a release whose holder died fails loudly', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16), { PADDOCK_CI_SLOTS: '1' });
   assert.equal(a.exec(['acquire']).status, 0);
@@ -194,7 +186,7 @@ test('a job that ends without its release frees its slot (the holder ends with t
 // server was stopped (sccache-stats) and its temp folder removed (job-tmpdir.sh remove), so ./dev's cargo build of paddock-dev
 // failed ("No such file or directory ... gitea-runner/tmp/<job>/sccache...") and the release reported "the holder of s2
 // ended before the job did", which was not what happened.
-test('paddock-dev runs without the job\'s compiler wrapper, so a release never builds it through a stopped sccache', () => {
+test('paddock-dev runs without the job\'s compiler wrapper, so a release never builds it through a stopped sccache', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16), { FAKE_DEV_BUILD_FAILS_WITH_WRAPPER: '1' });
   assert.equal(a.exec(['acquire']).status, 0);
@@ -205,7 +197,7 @@ test('paddock-dev runs without the job\'s compiler wrapper, so a release never b
   assert.match(r.stderr, /job-isolation: released s1/);
 });
 
-test('a release that cannot ask paddock-dev says so, and never blames a holder it could not see', () => {
+test('a release that cannot ask paddock-dev says so, and never blames a holder it could not see', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   assert.equal(a.exec(['acquire']).status, 0);
@@ -216,7 +208,7 @@ test('a release that cannot ask paddock-dev says so, and never blames a holder i
   assert.match(r.stderr, /could not build paddock-dev/, 'paddock-dev\'s own message is in the log');
 });
 
-test('release frees only the job\'s own slot; a job without one, or in a Linux container, does nothing', () => {
+test('release frees only the job\'s own slot; a job without one, or in a Linux container, does nothing', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   a.exec(['acquire']);
@@ -236,7 +228,7 @@ test('release frees only the job\'s own slot; a job without one, or in a Linux c
   assert.match(a.exec(['status']).stdout, /s1 free/);
 });
 
-test('path: every kind of kept-folders.txt resolves; an unknown kind, a missing or bad name and a host job without a slot fail', () => {
+test('path: every kind of kept-folders.txt resolves; an unknown kind, a missing or bad name and a host job without a slot fail', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   a.exec(['acquire']);
@@ -258,7 +250,7 @@ test('path: every kind of kept-folders.txt resolves; an unknown kind, a missing 
   assert.match(none.stderr, /holds no slot/);
 });
 
-test('path target: the kept build folder carries cargo\'s CACHEDIR.TAG; a good tag is kept, a partial one is repaired, other kinds get none (ADR 0107 D1)', () => {
+test('path target: the kept build folder carries cargo\'s CACHEDIR.TAG; a good tag is kept, a partial one is repaired, other kinds get none (ADR 0107 D1)', { skip: NOT_MEASURED }, () => {
   const SIG = 'Signature: 8a477f597d28d172789f06886806bc55';
   const CONTENT = `${SIG}\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n`;
   const h = host();
@@ -280,7 +272,7 @@ test('path target: the kept build folder carries cargo\'s CACHEDIR.TAG; a good t
   assert.ok(!existsSync(join(src, 'CACHEDIR.TAG')), 'only a target folder is tagged');
 });
 
-test('the CI home follows PADDOCK_CI_HOME (ci-home.sh), and a missing relocated home stops the job instead of filling the internal disk', () => {
+test('the CI home follows PADDOCK_CI_HOME (ci-home.sh), and a missing relocated home stops the job instead of filling the internal disk', { skip: NOT_MEASURED }, () => {
   const h = host();
   const disk = join(h.root, 'disk');
   mkdirSync(disk);
@@ -293,7 +285,7 @@ test('the CI home follows PADDOCK_CI_HOME (ci-home.sh), and a missing relocated 
   assert.ok(!existsSync(join(h.root, 'unmounted')));
 });
 
-test('owns, port and pattern scope to the job\'s own slot and folders', () => {
+test('owns, port and pattern scope to the job\'s own slot and folders', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   a.exec(['acquire']);
@@ -315,7 +307,7 @@ test('owns, port and pattern scope to the job\'s own slot and folders', () => {
   assert.notEqual(a.later(['pattern', 'gitea-runner']).status, 0, 'a pattern that names no folder of the job is refused');
 });
 
-test('{slot} in a process pattern ends it, right after a kept folder\'s name, and never matches a longer slot number', () => {
+test('{slot} in a process pattern ends it, right after a kept folder\'s name, and never matches a longer slot number', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   a.exec(['acquire']);
@@ -330,7 +322,7 @@ test('{slot} in a process pattern ends it, right after a kept folder\'s name, an
   }
 });
 
-test('disk: the first s1 job takes over a kept folder of the old layout; idle slots above PADDOCK_CI_KEEP_SLOTS are swept, a held one never', () => {
+test('disk: the first s1 job takes over a kept folder of the old layout; idle slots above PADDOCK_CI_KEEP_SLOTS are swept, a held one never', { skip: NOT_MEASURED }, () => {
   const h = host();
   mkdirSync(join(h.ci, 'target-x-app', 'debug'), { recursive: true });
   writeFileSync(join(h.ci, 'target-x-app', 'debug', 'warm'), '');
@@ -373,7 +365,7 @@ test('disk: the first s1 job takes over a kept folder of the old layout; idle sl
   assert.match(bare.stderr, /only under `dev ci slot idle-run`/);
 });
 
-test('disk: kept folders no job used for PADDOCK_CI_ORPHAN_DAYS (folders no workflow names any more) go when their slot is idle; used ones stay', () => {
+test('disk: kept folders no job used for PADDOCK_CI_ORPHAN_DAYS (folders no workflow names any more) go when their slot is idle; used ones stay', { skip: NOT_MEASURED }, () => {
   const h = host();
   const daysAgo = (dir, days) => { mkdirSync(dir, { recursive: true }); const t = Date.now() / 1000 - days * 86400; utimesSync(dir, t, t); };
   daysAgo(join(h.ci, 'target-renamed-job-s1'), 20);
@@ -393,7 +385,7 @@ test('disk: kept folders no job used for PADDOCK_CI_ORPHAN_DAYS (folders no work
   assert.ok(existsSync(join(h.ci, 'tools')), 'shared stores are not swept');
 });
 
-test('disk: below the free-disk floor acquire removes idle slots\' kept folders, highest first, never a held slot\'s; still below, it fails and frees its slot', () => {
+test('disk: below the free-disk floor acquire removes idle slots\' kept folders, highest first, never a held slot\'s; still below, it fails and frees its slot', { skip: NOT_MEASURED }, () => {
   const h = host();
   // A df whose free space is 10 GB while target-big-s4 exists, 100 GB after (or always 10 GB with FAKE_FULL).
   const df = join(h.root, 'df');
@@ -420,7 +412,7 @@ test('disk: below the free-disk floor acquire removes idle slots\' kept folders,
   assert.match(a.exec(['status']).stdout, /s4 free/, 'the failed job gave its slot back');
 });
 
-test('disk: the floor comes from PADDOCK_CI_MIN_FREE_GB (default 30 GB) and acquire refuses below it, on a faked disk', () => {
+test('disk: the floor comes from PADDOCK_CI_MIN_FREE_GB (default 30 GB) and acquire refuses below it, on a faked disk', { skip: NOT_MEASURED }, () => {
   const h = host();
   // A disk that always has 20 GB free, nothing to sweep: the floor alone decides.
   const df = join(h.root, 'df-20');
@@ -437,7 +429,7 @@ test('disk: the floor comes from PADDOCK_CI_MIN_FREE_GB (default 30 GB) and acqu
   assert.equal(run('d', '0').status, 0);
 });
 
-test('disk check: acquire runs it on the CI home and the workspace; a refusal fails the job and frees its slot; a tool that cannot run it only warns', () => {
+test('disk check: acquire runs it on the CI home and the workspace; a refusal fails the job and frees its slot; a tool that cannot run it only warns', { skip: NOT_MEASURED }, () => {
   const h = host();
   const ws = join(h.root, 'workspace');
   mkdirSync(ws);
@@ -445,24 +437,17 @@ test('disk check: acquire runs it on the CI home and the workspace; a refusal fa
   const df = join(h.root, 'df-20gib');
   writeFileSync(df, '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "disk 1 1 $((20 * 1048576)) 1% /"\n');
   chmodSync(df, 0o755);
-  const refuse = RUST ? { PADDOCK_DF: df, PADDOCK_DISK_REFUSE_GIB: '50', PADDOCK_DISK_WARN_GIB: '200', GITHUB_WORKSPACE: ws } : { FAKE_DISK_CHECK: '1', GITHUB_WORKSPACE: ws };
+  const refuse = { PADDOCK_DF: df, PADDOCK_DISK_REFUSE_GIB: '50', PADDOCK_DISK_WARN_GIB: '200', GITHUB_WORKSPACE: ws };
   const a = h.job('a'.repeat(16), refuse);
   const r = a.exec(['acquire']);
   assert.notEqual(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stderr, /::error::disk:/);
   assert.match(a.exec(['status']).stdout, /s1 free/, 'the refused job gave its slot back');
-  if (!RUST) {
-    assert.match(h.log(), /disk check --path \S+ --path \S*workspace/, 'both disks are asked');
-    const w = h.job('b'.repeat(16), { FAKE_DISK_CHECK: '2' });
-    const rw = w.exec(['acquire']);
-    assert.equal(rw.status, 0, rw.stderr);
-    assert.match(rw.stderr, /::warning::job-isolation: \.\/dev disk check did not run \(exit 2\)/);
-  }
   const ok = h.job('c'.repeat(16), { GITHUB_WORKSPACE: ws }).exec(['acquire']);
   assert.equal(ok.status, 0, ok.stderr);
 });
 
-test('acquire sweeps the socket folders of jobs that were killed before their release (under the fake host, never /tmp)', () => {
+test('acquire sweeps the socket folders of jobs that were killed before their release (under the fake host, never /tmp)', { skip: NOT_MEASURED }, () => {
   const h = host();
   const dead = join(h.root, 'sockets', 'pd-killedjb');
   mkdirSync(dead, { mode: 0o700 });
@@ -473,11 +458,9 @@ test('acquire sweeps the socket folders of jobs that were killed before their re
   assert.ok(existsSync(a.exported().PADDOCK_SOCKET_BASE), 'this job\'s own is made');
 });
 
-test('the declared port blocks never overlap each other, for every slot up to the default PADDOCK_CI_SLOTS', () => {
-  // The default number of slots: from the shell script's text, and for the Rust port from `slots` itself (no PADDOCK_CI_SLOTS set).
-  const slots = RUST
-    ? Number(isolation(['slots'], { PATH: '/usr/bin:/bin' }).stdout.trim())
-    : Number(/PADDOCK_CI_SLOTS:-(\d+)/.exec(read(SCRIPT))[1]);
+test('the declared port blocks never overlap each other, for every slot up to the default PADDOCK_CI_SLOTS', { skip: NOT_MEASURED }, () => {
+  // The default number of slots: from `slots` itself (no PADDOCK_CI_SLOTS set).
+  const slots = Number(isolation(['slots'], { PATH: '/usr/bin:/bin' }).stdout.trim());
   const blocks = read(join(PADDOCK, 'conformance', 'ci', 'ports.txt')).split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => l.trim().split(/\s+/));
   const used = new Map();
   const take = (port, who) => {
@@ -493,7 +476,7 @@ test('the declared port blocks never overlap each other, for every slot up to th
 // ---- The contract over every workflow: a host job takes a slot before any kept folder and gives it back last. ----
 
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
-const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup|prune-build-folder)\b|(?:job-isolation\.sh|kit\.sh isolation) path/;
+const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup|prune-build-folder)\b|dev ci isolation path/;
 const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
 
 test('every job that may run on a host and uses a kept folder takes a slot first (after Git bash on Windows) and releases it as its last step (the result record apart), always', () => {
@@ -526,7 +509,7 @@ function ciFiles() {
   return listed.stdout.split('\n').filter((f) => f && !f.endsWith('.test.mjs') && !['conformance/ci/ci-home.sh', 'conformance/ci/job-isolation.sh'].includes(f));
 }
 
-test('no workflow, action or CI script builds a path in the CI home except through job-isolation.sh (so isolation cannot be bypassed)', () => {
+test('no workflow, action or CI script builds a path in the CI home except through `./dev ci isolation` (so isolation cannot be bypassed)', () => {
   const found = [];
   for (const f of ciFiles()) {
     for (const l of read(join(PADDOCK, f)).split('\n')) {
@@ -534,29 +517,27 @@ test('no workflow, action or CI script builds a path in the CI home except throu
       if (/\.paddock-ci[\\/]|PADDOCK_CI_HOME|\.debrief-ci|DEBRIEF_CI_HOME|ci-home\.sh/.test(l)) found.push(`${f}: ${l.trim()}`);
     }
   }
-  assert.deepEqual(found, [], 'ask `bash conformance/ci/job-isolation.sh path <kind> [<name>]` (a new kind is one line in kept-folders.txt)');
+  assert.deepEqual(found, [], 'ask `bash dev ci isolation path <kind> [<name>]` (a new kind is one line in kept-folders.txt)');
 });
 
 test('every kind a CI file asks for is in kept-folders.txt, and every kind there is used', () => {
   const kinds = new Set(read(TABLE).split('\n').filter((l) => l.trim() && !l.startsWith('#')).map((l) => l.trim().split(/\s+/)[0]));
   const used = new Set();
   for (const f of ciFiles()) {
-    for (const m of read(join(PADDOCK, f)).matchAll(/(?:job-isolation\.sh|kit\.sh)"? (?:isolation )?path ([a-z-]+)/g)) used.add(m[1]);
-    for (const m of read(join(PADDOCK, f)).matchAll(/"\$(?:iso|isolation)" (?:isolation )?path ([a-z-]+)/g)) used.add(m[1]);
+    for (const m of read(join(PADDOCK, f)).matchAll(/dev"? ci isolation path ([a-z-]+)/g)) used.add(m[1]);
   }
+  // The kinds the tool itself asks for (the build folder, the stable checkout, the caches, the sccache folder, the tools folder) are quoted in
+  // its host steps: a kind that no CI file and no host step names is dead.
+  const own = spawnSync('git', ['ls-files', 'tools/paddock-dev/src/ci_host', 'tools/paddock-dev/src/ci_isolation', 'tools/paddock-dev/src/ci_setup_rust.rs'], { cwd: PADDOCK, encoding: 'utf8' }).stdout
+    .split('\n').filter((f) => f.endsWith('.rs')).map((f) => read(join(PADDOCK, f))).join('\n');
   for (const k of used) assert.ok(kinds.has(k), `${k} is asked for but not declared`);
-  for (const k of kinds) assert.ok(used.has(k), `${k} is declared but nothing uses it`);
+  for (const k of kinds) assert.ok(used.has(k) || own.includes(`"${k}"`), `${k} is declared but nothing uses it`);
 });
 
 // Two bash 5 differences the Mac's bash 3.2 does not show (CI's containers run bash 5.2): patsub_replacement treats a
 // backslash in ${v//p/r}'s replacement as an escape (the separator class [/\\] became [/\]), and command substitutions
 // drop -e unless inherit_errexit is set (a missing CI home became an empty one, paths at the root of the disk).
-test('job-isolation.sh fills patterns as plain text and keeps -e in command substitutions (bash 5)', () => {
-  if (!RUST) {
-    const text = read(SCRIPT);
-    assert.doesNotMatch(text, /\$\{pat\/\/[^}]*\$\(/, 'no ${pat//...} with a computed replacement: use fill');
-    assert.match(text, /^shopt -s inherit_errexit 2>\/dev\/null \|\| true/m);
-  }
+test('`ci isolation` fills patterns as plain text and a missing CI home stops the job instead of printing a path (the shell\'s bash 5 pitfalls)', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   a.exec(['acquire']);
@@ -570,7 +551,7 @@ test('job-isolation.sh fills patterns as plain text and keeps -e in command subs
 // CI run 6731: stable-workspace took `path src` with 2>&1, so the migration's message became part of the path ("invalid
 // format", "cannot change to 'job-isolation: moved ...'"). A value command prints exactly its value on stdout; every message
 // goes to stderr, and no CI file folds stderr into a captured value.
-test('value commands print only their value on stdout (messages go to stderr), and no caller captures 2>&1', () => {
+test('value commands print only their value on stdout (messages go to stderr), and no caller captures 2>&1', { skip: NOT_MEASURED }, () => {
   const h = host();
   mkdirSync(join(h.ci, 'src', 'x-app-macOS'), { recursive: true });
   const a = h.job('a'.repeat(16));
@@ -590,14 +571,14 @@ test('value commands print only their value on stdout (messages go to stderr), a
   assert.match(swept.stderr, /job-isolation: removed target-x-app-s7 \(slot s7 is above the 4 kept slots\)/);
   const found = [];
   for (const f of spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml', '.gitea/actions/*/action.y*ml', 'conformance/ci/*.sh', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) {
-    for (const l of read(join(PADDOCK, f)).split('\n')) if (/\$\([^)]*(?:job-isolation|kit)\.sh[^)]*2>&1/.test(l)) found.push(`${f}: ${l.trim()}`);
+    for (const l of read(join(PADDOCK, f)).split('\n')) if (/\$\([^)]*dev ci isolation[^)]*2>&1/.test(l)) found.push(`${f}: ${l.trim()}`);
   }
   assert.deepEqual(found, [], 'never fold the script\'s stderr into a captured value');
 });
 
 // Review P2-3: the slot holder's command line names the job's temp folder (--owner) and the CI home (--root); a clean-up
 // pattern that matches it would end the holder and free the slot in the middle of the job.
-test('a process pattern that would match the slot holder is refused; the job\'s own test processes still match', () => {
+test('a process pattern that would match the slot holder is refused; the job\'s own test processes still match', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('a'.repeat(16));
   a.exec(['acquire']);
@@ -615,7 +596,7 @@ test('a process pattern that would match the slot holder is refused; the job\'s 
 });
 
 // Review P2-2: a sweep with nothing due never takes a slot's lock, so a new job is never pushed to a colder slot by it.
-test('the sweep locks a slot only when something of it is due', () => {
+test('the sweep locks a slot only when something of it is due', { skip: NOT_MEASURED }, () => {
   const h = host();
   mkdirSync(join(h.ci, 'target-fresh-s2'), { recursive: true });
   mkdirSync(join(h.ci, 'target-fresh-s3'), { recursive: true });
@@ -630,18 +611,18 @@ test('the sweep locks a slot only when something of it is due', () => {
   assert.ok(!existsSync(join(h.ci, 'target-fresh-s3')) && existsSync(join(h.ci, 'target-fresh-s2')));
 });
 
-test('the tables read the same with Windows line ends (a checkout there turns kept-folders.txt and ports.txt into CRLF)', () => {
+test('the tables read the same with Windows line ends (a checkout there turns kept-folders.txt and ports.txt into CRLF)', { skip: NOT_MEASURED }, () => {
   const dir = makeTempDir('paddock-crlf-');
   try {
     const ci = join(dir, 'ci');
     mkdirSync(ci);
     for (const f of ['job-isolation.sh', 'ci-home.sh', 'job-tmpdir.sh', 'kept-folders.txt', 'ports.txt']) {
-      if (RUST && f.endsWith('.sh')) continue;
+      if (f.endsWith('.sh')) continue;
       const p = join(PADDOCK, 'conformance', 'ci', f);
       if (existsSync(p)) writeFileSync(join(ci, f), f.endsWith('.txt') ? read(p).replace(/\r?\n/g, '\r\n') : read(p));
     }
     const env = { PATH: '/usr/bin:/bin', HOME: dir, RUNNER_OS: 'Windows', PADDOCK_CI_SLOT: 's1' };
-    const run = (...args) => (RUST ? isolation(args, env, ci) : spawnSync('bash', [join(ci, 'job-isolation.sh'), ...args], { env, encoding: 'utf8' }));
+    const run = (...args) => isolation(args, env, ci);
     const p = run('pattern', '[/\\\\]test-browser-spotter-{slot}');
     assert.equal(p.status, 0, `a {slot} pattern is refused with CRLF tables: ${p.stderr}`);
     assert.match(p.stdout, /test-browser-spotter-s1/);
@@ -652,7 +633,7 @@ test('the tables read the same with Windows line ends (a checkout there turns ke
   }
 });
 
-test('acquire pins the tool the job started with, so release never rebuilds it (the job\'s own .cargo/ci.toml changes the wrapper\'s hash)', () => {
+test('acquire pins the tool the job started with, so release never rebuilds it (the job\'s own .cargo/ci.toml changes the wrapper\'s hash)', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('c'.repeat(16));
   const r = a.exec(['acquire']);
@@ -661,7 +642,7 @@ test('acquire pins the tool the job started with, so release never rebuilds it (
   assert.match(h.log(), /--print-binary/);
 });
 
-test('acquire says so, naming the fallback, when the tool cannot be pinned (a build of uncommitted inputs)', () => {
+test('acquire says so, naming the fallback, when the tool cannot be pinned (a build of uncommitted inputs)', { skip: NOT_MEASURED }, () => {
   const h = host();
   const a = h.job('d'.repeat(16), { FAKE_DEV_NO_PIN: '1' });
   const r = a.exec(['acquire']);
@@ -670,28 +651,17 @@ test('acquire says so, naming the fallback, when the tool cannot be pinned (a bu
   assert.equal(a.exported().PADDOCK_DEV, undefined, 'nothing pinned');
 });
 
-// Wiring of the Rust path (RT-1; docs/adr/amendments/0025-2026-11-10-rt1-source-key.md): once the job-isolation action runs
-// `ci isolation`, its release step must run the tool `acquire` pinned ("$PADDOCK_DEV"), and a build of the tool must land under the CI
-// home (PADDOCK_DEV_HOME and PADDOCK_DEV_TARGET_DIR, taken from the shared `tools` folder), never inside a job folder.
-const wiringProblems = (text) => {
-  if (!/ci isolation/.test(text)) return []; // not switched yet: nothing to check
-  const found = [];
-  if (!/"\$PADDOCK_DEV" ci isolation release/.test(text) && !/"\$PADDOCK_DEV" ci isolation "\$MODE"/.test(text)) found.push('the release step does not run "$PADDOCK_DEV" ci isolation release');
-  for (const v of ['PADDOCK_DEV_HOME', 'PADDOCK_DEV_TARGET_DIR']) if (!new RegExp(`${v}=.*isolation path tools|${v}=.*\\$tools`).test(text)) found.push(`${v} is not under the CI home (the tools folder)`);
-  return found;
-};
-
-test('the job-isolation action, once it runs the Rust path, releases with the pinned tool and builds it under the CI home (with a positive control)', () => {
-  // The action runs conformance/ci/kit.sh, which runs the Rust path (acquire, release, the tools folder) off the release path.
+// Wiring (docs/adr/amendments/0025-2026-11-10-rt1-source-key.md): the job-isolation action runs `./dev ci isolation` itself, which the
+// dev script starts (the pinned tool for a release, the tool of the CI home's `tools` folder for an acquire), so a build of the tool lands
+// under the CI home and never inside a job folder. The pieces are the dev script's, tested in tools/paddock-dev/tests/it/wrapper.rs.
+test('the job-isolation action runs the tool through the dev script, and the dev script keeps the tool under the CI home and pins it for the release', () => {
   const action = read(join(PADDOCK, '.gitea', 'actions', 'job-isolation', 'action.yml'));
-  assert.match(action, /conformance\/ci\/kit\.sh" isolation "\$MODE"/, 'the action runs the kit shim');
-  const kit = read(join(PADDOCK, 'conformance', 'ci', 'kit.sh'));
-  assert.match(kit, /ci isolation/, 'the shim runs the Rust path (else the wiring check below would pass on nothing)');
-  assert.deepEqual(wiringProblems(kit), [], 'the shim is wired as the amendment addendum says');
-  // Positive controls: a switched action without the pieces is caught, a complete one passes.
-  assert.equal(wiringProblems('run: ./dev ci isolation "$MODE"').length, 3);
-  assert.equal(wiringProblems('run: |\n  tools="$(./dev ci isolation path tools)"\n  PADDOCK_DEV_HOME="$tools/paddock-dev" PADDOCK_DEV_TARGET_DIR="$tools/target" "$PADDOCK_DEV" ci isolation release').length, 0);
-  assert.deepEqual(wiringProblems('run: bash conformance/ci/job-isolation.sh "$MODE"'), [], 'the shell path is not checked');
+  assert.match(action, /\.\.\/dev" ci isolation "\$MODE"/, 'the action runs ./dev ci isolation');
+  assert.doesNotMatch(action, /kit\.sh|job-isolation\.sh/, 'no shell shim between the action and the tool');
+  const dev = read(join(PADDOCK, 'dev'));
+  assert.match(dev, /PADDOCK_DEV_HOME=\$_ci\/tools\/paddock-dev/, 'the tool is kept under the CI home');
+  assert.match(dev, /PADDOCK_DEV_TARGET_DIR=\$_ci\/tools\/paddock-dev-target/, 'and so is its build folder');
+  assert.match(dev, /exec "\$PADDOCK_DEV" "\$@"/, 'a step started after acquire runs the tool acquire pinned');
 });
 
 // The macOS volume access check of `acquire` (user decision 419): the Mac runner lost its access to the external work volume mid-job
@@ -725,7 +695,7 @@ function volumeMachine(runnerOs = 'macOS') {
 
 const errors = (r) => (r.stdout + r.stderr).split('\n').filter((l) => l.startsWith('::error::'));
 
-test('macOS: an unreadable work folder fails acquire at once with one ::error:: naming the cause, the folder and the next step', { skip: ROOT }, () => {
+test('macOS: an unreadable work folder fails acquire at once with one ::error:: naming the cause, the folder and the next step', { skip: ROOT || NOT_MEASURED }, () => {
   const m = volumeMachine();
   const work = join(m.root, 'work');
   chmodSync(work, 0o000);
@@ -743,7 +713,7 @@ test('macOS: an unreadable work folder fails acquire at once with one ::error:: 
   }
 });
 
-test('macOS: a CI home that can be read but not written fails the same way', { skip: ROOT }, () => {
+test('macOS: a CI home that can be read but not written fails the same way', { skip: ROOT || NOT_MEASURED }, () => {
   const m = volumeMachine();
   const home = join(m.root, 'cihome');
   chmodSync(home, 0o555);
@@ -756,7 +726,7 @@ test('macOS: a CI home that can be read but not written fails the same way', { s
   }
 });
 
-test('positive control: the same unreadable folder on another OS is not checked, and a readable macOS job leaves no probe file', { skip: ROOT }, () => {
+test('positive control: the same unreadable folder on another OS is not checked, and a readable macOS job leaves no probe file', { skip: ROOT || NOT_MEASURED }, () => {
   const linux = volumeMachine('Windows');
   chmodSync(join(linux.root, 'work'), 0o000);
   try {

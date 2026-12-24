@@ -1,21 +1,14 @@
-//! The CI kit's `conformance/ci/job-isolation.sh` against this real binary (ADR 0025): acquire, a kept folder, release and the
+//! `paddock-dev ci isolation` as the real binary a host job runs (ADR 0025; the shell script `job-isolation.sh` it once ran under is gone, 670): acquire, a kept folder, release and the
 //! disk sweep, with a fake HOME (the CI home is its `.paddock-ci`) and a fake runner job folder, all under a scratch folder
-//! (rule 7: never the machine's CI home). Unix only: the script runs under Git bash on Windows, where the CI host jobs
-//! themselves exercise it on every run.
-// windows-twin: none: it runs the shell script, which the Windows host jobs exercise under Git bash on every run
+//! (rule 7: never the machine's CI home). Unix only: the Windows host jobs exercise the step on every run.
+// windows-twin: none: the Windows host jobs exercise the step on every run
 #![cfg(unix)]
 #![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_slots::{FsLocks, SlotId, SlotLocks};
-use paddock_testkit::TestCommand;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-
-fn script() -> PathBuf {
-    crate::full_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/ci/job-isolation.sh")
-}
 
 struct Job {
     home: PathBuf,
@@ -48,16 +41,15 @@ impl Job {
             .collect()
     }
 
-    /// Runs the script as a host job's step: the slots of a CI home of its own, the real paddock-dev, nothing inherited.
+    /// Runs the command as a host job's step: the slots of a CI home of its own, the real paddock-dev, nothing inherited.
     fn run(&self, args: &[&str], later: bool) -> Output {
-        let mut cmd = TestCommand::new("bash");
-        cmd.arg(script())
+        let mut cmd = crate::dev_bin::command();
+        cmd.args(["ci", "isolation"])
             .args(args)
             .env("HOME", &self.home)
             .env("RUNNER_OS", "macOS")
             .env("RUNNER_TEMP", &self.temp)
             .env("GITHUB_ENV", &self.env_file)
-            .env("PADDOCK_DEV", crate::dev_bin::PATH)
             .env("PADDOCK_CI_SLOTS", "3")
             .env("PADDOCK_CI_KEEP_SLOTS", "1")
             .env("PADDOCK_CI_MIN_FREE_GB", "0")
@@ -77,7 +69,7 @@ fn is_free(ci: &Path, n: u32) -> bool {
 }
 
 #[test]
-fn job_isolation_sh_acquires_uses_releases_and_sweeps_with_the_real_binary() {
+fn isolation_acquires_uses_releases_and_sweeps_with_the_real_binary() {
     let d = tempfile::tempdir().unwrap();
     // The CI home is resolved (ci-home.sh), so the scratch root must be too (macOS: /var is /private/var).
     let job = Job::new(&paddock_env::winpath::real(d.path()).unwrap());
