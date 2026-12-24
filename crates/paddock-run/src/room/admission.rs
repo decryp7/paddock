@@ -401,6 +401,34 @@ mod tests {
         assert_eq!(room.unwrap().late, Some(Why::Memory(64 * 1024)));
     }
 
+    /// The time of a step begins when its wait is over: a wait of 10 minutes is none of the 3 seconds that a command ran.
+    #[test]
+    fn a_step_begins_after_its_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        let load = Arc::new(crate::machine::FakeLoad::new(1.0));
+        load.set_idle(Some(0.0));
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(|_: &str| {}));
+        let words = ["cargo", "build"].map(String::from);
+        let asks = Asks {
+            words: &words,
+            ..Asks::default()
+        };
+        // It waits, and is let go by its stop at the third question.
+        let asked = Mutex::new(Vec::new());
+        let stopped = || {
+            let mut asked = asked.lock().unwrap();
+            asked.push(Instant::now());
+            asked.len() > 2
+        };
+        let step = Admission::of(Some(&h), &asks, &stopped);
+        assert!(step.has_looked(), "the control: it waited");
+        assert!(step.over >= *asked.lock().unwrap().last().unwrap());
+    }
+
     /// One that is stopped, or fails, leaves the look to the next.
     #[test]
     fn a_look_without_an_answer_is_taken_over() {
