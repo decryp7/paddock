@@ -1,0 +1,16 @@
+name: git-private
+description: "A private copy of the installed Git for this job, first on PATH before the job's first bash (Windows only; nothing on other systems). Git's bash keeps one /tmp for all jobs of a machine, built by the first and lost when that job's folder is deleted (nightly 11848); a copy has its own. `scope: kept` shares one copy of the runner between jobs; `scope: job` makes a fresh one in the job's own folder (release and signing jobs, ADR 0085). The logic is git-private.ps1 beside this file, read as text and run inline because the runner's execution policy refuses script files, and because nothing of ours (not even ./dev) can be assumed before the first bash."
+inputs:
+  scope:
+    description: "kept (shared by the jobs of the runner) or job (a fresh copy in the job's own folder)."
+    default: kept
+runs:
+  using: composite
+  steps:
+    - name: Git bash on PATH (Windows)
+      if: runner.os == 'Windows'
+      shell: cmd
+      env:
+        PADDOCK_GIT_SCOPE: ${{ inputs.scope }}
+        GIT_PRIVATE_PS: ${{ github.action_path }}\git-private.ps1
+      run: powershell -NoProfile -Command "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"
