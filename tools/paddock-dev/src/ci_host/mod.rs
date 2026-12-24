@@ -151,11 +151,7 @@ impl Step<'_> {
     }
 }
 
-/// Appends `line` and a newline to the file at `path`, creating it.
-pub fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path)?;
-    writeln!(f, "{line}")
-}
+pub use paddock_env::append_line;
 
 /// `dev ci isolation <args>` in process: its standard output without the last newline, or its error text.
 pub fn isolation(env: &HashMap<String, String>, windows: bool, args: &[&str]) -> Result<String, String> {

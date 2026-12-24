@@ -1416,14 +1416,8 @@ impl Exec for RealExec {
             line = format!("{line}; {cut}");
         }
         eprintln!("{line}");
-        {
-            use std::io::Write;
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.logs.join("phases.log"))
-                .and_then(|mut f| writeln!(f, "{line}"));
-        }
+        // The rows of one push run side by side and share the file.
+        let _ = paddock_env::append_line(&self.logs.join("phases.log"), &line);
         let text = crate::ci_tool::read_tail(&log, crate::ci_tool::FILE_TAIL_BYTES);
         let last = tail(
             &if gate.progress == Progress::CargoJson {

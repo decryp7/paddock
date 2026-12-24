@@ -6,7 +6,6 @@ use crate::log::{Field, Logger};
 use crate::mask::Secrets;
 use crate::safe::Safe;
 use crate::timefmt::{day_text, rfc3339_micros};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -72,12 +71,8 @@ impl RunLogSink {
         let dir = self.runs.join(AGENT);
         std::fs::create_dir_all(&dir)?;
         let file = dir.join(format!("{}.log", day_text(self.clock.now_secs())));
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file)?;
-        // One write for the line and its end: the commands of many callers share the day's file.
-        f.write_all(format!("{line}\n").as_bytes())
+        // The commands of many callers share the day's file.
+        paddock_env::append_line(&file, line)
     }
 }
 

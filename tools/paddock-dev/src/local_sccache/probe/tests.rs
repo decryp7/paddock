@@ -1075,3 +1075,30 @@ fn the_limits_come_from_the_measurements_and_keep_their_order() {
     let l = Limits::real();
     assert!(l.stats < l.probe && l.probe >= Duration::from_secs(20));
 }
+
+/// Every process of the machine that probes the compile cache writes into the same `events.jsonl`: each event stays one line.
+#[test]
+fn events_written_at_the_same_time_keep_their_own_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = std::sync::Barrier::new(4);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                go.wait();
+                for n in 0..300 {
+                    event(
+                        dir.path(),
+                        "probe",
+                        serde_json::json!({ "n": n, "why": "a few fields make many writes" }),
+                    );
+                }
+            });
+        }
+    });
+    let text = std::fs::read_to_string(dir.path().join("events.jsonl")).unwrap();
+    let broken = text
+        .lines()
+        .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_err())
+        .count();
+    assert_eq!((broken, text.lines().count()), (0, 1200));
+}
