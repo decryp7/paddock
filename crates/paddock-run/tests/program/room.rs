@@ -178,7 +178,8 @@ fn what_a_step_used_is_known_the_next_time() {
             .iter()
             .any(|(p, text)| {
                 let name = p.file_name().unwrap().to_string_lossy();
-                name.starts_with("programs-") && text.contains("vitest")
+                // The step's own first line names the command too, before any look.
+                name.starts_with("programs-") && text.contains("program.start")
             })
     });
     w.release();
