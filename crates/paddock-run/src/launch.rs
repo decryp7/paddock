@@ -1033,6 +1033,7 @@ impl Watcher {
             passed_ms: ms(passed),
             rows: &rows,
             output: self.printed.bytes(),
+            running: &ProcessId::confirmed_running,
         });
         self.write(said);
     }

@@ -24,6 +24,8 @@ pub(super) struct Look<'a> {
     pub rows: &'a [TreeRow],
     /// The bytes the step has printed so far.
     pub output: u64,
+    /// Of a process the look does not hold: whether it runs all the same. A look can miss one, on a busy machine.
+    pub running: &'a dyn Fn(ProcessId) -> bool,
 }
 
 /// How the step ended, for the programs that were below it.
@@ -257,7 +259,9 @@ impl<'a> Tree<'a> {
         }
         let ended: Vec<ProcessId> = self.known.keys().copied().collect();
         // The youngest first, so that what a program left goes to a parent that is still in the table.
-        for id in ended.into_iter().rev().filter(|id| !here.contains(id)) {
+        let ended = ended.into_iter().rev().filter(|id| !here.contains(id));
+        // One that was only missed is not over: it would be written as ended, and then as started a second time.
+        for id in ended.filter(|id| !(look.running)(*id)) {
             self.leaves(id);
             if id != self.root {
                 let end = (Outcome::NotKnown, Unread::NotOffered);

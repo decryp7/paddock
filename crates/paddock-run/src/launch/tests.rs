@@ -91,12 +91,43 @@ fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<
         passed_ms: 1000,
         rows,
         output,
+        running: &|_| false,
     })
 }
 
 fn good() -> End {
     // clock: data — the duration written into a record
     end_of(None, By::Itself, Duration::from_secs(4))
+}
+
+/// A look that misses a program that runs does not end it, so it is not started a second time.
+#[test]
+fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    look(&mut tree, 1, &both, 0);
+    assert_eq!(started(&look(&mut tree, 2, &both, 0)).len(), 1);
+    let missed = tree.look(&Look {
+        at: 3_000_000,
+        passed_ms: 1000,
+        rows: &both[..1],
+        output: 0,
+        running: &|id| id == kid,
+    });
+    assert_eq!(missed, []);
+    assert_eq!(look(&mut tree, 4, &both, 0), []);
+    // Once it does not run, it ends.
+    let gone = look(&mut tree, 5, &both[..1], 0);
+    assert!(
+        matches!(&gone[..], [said] if matches!(said.event, Event::ProgramEnd(_))),
+        "{gone:?}"
+    );
 }
 
 #[test]
