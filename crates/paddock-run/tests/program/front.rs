@@ -4,7 +4,6 @@
 use crate::procutil::*;
 use paddock_testkit::TestCommand;
 use paddock_testkit::stand_in::{Actions, Installed, StandIn};
-use paddock_testkit::wait::poll_for;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -105,15 +104,23 @@ impl Front {
 /// Not a test of its own.
 #[test]
 fn a_part_of_another_test() {
-    let code = match std::env::var(PART).as_deref() {
-        Ok("waits") => {
+    let part = std::env::var(PART).unwrap_or_default();
+    if !part.is_empty() {
+        std::thread::spawn(|| {
+            std::thread::sleep(LIFETIME);
+            std::process::exit(LEFT_ALONE)
+        });
+    }
+    let code = match part.as_str() {
+        "waits" => {
             let go = PathBuf::from(std::env::var_os("GO").unwrap());
-            poll_for(LIFETIME, || go.exists().then_some(3)).unwrap_or(LEFT_ALONE)
+            wait_until("the test lets it go", || go.exists());
+            3
         }
         #[cfg(windows)]
-        Ok("console") => windows::console(),
+        "console" => windows::console(),
         #[cfg(windows)]
-        Ok("hears") => windows::hears(),
+        "hears" => windows::hears(),
         _ => return,
     };
     std::process::exit(code);
@@ -156,8 +163,8 @@ mod windows {
         static CTRL_C: AtomicBool = AtomicBool::new(false);
         ctrlc::set_handler(|| CTRL_C.store(true, Ordering::SeqCst)).unwrap();
         std::fs::write(std::env::var("READY").unwrap(), "").unwrap();
-        let heard = || CTRL_C.load(Ordering::SeqCst).then_some(HEARD);
-        poll_for(LIFETIME, heard).unwrap_or(LEFT_ALONE)
+        wait_until("the key", || CTRL_C.load(Ordering::SeqCst));
+        HEARD
     }
 
     /// A console with the front in it, where somebody presses Ctrl-C.
