@@ -454,11 +454,3 @@ why = "the roots `./dev disk` tracks and cleans; it creates nothing"
 [[derivation]]
 file = "conformance/ci/dev-tool-cache.sh"
 why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"
-
-[[derivation]]
-file = "conformance/ci/kit.sh"
-why = "points a CI job's `./dev` at the job's own tools folder by exporting PADDOCK_DEV_HOME and PADDOCK_DEV_TARGET_DIR; the folders are made and removed by the job isolation (entries ci-runner-kept and dev-self-build)"
-
-[[derivation]]
-file = "conformance/ci/job-isolation.sh"
-why = "starts `./dev` with the job's own tools folder (PADDOCK_DEV_HOME, PADDOCK_DEV_TARGET_DIR) for the isolation steps; the folder is the job slot's, made and swept by `ci isolation` (entry ci-runner-kept)"

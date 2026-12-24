@@ -897,12 +897,6 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     }
     for (action, from, to, want) in [
         ("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step"),
-        (
-            "setup-rust",
-            "env -u PADDOCK_DEV_TOKEN -u ACTIONS_RUNTIME_TOKEN sccache --start-server",
-            "sccache --start-server",
-            "setup-rust: the compile cache server",
-        ),
     ] {
         let text = std::fs::read_to_string(root().join(format!(".gitea/actions/{action}/action.yml"))).unwrap();
         assert!(text.contains(from), "{action} no longer has {from:?}");

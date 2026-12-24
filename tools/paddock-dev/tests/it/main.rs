@@ -63,6 +63,7 @@ mod ci_step;
 mod ci_step_switch;
 mod cli;
 mod cmd_registry;
+mod conformance_js_cases;
 mod contracts;
 mod coverage_gate;
 mod deny_flags;

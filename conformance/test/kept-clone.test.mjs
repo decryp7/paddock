@@ -1,4 +1,4 @@
-// The kept clone of a host job (conformance/ci/kept-clone.sh, .gitea/actions/kept-clone; ADR 0025, "Kept clones"): one git clone
+// The kept clone of a host job (`paddock-dev ci kept-clone`, .gitea/actions/kept-clone; ADR 0025, "Kept clones"; the shell script kept-clone.sh is gone, 670): one git clone
 // per job slot, brought to the job's exact commit by a fetch, cleaned, left without the paths its profile excludes. And the
 // profile file's contract: nothing a lean job reads is excluded.
 import assert from 'node:assert/strict';
@@ -13,7 +13,10 @@ import { makeTempDir, PADDOCK } from './helpers.mjs';
 const HUNG_FETCH_LIMIT_S = 2;
 
 const read = (p) => readFileSync(p, 'utf8');
-const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
+/** The tool under test: the paddock-dev binary named by KEPT_CLONE_CMD (tools/paddock-dev/tests/it/conformance_js_cases.rs sets it to the one it
+ *  was built with). Without it the behaviour cases are skipped and say so (ER-33: not measured, never a pass). */
+const KEPT_CLONE_CMD = process.env.KEPT_CLONE_CMD || '';
+const NOT_MEASURED = KEPT_CLONE_CMD ? false : 'NOT MEASURED: set KEPT_CLONE_CMD to the paddock-dev binary (the Rust test conformance_js_cases does)';
 const PROFILES = join(PADDOCK, 'conformance', 'ci', 'checkout-profiles.txt');
 
 /** The declared lines of the profile file: [{ kind, args: [...], rest }]. */
@@ -103,12 +106,7 @@ async function job(fx, sha, { os = 'macOS', slot = 's1', env = {}, hash = Math.r
   const ghEnv = join(fx.root, `github-env-${hash}`);
   writeFileSync(ghEnv, '');
   const jobEnv = { ...ENV(fx.root), RUNNER_OS: os, PADDOCK_CI_SLOT: slot, GITHUB_WORKSPACE: ws, GITHUB_ENV: ghEnv, GITHUB_ACTION_PATH: join(PADDOCK, '.gitea', 'actions', 'kept-clone'), NAME: 'decryp7/paddock-crate', PROFILE: profile, KEPT_CLONE_PROFILES: join(fx.root, 'profiles.txt'), ...env };
-  // KEPT_CLONE_CMD: the Rust command (a paddock-dev binary) is the unit under test instead of the script (the plan's oracle rule,
-  // docs/plans/ci-in-rust.md section 7, WP-5): the same cases hold both. The script's inputs NAME, PROFILE and FRESH become its flags.
-  const rust = process.env.KEPT_CLONE_CMD;
-  const r = rust
-    ? await run(rust, ['ci', 'kept-clone', '--name', jobEnv.NAME, '--profile', jobEnv.PROFILE, ...(jobEnv.FRESH === 'true' ? ['--fresh'] : [])], { cwd: ws, encoding: 'utf8', env: { ...jobEnv, PADDOCK_CI_TABLES: join(PADDOCK, 'conformance', 'ci') } })
-    : await run('bash', [SCRIPT], { cwd: ws, encoding: 'utf8', env: jobEnv });
+  const r = await run(KEPT_CLONE_CMD, ['ci', 'kept-clone', '--name', jobEnv.NAME, '--profile', jobEnv.PROFILE, ...(jobEnv.FRESH === 'true' ? ['--fresh'] : [])], { cwd: ws, encoding: 'utf8', env: { ...jobEnv, PADDOCK_CI_TABLES: join(PADDOCK, 'conformance', 'ci') } });
   if (process.env.KC_DEBUG) console.log(r.stdout + r.stderr);
   return { ...r, ws, ghEnv, out: r.stdout + r.stderr, stable: (s = slot) => join(fx.root, 'home', '.paddock-ci', 'src', `decryp7_paddock-crate-${s}`) };
 }
@@ -124,7 +122,7 @@ test('no profile excludes a whole top-level folder or a whole apps/<x>: those ar
 
 // The tests below each build a folder of their own (a copy of the template) and run the job in a process of its own, so the file runs them
 // together; they change no environment variable and no working folder of this process.
-describe('kept-clone behaviour', { concurrency: true }, () => {
+describe('kept-clone behaviour', { concurrency: true, skip: NOT_MEASURED }, () => {
 test('kept-clone creates the slot\'s clone at the job\'s exact commit without the profile\'s excluded paths, and says so', async () => {
   const fx = fixture();
   const sha = git(fx.work, fx.root, 'rev-parse', 'HEAD');
@@ -690,8 +688,5 @@ test('app-release.yml: the kit of the bundle job is this very commit (paddock-re
   assert.match(job, /name: The kit is this commit\n(?:.*\n)*?\s+PADDOCK_REF: \$\{\{ inputs\.paddock-ref \}\}\n(?:.*\n)*?\s+SHA: \$\{\{ github\.sha \}\}\n[\s\S]*?::error::/, 'a step that fails with an ::error:: when paddock-ref is not github.sha');
 });
 
-test('node-caches links the Angular cache inside the kept clone, not the Windows bootstrap folder', () => {
-  const action = read(join(PADDOCK, 'conformance', 'ci', 'host', 'node-caches.sh'));
-  assert.match(action, /\$\{PADDOCK_WORKSPACE:-\$GITHUB_WORKSPACE\}/, 'the workspace is PADDOCK_WORKSPACE when set');
-  assert.doesNotMatch(action.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), /"\$GITHUB_WORKSPACE\/\$ANGULAR_DIR/, 'no path built on GITHUB_WORKSPACE alone');
-});
+// node-caches links the Angular cache inside the kept clone, not the Windows bootstrap folder: tools/paddock-dev/tests/it/host_steps.rs
+// (node_caches_links_the_angular_cache_inside_the_kept_clone_not_the_bootstrap_folder).
