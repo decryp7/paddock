@@ -145,7 +145,13 @@ impl Cache {
             .env("SCCACHE_LOG", "debug")
             .environment();
         let env = env.into_iter().map(|(k, v)| (text(k), text(v))).collect();
-        let call = |arg: &str| ToolCall::new("sccache").args([arg]).pass(["SCCACHE_*", "RUSTUP_*"]).cwd(&self.work);
+        let program = self.program();
+        let call = |arg: &str| {
+            ToolCall::new(program.to_string_lossy())
+                .args([arg])
+                .pass(["SCCACHE_*", "RUSTUP_*"])
+                .cwd(&self.work)
+        };
         start_server(call, &self.work.join("start.log"), |c| c.run(&env, &mut std::io::sink()))
     }
 
