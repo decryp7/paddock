@@ -976,6 +976,49 @@ fn a_program_below_has_time_to_clean_up_after_a_stop() {
     );
 }
 
+/// Each look reads every process of the machine, so a waiting stop takes one only now and then, and one more when the command has ended.
+/// Both are asked of the looks that were taken: load can only put them further apart.
+#[cfg(unix)]
+#[test]
+fn a_waiting_stop_looks_below_seldom_and_once_more_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ready, release) = (dir.path().join("ready"), dir.path().join("release"));
+    let script = format!(
+        r#"trap 'while [ ! -e {} ]; do sleep 0.01; done; exit 0' TERM; : > {}; sleep 60 & wait"#,
+        release.display(),
+        ready.display()
+    );
+    let mut command = paddock_proc::attached_command("sh");
+    command.args(["-c", &script]);
+    let step = Step::new(command, "sh", title("build"), Work::Test);
+    let (mut sent, mut turns) = (false, 0);
+    let mut stop = || {
+        if !sent {
+            sent = ready.exists();
+            return sent.then_some(15);
+        }
+        turns += 1;
+        // Long enough for several looks, however long a turn takes.
+        if turns == 100 {
+            std::fs::write(&release, "").unwrap();
+        }
+        None
+    };
+    let Ok(_) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    let looks = LOOKS.with_borrow(Clone::clone);
+    let end = looks.iter().position(|(_, ended)| *ended);
+    let while_it_ran = &looks[..end.expect("no look was taken once the command had ended")];
+    assert!(while_it_ran.len() > 1, "{looks:?}");
+    for pair in while_it_ran.windows(2) {
+        assert!(
+            pair[1].0 - pair[0].0 >= LOOK_BELOW,
+            "looked again too soon: {looks:?}"
+        );
+    }
+}
+
 /// A helper that the command starts while it is being stopped does not stay (ER-51).
 #[cfg(unix)]
 #[test]

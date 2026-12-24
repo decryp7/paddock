@@ -891,15 +891,14 @@ fn exec(
             class.work(),
         )
     };
-    let (mut told, mut told_again) = (false, false);
+    let mut told = false;
     let mut asked = || {
         let code = stop()?;
         // Looked at from the first time on, so that "a further signal" is one after the signal that asked for the stop.
         let further = (h.signalled)();
         if std::mem::replace(&mut told, true) {
-            // A second request reaches the launcher once: it ends what still runs without waiting.
-            return (further && !std::mem::replace(&mut told_again, true))
-                .then_some(code - exit::SIGNAL);
+            // Every further signal reaches the launcher, which knows whether it is a second stop or the first one again.
+            return further.then_some(code - exit::SIGNAL);
         }
         h.log.warn(
             "run.run",

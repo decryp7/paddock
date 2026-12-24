@@ -14,7 +14,7 @@
 //! | the step's own log file takes no more | the log ends there and says why ([`LogFile::fault`]); the step goes on |
 //! | the disk is slow or full | the record stops; the end of the step waits a few seconds for it at most |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
-//! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a second signal ends the wait |
+//! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a signal after that line ends the wait (one before it is the first one again, passed on by a parent as well) |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
@@ -427,6 +427,12 @@ fn named(id: ProcessId) -> String {
     format!("{name} ({})", id.pid())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Each look below a stopped command that the step on this thread took: when, and whether the command had ended.
+    static LOOKS: std::cell::RefCell<Vec<(Instant, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Whether the programs below a stopped command are to be looked for again: each look reads every process of the machine, so it is taken
 /// seldom, and once more when the command has ended.
 fn look_due(since_last: Option<Duration>, ended: bool, looked_at_end: bool) -> bool {
@@ -535,7 +541,10 @@ impl Turn<'_, '_> {
             if ended.is_some() && !self.stop_waits() {
                 return ended;
             }
-            if let Some(signal) = (self.stop)() {
+            // A further signal is a second stop only once it has been said how to ask for one: before that it is the first one again,
+            // sent by a parent that passes on what the terminal or another parent has sent as well.
+            let heard = (self.stop)();
+            if let Some(signal) = heard.filter(|_| !self.stop_waits() || self.said_waiting) {
                 // A second one, or one that cannot be passed on, ends it at once.
                 let first = self.by == By::Itself;
                 if first {
@@ -570,6 +579,8 @@ impl Turn<'_, '_> {
             if self.stop_waits() {
                 let since = self.looked.map(|at| at.elapsed());
                 if look_due(since, ended.is_some(), self.looked_at_end) {
+                    #[cfg(test)]
+                    LOOKS.with_borrow_mut(|looks| looks.push((Instant::now(), ended.is_some())));
                     self.look_below();
                     (self.looked, self.looked_at_end) = (Some(Instant::now()), ended.is_some());
                 }
@@ -627,8 +638,8 @@ impl Turn<'_, '_> {
         }
     }
 
-    /// Takes in what runs below the command and below the programs known there. A program whose parent ends within one turn of having
-    /// started it is in none of these trees any more, and is not found.
+    /// Takes in what runs below the command and below the programs known there. A program whose parent ends within [`LOOK_BELOW`] and a
+    /// look of having started it may be in none of these trees any more, and is not found.
     fn look_below(&mut self) {
         let mut above: Vec<ProcessId> = self.child.process().into_iter().collect();
         above.extend(self.below.iter().filter(|id| id.confirmed_running()));

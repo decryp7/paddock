@@ -239,6 +239,73 @@ fn a_stop_that_waits_says_for_what_and_a_second_one_ends_it() {
     assert!(gone.is_ok(), "the helper still runs");
 }
 
+/// Runs `args` around a command that tidies up when it is asked to stop, and takes until the test lets it: what `signals` sends in that
+/// time must not count as the second stop, which only counts once it has been said how to ask for one.
+fn a_clean_up_is_left_its_time(args: &[&str], signals: usize) {
+    use std::io::BufRead as _;
+    let w = World::new();
+    let (ready, started, go, done) = (
+        w.path("ready.pid"),
+        w.path("started"),
+        w.path("go"),
+        w.path("done"),
+    );
+    let script = format!(
+        r#"trap 'echo 1 > {started}; while [ ! -e {go} ]; do sleep 0.1; done; echo 1 > {done}; exit 0' TERM
+sleep 600 & echo $! > {ready}; wait"#,
+        started = started.display(),
+        go = go.display(),
+        done = done.display(),
+        ready = ready.display()
+    );
+    let mut all = args.to_vec();
+    all.extend(["sh", "-c", &script]);
+    let mut g = run(&w, &all);
+    pid_from(&ready).expect_running("the command's helper");
+    let err = g.child.stderr.take().expect("piped");
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = send.send(line);
+        }
+    });
+    let id = ProcessId::of(g.pid()).expect("it runs");
+    assert!(ask(id));
+    wait_until("the clean-up to start", || started.exists());
+    for _ in 1..signals {
+        assert!(ask(id));
+    }
+    let mut before = Vec::new();
+    loop {
+        let line = lines.recv_timeout(HANG_GUARD).unwrap_or_else(|why| {
+            panic!("the wait for the clean-up was never said ({why}): {before:#?}")
+        });
+        if line.contains("launcher: waiting for ") {
+            break;
+        }
+        before.push(line);
+    }
+    assert!(
+        !before.iter().any(|l| l.contains("stopped again")),
+        "{before:#?}"
+    );
+    fs::write(&go, "").unwrap();
+    assert_eq!(g.finish().code(), Some(143));
+    assert!(done.exists(), "the clean-up was cut off");
+}
+
+/// A parent that passes on a signal the terminal has also sent makes two of one stop.
+#[test]
+fn two_signals_of_one_stop_leave_the_clean_up_its_time() {
+    a_clean_up_is_left_its_time(&["S", "--"], 2);
+}
+
+/// Each launcher passes the signal to everything below it, so one signal reaches the inner ones more than once.
+#[test]
+fn one_signal_to_nested_runs_leaves_the_clean_up_its_time() {
+    a_clean_up_is_left_its_time(&["S", "--", BIN, "T", "--", BIN, "U", "--"], 1);
+}
+
 #[test]
 fn a_background_process_holding_stderr_does_not_hold_the_run() {
     let w = World::new();
