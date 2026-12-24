@@ -1,7 +1,7 @@
 //! The shim: interception and monitoring of the heavy tools (user decision 77, 2026-11-26).
 //!
-//! A program called `cargo`, `npm`, `npx`, `node`, `playwright` or `ng` (a link to the `run` binary, written by
-//! `run front install <dir>`) is a shim: it finds the real tool further along `PATH` (skipping itself and every other build of the front that the call came through, [`resolve`]), runs the real tool with the same
+//! A program called `cargo`, `npm`, `npx`, `node`, `git`, `playwright` or `ng` (a name in a folder written by
+//! `run front install <dir>`, [`install`]) is a shim: it finds the real tool further along `PATH` (skipping itself and every other build of the front that the call came through, [`resolve`]), runs the real tool with the same
 //! arguments, standard streams and exit code ([`shim::run`]), and reports what happened as an event stream ([`event`]) to sinks
 //! ([`sinks`]): the run log line (tool, project, start, duration, exit code, never the command line, ER-27) and the stall report.
 //! Output capture is a later sink of the same stream.
@@ -17,6 +17,7 @@ pub mod event;
 pub mod install;
 pub mod project;
 pub mod resolve;
+pub mod settings;
 pub mod shim;
 pub mod sinks;
 

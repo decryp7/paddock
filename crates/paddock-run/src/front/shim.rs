@@ -6,6 +6,7 @@ use crate::exit::{self, describe_exit};
 use crate::front::event::{RunEvent, Sinks};
 use crate::front::project::{self, Project};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
+use crate::front::settings;
 use crate::front::sinks::{RunLogSink, StallReport};
 use crate::hang::{HangWatch, Verdict};
 use crate::launch::TURN;
@@ -23,7 +24,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The tools that have a shim. Adding one is adding its name here (open/closed).
-pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "playwright", "ng"];
+pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "git", "playwright", "ng"];
+
+/// The one argument with which an install starts a new copy under a tool's name, to see that it starts. An argument and not a
+/// variable: a variable that stayed in an environment would turn every tool into nothing.
+pub const CHECK_ARG: &str = "--devkit-front-check";
+/// What it answers.
+pub const CHECK_SAID: &str = "front: ok";
 
 /// The default stall limit: a quarter of an hour of a tool tree using no CPU is unusual for a build; a long link or a network wait is
 /// reported, never ended (observe-by-default).
@@ -74,6 +81,10 @@ fn plan(opted_out: bool, switched_off: bool, nested: Option<&str>) -> Plan {
 
 /// Runs the shim for `tool` (called as `argv0`) with `args`: the exit code to leave with. `stop` is the caller's signal flags.
 pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>) -> i32 {
+    if args == [OsStr::new(CHECK_ARG)] {
+        println!("{CHECK_SAID}");
+        return 0;
+    }
     let own = Own::new(
         &std::env::current_exe().unwrap_or_default(),
         explicit_dir(argv0),
@@ -96,7 +107,22 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString], stop: Stop<'_>)
     let nested = held_by_procs(&OsProcs, held_value().as_deref());
     match plan(project.opted_out, off(&env_get), nested.as_deref()) {
         Plan::Straight => straight(real_command(&real, args, &own)),
-        Plan::Supervise => supervised(tool, real_command(&real, args, &own), &cwd, &project, stop),
+        Plan::Supervise => {
+            // What the program that installed this folder told it of itself.
+            let here = std::env::current_exe().map(|e| paddock_env::winpath::real_or_given(&e));
+            let around = here
+                .ok()
+                .and_then(|e| e.parent().map(settings::read))
+                .unwrap_or_default();
+            supervised(
+                tool,
+                real_command(&real, args, &own),
+                &cwd,
+                &project,
+                &around,
+                stop,
+            )
+        }
     }
 }
 
@@ -149,11 +175,14 @@ fn supervised(
     mut cmd: Command,
     cwd: &Path,
     project: &Project,
+    around: &Around,
     stop: Stop<'_>,
 ) -> i32 {
+    // git is no heavy step: what it starts (a hook) waits for room and is recorded as its own, and nothing about it is watched.
+    let heavy = tool != "git";
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let run_id = boot::run_id(&boot::env_get, clock.as_ref(), std::process::id());
-    let (cfg, warnings) = boot::config(&Around::default());
+    let (cfg, warnings) = boot::config(around);
     let runs = cfg.runs_dir();
     // The shim is silent: the tool's own output is all the user sees.
     let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
@@ -165,7 +194,7 @@ fn supervised(
         cmdline: tool.into(),
         row: None,
     };
-    let _mark = begin(&h, &req.name);
+    let _mark = heavy.then(|| begin(&h, &req.name));
     let mut sinks = Sinks::new();
     sinks.add(Box::new(RunLogSink::new(
         &runs,
@@ -180,7 +209,9 @@ fn supervised(
     )));
 
     cmd.env(crate::programs::RUN_ID_VAR, &run_id);
-    cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
+    if heavy {
+        cmd.env(HELD_VAR, format!("{run_id}:{}", h.pid));
+    }
     // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -190,7 +221,7 @@ fn supervised(
         use std::io::IsTerminal;
         use std::os::unix::process::CommandExt;
         // A terminal user keeps Ctrl-C going straight to the tool; otherwise it has its own group so a stop reaches its whole tree.
-        if !std::io::stdin().is_terminal() {
+        if heavy && !std::io::stdin().is_terminal() {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the shim waits for the tool and passes its stop on"
@@ -227,7 +258,7 @@ fn supervised(
     let id = ProcessId::of(child.id());
     let end_on_stall =
         env_get("DEVKIT_FRONT_STALL_ACTION").is_some_and(|v| v.eq_ignore_ascii_case("end"));
-    let limit = stall_limit(&env_get);
+    let limit = stall_limit(&env_get).filter(|_| heavy);
     let since = || u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
     let mut watch = limit.zip(id).map(|(l, _)| HangWatch::new(l, since()));
     let (mut stopped, mut ended_by_stall, mut deadline) = (None, false, None::<Instant>);

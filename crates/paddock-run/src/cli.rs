@@ -15,9 +15,16 @@ pub enum Cli {
         /// Wait this many seconds for a yes.
         max_wait: Option<f64>,
     },
-    /// `front install <dir>`: write the links of the front (`cargo`, `npm`, ... as this program) into `<dir>` ([`crate::front::install`]).
+    /// `front install <dir> [names]`: put the front (`cargo`, `git`, ... as this program) into `<dir>` ([`crate::front::install`]).
     FrontInstall {
-        /// The folder to write the links into.
+        /// The folder of the front.
+        dir: String,
+        /// The tools to put there; none: the usual ones.
+        names: Vec<String>,
+    },
+    /// `front remove <dir>`: take the front out of `<dir>` again.
+    FrontRemove {
+        /// The folder of the front.
         dir: String,
     },
     /// `--help`.
@@ -64,7 +71,9 @@ pub fn usage(called: &str) -> String {
        \
          {called} quiet-report   (the longest quiet gap per command class, from the end records of the run logs)
        \
-         {called} front install <dir>   (links named cargo, npm, npx, node, playwright, ng that run those tools through this program; put <dir> first on PATH)
+         {called} front install <dir> [names]   (puts cargo, npm, npx, node and git, or the names given, into <dir>: each runs the tool through this program and records it; put <dir> first on PATH)
+       \
+         {called} front remove <dir>
 \
          {called} --look [--max-wait S]   (whether a build or a test run would start now: 0 yes, 1 no, 2 not measured)
        \
@@ -124,10 +133,27 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ["--look", ..] => return Err("usage: --look [--max-wait S]".into()),
         ["--help" | "-h"] => return Ok(Cli::Help),
         ["--version" | "-V"] => return Ok(Cli::Version),
-        ["front", "install", dir] if !dir.starts_with('-') => {
-            return Ok(Cli::FrontInstall { dir: dir.into() });
+        ["front", "install", dir, ref names @ ..]
+            if !dir.starts_with('-') && !words.contains(&"--") =>
+        {
+            if let Some(unknown) = names.iter().find(|n| !crate::front::FRONTED.contains(n)) {
+                return Err(format!(
+                    "front install: no front for `{unknown}`; there is one for {}",
+                    crate::front::FRONTED.join(", ")
+                ));
+            }
+            let names = names.iter().map(ToString::to_string).collect();
+            return Ok(Cli::FrontInstall {
+                dir: dir.into(),
+                names,
+            });
         }
-        ["front", ..] if !words.contains(&"--") => return Err("usage: front install <dir>".into()),
+        ["front", "remove", dir] if !dir.starts_with('-') => {
+            return Ok(Cli::FrontRemove { dir: dir.into() });
+        }
+        ["front", ..] if !words.contains(&"--") => {
+            return Err("usage: front install <dir> [names] | front remove <dir>".into());
+        }
         _ => {}
     }
     let mut it = args.iter();
@@ -203,15 +229,27 @@ mod tests {
     }
 
     #[test]
-    fn front_install_takes_exactly_one_folder() {
-        let made = Cli::FrontInstall {
+    fn front_install_takes_a_folder_and_the_names_it_has_a_front_for() {
+        let install = |names: &[&str]| Cli::FrontInstall {
             dir: "/x/shims".into(),
+            names: names.iter().map(ToString::to_string).collect(),
         };
-        assert_eq!(p("front install /x/shims"), Ok(made));
+        assert_eq!(p("front install /x/shims"), Ok(install(&[])));
+        assert_eq!(
+            p("front install /x/shims git ng"),
+            Ok(install(&["git", "ng"]))
+        );
+        assert_eq!(
+            p("front remove /x/shims"),
+            Ok(Cli::FrontRemove {
+                dir: "/x/shims".into()
+            })
+        );
         for bad in [
             "front install",
             "front install a b",
-            "front remove a",
+            "front install a run",
+            "front remove",
             "front",
             "front install --x",
         ] {
