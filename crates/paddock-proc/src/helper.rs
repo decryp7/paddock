@@ -110,6 +110,8 @@ pub enum Role {
 #[derive(Clone, PartialEq, Eq)]
 pub struct CommandLine {
     argv: Vec<OsString>,
+    /// The process's working folder, where the OS gave it: what a relative file name in the arguments is relative to.
+    cwd: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for CommandLine {
@@ -123,7 +125,15 @@ impl CommandLine {
     pub fn new(argv: impl IntoIterator<Item = impl Into<OsString>>) -> CommandLine {
         CommandLine {
             argv: argv.into_iter().map(Into::into).collect(),
+            cwd: None,
         }
+    }
+
+    /// The same command line with the working folder of its process.
+    #[must_use]
+    pub fn in_folder(mut self, cwd: Option<std::path::PathBuf>) -> CommandLine {
+        self.cwd = cwd;
+        self
     }
 
     /// The program's file name without `.exe`, lower case; `None` for an empty command line.
@@ -141,28 +151,72 @@ impl CommandLine {
         self.argv.len().saturating_sub(1)
     }
 
-    /// What names the unit of work: the values of `--crate-name`, `--out-dir` and `-o` (also as `--flag=value`), sorted. A compiler run
-    /// for a client carries the same ones (`sccache rustc <args>` runs `rustc <args>`). Empty when the command line names none.
-    fn unit_key(&self) -> Vec<OsString> {
-        const FLAGS: [&str; 3] = ["--crate-name", "--out-dir", "-o"];
+    /// What names the unit of work, sorted: a crate's name, the output file or folder (`--crate-name`, `--out-dir`, `-o`, `/Fo`, `-Fo`; also as
+    /// `--flag=value` and attached to the flag) and the source files. A file name that is relative is made absolute with the working folder
+    /// of its process: `-o a.o` in two worktrees is two units. Empty when the command line names no unit, or names a relative file name
+    /// and the working folder is not known (it then matches nothing: an unresolved name must never keep another run's work in the sum).
+    fn unit_key(&self) -> Vec<String> {
+        const NAMES: [&str; 1] = ["--crate-name"];
+        const FILES: [&str; 5] = ["--out-dir", "-o", "/Fo", "-Fo", "/Fe"];
+        const SOURCES: [&str; 9] = ["c", "cc", "cpp", "cxx", "c++", "m", "mm", "rs", "cu"];
         let mut key = Vec::new();
-        let mut args = self.argv.iter().skip(1);
-        while let Some(a) = args.next() {
-            let text = a.to_string_lossy();
-            if FLAGS.contains(&&*text) {
-                if let Some(v) = args.next() {
-                    key.push(v.clone());
-                }
-            } else if let Some(v) = FLAGS
-                .iter()
-                .filter(|f| f.starts_with("--"))
-                .find_map(|f| text.strip_prefix(&format!("{f}=")))
-            {
-                key.push(OsString::from(v));
+        let mut unresolved = false;
+        let mut file = |value: &str, kind: &str, key: &mut Vec<String>| {
+            let path = std::path::Path::new(value);
+            if path.is_absolute() {
+                key.push(format!("{kind}={value}"));
+            } else if let Some(cwd) = &self.cwd {
+                key.push(format!("{kind}={}", cwd.join(path).display()));
+            } else if kind == "out" {
+                unresolved = true;
             }
+            // A source file that cannot be made absolute is left out: the other names still tell the unit.
+        };
+        let mut args = self
+            .argv
+            .iter()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned());
+        while let Some(a) = args.next() {
+            if NAMES.contains(&a.as_str()) {
+                if let Some(v) = args.next() {
+                    key.push(format!("name={v}"));
+                }
+            } else if let Some(v) = NAMES.iter().find_map(|f| a.strip_prefix(&format!("{f}="))) {
+                key.push(format!("name={v}"));
+            } else if FILES.contains(&a.as_str()) {
+                if let Some(v) = args.next() {
+                    file(&v, "out", &mut key);
+                }
+            } else if let Some(v) = FILES.iter().find_map(|f| {
+                a.strip_prefix(&format!("{f}="))
+                    // `/Fo<file>` and `-Fo<file>` name the file in the same word.
+                    .or_else(|| {
+                        a.strip_prefix(f)
+                            .filter(|rest| f.len() == 3 && !rest.is_empty())
+                    })
+            }) {
+                file(v, "out", &mut key);
+            } else if !a.starts_with('-')
+                && std::path::Path::new(&a)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| SOURCES.contains(&e.to_ascii_lowercase().as_str()))
+            {
+                file(&a, "src", &mut key);
+            }
+        }
+        if unresolved {
+            return Vec::new();
         }
         key.sort();
         key
+    }
+
+    /// Whether this command line names a unit of work at all: one that does not (`sccache --show-stats`, a bare `link`) is waiting for
+    /// nothing a helper does, so it never starts the pass that counts a helper's work.
+    pub fn names_a_unit(&self) -> bool {
+        !self.unit_key().is_empty()
     }
 
     /// Whether this command line is the compiler run that `client` (a client's command line) waits for: both name the same, non-empty
@@ -199,29 +253,71 @@ pub fn role(cmd: &CommandLine) -> Role {
     role_in(known_helpers(), cmd)
 }
 
-/// The command line of the process `id`, when it is still that process before and after the read (rule 53) and the OS gave it.
-/// `None` is "not known": it is logged and never counted as a helper.
-pub fn read(id: ProcessId) -> Option<CommandLine> {
+/// A program file name as the register writes it: lower case, without `.exe`.
+fn normal(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+}
+
+/// Whether `file` (a program's file name) stands anywhere in the register, as a helper or as a client. Only such a program ever has its
+/// command line read: every other process is judged by its file name alone, which costs one cheap call and no buffer.
+pub fn names_register(file: &str) -> bool {
+    let program = normal(file);
+    known_helpers()
+        .iter()
+        .any(|h| h.program == program || h.clients.iter().any(|c| c.program == program))
+}
+
+/// What a program file name says of a process before any command line is read: `Some(Helper)` when an entry takes every command line of
+/// that program (`mspdbsrv`), `None` when the arguments are needed to tell.
+pub fn role_by_file(file: &str) -> Option<Role> {
+    let program = normal(file);
+    known_helpers()
+        .iter()
+        .find(|h| h.program == program && h.args == Args::Any)
+        .map(|h| Role::Helper(h.id))
+}
+
+/// The file name of the program the process `id` runs, by identity: the real program file, never argument 0, which the starter chooses
+/// (`exec -a`). `None` when it cannot be read or is another process now.
+pub fn file_of(id: ProcessId) -> Option<String> {
     if known_helpers().is_empty() {
-        // No entry can match: no reading, no cost (a repository without the file has no helpers).
         return None;
     }
-    if ProcessId::of(id.pid()) != Some(id) {
-        return None;
-    }
+    let name = crate::sys::program_name_of(id.pid())?;
+    (ProcessId::of(id.pid()) == Some(id)).then_some(name)
+}
+
+/// The whole command line of the process `id`, when it is still that process before and after the read (rule 53) and the OS gave it, with the
+/// real program file in place of argument 0 and the working folder. `None` is "not known": it is logged and never counted as a helper.
+pub fn read(id: ProcessId) -> Option<CommandLine> {
+    let file = file_of(id)?;
     let argv = crate::sys::command_line_of(id.pid());
+    let cwd = crate::sys::cwd_of(id.pid());
     let same = ProcessId::of(id.pid()) == Some(id);
     match argv {
-        Some(argv) if same => Some(CommandLine::new(argv)),
+        Some(mut argv) if same && !argv.is_empty() => {
+            argv[0] = OsString::from(file);
+            Some(CommandLine::new(argv).in_folder(cwd))
+        }
         _ => {
-            log::debug!(pid = id.pid(); "helper register: command line not known");
+            log::debug!(pid = id.pid(); "helper register: command line not known, so the process is not a helper and may be ended");
             None
         }
     }
 }
 
-/// What the process `id` is to the register, read from the OS.
+/// What the process `id` is to the register, read from the OS: by its program file first, by its command line only for a program the
+/// register names.
 pub fn os_role(id: ProcessId) -> Role {
+    if let Some(file) = file_of(id) {
+        if !names_register(&file) {
+            return Role::Other;
+        }
+        if let Some(role) = role_by_file(&file) {
+            return role;
+        }
+    }
     read(id).map_or(Role::Other, |c| role(&c))
 }
 
@@ -230,10 +326,22 @@ pub fn is_helper(id: ProcessId) -> bool {
     matches!(os_role(id), Role::Helper(_))
 }
 
-/// `ids` without the helpers among them and without what runs below a helper: the filter for a kill set that came from somewhere other
-/// than the two listings (a Windows job's members). One table read, only when a helper is found.
+/// The one decision of every way that ends a program (a tree's kill, a group signal, a job, the end of a scope, the test reaper): may the
+/// process `id` be ended? A helper is not, unless the caller holds it as its own child (`ours`: it started it and has not reaped it, so it
+/// may end what it started). Everything that ends a program asks here or goes through [`without_helpers`], which asks here.
+pub fn may_end(id: ProcessId, ours: bool) -> bool {
+    ours || !is_helper(id)
+}
+
+/// `ids` without the helpers among them and without whatever runs below them: the filter for a kill set that came from anywhere but
+/// the two listings (a group's members, a job's members). Each id is asked by its program file first (one cheap call, no table); the
+/// process table is read once, and only when a helper is among `ids`, to find what runs below it. A set that holds work of a helper
+/// but not the helper itself is not recognised here (the two listings and `owner::members` follow parent links on their own tables).
 pub fn without_helpers(ids: Vec<ProcessId>) -> Vec<ProcessId> {
-    let helpers: Vec<ProcessId> = ids.iter().copied().filter(|i| is_helper(*i)).collect(); // per-item: one command-line read each, by design
+    if known_helpers().is_empty() || ids.is_empty() {
+        return ids;
+    }
+    let helpers: Vec<ProcessId> = ids.iter().copied().filter(|i| is_helper(*i)).collect(); // per-item: one file-name read each, by design
     if helpers.is_empty() {
         return ids;
     }

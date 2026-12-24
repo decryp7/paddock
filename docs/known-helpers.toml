@@ -27,5 +27,7 @@ why = "one server serves every build of the host; its compiler children do the w
 id = "mspdbsrv"
 program = "mspdbsrv"
 args = "any"
-clients = [{ program = "link", args = "any" }, { program = "cl", args = "any" }]
+# No clients: it does no work of its own that a tree waits for (a link that uses it counts its own time), so a client entry would only
+# cost a command-line read of every `link` and `cl`.
+clients = []
 why = "LNK1318: a debug-information server shut down by one link breaks another link that still uses it (Windows)"

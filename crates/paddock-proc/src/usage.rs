@@ -454,15 +454,40 @@ pub trait ProcessSource {
     fn listed_by(&self) -> Option<StartTime> {
         None
     }
-    /// The command line of the process `id`, by identity, for the register of helper programs ([`crate::helper`]); `None` is "not
+    /// The whole command line of the process `id`, by identity, for the register of helper programs ([`crate::helper`]); `None` is "not
     /// known". The default reads nothing, so a source with made-up pids never reaches the machine's processes; [`OsSource`] reads the OS.
     fn command_line(&self, _id: ProcessId) -> Option<crate::helper::CommandLine> {
         None
     }
+    /// The file name of the program `id` runs (not argument 0), the cheap look that comes before any command line: a process whose file is
+    /// not in the register is judged by it alone. `None` when this source cannot say (then the command line decides).
+    fn program_file(&self, _id: ProcessId) -> Option<String> {
+        None
+    }
+    /// What `id` is to the register of helper programs, with the command line when it had to be read: the program file first, the
+    /// arguments only for a program the register names (and not for an entry that takes every command line of its program).
+    fn role_and_command(
+        &self,
+        id: ProcessId,
+    ) -> (crate::helper::Role, Option<crate::helper::CommandLine>) {
+        if let Some(file) = self.program_file(id) {
+            if !crate::helper::names_register(&file) {
+                return (crate::helper::Role::Other, None);
+            }
+            if let Some(role) = crate::helper::role_by_file(&file) {
+                return (role, None);
+            }
+        }
+        let cmd = self.command_line(id);
+        (
+            cmd.as_ref()
+                .map_or(crate::helper::Role::Other, crate::helper::role),
+            cmd,
+        )
+    }
     /// What the process `id` is to the register of helper programs.
     fn role(&self, id: ProcessId) -> crate::helper::Role {
-        self.command_line(id)
-            .map_or(crate::helper::Role::Other, |c| crate::helper::role(&c))
+        self.role_and_command(id).0
     }
     /// The direct children of `parent`, by identity (ADR 0033), helpers included: empty when the pid now names another process than
     /// `parent`; a listed pid whose process is gone, started before `parent`, or started after the scan that listed it
@@ -585,6 +610,13 @@ impl ProcessSource for OsSource {
 
     fn command_line(&self, id: ProcessId) -> Option<crate::helper::CommandLine> {
         crate::helper::read(id)
+    }
+
+    fn program_file(&self, id: ProcessId) -> Option<String> {
+        // Without the identity read: a pid handed on is at worst judged a helper, which only spares it; `command_line` checks identity.
+        (!crate::helper::known_helpers().is_empty())
+            .then(|| crate::sys::program_name_of(id.pid()))
+            .flatten()
     }
 
     fn listed_by(&self) -> Option<StartTime> {
@@ -741,15 +773,18 @@ fn tree_fold<T: Saturating>(
     let mut seen = std::collections::HashSet::from([root.pid()]);
     let mut frontier = vec![root];
     let mut clients: Vec<crate::helper::CommandLine> = Vec::new();
-    let mut note_client = |cmd: Option<crate::helper::CommandLine>| {
+    let mut note_client = |role: crate::helper::Role, cmd: Option<crate::helper::CommandLine>| {
+        // A client that names no unit of work (`--show-stats`, a bare `link`) waits for nothing a helper does: it never starts the pass.
         if helper_work
+            && matches!(role, crate::helper::Role::Client(_))
             && let Some(cmd) = cmd
-            && matches!(crate::helper::role(&cmd), crate::helper::Role::Client(_))
+            && cmd.names_a_unit()
         {
             clients.push(cmd);
         }
     };
-    note_client(source.command_line(root));
+    let (role, cmd) = source.role_and_command(root);
+    note_client(role, cmd);
     while let Some(p) = frontier.pop() {
         for kid in source.children_with_helpers(p) {
             if seen.len() >= MAX_TREE {
@@ -759,18 +794,15 @@ fn tree_fold<T: Saturating>(
                 continue;
             }
             // A helper is not ours: it is not read and nothing below it is walked.
-            let cmd = source.command_line(kid);
-            if cmd
-                .as_ref()
-                .is_some_and(|c| matches!(crate::helper::role(c), crate::helper::Role::Helper(_)))
-            {
+            let (role, cmd) = source.role_and_command(kid);
+            if matches!(role, crate::helper::Role::Helper(_)) {
                 continue;
             }
             // `children` left out a child that is gone, older than its parent, or younger than the scan that listed it.
             if let Some(m) = read(kid.pid(), kid.started()) {
                 total = total.plus(m);
                 frontier.push(kid);
-                note_client(cmd);
+                note_client(role, cmd);
             }
         }
     }

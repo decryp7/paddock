@@ -16,8 +16,6 @@ pub(super) const KNOWN: &[HelperDef] = &[
         program: "mspdbsrv",
         args: Args::Any,
         clients: &[
-            ClientDef { program: "link", args: Args::Any },
-            ClientDef { program: "cl", args: Args::Any },
         ],
     },
 ];

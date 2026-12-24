@@ -112,16 +112,14 @@ fn the_cache_server_is_told_from_its_clients_by_its_arguments() {
 }
 
 #[test]
-fn mspdbsrv_is_a_helper_whatever_its_command_line_and_the_linker_and_compiler_are_its_clients() {
+fn mspdbsrv_is_a_helper_whatever_its_command_line_and_has_no_clients() {
     assert_eq!(
         role(&cl(&["mspdbsrv.exe", "-start", "-spawn"])),
         Role::Helper("mspdbsrv")
     );
-    assert_eq!(
-        role(&cl(&["link.exe", "/OUT:a.exe"])),
-        Role::Client("mspdbsrv")
-    );
-    assert_eq!(role(&cl(&["CL.EXE"])), Role::Client("mspdbsrv"));
+    // The linker and the compiler only use it: reading their command lines would cost and count for nothing.
+    assert_eq!(role(&cl(&["link.exe", "/OUT:a.exe"])), Role::Other);
+    assert_eq!(role(&cl(&["CL.EXE"])), Role::Other);
 }
 
 #[test]
@@ -170,7 +168,14 @@ struct Proc {
 }
 
 /// Process N started at N microseconds, so a child (a higher pid) starts after its parent.
-struct Machine(HashMap<u32, Proc>, std::cell::Cell<u32>);
+struct Machine(
+    HashMap<u32, Proc>,
+    std::cell::Cell<u32>,
+    /// The pids whose command line was read, in order.
+    std::cell::RefCell<Vec<u32>>,
+    /// The program file of a process whose file is not what its argument 0 says (`exec -a`).
+    HashMap<u32, &'static str>,
+);
 
 impl Machine {
     fn of(procs: &[(u32, u32, Option<&'static [&'static str]>, u64)]) -> Machine {
@@ -189,7 +194,15 @@ impl Machine {
                 })
                 .collect(),
             std::cell::Cell::new(0),
+            std::cell::RefCell::new(Vec::new()),
+            HashMap::new(),
         )
+    }
+
+    /// The same machine where process `pid` runs the program file `file`, whatever its argument 0 says.
+    fn runs_file(mut self, pid: u32, file: &'static str) -> Machine {
+        self.3.insert(pid, file);
+        self
     }
 }
 
@@ -240,7 +253,20 @@ impl ProcessSource for Machine {
         }))
     }
     fn command_line(&self, id: ProcessId) -> Option<CommandLine> {
-        self.0.get(&id.pid())?.argv.map(CommandLine::new)
+        self.2.borrow_mut().push(id.pid());
+        let argv = self.0.get(&id.pid())?.argv?;
+        let mut line = CommandLine::new(argv);
+        if let Some(file) = self.3.get(&id.pid()) {
+            line = CommandLine::new(std::iter::once(*file).chain(argv.iter().skip(1).copied()));
+        }
+        Some(line)
+    }
+    fn program_file(&self, id: ProcessId) -> Option<String> {
+        if let Some(file) = self.3.get(&id.pid()) {
+            return Some((*file).to_owned());
+        }
+        let first = self.0.get(&id.pid())?.argv?.first()?;
+        Some(first.rsplit('/').next().unwrap_or(first).to_owned())
     }
 }
 
@@ -619,4 +645,108 @@ fn this_process_reads_its_own_command_line_on_every_os() {
         me.file_stem()
             .map(|s| s.to_string_lossy().to_ascii_lowercase())
     );
+}
+
+// ---- review of part 7: the program file decides, the unit names its folder, the reads are few ----
+
+#[test]
+fn the_program_file_decides_what_a_process_is_and_argument_zero_never_does() {
+    // A program that says it is the server (argument 0) but whose file is another: not a helper.
+    let liar = Machine::of(&[(10, 1, Some(TEST), 1), (30, 1, Some(SERVER), 1000)])
+        .runs_file(30, "someone-else");
+    assert_eq!(liar.role(id(30)), Role::Other);
+    // The real server under another argument 0 (a starter that chose it): still the helper.
+    let renamed = Machine::of(&[(30, 1, Some(&["/h/a-name"]), 1000)]).runs_file(30, "sccache");
+    assert_eq!(renamed.role(id(30)), Role::Helper("compile-cache-server"));
+    // With the entry removed it is neither.
+    let _none = use_register(&[]);
+    assert_eq!(renamed.role(id(30)), Role::Other);
+}
+
+#[test]
+fn a_relative_output_name_means_the_folder_of_its_process_and_two_folders_are_two_units() {
+    let at = |dir: &str, args: &[&str]| {
+        CommandLine::new(args.iter().copied()).in_folder(Some(dir.into()))
+    };
+    let a = at("/w/one", &["sccache", "cc", "-c", "x.c", "-o", "x.o"]);
+    let same = at("/w/one", &["cc", "-c", "x.c", "-o", "x.o"]);
+    let other = at("/w/two", &["cc", "-c", "x.c", "-o", "x.o"]);
+    assert!(same.is_work_for(&a));
+    assert!(
+        !other.is_work_for(&a),
+        "another worktree's compile of the same name counted"
+    );
+    // A relative name with no folder known names no unit: it counts for nobody.
+    let blind = CommandLine::new(["cc", "-c", "x.c", "-o", "x.o"]);
+    assert!(!blind.names_a_unit());
+    assert!(!blind.is_work_for(&blind));
+}
+
+#[test]
+fn the_msvc_output_flags_and_the_source_file_name_a_unit() {
+    let cl_a = cl(&["cl", "/c", "/Fo/t/a.obj", "a.c"]);
+    let cl_same = cl(&["cl", "/c", "-Fo/t/a.obj", "a.c"]);
+    assert!(cl_a.names_a_unit());
+    // The source file with no output name still names a unit, once its folder is known (an absolute one needs no folder).
+    let src = CommandLine::new(["cc", "-c", "/w/a.c"]);
+    assert!(src.names_a_unit());
+    assert_eq!(cl_same.unit_key(), cl_a.unit_key().clone());
+    assert!(!cl(&["sccache", "--show-stats"]).names_a_unit());
+}
+
+#[test]
+fn a_client_that_names_no_unit_does_not_start_the_pass() {
+    let m = Machine::of(&[
+        (10, 1, Some(TEST), 1),
+        (20, 10, Some(&["/h/sccache", "--show-stats"]), 1),
+        (30, 1, Some(SERVER), 1000),
+        (31, 30, Some(COMPILE_A), 100),
+    ]);
+    assert_eq!(progress(&m, 10), 2);
+    assert_eq!(
+        m.1.get(),
+        0,
+        "a client with no unit made the pass read the table"
+    );
+}
+
+#[test]
+fn only_a_program_the_register_names_has_its_command_line_read() {
+    let m = busy_server();
+    let _ = progress(&m, 10);
+    let read = m.2.borrow().clone();
+    // The tests and their own children are judged by their file names alone; the compilers below the server are read to match their unit.
+    for pid in [10, 40] {
+        assert!(
+            !read.contains(&pid),
+            "the command line of process {pid} was read: {read:?}"
+        );
+    }
+    // The budget (rule 85): a program that is not in the register is never read; of those that are, the clients and the server once for
+    // the walk and once for the pass, and the compilers below the server once.
+    assert!(read.len() <= 7, "{read:?}");
+}
+
+// ---- the readers never panic and are bounded (P3-1) ----
+
+#[test]
+fn the_command_line_readers_survive_hostile_bytes_and_keep_a_bound() {
+    let procargs: &[u8] = b"\x02\0\0\0/bin/prog\0\0\0prog\0--flag\0";
+    let nul: &[u8] = b"sccache\0rustc\0--crate-name\0a\0";
+    paddock_testkit::assert_never_panics(&[procargs, nul], |b| {
+        let _ = crate::sys::procargs2_arguments(b);
+        let _ = crate::sys::split_nul_arguments(b, usize::MAX);
+        let _ = crate::sys::split_nul_arguments(b, 1);
+        let wide: Vec<u16> = b
+            .iter()
+            .map(|x| u16::from(*x) | (u16::from(*x) << 8))
+            .collect();
+        let _ = crate::sys::split_windows_command_line(&wide);
+    });
+    // Very many arguments are cut, whichever reader gave them.
+    let many = "a\0".repeat(100_000);
+    let kept = crate::sys::split_nul_arguments(many.as_bytes(), usize::MAX).expect("arguments");
+    assert!(kept.len() <= 8192, "{} arguments kept", kept.len());
+    let wide: Vec<u16> = "a ".repeat(100_000).encode_utf16().collect();
+    assert!(crate::sys::split_windows_command_line(&wide).len() <= 8192);
 }

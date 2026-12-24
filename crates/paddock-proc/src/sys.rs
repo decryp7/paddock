@@ -43,29 +43,60 @@ mod unix {
         unsafe { libc::killpg(pgid, signal) == 0 }
     }
 
-    /// When a helper of `docs/known-helpers.toml` is a member of the group `pgid`, signals every other member one by one (each by its
-    /// identity read just before) and never the helper: a helper that did not leave the starter's group must not get the group's signal.
-    /// `None` when no helper is among the members (or the register is empty, or the members cannot be listed): the caller signals the
-    /// group as one.
+    /// The most passes [`signal_all_but_helpers`] makes: a program that starts the next one before it dies is caught by a later pass, and a
+    /// fork bomb cannot keep it going.
+    const GROUP_PASSES: usize = 16;
+
+    /// When a helper of `docs/known-helpers.toml` is a member of the group `pgid` (or runs below one that is), ends every other member and
+    /// never the helper or what runs below it: it lists the members, sends the signal to each by its identity, and lists again until a
+    /// pass finds no member left that may be ended, so a program that starts the next one meanwhile does not escape (one group signal
+    /// reaches those too). The leader, which keeps the group's id, goes last in each pass. `None` when no helper is among the members (or
+    /// the register is empty, or the members cannot be listed): the caller then signals the group as one, which is the right way.
     fn signal_all_but_helpers(pgid: u32, signal: i32) -> Option<bool> {
         if crate::helper::known_helpers().is_empty() {
             return None;
         }
-        let members: Vec<crate::ProcessId> = group_pids(pgid)?
-            .into_iter()
-            .filter_map(crate::ProcessId::of) // per-item: one identity read each, by design
-            .collect();
-        if !members.iter().any(|m| crate::helper::is_helper(*m)) {
+        let listed = group_members_now(pgid)?;
+        if crate::helper::without_helpers(listed.clone()).len() == listed.len() {
             return None;
         }
         let mut sent = false;
-        for m in members {
-            // Read again by identity right before the signal: a pid handed on since the listing is no member.
-            if !crate::helper::is_helper(m) && crate::ProcessId::of(m.pid()) == Some(m) {
-                sent |= signal_pid(m.pid(), signal);
+        for _ in 0..GROUP_PASSES {
+            let mut ends: Vec<crate::ProcessId> =
+                crate::helper::without_helpers(group_members_now(pgid)?);
+            if ends.is_empty() {
+                break;
+            }
+            ends.sort_by_key(|m| m.pid() == pgid);
+            for m in ends {
+                // Each by identity, and only while it is still in this group: a pid handed on since the listing is no member (rule 53).
+                if group_of(m.pid()) == Some(pgid) {
+                    sent |= signal_one(m, signal);
+                }
             }
         }
         Some(sent)
+    }
+
+    /// The members of the group `pgid` that run (zombies left out), each with its identity.
+    fn group_members_now(pgid: u32) -> Option<Vec<crate::ProcessId>> {
+        Some(
+            group_pids(pgid)?
+                .into_iter()
+                .filter(|p| !super::is_zombie(*p))
+                .filter_map(crate::ProcessId::of) // per-item: one identity read each, by design
+                .filter(|m| group_of(m.pid()) == Some(pgid))
+                .collect(),
+        )
+    }
+
+    /// Sends `signal` to the process `id` if its pid still belongs to it (a pidfd on Linux, a start-time check elsewhere).
+    fn signal_one(id: crate::ProcessId, signal: i32) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(end) = super::signal_by_pidfd(id, signal) {
+            return end == crate::Ending::Ended;
+        }
+        super::start_time(id.pid()) == Some(id.started()) && signal_pid(id.pid(), signal)
     }
 
     /// Sends `signal` to one process; false when there is no such process.
@@ -1383,11 +1414,27 @@ pub fn program_name_of(pid: u32) -> Option<String> {
 /// ([`crate::helper::read`]).
 #[cfg(target_os = "linux")]
 pub fn command_line_of(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
-    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    // At most `MAX_COMMAND_LINE_BYTES`: the file has the size of the arguments of a process we do not know, and is read whole.
+    let mut raw = Vec::new();
+    std::fs::File::open(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .take(MAX_COMMAND_LINE_BYTES)
+        .read_to_end(&mut raw)
+        .ok()?;
     split_nul_arguments(&raw, usize::MAX)
         .map(|v| v.into_iter().map(std::ffi::OsString::from_vec).collect())
 }
+
+/// The most bytes of one process's command line that are read (the register tells a program by its first arguments and its unit by the
+/// flags among them: a longer line is cut, and what is cut is never judged).
+#[cfg(target_os = "linux")]
+const MAX_COMMAND_LINE_BYTES: u64 = 1 << 20;
+
+/// The most arguments of one command line that are kept, whatever reader gave them.
+#[cfg(any(unix, windows, test))]
+const MAX_ARGUMENTS: usize = 8192;
 
 /// The arguments of a `/proc/<pid>/cmdline` (or the argument part of `KERN_PROCARGS2`): `count` strings that end in NUL (`usize::MAX`:
 /// all of them). `None` for an empty text (no command line).
@@ -1399,7 +1446,7 @@ pub(crate) fn split_nul_arguments(raw: &[u8], count: usize) -> Option<Vec<Vec<u8
     let body = raw.strip_suffix(&[0]).unwrap_or(raw);
     Some(
         body.split(|b| *b == 0)
-            .take(count)
+            .take(count.min(MAX_ARGUMENTS))
             .map(<[u8]>::to_vec)
             .collect(),
     )
@@ -1570,6 +1617,9 @@ pub(crate) fn split_windows_command_line(line: &[u16]) -> Vec<Vec<u16>> {
             in_arg = true;
         } else if (c == space || c == tab) && !quoted {
             if in_arg {
+                if out.len() >= MAX_ARGUMENTS {
+                    return out;
+                }
                 out.push(std::mem::take(&mut cur));
                 in_arg = false;
             }
@@ -1583,6 +1633,47 @@ pub(crate) fn split_windows_command_line(line: &[u16]) -> Vec<Vec<u16>> {
         out.push(cur);
     }
     out
+}
+
+/// The working folder of `pid` (`/proc/<pid>/cwd`); `None` when the process is gone or the OS does not say.
+#[cfg(target_os = "linux")]
+pub fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+/// See the Linux version: `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
+#[cfg(target_os = "macos")]
+pub fn cwd_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into the buffer, which is that large, and returns how many it wrote.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if n != size {
+        return None;
+    }
+    // SAFETY: the call filled the whole structure.
+    let info = unsafe { info.assume_init() };
+    // SAFETY: the path is a NUL-terminated C string inside the structure (zeroed first, so it ends in the buffer).
+    let path = unsafe { std::ffi::CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
+    (!path.to_bytes().is_empty())
+        .then(|| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+}
+
+/// Windows does not give another process's working folder without reading its memory: a relative file name in a command line there
+/// stays unresolved, and such a unit matches nothing (see [`crate::helper::CommandLine::names_a_unit`]).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn cwd_of(_pid: u32) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// No command line is read on this platform.
