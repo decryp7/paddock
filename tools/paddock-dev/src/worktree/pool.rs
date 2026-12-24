@@ -136,11 +136,12 @@ fn is_ours(reason: &str, slot: &Path) -> bool {
     reason.contains("disk back") && ["/", "\\"].iter().any(|sep| reason.contains(&format!("{sep}{id}`")))
 }
 
-/// Lets go of the branch of the worktree at `path`, so it can be used again, and locks it: `git worktree prune` would forget it once its
+/// Lets go of the branch of the worktree at `path`, so it can be used again (when it moved on from `head` meanwhile, git refuses and it
+/// keeps what it has: [`untouched`] then says so), and locks it: `git worktree prune` would forget it once its
 /// folder is renamed for the delete. What fails is said; the worktree is set aside in `slot` all the same.
 pub(crate) fn let_go(repo: &Repo, path: &Path, slot: &Path, head: &str) {
     let reason = &format!("set aside: {} brings it back", way_back(slot));
-    let detached = git_at(path).text(&["update-ref", "--no-deref", "HEAD", head]);
+    let detached = git_at(path).text(&["update-ref", "--no-deref", "HEAD", head, head]);
     for done in [detached.map(|_| ()), lock_anew(repo, path, reason)] {
         if let Err(e) = done {
             eprintln!("::warning::{} is set aside, but git said: {}", path.display(), e.stderr.trim());
@@ -186,7 +187,8 @@ fn branch_back(repo: &Repo, path: &Path, branch: &str, head: &str) -> Result<(),
     let (mine, others): (Vec<_>, Vec<_>) = list.iter().partition(|w| key(Path::new(&w.path)) == me);
     let here = mine.first().ok_or("git does not list it as a worktree")?;
     match here.branch.as_deref() {
-        // Letting go of it had failed, so it has it still; the branch itself may be gone.
+        // Letting go of it had failed, so it has it still, with what was committed on it. The zeros: the branch itself is gone.
+        Some(b) if b == branch && here.head.bytes().any(|c| c != b'0') => return Ok(()),
         Some(b) if b == branch => {}
         Some(b) => return Err(format!("somebody put it on the branch {b} meanwhile, and there it stays")),
         None if here.head != head => {
