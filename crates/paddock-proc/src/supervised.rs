@@ -823,6 +823,20 @@ mod tests {
     }
 
     /// The status is there before the child is reaped, with what it used; afterwards it is waited for as usual.
+    /// Measurement only: what the system counts for children that end at once.
+    #[test]
+    fn measure_what_short_children_are_counted_with() {
+        let mut seen = std::collections::BTreeMap::new();
+        for _ in 0..300 {
+            let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Exit3), None).unwrap();
+            let looker = s.looker().unwrap();
+            paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
+            *seen.entry(looker.totals().unwrap().cpu_micros).or_insert(0) += 1;
+            s.wait();
+        }
+        panic!("microseconds and how often: {seen:?}");
+    }
+
     #[test]
     fn a_child_that_ended_is_looked_at_before_it_is_reaped() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Works), None).unwrap();
