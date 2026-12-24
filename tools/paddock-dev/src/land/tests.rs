@@ -63,6 +63,7 @@ struct Fake {
     numbering: Option<Result<Numbering, String>>,
     /// What filing the fix items answers instead of success.
     fix_items_err: Option<String>,
+    front_changed: Result<bool, String>,
     /// The rule numbers taken on origin when asked.
     taken: Result<std::collections::BTreeSet<u32>, String>,
     /// What numbering answers for a given head, before `numbering`.
@@ -140,6 +141,7 @@ impl Default for Fake {
             push_check: Ok(()),
             numbering: None,
             fix_items_err: None,
+            front_changed: Ok(false),
             taken: Ok(std::collections::BTreeSet::new()),
             numbering_by_head: Vec::new(),
             released: None,
@@ -386,6 +388,9 @@ impl Ports for Fake {
         }
         Ok(format!("run {run} is plain green: no fix items"))
     }
+    fn front_changed(&mut self, old: &str, new: &str) -> Result<bool, String> {
+        self.front_changed.clone().map(|yes| yes && old == MAIN && new == HEAD)
+    }
     fn clean(&mut self, branch: &str) -> Result<String, String> {
         self.log(format!("clean {branch}"));
         Ok("dropped 1".into())
@@ -494,6 +499,28 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "clean fix/x"
         ]
     );
+}
+
+/// The fronts of a machine are copies: a landing that changed their crate says so, once, and one that did not says nothing.
+#[test]
+fn a_landing_that_changed_run_says_how_the_installed_one_is_renewed() {
+    let said = |front_changed: Result<bool, String>| {
+        let e = land(&mut Fake {
+            front_changed,
+            ..Fake::default()
+        });
+        let Ended::Landed { notes, .. } = e else { panic!("{e:?}") };
+        let about = notes.into_iter().filter(|n| n.contains("`run`"));
+        about.collect::<Vec<String>>()
+    };
+    assert_eq!(said(Ok(false)), Vec::<String>::new());
+    let changed = said(Ok(true));
+    assert!(
+        matches!(&changed[..], [one] if one.contains("`./dev run front install <folder>`")),
+        "{changed:?}"
+    );
+    let unread = said(Err("no git".into()));
+    assert!(matches!(&unread[..], [one] if one.contains("not known: no git")), "{unread:?}");
 }
 
 #[test]

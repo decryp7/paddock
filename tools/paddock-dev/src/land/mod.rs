@@ -394,6 +394,11 @@ pub trait Ports {
     fn remote_main(&mut self) -> Result<String, String>;
     /// Files the fix items of the counting `run` of `head`: what was done.
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String>;
+    /// Whether the crate behind the names of `run front install` differs between `old` and `new`. A world without one: no.
+    fn front_changed(&mut self, old: &str, new: &str) -> Result<bool, String> {
+        let _ = (old, new);
+        Ok(false)
+    }
     /// Drops the landed worktrees: what was dropped and kept.
     fn clean(&mut self, branch: &str) -> Result<String, String>;
     /// The remote refs `branch` left (the branch, its trial and throwaway refs).
@@ -1054,6 +1059,7 @@ fn land_inner(
                 ));
             }
         }
+        notes.extend(front_line(ports.front_changed(&now, &head)));
         let span = ev.start(Step::Clean, branch, &format!("worktree clean --landed {branch}"));
         match ports.clean(branch) {
             Ok(t) => {
@@ -1092,6 +1098,17 @@ fn land_inner(
         format!("main moved {MAX_ROUNDS} times while {branch} was tested"),
         "land it when main is quiet, or land the other branches first",
     ))
+}
+
+/// What a landing says to whoever has installed fronts, which are copies and stay as they are.
+fn front_line(changed: Result<bool, String>) -> Option<String> {
+    match changed {
+        Ok(false) => None,
+        Ok(true) => Some(
+            "`run` has changed. If you have installed it in front of your tools, run `./dev run front install <folder>` again; until then the old one keeps working".into(),
+        ),
+        Err(why) => Some(format!("::warning::whether `run` has changed is not known: {why}")),
+    }
 }
 
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
