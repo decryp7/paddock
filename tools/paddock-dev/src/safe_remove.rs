@@ -991,7 +991,10 @@ mod worktree_row {
         git(&primary, &["worktree", "lock", "--reason", "mine", dir.to_str().unwrap()]);
         std::fs::write(dir.join("new"), "x").unwrap();
         let repo = Repo::discover(&primary).unwrap();
-        // Locked, worked in and holding an uncommitted file: each column of the row asks about one of them.
+        OwnerStore::open(&repo.common_dir)
+            .update(|m| m.claim(&key(&dir), "agent-1", "", "2026-01-01T00:00:00Z"))
+            .unwrap();
+        // Locked and claimed, worked in and holding an uncommitted file: each column of the row asks about one of them.
         let seen = Seen::with(Ok(vec![dir.clone()]));
         let none = rules::Rule {
             age: None,
@@ -1172,7 +1175,8 @@ mod listed_entries {
             let seen = Seen {
                 open: &open,
                 now: crate::worktree::note::now_secs() + 30 * 86_400,
-                ..Seen::with(Ok(Vec::new()))
+                // Something works in what the link points at, which the link's removal does not touch.
+                ..Seen::with(Ok(vec![a.path.clone()]))
             };
             remove_kind(&kind, path, &[], &seen).map(|_| ())
         };
