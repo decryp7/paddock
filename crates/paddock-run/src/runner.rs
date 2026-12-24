@@ -1,20 +1,23 @@
 //! A whole `run`: the command with its output, limits, log and record; every phase timed and logged.
 
-use crate::capture::{self, RunLog, Stream};
-use crate::exit::{self, describe_exit, tail_text as tail_of};
-use crate::launch::{self, By, NotRun, Own, Record, Started, Step, Still, Target};
+mod log;
+
+use crate::capture::{self, RunLog};
+use crate::exit::{self, describe_exit};
+use crate::launch::{self, By, NotRun, Own, Started, Step, Still, Target};
 use crate::log::Field;
-use crate::programs::{About, Id, Title};
+use crate::programs::Title;
 use crate::room::{self, Room};
+use crate::running::RunMark;
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
-use paddock_env::held_lock::{HeldLock, Mode, is_held};
+pub(crate) use log::LOCAL_CMD;
+use log::{Passed, not_recorded, open_run_log, record, safe_tail};
 use paddock_proc::{command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,25 +38,6 @@ pub struct RunOpts {
 
 /// A stop request (SIGINT/SIGTERM): the exit code to leave with, or None.
 pub type Stop<'a> = &'a (dyn Fn() -> Option<i32> + Sync);
-
-const TAIL_BYTES: usize = 16 * 1024;
-/// What is kept of the errors beyond the shown part, so that a secret that lies across its beginning is still found. As long as
-/// [`crate::mask`] holds back of a line.
-const TAIL_BEFORE: usize = 8 * 1024;
-
-/// The end of what a command wrote as errors, as it may be kept: masked first and cut afterwards. `kept` is the last of it, up to
-/// [`TAIL_BYTES`] and [`TAIL_BEFORE`]: when it is as long as that, it may begin with the rest of a secret, so its first part is only read.
-fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
-    let text = secrets.text(&String::from_utf8_lossy(kept));
-    let was_cut = kept.len() >= TAIL_BYTES + TAIL_BEFORE;
-    let text = text.as_str().as_bytes();
-    let from = if was_cut {
-        TAIL_BEFORE.min(text.len())
-    } else {
-        0
-    };
-    secrets.own(&tail_of(&text[from..], 40, TAIL_BYTES))
-}
 
 /// The variable `run` hands the command it runs: `<run id>:<pid>` of the run. A `run` that inherits it from a live one is a part of
 /// that step (`run -- ./dev gen check`).
@@ -181,75 +165,6 @@ fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
 
 fn ms(a: Instant) -> u64 {
     u64::try_from(a.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-/// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` with its name, so that one that waits can say who
-/// works. Shown, never counted. The step holds a kernel lock on its file for as long as it runs: the lock ends with the process, and holds
-/// across containers that share the folder, where a process number says nothing. The file of a step that ended without removing it is not
-/// shown and is removed by whoever looks. Removed when the step ends.
-#[derive(Debug)]
-pub struct RunMark {
-    path: std::path::PathBuf,
-    _held: HeldLock,
-}
-
-impl RunMark {
-    fn make(root: &std::path::Path, name: &Safe) -> Option<RunMark> {
-        let dir = root.join("running");
-        std::fs::create_dir_all(&dir).ok()?;
-        static N: AtomicU64 = AtomicU64::new(0);
-        let n = N.fetch_add(1, Ordering::SeqCst);
-        let pid = std::process::id();
-        let started = paddock_proc::ProcessId::of(pid).map_or(0, |id| id.started().as_micros());
-        let file = format!("{pid}.{started}.{n}");
-        // Under a name that no reader takes until it is locked: an unlocked record is one that may be removed.
-        let (path, new) = (dir.join(&file), dir.join(format!(".{file}")));
-        std::fs::write(&new, name.as_str()).ok()?;
-        // Shared: on Windows a reader can then still read the name.
-        let held = std::fs::File::open(&new)
-            .and_then(|f| HeldLock::try_lock(f, Mode::Shared))
-            .ok()
-            .flatten();
-        let made = held.filter(|_| std::fs::rename(&new, &path).is_ok());
-        if made.is_none() {
-            let _ = std::fs::remove_file(&new);
-        }
-        Some(RunMark { path, _held: made? })
-    }
-
-    /// The names of the steps that run now: the files that are locked. One that nobody holds is removed; one whose lock cannot be asked for
-    /// is shown and kept, because not known is not gone.
-    fn running(root: &std::path::Path) -> Vec<String> {
-        let Ok(dir) = std::fs::read_dir(root.join("running")) else {
-            return Vec::new();
-        };
-        let mut names = Vec::new();
-        for e in dir.filter_map(Result::ok) {
-            if e.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let held = std::fs::File::open(e.path()).and_then(|f| is_held(f, Mode::Exclusive));
-            match held {
-                Ok(false) => {
-                    let _ = std::fs::remove_file(e.path());
-                }
-                // Gone between the listing and the look.
-                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-                _ => {
-                    let said = std::fs::read_to_string(e.path()).unwrap_or_default();
-                    names.push(if said.is_empty() { "?".into() } else { said });
-                }
-            }
-        }
-        names.sort();
-        names
-    }
-}
-
-impl Drop for RunMark {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
 }
 
 /// Writes a step down among the running ones, until the answer is dropped, and what the machine had at that moment into the log.
@@ -609,126 +524,6 @@ fn run_into(
 
 /// The longest command line in the log.
 pub const MAX_CMD: usize = 500;
-/// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
-pub(crate) const LOCAL_CMD: usize = 1000;
-/// How often the machine's state is written into such a record.
-const SAMPLE: Duration = Duration::from_secs(5);
-
-/// The record of a command on this machine, beside its run log. `None` when it is off or cannot be made: the command runs without.
-fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
-    if !h.cfg.record {
-        return None;
-    }
-    let Some(trace) = Id::new(h.log.run_id()) else {
-        not_recorded(h, "the run's id cannot name a folder");
-        return None;
-    };
-    Some(Record {
-        folder: capture::record_of(log.path()),
-        trace,
-        parent: crate::launch::parent(crate::boot::env_get),
-        job: None,
-        sample: SAMPLE,
-        // Every name may stand here: the record stays on this machine.
-        listed: Arc::new(|_| true),
-        key: None,
-        local: Some(crate::launch::LocalCommand {
-            shown: h.cfg.secrets.command(args).cut(LOCAL_CMD),
-            repeat: h.cfg.secrets.repeat(args, LOCAL_CMD),
-        }),
-        about: About::of(
-            crate::boot::env_get,
-            h.cfg.session_var.as_deref(),
-            &h.cfg.secrets,
-        ),
-        made: None,
-    })
-}
-
-fn not_recorded(h: &Session, why: &str) {
-    h.log.warn(
-        "run.record",
-        h.own(&format!("this command is not recorded: {why}")),
-        &[],
-    );
-}
-
-/// Cleans the folders of the run logs and of the troubleshooting log when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
-/// to the next.
-fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
-    let log = Arc::clone(&h.log);
-    let secrets = h.cfg.secrets.clone();
-    let own_logs = h.cfg.logs_dir();
-    let clean = move || {
-        let Some(mut c) = capture::clean_when_due(&runs, now) else {
-            return;
-        };
-        capture::clean_own_logs(&own_logs, now, &mut c);
-        log.info(
-            "run.capture",
-            "old run logs removed",
-            &[
-                ("Removed", Field::from(c.logs)),
-                ("Folders", Field::from(c.folders)),
-                ("NotRemoved", Field::from(c.failed.len())),
-                (
-                    "FirstError",
-                    Field::from(
-                        c.failed
-                            .first()
-                            .map(|(p, e)| secrets.own(&format!("{}: {e}", p.display()))),
-                    ),
-                ),
-            ],
-        );
-    };
-    // No thread, no clean-up this time.
-    let _ = std::thread::Builder::new()
-        .name("run-clean".into())
-        .spawn(clean);
-}
-
-/// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
-/// failure of the run) when it cannot be written: the output still reaches the terminal.
-fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<RunLog>> {
-    let runs = h.cfg.runs_dir();
-    let agent = h.cfg.secrets.folder_name(name.as_str());
-    let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
-    let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
-    match RunLog::create(
-        h.log.run_id(),
-        &runs,
-        &agent,
-        &stamp,
-        &h.cfg.secrets.log_name(args),
-        if h.cfg.copy {
-            capture::Keep::Masked(h.cfg.secrets.clone())
-        } else {
-            capture::Keep::Off
-        },
-    ) {
-        Ok(l) => {
-            clean_run_logs(h, runs, now);
-            (h.say)(&format!("{name} run log {}", l.path().display()));
-            h.log.info(
-                "run.capture",
-                "run log opened",
-                &[("Path", Field::from(h.own(&l.path().to_string_lossy())))],
-            );
-            Some(Arc::new(l))
-        }
-        Err(e) => {
-            let msg = format!(
-                "no run log in {}: {e}; the output goes to the terminal only. Next: name a writable folder in DEVKIT_RUN_LOGS",
-                runs.join(agent.as_str()).display()
-            );
-            (h.say)(&msg);
-            h.log.warn("run.capture", h.own(&msg), &[]);
-            None
-        }
-    }
-}
-
 /// How the command ended.
 struct Ended {
     code: i32,
@@ -741,54 +536,6 @@ struct Ended {
     quiet_max: Option<f64>,
     /// See [`launch::Ended::peak`].
     peak: Option<u64>,
-}
-
-/// Where the output of `run`'s command goes: on to the caller, the end of the errors into memory, and into the run log. The log is last: it is
-/// the one that can hold the output up.
-struct Passed {
-    on: Arc<dyn Target>,
-    log: Option<Arc<RunLog>>,
-    /// The end of the errors, when it is asked for.
-    tail: Option<Mutex<Vec<u8>>>,
-}
-
-impl Passed {
-    fn keep(&self, from: Stream, piece: &[u8]) {
-        if let Some(l) = &self.log {
-            l.write(from, piece);
-        }
-    }
-}
-
-/// A caller that reads no more costs its own copy only: the log goes on.
-impl Target for Passed {
-    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
-        let _ = self.on.out(piece);
-        self.keep(Stream::Out, piece);
-        Ok(())
-    }
-    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
-        let _ = self.on.err(piece);
-        if let Some(Ok(mut t)) = self.tail.as_ref().map(Mutex::lock) {
-            t.extend_from_slice(piece);
-            let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
-            t.drain(..over);
-        }
-        self.keep(Stream::Err, piece);
-        Ok(())
-    }
-    /// The log tells the two apart.
-    fn one_place(&self) -> bool {
-        false
-    }
-    fn held(&self) -> Duration {
-        self.log.as_ref().map_or(Duration::ZERO, |l| l.held())
-    }
-    fn let_go(&self) {
-        if let Some(l) = &self.log {
-            l.let_go();
-        }
-    }
 }
 
 /// Gives the command of a step what every step gets.
@@ -994,32 +741,6 @@ mod tests {
     use super::*;
     use crate::mask::Secrets;
 
-    /// A record is alive as long as its file is locked, whatever process number it names: in another container that number is nobody's
-    /// or somebody else's.
-    #[test]
-    fn a_record_of_a_running_step_is_judged_by_its_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let running = dir.path().join("running");
-        std::fs::create_dir_all(&running).unwrap();
-        // No process of this machine has this number.
-        let elsewhere = running.join("4000000000.1.0");
-        std::fs::write(&elsewhere, "of another container").unwrap();
-        let held = HeldLock::try_lock(std::fs::File::open(&elsewhere).unwrap(), Mode::Shared)
-            .unwrap()
-            .unwrap();
-        let mine = RunMark::make(dir.path(), &Safe::from("mine")).unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                RunMark::running(dir.path()),
-                ["mine", "of another container"]
-            );
-        }
-        drop(held);
-        drop(mine);
-        assert!(RunMark::running(dir.path()).is_empty());
-        assert!(!elsewhere.exists(), "one that nobody holds is removed");
-    }
-
     /// A command whose record cannot be made runs all the same, and where its records would be stands that it has none (ER-33).
     #[cfg(unix)]
     #[test]
@@ -1041,7 +762,7 @@ mod tests {
             ));
         assert!(log.starts_with(dir.path()), "{}", log.display());
         let record = capture::record_of(&log);
-        let trace = Id::new("r-1").unwrap();
+        let trace = crate::programs::Id::new("r-1").unwrap();
         // The files of this process's first steps are there already, so the record of this one cannot be made.
         std::fs::create_dir_all(record.join(trace.as_str())).unwrap();
         let own = paddock_proc::ProcessId::of(std::process::id()).unwrap();
@@ -1074,63 +795,6 @@ mod tests {
                 .any(|m| m.contains("a step is not recorded: true: ")),
             "{missing:?}"
         );
-    }
-
-    /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
-    #[test]
-    fn the_tail_of_the_errors_is_masked_before_it_is_cut() {
-        let value = ["quiet", "Harbour", "of", "72"].concat();
-        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
-        let all = TAIL_BYTES + TAIL_BEFORE;
-        for (behind, before) in [(TAIL_BYTES - 9, 100), (TAIL_BYTES - 9, all), (all - 9, all)] {
-            let mut said = [
-                vec![b'.'; before],
-                value.clone().into_bytes(),
-                vec![b'x'; behind],
-            ]
-            .concat();
-            said.drain(..said.len().saturating_sub(all));
-            let tail = safe_tail(&said, &secrets);
-            assert!(tail.as_str().ends_with("xxx"), "{behind} {before}");
-            for from in 0..value.len() - 4 {
-                assert!(
-                    !tail.as_str().contains(&value[from..from + 4]),
-                    "{behind} {before}: {}",
-                    &tail.as_str()[..40]
-                );
-            }
-        }
-    }
-
-    /// Many hidden values make the text shorter than what is shown, so the beginning of what is kept would come into view.
-    #[test]
-    fn a_tail_full_of_secrets_does_not_show_the_half_one_it_begins_with() {
-        let value = ["quiet", "Harbour", "of", "72"].concat();
-        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
-        let mut said = format!("{value} ").repeat(2000).into_bytes();
-        let all = TAIL_BYTES + TAIL_BEFORE;
-        said.drain(..said.len() - all);
-        assert!(
-            !said.starts_with(value.as_bytes()),
-            "it begins inside a value"
-        );
-        let tail = safe_tail(&said, &secrets);
-        assert!(
-            !tail.as_str().contains("72 ")
-                && !tail.as_str().starts_with(|c: char| c.is_alphanumeric()),
-            "{tail}"
-        );
-    }
-
-    #[test]
-    fn a_known_value_of_no_shape_is_not_in_the_tail() {
-        let value = ["quiet", "Harbour", "72"].concat();
-        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
-        let tail = safe_tail(
-            format!("could not sign in as {value}\nend").as_bytes(),
-            &secrets,
-        );
-        assert_eq!(tail.as_str(), "could not sign in as ***\nend");
     }
 
     use crate::procs::OsProcs;
@@ -1422,7 +1086,7 @@ mod tests {
             passed.out(b"no error").unwrap();
         }
         let kept = passed.tail.unwrap().into_inner().unwrap();
-        assert_eq!(kept.len(), TAIL_BYTES + TAIL_BEFORE);
+        assert_eq!(kept.len(), log::TAIL_BYTES + log::TAIL_BEFORE);
         assert!(said.ends_with(&kept));
     }
 

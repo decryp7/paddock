@@ -1,0 +1,262 @@
+//! What a run keeps of its command: the run log with its output, the end of its errors, and its record.
+
+use crate::capture::{self, RunLog, Stream};
+use crate::exit::tail_text as tail_of;
+use crate::launch::{Record, Target};
+use crate::log::Field;
+use crate::programs::{About, Id};
+use crate::safe::{Argv, Safe};
+use crate::session::Session;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
+pub(crate) const LOCAL_CMD: usize = 1000;
+/// How often the machine's state is written into such a record.
+const SAMPLE: Duration = Duration::from_secs(5);
+
+/// The record of a command on this machine, beside its run log. `None` when it is off or cannot be made: the command runs without.
+pub(super) fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
+    if !h.cfg.record {
+        return None;
+    }
+    let Some(trace) = Id::new(h.log.run_id()) else {
+        not_recorded(h, "the run's id cannot name a folder");
+        return None;
+    };
+    Some(Record {
+        folder: capture::record_of(log.path()),
+        trace,
+        parent: crate::launch::parent(crate::boot::env_get),
+        job: None,
+        sample: SAMPLE,
+        // Every name may stand here: the record stays on this machine.
+        listed: Arc::new(|_| true),
+        key: None,
+        local: Some(crate::launch::LocalCommand {
+            shown: h.cfg.secrets.command(args).cut(LOCAL_CMD),
+            repeat: h.cfg.secrets.repeat(args, LOCAL_CMD),
+        }),
+        about: About::of(
+            crate::boot::env_get,
+            h.cfg.session_var.as_deref(),
+            &h.cfg.secrets,
+        ),
+        made: None,
+    })
+}
+
+pub(super) fn not_recorded(h: &Session, why: &str) {
+    h.log.warn(
+        "run.record",
+        h.own(&format!("this command is not recorded: {why}")),
+        &[],
+    );
+}
+
+/// Cleans the folders of the run logs and of the troubleshooting log when that is due, beside the command: a run never waits for it, and one that ends first leaves the rest
+/// to the next.
+fn clean_run_logs(h: &Session, runs: PathBuf, now: std::time::SystemTime) {
+    let log = Arc::clone(&h.log);
+    let secrets = h.cfg.secrets.clone();
+    let own_logs = h.cfg.logs_dir();
+    let clean = move || {
+        let Some(mut c) = capture::clean_when_due(&runs, now) else {
+            return;
+        };
+        capture::clean_own_logs(&own_logs, now, &mut c);
+        log.info(
+            "run.capture",
+            "old run logs removed",
+            &[
+                ("Removed", Field::from(c.logs)),
+                ("Folders", Field::from(c.folders)),
+                ("NotRemoved", Field::from(c.failed.len())),
+                (
+                    "FirstError",
+                    Field::from(
+                        c.failed
+                            .first()
+                            .map(|(p, e)| secrets.own(&format!("{}: {e}", p.display()))),
+                    ),
+                ),
+            ],
+        );
+    };
+    // No thread, no clean-up this time.
+    let _ = std::thread::Builder::new()
+        .name("run-clean".into())
+        .spawn(clean);
+}
+
+/// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
+/// failure of the run) when it cannot be written: the output still reaches the terminal.
+pub(super) fn open_run_log(h: &Session, name: &Safe, args: &Argv) -> Option<Arc<RunLog>> {
+    let runs = h.cfg.runs_dir();
+    let agent = h.cfg.secrets.folder_name(name.as_str());
+    let now = std::time::UNIX_EPOCH + Duration::from_micros(h.clock.now_micros());
+    let stamp = crate::timefmt::stamp_text(h.clock.now_micros());
+    match RunLog::create(
+        h.log.run_id(),
+        &runs,
+        &agent,
+        &stamp,
+        &h.cfg.secrets.log_name(args),
+        if h.cfg.copy {
+            capture::Keep::Masked(h.cfg.secrets.clone())
+        } else {
+            capture::Keep::Off
+        },
+    ) {
+        Ok(l) => {
+            clean_run_logs(h, runs, now);
+            (h.say)(&format!("{name} run log {}", l.path().display()));
+            h.log.info(
+                "run.capture",
+                "run log opened",
+                &[("Path", Field::from(h.own(&l.path().to_string_lossy())))],
+            );
+            Some(Arc::new(l))
+        }
+        Err(e) => {
+            let msg = format!(
+                "no run log in {}: {e}; the output goes to the terminal only. Next: name a writable folder in DEVKIT_RUN_LOGS",
+                runs.join(agent.as_str()).display()
+            );
+            (h.say)(&msg);
+            h.log.warn("run.capture", h.own(&msg), &[]);
+            None
+        }
+    }
+}
+
+/// Where the output of `run`'s command goes: on to the caller, the end of the errors into memory, and into the run log. The log is last: it is
+/// the one that can hold the output up.
+pub(super) struct Passed {
+    pub on: Arc<dyn Target>,
+    pub log: Option<Arc<RunLog>>,
+    /// The end of the errors, when it is asked for.
+    pub tail: Option<Mutex<Vec<u8>>>,
+}
+
+impl Passed {
+    fn keep(&self, from: Stream, piece: &[u8]) {
+        if let Some(l) = &self.log {
+            l.write(from, piece);
+        }
+    }
+}
+
+/// A caller that reads no more costs its own copy only: the log goes on.
+impl Target for Passed {
+    fn out(&self, piece: &[u8]) -> std::io::Result<()> {
+        let _ = self.on.out(piece);
+        self.keep(Stream::Out, piece);
+        Ok(())
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        let _ = self.on.err(piece);
+        if let Some(Ok(mut t)) = self.tail.as_ref().map(Mutex::lock) {
+            t.extend_from_slice(piece);
+            let over = t.len().saturating_sub(TAIL_BYTES + TAIL_BEFORE);
+            t.drain(..over);
+        }
+        self.keep(Stream::Err, piece);
+        Ok(())
+    }
+    /// The log tells the two apart.
+    fn one_place(&self) -> bool {
+        false
+    }
+    fn held(&self) -> Duration {
+        self.log.as_ref().map_or(Duration::ZERO, |l| l.held())
+    }
+    fn let_go(&self) {
+        if let Some(l) = &self.log {
+            l.let_go();
+        }
+    }
+}
+
+pub(super) const TAIL_BYTES: usize = 16 * 1024;
+/// What is kept of the errors beyond the shown part, so that a secret that lies across its beginning is still found. As long as
+/// [`crate::mask`] holds back of a line.
+pub(super) const TAIL_BEFORE: usize = 8 * 1024;
+
+/// The end of what a command wrote as errors, as it may be kept: masked first and cut afterwards. `kept` is the last of it, up to
+/// [`TAIL_BYTES`] and [`TAIL_BEFORE`]: when it is as long as that, it may begin with the rest of a secret, so its first part is only read.
+pub(super) fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
+    let text = secrets.text(&String::from_utf8_lossy(kept));
+    let was_cut = kept.len() >= TAIL_BYTES + TAIL_BEFORE;
+    let text = text.as_str().as_bytes();
+    let from = if was_cut {
+        TAIL_BEFORE.min(text.len())
+    } else {
+        0
+    };
+    secrets.own(&tail_of(&text[from..], 40, TAIL_BYTES))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mask::Secrets;
+
+    /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
+    #[test]
+    fn the_tail_of_the_errors_is_masked_before_it_is_cut() {
+        let value = ["quiet", "Harbour", "of", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let all = TAIL_BYTES + TAIL_BEFORE;
+        for (behind, before) in [(TAIL_BYTES - 9, 100), (TAIL_BYTES - 9, all), (all - 9, all)] {
+            let mut said = [
+                vec![b'.'; before],
+                value.clone().into_bytes(),
+                vec![b'x'; behind],
+            ]
+            .concat();
+            said.drain(..said.len().saturating_sub(all));
+            let tail = safe_tail(&said, &secrets);
+            assert!(tail.as_str().ends_with("xxx"), "{behind} {before}");
+            for from in 0..value.len() - 4 {
+                assert!(
+                    !tail.as_str().contains(&value[from..from + 4]),
+                    "{behind} {before}: {}",
+                    &tail.as_str()[..40]
+                );
+            }
+        }
+    }
+
+    /// Many hidden values make the text shorter than what is shown, so the beginning of what is kept would come into view.
+    #[test]
+    fn a_tail_full_of_secrets_does_not_show_the_half_one_it_begins_with() {
+        let value = ["quiet", "Harbour", "of", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let mut said = format!("{value} ").repeat(2000).into_bytes();
+        let all = TAIL_BYTES + TAIL_BEFORE;
+        said.drain(..said.len() - all);
+        assert!(
+            !said.starts_with(value.as_bytes()),
+            "it begins inside a value"
+        );
+        let tail = safe_tail(&said, &secrets);
+        assert!(
+            !tail.as_str().contains("72 ")
+                && !tail.as_str().starts_with(|c: char| c.is_alphanumeric()),
+            "{tail}"
+        );
+    }
+
+    #[test]
+    fn a_known_value_of_no_shape_is_not_in_the_tail() {
+        let value = ["quiet", "Harbour", "72"].concat();
+        let secrets = Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]);
+        let tail = safe_tail(
+            format!("could not sign in as {value}\nend").as_bytes(),
+            &secrets,
+        );
+        assert_eq!(tail.as_str(), "could not sign in as ***\nend");
+    }
+}
