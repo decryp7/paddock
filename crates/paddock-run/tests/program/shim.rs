@@ -663,7 +663,7 @@ fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
         ),
     );
     // The shell becomes the command: some shells end by a Ctrl-C that their command took for itself.
-    let (mut g, mut keys, shows) = at_a_terminal(&r, r#"exec "$F/cargo" build"#);
+    let (mut g, mut keys, shows) = at_a_terminal(&r, r#""$F/cargo" build"#);
     wait_until("the tool runs", || shows("at a terminal"));
     keys.write_all(b"\x03").unwrap();
     wait_until("the tool hears the key", || shows("heard"));
