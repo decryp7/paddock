@@ -346,7 +346,9 @@ fn a_config_that_only_names_the_build_folder_does_not_change_the_hash() {
     for slot in ["s1", "s2"] {
         std::fs::write(
             &ci,
-            format!("# Written by build-folder.sh for this CI job (git-ignored).\n[build]\r\ntarget-dir = 'C:/ci/target-paddock-{slot}'\n"),
+            format!(
+                "# Written by `dev ci build-folder` for this CI job (git-ignored).\n[build]\r\ntarget-dir = 'C:/ci/target-paddock-{slot}'\n"
+            ),
         )
         .unwrap();
         assert_eq!(f.both(&[]), plain, "a build folder ({slot}) is not part of the hash");
@@ -1351,7 +1353,7 @@ fn run_overlapping(rustcs: &[&str], expected: usize, shared_target: bool) -> (te
                 .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
                 .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
                 .env("BARRIER", &barrier);
-            // A host runner's fixed build folder (conformance/ci/job-isolation.sh sets PADDOCK_DEV_TARGET_DIR for every job).
+            // A host runner's fixed build folder (`dev ci isolation` sets PADDOCK_DEV_TARGET_DIR for every job).
             if shared_target {
                 cmd.env("PADDOCK_DEV_TARGET_DIR", scratch.path().join("shared-target"));
             }

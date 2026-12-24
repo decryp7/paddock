@@ -1,5 +1,5 @@
 //! The repository contracts the retired `scripts/affected.test.mjs` also held, moved so the script can be retired (ADR 0022 R4): the
-//! apps' CI contracts (`paddock.ci.json`) and the host-cleanup process patterns they hand to `job-isolation.sh`, the markdown
+//! apps' CI contracts (`paddock.ci.json`) and the host-cleanup process patterns they hand to `dev ci isolation`, the markdown
 //! that code reads (declared doc inputs), CODEOWNERS, Renovate and the one npm workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use regex::Regex;

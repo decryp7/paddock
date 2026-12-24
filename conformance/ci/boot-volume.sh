@@ -20,7 +20,7 @@
 # its Rust port print the same line:
 #   `<what> failed (exit N|signal N): <its last 4 non-blank standard-error lines>` (a status above 128 is bash's 128 + the signal);
 #   `<what> could not start: <command> is not installed on this runner (or not on PATH).` (127: not found).
-# Also sourced by host/host-tools.sh for its version probe.
+# Also run by `dev ci host-tools` for its version probe (the shell host-tools.sh is gone).
 probe() {
   local what="$1" errf rc=0 how tail=''
   shift

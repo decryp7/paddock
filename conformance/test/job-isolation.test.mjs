@@ -506,7 +506,7 @@ test('every job that may run on a host and uses a kept folder takes a slot first
 function ciFiles() {
   const listed = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml', '.gitea/actions/*/action.y*ml', 'conformance/ci/*.sh', 'conformance/ci/host/*.sh', 'conformance/ci/*.mjs', 'tools/*.sh', 'apps/*/scripts/ci/*'], { cwd: PADDOCK, encoding: 'utf8' });
   assert.equal(listed.status, 0, listed.stderr);
-  return listed.stdout.split('\n').filter((f) => f && !f.endsWith('.test.mjs') && !['conformance/ci/ci-home.sh', 'conformance/ci/job-isolation.sh'].includes(f));
+  return listed.stdout.split('\n').filter((f) => f && !f.endsWith('.test.mjs') && !['conformance/ci/ci-home.sh'].includes(f));
 }
 
 test('no workflow, action or CI script builds a path in the CI home except through `./dev ci isolation` (so isolation cannot be bypassed)', () => {
@@ -616,8 +616,7 @@ test('the tables read the same with Windows line ends (a checkout there turns ke
   try {
     const ci = join(dir, 'ci');
     mkdirSync(ci);
-    for (const f of ['job-isolation.sh', 'ci-home.sh', 'job-tmpdir.sh', 'kept-folders.txt', 'ports.txt']) {
-      if (f.endsWith('.sh')) continue;
+    for (const f of ['kept-folders.txt', 'ports.txt']) {
       const p = join(PADDOCK, 'conformance', 'ci', f);
       if (existsSync(p)) writeFileSync(join(ci, f), f.endsWith('.txt') ? read(p).replace(/\r?\n/g, '\r\n') : read(p));
     }

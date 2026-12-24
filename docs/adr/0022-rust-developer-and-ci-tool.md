@@ -1184,11 +1184,18 @@ runs "until the release-path lane" (G.7's guard), and the plan's WP-1 text that 
   `PADDOCK_DEV_DOWNLOAD` that is not empty, `1` or `local`. A job without a read token is no release run: `./dev` handles it itself.
   `PADDOCK_CI_RELEASE` is gone. On a release run the compile cache stays on the job's own folder: no S3, no lane of the kept mount, no cargo
   downloads linked from it (ADR 0085).
-- **A release builds `./dev` once, from source.** A release job no longer has a shell path that builds nothing: it compiles the tool (137 to
-  225 s on a host; the measure of the first tag rehearsal goes into docs/benchmarks.md). A job with no toolchain stops, with one line naming the
-  cause; there is no shell fallback. The job that holds the release token (`app-release.yml`, `release`) runs no setup-rust and compiles nothing (ER-54).
+- **A release builds `./dev` from source, or on a host takes the kept source-built one.** A release job has no shell path that builds nothing:
+  it compiles the tool (137 to 225 s on a host; the measure of the first tag rehearsal goes into docs/benchmarks.md), except that on macOS and
+  Windows `dev` runs `<CI home>/tools/paddock-dev/bin-source/<hash>` when it is there (a rule 54 run fills it), until `fix/kept-tool-not-writable`
+  (ADR 0085, amendment of 2026-12-21) lands. A job with no toolchain stops, with one line naming the cause; there is no shell fallback. The job
+  that holds the release token (`app-release.yml`, `release`) runs no setup-rust and compiles nothing (ER-54). setup-rust's start check was
+  skipped on a release and now runs when `start-needs` is given (no workflow gives it today).
 - **What still runs before the tool exists**, and stays shell: the checkout, the toolchain step of setup-rust, `job-tmpdir.sh` with `boot-volume.sh`,
   `dev-tool-cache.sh`, the `dev` script and `ci-home.sh`. `guardian-as-user.sh` stays beside `ci guardian-as-user` until a Linux run records its answer.
+- **A way to run the release path without a tag.** ci.yml's dispatch input `release_path` (default off) makes the paddock-dev and crate jobs take
+  the tag's path (`PADDOCK_DEV_DOWNLOAD=0` and the rehearsal reason) on every system. It publishes and signs nothing and gets no secret those jobs
+  do not have today. Its plan declares the run never complete (`release_path` in the scope line), so no landing, push to main or tag rests on it
+  and no run reuses it (ER-8, ER-15); a test holds that the input is named in the plan and those two jobs only.
 - **Proof.** The comparisons of the Rust steps with their shell twins are recorded answers of the Rust side (`tools/paddock-dev/tests/golden/host-steps`,
   `.../setup-rust`); the two kept-clone and job-isolation suites of `conformance/test` run against the built tool; the installer jobs run with
   `PADDOCK_DEV_DOWNLOAD=0` on three systems before the next tag rehearsal (T9 of the design).
