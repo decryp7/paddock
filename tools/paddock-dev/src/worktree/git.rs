@@ -149,14 +149,33 @@ pub struct WorkState {
     /// The stash that counts, as a sentence. `refs/stash` is one for all worktrees of a repository, so of a linked worktree only a
     /// stash that names its branch counts; of a repository of its own every stash does.
     pub stash: Option<String>,
+    /// The operation git has stopped in (a rebase, a merge): what it set aside is in no stash and on no branch.
+    pub stopped: Option<&'static str>,
+    /// A file git was told not to look at (`update-index --skip-worktree` or `--assume-unchanged`): its changes are not reported.
+    pub hidden: Option<String>,
+    /// The name of a tag of a repository of its own that is on no remote, when no branch has its commit.
+    pub tag: Option<String>,
+    /// A remote of a repository of its own that is a folder on this machine, by its real path.
+    pub local_remotes: Vec<PathBuf>,
 }
+
+/// What git keeps in a checkout's own git folder while an operation has stopped.
+const STOPPED: [(&str, &str); 5] = [
+    ("rebase-merge", "a rebase"),
+    ("rebase-apply", "a rebase or an `am`"),
+    ("MERGE_HEAD", "a merge"),
+    ("CHERRY_PICK_HEAD", "a cherry-pick"),
+    ("REVERT_HEAD", "a revert"),
+];
 
 impl WorkState {
     /// Reads the checkout at `dir`; an error is an unknown state, which callers treat as not removable.
     pub fn of(dir: &Path) -> Result<WorkState, GitError> {
         let git = git_at(dir);
         let mut s = WorkState::files(dir)?;
-        let linked = is_linked(&git)?;
+        let (git_dir, linked) = own_git_dir(&git)?;
+        s.stopped = stopped_in(&git_dir)?;
+        s.hidden = hidden_in(&git, dir)?;
         s.stash = stash_of(&git, linked)?;
         s.no_remote = !linked
             && git
@@ -176,6 +195,20 @@ impl WorkState {
             args: count.join(" "),
             stderr: format!("its count of unpushed commits was no number ({})", ahead.trim()),
         })?;
+        if !linked {
+            let ask = [
+                "rev-list",
+                "-1",
+                "--no-commit-header",
+                "--format=%h %D",
+                "--tags",
+                "--not",
+                "--branches",
+                "--remotes",
+            ];
+            s.tag = Some(git.text(&ask)?.trim().to_string()).filter(|t| !t.is_empty());
+            s.local_remotes = local_remotes(&git, dir)?;
+        }
         Ok(s)
     }
 
@@ -219,13 +252,24 @@ impl WorkState {
         if !uncommitted.is_empty() {
             return Some(format!("it has uncommitted changes ({uncommitted})"));
         }
+        if let Some(what) = self.stopped {
+            return Some(format!("git stopped in {what} here, and what it set aside is in no commit"));
+        }
+        if let Some(file) = &self.hidden {
+            return Some(format!("git was told not to look at {file}, so whether it is changed is not known"));
+        }
         if self.stash.is_some() {
             return self.stash.clone();
         }
         if self.no_remote {
             return Some("it has no remote branch, so nothing in it is known to be pushed".to_string());
         }
-        (self.unpushed > 0).then(|| format!("it has {} commit(s) that are on no remote", self.unpushed))
+        if self.unpushed > 0 {
+            return Some(format!("it has {} commit(s) that are on no remote", self.unpushed));
+        }
+        self.tag
+            .as_ref()
+            .map(|t| format!("only a tag names a commit that is on no remote ({t})"))
     }
 
     /// The uncommitted part, for a message: `1 staged, 2 modified, 3 untracked`; empty when there is none.
@@ -239,12 +283,60 @@ impl WorkState {
     }
 }
 
-/// Whether the checkout is a linked worktree, as git says it: its own git folder is not the repository's. A submodule and a
+/// Whether the top folder of the checkout git finds at `dir` is `dir` itself. Git looks upwards, so for a repository whose own git folder
+/// is damaged it answers with the one around it.
+pub fn is_top_of_its_checkout(dir: &Path) -> Result<bool, GitError> {
+    let top = git_at(dir).text(&["rev-parse", "--show-toplevel"])?;
+    Ok(key(Path::new(top.trim())) == key(dir))
+}
+
+fn stopped_in(git_dir: &Path) -> Result<Option<&'static str>, GitError> {
+    for (mark, what) in STOPPED {
+        match git_dir.join(mark).symlink_metadata() {
+            Ok(_) => return Ok(Some(what)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(GitError {
+                    args: format!("(reading {mark})"),
+                    stderr: e.to_string(),
+                });
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The first file git was told not to look at that is there. A sparse checkout marks files too, but those are not in the folder.
+fn hidden_in(git: &Git<'_>, dir: &Path) -> Result<Option<String>, GitError> {
+    let listed = git.text(&["ls-files", "-v", "-z"])?;
+    // `S` is skip-worktree; a small letter is assume-unchanged.
+    let marked = |l: &&str| l.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase());
+    let mut names = listed.split('\0').filter(marked).filter_map(|l| l.get(2..));
+    Ok(names.find(|n| dir.join(n).symlink_metadata().is_ok()).map(str::to_string))
+}
+
+/// The remotes that are folders on this machine. A name with a scheme or a host is none; whatever else is there is one.
+fn local_remotes(git: &Git<'_>, dir: &Path) -> Result<Vec<PathBuf>, GitError> {
+    let names = git.text(&["remote"])?;
+    let mut out = Vec::new();
+    for name in names.lines() {
+        // per-item: one config read per remote of one repository (one or two)
+        for url in git.text(&["remote", "get-url", "--all", name])?.lines() {
+            let path = dir.join(url.strip_prefix("file://").unwrap_or(url));
+            if path.is_dir() {
+                out.push(canonical(&path));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The checkout's own git folder, and whether it is a linked worktree's, as git says it: not the repository's. A submodule and a
 /// repository made with `--separate-git-dir` have a `.git` file too and are repositories of their own.
-fn is_linked(git: &Git<'_>) -> Result<bool, GitError> {
+fn own_git_dir(git: &Git<'_>) -> Result<(PathBuf, bool), GitError> {
     let out = git.text(&["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])?;
     match out.lines().collect::<Vec<_>>()[..] {
-        [own, common] => Ok(own != common),
+        [own, common] => Ok((PathBuf::from(own), own != common)),
         _ => Err(GitError {
             args: "rev-parse --git-dir --git-common-dir".into(),
             stderr: format!("it did not name two folders ({})", out.trim()),

@@ -10,7 +10,8 @@
 //! - every git repository or worktree at any depth below it (a `.git` file or folder) holds nothing of its own ([`WorkState`]).
 //!   A linked worktree has one door: whoever asks, and whatever its record calls it, git must list it and `worktree_questions` asks
 //!   its lock, claim, processes, files, commits and a stash that names its branch. Inside a folder that goes the rule is stricter:
-//!   any lock keeps a linked worktree, and any stash, no remote or a worktree elsewhere keeps a repository of its own. The one
+//!   any lock keeps a linked worktree; any stash, no remote, a remote that goes with it, a tag nothing else has or a worktree
+//!   elsewhere keeps a repository of its own; one without a working copy, or with a damaged git folder, always keeps it. The one
 //!   exception: a folder that is scratch by declaration ([`crate::kept_folders::declared_scratch`]:
 //!   a worktree's test temp folder and its agent scratch folder; roadmap 1116 and 1683) needs no git proof and the walk for
 //!   repositories is not made (landings and the scheduled clean kept 478 of them with "no remote branch" and "N commits that are
@@ -28,7 +29,7 @@ mod guard;
 pub mod rules;
 
 use crate::disk::record;
-use crate::worktree::git::{Repo, WorkState, WorktreeInfo, key, worktrees};
+use crate::worktree::git::{Repo, WorkState, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use crate::worktree::procs;
 use paddock_env::winpath;
@@ -600,8 +601,8 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
     Ok(real)
 }
 
-/// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered; a
-/// walk that runs out of time or entries is a refusal.
+/// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered. A repository
+/// without a working copy (`git clone --bare`) is a refusal, and so is a walk that runs out of time or entries.
 fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathBuf>, Reason> {
     let deadline = Instant::now() + limit;
     let mut seen = 0u64;
@@ -609,6 +610,8 @@ fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathB
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let entries = std::fs::read_dir(&d).map_err(|e| format!("{} cannot be read ({e})", d.display()))?;
+        // The three names git asks for in a git folder.
+        let mut bare = 0u8;
         for entry in entries {
             let entry = entry.map_err(|e| format!("{} cannot be listed ({e})", d.display()))?;
             seen += 1;
@@ -616,9 +619,17 @@ fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathB
                 return Err("looking for git repositories inside took too long, so none can be ruled out".into());
             }
             let p = entry.path();
-            if entry.file_name() == ".git" {
+            let name = entry.file_name();
+            if name == ".git" {
                 repos.push(d.clone());
                 continue;
+            }
+            bare += u8::from(name == "HEAD" || name == "objects" || name == "refs");
+            if bare == 3 {
+                return Err(format!(
+                    "{}: it looks like a repository without a working copy, and nothing says that its commits are anywhere else",
+                    d.display()
+                ));
             }
             let kind = entry.file_type().map_err(|e| format!("{} cannot be read ({e})", p.display()))?;
             if kind.is_dir() {
@@ -646,6 +657,9 @@ fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Reason
         }
     };
     let repo = Repo::discover(repo_dir).map_err(|e| git_fail(repo_dir, "a repository", e))?;
+    if !crate::worktree::git::is_top_of_its_checkout(repo_dir).map_err(|e| git_fail(repo_dir, "a working copy", e))? {
+        return Err(named("its git folder is damaged: git answers for another folder there".into()));
+    }
     let list = worktrees(&repo).map_err(|e| git_fail(repo_dir, "worktrees", e))?;
     let me = key(repo_dir);
     let at = list.iter().position(|w| key(Path::new(&w.path)) == me);
@@ -667,14 +681,21 @@ fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Reason
         return Err(named("git does not list it as a worktree".into()));
     }
     let inside = key(top);
-    let elsewhere = |w: &&WorktreeInfo| {
-        let at = Path::new(&w.path);
-        !crate::worktree::git::is_under(&key(at), &inside) && !crate::worktree::expiry::is_gone(at)
-    };
-    if let Some(away) = list.iter().skip(1).find(elsewhere) {
-        return Err(named(format!("its worktree {} needs it", away.path)));
+    let inside_it = |at: &Path| crate::worktree::git::is_under(&key(at), &inside);
+    // One that is not there may be on a disk that is away: its files need this repository when the disk is back.
+    if let Some(away) = list.iter().skip(1).find(|w| !inside_it(Path::new(&w.path))) {
+        return Err(named(format!(
+            "its worktree {} needs it (when that one is deleted, `git worktree prune` there says so)",
+            away.path
+        )));
     }
     let state = WorkState::of(repo_dir).map_err(|e| git_fail(repo_dir, "unsaved work", e))?;
+    if let Some(remote) = state.local_remotes.iter().find(|r| inside_it(r)) {
+        return Err(named(format!(
+            "its remote {} goes with it, so what is pushed there is not kept",
+            remote.display()
+        )));
+    }
     state.holds().map_or(Ok(()), |why| Err(named(why)))
 }
 

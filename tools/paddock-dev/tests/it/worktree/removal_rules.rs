@@ -578,6 +578,73 @@ fn a_stash_that_cannot_be_read_keeps_the_worktree_whoever_asks() {
     }
 }
 
+fn own_git_dir(s: &Subject) -> PathBuf {
+    PathBuf::from(s.fx.git(&s.worktree, &["rev-parse", "--absolute-git-dir"]))
+}
+
+/// What a linked worktree holds that neither its changed files nor its commits show.
+#[test]
+fn a_linked_worktree_keeps_what_its_files_and_commits_do_not_show() {
+    let hidden: [(&str, fn(&Subject), &str); 5] = [
+        ("a pushed commit", |_| {}, ""),
+        (
+            "a rebase that stopped, with what it set aside",
+            |s| {
+                let w = &s.worktree;
+                std::fs::write(w.join("README.md"), "ours\n").unwrap();
+                s.fx.git(w, &["commit", "-qam", "ours"]);
+                s.fx.git(w, &["push", "-q", "origin", "HEAD:refs/heads/w"]);
+                std::fs::write(w.join("mine.txt"), "never committed\n").unwrap();
+                assert!(!s.fx.git_ok(w, &["rebase", "-q", "--autostash", "--exec", "false", "HEAD~1"]));
+            },
+            "rebase",
+        ),
+        (
+            "a merge that stopped",
+            |s| {
+                std::fs::write(
+                    own_git_dir(s).join("MERGE_HEAD"),
+                    format!("{}\n", s.fx.git(&s.worktree, &["rev-parse", "HEAD"])),
+                )
+                .unwrap()
+            },
+            "merge",
+        ),
+        (
+            "a file git was told not to look at",
+            |s| {
+                s.fx.git(&s.worktree, &["update-index", "--skip-worktree", "mine.txt"]);
+                std::fs::write(s.worktree.join("mine.txt"), "changed\n").unwrap();
+            },
+            "mine.txt",
+        ),
+        (
+            "a file git was told to take as unchanged",
+            |s| {
+                s.fx.git(&s.worktree, &["update-index", "--assume-unchanged", "mine.txt"]);
+                std::fs::write(s.worktree.join("mine.txt"), "changed\n").unwrap();
+            },
+            "mine.txt",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, inside, word) in hidden {
+        let s = subject("worktree");
+        s.fx.commit_in(&s.worktree, "mine.txt");
+        s.fx.git(&s.worktree, &["push", "-q", "origin", "HEAD:refs/heads/w"]);
+        s.fx.git(&s.fx.primary, &["fetch", "-q", "origin"]);
+        inside(&s);
+        unused(&s.fx, &s.worktree);
+        let got = s.remove();
+        let right = match word {
+            "" => got.is_ok() && !s.path.exists(),
+            w => got.as_ref().is_err_and(|e| e.contains(w)) && s.path.exists(),
+        };
+        wrong.extend((!right).then(|| format!("{what}: {got:?}")));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A repository inside a folder keeps its stricter rule: any stash of a repository of its own, a commit on a detached HEAD, a
 /// worktree of it that stands elsewhere; a linked worktree by any lock, one whose owner is gone too.
 #[test]
@@ -588,8 +655,74 @@ fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
         s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", inner.to_str().unwrap()]);
         inner
     };
-    let rows: [(&str, Inside, &str); 5] = [
+    // A repository inside the clone, in a folder the clone ignores: git asked there answers for the clone when the inner one is damaged.
+    fn ignored(s: &Subject, inner: &Path) -> PathBuf {
+        std::fs::write(inner.join(".git/info/exclude"), "copies/\n").unwrap();
+        let mine = inner.join("copies/mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        s.fx.git(&mine, &["init", "-q"]);
+        std::fs::write(mine.join("draft.md"), "never committed\n").unwrap();
+        mine
+    }
+    let rows: [(&str, Inside, &str); 13] = [
         ("nothing", |_, _| {}, ""),
+        ("a repository in it", |s, inner| drop(ignored(s, inner)), "uncommitted"),
+        (
+            "a repository in it with an empty HEAD",
+            |s, inner| std::fs::write(ignored(s, inner).join(".git/HEAD"), "").unwrap(),
+            "damaged",
+        ),
+        (
+            "a repository in it without a HEAD",
+            |s, inner| std::fs::remove_file(ignored(s, inner).join(".git/HEAD")).unwrap(),
+            "damaged",
+        ),
+        (
+            "a repository in it that has lost its objects",
+            |s, inner| std::fs::remove_dir_all(ignored(s, inner).join(".git/objects")).unwrap(),
+            "damaged",
+        ),
+        (
+            "a bare repository in it",
+            |s, inner| {
+                let mine = ignored(s, inner);
+                std::fs::remove_dir_all(&mine).unwrap();
+                s.fx.git(inner, &["clone", "-q", "--bare", ".", "copies/mine.git"]);
+            },
+            "without a working copy",
+        ),
+        (
+            "a remote in the same folder",
+            |s, inner| {
+                let other = s.path.join("a/other");
+                s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", other.to_str().unwrap()]);
+                s.fx.commit_in(inner, "mine.txt");
+                s.fx.git(inner, &["remote", "set-url", "origin", "../other"]);
+                s.fx.git(inner, &["push", "-q", "origin", "HEAD:refs/heads/mine"]);
+                // Each is the other's remote: neither has a commit that is on no remote.
+                s.fx.git(&other, &["remote", "set-url", "origin", "../clone"]);
+                s.fx.git(&other, &["fetch", "-q", "origin"]);
+            },
+            "goes with it",
+        ),
+        (
+            "a commit only a tag names",
+            |s, inner| {
+                s.fx.commit_in(inner, "mine.txt");
+                s.fx.git(inner, &["tag", "keep-me"]);
+                s.fx.git(inner, &["reset", "-q", "--hard", "HEAD~1"]);
+            },
+            "keep-me",
+        ),
+        (
+            "a worktree of it elsewhere that is gone",
+            |s, inner| {
+                let away = s.fx.root.join("away");
+                s.fx.git(inner, &["worktree", "add", "-q", "--detach", away.to_str().unwrap()]);
+                std::fs::remove_dir_all(away).unwrap();
+            },
+            "worktree prune",
+        ),
         (
             "a stash of another branch",
             |s, inner| {
@@ -636,20 +769,23 @@ fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
             "worktree",
         ),
     ];
+    let mut wrong = Vec::new();
     for (what, inside, word) in rows {
         let s = subject("recorded");
         let inner = clone(&s);
         inside(&s, &inner);
         let got = s.remove();
-        if word.is_empty() {
-            assert!(got.is_ok() && !s.path.exists(), "control: {got:?}");
-        } else {
-            assert!(
-                got.as_ref().is_err_and(|e| e.contains(word) && e.contains("a/clone")) && s.path.exists(),
-                "{what}: {got:?}"
-            );
-        }
+        let right = match word {
+            "" => got.is_ok() && !s.path.exists(),
+            w => {
+                got.as_ref()
+                    .is_err_and(|e| e.contains(w) && e.replace('\\', "/").contains("a/clone"))
+                    && s.path.exists()
+            }
+        };
+        wrong.extend((!right).then(|| format!("{what}: {got:?}")));
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // A linked worktree inside, unused for 20 days: any lock keeps it, one whose session is gone too, and so does what is only in it.
     for (what, goes) in [("nothing", true), ("a lock", false), ("a commit", false)] {
         let s = subject("recorded");
