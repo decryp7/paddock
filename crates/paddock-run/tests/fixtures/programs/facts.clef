@@ -2,4 +2,3 @@
 {"@t":"2026-12-23T10:00:07.000250Z","V":2,"Event":"reuse","Key":"00000000000000bb","KeyKind":"tree","Hit":false,"ReusedFrom":null,"Reason":"no record"}
 {"@t":"2026-12-23T10:00:08.000250Z","V":2,"Event":"service","Service":"package-registry","Tries":2,"DurationMs":1840,"Answer":200}
 {"@t":"2026-12-23T10:00:09.000250Z","V":2,"Event":"build","Program":"cargo","Built":34,"Fresh":null,"FreshWhy":"not offered","FromCache":null,"FromCacheWhy":"not offered","Stale":"source"}
-{"@t":"2026-12-23T10:00:10.000250Z","V":2,"Event":"output","File":"Demo App_1.0.0_x64-setup.exe","Bytes":5242880,"Sha256":"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"}

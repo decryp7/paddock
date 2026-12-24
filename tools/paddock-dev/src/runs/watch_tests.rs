@@ -51,7 +51,6 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         listed: Arc::new(|_| true),
         key: None,
         about: About::default(),
-        made: None,
         local: Some(launch::LocalCommand {
             shown: "cargo test --token ***".into(),
             repeat: Repeat::Masked,

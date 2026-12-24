@@ -36,10 +36,9 @@ use crate::exit;
 use crate::hang::{HangWatch, Verdict};
 use crate::programs::{
     About, Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
-    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
-    Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
+    MAX_BYTES, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service,
+    Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
 };
-use crate::safe::Safe;
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local};
 use machine::Machine;
@@ -152,8 +151,6 @@ pub struct Record {
     pub local: Option<LocalCommand>,
     /// What the caller says of the run. The machine is added here.
     pub about: About,
-    /// Asked once, after the command has ended well: the files it made.
-    pub made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
 }
 
 /// How a step ended.
@@ -695,7 +692,6 @@ struct Watcher {
     local: Option<Local>,
     /// Where the command runs.
     folder: PathBuf,
-    made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
 }
 
 /// What the watcher is asked for.
@@ -785,7 +781,6 @@ impl Watcher {
             writer,
             local: local.and_then(|c| Local::start(&files.local, &c, &folder, at)),
             folder,
-            made: record.made,
         }
     }
 
@@ -869,11 +864,6 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
-        if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
-            for m in made() {
-                self.line(SystemClock.now_micros(), Event::Fact(Fact::Output(m)));
-            }
-        }
         if let Some(build) = self.printed.builds.fact(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }

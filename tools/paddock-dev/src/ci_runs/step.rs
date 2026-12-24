@@ -13,7 +13,7 @@ use paddock_run::history::History;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
 use paddock_run::mask::Secrets;
 use paddock_run::program::Around;
-use paddock_run::programs::{About, FileName, Id, Key, Made, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Version, Work};
+use paddock_run::programs::{About, Id, Key, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Version, Work};
 use paddock_run::room::{self, Room};
 use paddock_run::runner::room_for;
 use paddock_run::session::Session;
@@ -32,10 +32,6 @@ pub struct StepArgs {
     /// What the step is for: setup, compile, test, check, installer or other.
     #[arg(long, value_parser = crate::ci_run::work, default_value = "other")]
     pub kind: Work,
-    /// A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go
-    /// into the record once the command has ended well. May be given more than once.
-    #[arg(long)]
-    pub made: Vec<String>,
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
@@ -152,7 +148,6 @@ impl Recorder {
             // This record is sent to the server: it never has the command line (decision 1677 of 2026-12-23).
             local: None,
             about: self.about.clone(),
-            made: None,
         }
     }
 }
@@ -196,34 +191,6 @@ fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun>
         reason = "a step of a CI job: its record is sent, and the job log is its log"
     )]
     launch::run(step, Some(record), stop)
-}
-
-/// The files below `root` that `patterns` name. One that cannot be read is said and left out, like a pattern that names none.
-fn made(root: &Path, patterns: &[String]) -> Vec<Made> {
-    let mut out = Vec::new();
-    for pattern in patterns {
-        let files = crate::ci_host::kept_clone::glob_expand(root, pattern);
-        if files.is_empty() {
-            launch::say(&format!("this step made no file {pattern}"));
-        }
-        // per-item: each file is read once for its checksum
-        for file in files {
-            let one = || {
-                let sha = crate::release_isolation::crates::sha256_file(&file).map_err(|e| e.to_string())?;
-                let name = file.file_name().unwrap_or_default().to_string_lossy();
-                Ok::<_, String>(Made {
-                    file: FileName::new(&name).ok_or("its name cannot stand in a record")?,
-                    bytes: file.metadata().map_err(|e| e.to_string())?.len(),
-                    sha256: Key::new(&sha).ok_or("its checksum cannot stand in a record")?,
-                })
-            };
-            match one() {
-                Ok(m) => out.push(m),
-                Err(why) => launch::say(&format!("{} is not in the record: {why}", file.display())),
-            }
-        }
-    }
-    out
 }
 
 /// [`Recorder::here`] for `ci run`, which finds its checkout itself.
@@ -308,11 +275,7 @@ pub fn run(args: &StepArgs) -> i32 {
     let argv = one.flatten().unwrap_or_else(|| args.command.clone());
     let mut step = Step::new(command_of(&argv), program.clone(), title, args.kind);
     step.waited = room;
-    let mut record = recorder.record(&step.title, args.command.clone(), &dir);
-    if !args.made.is_empty() {
-        let (root, patterns) = (recorder.root.clone(), args.made.clone());
-        record.made = Some(Box::new(move || made(&root, &patterns)));
-    }
+    let record = recorder.record(&step.title, args.command.clone(), &dir);
     match recorder.waited(step, record, &mut || told.next()) {
         Ok(ended) => {
             if let By::Stop(signal) = ended.by {

@@ -736,7 +736,6 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
         key: Some(Box::new(move || Some(key))),
         local: None,
         about: About::default(),
-        made: None,
     };
     let begun = Instant::now();
     let mut due = stop;
@@ -1095,7 +1094,6 @@ fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<Log
         key: None,
         local: None,
         about: About::default(),
-        made: None,
     };
     (step, record, target)
 }
@@ -1187,7 +1185,6 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
         key: Some(Box::new(|| panic!("a key"))),
         local: None,
         about: About::default(),
-        made: None,
     };
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(step, Some(record), &mut || panic!("a stop"))
@@ -1215,7 +1212,6 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         key: None,
         local: None,
         about: About::default(),
-        made: None,
     };
     let gone = paddock_proc::command(dir.path().join("gone"));
     match run(step(gone), Some(record(dir.path().join("a"))), &mut || None) {

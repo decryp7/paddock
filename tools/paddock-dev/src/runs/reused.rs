@@ -38,7 +38,6 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 };
                 *answers.entry(answer).or_default() += 1;
             }
-            Fact::Output(m) => out.push(format!("made {}, {}, sha256 {}", m.file.as_str(), size(m.bytes), m.sha256.as_str())),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
