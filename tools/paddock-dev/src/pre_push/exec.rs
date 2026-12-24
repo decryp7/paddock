@@ -2257,13 +2257,13 @@ mod tests {
             let home = d.path().join("dev-home");
             ex.env.insert("PADDOCK_DEV_HOME".into(), home.to_string_lossy().into_owned());
             let pin = crate::local_sccache::install_path(&ex.env).unwrap();
-            let show = "printf 'bin=%s\\n' \"${PADDOCK_SCCACHE_BIN:-none}\" >&2; exit 1";
-            let said = |ex: &RealExec| decide(&tests_row("tests crates", show), ex, &test_subject()).reason().to_string();
-            assert!(said(&ex).contains("bin=none"), "{}", said(&ex));
+            // The command succeeds only when the variable names the pin.
+            let show = format!("test \"${{PADDOCK_SCCACHE_BIN:-none}}\" = '{}'", pin.display());
+            let kind = |ex: &RealExec| decide(&tests_row("tests crates", &show), ex, &test_subject()).kind();
+            assert_ne!(kind(&ex), Kind::Passed, "no pin is installed: nothing is handed");
             std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
             std::fs::write(&pin, "").unwrap();
-            let after = said(&ex);
-            assert!(after.contains(&format!("bin={}", pin.display())), "{after}");
+            assert_eq!(kind(&ex), Kind::Passed, "the installed pin is handed to the tests");
         }
 
         /// `command` as the host-test row of `ws`, on a machine whose test browser is `browser` (`None`: none was given).
