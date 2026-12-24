@@ -462,3 +462,7 @@ why = "points a CI job's `./dev` at the job's own tools folder by exporting PADD
 [[derivation]]
 file = "conformance/ci/job-isolation.sh"
 why = "starts `./dev` with the job's own tools folder (PADDOCK_DEV_HOME, PADDOCK_DEV_TARGET_DIR) for the isolation steps; the folder is the job slot's, made and swept by `ci isolation` (entry ci-runner-kept)"
+
+[[derivation]]
+file = "tools/paddock-dev/src/secrets.rs"
+why = "reads the kept gitleaks beside the build folders (`places::local_tool`); it puts and removes nothing there"
