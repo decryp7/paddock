@@ -145,7 +145,6 @@ fn straight(mut cmd: Command) -> i32 {
     {
         // A Ctrl-C goes to every program of the console, and what it means is the tool's to say. Only by a handler: the way that needs none is
         // handed on to the tool, which would then not hear it either.
-        let _ = ctrlc::set_handler(|| {});
         match cmd.status() {
             Ok(s) => exit::describe_status(Some(s)).0,
             Err(e) => {
