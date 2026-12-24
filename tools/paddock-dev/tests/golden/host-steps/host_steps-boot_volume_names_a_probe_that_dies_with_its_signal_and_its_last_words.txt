@@ -1,0 +1,54 @@
+== call 1
+Seen {
+    code: 0,
+    stdout: "boot-volume: df -P <ROOT>/ext/tmp failed (signal 9): df: about to go\nboot-volume: cannot judge <ROOT>/ext/tmp: df names no mount; treated as internal\n<ROOT>/ext/tmp",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d ext",
+        "d ext/tmp",
+        "d home",
+        "d home/internal-temp",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 2
+Seen {
+    code: 0,
+    stdout: "boot-volume: diskutil info -plist /Volumes/Ext Disk failed (signal 9): diskutil: about to go\n<ROOT>/ext/tmp",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d ext",
+        "d ext/tmp",
+        "d home",
+        "d home/internal-temp",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 3
+Seen {
+    code: 0,
+    stdout: "boot-volume: getconf DARWIN_USER_TEMP_DIR failed (signal 9): getconf: about to go\n::warning::boot-volume: <ROOT>/ext/tmp is on an external volume and getconf DARWIN_USER_TEMP_DIR gave no internal folder (nothing): macOS may prompt for removable-volume access. Next step: point TMPDIR at the internal disk\n<ROOT>/ext/tmp",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d ext",
+        "d ext/tmp",
+        "d home",
+        "d home/internal-temp",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}

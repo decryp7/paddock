@@ -1,0 +1,24 @@
+== call 1
+Seen {
+    code: 0,
+    stdout: "node-caches: npm <ROOT>/tmp/node-caches/npm\nnode-caches: Angular <ROOT>/ws/ui/.angular/cache -> <ROOT>/tmp/node-caches/angular",
+    github_env: "npm_config_cache=<ROOT>/tmp/node-caches/npm",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d no-mount",
+        "d tmp",
+        "d tmp/node-caches",
+        "d tmp/node-caches/angular",
+        "d tmp/node-caches/npm",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/ui",
+        "d ws/ui/.angular",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+        "l ws/ui/.angular/cache -> <ROOT>/tmp/node-caches/angular",
+    ],
+}

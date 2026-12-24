@@ -354,9 +354,66 @@ fn same(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
     let (a, b) = (fixture(), fixture());
     setup(&a);
     setup(&b);
-    let (shell, rust) = paddock_testkit::both(|| run_one(&a, step, false), || run_one(&b, step, true));
-    assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
+    // A step whose shell twin is gone (`shell` empty) is run once, in Rust, against the recorded answer only.
+    let rust = if step.shell.is_empty() {
+        run_one(&b, step, true)
+    } else {
+        let (shell, rust) = paddock_testkit::both(|| run_one(&a, step, false), || run_one(&b, step, true));
+        assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
+        rust
+    };
+    recorded(&rust);
     rust
+}
+
+thread_local! {
+    /// How many answers this test has compared with its recorded file so far: the order of the calls is the key of the next one.
+    static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The recorded answer of the Rust command (`tests/golden/host-steps/<test>.txt`, one section per call of [`same`] in the order the
+/// test makes them). It is what the shell twins and the Rust side agreed on while both existed: once a twin is deleted, this file is the
+/// whole of the comparison, so one changed answer turns the test red. A changed answer is a reviewed edit made with
+/// `PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(host_steps::)'` (refused in CI), never by hand.
+fn recorded(seen: &Seen) {
+    let name = std::thread::current().name().unwrap_or("unnamed").replace("::", "-");
+    let n = CALLS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/host-steps/{name}.txt"));
+    let section = format!("== call {n}\n{seen:#?}\n");
+    if crate::golden::bless() {
+        // Bless rewrites a test's file from its first call and appends the later ones.
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if n == 1 {
+            std::fs::write(&path, &section).unwrap();
+        } else {
+            let mut all = std::fs::read_to_string(&path).unwrap_or_default();
+            all.push_str(&section);
+            std::fs::write(&path, all).unwrap();
+        }
+        return;
+    }
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no recorded answer {} ({e}): record it with PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(host_steps::)'",
+            path.display()
+        )
+    });
+    let want = file
+        .split("== call ")
+        .find(|part| part.starts_with(&format!("{n}\n")))
+        .unwrap_or_else(|| panic!("{} has no call {n}", path.display()));
+    assert_eq!(
+        format!(
+            "call {n}\n{want_body}",
+            want_body = want.strip_prefix(&format!("{n}\n")).unwrap().trim_end()
+        ),
+        format!("call {n}\n{}", section.strip_prefix(&format!("== call {n}\n")).unwrap().trim_end()),
+        "the Rust command's answer differs from {} (call {n})",
+        path.display()
+    );
 }
 
 #[test]

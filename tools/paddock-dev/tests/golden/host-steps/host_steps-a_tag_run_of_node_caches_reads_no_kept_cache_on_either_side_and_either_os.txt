@@ -1,0 +1,84 @@
+== call 1
+Seen {
+    code: 0,
+    stdout: "tag-node-caches: npm <ROOT>/tmp/npm-cache-tag-77 (new, this run only)\ntag-node-caches: removed the link ui/.angular/cache (the kept Angular cache is not read)",
+    github_env: "npm_config_cache=<ROOT>/tmp/npm-cache-tag-77",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d kept-angular",
+        "d tmp",
+        "d tmp/npm-cache-tag-77",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/ui",
+        "d ws/ui/.angular",
+        "f kept-angular/entry \"kept\"",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 2
+Seen {
+    code: 0,
+    stdout: "tag-node-caches: npm <ROOT>/tmp/npm-cache-tag-77 (new, this run only)\ntag-node-caches: removed ui/.angular/cache (the build writes a new Angular cache)",
+    github_env: "npm_config_cache=<ROOT>/tmp/npm-cache-tag-77",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d tmp",
+        "d tmp/npm-cache-tag-77",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/ui",
+        "d ws/ui/.angular",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 3
+Seen {
+    code: 0,
+    stdout: "tag-node-caches: npm <ROOT>/tmp/npm-cache-tag-77 (new, this run only)\ntag-node-caches: removed the link ui/.angular/cache (the kept Angular cache is not read)",
+    github_env: "npm_config_cache=<ROOT>/tmp/npm-cache-tag-77",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d kept-angular",
+        "d tmp",
+        "d tmp/npm-cache-tag-77",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/ui",
+        "d ws/ui/.angular",
+        "f kept-angular/entry \"kept\"",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 4
+Seen {
+    code: 0,
+    stdout: "tag-node-caches: npm <ROOT>/tmp/npm-cache-tag-77 (new, this run only)\ntag-node-caches: removed ui/.angular/cache (the build writes a new Angular cache)",
+    github_env: "npm_config_cache=<ROOT>/tmp/npm-cache-tag-77",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d tmp",
+        "d tmp/npm-cache-tag-77",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/ui",
+        "d ws/ui/.angular",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
