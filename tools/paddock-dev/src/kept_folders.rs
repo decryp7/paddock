@@ -140,13 +140,32 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
     let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
     let resolved = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
     let container = targets.join(TEST_TMP_CONTAINER);
+    no_link(&container)?;
     if container.is_dir() && resolved(worktree).starts_with(resolved(&container)) {
         return Ok(None);
     }
     let dir = test_tmp_folder(&targets, worktree);
     within_cap(&dir, max_len)?;
+    no_link(&dir)?;
     record_owner(&dir, TEST_TMP_OWNER, worktree)?;
     Ok(Some(dir))
+}
+
+/// Runs are made and swept in this folder, so it is a folder of its own: through a link they would be somebody else's. The dev-targets
+/// folder above it may lie behind one.
+fn no_link(dir: &Path) -> Result<(), String> {
+    match dir.symlink_metadata() {
+        Ok(m) if m.is_symlink() => {
+            let to = std::fs::read_link(dir).map_or_else(|e| format!("a place that cannot be read ({e})"), |t| t.display().to_string());
+            Err(format!(
+                "{} is a link to {to}, and test runs would be made and deleted there. Next: delete the link (not what is behind it) and \
+                 run again; the folder is made anew",
+                dir.display()
+            ))
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} cannot be looked at ({e})", dir.display())),
+        _ => Ok(()),
+    }
 }
 
 fn within_cap(dir: &Path, max_len: usize) -> Result<(), String> {
