@@ -31,6 +31,7 @@ impl Agent {
 impl Rig {
     pub fn new() -> Rig {
         let now = std::time::SystemTime::now()
+            // clock: data — where the fake clock starts
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1_800_000_000, |d| d.as_secs());
         Rig {

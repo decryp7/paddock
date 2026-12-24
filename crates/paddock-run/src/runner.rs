@@ -1203,12 +1203,14 @@ mod tests {
         } = held_run();
         let stall = Duration::from_millis(300);
         let opts = RunOpts {
+            // clock: absence — a command that the log holds up is ended as hung
             stall: Some(stall),
             ..RunOpts::default()
         };
         let look = Arc::clone(&log);
         let disk = std::thread::spawn(move || {
             paddock_testkit::wait::wait_until("held for longer than the limit", || {
+                // clock: data — how far past the limit the hold has to be before the disk goes on: a condition waited for
                 look.held() > 4 * stall
             });
             drop(go);

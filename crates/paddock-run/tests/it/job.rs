@@ -113,6 +113,7 @@ fn two_steps_of_one_process_keep_their_own_log_end_and_place_and_a_stop_reaches_
 #[test]
 fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
     let dir = tempfile::tempdir().unwrap();
+    // clock: expires — `sleep 600`, which neither ends nor writes
     let brief = Some(Duration::from_millis(500));
     let limit = RunOpts {
         run_max: brief,

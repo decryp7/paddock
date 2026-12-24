@@ -93,6 +93,7 @@ fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<
 }
 
 fn good() -> End {
+    // clock: data — the duration written into a record
     end_of(None, By::Itself, Duration::from_secs(4))
 }
 
@@ -689,7 +690,10 @@ fn stay() {
     let test = ProcessId::of(test());
     // Rests between two looks: it stands for a program that does nothing.
     let gone = || test.is_none_or(|t| t.has_ended());
-    let _ = paddock_testkit::wait::retry_within(SLEEPER, SLEEPER / 120, gone);
+    // One that outlives its test by so much was not ended by anybody: said by its exit code, never as a good end.
+    if !paddock_testkit::wait::retry_within(SLEEPER, SLEEPER / 120, gone) {
+        std::process::exit(124);
+    }
 }
 
 /// Set for the test program that is killed: where a program of its step writes its pid.
@@ -737,8 +741,8 @@ fn a_killed_test_leaves_no_program_behind() {
 /// How long a program lives that stands for one that does not end: longer than any wait for its end, or its natural end would pass for ours.
 const SLEEPER: Duration = paddock_testkit::HANG_GUARD.saturating_mul(2);
 
-/// Runs the child in `what`, told to stop after `stop`, and gives its record.
-fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (Ended, StepRecord) {
+/// Runs the child in `what`, told to stop as soon as it runs when `stopped`, and gives its record.
+fn launched(what: &str, limit: Option<Duration>, stopped: bool) -> (Ended, StepRecord) {
     let dir = tempfile::tempdir().unwrap();
     let step = Step {
         limit,
@@ -754,6 +758,7 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
         trace: Id::new("ci-1-1-job").unwrap(),
         parent: Some(Span::step(id(7, 70), 3)),
         job: Some(title("job (linux, 1/2)")),
+        // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(1),
         listed: Arc::new(|p| p == "cc"),
         key: Some(Box::new(move || Some(key))),
@@ -761,9 +766,9 @@ fn launched(what: &str, limit: Option<Duration>, stop: Option<Duration>) -> (End
         about: About::default(),
         made: None,
     };
-    let begun = Instant::now();
-    let mut due = stop;
-    let mut stop = || due.take_if(|d| begun.elapsed() >= *d).map(|_| 15);
+    // The launcher asks while the command runs, so the first question is the moment to stop it.
+    let mut due = stopped;
+    let mut stop = || std::mem::take(&mut due).then_some(15);
     let ended = run(step, Some(record), &mut stop).unwrap_or_else(|e| match e {
         NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
     });
@@ -814,7 +819,7 @@ fn programs_of(r: &StepRecord) -> Vec<(ProcessId, &End)> {
 
 #[test]
 fn a_steps_result_and_its_tools_facts_are_in_the_record() {
-    let (ended, r) = launched("facts", None, None);
+    let (ended, r) = launched("facts", None, false);
     assert_eq!(
         (ended.status.unwrap().code(), ended.by),
         (Some(0), By::Itself)
@@ -840,7 +845,7 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
         end.used.cpu_ms.is_ok() && end.used.output_bytes.is_ok_and(|b| b > 0),
         "{end:?}"
     );
-    let (ended, r) = launched("three", None, None);
+    let (ended, r) = launched("three", None, false);
     assert_eq!(ended.status.unwrap().code(), Some(3));
     assert_eq!(
         (step_end(&r).left, step_end(&r).outcome),
@@ -850,7 +855,7 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
 
 #[test]
 fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
-    let (_, r) = launched("leaves", None, None);
+    let (_, r) = launched("leaves", None, false);
     let [(helper, end)] = programs_of(&r)[..] else {
         panic!("{r:?}")
     };
@@ -875,7 +880,7 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
         .any(|l| matches!(&l.event, Event::Sample(s) if sampled(s)));
     assert!(seen, "{r:?}");
     assert!(step_end(&r).used.idle_ms.is_ok());
-    let (_, r) = launched("leaves and fails", None, None);
+    let (_, r) = launched("leaves and fails", None, false);
     let [(helper, end)] = programs_of(&r)[..] else {
         panic!("{r:?}")
     };
@@ -888,10 +893,11 @@ fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
 
 #[test]
 fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
-    let (ended, r) = launched("sleep", Some(Duration::from_millis(300)), None);
+    // clock: expires — `me("sleep")`, which does not end
+    let (ended, r) = launched("sleep", Some(Duration::from_millis(300)), false);
     assert_eq!(ended.by, By::Limit);
     assert_eq!(step_end(&r).outcome, Outcome::Cancelled);
-    let (ended, r) = launched("sleep", None, Some(Duration::from_millis(300)));
+    let (ended, r) = launched("sleep", None, true);
     assert_eq!(ended.by, By::Stop(15));
     assert_eq!(step_end(&r).outcome, Outcome::Cancelled);
     #[cfg(unix)]
@@ -1030,6 +1036,7 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
         std::fs::File::create(dir.path().join("x")).unwrap(),
     );
     record.trace = Id::new("disk").unwrap();
+    // clock: data — how often a sample is taken; the command ends when one is there
     record.sample = Duration::from_millis(50);
     let Ok(ended) = run(step, Some(record), &mut || None) else {
         panic!("it did not run")
@@ -1100,6 +1107,7 @@ impl Target for Slow {
 #[test]
 fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own() {
     let dir = tempfile::tempdir().unwrap();
+    // clock: data — the time a target says it held the step up
     for (held, want) in [(Duration::from_secs(12), 1), (Duration::ZERO, 0)] {
         let trace = format!("held-{want}");
         let (step, mut record, _) = talking(
@@ -1137,6 +1145,7 @@ fn a_step_without_a_record_has_its_limits_and_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (said, known) = channel();
     let step = Step {
+        // clock: expires — `me("sleep")`, which shows no sign of life
         still: Still::Ends(Duration::from_millis(400)),
         started: Some(Box::new(move |id| said.send(id).unwrap())),
         ..Step::new(me("sleep"), "cc", title("a"), Work::Test)
@@ -1179,6 +1188,7 @@ fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<Log
         trace: Id::new("push-1").unwrap(),
         parent: None,
         job: None,
+        // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(5),
         listed: Arc::new(|_| true),
         key: None,
@@ -1270,6 +1280,7 @@ fn a_fault_of_the_launcher_does_not_change_the_result() {
         trace: Id::new("one").unwrap(),
         parent: None,
         job: None,
+        // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(1),
         // Only the name as typed is asked for before the step runs.
         listed: Arc::new(|p| p == "cc" || panic!("a name")),
@@ -1299,6 +1310,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
         trace: Id::new("one").unwrap(),
         parent: None,
         job: None,
+        // clock: data — how often a sample is taken; no verdict waits for one
         sample: Duration::from_secs(1),
         listed: Arc::new(|_| true),
         key: None,
@@ -1329,6 +1341,7 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
 /// Each look below a stopped command reads every process of the machine: seldom, and once more when the command has ended.
 #[test]
 fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() {
+    // clock: data — rows of a table of a pure function
     let ms = |n| Some(Duration::from_millis(n));
     for (since, ended, looked_at_end, due) in [
         (None, false, false, true),

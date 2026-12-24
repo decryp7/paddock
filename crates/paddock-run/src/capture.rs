@@ -514,6 +514,9 @@ struct Queue {
     lost: Lost,
     /// How many of the command's streams wait for room now, since when, and for how long before that.
     holds: u32,
+    /// How often a stream has begun to wait.
+    #[cfg(test)]
+    waits: u32,
     since: Option<Instant>,
     held: Duration,
     /// The value of `written` at which a stream gave up waiting: none waits again before the disk has taken something.
@@ -530,6 +533,7 @@ impl Queue {
     }
 
     fn held(&self) -> Duration {
+        // clock: data — how long the streams were held: only ever read as a lower bound, which load lengthens
         self.held + self.since.map_or(Duration::ZERO, |s| s.elapsed())
     }
 }
@@ -554,6 +558,10 @@ impl Shared {
         let mut q = self.lock();
         if q.is_full_for(bytes.len()) {
             q.holds += 1;
+            #[cfg(test)]
+            {
+                q.waits += 1;
+            }
             q.since.get_or_insert_with(Instant::now);
             let (mut written, mut moved) = (q.written, Instant::now());
             while q.is_full_for(bytes.len()) {
@@ -1194,9 +1202,10 @@ mod tests {
     /// disk, what the log says it lost and how long the streams were held.
     fn much_output(
         fails: bool,
+        // clock: data — the bound the caller chose, handed on
         stuck: Duration,
         meanwhile: impl FnOnce(&Shared, std::sync::mpsc::Sender<()>),
-    ) -> (String, Lost, Duration, u64) {
+    ) -> (String, Lost, (Duration, u32), u64) {
         let shared = Arc::new(Shared::default());
         let to = Arc::new(Mutex::new(Vec::new()));
         let (go, wait) = std::sync::mpsc::channel();
@@ -1213,6 +1222,7 @@ mod tests {
             let (shared, line) = (Arc::clone(&shared), line.clone());
             std::thread::spawn(move || {
                 for _ in 0..lines {
+                    // clock: data — the bound the caller chose, handed on
                     shared.add_output(from, line.clone(), stuck);
                     assert!(shared.lock().waiting <= BUFFER);
                 }
@@ -1225,7 +1235,8 @@ mod tests {
         writer.join().unwrap();
         let text = String::from_utf8(to.lock().unwrap().clone()).unwrap();
         let held = shared.lock().held();
-        (text, lost, held, (2 * lines * line.len()) as u64)
+        let waits = shared.lock().waits;
+        (text, lost, (held, waits), (2 * lines * line.len()) as u64)
     }
 
     fn until_held(shared: &Shared) {
@@ -1248,7 +1259,7 @@ mod tests {
             .map(|l| l.len() + 1)
             .sum();
         assert_eq!((kept as u64, lost), (all, Lost::default()));
-        assert!(held > Duration::ZERO && text.ends_with("x\nthe end\n"));
+        assert!(held.0 > Duration::ZERO && text.ends_with("x\nthe end\n"));
     }
 
     /// A disk that takes nothing holds the output once, for as long as a stuck one may, and what is left out is said where it is.
@@ -1256,18 +1267,23 @@ mod tests {
     fn a_disk_that_stands_still_costs_the_log_and_not_the_command() {
         for fails in [false, true] {
             let stuck = Duration::from_millis(50);
+            // clock: expires — a disk that takes nothing
             let (text, lost, held, all) = much_output(fails, stuck, |shared, go| {
                 paddock_testkit::wait::wait_until("the streams have given up", || {
                     let q = shared.lock();
                     q.lost.bytes >= 2 * (BUFFER as u64) - 1_000_000
                 });
+                // clock: expires — a disk that takes nothing
                 let end = shared.finished(Duration::from_millis(1));
                 assert!(end.why.is_some_and(|w| w.contains("took nothing")));
                 drop(go);
             });
+            let (held, waits) = held;
+            assert!(held >= stuck, "{held:?}");
+            // Each of the two streams waits for the disk once and no more: a line after the one that gave up is left out at once.
             assert!(
-                held >= stuck && held < 20 * stuck,
-                "{held:?}: it waits once"
+                (1..=2).contains(&waits),
+                "{waits} waits for a disk that took nothing"
             );
             if fails {
                 assert_eq!(lost.why.as_deref(), Some("the disk is full"));
@@ -1295,18 +1311,19 @@ mod tests {
     /// A stop frees both streams at once, however long a stuck disk may take otherwise, and the end waits no longer than a moment.
     #[test]
     fn a_stop_lets_go_of_the_output_and_of_the_end() {
-        let begun = Instant::now();
         let never = Duration::from_secs(3600);
+        // clock: absence — a stream waits out a stuck disk although the run is stopped
         let (_, lost, ..) = much_output(false, never, |shared, go| {
             until_held(shared);
             shared.lock().let_go = true;
             shared.moved.notify_all();
             paddock_testkit::wait::wait_until("the streams go on", || shared.lock().holds == 0);
+            // clock: absence — the end waits out a stuck disk although the run is stopped
             let end = shared.finished(never);
             assert!(end.why.is_some_and(|w| w.contains("was stopped")));
             drop(go);
         });
-        assert!(lost.bytes > 0 && begun.elapsed() < never);
+        assert!(lost.bytes > 0);
     }
 
     /// A log's file that notes, as it is closed, whether the writer had said before that it is done.
@@ -1356,10 +1373,12 @@ mod tests {
             std::fs::create_dir(runs.join(format!("pre-push-{i}-0"))).unwrap();
         }
         // The folders are as old as a day, all but one.
+        // clock: data — the time of day the sweep is told
         let now = SystemTime::now() + CLEAN_EVERY + Duration::from_secs(60);
         let fresh = runs.join("int-az");
         std::fs::create_dir(&fresh).unwrap();
         set_modified(&fresh, now).unwrap();
+        // clock: data — the age a file is given
         let old = now - MAX_AGE - Duration::from_secs(60);
         let put = |name: &str, at: SystemTime| {
             let path = runs.join(name);
@@ -1444,6 +1463,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let now = SystemTime::now();
         for (name, age) in [
+            // clock: data — the age a file is given
             ("run.2026-11-01.log", MAX_AGE + Duration::from_secs(60)),
             ("run.2026-12-23.log", MAX_AGE / 2),
             ("other.2026-11-01.log", MAX_AGE * 2),
@@ -1463,6 +1483,7 @@ mod tests {
     fn the_clean_up_follows_no_link_and_takes_no_other_folder() {
         let (d, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let now = SystemTime::now();
+        // clock: data — the age a file is given
         let old = now - MAX_AGE - Duration::from_secs(60);
         let name = "20261101T000000.000Z-x.log";
         let put = |path: PathBuf| {

@@ -48,6 +48,7 @@ fn a_log_stays_while_another_process_writes_it_and_goes_when_that_one_is_over() 
     let log = lines
         .find_map(|l| Some(PathBuf::from(l.unwrap().strip_prefix("log ")?)))
         .expect("the other process says where its log is");
+    // clock: data — the time of day the sweep is told
     let later = SystemTime::now() + Duration::from_secs(15 * 24 * 60 * 60);
     let live = || running(dir.path(), &mut HashSet::new()).unwrap().len();
     let cleaned = clean(dir.path(), later);

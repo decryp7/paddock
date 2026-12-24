@@ -8,12 +8,11 @@ fn the_first_cpu_reading_is_primed_and_later_ones_are_percentages() {
         assert!(LoadSource::idle_percent(&l).is_none());
         return;
     }
-    let t = std::time::Instant::now();
     let mut got = None;
-    while got.is_none() && t.elapsed() < std::time::Duration::from_secs(10) {
+    paddock_testkit::wait::wait_until("a reading after the sampling interval", || {
         got = LoadSource::idle_percent(&l);
-        std::thread::yield_now();
-    }
-    let idle = got.expect("a reading after the sampling interval");
+        got.is_some()
+    });
+    let idle = got.expect("the wait ends with a reading");
     assert!((0.0..=100.0).contains(&idle), "{idle}");
 }

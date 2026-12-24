@@ -244,17 +244,16 @@ fn a_background_process_holding_stderr_does_not_hold_the_run() {
     let w = World::new();
     let pidfile = w.path("bg.pid");
     let script = format!(
-        "sleep 12 >/dev/null & echo $! > {}; echo hi >&2",
+        "sleep 600 >/dev/null & echo $! > {}; echo hi >&2",
         pidfile.display()
     );
-    let t0 = std::time::Instant::now();
     let (code, _, e) = run_out(&w, &["B", "--", "sh", "-c", &script], &[]);
-    let took = t0.elapsed();
     let bg = pid_from(&pidfile);
     assert_eq!(code, 0, "{e}");
+    // It holds the command's errors open for far longer than any run here: a run that waited for it would not have come back before it.
     assert!(
-        took.as_secs() < 8,
-        "throttle waited {took:?} for a background process's stderr"
+        bg.running().is_some(),
+        "run waited for a background process's stderr"
     );
     assert!(e.contains("hi"));
     end_by_identity(bg);
@@ -275,7 +274,6 @@ fn sigterm_while_a_helper_still_prints_stops_the_run_at_once() {
     let bg = pid_from(&pidfile);
     let shell = pid_from(&shell);
     wait_until("the command's own end", || shell.has_ended());
-    let t0 = std::time::Instant::now();
     assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     let st = g.finish();
     assert_eq!(
@@ -283,7 +281,6 @@ fn sigterm_while_a_helper_still_prints_stops_the_run_at_once() {
         Some(143),
         "SIGTERM during the drain must give 143, not 0"
     );
-    assert!(t0.elapsed().as_secs() < 8);
     end_by_identity(bg);
 }
 
@@ -453,7 +450,7 @@ fn run_with_open_stdin(
 fn a_command_never_waits_on_the_standard_input_of_the_caller() {
     // The prompt policy (ER-47): the command reads end-of-file at once, though the caller holds the pipe open.
     let w = World::new();
-    let (o, e) = run_with_open_stdin(&w, &[], std::time::Duration::from_secs(10)).expect(
+    let (o, e) = run_with_open_stdin(&w, &[], HANG_GUARD).expect(
         "the command waited on the caller's standard input (a prompt would have hung the run)",
     );
     assert!(o.contains("eof-seen"), "{o} {e}");
@@ -466,6 +463,7 @@ fn stdin_inherit_is_the_explicit_opt_in_and_the_probe_sees_an_open_pipe() {
     let r = run_with_open_stdin(
         &w,
         &[("DEVKIT_RUN_STDIN", "inherit")],
+        // clock: expires — a command that reads an input nobody closes
         std::time::Duration::from_secs(4),
     );
     assert!(

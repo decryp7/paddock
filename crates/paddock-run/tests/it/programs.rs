@@ -698,6 +698,7 @@ fn a_service_has_a_plain_name_and_never_an_address_or_a_token() {
         "Registry",
         "s3--x",
         "-s3",
+        // clock: data — a name that is no slug
         "3s",
         "",
     ] {

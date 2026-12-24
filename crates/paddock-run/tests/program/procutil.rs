@@ -282,6 +282,7 @@ pub fn dead_pid() -> u32 {
 
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
+        // clock: data — the time of day written into a planted entry
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
