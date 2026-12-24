@@ -375,6 +375,15 @@ fn run_one(fx: &Fx, step: &Step, rust: bool) -> Seen {
 /// (`paddock_env::text_busy`), not a script. With every write finished before the first fork there is no such window; the sides
 /// still run side by side (ADR 0103), and the setup is a few small files.
 fn same(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
+    let rust = same_live(setup, step);
+    recorded(&rust);
+    rust
+}
+
+/// [`same`] without the recorded answer: the live comparison of the shell and the Rust command only. For the one twin that stays,
+/// `guardian-as-user.sh`, which runs only on Linux where no answer can be recorded (a bless is refused in CI, and this Mac has no Linux,
+/// rule 101): its answer is recorded the day it is deleted, from a run that can bless.
+fn same_live(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
     let (a, b) = (fixture(), fixture());
     setup(&a);
     setup(&b);
@@ -386,7 +395,6 @@ fn same(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
         assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
         rust
     };
-    recorded(&rust);
     rust
 }
 
@@ -2383,9 +2391,9 @@ fn guardian_broken_build(fx: &Fx) {
 #[cfg(target_os = "linux")]
 #[test]
 fn guardian_as_user_matches_the_shell() {
-    same(&|fx| guardian_machine(fx, 0), &guardian());
-    same(&|fx| guardian_machine(fx, 3), &guardian());
-    same(&guardian_broken_build, &guardian());
+    same_live(&|fx| guardian_machine(fx, 0), &guardian());
+    same_live(&|fx| guardian_machine(fx, 3), &guardian());
+    same_live(&guardian_broken_build, &guardian());
 }
 
 /// Every duration the two sides print is masked: the guardian's failure line names its run time (`(exit 3, 1 s)`), and two runs of

@@ -996,7 +996,11 @@ fn a_pinned_copy_in_the_tool_cache_is_put_on_path_and_used() {
     let (first, rest) = rs.calls.split_once('\n').unwrap();
     assert!(first.starts_with("--version "), "{}", rs.calls);
     assert!(rest.contains("--start-server ") && rest.contains("--show-stats "), "{rest}");
-    record(&r, &rs);
+    // The recorded answer is a host runner's (a slot folder of its own); a Linux container has a lane or none, with the machine's own
+    // cores and memory, so it records nothing (the first Linux run of the trial 11904 showed it).
+    if os == "macOS" {
+        record(&r, &rs);
+    }
 }
 
 #[test]
