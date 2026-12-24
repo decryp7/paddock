@@ -104,7 +104,9 @@ build and test run goes through `heavy_tool::throttle_command_for`) reads two st
 table `meta`). When no clean has finished or the last one is 7+ days old, or the dev disk is above 70% used (ER-24), it starts
 `./dev disk clean --apply --scheduled` detached, at nice 10, and goes on: it never waits for the clean and never fails the step. One lock
 (`<dev-targets>/disk-clean-lock`) keeps one clean per machine; a clean that started in the last 6 hours is not started again whatever its
-outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns once. It never runs in a CI job (`CI`, `GITHUB_ACTIONS` or
+outcome. Its log is `<dev-targets>/disk-clean-last.log`; a failed start warns once. **Only main's tool starts it**, and the health prune at 85%
+too: they take folders of every worktree of the machine, so the tool of a branch says that one is due and who starts it, for example
+`./dev land`. `./dev health` says when the last clean finished, and warns when that is over 7 days ago. It never runs in a CI job (`CI`, `GITHUB_ACTIONS` or
 `GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`). Everything is derived from
 `git config paddock.worktreeRoot`; a new or moved machine needs only that. Run `./dev disk clean --apply` by hand any time; a finished clean
 moves the next scheduled one a week away. Nothing in `.gitea/` names a dev-targets folder any more.
@@ -120,12 +122,16 @@ landing or its own agent names, does not wait.
 **Only what cargo and npm make again is deleted at once.** Everything else a clean, `worktree drop` or `disk temp` takes away is set aside:
 renamed into `.paddock-set-aside` beside it.
 
-- `./dev disk aside` names what waits there, with its size and its last day.
-- `./dev disk back <name>` brings one back: a worktree with its files, its branch and a new lock note, any other folder as it was. After
-  that a worktree is left alone for a week; another folder for 48 hours, then the rules below hold for it again.
-- A clean deletes it 7 days after a person was told of it: by `./dev disk aside`, or by a clean started by hand. A clean that starts by
-  itself deletes what is due but tells nobody, so it starts no week. A full disk does not shorten the week: `./dev health` names how much
-  waits and the biggest, and you decide.
+- `./dev disk aside` names what waits there, where, with its size and its last day.
+- `./dev disk back <name>` brings one back; it takes the path of its folder too. A worktree comes with its files, its branch and a new lock
+  note, but without `target` and `node_modules`, which were deleted at once: `./dev worktree ready` makes what it needs. Any other folder
+  comes back as it was. After that a worktree is left alone for a week; another folder for 48 hours, then the rules below hold for it again.
+- A clean deletes it 7 days after its name was shown in a terminal: by `./dev disk aside`, or by a clean started by hand there. With `--json`,
+  through a pipe, by an agent, in CI or by the clean that starts by itself nobody reads it, so no week begins. The first heavy step of a
+  command says in one line how much waits that was not shown yet. A full disk does not shorten the week: `./dev health` names how much waits
+  and the biggest, and you decide.
+- What was changed stays, whatever its week says: a worktree with another commit than when it was set aside, or with changed or new files,
+  and any folder that was written in within 7 days. The clean names it with the reason.
 
 Beside merged and pushed folders with an owner record, a clean takes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
 linked worktree nothing has written in for 7 days, where git ignores them and tracks nothing in them, and no live lock, lane or process holds

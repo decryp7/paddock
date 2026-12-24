@@ -125,7 +125,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   new kept folder's root without an entry there fails the test in `tools/paddock-dev/src/kept_folders/tests.rs`.
 - **The disk cleans itself (user, 2026-11-29; ER-62).** There is no CI job for it: the first heavy `./dev` step of a process starts
   `./dev disk clean --apply --scheduled` detached (nice 10, one lock, never waited for) when the last clean is 7+ days old or the dev disk
-  is above 70% used; never in CI or under a test run. It also removes `target` and `node_modules` of a linked worktree nothing has
+  is above 70% used; never in CI or under a test run, and only with main's tool (`self_clean::landed`, ER-51). It also removes `target` and `node_modules` of a linked worktree nothing has
   written in for 7 days, unless someone holds it (`tools/paddock-dev/src/disk/idle.rs`). Its places come from `git config paddock.worktreeRoot`
   ([docs/dev-setup.md](docs/dev-setup.md#the-disk-cleans-itself-user-decision-2026-11-29-er-62), `tools/paddock-dev/src/disk/self_clean.rs`).
 - **`./dev health` reads the machine once and replaces fixed folder caps (decision 805, decision 804).** `./dev health` shows disk, load and CPU, memory
@@ -148,7 +148,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   `tools/paddock-dev/src/safe_remove/rules.rs` says what is asked; an unknown answer keeps. A linked worktree is asked the same by every
   command, whatever its record calls it. **Only what cargo and npm make again is deleted at once** (the closed list of
   `safe_remove/made_again.rs`); whatever else goes is renamed into `.paddock-set-aside` beside it, `./dev disk aside` names it, `./dev disk back
-  <name>` brings it back, and a clean deletes it 7 days after it was named to a person. A worktree's lock, claim and commit are read again
+  <name>` brings it back, and a clean deletes it 7 days after its name was shown in a terminal, when nobody changed it since. A worktree's lock, claim and commit are read again
   after the walk, under the owner map's lock, which is held over the rename.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
