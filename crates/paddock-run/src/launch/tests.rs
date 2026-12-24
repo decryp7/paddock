@@ -1519,6 +1519,52 @@ fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
     }
 }
 
+/// What the launcher does for the record once the command runs neither ends the command nor keeps its time limit from it.
+#[test]
+fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
+    // clock: absence — the limit is served although the folder never answers; load makes that later, not different
+    let limit = Duration::from_millis(200);
+    for (disk, what, limit, code, by) in [
+        (local::faults::PANICS, "three", None, Some(3), By::Itself),
+        (local::faults::STALLS, "sleep", Some(limit), None, By::Limit),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let step = Step {
+            limit,
+            target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
+            ..Step::new(me(what), "cc", title("build"), Work::Test)
+        };
+        let record = Record {
+            folder: dir.path().join(disk),
+            trace: Id::new("one").unwrap(),
+            parent: None,
+            job: None,
+            sample: HANG_GUARD,
+            listed: Arc::new(|_| true),
+            key: None,
+            local: Some(LocalCommand {
+                shown: "cc".into(),
+                repeat: crate::safe::Repeat::Masked,
+            }),
+            about: About::default(),
+            made: None,
+        };
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("{disk}: it did not run")
+        };
+        assert_eq!(ended.by, by, "{disk}");
+        if code.is_some() {
+            assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
+        }
+        let said = std::fs::read_to_string(&log).unwrap();
+        let why = "the record of this step is not whole: its first lines could not be written";
+        assert!(said.contains(why), "{disk}: {said}");
+    }
+    // The thread that still waits there ends.
+    local::faults::ANSWER.store(true, Ordering::SeqCst);
+}
+
 /// Each look below a stopped command reads every process of the machine: seldom, and once more when the command has ended.
 #[test]
 fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() {

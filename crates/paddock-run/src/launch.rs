@@ -7,7 +7,7 @@
 //! |---|---|
 //! | the record cannot be opened | the step runs as if nobody recorded it; one line says why |
 //! | the command cannot start | 126 or 127, as from a shell |
-//! | a look, a sample or the record's thread fails | the step goes on; the record is not whole, and its reader sees that |
+//! | the record's first lines, a look, a sample or its thread fails or never comes back | the step goes on, its limit too; the record is not whole, and its reader sees that |
 //! | there is no room for a pipe or a thread | the step runs as if nobody recorded it; this is known before it starts |
 //! | who reads the output is slow | the step waits for it, as the command itself would |
 //! | nobody reads the output any more | the pipe closes, and the command ends or goes on as if it wrote there itself |
@@ -52,7 +52,7 @@ use record::Writer;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -333,7 +333,8 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let facts = record.as_ref().map(|(_, files)| files.facts.clone());
     let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
         let printed = Arc::clone(&output);
-        Watcher::of(looker, record, files, title, work, printed, folder).start()
+        // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
+        Watch::start(move || Watcher::of(looker, record, files, title, work, printed, folder))
     });
     let mut turn = Turn {
         child: &mut child,
@@ -893,12 +894,34 @@ struct Finish {
 }
 
 /// The way to the watcher.
-struct Watch(Mutex<Sender<Ask>>);
+struct Watch {
+    ask: Mutex<Sender<Ask>>,
+    /// Set once the watcher has written its first lines and looks.
+    looks: Arc<AtomicBool>,
+}
 
 impl Watch {
+    /// Makes the watcher on a thread of its own and lets it look.
+    fn start(watcher: impl FnOnce() -> Watcher + Send + 'static) -> Watch {
+        let (ask, asked) = channel();
+        let looks = Arc::new(AtomicBool::new(false));
+        let begun = Arc::clone(&looks);
+        // Without the thread nobody answers, and the end says so.
+        let thread = std::thread::Builder::new().name("launch-look".into());
+        drop(thread.spawn(move || {
+            let watcher = watcher();
+            begun.store(true, Ordering::SeqCst);
+            watcher.watch(&asked);
+        }));
+        Watch {
+            ask: Mutex::new(ask),
+            looks,
+        }
+    }
+
     fn ask<T>(&self, most: Duration, question: impl FnOnce(Sender<T>) -> Ask) -> Option<T> {
         let (say, answer) = channel();
-        self.0.lock().ok()?.send(question(say)).ok()?;
+        self.ask.lock().ok()?.send(question(say)).ok()?;
         // Longer than the writer's own limit, so that its reason arrives.
         answer.recv_timeout(most).ok()
     }
@@ -907,7 +930,11 @@ impl Watch {
         self.ask(LAST_LINES * 2, Ask::Last)
     }
 
+    /// [`Watch::last_look`] came before this, so a watcher that does not look yet has had that long for its first lines.
     fn finish(self, end: Finish) -> Result<(), String> {
+        if !self.looks.load(Ordering::SeqCst) {
+            return Err("its first lines could not be written".into());
+        }
         self.ask(LAST_LINES * 2 + MADE_TIME, |say| {
             Ask::Finish(Box::new(end), say)
         })
@@ -926,6 +953,7 @@ impl Watcher {
         printed: Arc<Output>,
         folder: PathBuf,
     ) -> Watcher {
+        let at = SystemClock.now_micros();
         let place = Place {
             trace: record.trace,
             span: files.span,
@@ -944,7 +972,6 @@ impl Watcher {
                 ..record.about
             },
         ));
-        let at = SystemClock.now_micros();
         let local = record.local;
         Watcher {
             looker,
@@ -960,14 +987,6 @@ impl Watcher {
             folder,
             made: record.made,
         }
-    }
-
-    fn start(self) -> Watch {
-        let (ask, asked) = channel();
-        // Without the thread nobody answers, and the end says so.
-        let thread = std::thread::Builder::new().name("launch-look".into());
-        drop(thread.spawn(move || self.watch(&asked)));
-        Watch(Mutex::new(ask))
     }
 
     fn line(&mut self, at: u64, event: Event) {
