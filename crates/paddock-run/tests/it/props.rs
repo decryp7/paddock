@@ -56,7 +56,7 @@ proptest! {
     /// A mark comes from the environment, so from anybody.
     #[test]
     fn a_mark_of_any_text_is_read_without_a_panic(text in "[0-9:a-z-]{0,40}|.{0,40}") {
-        for name in [paddock_run::runner::HELD_VAR, "THROTTLE_HELD"] {
+        for name in [paddock_run::runner::HELD_VAR, paddock_run::runner::HELD_BEFORE] {
             let of = paddock_run::runner::part_of(&|k| (k == name).then(|| text.clone()));
             prop_assert!(of.is_none_or(|mark| mark == text));
         }

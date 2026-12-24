@@ -261,7 +261,10 @@ fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
     let marker = format!("run-1:{}-{start}", hold.pid());
     // A step of a tree from before the marks held a start.
     let before = format!("run-1:{}", hold.pid());
-    for (name, value) in [("DEVKIT_RUN_HELD", &marker), ("THROTTLE_HELD", &before)] {
+    for (name, value) in [
+        ("DEVKIT_RUN_HELD", &marker),
+        (paddock_run::runner::HELD_BEFORE, &before),
+    ] {
         let (code, o, err) = r.run(&["check"], &[(name, value), ("DEVKIT_RECORD", "1")]);
         assert_eq!(code, 0, "{err}");
         assert!(o.contains("real-cargo check"), "{o}");
@@ -519,15 +522,18 @@ fn a_tool_that_a_signal_ends_has_ended_by_that_signal() {
     assert_eq!(ends(&r, 1), [143]);
 }
 
-/// Whatever pauses a tool does not end it.
+/// Whatever pauses a tool does not end it. This one pauses itself, and a helper of its own lets it go on when the file is there, after 40 s at
+/// the latest.
 #[test]
 fn a_paused_tool_is_not_an_ended_one() {
     let r = rig();
-    let mut c = in_a_shell(
-        &r,
-        "#!/bin/sh\nkill -STOP $$\nexit 3\n",
-        r#"exec "$F/cargo" build"#,
-    );
+    let tool = r#"#!/bin/sh
+(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+kill -STOP $$
+exit 3
+"#;
+    let mut c = in_a_shell(&r, tool, r#"exec "$F/cargo" build"#);
+    c.env("GO", r.w.flag());
     c.stdout(Stdio::null()).stderr(Stdio::null());
     let mut g = Guard {
         child: Held::start(c),
@@ -538,10 +544,8 @@ fn a_paused_tool_is_not_an_ended_one() {
         paddock_testkit_start::wait_state(id, HANG_GUARD, |s| s == paddock_proc::RunState::Stopped),
         "the control: it was paused"
     );
-    let on = paddock_proc::command("kill")
-        .args(["-CONT", &g.pid().to_string()])
-        .status();
-    assert!(on.unwrap().success());
+    assert!(ended(&r).is_empty(), "paused is not ended");
+    r.w.release();
     assert_eq!(g.finish().code(), Some(3));
     assert_eq!(ends(&r, 1), [3]);
 }

@@ -46,7 +46,7 @@ pub type Stop<'a> = &'a (dyn Fn() -> Option<i32> + Sync);
 /// from a live one is a part of that step (`run -- ./dev gen check`).
 pub const HELD_VAR: &str = "DEVKIT_RUN_HELD";
 /// Its name in a run of an older tree, which wrote no start.
-const HELD_BEFORE: &str = "THROTTLE_HELD";
+pub const HELD_BEFORE: &str = "THROTTLE_HELD";
 
 /// The mark of a step of this process, for [`HELD_VAR`]. `None` where the system does not say when this process started: a mark without
 /// that is not believed, so what the step starts is a step of its own.
