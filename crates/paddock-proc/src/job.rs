@@ -19,16 +19,17 @@ use std::process::Child;
 use std::ptr::null;
 use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
-    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAndIoAccountingInformation,
-    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-    SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAndIoAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
 
 /// A kill-on-close job; closing its handle (on drop) ends every process in it.
-pub(crate) struct Job(OwnedHandle);
+pub(crate) struct Job(OwnedHandle, std::sync::atomic::AtomicBool);
 
 /// How one query of the job's id list ended.
 pub(crate) enum Query {
@@ -124,8 +125,15 @@ impl Job {
         Ok(())
     }
 
-    /// From now on the job's processes outlive it: closing its handle ends nothing.
+    /// From now on the job's processes outlive it: closing its handle ends nothing, and dropping the value ends nothing either.
     pub(crate) fn let_go(&self) -> io::Result<()> {
+        self.clear_limits()?;
+        self.1.store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    /// Clears the job's limits (no kill on close) without saying that the job was let go on purpose.
+    fn clear_limits(&self) -> io::Result<()> {
         let info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // SAFETY: `info` is a valid structure of the size passed, for the class passed; no limit flag is set.
         let set = unsafe {
@@ -207,7 +215,7 @@ impl Job {
         if set == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Job(job))
+        Ok(Job(job, std::sync::atomic::AtomicBool::new(false)))
     }
 }
 
@@ -237,8 +245,14 @@ impl Job {
 
     /// When a helper program of the register is a member: ends the others and lets the job go (true). False when no helper is a member
     /// (or the register is empty, or the members cannot be listed): the caller then ends the whole job through its handle.
+    ///
+    /// The job is first closed to new programs (one active process at most), so a program that starts the next one before it ends cannot
+    /// keep the passes going. The list of processes is read once for the whole ending. When members are left after the passes, or the
+    /// members cannot be read, it says so in a warning and the job is not marked as let go: closing it later tries again.
     fn end_but_helpers(&self) -> bool {
-        if crate::helper::known_helpers().is_empty() {
+        if crate::helper::known_helpers().is_empty()
+            || self.1.load(std::sync::atomic::Ordering::Acquire)
+        {
             return false;
         }
         let Some(all) = self.members() else {
@@ -248,31 +262,69 @@ impl Job {
         if rest.len() == all.len() {
             return false;
         }
+        if let Err(why) = self.close_to_newcomers() {
+            log::warn!("the job could not be closed to new programs before it was ended: {why}");
+        }
+        let os = crate::tree::OnceRead::now();
+        let mut read = true;
         for _ in 0..PASSES {
             for id in &rest {
-                crate::tree::end_on(&crate::tree::RealOs, *id);
+                crate::tree::end_on(&os, *id);
             }
-            rest = self
-                .members()
-                .map(crate::helper::without_helpers)
-                .unwrap_or_default();
+            match self.members() {
+                Some(m) => rest = crate::helper::without_helpers(m),
+                None => {
+                    read = false;
+                    break;
+                }
+            }
             if rest.is_empty() {
                 break;
             }
         }
-        log::info!(
-            "a helper program of the register is in the job: the others are ended and the job lets go"
-        );
-        if let Err(why) = self.let_go() {
+        // The helper must outlive the job in every case: its limit goes even when members are left.
+        if let Err(why) = self.clear_limits() {
             log::warn!("the job could not be let go, so closing it ends its helper: {why}");
         }
+        if read && rest.is_empty() {
+            log::info!(
+                "a helper program of the register is in the job: the others are ended and the job let go"
+            );
+            self.1.store(true, std::sync::atomic::Ordering::Release);
+        } else {
+            log::warn!(
+                "{} program(s) of a job that holds a helper are still there after {PASSES} passes (or the members could not be read): they are not ended",
+                rest.len()
+            );
+        }
         true
+    }
+
+    /// No program can join the job any more but one that is in it already: at most one active process.
+    fn close_to_newcomers(&self) -> io::Result<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.ActiveProcessLimit = 1;
+        // SAFETY: `info` is a valid structure of the size passed, for the class passed.
+        let set = unsafe {
+            SetInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
 impl Drop for Job {
     /// Closing the handle ends every member (kill on close): a helper among them is never ours to end, so the others end by identity
-    /// first and the job lets go ([`Job::terminate`]).
+    /// first and the job lets go ([`Job::terminate`]). A job that was let go on purpose ([`Job::let_go`]) ends nothing.
     fn drop(&mut self) {
         self.end_but_helpers();
     }

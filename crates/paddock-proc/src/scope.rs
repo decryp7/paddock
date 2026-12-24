@@ -181,7 +181,7 @@ impl Inner {
             .filter_map(|s| s.id)
             .collect();
         for id in runs {
-            kill_tree(id);
+            crate::tree::kill_held(crate::tree::Held::started(id));
         }
     }
 
@@ -483,7 +483,7 @@ impl Scope {
                 lock(&inner.unit).add_root(id);
                 // A cancel that came between the start and this note found no identity to end: it is ended here.
                 if inner.is_cancelled() {
-                    kill_tree(id);
+                    crate::tree::kill_held(crate::tree::Held::started(id));
                 }
             }
         };
@@ -640,7 +640,11 @@ impl Scope {
         }
         let os = OnceRead::now();
         for m in &found {
-            kill_tree_with(&os, m.id);
+            if m.why == crate::own::Why::Root {
+                crate::tree::kill_held_with(&os, crate::tree::Held::started(m.id));
+            } else {
+                kill_tree_with(&os, m.id);
+            }
         }
         let deadline = Instant::now().checked_add(self.grace);
         while !found.iter().all(|m| crate::own::has_ended(m.id))

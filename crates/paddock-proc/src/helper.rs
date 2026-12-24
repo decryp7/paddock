@@ -167,10 +167,11 @@ impl CommandLine {
                 key.push(format!("{kind}={value}"));
             } else if let Some(cwd) = &self.cwd {
                 key.push(format!("{kind}={}", cwd.join(path).display()));
-            } else if kind == "out" {
+            } else {
+                // A relative name with no working folder known (Windows) cannot be told from the same name in another worktree: the
+                // whole line names no unit, so it never counts for a client and never keeps another run's work in the sum.
                 unresolved = true;
             }
-            // A source file that cannot be made absolute is left out: the other names still tell the unit.
         };
         let mut args = self
             .argv
@@ -222,8 +223,9 @@ impl CommandLine {
     /// Whether this command line is the compiler run that `client` (a client's command line) waits for: both name the same, non-empty
     /// unit of work. A command line that names none matches nothing (it counts for nobody).
     pub fn is_work_for(&self, client: &CommandLine) -> bool {
-        let key = self.unit_key();
-        !key.is_empty() && key == client.unit_key()
+        let (key, wanted) = (self.unit_key(), client.unit_key());
+        // Every name the client gives is among the compiler's (the server adds its own, an output name the client did not give).
+        !wanted.is_empty() && wanted.iter().all(|w| key.contains(w))
     }
 }
 

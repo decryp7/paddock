@@ -30,6 +30,10 @@ impl Supervisor {
         if probe && r.process.is_some() && !r.jobs.running(now) {
             let policy = r.cfg.process_policy(&self.config.defaults);
             for t in r.watch.due(now, true) {
+                // A shared helper program (a compile cache server) is no leftover: it is not stopped, so it is not asked again at every look.
+                if crate::process_watch::identity_of(&t.meta).is_some_and(|id| self.terminator.is_shared_helper(id)) {
+                    continue;
+                }
                 let rule = process_track::rule_label(&t);
                 r.log.supervisor(
                     now,

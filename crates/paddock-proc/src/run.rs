@@ -420,7 +420,7 @@ fn run_bounded_inner(
                 if killed_at.is_none() {
                     stopped = Some(Outcome::OutputCap);
                     if let Some(r) = root {
-                        kill_tree(r);
+                        crate::tree::kill_held(crate::tree::Held::started(r));
                     }
                     killed_at = Some(Instant::now());
                 }
@@ -447,7 +447,7 @@ fn run_bounded_inner(
                     log::warn!(Tool = name.as_str(), QuietS = quiet.as_secs(); "{what}");
                     stopped = Some(Outcome::TimedOut);
                     if let Some(r) = root {
-                        kill_tree(r);
+                        crate::tree::kill_held(crate::tree::Held::started(r));
                     }
                     killed_at = Some(Instant::now());
                 }
@@ -466,7 +466,7 @@ fn run_bounded_inner(
                         }
                     }
                     if let Some(r) = root {
-                        kill_tree(r);
+                        crate::tree::kill_held(crate::tree::Held::started(r));
                     }
                     killed_at = Some(Instant::now());
                 } else {

@@ -1570,3 +1570,30 @@ fn a_note_for_a_step_without_a_record_holds_no_path() {
         "{note}"
     );
 }
+
+/// A step whose own command is a helper program of the register (a foreground cache server under `run`) is the step's own program: its
+/// limit ends it, and the step does not wait for ever (the launcher holds it, so it is not a program that was only found).
+#[cfg(unix)]
+#[test]
+fn a_step_whose_own_command_is_a_helper_is_ended_by_its_stop() {
+    use paddock_testkit::{Actions, Scratch, StandIn};
+    let scratch = Scratch::new();
+    let bin = scratch.work().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let server = StandIn::new(&bin, "sccache")
+        .answers(Actions::new().sleeps(paddock_testkit::stand_in::MAX_SLEEP))
+        .install()
+        .expect("the helper stand-in");
+    let step = Step::new(
+        paddock_proc::command(server.program()),
+        "cc",
+        title("build"),
+        Work::Test,
+    );
+    let mut due = true;
+    let mut asked = || std::mem::take(&mut due).then_some(15);
+    let ended = run(step, None, &mut asked).unwrap_or_else(|e| match e {
+        NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
+    });
+    assert_eq!(ended.by, By::Stop(15));
+}

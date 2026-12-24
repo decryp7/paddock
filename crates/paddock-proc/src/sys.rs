@@ -147,6 +147,13 @@ mod unix {
         reason = "a real canonical path of an existing file; Unix has no verbatim form, and paddock-proc has no paddock-env dependency yet: until WP-P2 (row 12) of the ADR 0021 amendment 2026-11-11"
     )]
     pub fn exe_of(pid: u32) -> Option<std::path::PathBuf> {
+        std::fs::canonicalize(exe_raw(pid)?).ok()
+    }
+
+    /// The executable path of `pid` as the system gives it: no file is opened, so a program whose file was removed or replaced while it
+    /// runs (an update of a tool that has a server running) still has its name.
+    #[cfg(target_os = "macos")]
+    pub fn exe_raw(pid: u32) -> Option<std::path::PathBuf> {
         use std::os::unix::ffi::OsStringExt;
         let pid = libc::c_int::try_from(pid).ok()?;
         let mut buf = vec![0u8; usize::try_from(libc::PROC_PIDPATHINFO_MAXSIZE).ok()?];
@@ -154,7 +161,7 @@ mod unix {
         // SAFETY: proc_pidpath writes at most `size` bytes into the buffer and returns how many it wrote (0 on failure).
         let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), size) };
         buf.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
-        std::fs::canonicalize(std::ffi::OsString::from_vec(buf)).ok()
+        Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(buf)))
     }
 
     /// The executable file of `pid`, canonical; `None` when the process is gone or the OS does not say.
@@ -1376,7 +1383,9 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
 pub fn program_name_of(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
     let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let path = exe_raw(pid).or_else(|| exec_path_of(pid))?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let path = exe_of(pid)?;
     let name = path.file_name()?.to_string_lossy().into_owned();
     // Linux says so of a file that was replaced while it runs (a rebuilt tool).
@@ -1467,6 +1476,13 @@ pub(crate) fn split_nul_arguments(raw: &[u8], count: usize) -> Option<Vec<Vec<u8
 #[cfg(target_os = "macos")]
 pub fn command_line_of(pid: u32) -> Option<Vec<std::ffi::OsString>> {
     use std::os::unix::ffi::OsStringExt;
+    let buf = procargs2(pid)?;
+    procargs2_arguments(&buf).map(|v| v.into_iter().map(std::ffi::OsString::from_vec).collect())
+}
+
+/// The `KERN_PROCARGS2` text of `pid`.
+#[cfg(target_os = "macos")]
+fn procargs2(pid: u32) -> Option<Vec<u8>> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut max: libc::c_int = 0;
     let mut size = std::mem::size_of::<libc::c_int>();
@@ -1498,7 +1514,24 @@ pub fn command_line_of(pid: u32) -> Option<Vec<std::ffi::OsString>> {
         return None;
     }
     buf.truncate(len);
-    procargs2_arguments(&buf).map(|v| v.into_iter().map(std::ffi::OsString::from_vec).collect())
+    Some(buf)
+}
+
+/// The executable path the system saved when `pid` started (the first string of its `KERN_PROCARGS2` text, after the argument count),
+/// which is the program's name even after its file was removed or replaced. Never argument 0, which the starter chooses.
+#[cfg(target_os = "macos")]
+pub fn exec_path_of(pid: u32) -> Option<std::path::PathBuf> {
+    exec_path_in(&procargs2(pid)?)
+}
+
+/// See [`exec_path_of`].
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn exec_path_in(buf: &[u8]) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let rest = buf.get(4..)?;
+    let end = rest.iter().position(|b| *b == 0)?;
+    let path = rest.get(..end).filter(|p| !p.is_empty())?;
+    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)))
 }
 
 /// The arguments in a `KERN_PROCARGS2` buffer: an `int` count, the executable's path, NUL padding, then `count` strings (argument 0

@@ -182,10 +182,18 @@ pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
         .filter(|r| r.helper)
         .map(|r| r.id.pid())
         .collect();
+    // A pid is handed on: only a row that started after its parent can be its child (rule 53), so a program whose dead parent's pid is
+    // now the helper's is not taken for the helper's work.
+    let started: std::collections::BTreeMap<u32, crate::StartTime> =
+        table.iter().map(|r| (r.id.pid(), r.id.started())).collect();
     loop {
         let below: Vec<u32> = table
             .iter()
-            .filter(|r| r.parent.is_some_and(|p| helped.contains(&p)))
+            .filter(|r| {
+                r.parent.is_some_and(|p| {
+                    helped.contains(&p) && started.get(&p).is_some_and(|s| *s <= r.id.started())
+                })
+            })
             .map(|r| r.id.pid())
             .filter(|pid| !helped.contains(pid))
             .collect();
@@ -199,7 +207,7 @@ pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
         !r.zombie
             && r.id.pid() != unit.owner
             && !unit.spared.contains(&r.id)
-            && !helped.contains(&r.id.pid())
+            && (!helped.contains(&r.id.pid()) || unit.roots.contains(&r.id))
     }) {
         let since = row.id.started() >= unit.since;
         let ours = row.same_user || cfg!(windows);

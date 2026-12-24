@@ -274,3 +274,16 @@ fn a_helper_and_what_runs_below_it_are_never_members_whatever_they_carry() {
     ours.carries = true;
     assert_eq!(pids(&[helper, below, deeper, ours], &u), [(14, Why::Group)]);
 }
+
+#[test]
+fn a_row_older_than_its_parent_is_not_the_work_of_a_helper() {
+    let mut u = unit();
+    u.add_group(id(10, 2_000));
+    let mut helper = row(11, 2_100);
+    helper.helper = true;
+    // Its dead parent's pid (11) is the helper's now, and the helper started after it: it is no child of the helper.
+    let mut older = row(12, 2_050);
+    older.group = Some(10);
+    older.parent = Some(11);
+    assert_eq!(pids(&[helper, older], &u), [(12, Why::Group)]);
+}

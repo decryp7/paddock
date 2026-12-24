@@ -636,7 +636,7 @@ impl Turn<'_, '_> {
             }
             if self.kill_at.is_some_and(|k| now >= k) {
                 self.kill_at = None;
-                kill_tree(self.child.process()?);
+                paddock_proc::kill_held(paddock_proc::Held::started(self.child.process()?));
             }
             std::thread::sleep(TURN);
         }

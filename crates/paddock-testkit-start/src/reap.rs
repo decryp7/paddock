@@ -276,7 +276,7 @@ impl Reaper {
         for e in &todo {
             if e.how == "child" {
                 // A child leads a group the reaper made: its tree ends with it.
-                let _ = paddock_proc::kill_tree(e.id);
+                let _ = paddock_proc::kill_held(paddock_proc::Held::started(e.id));
             } else {
                 let _ = paddock_proc::end(e.id);
             }

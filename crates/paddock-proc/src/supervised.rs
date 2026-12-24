@@ -57,7 +57,7 @@ impl Registry {
             // One look at the table for every tree (ER-20), as a scope's end takes.
             let os = tree::OnceRead::now();
             for root in &roots {
-                tree::kill_tree_with(&os, *root);
+                tree::kill_held_with(&os, tree::Held::started(*root));
             }
         }
         roots.len()
@@ -220,7 +220,7 @@ impl Watcher {
                             if let Some(j) = &job {
                                 j.terminate();
                             }
-                            kill_tree(id);
+                            tree::kill_held(tree::Held::started(id));
                             return tell(MemoryEvent::Stopped(u));
                         }
                     }

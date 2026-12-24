@@ -542,3 +542,47 @@ fn passing_a_signal_on_does_not_reach_a_helper_that_is_the_root() {
     assert!(id.confirmed_running(), "a helper was signalled and ended");
     end_on_purpose(id);
 }
+
+/// An update of the tool removes its old file while the server runs: the program is still the helper it was.
+#[cfg(unix)]
+#[test]
+fn a_helper_whose_program_file_was_removed_is_still_a_helper() {
+    let (scratch, _child, id) = lone_helper();
+    assert!(paddock_proc::helper::is_helper(id));
+    std::fs::remove_file(scratch.work().join("bin").join("sccache")).expect("the file goes");
+    assert!(
+        paddock_proc::helper::is_helper(id),
+        "a helper whose file is gone is not known, and would be ended: program {:?}",
+        paddock_proc::program_name(id)
+    );
+    // conformance: ordered — only the file went, the process still runs
+    assert!(id.confirmed_running());
+    end_on_purpose(id);
+}
+
+/// N1: a step whose own command is the helper (a foreground cache server under `run`) is the step's own program, ended by `kill_held`.
+#[test]
+fn a_helper_that_this_process_started_is_ended_through_kill_held() {
+    let (_scratch, mut child, id) = lone_helper();
+    let held = paddock_proc::Held::child(&mut child).expect("the helper runs and is not reaped");
+    assert_eq!(held.id(), id);
+    let ended = paddock_proc::kill_held(held);
+    assert_eq!(
+        ended.first(),
+        Some(&(id, paddock_proc::Ending::Ended)),
+        "{ended:?}"
+    );
+    wait_until("the helper ends", || id.has_ended());
+    let _ = child.wait();
+}
+
+/// N5: `terminate` of a helper that was only found says `Spared`, never `Killed`, and the helper runs on.
+#[test]
+fn terminating_a_found_helper_says_spared_and_ends_nothing() {
+    let (_scratch, _child, id) = lone_helper();
+    let said = paddock_proc::terminate(id, paddock_testkit::wait::HANG_GUARD);
+    assert_eq!(said, paddock_proc::Terminated::Spared);
+    // conformance: ordered — terminate has returned and a spared helper cannot end by itself
+    assert!(id.confirmed_running());
+    end_on_purpose(id);
+}

@@ -684,13 +684,13 @@ fn a_relative_output_name_means_the_folder_of_its_process_and_two_folders_are_tw
 
 #[test]
 fn the_msvc_output_flags_and_the_source_file_name_a_unit() {
-    let cl_a = cl(&["cl", "/c", "/Fo/t/a.obj", "a.c"]);
-    let cl_same = cl(&["cl", "/c", "-Fo/t/a.obj", "a.c"]);
+    let at = |args: &[&str]| CommandLine::new(args.iter().copied()).in_folder(Some("/w".into()));
+    let cl_a = at(&["cl", "/c", "/Fo/t/a.obj", "a.c"]);
+    let cl_same = at(&["cl", "/c", "-Fo/t/a.obj", "a.c"]);
     assert!(cl_a.names_a_unit());
-    // The source file with no output name still names a unit, once its folder is known (an absolute one needs no folder).
-    let src = CommandLine::new(["cc", "-c", "/w/a.c"]);
-    assert!(src.names_a_unit());
-    assert_eq!(cl_same.unit_key(), cl_a.unit_key().clone());
+    assert_eq!(cl_same.unit_key(), cl_a.unit_key());
+    // The source file with no output name still names a unit, once its folder is known.
+    assert!(at(&["cc", "-c", "a.c"]).names_a_unit());
     assert!(!cl(&["sccache", "--show-stats"]).names_a_unit());
 }
 
@@ -787,4 +787,31 @@ fn a_group_end_goes_on_until_a_pass_finds_nobody_and_a_member_started_meanwhile_
         |_| true,
     );
     assert!(calls <= 16, "{calls} passes");
+}
+
+#[test]
+fn a_compile_the_server_gave_an_output_name_still_counts_for_the_client_that_did_not() {
+    // `cc -c a.c`: the server adds `-o` for its compiler, so the keys differ, and every name the client gave is still the compiler's.
+    let at = |args: &[&str]| CommandLine::new(args.iter().copied()).in_folder(Some("/w".into()));
+    let client = at(&["sccache", "cc", "-c", "a.c"]);
+    let compile = at(&["cc", "-c", "a.c", "-o", "/tmp/sccache/x.o"]);
+    assert!(compile.is_work_for(&client));
+    // Another source file is another unit.
+    assert!(!at(&["cc", "-c", "b.c", "-o", "/tmp/y.o"]).is_work_for(&client));
+    // Without a working folder a relative source names no unit at all.
+    assert!(!CommandLine::new(["sccache", "cc", "-c", "a.c"]).names_a_unit());
+}
+
+#[test]
+fn the_saved_executable_path_names_a_program_whose_file_is_gone() {
+    // KERN_PROCARGS2: an int count, the executable path saved at exec, padding NULs, then the arguments (argument 0 is the starter's).
+    let buf: &[u8] = b"\x02\0\0\0/opt/tools/sccache\0\0\0liar\0--flag\0";
+    assert_eq!(
+        crate::sys::exec_path_in(buf),
+        Some(std::path::PathBuf::from("/opt/tools/sccache"))
+    );
+    assert_eq!(crate::sys::exec_path_in(b"\x02\0\0\0"), None);
+    paddock_testkit::assert_never_panics(&[buf], |b| {
+        let _ = crate::sys::exec_path_in(b);
+    });
 }

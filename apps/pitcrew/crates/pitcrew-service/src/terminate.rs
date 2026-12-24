@@ -26,6 +26,11 @@ pub trait Terminator: Send {
     /// Ends it now (SIGKILL, `TerminateProcess`) and says what that found. A pid handed on to another process is left alone
     /// ([`paddock_proc::Ending::NotOurs`]).
     fn end(&self, id: paddock_proc::ProcessId) -> paddock_proc::Ending;
+    /// Whether it is a helper program of the family's register that other work uses: never due to be stopped as a leftover, so the
+    /// supervisor does not ask again at every look.
+    fn is_shared_helper(&self, _id: paddock_proc::ProcessId) -> bool {
+        false
+    }
 }
 
 /// The operating system's way, through `paddock_proc`.
@@ -47,6 +52,10 @@ impl Terminator for OsTerminator {
 
     fn end(&self, id: paddock_proc::ProcessId) -> paddock_proc::Ending {
         paddock_proc::end(id)
+    }
+
+    fn is_shared_helper(&self, id: paddock_proc::ProcessId) -> bool {
+        paddock_proc::helper::is_helper(id)
     }
 }
 

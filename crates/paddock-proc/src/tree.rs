@@ -26,6 +26,9 @@ pub enum Terminated {
     /// The OS process table (or the process's start time) could not be read: nothing was asked and nothing was ended, and
     /// whether the process runs is not known. Not the same as [`Terminated::Gone`].
     Unknown,
+    /// It is a helper program of the register (`docs/known-helpers.toml`) and was only found, not started by the caller: nothing was
+    /// asked and nothing was ended, and it runs on. Never a pass of "ended".
+    Spared,
 }
 
 /// What ending a tree needs from the OS: the real one ([`RealOs`]), or a process table the tests drive.
@@ -292,6 +295,53 @@ pub(crate) fn kill_tree_on(
     root_is_ours: bool,
     members: Option<Vec<ProcessId>>,
 ) -> TreeEnding {
+    kill_tree_inner(os, root, root_is_ours, root_is_ours, members)
+}
+
+/// A program this process started itself and has not reaped: always its own to end, a helper of the register too. The other kind is a
+/// program that was only found (by a listing, a marker, a group or a job): [`kill_tree`] and every call that takes a plain
+/// [`ProcessId`] ask the register first and spare a helper. The type says which question a caller holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held(ProcessId);
+
+impl Held {
+    /// A program this process started and has not reaped (a child it holds, or a root it recorded when it started it). Nothing else.
+    pub fn started(id: ProcessId) -> Held {
+        Held(id)
+    }
+
+    /// The identity of `child`, while it is not reaped.
+    pub fn child(child: &mut std::process::Child) -> Option<Held> {
+        matches!(child.try_wait(), Ok(None))
+            .then(|| ProcessId::of(child.id()))
+            .flatten()
+            .map(Held)
+    }
+
+    /// Its identity.
+    pub fn id(self) -> ProcessId {
+        self.0
+    }
+}
+
+/// [`kill_tree`] for a program this process started itself: the root is ended whatever it is; what runs below it is still left alone when
+/// it is a helper of the register.
+pub fn kill_held(held: Held) -> TreeEnding {
+    kill_tree_inner(&RealOs, held.0, false, true, None)
+}
+
+/// [`kill_held`] over a shared look ([`OnceRead`]).
+pub(crate) fn kill_held_with(os: &dyn Os, held: Held) -> TreeEnding {
+    kill_tree_inner(os, held.0, false, true, None)
+}
+
+fn kill_tree_inner(
+    os: &dyn Os,
+    root: ProcessId,
+    root_is_ours: bool,
+    held: bool,
+    members: Option<Vec<ProcessId>>,
+) -> TreeEnding {
     let kids = match members {
         // A job's members are no walk of ours, so the helpers among them (and what runs below them) are left out here.
         Some(m) => crate::helper::without_helpers(
@@ -303,7 +353,7 @@ pub(crate) fn kill_tree_on(
     let names = os.names();
     // A root that is a helper is not ended, and neither is its group (a helper that leads its own group has its work in it): the one
     // decision of `helper::may_end`. A caller that started the helper itself says so with `root_is_ours`.
-    if !crate::helper::may_end(root, root_is_ours) {
+    if !crate::helper::may_end(root, held) {
         let out = vec![(root, Ending::Spared)];
         log_ending(root, Some(root), Ending::Spared, &names);
         return out;
@@ -691,6 +741,10 @@ pub(crate) fn terminate_by(
         Presence::Gone => return Terminated::Gone,
         Presence::Unknown => return Terminated::Unknown,
         Presence::Running => {}
+    }
+    if !crate::helper::may_end(id, false) {
+        log::info!("{id} is a helper program of the register: not asked to stop and not ended");
+        return Terminated::Spared;
     }
     if ask(id) {
         let end_at = Instant::now() + grace;
