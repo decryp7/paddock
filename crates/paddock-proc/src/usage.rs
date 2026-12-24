@@ -155,6 +155,19 @@ pub fn table_reads() -> u64 {
     TABLE_READS.with(std::cell::Cell::get)
 }
 
+/// Reads `kind` of every process into `sys`. On Linux the pids are listed whole before one of them is read. sysinfo reads each while the
+/// folder is still being listed, and that listing goes on with every pid that came since: where nobody collects the ended ones, a program
+/// that keeps starting others made one reading last 5 to 8 s and 20,000 programs (run 12025), and no signal was sent before its end.
+pub(crate) fn read_all(sys: &mut System, kind: ProcessRefreshKind) {
+    #[cfg(target_os = "linux")]
+    if let Some(pids) = crate::sys::all_pids() {
+        let pids: Vec<Pid> = pids.into_iter().map(Pid::from_u32).collect();
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, kind);
+        return;
+    }
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+}
+
 /// [`snapshot`] over a constructor; an empty table when it fails.
 pub(crate) fn snapshot_with(make: impl FnOnce() -> Result<System, sysinfo::Error>) -> Table {
     note_table_read();
@@ -162,11 +175,7 @@ pub(crate) fn snapshot_with(make: impl FnOnce() -> Result<System, sysinfo::Error
         return Table::default();
     };
     let listed_at = listing_started();
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_memory(),
-    );
+    read_all(&mut sys, ProcessRefreshKind::nothing().with_memory());
     table_of_listing(listed_at, sys.processes().values().map(Listed::of))
 }
 

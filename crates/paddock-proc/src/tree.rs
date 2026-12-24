@@ -84,7 +84,7 @@ fn read_names() -> Names {
     let Some(mut sys) = usage::new_system_with(sysinfo::System::new) else {
         return Names::default();
     };
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    usage::read_all(&mut sys, ProcessRefreshKind::nothing());
     sys.processes()
         .iter()
         .filter(|(_, p)| p.thread_kind().is_none())
@@ -546,7 +546,9 @@ pub(crate) fn parse_group_and_running(stat: &[u8]) -> Option<(Option<u32>, bool)
 pub(crate) fn group_runs_in_proc(proc_root: &std::path::Path, group: u32) -> Option<bool> {
     let mut seen = false;
     let mut runs = false;
-    for e in std::fs::read_dir(proc_root).ok()?.flatten() {
+    // Listed whole before one is read, as `sys::all_pids` says.
+    let entries: Vec<_> = std::fs::read_dir(proc_root).ok()?.flatten().collect();
+    for e in entries {
         let numeric = e
             .file_name()
             .to_str()
@@ -884,9 +886,8 @@ pub(crate) fn processes_mentioning_with(
     let Some(mut sys) = usage::new_system_with(&make) else {
         return Vec::new();
     };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
+    usage::read_all(
+        &mut sys,
         ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
     );
     sys.processes()
@@ -913,9 +914,8 @@ pub(crate) fn processes_with_command_lines_with(
     let Some(mut sys) = usage::new_system_with(&make) else {
         return Vec::new();
     };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
+    usage::read_all(
+        &mut sys,
         ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
     );
     sys.processes()
@@ -951,9 +951,8 @@ pub(crate) fn processes_inside_with(
     let Some(mut sys) = usage::new_system_with(&make) else {
         return Vec::new();
     };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
+    usage::read_all(
+        &mut sys,
         ProcessRefreshKind::nothing()
             .with_exe(sysinfo::UpdateKind::Always)
             .with_cwd(sysinfo::UpdateKind::Always)

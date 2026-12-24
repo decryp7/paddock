@@ -257,11 +257,19 @@ mod unix {
     /// See the macOS version: a look at each process's group, not at its times and memory.
     #[cfg(not(target_os = "macos"))]
     pub fn group_pids(group: u32) -> Option<Vec<u32>> {
-        let pids = std::fs::read_dir("/proc")
-            .ok()?
-            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+        let mut pids = all_pids()?;
+        pids.retain(|p| crate::own::group_of(*p) == Some(group));
+        Some(pids)
+    }
+
+    /// The pids of all processes, zombies among them, listed before one of them is looked at: the folder's listing goes on with every
+    /// process that starts meanwhile, so whoever works while listing may never come to its end.
+    #[cfg(not(target_os = "macos"))]
+    pub fn all_pids() -> Option<Vec<u32>> {
+        let entries = std::fs::read_dir("/proc").ok()?;
         Some(
-            pids.filter(|p| crate::own::group_of(*p) == Some(group))
+            entries
+                .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
                 .collect(),
         )
     }
