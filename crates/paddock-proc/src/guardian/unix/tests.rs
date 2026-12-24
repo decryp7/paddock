@@ -846,6 +846,74 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
     );
 }
 
+/// Rounds of a chain below: one signal to the group missed a link in about one round of three on a Mac.
+const CHAIN_ROUNDS: usize = 20;
+
+/// A step whose programs each start the next one and end is ended whole: a link that is being started while the group is ended doesn't
+/// escape with the next ones. The chain has a fixed length, so what a failing test leaves ends by itself.
+fn a_chain_ends_whole(guarded: bool) {
+    let _acting = ActAsUser::here();
+    let dir = tempfile::tempdir().unwrap();
+    let chain = |name: &str| {
+        let last = dir.path().join(name);
+        let mut cmd = crate::command("/bin/sh");
+        cmd.env("LAST", &last).args([
+            "-c",
+            r#"f() { [ $1 -gt 0 ] || { : >"$LAST"; return; }; f $(($1 - 1)) & }; f 1500; exec sleep 30"#,
+        ]);
+        (Supervised::spawn(cmd).unwrap(), last)
+    };
+    for round in 0..CHAIN_ROUNDS {
+        let (mut s, last) = chain(&format!("last-{round}"));
+        assert_eq!(s.guard.is_some(), guarded);
+        let group = s.group_leader().unwrap().pid();
+        let members = || crate::sys::group_pids(group).unwrap();
+        // The leader, the shell and a link of the chain.
+        paddock_testkit::wait_for("the chain to run", || {
+            (members().len() > if guarded { 2 } else { 1 }).then_some(())
+        });
+        s.kill();
+        // A chain that goes on is on every list until its last link, which leaves a file.
+        paddock_testkit::wait_for("the step's group to be empty", || {
+            members().is_empty().then_some(())
+        });
+        assert!(
+            !last.exists(),
+            "round {round}: the chain ran to its own end"
+        );
+    }
+    // Positive control: a chain that nobody ends does get there.
+    let (_step, last) = chain("control");
+    paddock_testkit::wait_for("the last link", || last.exists().then_some(()));
+}
+
+/// The number of a group that is over can be another program's by now.
+#[test]
+fn a_group_whose_number_another_process_has_is_not_signalled() {
+    let mut cmd = crate::command("/bin/sh");
+    cmd.args(["-c", "sleep 60"]);
+    let mut s = Supervised::spawn(cmd).unwrap();
+    let now = s.group_leader().unwrap();
+    let before = ProcessId::new(now.pid(), crate::StartTime::from_micros(1));
+    assert!(!crate::tree::end_whole_group(now.pid(), Some(before)));
+    assert!(now.confirmed_running(), "a stranger's program was ended");
+    // Positive control: the one it belongs to is ended.
+    assert!(crate::tree::end_whole_group(now.pid(), Some(now)));
+    assert!(crate::own::has_ended(now));
+    s.kill();
+}
+
+#[test]
+fn a_guarded_step_that_keeps_starting_programs_is_ended_whole() {
+    enable_in_test_binary(ENTRY);
+    a_chain_ends_whole(true);
+}
+
+#[test]
+fn an_unguarded_step_that_keeps_starting_programs_is_ended_whole() {
+    a_chain_ends_whole(false);
+}
+
 /// Tests never write into the user's folders (ER-14): a test binary's guardian has no log unless the test names one.
 #[test]
 fn a_test_binary_has_no_default_log() {

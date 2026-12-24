@@ -729,17 +729,12 @@ impl Supervised {
 #[cfg(not(windows))]
 fn group_members(leader: ProcessId) -> Vec<ProcessId> {
     // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
-    let members = crate::sys::group_pids(leader.pid()).unwrap_or_default();
+    let mut members = tree::members_of(leader.pid()).unwrap_or_default();
     if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
         return Vec::new();
     }
+    members.retain(|id| *id != leader);
     members
-        .into_iter()
-        .filter_map(ProcessId::of)
-        // The group was listed by pid: the group of a pid handed on in between is another.
-        .filter(|id| *id != leader && crate::own::group_of(id.pid()) == Some(leader.pid()))
-        .filter(|id| !crate::own::has_ended(*id))
-        .collect()
 }
 
 impl Drop for Supervised {
@@ -1053,6 +1048,35 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// On every system: a step whose programs each start the next one and end is ended whole (a job on Windows, a group elsewhere).
+    #[test]
+    fn a_chain_of_programs_ends_with_the_step_that_started_it() {
+        for round in 0..10 {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().join("left");
+            let mut first = crate::testchild::with_ready_file(Mode::Chain, &at);
+            first
+                .env(crate::testchild::LEFT, "200")
+                .stdout(Stdio::null());
+            let left = || std::fs::read_to_string(&at).ok()?.parse::<u32>().ok();
+            let mut s = Supervised::spawn(first).unwrap();
+            paddock_testkit::wait_for("the chain to run", || left().filter(|n| *n < 198));
+            s.kill();
+            let then = left();
+            // pace: time for several links of a chain that goes on; a chain that ended shows the same number whatever the load
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(
+                left(),
+                then,
+                "round {round}: the chain goes on after its step was ended"
+            );
+            assert!(
+                then.is_none_or(|n| n > 0),
+                "positive control: the chain was still long"
+            );
+        }
+    }
+
     #[test]
     fn terminate_ends_a_polite_process_without_waiting_for_the_grace_period() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Polite), None).unwrap();
