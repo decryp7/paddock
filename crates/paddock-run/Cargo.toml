@@ -27,15 +27,15 @@ aho-corasick = "1"
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [target.'cfg(unix)'.dependencies]
-# probe.rs: the signal-0 existence probe (EPERM counts as alive); fsinfo.rs and userdb.rs: statfs and the user database.
+# front/helper.rs: the process beside a typed command; machine.rs: free disk space; userdb.rs: the user database.
 libc = "0.2"
 # program.rs: a stop request sets a flag that ends the command and all it started.
 signal-hook = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-# probe.rs: the real file index of a directory (GetFileInformationByHandle).
-# program.rs: Ctrl+C, as above.
+# program.rs and front/shim.rs: Ctrl+C.
 ctrlc = "3"
+# machine.rs: free disk space; launch/output.rs: whether two handles are one.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
@@ -43,6 +43,10 @@ paddock-testkit = { workspace = true }
 paddock-testkit-start = { workspace = true }
 tempfile = "3"
 proptest = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+# tests/program/front.rs: presses Ctrl-C at a console of its own.
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the

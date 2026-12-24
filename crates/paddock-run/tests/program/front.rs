@@ -1,0 +1,188 @@
+//! The front of a typed command on every system, with a stand-in tool that is a real program. What only Unix has (it becomes the tool) is in
+//! `shim`; how Windows treats a Ctrl-C at a console is here.
+
+use crate::procutil::*;
+use paddock_testkit::TestCommand;
+use paddock_testkit::stand_in::{Actions, Installed, StandIn};
+use paddock_testkit::wait::poll_for;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+/// `run front install`ed in a world with one stand-in `cargo`.
+struct Front {
+    w: World,
+    cargo: PathBuf,
+    real: Option<Installed>,
+}
+
+fn front(cargo: Option<Actions>) -> Front {
+    let w = World::new();
+    let (shims, real) = (w.path("shims"), w.path("real"));
+    std::fs::create_dir_all(&real).unwrap();
+    let real = cargo.map(|does| {
+        let tool = StandIn::new(&real, "cargo").answers(does).records_args();
+        tool.install().unwrap()
+    });
+    let (code, _, err) = run_out(&w, &["front", "install", shims.to_str().unwrap()], &[]);
+    assert_eq!(code, 0, "{err}");
+    let cargo = shims.join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+    Front { w, cargo, real }
+}
+
+impl Front {
+    fn command(&self, args: &[&str]) -> TestCommand {
+        let mut c = TestCommand::new(&self.cargo);
+        base_env(&mut c, &self.w);
+        let path = [self.w.path("shims"), self.w.path("real")];
+        c.env("PATH", std::env::join_paths(path).unwrap())
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        c
+    }
+
+    fn start(&self, args: &[&str], record: &str) -> Guard {
+        let mut c = self.command(args);
+        c.env("DEVKIT_RECORD", record);
+        Guard {
+            child: Held::start(c),
+            label: "the front".into(),
+        }
+    }
+}
+
+#[test]
+fn the_real_tool_gets_the_words_and_its_exit_code_comes_back() {
+    let f = front(Some(Actions::new().exit(7)));
+    let words = ["build", "x y", ""];
+    assert_eq!(f.start(&words, "0").finish().code(), Some(7));
+    assert_eq!(f.real.unwrap().calls().unwrap(), [words]);
+}
+
+#[test]
+fn no_real_tool_is_127() {
+    let f = front(None);
+    assert_eq!(f.start(&["build"], "0").finish().code(), Some(127));
+}
+
+/// This program as the stand-in tool or as another part of a test, by what [`PART`] says.
+const PART: &str = "FRONT_TEST_PART";
+const ME: &[&str] = &["front::a_part_of_another_test", "--exact", "--nocapture"];
+/// A part that nobody ends has ended by itself after this time.
+const LIFETIME: Duration = Duration::from_secs(50);
+/// What it ends with then.
+const LEFT_ALONE: i32 = 9;
+
+impl Front {
+    /// The front with this program as its tool.
+    fn with_me() -> Front {
+        let f = front(None);
+        let tool = f.w.path("real").join(f.cargo.file_name().unwrap());
+        std::fs::copy(std::env::current_exe().unwrap(), tool).unwrap();
+        f
+    }
+}
+
+/// Not a test of its own.
+#[test]
+fn a_part_of_another_test() {
+    let code = match std::env::var(PART).as_deref() {
+        Ok("waits") => {
+            let go = PathBuf::from(std::env::var_os("GO").unwrap());
+            poll_for(LIFETIME, || go.exists().then_some(3)).unwrap_or(LEFT_ALONE)
+        }
+        #[cfg(windows)]
+        Ok("console") => windows::console(),
+        #[cfg(windows)]
+        Ok("hears") => windows::hears(),
+        _ => return,
+    };
+    std::process::exit(code);
+}
+
+/// The record begins beside a command that runs, and the command's exit code is its own.
+#[test]
+fn a_command_that_runs_is_on_record() {
+    let f = Front::with_me();
+    let mut c = f.command(ME);
+    c.env("DEVKIT_RECORD", "1")
+        .env(PART, "waits")
+        .env("GO", f.w.flag());
+    let mut g = Guard {
+        child: Held::start(c),
+        label: "the front".into(),
+    };
+    // Its log is there; Windows lets nobody read it while it is written.
+    let runs = f.w.path("dev-targets/runs/cargo");
+    wait_until("its record begins", || {
+        std::fs::read_dir(&runs).is_ok_and(|mut logs| logs.next().is_some())
+    });
+    f.w.release();
+    assert_eq!(g.finish().code(), Some(3));
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Console::{
+        CTRL_C_EVENT, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler,
+    };
+
+    /// What the tool ends with when it heard the Ctrl-C.
+    const HEARD: i32 = 5;
+
+    /// A tool that means something of its own by a Ctrl-C, as an editor does.
+    pub fn hears() -> i32 {
+        static CTRL_C: AtomicBool = AtomicBool::new(false);
+        ctrlc::set_handler(|| CTRL_C.store(true, Ordering::SeqCst)).unwrap();
+        std::fs::write(std::env::var("READY").unwrap(), "").unwrap();
+        let heard = || CTRL_C.load(Ordering::SeqCst).then_some(HEARD);
+        poll_for(LIFETIME, heard).unwrap_or(LEFT_ALONE)
+    }
+
+    /// A console with the front in it, where somebody presses Ctrl-C.
+    #[allow(unsafe_code)]
+    pub fn console() -> i32 {
+        // SAFETY: takes no pointer. A parent may have told this process and what it starts to ignore the key.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
+        ctrlc::set_handler(|| {}).unwrap();
+        let ready = PathBuf::from(std::env::var_os("READY").unwrap());
+        let mut front = paddock_env::command::attached_command(std::env::var_os("FRONT").unwrap())
+            .args(ME)
+            .env(PART, "hears")
+            .spawn()
+            .unwrap();
+        wait_until("the tool runs", || ready.exists());
+        // SAFETY: takes no pointer; 0 names every program of this console, which is this test's own.
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+        front.wait().unwrap().code().unwrap()
+    }
+
+    /// The key goes to every program of the console. The front does not end by it, nor before the tool, whose own answer comes back.
+    #[test]
+    fn a_ctrl_c_at_a_console_is_left_to_the_tool() {
+        for record in ["0", "1"] {
+            let f = Front::with_me();
+            let me = std::env::current_exe().unwrap();
+            // Started without a window, a program has a console of its own that nobody sees.
+            let mut c = TestCommand::new(&me);
+            base_env(&mut c, &f.w);
+            let path = [f.w.path("shims"), f.w.path("real")];
+            c.args(ME)
+                .env(PART, "console")
+                .env("DEVKIT_RECORD", record)
+                .env("FRONT", &f.cargo)
+                .env("READY", f.w.path("ready"))
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let mut g = Guard {
+                child: Held::start(c),
+                label: "a console".into(),
+            };
+            assert_eq!(g.finish().code(), Some(HEARD), "record = {record}");
+        }
+    }
+}
