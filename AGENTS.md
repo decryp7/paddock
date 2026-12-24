@@ -90,7 +90,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   is gone (`worktree claim` renews it); its HEAD is on a remote branch (no commit "on no remote branch"); it is clean; no stash names its branch; no process is
   inside. Anything else is listed with its reason and kept, an unpushed one never removed. `./dev disk clean` runs the same release first
   (`inventory::release_expired`, one call per repository). `<root>/gen-check` has no size limit of its own (decision 804 of 2026-12-19): its
-  folders go with their worktree, one without a record after 7 days, and the least recently used first when `./dev health check` prunes at 85%
+  folders go with their worktree, after 7 days without a write while nobody holds it, one without a record after 7 days, and the least recently used first when `./dev health check` prunes at 85%
   (docs/kept-folders.toml). The integrator's train and sync worktrees keep following `clean --landed` above. The
   code is `tools/paddock-dev/src/worktree/expiry.rs`; do not add a second liveness test for a lock (ER-22).
 - **New rules take their number at landing (user, 2026-11-25; `./dev land` does it).** A branch writes a new rule in docs/rules.md
@@ -146,10 +146,10 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
 - **One removal for folders that may hold work** (`safe_remove::remove_kind`): the caller names the class (worktree, run temp folder, build
   output, temp entry, agent build folder, orphan build folder, or a recorded folder) and the table in
   `tools/paddock-dev/src/safe_remove/rules.rs` says what is asked; an unknown answer keeps. A linked worktree is asked the same by every
-  command, whatever its record calls it. The answer is a type: kept (nothing touched) or partly removed (what is left, the next step), and a
-  report never reads its words. A worktree's lock and claim are read again after the walk, under the owner map's lock. That lock is not held over git: the map
-  then says the worktree is being removed, by which process (pid and start), and every command that writes the map refuses it while
-  that process lives.
+  command, whatever its record calls it. **Only what cargo and npm make again is deleted at once** (the closed list of
+  `safe_remove/made_again.rs`); whatever else goes is renamed into `.paddock-set-aside` beside it, `./dev disk aside` names it, `./dev disk back
+  <name>` brings it back, and a clean deletes it 7 days after it was named to a person. A worktree's lock, claim and commit are read again
+  after the walk, under the owner map's lock, which is held over the rename.
 - **Cargo.** There is no root Cargo workspace: `crates/` and each app are their own workspaces, so each app builds with
   its own features and lockfile. Shared crates are path dependencies (`../../../../crates/<crate>` from
   `apps/<app>/app/src-tauri`). Run cargo inside the repo: it reads the root `.cargo/config.toml` (the `decryp7` registry,

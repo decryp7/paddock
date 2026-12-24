@@ -65,7 +65,14 @@ pub fn homes(common: &CommonArgs, s: &Settings, env: &dyn Fn(&str) -> Option<Str
     repos.extend(common.started_in.clone());
     for at in repos {
         // per-item: one list per repository (a handful), never one per folder
-        let aside = Repo::discover(&at).and_then(|r| worktrees_aside(&r)).unwrap_or_default();
+        let aside = Repo::discover(&at).and_then(|r| worktrees_aside(&r)).unwrap_or_else(|e| {
+            let said = e.stderr.trim();
+            eprintln!(
+                "::warning::what is set aside of {} beside its worktrees is not known: {said}",
+                at.display()
+            );
+            Vec::new()
+        });
         let home = |w: &str| {
             Path::new(w)
                 .ancestors()
@@ -74,7 +81,11 @@ pub fn homes(common: &CommonArgs, s: &Settings, env: &dyn Fn(&str) -> Option<Str
         };
         out.extend(aside.iter().filter_map(|w| home(&w.path)));
     }
-    let real = |p: PathBuf| paddock_env::winpath::real(&p).ok();
+    // One that is there and cannot be resolved stays, so reading it says why.
+    let real = |p: PathBuf| match paddock_env::winpath::real(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        real => Some(real.unwrap_or(p)),
+    };
     let mut out: Vec<PathBuf> = out.into_iter().filter_map(real).collect();
     out.sort();
     out.dedup();
@@ -218,6 +229,10 @@ pub fn waiting(roots: &[PathBuf], containers: &[&str]) -> Option<String> {
         .iter()
         .flat_map(|r| std::iter::once(r.join(DIR)).chain(containers.iter().map(|c| r.join(c).join(DIR))))
         .collect();
+    let (_, unread) = all_in(&homes);
+    if let Some(why) = unread.first() {
+        return Some(format!("what is set aside is not known: {why}"));
+    }
     let (rows, _) = view(&homes, true, false);
     let bytes = |r: &Value| r["bytes"].as_u64().unwrap_or(0);
     let biggest = rows.iter().max_by_key(|r| bytes(r))?;

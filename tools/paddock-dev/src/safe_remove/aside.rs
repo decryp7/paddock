@@ -155,7 +155,12 @@ impl Item {
 
 /// Everything in the set-aside folder `home`, by name; none when there is no such folder.
 pub fn items(home: &Path) -> Result<Vec<Item>, Reason> {
-    let unread = |e: std::io::Error| format!("{} cannot be read ({e})", home.display());
+    let unread = |e: std::io::Error| {
+        format!(
+            "{} cannot be read ({e}), so what is set aside there is not known. Next step: let your user read it, then run the command again",
+            home.display()
+        )
+    };
     let entries = match std::fs::read_dir(home) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
