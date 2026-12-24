@@ -308,6 +308,7 @@ fn look(h: &Session, max_wait: Option<f64>) -> i32 {
     let room = crate::room::Ask {
         root: &h.cfg.root,
         limits,
+        need: &|| limits.memory_mb,
         first: false,
         load: h.load.as_ref(),
         clock: h.clock.as_ref(),

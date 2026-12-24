@@ -367,6 +367,19 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         let tool = job.dir.path().join("vitest");
         std::fs::write(&tool, "#!/bin/sh\necho \"$DEVKIT_RUN_ROOM $*\"\n").unwrap();
         std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // A `run` below a landing's step, or below a later step of the job, does not look for room itself: the wait is settled.
+        let below = |id: &str| {
+            let mut c = job.step(true, &["--name", "L", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
+            c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+            c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
+            c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+            c.env_remove("DEVKIT_RUN_ROOM");
+            text(&c.output().unwrap().stdout)
+        };
+        assert_eq!(below("0123456789abcdef.full.landing"), "1 run\n", "a landing");
+        assert_eq!(below(""), "1 --maxWorkers=1 run\n", "the first step of the job");
+        assert_eq!(below(""), "1 run\n", "the next one");
+        forget();
         let mut c = job.step(true, &["--name", "H", "--kind", "test", "--", tool.to_str().unwrap(), "run"]);
         c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));

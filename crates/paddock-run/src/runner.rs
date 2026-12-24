@@ -7,7 +7,7 @@ use crate::exit::{self, describe_exit};
 use crate::launch::{self, By, NotRun, Own, Started, Step, Still, Target};
 use crate::log::Field;
 use crate::programs::Title;
-use crate::room::{self, Room};
+use crate::room::{self, Admission, Asks};
 use crate::running::RunMark;
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
@@ -92,7 +92,9 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), None);
+    // It belongs to a step that has waited, or that did not have to.
+    let room = Admission::of(None, &asks(args, &opts), &|| false);
+    let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), &room);
     close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
     let code = ended.code();
     (h.say)(&format!(
@@ -196,78 +198,6 @@ fn load_now(h: &Session) -> String {
         .map_or_else(|| "unknown".into(), crate::machine::load_text)
 }
 
-/// Who asks for room ([`room`]), and what is said meanwhile: what is missing, and who works.
-pub fn room_for(h: &Session, name: &str, need: Option<u64>, stopped: &dyn Fn() -> bool) -> Room {
-    let say = |missing: &str| {
-        let who = RunMark::running(&h.cfg.root);
-        let who = if who.is_empty() {
-            "no step of this folder".into()
-        } else {
-            who.join(", ")
-        };
-        let line = format!("{name} {missing}. Running now: {who}");
-        (h.say)(&line);
-        h.log.info("run.room", h.own(&line), &[]);
-    };
-    let mut limits = h.cfg.wait;
-    if let Some(bytes) = need {
-        limits.memory_mb = bytes.div_ceil(1 << 20);
-    }
-    let room = room::Ask {
-        root: &h.cfg.root,
-        limits,
-        first: h.cfg.first,
-        load: h.load.as_ref(),
-        clock: h.clock.as_ref(),
-        stopped,
-        say: &say,
-    }
-    .wait();
-    h.log.info(
-        "run.room",
-        "looked for room",
-        &[
-            ("WaitedSeconds", Field::from(room.waited.as_secs_f64())),
-            ("Found", Field::from(h.own(&room.seen.text()))),
-            ("NeededMemoryMb", Field::from(limits.memory_mb)),
-            (
-                "Missing",
-                Field::from(room.late.map(|why| h.own(&why.to_string()))),
-            ),
-            ("Alone", Field::from(room.alone.as_ref().map(|a| h.own(a)))),
-        ],
-    );
-    if let Some(told) = room.text() {
-        let warning = if room.late.is_some() {
-            "::warning::run: "
-        } else {
-            ""
-        };
-        (h.say)(&format!("{warning}{name} {told}"));
-    }
-    room
-}
-
-/// The wait of a step before it starts. `None`: it does not wait, because it neither compiles nor tests, was told not to, or belongs to a run
-/// that has waited.
-fn wait_of(
-    h: &Session,
-    req: &Request,
-    args: &Argv,
-    opts: &RunOpts,
-    stop: Stop<'_>,
-) -> Option<&'static Room> {
-    if opts.no_wait || h.cfg.waited || !room::is_heavy(args.raw()) {
-        return None;
-    }
-    let need = req.row.as_ref();
-    let need =
-        need.and_then(|row| crate::history::History::of_memory(&h.cfg.root).highest(row.as_str()));
-    Some(room::once(|| {
-        room_for(h, req.name.as_str(), need, &|| stop().is_some())
-    }))
-}
-
 /// A command to start, where its output goes, and who is told that it runs.
 pub struct Given<'a> {
     /// The command line.
@@ -322,13 +252,7 @@ pub fn run(h: &Session, req: Request, args: &Argv, opts: RunOpts, stop: Stop<'_>
 }
 
 /// Runs `given`.
-pub fn step(
-    h: &Session,
-    req: &Request,
-    given: Given<'_>,
-    mut opts: RunOpts,
-    stop: Stop<'_>,
-) -> Over {
+pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: Stop<'_>) -> Over {
     let name = req.name.clone();
     let secs = |limit: Option<Duration>| limit.map(|l| l.as_secs());
     h.log.info(
@@ -344,13 +268,25 @@ pub fn step(
         ],
     );
     let run_log = open_run_log(h, &name, &given.argv);
-    let room = wait_of(h, req, &given.argv, &opts, stop);
-    if room.is_some_and(|r| r.late.is_some()) {
-        opts.threads = Some(1);
-    }
+    let asks = Asks {
+        name: name.as_str(),
+        key: req.row.as_ref().map(Safe::as_str),
+        ..asks(&given.argv, &opts)
+    };
+    let room = Admission::of(Some(h), &asks, &|| stop().is_some());
     let _mark = begin(h, &name);
     (h.say)(&format!("{name} starts"));
-    run_into(h, req, given, opts, stop, run_log, room)
+    run_into(h, req, given, opts, stop, run_log, &room)
+}
+
+/// What `opts` say of the step `argv` before it starts.
+fn asks<'a>(argv: &'a Argv, opts: &RunOpts) -> Asks<'a> {
+    Asks {
+        words: argv.raw(),
+        threads: opts.threads,
+        settled: opts.no_wait,
+        ..Asks::default()
+    }
 }
 
 /// The words for a disk that held the command up for more than a moment, so that nobody takes the disk for the command.
@@ -416,11 +352,8 @@ fn close(
 
 /// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at.
 fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) -> std::io::Result<()> {
-    use crate::history::History;
-    if let Some(bytes) = peak.filter(|b| *b > 0) {
-        History::of_memory(&h.cfg.root).add(row.as_str(), bytes, h.now())?;
-    }
-    History::of(&h.cfg).record(row, secs, h.now())
+    room::learn(h, row.as_str(), peak)?;
+    crate::history::History::of(&h.cfg).record(row, secs, h.now())
 }
 
 /// [`step`] with its log open, and its wait behind it.
@@ -431,7 +364,7 @@ fn run_into(
     opts: RunOpts,
     stop: Stop<'_>,
     run_log: Option<Arc<RunLog>>,
-    room: Option<&'static Room>,
+    room: &Admission,
 ) -> Over {
     let name = &req.name;
     let args = &given.argv.clone();
@@ -520,7 +453,7 @@ fn run_into(
         why: desc,
         status: launched.and_then(|l| l.status),
         log: run_log.map(|l| l.path().to_path_buf()),
-        waited: room.map_or(Duration::ZERO, |r| r.waited),
+        waited: room.waited(),
     }
 }
 
@@ -678,25 +611,19 @@ fn exec(
     stop: Stop<'_>,
     nested: bool,
     run_log: Option<Arc<RunLog>>,
-    room: Option<&'static Room>,
+    room: &Admission,
 ) -> Ended {
     // Told to stop while it waited for room.
     if let Some(code) = stop() {
         return Ended::NotStarted(code, "stopped before it started".into());
     }
-    let changed = opts
-        .threads
-        .map(|n| (n, room::with_threads(given.argv.raw(), n)));
-    if let Some((n, words)) = &changed {
-        (h.say)(&match words {
-            Some(_) => format!("the command gets {n} thread(s)"),
-            None => "threads unchanged: the command takes no number, or an unknown one".into(),
-        });
+    if let Some(said) = room.text() {
+        (h.say)(&said);
     }
-    let unthreaded = room.is_some_and(|r| r.late.is_some()) && matches!(changed, Some((_, None)));
-    let args = &changed
-        .and_then(|(_, words)| Some(Argv::new(words?)))
-        .unwrap_or_else(|| given.argv.clone());
+    let args = &room.words().map_or_else(
+        || given.argv.clone(),
+        |words| Argv::new(words.iter().cloned()),
+    );
     let class = crate::quiet::classify(args.raw());
     let target = Arc::new(Passed {
         on: given.target,
@@ -706,9 +633,7 @@ fn exec(
     let agent = run_log.as_ref().map(|l| l.agent());
     let (mut command, told) = ((given.command)(args.raw()), given.started);
     dress(h, &mut command, opts.low, nested);
-    if room.is_some() || opts.no_wait {
-        command.env(room::PASSED_VAR, "1");
-    }
+    room.hand_on(&mut command);
     let program = h.own(&args.raw()[0]).to_string();
     let log = Arc::clone(&h.log);
     let step = Step {
@@ -718,8 +643,7 @@ fn exec(
         still: opts.stall.map_or(Still::Measured, Still::Ends),
         low: opts.low,
         at_terminal: h.cfg.stdin_inherit && std::io::stdin().is_terminal(),
-        waited: room,
-        unthreaded,
+        facts: room.facts(),
         started: Some(Box::new(move |id| {
             if let Some(told) = told {
                 told(id);
@@ -992,7 +916,7 @@ mod tests {
             opts,
             &|| None,
             Some(Arc::clone(&log)),
-            None,
+            &Admission::default(),
         );
         disk.join().unwrap();
         let said = said.lock().unwrap().join("\n");
@@ -1048,7 +972,7 @@ mod tests {
             RunOpts::default(),
             &stop,
             Some(Arc::clone(&log)),
-            None,
+            &Admission::default(),
         );
         drop(go);
         assert_eq!((over.end.exit, over.by), (143, Some(By::Stop(15))));
@@ -1184,7 +1108,7 @@ mod tests {
             RunOpts::default(),
             &|| None,
             Some(Arc::clone(&log)),
-            None,
+            &Admission::default(),
         );
         assert_eq!(over.end.exit, 0);
         let (mut folders, mut text) = (vec![capture::record_of(log.path())], String::new());

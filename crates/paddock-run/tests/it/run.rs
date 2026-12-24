@@ -5,10 +5,10 @@ use crate::helpers::*;
 use paddock_env::held_lock::{HeldLock, Mode};
 #[cfg(unix)]
 use paddock_run::exit;
-use paddock_run::history::History;
+use paddock_run::room::{Admission, Asks, learn};
 #[cfg(unix)]
 use paddock_run::runner::{Given, step};
-use paddock_run::runner::{RunOpts, room_for, run};
+use paddock_run::runner::{RunOpts, run};
 use paddock_run::safe::Argv;
 use std::time::{Duration, Instant};
 
@@ -107,19 +107,32 @@ fn a_stop_during_the_wait_starts_nothing() {
     assert!(!made.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-/// What the last good runs of the row needed is the limit, in the place of the machine's number.
-#[test]
-fn a_step_needs_what_its_last_runs_needed() {
+/// Whether a build whose last good runs needed `bytes` waits on a machine with 4 GiB free.
+fn waits_with_a_need_of(bytes: u64) -> bool {
     let rig = Rig::new();
     rig.load.set_memory_mb(Some(4096));
-    let memory = History::of_memory(rig.root());
-    for (row, bytes) in [("small", 1 << 30), ("large", 6 << 30)] {
-        memory.add(row, bytes, 1).unwrap();
-        let a = rig.agent(44);
-        let stopped = || a.said().contains("waits for room");
-        let room = room_for(&a.h, "A", memory.highest(row), &stopped);
-        assert_eq!(room.why.is_some(), row == "large", "{row}: {}", a.said());
-    }
+    let a = rig.agent(44);
+    learn(&a.h, "row", Some(bytes)).unwrap();
+    let asks = Asks {
+        name: "A",
+        key: Some("row"),
+        words: &["cargo", "build"].map(String::from),
+        ..Asks::default()
+    };
+    let waits = || a.said().contains("waits for room");
+    assert!(Admission::of(Some(&a.h), &asks, &waits).has_looked());
+    waits()
+}
+
+/// What the last good runs of the row needed is the limit, in the place of the machine's number. Two tests: a process waits once.
+#[test]
+fn a_step_that_needed_little_starts() {
+    assert!(!waits_with_a_need_of(1 << 30));
+}
+
+#[test]
+fn a_step_that_needed_more_than_is_free_waits() {
+    assert!(waits_with_a_need_of(6 << 30));
 }
 
 /// A typed command of a few milliseconds must not wait for the next look of a slow loop. One quick start out of many proves it, so a

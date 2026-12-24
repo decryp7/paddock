@@ -35,9 +35,9 @@ use crate::clock::{Clock, SystemClock};
 use crate::exit;
 use crate::hang::{HangWatch, Verdict};
 use crate::programs::{
-    About, Answer, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks,
-    MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
-    Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
+    About, AnswerWord, End, Event, FACTS_FILE_VAR, Fact, Id, Judge, Left, Line, Looks, MAX_BYTES,
+    Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
+    Start, Title, Unread, Used, Work, file_of, read,
 };
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
@@ -97,10 +97,8 @@ pub struct Step {
     pub at_terminal: bool,
     /// Told who the command is as soon as it has started.
     pub started: Option<Started>,
-    /// Its wait for room, for the record.
-    pub waited: Option<&'static crate::room::Room>,
-    /// A step that was to be given one thread, having waited too long, and whose command takes no number: it runs as it was typed.
-    pub unthreaded: bool,
+    /// What its caller knows of it, for the record.
+    pub facts: Vec<Fact>,
 }
 
 /// Who is told the command's identity; `None` when the system does not give it.
@@ -131,8 +129,7 @@ impl Step {
             low: false,
             at_terminal: false,
             started: None,
-            waited: None,
-            unthreaded: false,
+            facts: Vec::new(),
         }
     }
 }
@@ -285,8 +282,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         low,
         at_terminal,
         started,
-        waited,
-        unthreaded,
+        mut facts,
     } = step;
     let step_name = title.as_str().to_string();
     let Ready {
@@ -330,7 +326,6 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let said_at = record
         .as_ref()
         .map(|(r, _)| (r.folder.clone(), r.trace.clone(), step_name.clone()));
-    let facts = record.as_ref().map(|(_, files)| files.facts.clone());
     let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
         let printed = Arc::clone(&output);
         // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
@@ -407,25 +402,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         tell(&names);
     }
     if let Some(eyes) = eyes {
-        if let Some(facts) = facts {
-            tell_wait(&facts, LOG, target.held(), AnswerWord::Ok);
-            if let Some((service, room)) = waited.and_then(|r| r.service().zip(Some(r))) {
-                let answer = match room.late {
-                    None => AnswerWord::Ok,
-                    Some(_) => AnswerWord::Silent,
-                };
-                tell_wait(&facts, service, room.waited, answer);
-            }
-            // What the wait could not do, so that a reader of the record sees it as the screen did.
-            if let Some(room) = waited {
-                if room.alone.is_some() {
-                    tell_wait(&facts, "room-others", room.waited, AnswerWord::Unreachable);
-                }
-                if unthreaded {
-                    tell_wait(&facts, "room-threads", room.waited, AnswerWord::Unchanged);
-                }
-            }
-        }
+        facts.extend(Service::waited_for(LOG, target.held(), AnswerWord::Ok).map(Fact::Service));
         let end = Finish {
             end: end_of(status, by, took),
             left,
@@ -435,6 +412,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                 (false, _) => Outcome::Cancelled,
             },
             totals: watched.and_then(|w| w.totals),
+            facts,
         };
         if let Err(why) = eyes.finish(end) {
             tell(&format!("the record of this step is not whole: {why}"));
@@ -457,21 +435,6 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
 
 /// The service a step waited for while its log's disk was behind.
 const LOG: &str = "run-log";
-
-/// The step waited `held` for `service`.
-fn tell_wait(facts: &Path, service: &str, held: Duration, answer: AnswerWord) {
-    let duration_ms = ms(held);
-    if let Some(service) = Slug::new(service).filter(|_| duration_ms > 0) {
-        let fact = Fact::Service(Service {
-            service,
-            tries: 1,
-            duration_ms,
-            answer: Answer::Word(answer),
-        });
-        // A record without it is still right about everything it says.
-        let _ = tell_to(facts, [fact]);
-    }
-}
 
 /// What a step left running, for one line of the log: a reader sees why a program is there, or is gone.
 fn names_of(left: &[ProcessId], well: bool) -> Option<String> {
@@ -891,6 +854,8 @@ struct Finish {
     left: Vec<ProcessId>,
     left_as: Outcome,
     totals: Option<TreeTotals>,
+    /// What the step's caller and the launcher know of it.
+    facts: Vec<Fact>,
 }
 
 /// The way to the watcher.
@@ -1061,6 +1026,9 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
+        for fact in &end.facts {
+            self.line(SystemClock.now_micros(), Event::Fact(fact.clone()));
+        }
         if let Some(build) = self.printed.builds.fact(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }

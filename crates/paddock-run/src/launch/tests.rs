@@ -4,7 +4,6 @@ use crate::programs::{
     Slug, Unread,
     read::{StepRecord, read_folder},
 };
-use crate::room::Room;
 use paddock_env::lifeline;
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
 use paddock_testkit::HANG_GUARD;
@@ -1206,12 +1205,16 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
     );
     record.trace = Id::new("room").unwrap();
     let mut step = Step::new(me("facts"), "cc", title("build"), Work::Test);
-    let mut room = Room::default();
     // clock: data — how long the record says the wait was
-    room.waited = Duration::from_secs(3);
-    room.alone = Some("no shared folder".into());
-    step.waited = Some(Box::leak(Box::new(room)));
-    step.unthreaded = true;
+    let held = Duration::from_secs(3);
+    step.facts = [
+        ("room-others", AnswerWord::Unreachable),
+        ("room-threads", AnswerWord::Unchanged),
+    ]
+    .into_iter()
+    .filter_map(|(service, word)| Service::waited_for(service, held, word))
+    .map(Fact::Service)
+    .collect();
     let Ok(_) = run(step, Some(record), &mut || None) else {
         panic!("it did not run")
     };
@@ -1639,8 +1642,7 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
         low: false,
         at_terminal: false,
         started: None,
-        waited: None,
-        unthreaded: false,
+        facts: Vec::new(),
     };
     let record = Record {
         folder: dir.path().into(),
