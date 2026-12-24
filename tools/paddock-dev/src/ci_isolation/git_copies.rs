@@ -494,10 +494,7 @@ mod tests {
         .unwrap();
         let (said, env, _) = job(&ps1, 3);
         assert!(said.contains("::warning::") && said.contains("did not pass its check"), "{said}");
-        assert!(
-            env.contains("PADDOCK_GIT_PRIVATE_FALLBACK=") && !env.contains("PADDOCK_GIT_PRIVATE="),
-            "{env}"
-        );
+        assert!(!env.contains("PADDOCK_GIT_PRIVATE="), "{env}");
         let without = d.path().join("without-the-check.ps1");
         assert!(text.contains("Assert-Copy $dst"), "the check at the job's start");
         std::fs::write(&without, text.replace("Assert-Copy $dst", "")).unwrap();

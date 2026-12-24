@@ -40,7 +40,6 @@ if (-not $root) {
 function Use-Installed($why) {
   Write-Host "::warning::git-private: the job goes on with the installed Git ($root), not a private copy: $why"
   Add-Content -Encoding ASCII -Path $env:GITHUB_PATH -Value (Join-Path $root 'bin')
-  Add-Content -Encoding ASCII -Path $env:GITHUB_ENV -Value ('PADDOCK_GIT_PRIVATE_FALLBACK=' + ($why -replace '[\r\n]+', ' '))
   exit 0
 }
 
