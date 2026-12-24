@@ -1176,12 +1176,15 @@ mod tests {
     #[test]
     fn a_stop_reaches_a_command_that_is_held_up_at_once() {
         let Held {
-            dir, h, log, go, ..
+            dir,
+            h,
+            said,
+            log,
+            go,
         } = held_run();
         let mark = dir.path().to_string_lossy().into_owned();
         let look = Arc::clone(&log);
         let stop = move || look.holds().then_some(143);
-        let begun = Instant::now();
         let args = talks_much(&mark);
         let over = run_into(
             &h,
@@ -1192,12 +1195,14 @@ mod tests {
             Some(Arc::clone(&log)),
             None,
         );
-        let took = begun.elapsed();
         drop(go);
         assert_eq!((over.end.exit, over.by), (143, Some(By::Stop(15))));
+        // Which bound ended the wait for the disk says that the stop was heard, not the clock: how long the buffer takes to fill is the
+        // machine's matter. A run that was not let go waits for the disk until that "took nothing".
+        let said = said.lock().unwrap().join("\n");
         assert!(
-            took < Duration::from_secs(9),
-            "{took:?}: it waited for the disk"
+            said.contains("the run was stopped before the disk had taken it"),
+            "{said}"
         );
         paddock_testkit::wait::wait_until("everything it started is gone", || {
             paddock_proc::processes_mentioning(&mark).is_empty()

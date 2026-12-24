@@ -480,13 +480,20 @@ fn stall_zero_turns_the_detector_off_and_the_command_runs_to_its_end() {
 #[test]
 fn a_stop_in_ci_is_annotated() {
     let w = World::new();
-    let (flag, out) = (w.flag(), w.path("out"));
-    let mut g = run_env(
-        &w,
-        &hold_args("S", flag.to_str().unwrap(), out.to_str().unwrap()),
-        &[("CI", "1")],
-    );
-    wait_until("the run goes on", || w.running() == 1);
+    let (flag, started) = (w.flag(), w.path("started"));
+    // The run's entry is there before its command: a stop that comes in between ends a run that "stopped before it started".
+    let hold = concat!(r#": > "$1"; "#, crate::wait_flag_loop!("$0", "${0%/*}"));
+    let args = [
+        "S",
+        "--",
+        "sh",
+        "-c",
+        hold,
+        flag.to_str().unwrap(),
+        started.to_str().unwrap(),
+    ];
+    let mut g = run_env(&w, &args, &[("CI", "1")]);
+    wait_until("the command has started", || started.exists());
     assert!(ask(ProcessId::of(g.pid()).expect("it runs")));
     assert_eq!(g.finish().code(), Some(143));
     let mut e = String::new();
