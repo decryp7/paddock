@@ -99,6 +99,8 @@ pub struct Step {
     pub started: Option<Started>,
     /// Its wait for room, for the record.
     pub waited: Option<&'static crate::room::Room>,
+    /// A step that was to be given one thread, having waited too long, and whose command takes no number: it runs as it was typed.
+    pub unthreaded: bool,
 }
 
 /// Who is told the command's identity; `None` when the system does not give it.
@@ -130,6 +132,7 @@ impl Step {
             at_terminal: false,
             started: None,
             waited: None,
+            unthreaded: false,
         }
     }
 }
@@ -236,6 +239,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         at_terminal,
         started,
         waited,
+        unthreaded,
     } = step;
     let Ready {
         output,
@@ -359,6 +363,15 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                     Some(_) => AnswerWord::Silent,
                 };
                 tell_wait(&facts, service, room.waited, answer);
+            }
+            // What the wait could not do, so that a reader of the record sees it as the screen did.
+            if let Some(room) = waited {
+                if room.alone.is_some() {
+                    tell_wait(&facts, "room-others", room.waited, AnswerWord::Unreachable);
+                }
+                if unthreaded {
+                    tell_wait(&facts, "room-threads", room.waited, AnswerWord::Unchanged);
+                }
             }
         }
         let end = Finish {

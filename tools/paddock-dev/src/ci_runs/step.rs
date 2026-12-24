@@ -117,7 +117,15 @@ impl Recorder {
             launch::say("other jobs of this runner are seen only when they share a folder: none is named in DEVKIT_RUN_DIR");
         }
         let need = History::of_memory(&run.cfg.root).highest(&self.key(step));
-        let room = room::once(|| room_for(run, step, need, stopped));
+        let room = room::once(|| {
+            let mut room = room_for(run, step, need, stopped);
+            if !self.shared {
+                // For the record too, not only the line above.
+                room.alone
+                    .get_or_insert_with(|| "no folder is shared with this runner's other jobs".into());
+            }
+            room
+        });
         if let Err(e) = std::fs::write(&done, "") {
             launch::say(&format!("the next step of this job looks for room again: {}: {e}", done.display()));
         }
@@ -174,6 +182,7 @@ impl Recorder {
             });
             // A line of `ci run` is a shell's: no number of threads is put into it.
             if step.waited.is_some_and(|r| r.late.is_some()) {
+                step.unthreaded = true;
                 launch::say("threads unchanged: the command takes no number, or an unknown one");
             }
         }
@@ -367,12 +376,14 @@ pub fn run(args: &StepArgs) -> i32 {
     }
     let late = room.is_some_and(|r| r.late.is_some());
     let one = late.then(|| room::with_threads(&args.command, 1));
+    let unthreaded = matches!(one, Some(None));
     if let Some(None) = one {
         launch::say("threads unchanged: the command takes no number, or an unknown one");
     }
     let argv = one.flatten().unwrap_or_else(|| args.command.clone());
     let mut step = Step::new(command_of(&argv), program.clone(), title, args.kind);
     step.waited = room;
+    step.unthreaded = unthreaded;
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);
     if !args.made.is_empty() {
         let (root, patterns) = (recorder.root.clone(), args.made.clone());

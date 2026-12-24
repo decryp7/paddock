@@ -1,8 +1,10 @@
 use super::*;
 use crate::programs::{
-    About, Fact, FileName, Hundredths, Made, MissReason, ReuseAnswer, Sign, Slug, Unread,
+    About, Answer, AnswerWord, Fact, FileName, Hundredths, Made, MissReason, ReuseAnswer, Sign,
+    Slug, Unread,
     read::{StepRecord, read_folder},
 };
+use crate::room::Room;
 use paddock_env::lifeline;
 use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
 use paddock_testkit::HANG_GUARD;
@@ -1095,6 +1097,47 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
             _ => None,
         });
     assert_eq!(last, Some(Err(Unread::Failed)));
+}
+
+/// What the wait for room could not do is in the record, not only on the screen (ER-33): who else waits was not seen, and a late step
+/// was not given its one thread.
+#[test]
+fn what_the_wait_for_room_could_not_do_is_in_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("records");
+    let (_, mut record, _) = talking(
+        dir.path(),
+        "alone",
+        std::fs::File::create(dir.path().join("x")).unwrap(),
+    );
+    record.trace = Id::new("room").unwrap();
+    let mut step = Step::new(me("facts"), "cc", title("build"), Work::Test);
+    let mut room = Room::default();
+    room.waited = Duration::from_secs(3);
+    room.alone = Some("no shared folder".into());
+    step.waited = Some(Box::leak(Box::new(room)));
+    step.unthreaded = true;
+    let Ok(_) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let read = read_folder(&records, &Id::new("room").unwrap()).unwrap();
+    let said: Vec<(String, Answer)> = read.steps[0]
+        .lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::Fact(Fact::Service(s)) => Some((s.service.as_str().to_string(), s.answer)),
+            _ => None,
+        })
+        .filter(|(service, _)| service.starts_with("room-"))
+        .collect();
+    let want = [
+        ("room-others", AnswerWord::Unreachable),
+        ("room-threads", AnswerWord::Unchanged),
+    ];
+    assert_eq!(
+        said,
+        want.map(|(service, word)| (service.to_string(), Answer::Word(word)))
+    );
 }
 
 /// The step's end stands before what takes long to measure, and a file that was not measured in time says so.
