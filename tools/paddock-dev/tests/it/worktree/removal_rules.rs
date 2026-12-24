@@ -212,6 +212,7 @@ impl Subject {
             processes: self.processes.clone(),
             open: &open,
             now: paddock_dev::worktree::note::now_secs(),
+            going: None,
             looked: &|| (self.meanwhile)(self),
             removing: &|| (self.during)(self),
         };
@@ -1245,6 +1246,7 @@ fn a_live_removal_is_seen_by_the_dry_run_and_by_the_last_look() {
     let repo = Repo::discover(&s.fx.primary).unwrap();
     let open = || Ok(Vec::new());
     let seen = Seen {
+        going: None,
         processes: Ok(Vec::new()),
         open: &open,
         now: paddock_dev::worktree::note::now_secs(),

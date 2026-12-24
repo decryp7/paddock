@@ -338,11 +338,8 @@ fn run_seeing(
             let path = root.join(&name);
             let kind = Kind::TempEntry { root: &root, decl };
             let seen = Seen {
-                processes: Ok(folders.clone()),
                 open: &open,
-                now: crate::worktree::note::now_secs(),
-                looked: &|| {},
-                removing: &|| {},
+                ..Seen::with(Ok(folders.clone()))
             };
             // The one removal's questions, in the dry run too, so the list names only what would go.
             if readable && let Err(e) = safe_remove::check_kind(&kind, &path, &[], &seen) {

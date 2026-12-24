@@ -530,20 +530,15 @@ fn idle_build_output(
                 // Again for each output, right before acting: a build or a process that came meanwhile keeps it.
                 let open = || (probes.open)();
                 let fresh = safe_remove::Seen {
-                    processes: (probes.processes)(),
                     open: &open,
-                    looked: &|| {},
-                    removing: &|| {},
-                    now: crate::worktree::note::now_secs(),
+                    ..safe_remove::Seen::with((probes.processes)())
                 };
                 safe_remove::remove_kind(&kind, &path, roots, &fresh).map(|_| ())
             } else {
                 let seen_now = safe_remove::Seen {
-                    processes: seen.clone(),
                     open: opened,
-                    looked: &|| {},
-                    removing: &|| {},
                     now,
+                    ..safe_remove::Seen::with(seen.clone())
                 };
                 safe_remove::check_kind(&kind, &path, roots, &seen_now)
                     .map(|_| ())

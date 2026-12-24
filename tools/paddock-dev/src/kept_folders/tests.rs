@@ -513,6 +513,43 @@ fn a_container_that_cannot_be_read_is_named_by_the_plan_and_the_eviction() {
     }
 }
 
+/// The dry run of a drop asks every folder what the drop will ask, with the worktree gone by then: a young scratch folder stays, a
+/// young test temp folder goes with its worktree, and a repository with work of its own keeps a build folder.
+#[test]
+fn the_plan_of_a_drop_asks_what_the_drop_asks() {
+    let d = tempfile::tempdir().unwrap();
+    let dt = paddock_env::winpath::real(d.path()).unwrap();
+    let wt = dt.join("wt/alpha");
+    std::fs::create_dir_all(&wt).unwrap();
+    let make = |rel: &str, owner: &str| {
+        let dir = dt.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f"), "x").unwrap();
+        record_as(&dir, Kind::Build, owner, &wt).unwrap();
+        dir
+    };
+    let notes = make("scratch/alpha-1", SCRATCH_OWNER);
+    let tmp = make("tt/1a2b3c4d", TEST_TMP_OWNER);
+    let work = make("alpha-build", "dev:worktree-build");
+    std::fs::create_dir_all(work.join("mine.git/objects")).unwrap();
+    std::fs::create_dir_all(work.join("mine.git/refs")).unwrap();
+    std::fs::write(work.join("mine.git/HEAD"), "x").unwrap();
+    let names = |ev: &Eviction| {
+        let mut kept: Vec<PathBuf> = ev.kept.iter().map(|(p, _)| p.clone()).collect();
+        kept.sort();
+        (ev.removed.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), kept)
+    };
+    let plan = plan_for_worktree(&dt, &wt);
+    if cfg!(windows) {
+        assert!(plan.removed.is_empty(), "the processes are not known there: {plan:?}");
+        return;
+    }
+    assert_eq!(names(&plan), (vec![tmp.clone()], vec![work, notes]), "{plan:?}");
+    std::fs::rename(&wt, dt.join("elsewhere")).unwrap();
+    let done = evict_with(&dt, &wt, Ok(Vec::new()));
+    assert_eq!(names(&done), names(&plan), "the drop does what the plan says: {done:?}");
+}
+
 /// Whether a run holds a lane that cannot be looked at is not known; one that is gone holds nothing.
 #[test]
 fn a_lane_that_cannot_be_looked_at_is_not_free() {

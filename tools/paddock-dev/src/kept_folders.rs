@@ -393,8 +393,7 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Refusal)
     out
 }
 
-/// What a drop of `worktree` would reclaim, removing nothing. A folder without a record is asked its questions; a recorded one is asked
-/// at the drop, when its worktree is gone, which changes the answer.
+/// What a drop of `worktree` would reclaim, removing nothing: every folder is asked what the drop asks, with the worktree gone by then.
 pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
     let roots = [dev_targets.to_path_buf()];
     let (folders, kept) = folders_and_unread(dev_targets, worktree);
@@ -402,14 +401,14 @@ pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
         kept,
         ..Eviction::default()
     };
+    let seen = crate::safe_remove::Seen {
+        going: Some(worktree),
+        ..crate::safe_remove::Seen::with(crate::worktree::procs::process_folders())
+    };
     for p in folders {
-        let kind = kind_of(&p, worktree);
-        if matches!(kind, crate::safe_remove::Kind::Orphan { .. }) {
-            let seen = crate::safe_remove::Seen::with(crate::worktree::procs::process_folders());
-            if let Err(why) = crate::safe_remove::check_kind(&kind, &p, &roots, &seen) {
-                out.kept.push((p, why.into()));
-                continue;
-            }
+        if let Err(why) = crate::safe_remove::check_kind(&kind_of(&p, worktree), &p, &roots, &seen) {
+            out.kept.push((p, why.into()));
+            continue;
         }
         out.removed.push(Evicted {
             bytes: folder_size(&p, MEASURE_LIMIT).bytes,

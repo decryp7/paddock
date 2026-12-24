@@ -223,6 +223,8 @@ pub struct Seen<'a> {
     pub open: &'a dyn Fn() -> Result<Vec<PathBuf>, String>,
     /// Seconds since the epoch.
     pub now: u64,
+    /// A worktree to be counted as gone: the dry run of a drop asks about the folders of one that is still there.
+    pub going: Option<&'a Path>,
     /// Called once between the questions and the removal (tests: what happens meanwhile); nothing on a machine.
     pub looked: &'a dyn Fn(),
     /// Called right before the delete, for a worktree while its removal is marked (tests); nothing on a machine.
@@ -236,6 +238,7 @@ impl Seen<'static> {
             processes,
             open: &procs::open_paths,
             now: crate::worktree::note::now_secs(),
+            going: None,
             looked: &|| {},
             removing: &|| {},
         }
@@ -423,7 +426,7 @@ fn judge(
                 let since = seen.now.saturating_sub(age.as_secs());
                 rules::last_sign(worktree, since + 1)? > since
             }
-            _ if class == Class::TestTmp && worktree_is_gone(path) => false,
+            _ if class == Class::TestTmp && worktree_is_gone(path, seen.going) => false,
             _ => {
                 let used = record::read(&whole).ok().flatten().map_or(0, |r| r.last_used);
                 used > seen.now.saturating_sub(age.as_secs()) || !rules::untouched_for(&whole, age, seen.now)?
@@ -538,12 +541,13 @@ fn serves_nobody(build: &Path, processes: &ProcessFolders) -> Result<(), Reason>
     }
 }
 
-/// Whether the folder's record names a worktree that is no longer there.
-fn worktree_is_gone(path: &Path) -> bool {
+/// Whether the folder's record names a worktree that is no longer there, or is the one `going`.
+fn worktree_is_gone(path: &Path, going: Option<&Path>) -> bool {
+    let gone = |link: &Path| going.is_some_and(|g| key(g) == key(link)) || crate::worktree::expiry::is_gone(link);
     record::read(path)
         .ok()
         .flatten()
-        .is_some_and(|r| !r.link.is_empty() && crate::worktree::expiry::is_gone(Path::new(&r.link)))
+        .is_some_and(|r| !r.link.is_empty() && gone(Path::new(&r.link)))
 }
 
 /// Refuses while a run holds a lock file directly in `dir` (`<run>.lock` of [`crate::kept_folders::RunTmp`]).
