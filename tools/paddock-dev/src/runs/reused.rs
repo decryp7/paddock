@@ -119,7 +119,11 @@ pub fn out_of_memory(metrics: &Value) -> Option<String> {
 
 /// What the job kept in lists of names: the versions of its tools, and what each cache step found.
 pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
-    let all = metrics[key].as_object().filter(|o| !o.is_empty())?;
+    let kept = metrics.get(key)?;
+    if kept.is_null() {
+        return Some(format!("{what}: not measured"));
+    }
+    let all = kept.as_object().filter(|o| !o.is_empty())?;
     let all: Vec<String> = all
         .iter()
         .map(|(n, v)| format!("{n} {}", v.as_str().unwrap_or("not measured")))
@@ -257,6 +261,13 @@ mod tests {
 
     fn records(n: usize) -> Looked {
         Looked::at(0..n, "job record", "job records")
+    }
+
+    #[test]
+    fn what_the_job_could_not_read_is_said_and_what_it_did_not_have_is_not() {
+        let metrics = serde_json::json!({"caches": null});
+        assert_eq!(named(&metrics, "caches", "caches").as_deref(), Some("caches: not measured"));
+        assert_eq!(named(&metrics, "tools", "tools"), None);
     }
 
     #[test]

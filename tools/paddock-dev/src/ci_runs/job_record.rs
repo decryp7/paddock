@@ -531,12 +531,17 @@ pub(crate) fn steps_for(a: &StepsArgs, get: &dyn Fn(&str) -> Option<String>) -> 
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     let get = |name: &str| std::env::var(name).ok();
-    let settings = paddock_run::launch::is_on(get).then(|| {
-        let root = crate::ci_run::find_root(&std::env::current_dir().ok()?)?;
-        crate::run_settings::Settings::read(&root).ok()
-    });
-    let tools = settings.flatten().and_then(|s| versions(&s.tools));
+    let root = || crate::ci_run::find_root(&std::env::current_dir().ok()?);
+    let tools = paddock_run::launch::is_on(get).then(|| tools_at(root().as_deref())).flatten();
     write_for(a, tools, &get)
+}
+
+/// The versions of the tools that the settings at `root` name; null when the settings cannot be read, `None` when they name none.
+fn tools_at(root: Option<&Path>) -> Option<Value> {
+    match root.map(crate::run_settings::Settings::read) {
+        Some(Ok(settings)) => versions(&settings.tools),
+        _ => Some(Value::Null),
+    }
 }
 
 /// How long the versions of the job's tools may take together.
@@ -573,7 +578,12 @@ fn versions(tools: &[String]) -> Option<Value> {
 
 /// What each cache step of the job found, by the cache's name; null for one that was not asked or whose answer is not one we know.
 fn caches(dir: &Path) -> Option<Value> {
-    let text = std::fs::read_to_string(dir.join(CACHES_FILE)).ok()?;
+    let text = match std::fs::read_to_string(dir.join(CACHES_FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        // It is there and cannot be read: not the same as a job without caches.
+        Err(_) => return Some(Value::Null),
+    };
     let word = |r: super::cache_audit::Report| match r.outcome.as_str() {
         "exact" if r.key == "kept-folder" => Some((r.name, Some("kept on this machine"))),
         "exact" => Some((r.name, Some("found"))),
@@ -583,12 +593,11 @@ fn caches(dir: &Path) -> Option<Value> {
         "save" => None,
         _ => Some((r.name, None)),
     };
-    let all: serde_json::Map<String, Value> = super::cache_audit::parse(&text)
-        .0
-        .into_iter()
-        .filter_map(word)
-        .map(|(n, w)| (n, w.into()))
-        .collect();
+    let (reports, unread) = super::cache_audit::parse(&text);
+    let mut all: serde_json::Map<String, Value> = reports.into_iter().filter_map(word).map(|(n, w)| (n, w.into())).collect();
+    if !unread.is_empty() {
+        all.insert("a cache with a line that cannot be read".into(), Value::Null);
+    }
     (!all.is_empty()).then_some(Value::Object(all))
 }
 
@@ -1071,6 +1080,19 @@ mod tests {
         // One that is there and gives no version is named as such.
         #[cfg(unix)]
         assert_eq!(versions(&["false".into()]), Some(serde_json::json!({"false": null})));
+        // A list that is there and cannot be read, or a line of it that cannot, is said: it is not the same as a job without caches.
+        std::fs::write(d.path().join(CACHES_FILE), "cache-report: name=half outcome=miss\n").unwrap();
+        assert_eq!(
+            caches(d.path()),
+            Some(serde_json::json!({"a cache with a line that cannot be read": null}))
+        );
+        std::fs::remove_file(d.path().join(CACHES_FILE)).unwrap();
+        assert_eq!(caches(d.path()), None);
+        std::fs::create_dir(d.path().join(CACHES_FILE)).unwrap();
+        assert_eq!(caches(d.path()), Some(Value::Null));
+        // Settings that name the tools and cannot be read.
+        assert_eq!(tools_at(Some(d.path())), Some(Value::Null));
+        assert_eq!(tools_at(None), Some(Value::Null));
         // The reader still reads it (an unknown key is ignored).
         assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());
         // The action writes the record into the folder the metrics are kept in.
