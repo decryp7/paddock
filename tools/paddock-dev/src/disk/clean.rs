@@ -84,7 +84,7 @@ fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) 
                 for line in r
                     .text
                     .lines()
-                    .filter(|l| l.starts_with("removed ") || l.starts_with("would remove "))
+                    .filter(|l| ["removed ", "would remove ", "failed "].iter().any(|w| l.starts_with(w)))
                 {
                     note(&format!("disk clean: {line}"));
                 }
@@ -124,7 +124,7 @@ fn cap_gen_check(
         }
     }
     for (p, why) in &out.kept {
-        text.push_str(&format!("keep {} ({why})\n", p.display()));
+        text.push_str(&format!("{} {} ({why})\n", why.word(), p.display()));
     }
     if out.still_over {
         text.push_str(&format!(
@@ -136,7 +136,8 @@ fn cap_gen_check(
         "total": out.total,
         "cap": cap.unwrap_or(gen_check::CAP_BYTES),
         "removed": out.removed.iter().map(|(p, b)| json!({"path": p.display().to_string(), "bytes": b})).collect::<Vec<_>>(),
-        "kept": out.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
+        "kept": safe_remove::refused_rows(&out.kept, false),
+        "failed": safe_remove::refused_rows(&out.kept, true),
         "still_over": out.still_over,
     });
     (data, text)
@@ -225,8 +226,12 @@ pub fn run_probed(
     phase("release locks", &mut since, note);
     let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, &seen, note);
     text.push_str(&capped_text);
+    // What the two passes left part way counts with the rest.
+    let earlier = released.as_array().into_iter().flatten().chain([&capped]);
+    failed.extend(earlier.flat_map(|r| r["failed"].as_array().cloned().unwrap_or_default()));
     phase("gen-check cap", &mut since, note);
     let found = discover(&s);
+    let mut lists = Listed::default();
     // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
     let mut gone: Vec<PathBuf> = Vec::new();
     for f in &found {
@@ -266,7 +271,12 @@ pub fn run_probed(
             continue;
         }
         if let Some(why) = refusal(f, state) {
-            // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line.
+            // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line, and a worktree's
+            // record on a folder that is none: nothing else would name it again.
+            if let Some(why) = f.record.as_ref().and_then(|r| lists.no_worktree(&f.path, r)) {
+                refused(&f.path.display().to_string(), &why.into(), note, &mut text, &mut kept, &mut failed);
+                continue;
+            }
             if state.reclaimable() {
                 kept.push(json!({"path": f.path.display().to_string(), "reason": why}));
                 text.push_str(&format!("keep {} ({why})\n", f.path.display()));
@@ -289,14 +299,16 @@ pub fn run_probed(
                     .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
                 safe_remove::remove_with(&f.path, &s.roots, fresh).map(|_| bytes)
             } else {
-                Err(format!("it became {} while cleaning", again.word()))
+                Err(format!("it became {} while cleaning", again.word()).into())
             }
         } else {
             let bytes = cached
                 .remove(&p)
                 .map(|r| r.bytes)
                 .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-            safe_remove::check_with(&f.path, &s.roots, seen.clone()).map(|_| bytes)
+            safe_remove::check_with(&f.path, &s.roots, seen.clone())
+                .map(|_| bytes)
+                .map_err(safe_remove::Refusal::from)
         };
         if result.is_ok() {
             gone.push(f.path.clone());
@@ -410,23 +422,51 @@ pub fn run_probed(
     ))
 }
 
+/// The worktrees of the repositories the records name, each repository read once.
+#[derive(Default)]
+struct Listed(std::collections::HashMap<String, Result<Vec<String>, String>>);
+
+impl Listed {
+    /// Why a folder whose record says it is a worktree is none, or may be none: its repository does not list it, as after a removal
+    /// that stopped part way, or cannot be asked.
+    fn no_worktree(&mut self, path: &Path, rec: &record::Record) -> Option<String> {
+        use crate::worktree::git::{Repo, key, worktrees};
+        if rec.kind != Kind::Worktree {
+            return None;
+        }
+        let list = self.0.entry(rec.repo.clone()).or_insert_with(|| {
+            // per-item: one list per repository (a handful), never one per folder
+            let repo = Repo::discover(Path::new(&rec.repo)).map_err(|e| e.to_string())?;
+            let list = worktrees(&repo).map_err(|e| e.to_string())?;
+            Ok(list.iter().map(|w| key(Path::new(&w.path))).collect())
+        });
+        match list {
+            Ok(l) if l.contains(&key(path)) => None,
+            Ok(_) => Some(safe_remove::NOT_LISTED.to_string()),
+            Err(why) => Some(format!(
+                "its record says it is a worktree of {}, whose worktrees cannot be listed ({why})",
+                rec.repo
+            )),
+        }
+    }
+}
+
 /// A folder that did not go: `kept` when nothing of it was touched, `failed` when the removal stopped part way.
 fn refused(
     p: &str,
-    why: &str,
+    why: &safe_remove::Refusal,
     note: &mut dyn FnMut(&str),
     text: &mut String,
     kept: &mut Vec<serde_json::Value>,
     failed: &mut Vec<serde_json::Value>,
 ) {
-    let (word, done, list) = if why.starts_with(safe_remove::PARTLY) {
-        ("failed", "failed on", failed)
-    } else {
-        ("keep", "kept", kept)
+    let (done, list) = match why {
+        safe_remove::Refusal::Kept(_) => ("kept", kept),
+        safe_remove::Refusal::Partly(_) => ("failed on", failed),
     };
     note(&format!("disk clean: {done} {p} ({why})"));
-    text.push_str(&format!("{word} {p} ({why})\n"));
-    list.push(json!({"path": p, "reason": why}));
+    text.push_str(&format!("{} {p} ({why})\n", why.word()));
+    list.push(json!({"path": p, "reason": why.to_string()}));
 }
 
 /// What the pass over idle worktrees did.
@@ -440,15 +480,15 @@ struct IdleOut {
 }
 
 impl IdleOut {
-    fn keep(&mut self, path: &Path, why: &str, bytes: u64) {
+    fn keep(&mut self, path: &Path, why: &safe_remove::Refusal, bytes: u64) {
         let p = path.display().to_string();
-        let (word, list) = if why.starts_with(safe_remove::PARTLY) {
-            ("failed", &mut self.failed)
-        } else {
-            ("keep", &mut self.kept)
+        let list = match why {
+            safe_remove::Refusal::Kept(_) => &mut self.kept,
+            safe_remove::Refusal::Partly(_) => &mut self.failed,
         };
-        self.text.push_str(&format!("{word} {p} ({}, build output: {why})\n", gib(bytes)));
-        list.push(json!({"path": p, "reason": why, "bytes": bytes}));
+        self.text
+            .push_str(&format!("{} {p} ({}, build output: {why})\n", why.word(), gib(bytes)));
+        list.push(json!({"path": p, "reason": why.to_string(), "bytes": bytes}));
     }
 }
 
@@ -506,7 +546,9 @@ fn idle_build_output(
                     removing: &|| {},
                     now,
                 };
-                safe_remove::check_kind(&kind, &path, roots, &seen_now).map(|_| ())
+                safe_remove::check_kind(&kind, &path, roots, &seen_now)
+                    .map(|_| ())
+                    .map_err(safe_remove::Refusal::from)
             };
             if let Err(why) = result {
                 out.keep(&path, &why, bytes);
@@ -747,13 +789,20 @@ mod tests {
         assert!(tmp.join("not-ours").exists());
     }
 
-    // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
-    #[cfg(not(windows))]
     #[test]
     fn a_partly_removed_folder_is_counted_as_failed_not_kept() {
         let (mut text, mut kept, mut failed) = (String::new(), Vec::new(), Vec::new());
-        for why in ["partly removed: /a/b refused (denied)", "it is in use"] {
-            refused("/a", why, &mut |_| {}, &mut text, &mut kept, &mut failed);
+        let partly = || {
+            safe_remove::Refusal::Partly(safe_remove::Partly {
+                dir: "/a".into(),
+                at: "/a/b".into(),
+                why: "denied".into(),
+                left: 1,
+                next: "look".into(),
+            })
+        };
+        for why in [partly(), "it is in use".to_string().into()] {
+            refused("/a", &why, &mut |_| {}, &mut text, &mut kept, &mut failed);
         }
         assert_eq!((kept.len(), failed.len()), (1, 1), "{text}");
         assert!(
@@ -761,10 +810,12 @@ mod tests {
             "{text}"
         );
         let mut idle = IdleOut::default();
-        idle.keep(Path::new("/a"), "partly removed: x", 1);
+        idle.keep(Path::new("/a"), &partly(), 1);
         assert_eq!((idle.kept.len(), idle.failed.len()), (0, 1), "{}", idle.text);
     }
 
+    // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
+    #[cfg(not(windows))]
     #[test]
     fn a_folder_used_after_it_was_judged_removable_is_judged_again_and_kept() {
         let (d, mut a) = setup();

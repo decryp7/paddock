@@ -355,7 +355,13 @@ fn run_seeing(
             }
             match safe_remove::remove_kind(&kind, &path, &[], &seen) {
                 Ok(_) => removed.push(json!({"name": name, "why": why, "removed": true})),
-                Err(e) => failed.push(json!({"name": name, "why": e})),
+                Err(e) => {
+                    let row = json!({"name": name, "why": e.to_string()});
+                    match e {
+                        safe_remove::Refusal::Kept(_) => kept.push(row),
+                        safe_remove::Refusal::Partly(_) => failed.push(row),
+                    }
+                }
             }
         }
     }

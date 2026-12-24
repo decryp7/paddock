@@ -2,9 +2,10 @@
 //! there, and clean the untracked files of an earlier user. The lock is an exclusive OS lock ([`paddock_proc::InstanceLock`]): the kernel
 //! drops it when the holder ends, however it ends, so nothing is judged from a pid read earlier (rule 53).
 
-use super::git::Repo;
+use super::git::{Repo, key, worktrees};
 use super::ops::{self, Agent, Caller};
 use crate::kept_folders::lanes;
+use crate::safe_remove::{Partly, Refusal};
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -92,10 +93,6 @@ pub fn clean_untracked(git: &dyn Fn(&[&str]) -> Result<String, String>) -> Resul
     git(&["clean", "-ffdq"]).map(|_| ()).map_err(|e| format!("git clean: {e}"))
 }
 
-/// Why [`remove`] left a worktree: the sentence for a report, in the words of the caller's "keep <path> (<why>)".
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Kept(pub String);
-
 /// The lane or slot lock of a worktree [`remove`] took, held until this value is dropped: the caller keeps it until it is done with what
 /// belongs to the worktree (its kept build folders), so a run cannot take the lane again in between.
 #[must_use]
@@ -108,10 +105,15 @@ pub struct Removed {
 /// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
 /// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree.
-pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
+///
+/// Git looks first and refuses with exit 128. After that it deletes the files, stops at the first one it cannot delete, and forgets the
+/// worktree all the same (tried with git 2.98: exit 255, the rest of the folder stays and `git worktree list` no longer has it). So how
+/// far it came is read from the exit status and the list, never from its words.
+pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Refusal> {
+    let dir = Path::new(path);
     let _held = match lanes::hold(Path::new(path)) {
-        Ok(lanes::Hold::Held) => return Err(Kept("a `merge ready-check` or `land` run holds it".to_string())),
-        Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),
+        Ok(lanes::Hold::Held) => return Err(Refusal::Kept("a `merge ready-check` or `land` run holds it".to_string())),
+        Err(why) => return Err(Refusal::Kept(format!("whether a run holds it is not known: {why}"))),
         Ok(lanes::Hold::Taken(l)) => Some(l),
         Ok(lanes::Hold::NotALane) => None,
     };
@@ -119,22 +121,47 @@ pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, 
     if locked.is_some()
         && let Err(e) = git.text(&["worktree", "unlock", path])
     {
-        return Err(Kept(format!("git would not unlock it: {}", e.stderr.trim())));
+        return Err(Refusal::Kept(format!("git would not unlock it: {}", e.stderr.trim())));
     }
-    if let Err(e) = git.text(&["worktree", "remove", path]) {
-        let back = locked.map_or(String::new(), |reason| {
-            match git.text(&["worktree", "lock", "--reason", reason, path]) {
-                Ok(_) => "; the lock was put back".to_string(),
-                Err(le) => format!(
-                    "; the lock could NOT be put back ({}): run `git worktree lock --reason \"{reason}\" {path}`",
-                    le.stderr.trim()
-                ),
-            }
-        });
-        return Err(Kept(format!("git would not remove it: {}{back}", e.stderr.trim())));
+    let (code, words) = match git.run_to_its_end(&["worktree", "remove", path]) {
+        Ok(out) if out.ok => return Ok(Removed { _held }),
+        Ok(out) => (out.code, out.stderr.trim().to_string()),
+        Err(e) => (Some(REFUSED), e.stderr),
+    };
+    if super::expiry::is_gone(dir) {
+        eprintln!("note: git removed the worktree {path} and said: {words}");
+        return Ok(Removed { _held });
     }
-    Ok(Removed { _held })
+    let listed = worktrees(repo).map(|l| l.iter().any(|w| key(Path::new(&w.path)) == key(dir)));
+    let back = match (locked, &listed) {
+        (None, _) | (_, Ok(false)) => String::new(),
+        (Some(reason), _) => match git.text(&["worktree", "lock", "--reason", reason, path]) {
+            Ok(_) => "; the lock was put back".to_string(),
+            Err(le) => format!(
+                "; the lock could NOT be put back ({}): run `git worktree lock --reason \"{reason}\" {path}`",
+                le.stderr.trim()
+            ),
+        },
+    };
+    if code == Some(REFUSED) && matches!(listed, Ok(true)) {
+        return Err(Refusal::Kept(format!("git would not remove it: {words}{back}")));
+    }
+    let next = if matches!(listed, Ok(false)) {
+        format!(
+            "git has forgotten the worktree. Its commits are on a remote, or in the bundle the drop was given; look whether the rest of {path} holds something you need, then \
+             delete the folder. `./dev disk clean` names it until it is gone"
+        )
+    } else {
+        format!(
+            "`git -C {path} status` shows what is gone; look whether the rest holds something you need, then finish it with \
+             `git worktree remove --force --force {path}`"
+        )
+    };
+    Err(Refusal::Partly(Partly::left_in(dir, dir, format!("{words}{back}"), next)))
 }
+
+/// The exit status with which `git worktree remove` refuses before it deletes anything (git's `die`).
+const REFUSED: i32 = 128;
 
 #[cfg(test)]
 mod tests {

@@ -54,19 +54,97 @@ pub struct Proof {
     pub repos: Vec<PathBuf>,
 }
 
-/// Why a folder was kept.
-pub type Refusal = String;
+/// Why a question keeps a folder: a sentence for a person. Asking deletes nothing, so a question has no other answer.
+pub type Reason = String;
+
+/// Why a removal did not remove a folder. A report says "kept" for the first and "failed" for the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Nothing of it was touched.
+    Kept(Reason),
+    /// It stopped part way: some of the folder may be gone.
+    Partly(Partly),
+}
+
+/// What a removal that stopped part way left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partly {
+    /// The folder.
+    pub dir: PathBuf,
+    /// The path that stopped it.
+    pub at: PathBuf,
+    /// Why it did.
+    pub why: Reason,
+    /// The bytes still in the folder.
+    pub left: u64,
+    /// What happens to the rest, or what a person does.
+    pub next: String,
+}
+
+impl Partly {
+    /// The refusal of `at` in `dir`, with what is left measured now.
+    pub fn left_in(dir: &Path, at: &Path, why: Reason, next: String) -> Partly {
+        Partly {
+            dir: dir.to_path_buf(),
+            at: at.to_path_buf(),
+            why,
+            left: crate::disk::measure::folder_size(dir, Duration::from_secs(20)).bytes,
+            next,
+        }
+    }
+}
+
+impl Refusal {
+    /// The word a report's line begins with.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Refusal::Kept(_) => "keep",
+            Refusal::Partly(_) => "failed",
+        }
+    }
+}
+
+/// The JSON rows of a report's list for the refusals it names: the ones kept, or the ones that failed part way.
+pub fn refused_rows(all: &[(PathBuf, Refusal)], partly: bool) -> Vec<serde_json::Value> {
+    all.iter()
+        .filter(|(_, why)| matches!(why, Refusal::Partly(_)) == partly)
+        .map(|(p, why)| serde_json::json!({"path": p.display().to_string(), "reason": why.to_string()}))
+        .collect()
+}
+
+impl From<Reason> for Refusal {
+    fn from(why: Reason) -> Refusal {
+        Refusal::Kept(why)
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Kept(why) => f.write_str(why),
+            Refusal::Partly(p) => write!(
+                f,
+                "partly removed: {} refused ({}); {} bytes are left in {}. Next step: {}",
+                p.at.display(),
+                p.why,
+                p.left,
+                p.dir.display(),
+                p.next
+            ),
+        }
+    }
+}
 
 /// The current folders of running processes as [`crate::worktree::procs::process_folders`] answers (an error on Windows).
 pub type ProcessFolders = Result<Vec<PathBuf>, String>;
 
 /// Checks `path` against `roots`, reading the process list now.
-pub fn check(path: &Path, roots: &[PathBuf]) -> Result<Proof, Refusal> {
+pub fn check(path: &Path, roots: &[PathBuf]) -> Result<Proof, Reason> {
     check_with(path, roots, procs::process_folders())
 }
 
 /// [`check`] with the process list given (tests; [`remove`] reads it fresh).
-pub fn check_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Proof, Refusal> {
+pub fn check_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Proof, Reason> {
     check_limited(path, roots, processes, WALK_LIMIT, WALK_ENTRIES)
 }
 
@@ -149,7 +227,7 @@ impl Seen<'static> {
 }
 
 /// [`check_with`] with the walk's limits given.
-pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Refusal> {
+pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, limit: Duration, entries: u64) -> Result<Proof, Reason> {
     let kind = Kind::Recorded;
     judge(
         &kind,
@@ -164,7 +242,7 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
 }
 
 /// Every question of the class, and no delete: what [`remove_kind`] would answer now.
-pub fn check_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Proof, Refusal> {
+pub fn check_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Proof, Reason> {
     judge(
         kind,
         linked_target(kind, path)?.as_ref(),
@@ -186,7 +264,7 @@ struct Linked {
 /// The linked worktree at `path`, when the removal is about one. The caller says so ([`Kind::Worktree`]), or a recorded folder has a
 /// `.git` file: that one is asked the same questions ([`worktree_questions`]) and removed the same way, whatever its record calls it.
 /// Whether git lists it is the first of those questions.
-fn linked_target(kind: &Kind<'_>, path: &Path) -> Result<Option<Linked>, Refusal> {
+fn linked_target(kind: &Kind<'_>, path: &Path) -> Result<Option<Linked>, Reason> {
     match kind {
         Kind::Worktree { repo, allow } => Ok(Some(Linked {
             repo: (*repo).clone(),
@@ -207,7 +285,7 @@ fn has_git_file(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_file())
 }
 
-fn class_of_record(path: &Path) -> Result<Class, Refusal> {
+fn class_of_record(path: &Path) -> Result<Class, Reason> {
     match record::read(path) {
         Ok(Some(r)) if r.owner == crate::kept_folders::SCRATCH_OWNER => Ok(Class::Scratch),
         Ok(Some(r)) if r.owner == crate::kept_folders::TEST_TMP_OWNER => Ok(Class::TestTmp),
@@ -227,7 +305,7 @@ fn judge(
     limit: Duration,
     entries: u64,
     lane_taken: bool,
-) -> Result<Proof, Refusal> {
+) -> Result<Proof, Reason> {
     // Ours.
     let mut min_age = Duration::ZERO;
     let mut fixture = false;
@@ -243,6 +321,9 @@ fn judge(
         Kind::Recorded => {
             let real = under_root(path, roots, home_dir().as_deref())?;
             let class = class_of_record(path)?;
+            if linked.is_none() && record::read(path).is_ok_and(|r| r.is_some_and(|r| r.kind == record::Kind::Worktree)) {
+                return Err(NOT_LISTED.into());
+            }
             if let Some(l) = linked {
                 worktree_questions(path, l, seen, rules::rule(Class::Worktree))?;
             }
@@ -367,7 +448,7 @@ fn span(age: Duration) -> String {
 }
 
 /// The real path of `path` when it lies directly in `root`: a link keeps its own path, so nothing behind it is looked at.
-fn listed_in(root: &Path, path: &Path) -> Result<PathBuf, Refusal> {
+fn listed_in(root: &Path, path: &Path) -> Result<PathBuf, Reason> {
     if path.parent() != Some(root) {
         return Err("it is not directly in the folder that was listed".into());
     }
@@ -387,7 +468,7 @@ fn worktree_is_gone(path: &Path) -> bool {
 }
 
 /// Refuses while a run holds a lock file directly in `dir` (`<run>.lock` of [`crate::kept_folders::RunTmp`]).
-fn no_live_run(dir: &Path) -> Result<(), Refusal> {
+fn no_live_run(dir: &Path) -> Result<(), Reason> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{} cannot be read ({e})", dir.display()))?;
     for e in entries {
         let p = e.map_err(|e| format!("{} cannot be listed ({e})", dir.display()))?.path();
@@ -403,7 +484,7 @@ fn no_live_run(dir: &Path) -> Result<(), Refusal> {
 }
 
 /// The questions about a linked worktree itself, the same whoever asks: listed, linked, not held, no process inside, nothing unsaved.
-fn worktree_questions(path: &Path, linked: &Linked, seen: &Seen<'_>, rule: rules::Rule) -> Result<(), Refusal> {
+fn worktree_questions(path: &Path, linked: &Linked, seen: &Seen<'_>, rule: rules::Rule) -> Result<(), Reason> {
     let Linked { repo, allow } = linked;
     let me = key(path);
     let list = worktrees(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
@@ -463,7 +544,7 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// The real path of `path`, when it is a real folder strictly below a root and no part of it is a symlink.
-fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<PathBuf, Refusal> {
+fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<PathBuf, Reason> {
     let meta = path.symlink_metadata().map_err(|e| format!("it cannot be read ({e})"))?;
     if meta.file_type().is_symlink() {
         return Err("it is a symlink".into());
@@ -498,7 +579,7 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
 
 /// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered; a
 /// walk that runs out of time or entries is a refusal.
-fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathBuf>, Refusal> {
+fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathBuf>, Reason> {
     let deadline = Instant::now() + limit;
     let mut seen = 0u64;
     let mut repos = Vec::new();
@@ -525,14 +606,14 @@ fn find_repos(dir: &Path, limit: Duration, max_entries: u64) -> Result<Vec<PathB
     Ok(repos)
 }
 
-fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Refusal {
+fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Reason {
     format!("git could not say whether {} has {what} ({e})", repo.display())
 }
 
 /// The proof for one repository or worktree inside a folder that goes. A repository of its own holds nothing of its own anywhere: no
 /// file, no stash, no commit that is on no remote, and no worktree that stands outside the folder. A linked worktree is asked what
 /// every linked worktree is asked, and any lock keeps it, one whose owner is gone too.
-fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Refusal> {
+fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Reason> {
     let named = |m: String| {
         if repo_dir == top {
             m
@@ -574,6 +655,10 @@ fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Refusa
     state.holds().map_or(Ok(()), |why| Err(named(why)))
 }
 
+/// Why a folder with a worktree's record that is no worktree is kept.
+pub const NOT_LISTED: &str = "its record says it is a worktree and git lists none there: a removal that stopped part way leaves one. Look \
+                              whether it holds something you need, then delete the folder";
+
 /// Why a landing's checkout is kept: `worktree drop` takes one, and `clean --landed` when the landing names it.
 pub(crate) const LANDING: &str = "a landing slot or checkout is kept by design";
 
@@ -596,7 +681,7 @@ struct Standing {
     claim: Option<crate::worktree::owners::Entry>,
 }
 
-fn standing(repo: &Repo, k: &str, map: &crate::worktree::owners::OwnerMap) -> Result<Standing, Refusal> {
+fn standing(repo: &Repo, k: &str, map: &crate::worktree::owners::OwnerMap) -> Result<Standing, Reason> {
     let list = worktrees(repo).map_err(|e| format!("its repository's worktrees cannot be listed ({e})"))?;
     Ok(Standing {
         lock: list.into_iter().find(|w| key(Path::new(&w.path)) == k).and_then(|w| w.locked),
@@ -606,7 +691,7 @@ fn standing(repo: &Repo, k: &str, map: &crate::worktree::owners::OwnerMap) -> Re
 
 /// The standing of the worktree a removal of `path` depends on, when it has one. A map that cannot be read gives none: the
 /// questions say so.
-fn holders_to_recheck(kind: &Kind<'_>, linked: Option<&Linked>, path: &Path) -> Result<Option<Standing>, Refusal> {
+fn holders_to_recheck(kind: &Kind<'_>, linked: Option<&Linked>, path: &Path) -> Result<Option<Standing>, Reason> {
     let (repo, dir) = match (kind, linked) {
         (_, Some(l)) => (l.repo.clone(), path),
         (Kind::BuildOutput { worktree, over_cap: false }, _) => match Repo::discover(worktree) {
@@ -627,8 +712,8 @@ fn unchanged<T>(
     repo: &Repo,
     k: &str,
     before: Option<&Standing>,
-    act: impl FnOnce(&mut crate::worktree::owners::OwnerMap, Standing) -> Result<T, Refusal>,
-) -> Result<T, Refusal> {
+    act: impl FnOnce(&mut crate::worktree::owners::OwnerMap, Standing) -> Result<T, Reason>,
+) -> Result<T, Reason> {
     OwnerStore::open(&repo.common_dir)
         .update_as("remove", |map| {
             let now = standing(repo, k, map)?;
@@ -641,7 +726,7 @@ fn unchanged<T>(
 }
 
 /// Refuses while another process removes the worktree `k`.
-pub(crate) fn not_being_removed(map: &crate::worktree::owners::OwnerMap, k: &str) -> Result<(), Refusal> {
+pub(crate) fn not_being_removed(map: &crate::worktree::owners::OwnerMap, k: &str) -> Result<(), Reason> {
     match map.removal_of(k) {
         Some(by) => Err(format!("it is being removed by pid {}", by.pid())),
         None => Ok(()),
@@ -650,7 +735,7 @@ pub(crate) fn not_being_removed(map: &crate::worktree::owners::OwnerMap, k: &str
 
 /// Writes into `map` that this process removes the worktree `k`, so the map's lock need not be held over git. Refused while another
 /// process does.
-pub(crate) fn mark_removing(map: &mut crate::worktree::owners::OwnerMap, k: &str) -> Result<(), Refusal> {
+pub(crate) fn mark_removing(map: &mut crate::worktree::owners::OwnerMap, k: &str) -> Result<(), Reason> {
     let me = paddock_proc::ProcessId::of(std::process::id()).ok_or("this process's start time cannot be read")?;
     not_being_removed(map, k)?;
     map.begin_removal(k, me);
@@ -755,7 +840,7 @@ pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<
 fn remove_linked(l: &Linked, k: &str, before: Option<&Standing>, seen: &Seen<'_>) -> Result<crate::worktree::pool::Removed, Refusal> {
     let act = |now: &Standing| {
         (seen.removing)();
-        crate::worktree::pool::remove(&l.repo, k, now.lock.as_deref()).map_err(|e| e.0)
+        remove_through_git(&l.repo, k, now.lock.as_deref())
     };
     if !l.allow.marked {
         return remove_marked(&l.repo, k, before, act);
@@ -766,8 +851,25 @@ fn remove_linked(l: &Linked, k: &str, before: Option<&Standing>, seen: &Seen<'_>
     act(&standing(&l.repo, k, &map)?)
 }
 
-/// How a refusal begins when some of the folder is already gone: it is counted as failed, not as kept.
-pub const PARTLY: &str = "partly removed";
+/// [`crate::worktree::pool::remove`]. What it leaves half done git no longer lists, and git may have deleted the owner record with the
+/// rest: the record goes back, so the next `disk clean` finds the folder and names it. It is a worktree's record, which lets nothing
+/// remove the folder ([`judge`] refuses one that git does not list).
+fn remove_through_git(repo: &Repo, k: &str, locked: Option<&str>) -> Result<crate::worktree::pool::Removed, Refusal> {
+    let dir = Path::new(k);
+    let record = record::read(dir);
+    let done = crate::worktree::pool::remove(repo, k, locked);
+    if matches!(done, Err(Refusal::Partly(_))) && !record::path_of(dir).exists() {
+        let record = record.ok().flatten().unwrap_or_else(|| {
+            let mut r = record::Record::new(record::Kind::Worktree, "dev:partly-removed");
+            r.repo = repo.common_dir.display().to_string();
+            r
+        });
+        if let Err(e) = record::write(dir, &record) {
+            eprintln!("::warning::{k} is partly removed and its owner record could not be written back ({e}); no clean will name it");
+        }
+    }
+    done
+}
 
 /// The files that say what a folder is: its owner record and cargo's marks. They go last, so a removal that stops, or is killed,
 /// leaves a folder the next clean still knows.
@@ -782,18 +884,18 @@ fn delete_folder(dir: &Path, scratch: bool) -> Result<(), Refusal> {
         done = delete_once(dir);
     }
     done.map_err(|(at, e)| {
-        let left = crate::disk::measure::folder_size(dir, Duration::from_secs(20)).bytes;
-        let record = if record::path_of(dir).is_file() {
-            "its owner record remains"
+        if at == dir && std::fs::read_dir(dir).is_err() {
+            return Refusal::Kept(format!("it cannot be read ({e})"));
+        }
+        let again = if record::path_of(dir).is_file() {
+            "its owner record remains, so a later clean takes it again"
         } else {
             "it has no owner record"
         };
-        format!(
-            "{PARTLY}: {} refused ({e}); {left} bytes are left in {} and {record}, so a later clean takes it again. Next step: lift \
-             what denies the path (`ls -le` shows an access list, `chmod -N` and `chmod u+w` lift it), then run the clean again",
-            at.display(),
-            dir.display()
-        )
+        let next = format!(
+            "lift what denies the path (`ls -le` shows an access list, `chmod -N` and `chmod u+w` lift it), then run the clean again: {again}"
+        );
+        Refusal::Partly(Partly::left_in(dir, &at, e.to_string(), next))
     })
 }
 
@@ -974,6 +1076,7 @@ mod tests {
         assert!(
             remove_with(&root.join("bare"), &roots(&d), Ok(vec![]))
                 .unwrap_err()
+                .to_string()
                 .contains("no owner record")
         );
         assert!(root.join("bare").is_dir());
@@ -1349,7 +1452,7 @@ mod listed_entries {
             break_it(&root, &mut a);
             let got = ask(class, &a.path, &a);
             assert!(
-                got.as_ref().is_err_and(|e| e.contains(word)) && a.path.exists(),
+                got.as_ref().is_err_and(|e| e.to_string().contains(word)) && a.path.exists(),
                 "{class} / {question}: {got:?}"
             );
         }
@@ -1409,12 +1512,17 @@ mod partly_removed {
             now: crate::worktree::note::now_secs() + 60 * 86_400,
             ..Seen::with(Ok(Vec::new()))
         };
-        remove_kind(&super::Kind::Recorded, dir, std::slice::from_ref(&root.to_path_buf()), &seen).map(|_| ())
+        remove_kind(&super::Kind::Recorded, dir, std::slice::from_ref(&root.to_path_buf()), &seen)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// The folder itself cannot go (its parent denies it): what says what it is goes back.
     #[test]
     fn a_folder_that_cannot_go_itself_gets_its_record_and_mark_back() {
+        if !paddock_testkit::denied::modes_bind() {
+            paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+        }
         let d = tempfile::tempdir().unwrap();
         let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
         let dir = folder(&root.join("build-x"), "dev:worktree-build", "locked");
@@ -1448,6 +1556,9 @@ mod partly_removed {
     /// A removal that stops keeps what says what the folder is, names the path and is taken again.
     #[test]
     fn a_removal_that_stops_keeps_the_record_and_says_what_is_left() {
+        if !paddock_testkit::denied::modes_bind() {
+            paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+        }
         let d = tempfile::tempdir().unwrap();
         let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
         let dir = folder(&root.join("build-x"), "dev:worktree-build", "locked");
@@ -1471,6 +1582,9 @@ mod partly_removed {
 
     #[test]
     fn a_partly_removed_orphan_keeps_the_record_it_was_given() {
+        if !paddock_testkit::denied::modes_bind() {
+            paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+        }
         let d = tempfile::tempdir().unwrap();
         let root = paddock_env::winpath::real(d.path()).unwrap().join("root");
         let dir = root.join("orphan");
@@ -1484,7 +1598,7 @@ mod partly_removed {
         std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o500)).unwrap();
         let got = crate::disk::orphan::remove(&dir, std::slice::from_ref(&root), crate::worktree::note::now_secs());
         std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(got.as_ref().is_err_and(|e| e.contains("partly removed")), "{got:?}");
+        assert!(matches!(got, Err(Refusal::Partly(_))), "{got:?}");
         assert!(record::path_of(&dir).is_file() && dir.join("CACHEDIR.TAG").is_file(), "{got:?}");
         assert_eq!(later(&root, &dir), Ok(()), "the next clean takes it by that record");
     }

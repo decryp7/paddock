@@ -13,7 +13,7 @@
 //! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
 //! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
 
-use super::{Refusal, WALK_ENTRIES, WALK_LIMIT};
+use super::{Reason, WALK_ENTRIES, WALK_LIMIT};
 use crate::disk::record;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -100,12 +100,12 @@ fn secs(meta: &std::fs::Metadata) -> u64 {
 /// times are not read. The walk ends early at
 /// the first time at or after `enough` (the answer is then "used lately" and that time). A folder or entry that cannot be read, and a
 /// walk that hits its limit, are refusals: what was not looked at may be new.
-pub fn newest_write(dir: &Path, enough: u64) -> Result<u64, Refusal> {
+pub fn newest_write(dir: &Path, enough: u64) -> Result<u64, Reason> {
     newest_write_limited(dir, enough, WALK_LIMIT, WALK_ENTRIES)
 }
 
 /// [`newest_write`] with its limits given.
-pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entries: u64) -> Result<u64, Refusal> {
+pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entries: u64) -> Result<u64, Reason> {
     #[cfg(test)]
     WALKS.with(|w| w.set(w.get() + 1));
     let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
@@ -145,7 +145,7 @@ pub fn newest_write_limited(dir: &Path, enough: u64, limit: Duration, max_entrie
 
 /// What says without a walk when the worktree at `dir` was last used: its record's last use and the last commit or checkout (the git
 /// folder's `HEAD` and its log; not the index, which any `git status` may rewrite).
-pub fn last_mark(dir: &Path) -> Result<u64, Refusal> {
+pub fn last_mark(dir: &Path) -> Result<u64, Reason> {
     let mut newest = record::read(dir)
         .map_err(|e| format!("its owner record is unreadable ({e})"))?
         .map_or(0, |r| r.last_used);
@@ -161,7 +161,7 @@ pub fn last_mark(dir: &Path) -> Result<u64, Refusal> {
 }
 
 /// The last sign of life of the worktree at `dir`: [`last_mark`] and the newest file at any depth. `enough` as in [`newest_write`].
-pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Refusal> {
+pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Reason> {
     let newest = last_mark(dir)?;
     if newest >= enough {
         return Ok(newest);
@@ -170,7 +170,7 @@ pub fn last_sign(dir: &Path, enough: u64) -> Result<u64, Refusal> {
 }
 
 /// Whether nothing was written at or below `dir` for `age` before `now`.
-pub fn untouched_for(dir: &Path, age: Duration, now: u64) -> Result<bool, Refusal> {
+pub fn untouched_for(dir: &Path, age: Duration, now: u64) -> Result<bool, Reason> {
     let since = now.saturating_sub(age.as_secs());
     Ok(newest_write(dir, since + 1)? <= since)
 }

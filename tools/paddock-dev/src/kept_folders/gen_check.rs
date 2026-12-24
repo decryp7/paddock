@@ -14,7 +14,7 @@
 use super::lanes::{self, Hold};
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind};
-use crate::safe_remove::{self, ProcessFolders};
+use crate::safe_remove::{self, ProcessFolders, Refusal};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -51,7 +51,7 @@ pub struct Outcome {
     /// The folders removed (or, in a dry run, to be removed), oldest first, with their size.
     pub removed: Vec<(PathBuf, u64)>,
     /// The folders a removal was tried on and refused, with the reason (the process check and the record check of `safe_remove`).
-    pub kept: Vec<(PathBuf, String)>,
+    pub kept: Vec<(PathBuf, Refusal)>,
     /// The total is still above the cap: the held folders and the refused ones alone exceed it.
     pub still_over: bool,
 }
@@ -120,14 +120,16 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
         // A lane is held for the whole removal (`_lane`), so no run starts in it meanwhile; one a run holds is kept whole.
         let _lane = match lanes::hold(&f.worktree) {
             Ok(Hold::Held) => {
-                out.kept
-                    .push((f.path.clone(), "a `merge ready-check` or `land` run holds its lane".into()));
+                out.kept.push((
+                    f.path.clone(),
+                    "a `merge ready-check` or `land` run holds its lane".to_string().into(),
+                ));
                 continue;
             }
             Err(why) => {
                 out.kept.push((
                     f.path.clone(),
-                    format!("whether a `merge ready-check` run holds its lane is not known ({why})"),
+                    format!("whether a `merge ready-check` run holds its lane is not known ({why})").into(),
                 ));
                 continue;
             }
@@ -138,6 +140,10 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
             _ => Vec::new(),
         };
         if dry_run {
+            if let Err(why) = safe_remove::check_with(&f.path, roots, processes.clone()) {
+                out.kept.push((f.path.clone(), why.into()));
+                continue;
+            }
             out.removed.push((f.path.clone(), f.bytes));
             left -= f.bytes;
             // per-item: one size walk per build folder of the lane (a handful)
@@ -162,7 +168,12 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
                     }
                 }
             }
-            Err(why) => out.kept.push((f.path.clone(), why)),
+            Err(why) => {
+                if let Refusal::Partly(p) = &why {
+                    left -= f.bytes.saturating_sub(p.left);
+                }
+                out.kept.push((f.path.clone(), why));
+            }
         }
     }
     out.still_over = left > cap;

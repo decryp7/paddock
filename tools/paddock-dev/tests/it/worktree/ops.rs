@@ -1281,8 +1281,8 @@ fn add_takes_only_a_plain_folder_name() {
 fn drop_says_so_when_the_lock_could_not_be_put_back() {
     let fx = Fixture::new();
     let path = add_copy(&fx, "copy", "agent-R");
-    // git refuses the removal, and then refuses to lock again.
-    let refuse = || Actions::new().stderr("fatal: simulated").exit(1);
+    // git refuses the removal (a refusal of its own ends with 128), and then refuses to lock again.
+    let refuse = || Actions::new().stderr("fatal: simulated").exit(128);
     let path_env = fx.fake_git(
         "nolock",
         Actions::new(),

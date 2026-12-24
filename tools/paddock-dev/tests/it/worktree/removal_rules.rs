@@ -183,7 +183,9 @@ impl Subject {
             looked: &|| (self.meanwhile)(self),
             removing: &|| (self.during)(self),
         };
-        safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen).map(|_| ())
+        safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     fn claim(&self) {
@@ -795,4 +797,90 @@ fn a_drop_does_not_hold_the_map_while_git_removes() {
     let repo = Repo::discover(&fx.primary).unwrap();
     let map = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir).read().unwrap();
     assert!(map.removal_of(&key(&w)).is_none() && map.get(&key(&w)).is_none());
+}
+
+/// Review D2, case B: `git worktree remove` deletes until something denies it, stops, and forgets the worktree all the same. What it
+/// left is reported as partly removed by every command, with what a person does, and the next clean names the folder again: also when git
+/// had already deleted the owner record, and never by removing the rest.
+#[cfg(unix)]
+#[test]
+fn a_worktree_git_removes_half_is_reported_so_and_named_again() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::denied::modes_bind() {
+        paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+    }
+    let mode = |dir: &Path, m: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    for (command, recorded) in [("clean", true), ("clean", false), ("drop", true), ("disk", true)] {
+        let s = subject("worktree");
+        let (w, dir) = (s.path.to_str().unwrap(), &s.path);
+        let locked = dir.join("node_modules/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("held"), "x").unwrap();
+        // Merged work, which is what `worktree clean` takes.
+        s.fx.commit_in(dir, "merged.txt");
+        s.fx.land("w");
+        unused(&s.fx, dir);
+        if !recorded {
+            // As when git came to the record before it came to what stopped it.
+            std::fs::remove_file(record::path_of(dir)).unwrap();
+        }
+        mode(&locked, 0o500);
+        let disk = |apply: &str| {
+            let (index, tmp) = (s.fx.root.join("i.sqlite"), s.fx.root.join("os-tmp"));
+            std::fs::create_dir_all(&tmp).unwrap();
+            let args = [
+                "disk",
+                "clean",
+                apply,
+                "--root",
+                s.fx.wt.to_str().unwrap(),
+                "--index",
+                index.to_str().unwrap(),
+            ];
+            // The clean sweeps the temp folder too: the fixture's, never the machine's.
+            super::run_of(s.fx.cmd(&s.fx.primary, &args).env("TMPDIR", &tmp).output().unwrap())
+        };
+        let got = match command {
+            "clean" => s.fx.dev(&["worktree", "clean"]),
+            "drop" => s.fx.dev(&["worktree", "drop", w]),
+            _ => disk("--apply"),
+        };
+        let what = format!("{command}, recorded {recorded}: {} {}", got.json, got.err);
+        let said = if command == "drop" {
+            got.err.clone()
+        } else {
+            assert_eq!(got.json["failed"].as_array().map(Vec::len), Some(1), "{what}");
+            assert_eq!(got.json["removed"].as_array().map(Vec::len), Some(0), "{what}");
+            got.json["failed"][0]["reason"].to_string()
+        };
+        for word in [
+            "partly removed",
+            "Permission denied",
+            "bytes are left",
+            "git has forgotten the worktree",
+            "delete the folder",
+        ] {
+            assert!(said.contains(word), "{word}: {what}");
+        }
+        assert!(!said.contains("Nothing was removed"), "{what}");
+        // How much of the rest is gone depends on the order the system lists the folder in.
+        assert!(locked.join("held").is_file(), "{what}");
+        assert!(!s.fx.porcelain().contains(w), "{what}");
+        // The next clean names it, dry or not, and takes nothing.
+        for apply in ["--dry-run", "--apply"] {
+            let again = disk(apply);
+            let row = again.json["kept"].as_array().unwrap().iter().find(|r| r["path"] == w);
+            assert!(
+                row.is_some_and(|r| r["reason"].as_str().unwrap().contains("git lists none there")),
+                "{apply} after {command}, recorded {recorded}: {} {}",
+                again.json,
+                again.err
+            );
+            assert!(locked.join("held").is_file(), "{apply} after {command}");
+        }
+        mode(&locked, 0o700);
+        let roots = std::slice::from_ref(&s.fx.wt);
+        let refused = safe_remove::remove_with(dir, roots, Ok(Vec::new()));
+        assert!(refused.is_err() && dir.is_dir(), "a person decides about the rest: {refused:?}");
+    }
 }

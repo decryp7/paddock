@@ -114,7 +114,7 @@ pub fn judge(path: &Path, roots: &[PathBuf], now: u64, open: &dyn Fn() -> Result
 /// Removes the orphan `path` after judging it again now: it is given an owner record (kind build, last used when it was last written, so
 /// it reads as stale), which is what [`crate::safe_remove::remove`] proves a folder is the tooling's by, and the record is taken away
 /// again when the removal is refused (a folder with a record would otherwise be judged by the lighter 48-hour rule next time).
-pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), String> {
+pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), crate::safe_remove::Refusal> {
     judge(path, roots, now, &crate::worktree::procs::open_paths)?;
     let mut rec = super::record::Record::new(super::record::Kind::Build, "dev:disk-clean-orphan");
     rec.last_used = last_activity(path);
@@ -122,7 +122,7 @@ pub fn remove(path: &Path, roots: &[PathBuf], now: u64) -> Result<(), String> {
     super::record::write(path, &rec)?;
     crate::safe_remove::remove(path, roots).map(|_| ()).inspect_err(|why| {
         // A partly removed one keeps its record: the next clean takes it by that.
-        if !why.starts_with(crate::safe_remove::PARTLY) {
+        if matches!(why, crate::safe_remove::Refusal::Kept(_)) {
             let _ = std::fs::remove_file(super::record::path_of(path));
         }
     })

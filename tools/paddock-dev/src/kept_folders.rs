@@ -23,6 +23,7 @@ pub mod lanes;
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
+use crate::safe_remove::Refusal;
 use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use paddock_proc::{Claim, InstanceLock};
@@ -186,8 +187,8 @@ fn lock_of(dir: &Path) -> PathBuf {
 }
 
 /// Removes a run's folder and then its lock file; `lock` is released in between (Windows cannot delete a held file).
-fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), String> {
-    let parent = dir.parent().ok_or("it has no parent")?.to_path_buf();
+fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), Refusal> {
+    let parent = dir.parent().ok_or_else(|| "it has no parent".to_string())?.to_path_buf();
     if dir.symlink_metadata().is_ok() {
         let kind = crate::safe_remove::Kind::RunTmp(lock.as_ref());
         // The run's lock is the proof that no process has the folder; the list is not read.
@@ -198,7 +199,7 @@ fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), String> {
     match std::fs::remove_file(lock_of(dir)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(Refusal::Kept(format!("its lock file could not be removed ({e})"))),
     }
 }
 
@@ -280,8 +281,8 @@ pub struct Evicted {
 pub struct Eviction {
     /// The folders removed (or, for a plan, to be removed).
     pub removed: Vec<Evicted>,
-    /// Folders that name the worktree and were kept, with the reason (`safe_remove`'s refusal).
-    pub kept: Vec<(PathBuf, String)>,
+    /// Folders that name the worktree and did not go, or only in part, with `safe_remove`'s refusal.
+    pub kept: Vec<(PathBuf, Refusal)>,
 }
 
 impl Eviction {
@@ -324,7 +325,7 @@ const MAX_LOOKALIKES: usize = 20;
 /// Folders directly under `dev_targets` (and its `build` folder) named like `worktree` (`<name>` or `<name>-...`) that no owner
 /// record links to it and that [`folders_of`] did not name: they may be its build folders (an agent's own `--config build.target-dir`),
 /// but nothing proves it, so a drop leaves them and says so (ER-27). At most [`MAX_LOOKALIKES`].
-pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)> {
+pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Refusal)> {
     let Some(name) = worktree
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -351,7 +352,9 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
             }
             out.push((
                 p,
-                format!("named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"),
+                Refusal::Kept(format!(
+                    "named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"
+                )),
             ));
         }
     }

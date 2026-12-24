@@ -480,7 +480,7 @@ fn clean_rows(
     rows: &[Row],
     folders: &Result<Vec<PathBuf>, String>,
 ) -> Result<Report, CliError> {
-    let (mut removed, mut kept) = (Vec::new(), Vec::new());
+    let (mut removed, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let mut text = String::new();
     for r in rows
         .iter()
@@ -550,8 +550,12 @@ fn clean_rows(
         let _lane = match crate::safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen) {
             Ok((_, held)) => held,
             Err(why) => {
-                text.push_str(&format!("keep {k} ({why})\n"));
-                kept.push(json!({"path": k, "reason": why}));
+                text.push_str(&format!("{} {k} ({why})\n", why.word()));
+                let row = json!({"path": k, "reason": why.to_string()});
+                match why {
+                    crate::safe_remove::Refusal::Kept(_) => kept.push(row),
+                    crate::safe_remove::Refusal::Partly(_) => failed.push(row),
+                }
                 continue;
             }
         };
@@ -585,7 +589,7 @@ fn clean_rows(
         None => (Vec::new(), Vec::new()),
     };
     Ok(Report::new(
-        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.train.clone()), "removed": removed, "kept": kept,
+        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.train.clone()), "removed": removed, "kept": kept, "failed": failed,
                "removed_branches": removed_branches, "kept_branches": kept_branches}),
         text,
     ))

@@ -141,7 +141,7 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
     // The unrecorded `alpha-unrecorded` is named, with its reason, and never removed (the lookalike rule, user 2026-12-03).
     assert_eq!(done.kept.len(), 1, "{done:?}");
     assert!(
-        done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.contains("no owner record"),
+        done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.to_string().contains("no owner record"),
         "{done:?}"
     );
     assert!(done.bytes() >= 3 * 4096);
@@ -170,7 +170,7 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     let busy = evict_with(&dt, &alpha, Ok(vec![dir.clone()]));
     assert!(busy.removed.is_empty() && dir.exists(), "{busy:?}");
     assert_eq!(busy.kept.len(), 1, "{busy:?}");
-    assert!(busy.kept[0].1.contains("process"), "{busy:?}");
+    assert!(busy.kept[0].1.to_string().contains("process"), "{busy:?}");
     let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
     assert!(
         unknown.removed.is_empty() && dir.exists(),
@@ -252,7 +252,7 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
         let names: Vec<_> = ev.kept.iter().map(|(p, _)| p.clone()).collect();
         assert_eq!(names.len(), 2, "{ev:?}");
         assert!(names.contains(&unrecorded) && names.contains(&top), "{ev:?}");
-        assert!(ev.kept.iter().all(|(_, why)| why.contains("no owner record")), "{ev:?}");
+        assert!(ev.kept.iter().all(|(_, why)| why.to_string().contains("no owner record")), "{ev:?}");
     }
     assert!(unrecorded.exists() && top.exists(), "never removed on a name alone");
 }

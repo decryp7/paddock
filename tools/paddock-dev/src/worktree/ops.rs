@@ -801,8 +801,12 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
         if let Some(warning) = safe_remove::done_removing(&repo.common_dir, &k, removed.is_ok()) {
             eprintln!("{warning}");
         }
-        let (_, held) = removed.map_err(|why| {
-            CliError::failure(format!("{k} was not removed: {why}.")).with_hint("Nothing was removed; read the reason, then drop again.")
+        let (_, held) = removed.map_err(|why| match why {
+            safe_remove::Refusal::Kept(why) => CliError::failure(format!("{k} was not removed: {why}."))
+                .with_hint("Nothing was removed; read the reason, then drop again."),
+            safe_remove::Refusal::Partly(safe_remove::Partly { ref next, .. }) => {
+                CliError::failure(format!("{k} was {why}.")).with_hint(next.clone())
+            }
         })?;
         held
     };
@@ -874,13 +878,18 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
         text.push_str(&format!("\n{verb} {} ({} MiB)", e.path.display(), e.bytes / (1 << 20)));
     }
     for (p, why) in &ev.kept {
-        text.push_str(&format!("\nkept {} ({why})", p.display()));
+        let word = match why {
+            safe_remove::Refusal::Kept(_) => "kept",
+            safe_remove::Refusal::Partly(_) => "failed",
+        };
+        text.push_str(&format!("\n{word} {} ({why})", p.display()));
     }
     let data = json!({
         "looked": true,
         "dry_run": plan,
         "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes})).collect::<Vec<_>>(),
-        "kept": ev.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
+        "kept": safe_remove::refused_rows(&ev.kept, false),
+        "failed": safe_remove::refused_rows(&ev.kept, true),
         "bytes": ev.bytes(),
     });
     (text, data)
