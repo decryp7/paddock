@@ -182,7 +182,9 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
     };
     let mut f = facts();
     f.goldens = Ok(vec!["ci-run-golden".into()]);
-    let planned = plan_gates(&plan(), &c, &f);
+    let mut p = plan();
+    p["c99"] = json!(true);
+    let planned = plan_gates(&p, &c, &f);
     let mut fixed: Vec<String> = ids(&planned)
         .into_iter()
         .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
@@ -898,5 +900,55 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
             .iter()
             .filter(|g| g.id == "gates-register")
             .all(|g| g.program == "/x/dev")
+    );
+}
+
+/// Roadmap 703: the commits of a push are searched for secrets before they leave this machine, and a change the plan marks `c99` runs that
+/// check, which the `conformance` row leaves out. Each is skipped with its reason where it has nothing to look at.
+#[test]
+fn a_push_plans_the_secret_search_and_c99() {
+    let mut with_c99 = plan();
+    with_c99["c99"] = json!(true);
+    let row = |planned: &[Planned], id: &str| {
+        run_gates(planned)
+            .into_iter()
+            .find(|g| g.id == id)
+            .unwrap_or_else(|| panic!("no {id} row: {:?}", ids(planned)))
+            .clone()
+    };
+    let skipped = |planned: &[Planned], id: &str| {
+        planned.iter().any(|p| matches!(p, Planned::Skip { id: got, .. } if got == id))
+    };
+    let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
+    assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
+    let keychain = row(&planned, "keychain");
+    assert_eq!(keychain.program, "node");
+    assert_eq!(keychain.args.last().map(String::as_str), Some("C99"), "{:?}", keychain.args);
+    assert!(crate::gate_rows::is_static_first("secrets"), "a value found stops the push before any build");
+    // Two pushed ranges, two searches.
+    let two = Change {
+        ranges: vec!["a..b".into(), "c..d".into()],
+        ..change(&[])
+    };
+    let planned = plan_gates(&plan(), &two, &facts());
+    assert_eq!(row(&planned, "secrets c..d").args.last().map(String::as_str), Some("c..d"));
+    // Nothing of its own to search, and a plan that does not reach C99.
+    let none = Change {
+        ranges: Vec::new(),
+        ..change(&[])
+    };
+    let planned = plan_gates(&plan(), &none, &facts());
+    assert!(skipped(&planned, "secrets") && skipped(&planned, "keychain"), "{planned:?}");
+    // A check whose npm packages are missing has not looked.
+    let missing = Facts {
+        conformance_env: Some("no node_modules".into()),
+        ..facts()
+    };
+    let planned = plan_gates(&with_c99, &change(&[]), &missing);
+    assert!(
+        planned
+            .iter()
+            .any(|p| matches!(p, Planned::NotMeasured { id, .. } if id == "keychain")),
+        "{planned:?}"
     );
 }

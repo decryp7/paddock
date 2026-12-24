@@ -1939,6 +1939,36 @@ mod tests {
             assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
         }
 
+        /// What a row waited for room before its command started is queued time of the row, never its run time. The machine is asked for
+        /// more memory than any has, so the row waits its whole second and then starts with one thread.
+        #[test]
+        fn the_wait_for_room_is_queued_time_of_the_row() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path());
+            for (name, value) in [
+                (paddock_run::room::PASSED_VAR, ""),
+                ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096"),
+                ("DEVKIT_RUN_WAIT_MAX", "1"),
+                ("DEVKIT_RUN_WAIT_APART", "0"),
+            ] {
+                ex.env.insert(name.into(), value.into());
+            }
+            // A command that waits for room is one that compiles or tests by its own words.
+            let program = d.path().join("vitest");
+            std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let g = Gate {
+                program: program.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                heavy: false,
+                ..gate("tests crates", "")
+            };
+            let done = ex.run(&g, Limits { stall: Duration::from_secs(60) }).expect("the row ran");
+            assert!(done.success, "{}", done.how);
+            let timing = done.timing.expect("the row is timed");
+            assert!(timing.queued >= 1.0, "it waited a second for room: {timing:?}");
+        }
+
         /// A log that a full disk cut says so where the row is read, and the row's result is still the command's.
         #[test]
         fn a_row_whose_log_was_cut_says_why() {

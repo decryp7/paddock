@@ -100,9 +100,10 @@ pub fn run(root: &Path, env: &HashMap<String, String>, around: &Around, job: Job
     paddock_run::program::job(job, around, &|k| setting(env, k), &stopped)
 }
 
-/// A variable of `env`; an empty one is not set. A test of this crate never waits for room on the machine it runs on.
+/// A variable of `env`; an empty one is not set. A test of this crate never waits for room on the machine it runs on, unless its `env`
+/// names the variable itself (empty: it waits).
 fn setting(env: &HashMap<String, String>, k: &str) -> Option<String> {
-    if cfg!(test) && k == paddock_run::room::PASSED_VAR {
+    if cfg!(test) && k == paddock_run::room::PASSED_VAR && !env.contains_key(k) {
         return Some("1".into());
     }
     env.get(k).filter(|v| !v.is_empty()).cloned()
@@ -121,6 +122,15 @@ pub(crate) fn around_in(dir: &Path) -> Around {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No test of this crate hangs on how busy its machine is; one that is about the wait asks for it.
+    #[test]
+    fn a_test_waits_for_room_only_when_it_asks() {
+        let passed = paddock_run::room::PASSED_VAR;
+        assert_eq!(setting(&HashMap::new(), passed).as_deref(), Some("1"));
+        let asks = HashMap::from([(passed.to_string(), String::new())]);
+        assert_eq!(setting(&asks, passed), None);
+    }
 
     /// The variable of the session comes from the repository's own settings.
     #[test]

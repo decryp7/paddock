@@ -42,6 +42,7 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | `cargo-nextest` | faster, isolated Rust test runs; flaky-test report | `brew install cargo-nextest` | `cargo install cargo-nextest --locked` | same |
 | `cargo-deny`, `cargo-llvm-cov` | licence and advisory gate, coverage | `cargo install --locked cargo-deny cargo-llvm-cov` | same | same |
 | `cargo-hakari`, `cargo-machete` | one feature set per dependency, unused dependencies | `cargo install --locked cargo-hakari cargo-machete` (or the prebuilt release binaries) | same | same |
+| gitleaks, the version of `.gitea/actions/gitleaks` | the push check searches the commits for secrets (`./dev check secrets`); without it the push is not measured | the release archive, its SHA-256 checked, unpacked by hand into `<dev-targets>/tools-local/gitleaks-<version>/`, or on `PATH` | same | same |
 | Docker (or OrbStack) | run the Linux CI image locally before pushing | Docker Desktop or OrbStack | docker | Docker Desktop |
 | Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
 

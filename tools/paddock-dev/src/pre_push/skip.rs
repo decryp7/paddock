@@ -68,6 +68,8 @@ pub enum Untouched {
     TextAudits,
     /// The change reaches no app with a release workflow through a shared crate or an inactive app (the `rule54` row).
     ReleaseReach,
+    /// The plan does not reach conformance C99 (the `keychain` row).
+    Keychain,
 }
 
 /// The words every [`NotHere::LandingCi`] reason starts with: the one thing `./dev land` reads back from the table to name the rows left out.
@@ -152,6 +154,7 @@ impl SkipReason {
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
                 Untouched::ReleaseReach => "the change reaches no app with a release workflow through a shared crate or an inactive app's build inputs (rule 54, decision 306): no apps-on trial is asked".into(),
+                Untouched::Keychain => "the change reaches nothing that conformance C99 reads (`c99-reads` in docs/repo-graph.toml)".into(),
                 Untouched::TextAudits => "no file changed that a declared text audit of an inactive app reads (`textAudits` in apps/<app>/paddock.ci.json)".into(),
             },
             SkipReason::NotHere(n) => match n {

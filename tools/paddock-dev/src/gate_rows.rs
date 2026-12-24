@@ -185,6 +185,12 @@ pub const ROWS: &[RowKind] = &[
         main_push: true,
         ..fixed("commit-lint")
     },
+    // Roadmap 703: what CI's gitleaks and C99 steps would find, before the commits leave this machine. 0.3 s and no run slot.
+    RowKind {
+        static_first: true,
+        ..fixed("secrets")
+    },
+    fixed("keychain"),
     RowKind {
         static_first: true,
         main_push: true,
