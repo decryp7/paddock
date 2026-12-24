@@ -825,7 +825,9 @@ fn delete_once(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
 /// Removes one file. Windows refuses a read-only one until the mark is taken off (`remove_dir_all` does that by itself).
 fn remove_leaf(path: &Path) -> std::io::Result<()> {
     let gone = std::fs::remove_file(path);
+    // Windows only: there the flag is the read-only attribute, not the mode bits the lint is about.
     #[cfg(windows)]
+    #[allow(clippy::permissions_set_readonly_false)]
     if gone.is_err()
         && let Ok(m) = std::fs::symlink_metadata(path)
         && m.permissions().readonly()
