@@ -275,7 +275,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("no-such-disk").join("wt").join("target");
         let e = disk_use(&missing, "df").unwrap_err();
-        assert!(e.contains("failed"), "{e}");
+        let says = if cfg!(windows) { "did not say" } else { "failed" };
+        assert!(e.contains(says), "{e}");
         assert!(
             disk_use(&tmp.path().join("target"), "df").is_err(),
             "not even its direct parent is tried here"
