@@ -115,7 +115,7 @@ pub fn search(root: &Path, range: &str, env: &HashMap<String, String>) -> Result
 /// `./dev check secrets --range <base>..<tip>`.
 pub fn command(root: Option<PathBuf>, range: &str) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
-    let env: HashMap<String, String> = std::env::vars().collect();
+    let env: HashMap<String, String> = paddock_env::vars().collect();
     let found = search(&root, range, &env).map_err(|why| {
         CliError::new(
             Exit::NotMeasured,
@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn the_pinned_gitleaks_finds_a_value_in_the_commits_of_a_range() {
         let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let env: HashMap<String, String> = std::env::vars().collect();
+        let env: HashMap<String, String> = paddock_env::vars().collect();
         let action = std::fs::read_to_string(real.join(ACTION)).unwrap();
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
