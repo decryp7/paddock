@@ -2242,7 +2242,7 @@ Commands:
   list         Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
   clean        Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
   build-dir    Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
-  scratch-dir  Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. `drop` removes it with the worktree, `disk clean` after 14 days without a write
+  scratch-dir  Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. It lives 14 days after its last write, whatever happens to the worktree
   ready        Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
 
 Options:
@@ -2416,7 +2416,7 @@ Options:
   -h, --help                     Print help
 
 === worktree scratch-dir
-Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. `drop` removes it with the worktree, `disk clean` after 14 days without a write
+Print the scratch folder of the worktree you are in (`<dev-targets>/scratch/<worktree>-<hash>`), made and recorded: the place for an agent's notes and source copies. It lives 14 days after its last write, whatever happens to the worktree
 
 Usage: dev worktree scratch-dir [OPTIONS]
 

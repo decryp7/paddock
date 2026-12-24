@@ -240,6 +240,7 @@ const LIGHTER_CALLERS: &[(&str, &str)] = &[
     ("tools/paddock-dev/src/ci_host/node_caches.rs", "a job's node caches and links"),
     ("tools/paddock-dev/src/ci_host/prune.rs", "the runner's kept folders and installers"),
     ("tools/paddock-dev/src/ci_host/stable_workspace.rs", "the runner's stable workspace"),
+    ("tools/paddock-dev/src/ci_isolation/git_copies.rs", "a job's private git copies on a runner"),
     ("tools/paddock-dev/src/ci_setup_rust.rs", "the toolchain mount on a runner"),
     ("tools/paddock-dev/src/deps_cache.rs", "entries of the shared npm cache"),
     ("tools/paddock-dev/src/disk/temp.rs", "the declared leftovers in the OS temp folder"),
