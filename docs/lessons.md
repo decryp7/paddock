@@ -6111,7 +6111,8 @@ Rule: a check's positive control (the case where the signal must show) is run on
 - **What let it through:** the tests ran on a Mac only, where `launchd` reaps orphans and `sh` is another shell.
 - **Rule:** judge a group by who runs, not by who is listed, and an end by what goes on after it, not by how far the step had got.
   A test that starts many programs makes itself their reaper on Linux (`own::become_child_subreaper`) and collects them.
-- **Check:** `testchild::chains_end_whole` counts the links after the end. If every chain was over before that, it says "not measured".
+- **Check:** `testchild::chains_end_whole` counts the links after the end. A chain goes on until it is told to stop, so every round must
+  have been cut on its way; the test asserts that and prints the number.
 
 ## A file that all worktrees share changed with an unlanded branch (2026-12-24; ER-21)
 
@@ -6120,5 +6121,6 @@ Rule: a check's positive control (the case where the signal must show) is run on
   with a higher format number replaced the file. The advice printed, to run that command, never replaces a newer file with an older one.
 - **What let it through:** the tests looked at one tool alone, never at two tools of different branches on one machine.
 - **Rule:** what a branch can change lies under a key made from its content; a pointer that everybody reads moves only by a command that
-  says so (`./dev sccache restart`), or when what it names is gone.
-- **Check:** `sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configuration_alone` runs the real tool beside the files of an older one.
+  says so (`./dev sccache restart` in the main checkout), or when what it names is gone. That command itself still moved it from any
+  branch until the review of 25 December 2026: a rule about who may move something is checked at every way of moving it.
+- **Check:** `sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configuration_alone` runs the real tool beside the files of an older one, and `a_restart_in_a_branch_moves_the_server_and_nothing_that_the_other_worktrees_use` does it for `restart`.

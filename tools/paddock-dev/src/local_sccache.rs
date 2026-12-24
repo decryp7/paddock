@@ -949,7 +949,7 @@ said=\"$run/down-$port.said\"\n\
 tell() {{\n\
   why=$1; shift\n\
   if probing \"$@\" || [ -n \"$(find \"$said\" -maxdepth 0 -mmin -{bypass} ! -newermt now 2>/dev/null)\" ]; then return; fi\n\
-  : 2>/dev/null >\"$said\"; echo \"sccache shim: no cache server listens on port $port and none could be started ($why); compiles run without the cache. Next: run \\`./dev sccache env\\`\" >&2\n\
+  : 2>/dev/null >\"$said\"; echo \"sccache shim: no cache server listens on port $port and none could be started ($why); compiles run without the cache. Next: run \\`./dev sccache restart\\`, in the main checkout when this goes on\" >&2\n\
 }}\n\
 if ! up; then\n\
   dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
@@ -1045,8 +1045,8 @@ pub(crate) fn launcher_for(from: &Path) -> Option<PathBuf> {
 /// commits behind and pin an older sccache: after a reboot it would start the old release again). Returns the path and whether a copy
 /// was written. A copy is made when none is there, or its size differs, or `exe` is newer; it is written beside under another name and
 /// renamed over, so a shim running it keeps its inode (rule 112: a program that runs is never rewritten in place). The copy is one
-/// file per text of the shim. [`prepare`] makes only a missing one; `restart` replaces it, and it leaves with the release folder; declared in
-/// docs/kept-folders.toml (`sccache-launcher`). Not a hard link on macOS (rule 112): the same copy `tool_cache` makes for a hold.
+/// file per text of the shim. [`prepare`] makes only a missing one; `restart` replaces it, in the main checkout only when every worktree
+/// uses it ([`put_launch_right`]), and it leaves with the release folder; declared in docs/kept-folders.toml (`sccache-launcher`). Not a hard link on macOS (rule 112): the same copy `tool_cache` makes for a hold.
 pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(PathBuf, bool)> {
     let dest = launch_for(bin);
     let (have, want) = (std::fs::metadata(&dest).ok(), std::fs::metadata(exe)?);
@@ -1072,7 +1072,7 @@ pub(crate) fn record_own_launch(bin: &Path, exe: &Path) -> std::io::Result<(Path
 
 /// Makes sure that the shim finds a program to start our server with: a copy of `exe` beside it ([`record_own_launch`]), and in the file
 /// `launcher`, which every shim reads when it has no copy, that one or else the primary checkout's `./dev` (`exe` is `None` for a test
-/// program). Both are shared, so what is there stays: only `restart` moves them to this tool.
+/// program). Both are shared, so what is there stays: only `restart` in the main checkout moves them to this tool.
 fn keep_a_launcher(bin: &Path, run: &Path, exe: Option<&Path>, cwd: Option<&Path>) {
     let launch = launch_for(bin);
     if !launch.is_file()
@@ -1108,7 +1108,7 @@ pub(crate) fn record_launcher(run: &Path, from: &Path) -> bool {
 pub enum Move {
     /// Only when the named one is gone: the file is shared, and the caller may be a branch that never lands.
     WhenBroken,
-    /// Always: `./dev sccache restart`, the one command that moves the machine to this tool's release.
+    /// Always: `./dev sccache restart` in the main checkout, the one command that moves the machine to this tool's release.
     Always,
 }
 
@@ -1759,7 +1759,7 @@ fn bypass_text(port: &str, age: Option<Duration>) -> String {
         |a| format!("did not answer a test compile {} s ago", a.as_secs()),
     );
     format!(
-        "the sccache server on port {port} {when} (it is stuck, or its shared store is very slow); it is not touched and builds run without the cache for up to {} minutes. Next: run `./dev sccache restart` when it stays so (it waits until nothing compiles; when the server answers nothing at all it names the process, and a person ends it); the server's log and `sccache-run/events.jsonl` say more",
+        "the sccache server on port {port} {when} (it is stuck, or its shared store is very slow); it is not touched and builds run without the cache for up to {} minutes. Next: run `./dev sccache restart` from the main checkout when it stays so (it waits until nothing compiles; when the server answers nothing at all it names the process, and a person ends it); the server's log and `sccache-run/events.jsonl` say more",
         probe::BYPASS_MINUTES
     )
 }
@@ -1768,7 +1768,7 @@ fn bypass_text(port: &str, age: Option<Duration>) -> String {
 /// and the next step is the one command that may.
 fn mismatch_notice(env: &HashMap<String, String>, why: &str) -> String {
     format!(
-        "::warning::local-sccache: the sccache server on port {} does not match this run: {why}. It is used as it is (builds still go through it); this call never stops a server. Next: run `./dev sccache restart` when you can, it waits until nothing compiles.",
+        "::warning::local-sccache: the sccache server on port {} does not match this run: {why}. It is used as it is (builds still go through it); this call never stops a server. Next: run `./dev sccache restart` from the main checkout when you can, it waits until nothing compiles.",
         server_port(env)
     )
 }
@@ -1825,11 +1825,32 @@ pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, S
             limits: probe::Limits::real(),
         },
         Duration::from_secs(10),
-        &Setup {
-            exe: tool_cache::self_exe().ok(),
-            root: machine_config_root(env),
-        },
+        &setup_of(
+            crate::worktree::git::Repo::is_primary(Path::new(".")).map_err(|e| e.to_string()),
+            env,
+            &say,
+        ),
     )
+}
+
+/// What a restart may move for everybody: all of it in the main checkout, only what is broken in another worktree, whose code may never
+/// land, and nothing when git can't say which one this is.
+fn setup_of(primary: Result<bool, String>, env: &HashMap<String, String>, say: &dyn Fn(&str)) -> Setup {
+    let moves = match primary {
+        Ok(true) => Move::Always,
+        Ok(false) => Move::WhenBroken,
+        Err(why) => {
+            say(&format!(
+                "::warning::local-sccache: git does not say whether this is the main checkout ({why}), so only the server is restarted; the starter and the configuration that every worktree uses stay as they are. Next: run it again in the main checkout"
+            ));
+            return Setup::nothing();
+        }
+    };
+    Setup {
+        exe: tool_cache::self_exe().ok(),
+        root: machine_config_root(env),
+        moves,
+    }
 }
 
 /// What the stop left to judge after the start: who listened before it and what the stop answered.
@@ -1839,29 +1860,55 @@ struct Stopped {
 }
 
 /// What `restart` also puts right: the program whose copy the shim starts the server through (`None`: not recorded, as in a test that
-/// has no tool to copy) and the worktree root whose `.cargo/config.toml` names the shim (`None`: not checked).
+/// has no tool to copy) and the worktree root whose `.cargo/config.toml` names the shim (`None`: not checked). Every worktree uses both,
+/// so `moves` says when one that works may be replaced.
 struct Setup {
     exe: Option<PathBuf>,
     root: Option<PathBuf>,
+    moves: Move,
+}
+
+impl Setup {
+    /// Only the server.
+    fn nothing() -> Setup {
+        Setup {
+            exe: None,
+            root: None,
+            moves: Move::WhenBroken,
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
 fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, unbind_wait: Duration) -> Result<String, String> {
-    restart_with_setup(env, max, look, unbind_wait, &Setup { exe: None, root: None })
+    restart_with_setup(env, max, look, unbind_wait, &Setup::nothing())
 }
 
 /// Before the old server is stopped: the shim, this tool's launcher copy, the file `launcher` and the shared configuration are put on
 /// this release, so a compile that arrives while the server is down starts the pinned release, never the one a checkout further back
-/// pins (private-port run: the old launcher ran in 6 of 6 rounds and the configuration ended on the old shim every time).
+/// pins (private-port run: the old launcher ran in 6 of 6 rounds and the configuration ended on the old shim every time). Outside the main
+/// checkout those that work stay ([`Setup`]), and so does the copy that the file `launcher` names; the answer is then `None`, and
+/// [`after_start`] has no launcher to look for. A copy that only this worktree's shim uses is replaced: it can be an earlier build.
 fn put_launch_right(bin: &Path, run: &Path, setup: &Setup) -> Result<Option<PathBuf>, String> {
     let Some(exe) = &setup.exe else { return Ok(None) };
     write_shim(bin).map_err(|e| format!("the sccache shim could not be written: {e}"))?;
-    let (launch, _) = record_own_launch(bin, exe).map_err(|e| format!("the launcher copy of {} could not be made: {e}", exe.display()))?;
-    std::fs::write(run.join("launcher"), launch.display().to_string())
-        .map_err(|e| format!("the launcher file in {} could not be written: {e}", run.display()))?;
+    let named = std::fs::read_to_string(run.join("launcher")).unwrap_or_default();
+    let for_all = setup.moves == Move::Always;
+    if for_all || Path::new(named.trim()) != launch_for(bin) {
+        record_own_launch(bin, exe).map_err(|e| format!("the launcher copy of {} could not be made: {e}", exe.display()))?;
+    }
+    let launch = if for_all {
+        let launch = launch_for(bin);
+        std::fs::write(run.join("launcher"), launch.display().to_string())
+            .map_err(|e| format!("the launcher file in {} could not be written: {e}", run.display()))?;
+        Some(launch)
+    } else {
+        keep_a_launcher(bin, run, Some(exe), None);
+        None
+    };
     if let Some(root) = &setup.root
         && matches!(
-            ensure_machine_config(root, &rustc_wrapper_for(bin), Move::Always),
+            ensure_machine_config(root, &rustc_wrapper_for(bin), setup.moves),
             Ok(MachineConfig::Written)
         )
     {
@@ -1870,7 +1917,7 @@ fn put_launch_right(bin: &Path, run: &Path, setup: &Setup) -> Result<Option<Path
             root.display()
         );
     }
-    Ok(Some(launch))
+    Ok(launch)
 }
 
 /// After the start: what really holds, never assumed. The program on the port must be this release (a server of another release that
@@ -1937,13 +1984,18 @@ fn after_start(
         }
     }
     if let Some(root) = &setup.root {
-        match ensure_machine_config(root, &rustc_wrapper_for(bin), Move::Always) {
+        match ensure_machine_config(root, &rustc_wrapper_for(bin), setup.moves) {
             Ok(MachineConfig::Written) => fixed.push(format!(
                 "the shared configuration {}/.cargo/config.toml named another shim, now {}",
                 root.display(),
                 rustc_wrapper_for(bin).display()
             )),
-            Ok(MachineConfig::Current | MachineConfig::Other(_)) => {}
+            Ok(MachineConfig::Current) => {}
+            Ok(MachineConfig::Other(named)) => fixed.push(format!(
+                "the shared configuration {}/.cargo/config.toml goes on with the wrapper {}, which other worktrees use too; only a restart in the main checkout moves it",
+                root.display(),
+                named.display()
+            )),
             Ok(MachineConfig::Foreign) => fixed.push(format!(
                 "the shared configuration {}/.cargo/config.toml is not this tool's, so it was left as it is and may name another shim",
                 root.display()
@@ -3290,7 +3342,7 @@ mod tests {
             );
             let first = f.compile_output(down).stderr;
             assert!(
-                first.contains("the cache folder is not writable") && first.contains("./dev sccache env") && first.lines().count() == 1,
+                first.contains("the cache folder is not writable") && first.contains("./dev sccache restart") && first.lines().count() == 1,
                 "{first}"
             );
             assert_eq!(f.compile_output(down).stderr, "", "said once");
@@ -4523,6 +4575,7 @@ mod tests {
         let setup = Setup {
             exe: Some(exe),
             root: Some(root),
+            moves: Move::Always,
         };
         let done = restart_with_setup(&r.env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO, &setup);
         assert!(done.is_ok(), "{done:?}");
@@ -4572,7 +4625,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn after_the_start_an_unknown_program_on_the_port_is_an_error_and_so_is_another_release() {
-        let none = Setup { exe: None, root: None };
+        let none = Setup::nothing();
         let (out, _h, _) = after_start_with(Some("/usr/local/bin/other".into()), None, None, &none, None);
         assert!(out.unwrap_err().contains("cannot be told or is not this tool's"));
         let (out, _h, _) = after_start_with(None, None, None, &none, None);
@@ -4613,7 +4666,7 @@ mod tests {
                 listener_id: &id,
                 limits: probe::Limits::real(),
             };
-            after_start(&env, &run, &bin, None, &Setup { exe: None, root: None }, &look, Some(&stopped)).unwrap_err()
+            after_start(&env, &run, &bin, None, &Setup::nothing(), &look, Some(&stopped)).unwrap_err()
         };
         // The same listener as before the stop: the stop did not end it.
         let same = err_with(me);
@@ -4626,6 +4679,51 @@ mod tests {
             changed.contains("another checkout started it first") && changed.contains("boom"),
             "{changed}"
         );
+    }
+
+    /// Which restart may move what every worktree uses, and that an answer git does not give moves nothing and is said.
+    #[test]
+    fn only_a_restart_in_the_main_checkout_moves_what_works_and_an_unknown_one_moves_nothing() {
+        let env = HashMap::new();
+        for (primary, moves, said) in [
+            (Ok(true), Move::Always, 0),
+            (Ok(false), Move::WhenBroken, 0),
+            (Err("no git".to_string()), Move::WhenBroken, 1),
+        ] {
+            let lines = std::cell::RefCell::new(Vec::new());
+            let setup = setup_of(primary.clone(), &env, &|l| lines.borrow_mut().push(l.to_string()));
+            assert_eq!(setup.moves, moves, "{primary:?}");
+            assert!(primary.is_ok() || (setup.exe.is_none() && setup.root.is_none()));
+            let lines = lines.into_inner();
+            assert_eq!(lines.len(), said, "{lines:?}");
+            assert!(lines.iter().all(|l| l.contains("no git") && l.contains("main checkout")));
+        }
+    }
+
+    /// A branch replaces the starter of its own wrapper, so that a repaired one arrives, and never the one that every worktree uses.
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_in_a_branch_replaces_its_own_starter_and_not_the_shared_one() {
+        let home = tempfile::tempdir().unwrap();
+        let env = super::private_run::private_env(home.path(), 47_010).unwrap();
+        let (bin, run) = (install_path(&env).unwrap(), run_folder(&env).unwrap());
+        std::fs::create_dir_all(&run).unwrap();
+        let (exe, others, launch) = (home.path().join("tool"), home.path().join("others"), launch_for(&bin));
+        std::fs::write(&exe, "repaired").unwrap();
+        std::fs::write(&others, "of the others").unwrap();
+        let setup = Setup {
+            exe: Some(exe),
+            root: None,
+            moves: Move::WhenBroken,
+        };
+        for (named, after) in [(&others, "repaired"), (&launch, "broken")] {
+            write_shim(&bin).unwrap();
+            std::fs::write(&launch, "broken").unwrap();
+            std::fs::write(run.join("launcher"), named.display().to_string()).unwrap();
+            assert_eq!(put_launch_right(&bin, &run, &setup).unwrap(), None);
+            assert_eq!(std::fs::read_to_string(&launch).unwrap(), after);
+            assert_eq!(std::fs::read_to_string(run.join("launcher")).unwrap(), named.display().to_string());
+        }
     }
 
     /// The launcher file and the shared configuration are read again after the start and put right when something wrote them in the gap;
@@ -4648,6 +4746,7 @@ mod tests {
         let setup = Setup {
             exe: Some(home.path().join("tool")),
             root: Some(root.clone()),
+            moves: Move::Always,
         };
         let who = {
             let p = bin.display().to_string();
@@ -4685,6 +4784,7 @@ mod tests {
         let no_root = Setup {
             exe: setup.exe.clone(),
             root: None,
+            moves: Move::Always,
         };
         let notes = after_start(&env, &run, &bin, Some(&launch), &no_root, &look, None).unwrap();
         assert!(notes.iter().any(|n| n.contains("no worktree root")), "{notes:?}");
@@ -4981,6 +5081,17 @@ mod tests {
         // conformance: real-scan — the test asks `lsof` about its own held port on a private port; no worktree scan, nothing of the machine's
         if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
             paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
+        }
+        // In a process of its own: under `cargo test` one process runs all tests, and what the others start are its children too.
+        const ALONE: &str = "PADDOCK_DEV_TEST_LISTENER_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let me = "local_sccache::tests::listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children";
+            let mut alone = paddock_proc::command(std::env::current_exe().unwrap());
+            alone.args(["--exact", me]).env(ALONE, "1");
+            let out = paddock_proc::run_bounded(alone, paddock_proc::Limits::hang_guarded()).unwrap();
+            let said = out.stdout_text();
+            assert!(out.success() && said.contains("1 passed"), "{said}");
+            return;
         }
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
