@@ -100,6 +100,46 @@ fn good() -> End {
     end_of(None, By::Itself, Duration::from_secs(4))
 }
 
+/// A step that something pauses (App Tamer, `kill -STOP`) is waited for: it ends by itself, with its own exit code. It pauses itself, and
+/// a helper of its own lets it go on when the file is there, after 40 s at the latest.
+#[cfg(unix)]
+#[test]
+fn a_paused_step_is_waited_for_and_not_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let (go, pid) = (dir.path().join("go"), dir.path().join("pid"));
+    let mut command = paddock_proc::command("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+echo $$ > "$PID.new"; mv "$PID.new" "$PID"
+kill -STOP $$
+exit 0"#,
+        ])
+        .env("GO", &go)
+        .env("PID", &pid);
+    let mut paused = 0;
+    let mut stop = || {
+        let id = look_pid_file(&pid).ok()?.running()?;
+        // Some turns of the wait see it paused before it goes on.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one read per turn of the wait under test"
+        )]
+        let state = paddock_proc::run_state(id);
+        paused += u32::from(state == paddock_proc::RunState::Stopped);
+        if paused == 5 {
+            std::fs::write(&go, "").unwrap();
+        }
+        None
+    };
+    let step = Step::new(command, "sh", title("sh"), Work::Test);
+    let ended = run(step, None, &mut stop).unwrap_or_else(|_| panic!("the step did not start"));
+    assert_eq!(ended.by, By::Itself);
+    assert_eq!(ended.status.and_then(|s| s.code()), Some(0), "{ended:?}");
+    assert!(paused >= 5, "the wait saw it paused {paused} times");
+}
+
 /// A look that misses a program that runs does not end it, so it is not started a second time.
 #[test]
 fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {

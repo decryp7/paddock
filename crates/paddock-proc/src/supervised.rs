@@ -795,6 +795,33 @@ mod tests {
         crate::end(grand);
     }
 
+    /// A child that is paused has not ended: macOS answers the question for ended children with a stopped one too. The child pauses
+    /// itself, and a helper of its own lets it go on when the file is there, after 40 s at the latest.
+    #[cfg(unix)]
+    #[test]
+    fn a_paused_child_has_not_ended_and_its_own_end_is_seen_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let mut c = crate::command("/bin/sh");
+        c.args(["-c", crate::testchild::PAUSES]).env("GO", &go);
+        let mut s = Supervised::spawn_in(&Registry::new(), c, None).unwrap();
+        let id = s.process().unwrap();
+        assert!(
+            crate::statewait::wait_state(id, paddock_testkit::HANG_GUARD, |now| now
+                == crate::RunState::Stopped),
+            "the child pauses"
+        );
+        assert_eq!(s.peek().unwrap(), None, "paused is not ended");
+        // The crate's other questions about an end say the same.
+        assert_eq!(s.exit_status(), None);
+        assert!(id.confirmed_running() && !crate::own::has_ended(id));
+        assert!(!crate::sys::root_ended(id) && !crate::ended_among(&[id]).contains(&id));
+        std::fs::write(&go, "").unwrap();
+        let status = paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
+        assert_eq!(status.code(), Some(3), "its own end");
+        assert_eq!(s.wait(), Some(status));
+    }
+
     /// The status is there before the child is reaped, with what it used; afterwards it is waited for as usual.
     #[test]
     fn a_child_that_ended_is_looked_at_before_it_is_reaped() {

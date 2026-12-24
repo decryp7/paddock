@@ -1554,15 +1554,27 @@ pub fn peek_child(pid: u32) -> std::io::Result<Option<std::process::ExitStatus>>
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: both fields are set for a child that has ended; zero says that none has.
-    let (ended, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
-    Ok(ended.then(|| {
-        // The form `wait` gives: the code in the second byte, a signal in the low one.
-        std::process::ExitStatus::from_raw(match info.si_code {
-            libc::CLD_EXITED => (status & 0xff) << 8,
-            _ => status,
-        })
-    }))
+    // SAFETY: both fields are set for a child the call answers with; zero says that it has none.
+    let (answered, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
+    if !answered {
+        return Ok(None);
+    }
+    ended_status(info.si_code, status).map(|raw| raw.map(std::process::ExitStatus::from_raw))
+}
+
+/// What `waitid` says of a child, in the form `wait` gives: the code in the second byte, a signal in the low one, 0x80 for a core.
+/// `None` while it runs: macOS answers with a paused child too, although only ended ones were asked for. Another word is not known.
+#[cfg(unix)]
+fn ended_status(code: i32, status: i32) -> std::io::Result<Option<i32>> {
+    match code {
+        libc::CLD_EXITED => Ok(Some((status & 0xff) << 8)),
+        libc::CLD_KILLED => Ok(Some(status & 0x7f)),
+        libc::CLD_DUMPED => Ok(Some(status & 0x7f | 0x80)),
+        libc::CLD_STOPPED | libc::CLD_CONTINUED | libc::CLD_TRAPPED => Ok(None),
+        other => Err(std::io::Error::other(format!(
+            "waitid says {other} of the child, which is no known state"
+        ))),
+    }
 }
 
 /// Elsewhere: not read.
@@ -1584,6 +1596,29 @@ pub fn run_state(id: crate::ProcessId) -> crate::RunState {
 #[cfg(not(target_os = "linux"))]
 pub fn run_state(id: crate::ProcessId) -> crate::RunState {
     crate::runstate::from_sample(id, cpu_sample(id.pid()), || start_time(id.pid()))
+}
+
+#[cfg(all(test, unix))]
+mod ended_tests {
+    use super::ended_status;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn only_exited_killed_and_dumped_are_an_end() {
+        let ended = |code, status| {
+            let raw = ended_status(code, status).unwrap()?;
+            let s = ExitStatus::from_raw(raw);
+            Some((s.code(), s.signal(), s.core_dumped()))
+        };
+        assert_eq!(ended(libc::CLD_EXITED, 3), Some((Some(3), None, false)));
+        assert_eq!(ended(libc::CLD_KILLED, 9), Some((None, Some(9), false)));
+        assert_eq!(ended(libc::CLD_DUMPED, 6), Some((None, Some(6), true)));
+        for running in [libc::CLD_STOPPED, libc::CLD_CONTINUED, libc::CLD_TRAPPED] {
+            assert_eq!(ended(running, libc::SIGSTOP), None);
+        }
+        assert!(ended_status(0, 0).is_err() && ended_status(99, 0).is_err());
+    }
 }
 
 #[cfg(test)]

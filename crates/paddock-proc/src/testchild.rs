@@ -16,6 +16,12 @@ const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
 const PREFIX: &str = "CHILD:";
 
+/// A shell that pauses itself and ends with 3 once it goes on: when the file `$GO` is there, or after 40 s.
+#[cfg(unix)]
+pub const PAUSES: &str = r#"(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+kill -STOP $$
+exit 3"#;
+
 /// What the re-executed binary does.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // some modes are driven by Unix- or macOS-only tests
