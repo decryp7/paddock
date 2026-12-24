@@ -12,8 +12,10 @@ use crate::running::RunMark;
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
+#[cfg(any(not(unix), test))]
+pub(crate) use log::CLEANER;
 pub(crate) use log::LOCAL_CMD;
-pub(crate) use log::{CLEANER, clean_run_logs};
+pub(crate) use log::clean_run_logs;
 use log::{Passed, not_recorded, open_run_log, record, safe_tail};
 use paddock_proc::{ProcessId, command, lower_priority};
 use std::io::IsTerminal;
@@ -588,36 +590,24 @@ fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) 
     }
 }
 
-/// The caller's stop as the launcher asks for it: the signal, once, and every `further` one, which the launcher takes for a second stop or
-/// for the first one again. `heard` is told the code of the first.
-pub(crate) fn each_once<'a>(
-    stop: Stop<'a>,
-    further: impl Fn() -> bool + 'a,
-    mut heard: impl FnMut(i32) + 'a,
-) -> impl FnMut() -> Option<i32> + 'a {
+/// The caller's stop as the launcher asks for it: the signal, once, and every further one, which the launcher takes for a second stop or for
+/// the first one again.
+fn signals<'a>(h: &'a Session, stop: Stop<'a>) -> impl FnMut() -> Option<i32> + 'a {
     let mut told = false;
     move || {
         let code = stop()?;
         // Looked at from the first time on, so that "a further signal" is one after the signal that asked for the stop.
-        let further = further();
+        let further = (h.signalled)();
         if std::mem::replace(&mut told, true) {
             return further.then_some(code - exit::SIGNAL);
         }
-        heard(code);
-        Some(code - exit::SIGNAL)
-    }
-}
-
-/// [`each_once`] of the run `h`, which logs the first.
-fn signals<'a>(h: &'a Session, stop: Stop<'a>) -> impl FnMut() -> Option<i32> + 'a {
-    let heard = |code| {
         h.log.warn(
             "run.run",
             "stop requested: ending the command and everything it started",
             &[("ExitCode", Field::from(code))],
         );
-    };
-    each_once(stop, || (h.signalled)(), heard)
+        Some(code - exit::SIGNAL)
+    }
 }
 
 /// Starts the command through the launcher and waits for it.
@@ -654,7 +644,7 @@ fn exec(
     let program = h.own(&args.raw()[0]).to_string();
     let log = Arc::clone(&h.log);
     let step = Step {
-        target: Some(Arc::clone(&target) as Arc<dyn Target>),
+        target: Arc::clone(&target) as Arc<dyn Target>,
         limit: opts.run_max,
         // Always read: with a limit it ends a hung command, without one it only tells the longest time (decision 411).
         still: opts.stall.map_or(Still::Measured, Still::Ends),

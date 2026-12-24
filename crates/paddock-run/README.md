@@ -75,16 +75,20 @@ and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns i
 ## The front of a tool
 
 `run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`
-by itself: put it first to use the front, take it off to stop. The front passes arguments, streams and exit code through and says nothing of its
-own. Where this machine records commands (`record = true` in its `config.toml`), a typed command is kept with its masked line, its time and its
-exit code, never its output; of git only the subcommand.
+by itself: put it first to use the front, take it off to stop. A typed command behaves as if the front were not there, and the front says
+nothing of its own. Where this machine records commands (`record = true` in its `config.toml`), a typed command is kept with its masked line,
+its time and its exit code, never its output; of git only the subcommand.
 
-- **The record can never stop or hold the command.** It is made beside it, on a thread of its own. When that fails, or its disk does not answer
-  within a second of the command's end, the command is not on record and nothing else changes. A person at a terminal reads one line about it.
-- A stop reaches the tool as a signal, and it has 10 s to end by itself. A front that is killed takes the tool with it. git, and a tool that
-  reads from a terminal, stay in the caller's own group: there a Ctrl-C reaches them directly and is left to them.
-- What a tool leaves running goes on, whatever its exit code, as without the front.
-
+- **On macOS and Linux the front becomes the tool** (`exec`): the same process, so the terminal, signals, job control, an ignored signal
+  (`nohup`) and the exit status are the tool's own. Stopping the front is stopping the tool.
+- **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
+  its tool running there.
+- **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
+  record (on Windows a thread of the front, which is given 100 ms at the end). When that fails, or the disk does not answer, the command is
+  not on record, and the troubleshooting log says so.
+- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end.
+- Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
+- Where nothing is recorded, the tool runs with nothing beside it.
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
 

@@ -1302,7 +1302,7 @@ fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own()
         record.trace = Id::new(&trace).unwrap();
         // Over at once, but for the time that is not the step's.
         let step = Step {
-            target: Some(Arc::new(Slow(held))),
+            target: Arc::new(Slow(held)),
             limit: Some(Duration::ZERO),
             ..step
         };
@@ -1364,7 +1364,7 @@ fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<Log
     let target = Arc::new(LogFile::new(log));
     let command = me(&format!("talk {what}"));
     let step = Step {
-        target: Some(Arc::clone(&target) as Arc<dyn Target>),
+        target: Arc::clone(&target) as Arc<dyn Target>,
         ..Step::new(command, "cc", title(what), Work::Test)
     };
     let record = Record {
@@ -1535,7 +1535,7 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
         let log = dir.path().join("log");
         let step = Step {
             limit,
-            target: Some(Arc::new(LogFile::new(std::fs::File::create(&log).unwrap()))),
+            target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
             ..Step::new(me(what), "cc", title("build"), Work::Test)
         };
         let record = Record {
@@ -1637,7 +1637,7 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
     }
     let step = Step {
         command: paddock_env::command::command("true"),
-        target: Some(Arc::new(Own)),
+        target: Arc::new(Own),
         program: "true".into(),
         title: title("true"),
         work: Work::Other,

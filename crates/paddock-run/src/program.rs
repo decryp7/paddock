@@ -52,7 +52,7 @@ impl Default for Around {
 }
 
 /// The stop requests this process has heard: SIGINT (Ctrl-C), SIGTERM and SIGHUP.
-pub(crate) struct Signals {
+struct Signals {
     int: Arc<AtomicBool>,
     term: Arc<AtomicBool>,
     hup: Arc<AtomicBool>,
@@ -61,7 +61,7 @@ pub(crate) struct Signals {
 
 impl Signals {
     /// Hears them from now on: they no longer end this process by themselves.
-    pub(crate) fn hear() -> Signals {
+    fn hear() -> Signals {
         let s = Signals {
             int: Arc::default(),
             term: Arc::default(),
@@ -88,22 +88,13 @@ impl Signals {
     }
 
     /// The exit code of the stop that was asked for.
-    pub(crate) fn code(&self) -> Option<i32> {
-        self.code_with(self.int.load(Ordering::SeqCst))
-    }
-
-    /// [`Signals::code`] where a Ctrl-C is not this process's to act on.
-    pub(crate) fn code_but_for_ctrl_c(&self) -> Option<i32> {
-        self.code_with(false)
-    }
-
-    fn code_with(&self, int: bool) -> Option<i32> {
+    fn code(&self) -> Option<i32> {
         let heard = |flag: &AtomicBool| flag.load(Ordering::SeqCst);
-        exit::stop_code(int, heard(&self.term), heard(&self.hup))
+        exit::stop_code(heard(&self.int), heard(&self.term), heard(&self.hup))
     }
 
     /// Whether one came since this was asked last.
-    pub(crate) fn further(&self) -> bool {
+    fn further(&self) -> bool {
         self.any.swap(false, Ordering::SeqCst)
     }
 }

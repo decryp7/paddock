@@ -27,6 +27,10 @@ const STAND_IN: &str = concat!(
 "#
 );
 
+/// A stand-in that nobody releases ends by itself within a minute (looks of a tenth of a second). One that is paused then is ended with the
+/// test: it runs as the process that [`Held`] keeps.
+const HOLD_MAX: &str = "500";
+
 fn exe(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -66,6 +70,7 @@ impl Rig {
         base_env(&mut c, &self.w);
         c.current_dir(&self.proj)
             .env("PATH", self.path_var())
+            .env("HOLD_MAX", HOLD_MAX)
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -212,7 +217,11 @@ fn two_builds_of_the_front_find_the_real_tool_past_each_other() {
 fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
     let r = rig();
     let flag = r.w.flag();
-    let mut g = r.start(&["build"], &[("WAIT_FLAG", flag.to_str().unwrap())]);
+    let on = [
+        ("WAIT_FLAG", flag.to_str().unwrap()),
+        ("DEVKIT_RECORD", "1"),
+    ];
+    let mut g = r.start(&["build"], &on);
     wait_until("the shim runs", || r.w.running() == 1);
     r.w.release();
     assert!(g.finish().success());
@@ -231,7 +240,7 @@ fn the_shim_is_among_the_running_steps_and_hands_the_tool_the_held_marker() {
         held.contains(&format!(":{}-", g.pid())),
         "DEVKIT_RUN_HELD names the shim by its pid and its start: {o}"
     );
-    assert_eq!(r.w.running(), 0);
+    wait_until("it is shown no longer", || r.w.running() == 0);
 }
 
 #[test]
@@ -273,7 +282,7 @@ fn a_nested_shim_is_a_part_of_its_step_and_records_nothing() {
         let (code, o, err) = r.run(&["check"], &env);
         assert_eq!(code, 0, "{err}");
         assert!(!o.contains(stale), "{o}");
-        assert_eq!(typed(&r).len(), n + 1, "{stale} is no step that runs");
+        assert_eq!(ends(&r, n + 1).len(), n + 1, "{stale} is no step that runs");
     }
     r.w.release();
 }
@@ -390,14 +399,17 @@ fn a_record_that_cannot_be_made_costs_the_command_nothing() {
         assert_eq!(code, 7, "{env:?}: {err}");
         assert!(out.contains("real-cargo build"), "{env:?}: {out}");
         assert_eq!(err, "", "who reads the errors finds only the command's");
+        assert!(ended(&r).is_empty(), "the control: its record waits");
     };
     let on = [("DEVKIT_RECORD", "1"), ("STAND_EXIT", "7")];
-    let log = [on[0], on[1], ("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())];
-    build(&log);
+    build(&[on[0], on[1], ("DEVKIT_RUN_LOG_FILE", log.to_str().unwrap())]);
+    let_go_on(&r, &log);
+    std::fs::remove_dir_all(r.w.path("dev-targets/runs")).unwrap();
     let settings = std::fs::read(&own_settings).unwrap();
     std::fs::remove_file(&own_settings).unwrap();
     never_answers(&own_settings);
     build(&on);
+    let_go_on(&r, &own_settings);
     std::fs::remove_file(&own_settings).unwrap();
     std::fs::write(&own_settings, settings).unwrap();
 }
@@ -410,76 +422,193 @@ fn a_full_disk_costs_the_command_its_record_only() {
         let mut c = TestCommand::new("/bin/sh");
         base_env(&mut c, &r.w);
         c.current_dir(&r.proj)
+            .env("F", &r.shims)
             .env("PATH", r.path_var())
             .env("DEVKIT_RECORD", "1")
             .env("STAND_EXIT", "7")
-            .args(["-c", &format!("{before}exec cargo build")]);
+            .args(["-c", &format!("{before}exec \"$F/cargo\" build")]);
         let done = c.output().unwrap();
         let out = String::from_utf8_lossy(&done.stdout);
         assert_eq!(done.status.code(), Some(7), "{out}");
         assert!(out.contains("real-cargo build"), "{out}");
-        let files = crate::capture::below(&r.w.path("dev-targets/runs"));
-        files.iter().any(|(_, text)| text.contains("\"run-end\""))
+        wait_until("the helper has ended", || {
+            leaked_in(r.w.dir.path()).is_empty()
+        });
+        !ended(&r).is_empty()
     };
     assert!(!build("trap '' XFSZ; ulimit -f 0; "), "the disk was full");
     // The control: the same call is on record when the disk takes it.
     assert!(build(""));
 }
 
-/// Told to stop, the tool gets the signal and its time to clean up, as under `run`.
-#[test]
-fn a_stopped_front_passes_the_signal_on_and_the_tool_cleans_up() {
-    let r = rig();
-    let cleaned = r.w.path("cleaned");
-    exe(
-        &r.w.path("real/cargo"),
-        "#!/bin/sh\ntrap 'echo done > \"$CLEANED\"; exit 0' TERM\necho ready\nwhile [ -d \"${CLEANED%/*}\" ]; do sleep 0.05; done\n",
-    );
-    let mut g = r.start(&["build"], &[("CLEANED", cleaned.to_str().unwrap())]);
-    let mut ready = [0u8; 6];
-    let out = g.child.stdout.as_mut().unwrap();
-    out.read_exact(&mut ready).unwrap();
-    assert!(paddock_proc::ask(
-        paddock_proc::ProcessId::of(g.pid()).unwrap()
-    ));
-    assert_eq!(g.finish().code(), Some(143));
-    assert!(cleaned.exists(), "it was ended before it could clean up");
+/// A line of a shell in which `$F` is the folder of the front, with a stand-in `cargo` that runs `tool`. A front is called by its whole path, so
+/// that the world sees a helper that is left (it looks at command lines).
+fn in_a_shell(r: &Rig, tool: &str, line: &str) -> TestCommand {
+    exe(&r.w.path("real/cargo"), tool);
+    let mut c = TestCommand::new("/bin/sh");
+    base_env(&mut c, &r.w);
+    c.current_dir(&r.proj)
+        .env("F", &r.shims)
+        .env("PATH", r.path_var())
+        .env("DEVKIT_RECORD", "1")
+        .args(["-c", line]);
+    c
 }
 
-/// A front that is killed takes the tool with it, as `run` does: nobody waits for that tool any more.
+/// The tool takes the front's place: it is the very process that was typed, with the same parent and in the same group. So a stop, a pause, a
+/// closed window and a question at the terminal reach it as they would without a front.
 #[test]
-fn a_front_that_is_killed_leaves_no_tool_behind() {
-    if paddock_proc::effective_uid() == 0 {
-        paddock_testkit::not_measured!(
-            "the guard of a step's programs does not run as root",
-            "run this test as another user"
+fn the_tool_takes_the_place_of_the_front() {
+    let r = rig();
+    let tool = "#!/bin/sh\necho tool $$ $PPID $(ps -o pgid= -p $$)\n";
+    exe(&r.w.path("real/git"), tool);
+    for name in ["cargo", "git"] {
+        // The input is no terminal, as for a tool in a script.
+        let line = format!(
+            "\"$F/{name}\" status </dev/null & echo shell $! $$ $(ps -o pgid= -p $$); wait $!"
         );
+        let out = in_a_shell(&r, tool, &line).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        let of = |who: &str| {
+            said.lines()
+                .find_map(|l| l.strip_prefix(who))
+                .unwrap_or("?")
+        };
+        assert_eq!(of("tool "), of("shell "), "{name}: {said}");
     }
-    let r = rig();
-    let pidfile = r.w.path("tool.pid");
-    exe(
-        &r.w.path("real/cargo"),
-        concat!(
-            "#!/bin/sh\necho $$ > \"$PIDFILE\"\n",
-            crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
-            "\n"
-        ),
-    );
-    let flag = r.w.flag();
-    let env = [
-        ("WAIT_FLAG", flag.to_str().unwrap()),
-        ("PIDFILE", pidfile.to_str().unwrap()),
-    ];
-    let mut g = r.start(&["build"], &env);
-    let tool = paddock_testkit_start::recorded::read_pid_file(&pidfile, "the tool");
-    let tool = tool.expect_running("the tool");
-    let _ = paddock_proc::end(paddock_proc::ProcessId::of(g.pid()).unwrap());
-    assert_eq!(g.finish().code(), None, "it was killed");
-    wait_until("the tool ends too", || tool.has_ended());
 }
 
-/// At a terminal a Ctrl-C reaches the tool directly, and what it means is the tool's to say: an editor under `git commit` goes on. A person
-/// there is told when the command is not on record (its log folder is a file here).
+/// A tool that waits for all its children waits for none that it did not start.
+#[test]
+fn the_tool_has_no_child_that_it_did_not_start() {
+    let r = rig();
+    // -1: it has none. 0: it has one, which runs.
+    let tool = "#!/usr/bin/perl\nprint 'children: ', waitpid(-1, 1);\n";
+    let out = in_a_shell(&r, tool, r#"exec "$F/cargo" build"#)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "children: -1");
+    assert_eq!(ends(&r, 1), [0], "the control: a helper was there");
+}
+
+/// `nohup cargo build &`, and a script that ignores a signal: what the caller told the tool to ignore stays ignored.
+#[test]
+fn a_signal_that_the_caller_ignores_is_ignored_by_the_tool() {
+    let r = rig();
+    let tool = "#!/bin/sh\nkill -HUP $$\nkill -INT $$\necho lived\n";
+    let said = |before: &str| {
+        let line = format!("{before}exec \"$F/cargo\" build");
+        let out = in_a_shell(&r, tool, &line).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(said("trap '' HUP INT; "), "lived\n");
+    // The control: without it the signal ends the tool.
+    assert_eq!(said(""), "");
+}
+
+/// A shell stops its loop at a Ctrl-C only when it sees that the command died by the signal.
+#[test]
+fn a_tool_that_a_signal_ends_has_ended_by_that_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let r = rig();
+    let out = in_a_shell(&r, "#!/bin/sh\nkill -TERM $$\n", r#"exec "$F/cargo" build"#)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.signal(), Some(15), "{:?}", out.status);
+    assert_eq!(ends(&r, 1), [143]);
+}
+
+/// Whatever pauses a tool does not end it.
+#[test]
+fn a_paused_tool_is_not_an_ended_one() {
+    let r = rig();
+    let mut c = in_a_shell(
+        &r,
+        "#!/bin/sh\nkill -STOP $$\nexit 3\n",
+        r#"exec "$F/cargo" build"#,
+    );
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut g = Guard {
+        child: Held::start(c),
+        label: "a cargo that is paused".into(),
+    };
+    let id = paddock_proc::ProcessId::of(g.pid()).expect("it runs");
+    assert!(
+        paddock_testkit_start::wait_state(id, HANG_GUARD, |s| s == paddock_proc::RunState::Stopped),
+        "the control: it was paused"
+    );
+    let on = paddock_proc::command("kill")
+        .args(["-CONT", &g.pid().to_string()])
+        .status();
+    assert!(on.unwrap().success());
+    assert_eq!(g.finish().code(), Some(3));
+    assert_eq!(ends(&r, 1), [3]);
+}
+
+/// A record that waits for its disk keeps nothing of the caller's open: who reads the tool's output sees its end when the tool ends.
+#[test]
+fn a_record_that_stalls_holds_no_stream_of_the_caller() {
+    let r = rig();
+    let log = r.w.path("silent");
+    let made = paddock_proc::command("mkfifo").arg(&log).status();
+    assert!(made.unwrap().success());
+    // The third stream too: a script's own pipe.
+    let line = r#""$F/cargo" build 3>&1 >/dev/null 2>&1"#;
+    let mut c = in_a_shell(&r, "#!/bin/sh\necho third >&3\n", line);
+    c.env("DEVKIT_RUN_LOG_FILE", &log);
+    let out = c.output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "third\n");
+    // The control: the record was still waiting for its disk.
+    assert!(ended(&r).is_empty());
+    let_go_on(&r, &log);
+    assert_eq!(ends(&r, 1), [0]);
+}
+
+/// ssh and git ask at the terminal, whatever their input is.
+#[test]
+fn a_tool_with_a_pipe_as_its_input_can_ask_at_the_terminal() {
+    let r = rig();
+    exe(
+        &r.w.path("real/cargo"),
+        "#!/bin/sh\nread -r piped\necho asks > /dev/tty\nread -r typed < /dev/tty\necho \"got $piped $typed\"\n",
+    );
+    let (mut g, mut keys, shows) = at_a_terminal(&r, r#"echo piped | "$F/cargo" login"#);
+    wait_until("the tool asks", || shows("asks"));
+    keys.write_all(b"answer\n").unwrap();
+    wait_until("the tool has the answer", || shows("got piped answer"));
+    assert!(g.finish().success());
+}
+
+/// Runs `line` in a shell that has a terminal of its own: the program, what is typed there, and whether it shows a text.
+fn at_a_terminal(r: &Rig, line: &str) -> (Guard, std::process::ChildStdin, impl Fn(&str) -> bool) {
+    let mut c = TestCommand::new("script");
+    base_env(&mut c, &r.w);
+    if cfg!(target_os = "linux") {
+        c.args(["-qec", line, "/dev/null"]);
+    } else {
+        c.args(["-q", "/dev/null", "/bin/sh", "-c", line]);
+    }
+    let shown = r.w.path("shown");
+    c.current_dir(&r.proj)
+        .env("PATH", r.path_var())
+        .env("SHELL", "/bin/sh")
+        .env("F", &r.shims)
+        .env("WAIT_FLAG", r.w.flag())
+        .env("HOLD_MAX", HOLD_MAX)
+        .env("DEVKIT_RECORD", "1")
+        .stdin(Stdio::piped())
+        .stdout(std::fs::File::create(&shown).unwrap())
+        .stderr(Stdio::null());
+    let mut g = Guard {
+        child: Held::start(c),
+        label: format!("at a terminal: {line}"),
+    };
+    let keys = g.child.stdin.take().unwrap();
+    let shows = move |what: &str| std::fs::read_to_string(&shown).is_ok_and(|t| t.contains(what));
+    (g, keys, shows)
+}
+
+/// What a Ctrl-C at a terminal means is the tool's to say: an editor under `git commit` goes on.
 #[test]
 fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
     let r = rig();
@@ -491,44 +620,14 @@ fn a_ctrl_c_at_a_terminal_is_left_to_the_tool() {
             "\nexit 5\n"
         ),
     );
-    // `script` gives the command a terminal of its own and leaves with its exit code. On Linux it starts a shell for it: the shell becomes the
-    // command (`exec`), or it would hear the Ctrl-C too and end by it.
-    let cargo = r.shims.join("cargo");
-    let mut c = TestCommand::new("script");
-    base_env(&mut c, &r.w);
-    if cfg!(target_os = "linux") {
-        c.arg("-qec")
-            .arg(format!("exec '{}'", cargo.display()))
-            .arg("/dev/null");
-    } else {
-        c.args(["-q", "/dev/null"]).arg(&cargo);
-    }
-    let shown = r.w.path("shown");
-    let taken = r.w.path("taken");
-    std::fs::write(&taken, "").unwrap();
-    c.current_dir(&r.proj)
-        .env("PATH", r.path_var())
-        .env("WAIT_FLAG", r.w.flag())
-        .env("DEVKIT_RECORD", "1")
-        .env("DEVKIT_RUN_LOGS", &taken)
-        .stdin(Stdio::piped())
-        .stdout(std::fs::File::create(&shown).unwrap())
-        .stderr(Stdio::null());
-    let mut g = Guard {
-        child: Held::start(c),
-        label: "cargo at a terminal".into(),
-    };
-    let shows = |what: &str| std::fs::read_to_string(&shown).is_ok_and(|text| text.contains(what));
+    // The shell becomes the command: some shells end by a Ctrl-C that their command took for itself.
+    let (mut g, mut keys, shows) = at_a_terminal(&r, r#"exec "$F/cargo" build"#);
     wait_until("the tool runs", || shows("at a terminal"));
-    let mut keys = g.child.stdin.take().unwrap();
     keys.write_all(b"\x03").unwrap();
     wait_until("the tool hears the key", || shows("heard"));
     r.w.release();
-    let said = || std::fs::read_to_string(&shown).unwrap_or_default();
-    assert_eq!(g.finish().code(), Some(5), "its own exit code: {}", said());
-    assert!(shows(
-        "front: `cargo` ran as usual, but it is not on record"
-    ));
+    assert_eq!(g.finish().code(), Some(5), "its own exit code");
+    assert_eq!(ends(&r, 1), [5], "the key was not for the helper either");
 }
 
 /// A helper that a tool leaves for later goes on, however the tool ended, as it does without the front.
@@ -548,21 +647,34 @@ fn what_a_failed_tool_leaves_running_goes_on() {
         ("WAIT_FLAG", flag.to_str().unwrap()),
         ("AFTER", after.to_str().unwrap()),
     ];
-    let (code, _, err) = r.run(&["build"], &env);
-    assert_eq!(code, 3, "{err}");
+    // Kept until the end: the guard of this test ends what it started together with everything below.
+    let mut g = r.start(&["build"], &env);
+    assert_eq!(g.finish().code(), Some(3));
     r.w.release();
     wait_until("the helper goes on", || after.exists());
 }
 
-/// A front that cannot record (here: its log folder is a file) still runs the tool.
+/// A front that cannot record (here: its log folder is a file) still runs the tool, and what is missing stands in the troubleshooting log.
 #[test]
-fn a_front_that_cannot_record_runs_the_real_tool() {
+fn a_front_that_cannot_record_runs_the_real_tool_and_leaves_a_line() {
     let r = rig();
     let taken = r.w.path("taken");
     std::fs::write(&taken, "").unwrap();
-    let (code, out, err) = r.run(&["build"], &[("DEVKIT_RUN_LOGS", taken.to_str().unwrap())]);
-    assert_eq!(code, 0, "{err}");
-    assert!(out.contains("real-cargo build"), "{out} {err}");
+    let env = [
+        ("DEVKIT_RUN_LOGS", taken.to_str().unwrap()),
+        ("DEVKIT_RECORD", "1"),
+    ];
+    let (code, out, err) = r.run(&["build"], &env);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("real-cargo build"), "{out}");
+    let source = format!(
+        "\"SourceContext\":\"{}\"",
+        paddock_run::front::shim::NOT_RECORDED
+    );
+    wait_until("the missing record is told", || {
+        let logs = crate::capture::below(&r.w.root().join("logs"));
+        logs.iter().any(|(_, text)| text.contains(&source))
+    });
 }
 
 /// What the installing program calls its folders reaches the front, which is told nothing by its own environment.
@@ -577,6 +689,7 @@ fn the_front_records_where_the_program_that_installed_it_looks() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(ends(&r, 1), [0]);
     assert_eq!(typed(&r), ["cargo build"]);
 }
 
@@ -624,6 +737,28 @@ fn a_remove_takes_the_front_out_again() {
     );
 }
 
+/// The typed commands of the world that are on record to their end: the run log's path and the exit code.
+fn ended(r: &Rig) -> Vec<(PathBuf, i32)> {
+    crate::capture::below(&r.w.path("dev-targets/runs"))
+        .iter()
+        .filter_map(|(p, _)| Some((p.clone(), paddock_run::capture::read_end_of(p)?.exit)))
+        .collect()
+}
+
+/// The exit codes of the `n` typed commands of the world, once their records are written: that is after the command, and nobody waits for it.
+fn ends(r: &Rig, n: usize) -> Vec<i32> {
+    wait_until("the records are written", || ended(r).len() >= n);
+    ended(r).into_iter().map(|(_, exit)| exit).collect()
+}
+
+/// Lets a helper go on that waits for `fifo`, and waits until it has ended.
+fn let_go_on(r: &Rig, fifo: &Path) {
+    wait_until("the helper goes on", || {
+        drop(std::fs::File::options().read(true).write(true).open(fifo));
+        leaked_in(r.w.dir.path()).is_empty()
+    });
+}
+
 /// The command lines of the typed commands of the world, as their records hold them.
 fn typed(r: &Rig) -> Vec<String> {
     let runs = r.w.path("dev-targets/runs");
@@ -651,6 +786,7 @@ fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
     ];
     let (code, _, err) = r.run(&["publish", secret, &long], &env);
     assert_eq!(code, 3, "{err}");
+    assert_eq!(ends(&r, 1), [3]);
     let lines = typed(&r);
     let [line] = &lines[..] else {
         panic!("{lines:?}")
@@ -668,14 +804,6 @@ fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
             path.display()
         );
     }
-    let runs = r.w.path("dev-targets/runs");
-    let of_cargo = |p: &Path| p.starts_with(runs.join("cargo"));
-    let ends: Vec<_> = everything
-        .iter()
-        .filter(|(p, _)| of_cargo(p))
-        .filter_map(|(p, _)| paddock_run::capture::read_end_of(p))
-        .collect();
-    assert_eq!(ends.iter().map(|e| e.exit).collect::<Vec<_>>(), [3]);
 }
 
 /// Of git only the subcommand is kept.
@@ -697,6 +825,7 @@ fn of_git_only_the_subcommand_is_recorded() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(ends(&r, 1), [0]);
     assert_eq!(typed(&r), ["git commit"]);
     for (path, text) in crate::capture::below(&r.w.path("dev-targets")) {
         assert!(!text.contains("not-for-any-record"), "{}", path.display());
@@ -711,7 +840,7 @@ fn the_shim_sets_no_thread_number() {
         &r.w.path("real").join("cargo"),
         "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${DEVKIT_RUN_HELD:+set}\"\n",
     );
-    let mut c = r.command(&[], &[]);
+    let mut c = r.command(&[], &[("DEVKIT_RECORD", "1")]);
     c.env_remove("CARGO_BUILD_JOBS")
         .env_remove("NEXTEST_TEST_THREADS")
         .env_remove("RUST_TEST_THREADS");
