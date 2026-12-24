@@ -46,6 +46,7 @@ fn rig() -> Rig {
     base_env(&mut c, &w);
     let out = c
         .args(["front", "install", shims.to_str().unwrap()])
+        .args(["cargo", "npm", "npx", "node", "git"])
         .output()
         .expect("run shims install");
     assert!(
@@ -318,7 +319,7 @@ fn the_installer_never_replaces_a_file_it_did_not_write() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(dir.join("npm")).unwrap(), "mine");
-    for tool in ["cargo", "npx", "node", "git"] {
+    for tool in ["cargo", "npx", "node"] {
         assert!(
             std::fs::symlink_metadata(dir.join(tool))
                 .unwrap()

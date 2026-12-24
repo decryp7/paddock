@@ -5302,6 +5302,28 @@ reading and 3.0 s for the second; after, with the same warm cache, 3.7 s with on
 is not measured for the new way. On the runners, at the end of a job that had just used the folder: Windows 27.3 GiB in 0.1 s (run 11844), macOS 12.6 GiB in 0.8 s (run
 11845). The old way on Windows read 18.1 GiB in 5.6 s and gave up on over 156 GiB after 20 s (run 11838); a folder of that size is not measured for the new way.
 
+## What the front adds to a typed command (2026-12-24, feat/run-land)
+
+Whether a typed `git` stays below 5 ms more than without the front (the design's limit). Mac mini (M4 Pro, 14 cores, macOS 27.3.1), release builds at 099a4a672a, each
+installed with `front install`; git 2.98.0 of Homebrew in the worktree of this repository; the ways in random order, in one session. The Mac was busy (1-minute load 42 for
+the first column, 27 for the second), so read the differences and not the times.
+
+| | `git --version`, median of 300 | fastest | `git status`, median of 150 | fastest |
+|---|---|---|---|---|
+| git itself | 8.1 ms | 6.0 ms | 86.4 ms | 73.1 ms |
+| through an empty C program that does nothing but `exec` | +1.4 | +1.3 | +3.1 | +0.8 |
+| the small program (2.4 MB), no record | +4.3 | +3.5 | +2.2 | +5.0 |
+| the small program, recorded | +5.6 | +4.5 | +5.7 | +5.5 |
+| `./dev`'s program (37.5 MB), no record | +5.3 | +4.2 | +8.4 | +6.0 |
+| `./dev`'s program, recorded | +6.5 | +5.5 | +7.2 | +7.1 |
+
+- **git is over the limit** with the program that is installed here, so `front install` leaves it out unless it is named. For `cargo`, `npm`, `npx` and `node`, which run
+  for seconds, this does not matter.
+- The front's own work takes 0.15 to 0.4 ms; the start of the program takes most of the rest, 1 ms of it for the system frameworks it links. The record adds 1.1 to
+  1.4 ms, nearly all of it the start of the helper; nothing is waited for at the end.
+- With two rows of plain git in the same run (200 calls each, load 24) their medians differed by 0.1 to 0.3 ms.
+- Not measured: Windows and Linux.
+
 ## The start of `./dev`'s program by the name it is called (2026-12-24, feat/run)
 
 Whether the front of a typed tool and the watcher around a test need a small program of their own. Mac mini (14 cores, macOS 27.3), release builds at a836b07b8a and the

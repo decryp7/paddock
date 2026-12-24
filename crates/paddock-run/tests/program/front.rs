@@ -60,6 +60,24 @@ fn the_real_tool_gets_the_words_and_its_exit_code_comes_back() {
     assert_eq!(f.real.unwrap().calls().unwrap(), [words]);
 }
 
+/// The front costs a typed git more than it is worth (docs/benchmarks.md), so it is there for who asks for it.
+#[test]
+fn git_gets_a_front_only_by_its_name() {
+    let f = front(None);
+    let git = f
+        .cargo
+        .with_file_name(format!("git{}", std::env::consts::EXE_SUFFIX));
+    assert!(f.cargo.exists() && !git.exists());
+    let dir = f.w.path("shims");
+    let (code, _, err) = run_out(
+        &f.w,
+        &["front", "install", dir.to_str().unwrap(), "git"],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(git.exists());
+}
+
 #[test]
 fn no_real_tool_is_127() {
     let f = front(None);

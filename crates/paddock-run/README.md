@@ -13,7 +13,7 @@ A program that calls `paddock_run::program::named` first thing in `main` answers
 
 | Called as | It is |
 | --- | --- |
-| `cargo`, `npm`, `npx`, `node`, `playwright`, `ng` | the front of that tool: it finds the real one further along `PATH` and runs it |
+| `cargo`, `npm`, `npx`, `node`, `git`, `playwright`, `ng` | the front of that tool: it finds the real one further along `PATH` and runs it |
 | `run` | the program described here |
 | anything else | itself; a developer tool hands its subcommand `run` to `program::command_line` |
 
@@ -90,6 +90,8 @@ program can know what it means, so give a script its secrets in variables.
 - On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end.
 - Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
 - Where nothing is recorded, the tool runs with nothing beside it.
+- `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
+  ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)).
 - Below a running step the real tool runs at once, unrecorded: it is part of that step.
 - `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
 

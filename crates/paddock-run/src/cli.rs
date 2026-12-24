@@ -67,7 +67,7 @@ pub fn usage(called: &str) -> String {
        \
          {called} dir   (print the state folder: DEVKIT_RUN_DIR, else `dir` in config.toml, else the default)
        \
-         {called} front install <dir> [names]   (puts cargo, npm, npx, node and git, or the names given, into <dir>: each runs the tool through this program and records it; put <dir> first on PATH)
+         {called} front install <dir> [names]   (puts cargo, npm, npx and node, or the names given, into <dir>: each runs the tool and keeps a record of it, where this machine records; put <dir> first on PATH. git only by its name: it costs each call about 7 ms. On Windows a front that is killed leaves its tool running)
        \
          {called} front remove <dir>
 \
