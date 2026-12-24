@@ -59,7 +59,8 @@ jobs:
             $bc = Join-Path $dst 'usr\bin\bash.exe'
             function WithTmp($t, [scriptblock]$b) { $o1 = $env:TMP; $o2 = $env:TEMP; $env:TMP = $t; $env:TEMP = $t; try { & $b } finally { $env:TMP = $o1; $env:TEMP = $o2 } }
             function Hold($bash, $t) { WithTmp $t { Start-Process -FilePath $bash -ArgumentList '-c','sleep 120' -WindowStyle Hidden -PassThru } }
-            function Ask($bash, $t, $cmd) { WithTmp $t { (& $bash -c $cmd 2>&1) -join ' | ' } }
+            $ErrorActionPreference = 'Continue'
+            function Ask($bash, $t, $cmd) { WithTmp $t { (& $bash -c ('export PATH=/usr/bin:/bin:$PATH; ' + $cmd) 2>&1 | ForEach-Object { $_.ToString() }) -join ' | ' } }
             $fi = Join-Path $env:RUNNER_TEMP 'f-installed'; $fc = Join-Path $env:RUNNER_TEMP 'f-copy'
             New-Item -ItemType Directory -Force $fi, $fc | Out-Null
             "---- A1/A2: the installed Git and the copy alive side by side, each started with its own TMP"
@@ -80,7 +81,7 @@ jobs:
             "---- start times (10 starts of bash -c true), ms each"
             New-Item -ItemType Directory -Force $fi | Out-Null
             foreach ($pair in @(@('installed',$bi),@('copy',$bc))) {
-              $t = Measure-Command { 1..10 | ForEach-Object { WithTmp $fi { & $pair[1] -c true } | Out-Null } }
+              $t = Measure-Command { 1..10 | ForEach-Object { WithTmp $fi { & $pair[1] -c 'export PATH=/usr/bin:$PATH; true' } | Out-Null } }
               "$($pair[0]): $([int]($t.TotalMilliseconds/10)) ms per start"
             }
 
@@ -91,11 +92,11 @@ jobs:
             $env:PATH = (Join-Path $dst 'bin') + ';' + (Join-Path $inst 'bin') + ';' + $oldPath
             & git init -q $repo
             $hook = Join-Path $repo '.git\hooks\pre-commit'
-            [IO.File]::WriteAllText($hook, "#!/bin/sh`necho ROOT=`$(cygpath -w /)`necho TMP_IS=`$(cygpath -w /tmp)`necho SH=`$(command -v sh) GIT=`$(command -v git)`necho MSYSTEM=`$MSYSTEM`necho INSTALLED_PROCS=`$(ps -W 2>/dev/null | grep -ci 'Program Files.Git')`n")
+            [IO.File]::WriteAllText($hook, "#!/bin/sh`nexport PATH=/usr/bin:/bin:`$PATH`necho ROOT=`$(cygpath -w /)`necho TMP_IS=`$(cygpath -w /tmp)`necho SH=`$(command -v sh) GIT=`$(command -v git)`necho MSYSTEM=`$MSYSTEM`necho INSTALLED_PROCS=`$(ps -W 2>/dev/null | grep -ci 'Program Files.Git')`n")
             foreach ($ms in @('', 'MINGW64')) {
               if ($ms) { $env:MSYSTEM = $ms } else { Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue }
               "MSYSTEM set to '$ms':"
-              WithTmp $fi { (& git -C $repo -c user.name=a -c user.email=a@b commit --allow-empty -q -m x 2>&1) -join "`n" }
+              WithTmp $fi { (& git -C $repo -c user.name=a -c user.email=a@b commit --allow-empty -q -m x 2>&1 | ForEach-Object { $_.ToString() }) -join "`n" }
             }
             Remove-Item Env:MSYSTEM -ErrorAction SilentlyContinue
             $env:PATH = $oldPath
