@@ -12,7 +12,7 @@ import { isMain } from '../src/util/is-main.mjs';
 import { productionLines } from '../src/util/rust-test-items.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { actionNames, conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf, workflowFiles, yamlBelow } from './lib/workflow.mjs';
-import { makeTempDir, PADDOCK, testLimitClass } from './helpers.mjs';
+import { makeTempDir, PADDOCK } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
@@ -841,7 +841,7 @@ test('app-gates reports every failed check: the steps after a failed check still
   for (const name of ['Rust checks', 'Rust (', 'UI (', 'End-to-end tests']) {
     const at = gates.indexOf(`- name: ${name}`);
     assert.ok(at > 0, name);
-    assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (kit.sh job_setup) failed`);
+    assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (./dev marks it) failed`);
   }
 });
 
@@ -2509,4 +2509,24 @@ test('every release, signing and publishing job makes its own copy of Git (scope
   assert.deepEqual(sharedGitInProducers('dev-tool.yml', job('build', kept)), ['dev-tool.yml:build'], 'positive control: the published tool');
   assert.deepEqual(sharedGitInProducers('x.yml', job('a', own, signs)), []);
   assert.deepEqual(sharedGitInProducers('x.yml', job('a', kept)), []);
+});
+
+// A mapping key with nothing below it (`env:` and then the next key) is an empty value: Gitea reads it, GitHub's schema refuses it (review of
+// 90480eafdc P3-7: seven workflows kept one after the kit switch went).
+const emptyKeys = (text) => {
+  const lines = text.split('\n');
+  const found = [];
+  lines.forEach((l, i) => {
+    const m = /^(\s*)(env|with):\s*$/.exec(l);
+    if (!m) return;
+    const rest = lines.slice(i + 1).find((x) => x.trim() !== '' && !x.trim().startsWith('#'));
+    if (rest === undefined || rest.length - rest.trimStart().length <= m[1].length) found.push(i + 1);
+  });
+  return found;
+};
+
+test('no workflow has an env: or with: with nothing below it', () => {
+  for (const f of workflowFiles()) assert.deepEqual(emptyKeys(read(join(WORKFLOWS, f))), [], `${f}: an empty env or with`);
+  assert.deepEqual(emptyKeys('jobs:\n  a:\n    env:\n    steps: []\n'), [3], 'positive control: an empty env is found');
+  assert.deepEqual(emptyKeys('jobs:\n  a:\n    env:\n      X: 1\n'), [], 'an env with a value is fine');
 });

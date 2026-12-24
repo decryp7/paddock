@@ -29,7 +29,6 @@ permissions:
   contents: read
   actions: read
 
-env:
 
 concurrency:
   group: ${{ github.workflow }}

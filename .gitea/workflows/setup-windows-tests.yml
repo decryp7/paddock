@@ -37,7 +37,6 @@ on:
 permissions:
   contents: read
 
-env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}

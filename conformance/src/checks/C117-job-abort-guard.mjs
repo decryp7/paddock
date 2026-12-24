@@ -18,7 +18,7 @@ const SETUP_USES = /^\.\/\.gitea\/actions\/(?:build-jobs|job-isolation)\/?$/;
 const LOCAL_USES = /^\.\/\.gitea\/actions\/(.+?)\/?$/;
 const GUARD = 'PADDOCK_JOB_ABORTED';
 
-const NEXT = "Add `&& env.PADDOCK_JOB_ABORTED != '1'` after `!cancelled()` in this step's `if:` (conformance/ci/kit.sh job_setup sets it when the job's setup failed).";
+const NEXT = "Add `&& env.PADDOCK_JOB_ABORTED != '1'` after `!cancelled()` in this step's `if:` (`./dev` sets it when the job's setup failed).";
 
 const plain = (node) => (node && typeof node.toJSON === 'function' ? node.toJSON() : node);
 

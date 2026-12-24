@@ -39,7 +39,6 @@ on:
 permissions:
   contents: read
 
-env:
 
 concurrency:
   # The OS is in the group so two systems of one branch run side by side (`ci run-test --new`).

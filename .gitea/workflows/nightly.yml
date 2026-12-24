@@ -28,7 +28,6 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-env:
 
 jobs:
   gate:

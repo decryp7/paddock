@@ -1168,6 +1168,31 @@ of the amendment of 2026-12-20.
   The `gates` jobs of `shell-demo-release.yml` and `workbench-demo-release.yml` moved to the CI image with the installers and set no
   override. `debrief-fuzz.yml` sets a dated nightly on purpose.
 
+## Amendment (2026-12-24, Proposed): the release path runs the one implementation; no shell twin is left
+
+Proposed in the branch `feat/run-twins` (roadmap entry 1132, design part 11); it changes nothing until it is accepted by the person who accepts
+this ADR. It supersedes the sentence of the amendment of 2026-11-12 that lets an action keep its shell steps for release, rule 54 and tag
+runs "until the release-path lane" (G.7's guard), and the plan's WP-1 text that names `conformance/ci/kit.sh` as the switch.
+
+- **No second path.** `conformance/ci/kit.sh`, `build-jobs.sh`, `job-isolation.sh`, `build-folder.sh`, `host/sccache-stats.sh`, `host/stable-workspace.sh`,
+  `host/node-caches.sh`, `host/host-tools.sh`, `kept-clone.sh` with `bounded.sh`, `build-env.mjs`, `tools/host-cleanup.sh`, `tools/prune-build-folders.sh`,
+  `tools/prune-ci-build-folder.sh` and the shell copy of the compile-cache steps of `setup-rust` are deleted. The actions run `./dev ci <step>`
+  themselves. What the shim did before each call is the `dev` script's: the tool's folders under the CI home, no download without a read token,
+  no compiler wrapper for a kit step, the pinned tool for kit steps, and a failed setup step marks the job (`PADDOCK_JOB_ABORTED=1`). `health check` is a
+  kit step too, and it **runs on a tag** (the shim skipped it there).
+- **One definition of a release run.** `release_run()` in `crates/paddock-ci-config/src/settings/sccache.rs`: a tag ref, a tag rehearsal, or a
+  `PADDOCK_DEV_DOWNLOAD` that is not empty, `1` or `local`. A job without a read token is no release run: `./dev` handles it itself.
+  `PADDOCK_CI_RELEASE` is gone. On a release run the compile cache stays on the job's own folder: no S3, no lane of the kept mount, no cargo
+  downloads linked from it (ADR 0085).
+- **A release builds `./dev` once, from source.** A release job no longer has a shell path that builds nothing: it compiles the tool (137 to
+  225 s on a host; the measure of the first tag rehearsal goes into docs/benchmarks.md). A job with no toolchain stops, with one line naming the
+  cause; there is no shell fallback. The job that holds the release token (`app-release.yml`, `release`) runs no setup-rust and compiles nothing (ER-54).
+- **What still runs before the tool exists**, and stays shell: the checkout, the toolchain step of setup-rust, `job-tmpdir.sh` with `boot-volume.sh`,
+  `dev-tool-cache.sh`, the `dev` script and `ci-home.sh`. `guardian-as-user.sh` stays beside `ci guardian-as-user` until a Linux run records its answer.
+- **Proof.** The comparisons of the Rust steps with their shell twins are recorded answers of the Rust side (`tools/paddock-dev/tests/golden/host-steps`,
+  `.../setup-rust`); the two kept-clone and job-isolation suites of `conformance/test` run against the built tool; the installer jobs run with
+  `PADDOCK_DEV_DOWNLOAD=0` on three systems before the next tag rehearsal (T9 of the design).
+
 ## Sources
 
 - Features research note: [2026-10-dev-tooling-features.md](../research/2026-10-dev-tooling-features.md)

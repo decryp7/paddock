@@ -46,7 +46,6 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-env:
 
 jobs:
   # Only main: a rehearsal never runs from a tag or another ref.
