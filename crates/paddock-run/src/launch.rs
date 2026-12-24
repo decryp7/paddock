@@ -1031,6 +1031,15 @@ impl Watcher {
         }
         let at = SystemClock.now_micros();
         let output = self.printed.bytes();
+        if tree.misses_left_out() > 0 {
+            say_to(
+                &*self.printed.target,
+                &format!(
+                    "{} more misses of a program are not said",
+                    tree.misses_left_out()
+                ),
+            );
+        }
         let rest = Rest {
             left: &end.left,
             outcome: end.left_as,
@@ -1060,7 +1069,21 @@ impl Watcher {
     }
 
     fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {
-        let rows = self.looker.look(&tree.known());
+        self.look_with(tree, looked, wait, &Looker::look);
+    }
+
+    /// [`Watcher::look`] over what gives the rows.
+    fn look_with(
+        &mut self,
+        tree: &mut Tree<'_>,
+        looked: &mut Instant,
+        wait: Duration,
+        rows: &dyn Fn(&Looker, &[ProcessId]) -> Vec<TreeRow>,
+    ) {
+        // Only the reads of this look say why it missed one.
+        let _ = paddock_proc::take_failed_starts();
+        let rows = rows(&self.looker, &tree.known());
+        let failed = paddock_proc::take_failed_starts();
         // A machine that slept, or was too busy to look, was not quiet for that long.
         let passed = looked.elapsed().min(wait.max(LOOK) * 2);
         *looked = Instant::now();
@@ -1068,10 +1091,19 @@ impl Watcher {
         for id in tree.take_missed() {
             // What is needed to find why: the number, the start, and what reads under the number now.
             let now = ProcessId::of(id.pid()).map(ProcessId::started);
+            let read = failed.iter().find(|f| f.pid == id.pid()).map_or_else(
+                || "no read of its start failed".to_string(),
+                |f| {
+                    format!(
+                        "the read of its start failed with error {} and length {}",
+                        f.errno, f.len
+                    )
+                },
+            );
             say_to(
                 &*self.printed.target,
                 &format!(
-                    "a look missed a program that is not confirmed gone: pid {}, started {:?}, reads {now:?} now",
+                    "a look missed a program that is not confirmed gone: pid {}, started {:?}, {read}, reads {now:?} now",
                     id.pid(),
                     id.started()
                 ),

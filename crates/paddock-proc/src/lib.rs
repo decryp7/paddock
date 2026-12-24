@@ -147,7 +147,7 @@ pub use start::{
     StartWatch, Watched, liveness_of, tail_of, tree_cpu,
 };
 pub use supervised::{MemoryCap, Registry, Sampler, Supervised, end_all, global_registry};
-pub use sys::{machine_cpu, machine_programs};
+pub use sys::{FailedStart, machine_cpu, machine_programs, take_failed_starts};
 pub use tree::{
     PassedOn, Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of,
     descendants_of_all, end, end_unreaped_group, kill_tree, pass_on, presence, processes_inside,

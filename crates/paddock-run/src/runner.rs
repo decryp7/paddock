@@ -1020,6 +1020,62 @@ mod tests {
         assert!(!elsewhere.exists(), "one that nobody holds is removed");
     }
 
+    /// A command whose record cannot be made runs all the same, and where its records would be stands that it has none (ER-33).
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_record_cannot_be_made_leaves_a_note_where_the_records_would_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        cfg.record = true;
+        let clock: Arc<dyn crate::clock::Clock> =
+            Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        let args = Argv::new(["true"]);
+        let log = cfg
+            .runs_dir()
+            .join(cfg.secrets.folder_name("N").as_str())
+            .join(format!(
+                "{}-{}.log",
+                crate::timefmt::stamp_text(clock.now_micros()),
+                cfg.secrets.log_name(&args).as_str()
+            ));
+        assert!(log.starts_with(dir.path()), "{}", log.display());
+        let record = capture::record_of(&log);
+        let trace = Id::new("r-1").unwrap();
+        // The files of this process's first steps are there already, so the record of this one cannot be made.
+        std::fs::create_dir_all(record.join(trace.as_str())).unwrap();
+        let own = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+        for n in 1..100 {
+            std::fs::write(
+                crate::programs::file_of(&record, &trace, &crate::programs::Span::step(own, n)),
+                "another's",
+            )
+            .unwrap();
+        }
+        let h = Session::new(
+            cfg,
+            Arc::clone(&clock),
+            Arc::new(OsProcs),
+            Arc::new(crate::machine::FakeLoad::new(1.0)),
+            Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
+            std::process::id(),
+            Arc::new(|_: &str| {}),
+        );
+        assert_eq!(run(&h, request(), &args, RunOpts::default(), &|| None), 0);
+        let (_, missing) = crate::programs::read::read_folder(&record, &trace)
+            .map(|r| {
+                let (s, m) = r.parts();
+                (s.len(), m.to_vec())
+            })
+            .unwrap();
+        assert!(
+            missing
+                .iter()
+                .any(|m| m.contains("a step is not recorded: true: ")),
+            "{missing:?}"
+        );
+    }
+
     /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
     #[test]
     fn the_tail_of_the_errors_is_masked_before_it_is_cut() {

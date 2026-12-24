@@ -15,6 +15,9 @@ pub(super) struct Said {
     pub event: Event,
 }
 
+/// How often the misses of one program are said: one that comes and goes would fill the output.
+pub(super) const MISSES_SAID: u32 = 3;
+
 /// One look, as it came.
 pub(super) struct Look<'a> {
     /// Epoch microseconds.
@@ -191,6 +194,10 @@ pub(super) struct Tree<'a> {
     unsure: BTreeSet<ProcessId>,
     /// Those of them that were not said yet ([`Tree::take_missed`]).
     missed: Vec<ProcessId>,
+    /// How often each was missed anew.
+    times_missed: BTreeMap<ProcessId, u32>,
+    /// The misses that are not said, of programs that came and went more often than [`MISSES_SAID`].
+    misses_left_out: u64,
     counts: (Reading<u64>, Reading<u64>),
     listed: &'a dyn Fn(&str) -> bool,
     name: &'a dyn Fn(ProcessId) -> Option<String>,
@@ -214,6 +221,8 @@ impl<'a> Tree<'a> {
             became: false,
             unsure: BTreeSet::new(),
             missed: Vec::new(),
+            times_missed: BTreeMap::new(),
+            misses_left_out: 0,
             counts: (Err(Unread::Gone), Err(Unread::Gone)),
             listed,
             name,
@@ -233,6 +242,11 @@ impl<'a> Tree<'a> {
     /// The programs a look has missed since this was asked last.
     pub fn take_missed(&mut self) -> Vec<ProcessId> {
         std::mem::take(&mut self.missed)
+    }
+
+    /// How many misses [`Tree::take_missed`] left out.
+    pub fn misses_left_out(&self) -> u64 {
+        self.misses_left_out
     }
 
     /// The step's processor time so far, microseconds.
@@ -282,7 +296,17 @@ impl<'a> Tree<'a> {
             // One that was only missed is not over: it would be written as ended, and then as started a second time.
             if !gone.contains(&id) {
                 if self.unsure.insert(id) {
-                    self.missed.push(id);
+                    let times = self.times_missed.entry(id).or_default();
+                    *times += 1;
+                    if *times <= MISSES_SAID {
+                        self.missed.push(id);
+                    } else {
+                        self.misses_left_out += 1;
+                    }
+                }
+                // Nothing of it was seen: the look is one in which it was not measured, and its numbers are not whole.
+                if let Some(k) = self.known.get_mut(&id) {
+                    k.sums.take(None, None, 0, look.passed_ms);
                 }
                 continue;
             }

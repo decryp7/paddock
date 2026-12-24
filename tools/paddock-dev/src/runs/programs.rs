@@ -21,8 +21,10 @@ pub struct Group {
     pub count: u64,
     /// How many are known to have failed. On Linux and macOS only a program's own parent learns its exit code, so most are not known.
     pub failed: u64,
-    /// The longest one.
+    /// The longest one whose end was read.
     pub longest_ms: u64,
+    /// For how many of them the end was not read: their time would be a guess.
+    pub end_unread: u64,
     /// The processor time of all that could be read.
     pub cpu_ms: u64,
     /// For how many of them it could not.
@@ -170,7 +172,11 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         });
         g.count += 1;
         g.failed += u64::from(p.end.outcome == Outcome::Failed);
-        g.longest_ms = g.longest_ms.max(p.end.duration_ms);
+        if p.end.left == Left::Unread(Unread::Failed) {
+            g.end_unread += 1;
+        } else {
+            g.longest_ms = g.longest_ms.max(p.end.duration_ms);
+        }
         match p.end.used.cpu_ms {
             Ok(ms) => g.cpu_ms += ms,
             Err(_) => g.cpu_unread += 1,
@@ -307,11 +313,15 @@ impl Group {
         } else {
             String::new()
         };
+        let longest = match self.end_unread {
+            0 => time(self.longest_ms),
+            n if n == self.count => "not measured".into(),
+            n => format!("{} (end not measured for {n})", time(self.longest_ms)),
+        };
         format!(
-            "{} x{}{failed}: longest {}, processor {cpu}, most memory {}",
+            "{} x{}{failed}: longest {longest}, processor {cpu}, most memory {}",
             self.program,
             self.count,
-            time(self.longest_ms),
             self.peak_bytes.map_or_else(|| "not measured".into(), size)
         )
     }
@@ -391,7 +401,7 @@ impl JobPrograms {
                 })),
                 "programs": s.groups.iter().map(|g| json!({
                     "program": g.program, "count": g.count, "failed": g.failed, "longestMs": g.longest_ms, "cpuMs": g.cpu_ms,
-                    "cpuNotMeasured": g.cpu_unread, "peakBytes": g.peak_bytes,
+                    "cpuNotMeasured": g.cpu_unread, "endNotMeasured": g.end_unread, "peakBytes": g.peak_bytes,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "about": self.about, "refused": self.refused, "atEnd": self.at_end, "outOfMemory": self.out_of_memory,
@@ -413,5 +423,25 @@ mod unrecorded_tests {
         );
         // A sum over the steps that are there would leave that one out.
         assert_eq!(of_zip(&zip).unwrap().compile_ms(), None);
+    }
+}
+
+#[cfg(test)]
+mod unread_end_tests {
+    use super::*;
+
+    /// The time of a program whose end was never read is a guess, and is not shown as measured.
+    #[test]
+    fn a_program_whose_end_was_not_read_has_no_measured_longest_time() {
+        let group = |count, end_unread| Group {
+            program: "node".into(),
+            count,
+            end_unread,
+            longest_ms: 2000,
+            ..Group::default()
+        };
+        assert!(group(1, 1).text().contains("longest not measured,"));
+        assert!(group(3, 1).text().contains("(end not measured for 1)"));
+        assert!(!group(3, 0).text().contains("not measured for"));
     }
 }
