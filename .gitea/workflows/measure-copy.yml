@@ -58,22 +58,25 @@ jobs:
             $bi = Join-Path $inst 'usr\bin\bash.exe'
             $bc = Join-Path $dst 'usr\bin\bash.exe'
             function WithTmp($t, [scriptblock]$b) { $o1 = $env:TMP; $o2 = $env:TEMP; $env:TMP = $t; $env:TEMP = $t; try { & $b } finally { $env:TMP = $o1; $env:TEMP = $o2 } }
-            function Hold($bash, $t) { WithTmp $t { Start-Process -FilePath $bash -ArgumentList '-c','sleep 120' -WindowStyle Hidden -PassThru } }
+            function Hold($bash, $t) { WithTmp $t { Start-Process -FilePath $bash -ArgumentList '-c','exec /usr/bin/sleep 120' -WindowStyle Hidden -PassThru } }
             $ErrorActionPreference = 'Continue'
             function Ask($bash, $t, $cmd) { WithTmp $t { (& $bash -c ('export PATH=/usr/bin:/bin:$PATH; ' + $cmd) 2>&1 | ForEach-Object { $_.ToString() }) -join ' | ' } }
             $fi = Join-Path $env:RUNNER_TEMP 'f-installed'; $fc = Join-Path $env:RUNNER_TEMP 'f-copy'
             New-Item -ItemType Directory -Force $fi, $fc | Out-Null
             "---- A1/A2: the installed Git and the copy alive side by side, each started with its own TMP"
+            $fo = Join-Path $env:RUNNER_TEMP 'f-other'
+            New-Item -ItemType Directory -Force $fo | Out-Null
             $hi = Hold $bi $fi
             $hc = Hold $bc $fc
             Start-Sleep -Seconds 3
-            "installed /tmp: $(Ask $bi $fi 'cygpath -w /tmp')"
+            "holders alive: installed=$(-not (Get-Process -Id $hi.Id -ErrorAction SilentlyContinue).HasExited) copy=$(-not (Get-Process -Id $hc.Id -ErrorAction SilentlyContinue).HasExited)"
+            "installed /tmp (asked with TMP=f-other): $(Ask $bi $fo 'cygpath -w /tmp')"
             "copy      /tmp: $(Ask $bc $fc 'cygpath -w /tmp')"
             "copy      /  : $(Ask $bc $fc 'cygpath -w /')"
             [IO.Directory]::Delete($fi, $true); [IO.Directory]::Delete($fc, $true)
             "after both TMP folders are deleted:"
-            "installed bash true -> [$(Ask $bi $fi 'true')]   (control: must warn)"
-            "copy      bash true -> [$(Ask $bc $fc 'true')]   (must be quiet)"
+            "installed bash true (TMP=f-other, which exists) -> [$(Ask $bi $fo 'true')]   (control: must warn)"
+            "copy      bash true (TMP=f-other) -> [$(Ask $bc $fo 'true')]   (must be quiet)"
             "copy      bash /tmp exists: $(Ask $bc $fc 'ls -d /tmp')"
             Stop-Process -Id $hi.Id, $hc.Id -Force
             Start-Sleep -Seconds 1
