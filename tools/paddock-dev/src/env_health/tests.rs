@@ -872,9 +872,9 @@ mod real {
                 }
                 age_all(&dir, 10 * IN_USE_SECS);
             } else {
-                std::fs::create_dir_all(dir.join("debug/deps/x/y")).unwrap();
+                std::fs::create_dir_all(dir.join("debug/build/x/y")).unwrap();
                 age_all(&dir, 10 * IN_USE_SECS);
-                std::fs::write(dir.join("debug/deps/x/y/now"), b"a test run's file").unwrap();
+                std::fs::write(dir.join("debug/build/x/y/now"), b"a test run's file").unwrap();
             }
             age(&dir, 10 * IN_USE_SECS);
             let env = HashMap::new();

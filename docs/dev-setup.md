@@ -127,6 +127,10 @@ each of them. A build folder without an owner record waits 7 days as well, also 
 A line `failed` names a folder that is partly removed, with what is left and the next step. When git stopped half way through a worktree, git
 no longer lists it: every later clean says `git lists none there` until a person has looked into the folder and deleted it.
 
+Some answers keep every folder, and the clean says so. When the last clean was over 30 days ago the clock may have jumped ahead, so a clean
+removes nothing until a day later. While another person is logged in, their programs cannot be looked at, so what they use is not known. A
+folder that cannot be listed (`not read:`) may be on a disk that is away: mount it.
+
 After a restart of the machine every lock note names a session that is gone. That frees nothing until a worktree was unused for 7 days.
 Claim each worktree still in use again
 (`./dev worktree claim <path> --agent <id>`, after `reassign` when another agent id holds it): the claim writes the new session into the
