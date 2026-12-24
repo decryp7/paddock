@@ -495,6 +495,29 @@ fn the_tool_has_no_child_that_it_did_not_start() {
     assert_eq!(ends(&r, 1), [0], "the control: a helper was there");
 }
 
+/// A signal that means something to the tool alone (`kill -USR1` turns node's inspector on).
+#[test]
+fn a_signal_of_the_tools_own_reaches_the_tool() {
+    let r = rig();
+    let tool = concat!(
+        "#!/bin/sh\ntrap 'exit 6' USR1\n: > \"$READY\"\n",
+        crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
+        "\nexit 9\n"
+    );
+    let line =
+        r#""$F/cargo" build & while [ ! -e "$READY" ]; do sleep 0.1; done; kill -USR1 $!; wait $!"#;
+    let mut c = in_a_shell(&r, tool, line);
+    c.env("READY", r.w.path("ready"))
+        .env("WAIT_FLAG", r.w.flag())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut g = Guard {
+        child: Held::start(c),
+        label: "a cargo with a signal of its own".into(),
+    };
+    assert_eq!(g.finish().code(), Some(6));
+}
+
 /// `nohup cargo build &`, and a script that ignores a signal: what the caller told the tool to ignore stays ignored.
 #[test]
 fn a_signal_that_the_caller_ignores_is_ignored_by_the_tool() {
@@ -520,6 +543,32 @@ fn a_tool_that_a_signal_ends_has_ended_by_that_signal() {
         .unwrap();
     assert_eq!(out.status.signal(), Some(15), "{:?}", out.status);
     assert_eq!(ends(&r, 1), [143]);
+}
+
+/// Whoever ends the front has ended the tool: nobody waits for that tool any more.
+#[test]
+fn a_front_that_is_killed_leaves_no_tool_behind() {
+    let r = rig();
+    let pidfile = r.w.path("tool.pid");
+    exe(
+        &r.w.path("real/cargo"),
+        concat!(
+            "#!/bin/sh\necho $$ > \"$PIDFILE\"\n",
+            crate::wait_flag_loop!("$WAIT_FLAG", "${WAIT_FLAG%/*}"),
+            "\n"
+        ),
+    );
+    let flag = r.w.flag();
+    let env = [
+        ("WAIT_FLAG", flag.to_str().unwrap()),
+        ("PIDFILE", pidfile.to_str().unwrap()),
+    ];
+    let mut g = r.start(&["build"], &env);
+    let tool = paddock_testkit_start::recorded::read_pid_file(&pidfile, "the tool");
+    let tool = tool.expect_running("the tool");
+    let _ = paddock_proc::end(paddock_proc::ProcessId::of(g.pid()).unwrap());
+    assert_eq!(g.finish().code(), None, "it was killed");
+    wait_until("the tool ends too", || tool.has_ended());
 }
 
 /// Whatever pauses a tool does not end it. This one pauses itself, and a helper of its own lets it go on when the file is there, after 40 s at
