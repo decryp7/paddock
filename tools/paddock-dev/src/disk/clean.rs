@@ -895,12 +895,19 @@ mod tests {
         assert!(build.is_dir() && r.text.contains("could not be renamed"), "{}", r.text);
         drop(held);
         // A process whose current folder is inside: `set /p` waits for a line that never comes.
-        let mut inside = paddock_testkit::TestCommand::new("cmd")
+        let mut inside = paddock_testkit::TestCommand::new("cmd");
+        inside
             .args(["/C", "set", "/p", "x="])
             .current_dir(&build)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdin(std::process::Stdio::piped());
+        // The proof of the cause (run 12028): 4 is CREATE_SUSPENDED, so the process is made and has not begun, as when it is slow.
+        #[allow(clippy::disallowed_methods, reason = "holds a test's own child at its start; the test ends it")]
+        let mut inside = {
+            use std::os::windows::process::CommandExt;
+            let (mut cmd, guard) = inside.into_parts();
+            let child = cmd.creation_flags(4).spawn().unwrap();
+            paddock_testkit::TestChild::from_parts(child, guard)
+        };
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
         inside.kill().unwrap();
         inside.wait().unwrap();
