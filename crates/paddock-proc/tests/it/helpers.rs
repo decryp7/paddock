@@ -531,3 +531,14 @@ fn ending_one_process_or_asking_one_to_stop_spares_a_helper() {
     );
     end_on_purpose(id);
 }
+
+#[cfg(unix)]
+#[test]
+fn passing_a_signal_on_does_not_reach_a_helper_that_is_the_root() {
+    let (_scratch, _child, id) = lone_helper();
+    let passed = paddock_proc::pass_on(id, 15);
+    assert!(!passed.root, "the signal reached a helper that is the root");
+    // conformance: ordered — pass_on has returned and a helper that was not signalled cannot end by itself
+    assert!(id.confirmed_running(), "a helper was signalled and ended");
+    end_on_purpose(id);
+}

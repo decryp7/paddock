@@ -534,7 +534,8 @@ pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
             holder(id, crate::sys::start_time(id.pid())) == Holder::Same
                 && crate::sys::signal_pid(id.pid(), signal)
         };
-        let sent = send(root);
+        // A helper program of the register that is the root is not signalled (the one decision, `helper::may_end`).
+        let sent = crate::helper::may_end(root, false) && send(root);
         below.iter().filter(|id| **id != root).for_each(|id| {
             send(*id);
         });
