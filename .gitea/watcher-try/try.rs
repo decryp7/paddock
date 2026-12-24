@@ -54,11 +54,13 @@ fn main() {
     fs::create_dir_all(&y.out).unwrap();
     say(format!("{}, cores {}", run(Command::new("cargo").args(["nextest", "--version"])).1.lines().next().unwrap_or(""), std::thread::available_parallelism().unwrap()));
     y.programs();
-    if has("basics") || has("runner") || has("hang") {
+    if has("basics") || has("codes") || has("runner") || has("hang") {
         y.fixture();
     }
-    if has("basics") {
+    if has("basics") || has("codes") {
         y.codes();
+    }
+    if has("basics") {
         y.in_the_job();
         y.ends();
     }
@@ -304,7 +306,8 @@ fn tests(x: &str) -> BTreeMap<String, Seen> {
     let steady = |s: String| {
         s.lines().map(|l| {
             let l = l.split("; finished in ").next().unwrap();
-            match (l.find("' ("), l.find(") panicked")) {
+            // The thread's id: "thread 'name' (123) panicked" and "... (123) has overflowed its stack", the quotes as XML has them.
+            match (l.find("&apos; (").map(|a| a + 5).or(l.find("' (")), l.find(") panicked").or(l.find(") has overflowed"))) {
                 (Some(a), Some(b)) if a < b => format!("{}{}", &l[..a + 1], &l[b + 1..]),
                 _ => l.to_string(),
             }
@@ -312,7 +315,7 @@ fn tests(x: &str) -> BTreeMap<String, Seen> {
     };
     x.split("<testcase ").skip(1).map(|t| {
         let t = t.split("</testcase>").next().unwrap();
-        let kind = ["message", "type"].iter().filter_map(|k| between(t.split_once("<failure")?.1, &format!("{k}=\""), "\"")).collect::<Vec<_>>().join(", ");
+        let kind = ["message", "type"].iter().filter_map(|k| between(t.split_once("<failure")?.1, &format!("{k}=\""), "\"").map(steady)).collect::<Vec<_>>().join(", ");
         (between(t, "name=\"", "\"").unwrap(), Seen { kind, out: steady(between(t, "<system-out>", "</system-out>").unwrap_or_default()), err: steady(between(t, "<system-err>", "</system-err>").unwrap_or_default()) })
     }).collect()
 }
