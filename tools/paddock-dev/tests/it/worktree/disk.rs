@@ -188,6 +188,19 @@ fn adopt_records_existing_worktrees_and_build_folders_named_after_them_and_leave
     let rep = disk(&fx, &["report"]);
     assert_eq!(state_of(&rep, &mystery), "orphan");
     assert_ne!(state_of(&rep, &build), "orphan");
+    // A record that cannot be read is not overwritten: whose the folder is is not known.
+    for dir in [&raw, &build] {
+        let before = std::fs::read(dir.join(".paddock-owner.toml")).unwrap();
+        std::fs::write(dir.join(".paddock-owner.toml"), "not a record").unwrap();
+        assert_eq!(
+            disk(&fx, &["adopt"]).json["written"].as_array().unwrap().len(),
+            0,
+            "{}",
+            dir.display()
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(".paddock-owner.toml")).unwrap(), "not a record");
+        std::fs::write(dir.join(".paddock-owner.toml"), before).unwrap();
+    }
     // Adopting twice writes nothing new.
     assert_eq!(disk(&fx, &["adopt"]).json["written"].as_array().unwrap().len(), 0);
 }

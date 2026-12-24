@@ -28,7 +28,7 @@ mod guard;
 pub mod rules;
 
 use crate::disk::record;
-use crate::worktree::git::{Repo, WorkState, key, worktrees};
+use crate::worktree::git::{Repo, WorkState, WorktreeInfo, key, worktrees};
 use crate::worktree::owners::OwnerStore;
 use crate::worktree::procs;
 use paddock_env::winpath;
@@ -655,12 +655,11 @@ fn repo_proof(repo_dir: &Path, top: &Path, seen: &Seen<'_>) -> Result<(), Reason
         return Err(named("git does not list it as a worktree".into()));
     }
     let inside = key(top);
-    if let Some(away) = list
-        .iter()
-        .skip(1)
-        .find(|w| !crate::worktree::git::is_under(&key(Path::new(&w.path)), &inside))
-        && !crate::worktree::expiry::is_gone(Path::new(&away.path))
-    {
+    let elsewhere = |w: &&WorktreeInfo| {
+        let at = Path::new(&w.path);
+        !crate::worktree::git::is_under(&key(at), &inside) && !crate::worktree::expiry::is_gone(at)
+    };
+    if let Some(away) = list.iter().skip(1).find(elsewhere) {
         return Err(named(format!("its worktree {} needs it", away.path)));
     }
     let state = WorkState::of(repo_dir).map_err(|e| git_fail(repo_dir, "unsaved work", e))?;

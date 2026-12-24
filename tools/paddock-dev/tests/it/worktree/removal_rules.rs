@@ -534,7 +534,7 @@ fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
         s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", inner.to_str().unwrap()]);
         inner
     };
-    let rows: [(&str, Inside, &str); 4] = [
+    let rows: [(&str, Inside, &str); 5] = [
         ("nothing", |_, _| {}, ""),
         (
             "a stash of another branch",
@@ -558,6 +558,26 @@ fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
             |s, inner| {
                 let away = s.fx.root.join("away");
                 s.fx.git(inner, &["worktree", "add", "-q", "--detach", away.to_str().unwrap()]);
+            },
+            "worktree",
+        ),
+        (
+            "a worktree of it elsewhere, listed after one that is gone",
+            |s, inner| {
+                for name in ["away-1", "away-2"] {
+                    s.fx.git(
+                        inner,
+                        &["worktree", "add", "-q", "--detach", s.fx.root.join(name).to_str().unwrap()],
+                    );
+                }
+                let first = s.fx.git(inner, &["worktree", "list", "--porcelain"]);
+                let first = first
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("worktree "))
+                    .nth(1)
+                    .unwrap()
+                    .to_string();
+                std::fs::remove_dir_all(first).unwrap();
             },
             "worktree",
         ),
