@@ -281,17 +281,16 @@ fn run_seeing(
         .or_else(|| temp_root(env))
         .ok_or_else(|| CliError::usage("No temp folder is known.").with_hint("Pass --root <folder> or set TMPDIR."))?;
     let readable = processes.is_ok();
-    let folders = match (processes, a.apply) {
-        (Ok(f), _) => f,
-        // Windows says it nowhere: there the rename asks (`safe_remove::in_use`).
-        (Err(why), true) if !cfg!(windows) => {
-            return Err(CliError::refused(format!(
-                "The processes' current folders cannot be read here ({why}), so whether a temp folder is in use is not known."
-            ))
-            .with_hint("Run `./dev disk temp --apply` where they can be read (Linux, macOS); without --apply it only lists."));
-        }
-        (Err(_), _) => Vec::new(),
-    };
+    // Windows says it nowhere: there the rename asks (`safe_remove::in_use`).
+    if a.apply
+        && !cfg!(windows)
+        && let Err(why) = &processes
+    {
+        return Err(CliError::refused(format!(
+            "The processes' current folders cannot be read here ({why}), so whether a temp folder is in use is not known."
+        ))
+        .with_hint("Run `./dev disk temp --apply` where they can be read (Linux, macOS); without --apply it only lists."));
+    }
     let listing = std::fs::read_dir(&root).map_err(|e| CliError::failure(format!("{} cannot be read: {e}.", root.display())))?;
     let now = SystemTime::now();
     let mut total = 0u64;
@@ -311,7 +310,7 @@ fn run_seeing(
             .and_then(|m| now.duration_since(m).ok())
             .map_or(0, |d| d.as_secs());
         let path = item.path();
-        let in_use = folders.iter().any(|f| f.starts_with(&path));
+        let in_use = processes.iter().flatten().any(|f| f.starts_with(&path));
         ours[i].push(Entry { name, age_secs, in_use });
     }
     let warn = total > decl.warn_entries;
@@ -341,7 +340,7 @@ fn run_seeing(
             let kind = Kind::TempEntry { root: &root, decl };
             let seen = Seen {
                 open: &open,
-                ..Seen::with(Ok(folders.clone()))
+                ..Seen::with(processes.clone())
             };
             // The one removal's questions, in the dry run too, so the list names only what would go.
             let fate = if a.apply {
