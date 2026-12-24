@@ -218,6 +218,8 @@ impl Stream {
 pub(super) struct Output {
     streams: Vec<Arc<Stream>>,
     pub builds: Arc<Builds>,
+    /// Where it goes, and the launcher's own lines.
+    pub target: Arc<dyn Target>,
 }
 
 impl Output {
@@ -255,7 +257,13 @@ impl Output {
             }
             None => None,
         };
-        Ok((Output { streams, builds }, Ends { out: out.1, err }))
+        let target = Arc::clone(target);
+        let output = Output {
+            streams,
+            builds,
+            target,
+        };
+        Ok((output, Ends { out: out.1, err }))
     }
 
     /// Whether a piece waits for its reader now: the step may stand still because of us.
@@ -373,6 +381,7 @@ mod tests {
         let output = Output {
             streams: vec![Arc::clone(&stream)],
             builds: Arc::default(),
+            target: Arc::new(Own),
         };
         let mut by = By::Stop(15);
         let through = output.drain(&mut by, &mut || {
@@ -394,6 +403,7 @@ mod tests {
         let output = Output {
             streams: vec![stream],
             builds: Arc::default(),
+            target: Arc::new(Own),
         };
         let (mut by, mut asked) = (By::Itself, 0);
         let through = output.drain(&mut by, &mut || {

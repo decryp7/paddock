@@ -135,6 +135,25 @@ impl ProcessId {
     }
 }
 
+/// [`ProcessId::has_ended`] of many at once, after one refresh of the process table for all of them (rule 85): those confirmed gone.
+pub fn ended_among(ids: &[ProcessId]) -> Vec<ProcessId> {
+    ended_among_with(ids, sysinfo::System::new)
+}
+
+/// [`ended_among`] over a constructor of the table (tests give one that fails).
+fn ended_among_with(
+    ids: &[ProcessId],
+    make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
+) -> Vec<ProcessId> {
+    let pids: Vec<u32> = ids.iter().map(|id| id.pid()).collect();
+    let tables = crate::tree::table_looks(&pids, make);
+    let gone = |(id, table): (&ProcessId, Presence)| {
+        let (table, now) = look_given(table, crate::sys::object(id.pid()));
+        ended_by(id.presence_given(table, now)).then_some(*id)
+    };
+    ids.iter().zip(tables).filter_map(gone).collect()
+}
+
 /// [`ProcessId::confirmed_running`] over a look: only `Running` counts.
 fn confirmed_by(look: Presence) -> bool {
     look == Presence::Running
@@ -819,5 +838,21 @@ mod tests {
         assert_eq!(micros_from_ticks(10, 250, 100), Some(12_500_000));
         assert_eq!(micros_from_ticks(10, 250, 0), None);
         assert_eq!(micros_from_ticks(u64::MAX, 1, 100), None);
+    }
+}
+
+#[cfg(test)]
+mod ended_among_tests {
+    use super::*;
+
+    #[test]
+    fn of_many_only_those_confirmed_gone_have_ended() {
+        let own = ProcessId::of(std::process::id()).unwrap();
+        // Its start is not the one this pid's holder has: it was handed on.
+        let before = ProcessId::new(own.pid(), StartTime::from_micros(1));
+        assert_eq!(ended_among(&[own, before]), [before]);
+        // A table that cannot be made says nothing of anybody, and not known is not gone.
+        let failing = || Err(sysinfo::Error::Unsupported);
+        assert_eq!(ended_among_with(&[own, before], failing), []);
     }
 }

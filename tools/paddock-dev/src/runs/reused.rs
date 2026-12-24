@@ -265,10 +265,9 @@ mod tests {
     }
 
     fn job(steps: Vec<StepView>) -> JobPrograms {
-        JobPrograms {
-            steps,
-            ..JobPrograms::default()
-        }
+        let mut job = JobPrograms::default();
+        job.steps = steps;
+        job
     }
 
     fn records(n: usize) -> Looked {

@@ -593,21 +593,37 @@ pub(crate) fn table_look(
     pid: u32,
     make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
 ) -> Presence {
+    table_looks(&[pid], make)[0]
+}
+
+/// [`table_look`] for each of `pids`, in their order, after one refresh of the table for all of them.
+pub(crate) fn table_looks(
+    pids: &[u32],
+    make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
+) -> Vec<Presence> {
     let Some(mut sys) = usage::new_system_with(make) else {
-        return Presence::Unknown;
+        return vec![Presence::Unknown; pids.len()];
     };
-    let id = Pid::from_u32(pid);
+    // conformance: pid-liveness — the table's part of ProcessId::presence: its callers compare the start time of the holder
+    let ids: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
+    // Each once: a pid that stands twice is not read at all (a handed-on pid beside its new holder).
+    let mut once = ids.clone();
+    once.sort_unstable();
+    once.dedup();
     sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[id]),
+        ProcessesToUpdate::Some(&once),
         true,
         ProcessRefreshKind::nothing(),
     );
-    let seen = sys.process(id).map(|p| (p.start_time(), p.status()));
-    classify(
-        seen,
-        || crate::sys::pid_exists(pid),
-        || crate::sys::is_zombie(pid),
-    )
+    let of = |(pid, id): (&u32, &Pid)| {
+        let seen = sys.process(*id).map(|p| (p.start_time(), p.status()));
+        classify(
+            seen,
+            || crate::sys::pid_exists(*pid),
+            || crate::sys::is_zombie(*pid),
+        )
+    };
+    pids.iter().zip(&ids).map(of).collect()
 }
 
 /// The table's look, corrected by the process object where the OS has one (Windows). The table is a snapshot and can lag the

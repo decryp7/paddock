@@ -24,8 +24,8 @@ pub(super) struct Look<'a> {
     pub rows: &'a [TreeRow],
     /// The bytes the step has printed so far.
     pub output: u64,
-    /// Of a process the look does not hold: whether it runs all the same. A look can miss one, on a busy machine.
-    pub running: &'a dyn Fn(ProcessId) -> bool,
+    /// Of the known processes the look does not hold: those confirmed gone. A look can miss one that has not ended.
+    pub gone: &'a dyn Fn(&[ProcessId]) -> Vec<ProcessId>,
 }
 
 /// How the step ended, for the programs that were below it.
@@ -187,6 +187,10 @@ pub(super) struct Tree<'a> {
     known: BTreeMap<ProcessId, Known>,
     /// The step's own process under the name of the program it became (`bash -c "cargo test"` runs as cargo).
     became: bool,
+    /// Known programs the last look did not hold and that were not confirmed gone.
+    unsure: BTreeSet<ProcessId>,
+    /// Those of them that were not said yet ([`Tree::take_missed`]).
+    missed: Vec<ProcessId>,
     counts: (Reading<u64>, Reading<u64>),
     listed: &'a dyn Fn(&str) -> bool,
     name: &'a dyn Fn(ProcessId) -> Option<String>,
@@ -208,6 +212,8 @@ impl<'a> Tree<'a> {
             step: Sums::default(),
             known: BTreeMap::new(),
             became: false,
+            unsure: BTreeSet::new(),
+            missed: Vec::new(),
             counts: (Err(Unread::Gone), Err(Unread::Gone)),
             listed,
             name,
@@ -222,6 +228,11 @@ impl<'a> Tree<'a> {
     /// The most memory the step used at once, in bytes; `None`: it could not be read.
     pub fn peak(&self) -> Option<u64> {
         self.step.read.2.then_some(self.step.peak)
+    }
+
+    /// The programs a look has missed since this was asked last.
+    pub fn take_missed(&mut self) -> Vec<ProcessId> {
+        std::mem::take(&mut self.missed)
     }
 
     /// The step's processor time so far, microseconds.
@@ -257,11 +268,25 @@ impl<'a> Tree<'a> {
                 k.sums.read.1 |= s.io.is_some();
             }
         }
-        let ended: Vec<ProcessId> = self.known.keys().copied().collect();
+        self.unsure.retain(|id| !here.contains(id));
         // The youngest first, so that what a program left goes to a parent that is still in the table.
-        let ended = ended.into_iter().rev().filter(|id| !here.contains(id));
-        // One that was only missed is not over: it would be written as ended, and then as started a second time.
-        for id in ended.filter(|id| !(look.running)(*id)) {
+        let missing = self.known.keys().copied().rev();
+        let missing: Vec<ProcessId> = missing.filter(|id| !here.contains(id)).collect();
+        let gone = if missing.is_empty() {
+            Vec::new()
+        } else {
+            (look.gone)(&missing)
+        };
+        let gone: BTreeSet<ProcessId> = gone.into_iter().collect();
+        for id in missing {
+            // One that was only missed is not over: it would be written as ended, and then as started a second time.
+            if !gone.contains(&id) {
+                if self.unsure.insert(id) {
+                    self.missed.push(id);
+                }
+                continue;
+            }
+            self.unsure.remove(&id);
             self.leaves(id);
             if id != self.root {
                 let end = (Outcome::NotKnown, Unread::NotOffered);
@@ -344,6 +369,10 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let how = match rest.outcome {
+                // Missed by the last look and never confirmed gone: that it ended could not be read.
+                _ if self.unsure.contains(&id) && !rest.left.contains(&id) => {
+                    (Outcome::NotKnown, Unread::Failed)
+                }
                 _ if !rest.left.contains(&id) => (Outcome::NotKnown, Unread::NotOffered),
                 Outcome::Released => (Outcome::Released, Unread::StillRunning),
                 ended => (ended, Unread::NotOffered),

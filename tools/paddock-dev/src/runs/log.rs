@@ -271,13 +271,12 @@ pub fn programs_of(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(V
         .collect();
     let again = reused::again(&known);
     // A step without its programs is without what it reused as well: such a job was compared only by its steps.
-    let whole = |p: &JobPrograms| p.steps.iter().all(|s| s.gap.is_none());
     let without = of.iter().zip(&found).filter_map(|(j, p)| match p {
-        Ok(p) if whole(p) => None,
+        Ok(p) if p.whole() => None,
         Ok(_) => Some(format!("{}: only its steps", j.name)),
         Err(_) => Some(j.name.clone()),
     });
-    let read = known.iter().filter(|(_, p)| whole(p));
+    let read = known.iter().filter(|(_, p)| p.whole());
     let looked = Looked::at(read, "job record", "job records").without(without);
     text.extend(reused::again_lines(&again, &looked));
     text.push("A program's processor time and memory hold what it started: cargo holds its rustc.".into());
@@ -314,8 +313,8 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     let mut compiled = BTreeMap::new();
     if !without.is_empty() {
         for (j, p) in without.iter().zip(records(c, run, &without)?) {
-            if let Ok(p) = p {
-                compiled.insert(j.name.clone(), p.compile_ms());
+            if let Some(ms) = p.ok().and_then(|p| p.compile_ms()) {
+                compiled.insert(j.name.clone(), ms);
             }
         }
     }

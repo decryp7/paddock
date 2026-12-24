@@ -91,7 +91,8 @@ fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<
         passed_ms: 1000,
         rows,
         output,
-        running: &|_| false,
+        // The made-up processes a look does not hold are over.
+        gone: &<[ProcessId]>::to_vec,
     })
 }
 
@@ -118,7 +119,8 @@ fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
         passed_ms: 1000,
         rows: &both[..1],
         output: 0,
-        running: &|id| id == kid,
+        // It runs, or that cannot be told: not confirmed gone either way.
+        gone: &|_| Vec::new(),
     });
     assert_eq!(missed, []);
     assert_eq!(look(&mut tree, 4, &both, 0), []);
@@ -128,6 +130,66 @@ fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
         matches!(&gone[..], [said] if matches!(said.event, Event::ProgramEnd(_))),
         "{gone:?}"
     );
+}
+
+/// What the last look missed and nobody confirmed gone has its end written with the step's, as one that could not be read.
+#[test]
+fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    look(&mut tree, 1, &both, 0);
+    look(&mut tree, 2, &both, 0);
+    tree.look(&Look {
+        at: 3_000_000,
+        passed_ms: 1000,
+        rows: &both[..1],
+        output: 0,
+        gone: &|_| Vec::new(),
+    });
+    assert_eq!(tree.take_missed(), [kid]);
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+    };
+    let (_, said) = tree.finish(4_000_000, 0, None, &good(), &rest);
+    assert!(
+        matches!(&said[..], [s] if matches!(&s.event, Event::ProgramEnd(e) if e.left == Left::Unread(Unread::Failed))),
+        "{said:?}"
+    );
+}
+
+/// The look the launcher takes asks the system about what it does not hold.
+#[cfg(unix)]
+#[test]
+fn a_look_of_the_launcher_keeps_a_program_that_runs_and_it_does_not_hold() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("node".to_string());
+    let spawned = || me("sleep").spawn().unwrap();
+    let (mut live, mut over) = (spawned(), spawned());
+    let id_of = |c: &std::process::Child| ProcessId::of(c.id()).unwrap();
+    let (live_id, over_id) = (id_of(&live), id_of(&over));
+    over.kill().unwrap();
+    over.wait().unwrap();
+    let root = ProcessId::of(std::process::id()).unwrap();
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let all = [
+        row(root, None, 10, Some(0), 5),
+        row(live_id, Some(root), 20, Some(0), 7),
+        row(over_id, Some(root), 20, Some(0), 7),
+    ];
+    one_look(&mut tree, &all, 1000, 0);
+    one_look(&mut tree, &all[..1], 1000, 0);
+    let known = tree.known();
+    live.kill().unwrap();
+    live.wait().unwrap();
+    assert!(known.contains(&live_id), "{known:?}");
+    assert!(!known.contains(&over_id), "{known:?}");
 }
 
 #[test]
@@ -1499,5 +1561,63 @@ fn a_note_for_a_step_without_a_record_holds_no_path() {
     assert!(
         !note.contains("secret-folder") && note.contains("y.toml: denied"),
         "{note}"
+    );
+}
+
+/// A step whose record cannot be made runs without one, and where its records would be stands that it has none (ER-33).
+#[cfg(unix)]
+#[test]
+fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = Id::new("run-1").unwrap();
+    // The files of the first steps of this process are there already, so the record of this one cannot be made.
+    let own = ProcessId::of(std::process::id()).unwrap();
+    std::fs::create_dir_all(dir.path().join(trace.as_str())).unwrap();
+    for n in 1..100 {
+        std::fs::write(
+            file_of(dir.path(), &trace, &Span::step(own, n)),
+            "another's",
+        )
+        .unwrap();
+    }
+    let step = Step {
+        command: paddock_env::command::command("true"),
+        target: Arc::new(Own),
+        program: "true".into(),
+        title: title("true"),
+        work: Work::Other,
+        limit: None,
+        still: Still::NotRead,
+        low: false,
+        at_terminal: false,
+        started: None,
+        waited: None,
+        unthreaded: false,
+    };
+    let record = Record {
+        folder: dir.path().into(),
+        trace: trace.clone(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        listed: Arc::new(|_| false),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let said = std::cell::RefCell::new(Vec::new());
+    let ran = run_or_unrecorded(step, Some(record), &mut || None, &|why| {
+        said.borrow_mut().push(why.to_string())
+    });
+    assert!(ran.is_ok_and(|e| e.status.is_some_and(|s| s.success())));
+    assert_eq!(said.borrow().len(), 1, "{said:?}");
+    let steps = crate::programs::read::read_folder(dir.path(), &trace).unwrap();
+    let (_, missing) = steps.parts();
+    assert!(
+        missing
+            .iter()
+            .any(|m| m.contains("step is not recorded: true: ")),
+        "{missing:?}"
     );
 }

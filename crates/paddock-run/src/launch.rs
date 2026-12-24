@@ -40,12 +40,12 @@ use crate::programs::{
     Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
 };
 use local::Local;
-pub use local::{LocalCommand, LocalFacts, local_file_of, read_local};
+pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
 use paddock_proc::{
-    Looker, ProcessId, RunState, Supervised, TreeTotals, kill_tree, pass_on, program_name,
+    Looker, ProcessId, RunState, Supervised, TreeRow, TreeTotals, kill_tree, pass_on, program_name,
     run_state, tree_progress,
 };
 use record::Writer;
@@ -240,6 +240,31 @@ pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
         .collect::<Vec<_>>()
         .join(" ");
     let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(name), text));
+}
+
+/// [`run`], for a step that runs without its record when that cannot be made: `said` hears why, and a note where the records would be
+/// keeps it for whoever reads them.
+///
+/// # Errors
+///
+/// As [`run`], [`NotRun::Unrecorded`] only when it cannot run even without a record.
+pub fn run_or_unrecorded(
+    step: Step,
+    record: Option<Record>,
+    stop: Stop<'_>,
+    said: &dyn Fn(&str),
+) -> Result<Ended, NotRun> {
+    let at = record.as_ref().map(|r| (r.folder.clone(), r.trace.clone()));
+    run(step, record, stop).or_else(|e| match e {
+        NotRun::Unrecorded(step, why) => {
+            said(&why);
+            if let Some((folder, trace)) = &at {
+                not_recorded(folder, trace, &step.program, &why);
+            }
+            run(*step, None, stop)
+        }
+        no_start => Err(no_start),
+    })
 }
 
 /// Runs `step` and writes it into `record`, when there is one.
@@ -550,6 +575,17 @@ fn prepare(record: Option<Record>, step: &Step) -> Result<Ready, String> {
 fn next_span(own: ProcessId) -> Span {
     static STEPS: AtomicU32 = AtomicU32::new(0);
     Span::step(own, STEPS.fetch_add(1, Ordering::SeqCst) + 1)
+}
+
+/// The tree's part of one look, over what the system says of the programs the look did not hold.
+fn one_look(tree: &mut Tree<'_>, rows: &[TreeRow], passed_ms: u64, output: u64) -> Vec<Said> {
+    tree.look(&Look {
+        at: SystemClock.now_micros(),
+        passed_ms,
+        rows,
+        output,
+        gone: &paddock_proc::ended_among,
+    })
 }
 
 /// The wait for the command.
@@ -1028,13 +1064,19 @@ impl Watcher {
         // A machine that slept, or was too busy to look, was not quiet for that long.
         let passed = looked.elapsed().min(wait.max(LOOK) * 2);
         *looked = Instant::now();
-        let said = tree.look(&Look {
-            at: SystemClock.now_micros(),
-            passed_ms: ms(passed),
-            rows: &rows,
-            output: self.printed.bytes(),
-            running: &ProcessId::confirmed_running,
-        });
+        let said = one_look(tree, &rows, ms(passed), self.printed.bytes());
+        for id in tree.take_missed() {
+            // What is needed to find why: the number, the start, and what reads under the number now.
+            let now = ProcessId::of(id.pid()).map(ProcessId::started);
+            say_to(
+                &*self.printed.target,
+                &format!(
+                    "a look missed a program that is not confirmed gone: pid {}, started {:?}, reads {now:?} now",
+                    id.pid(),
+                    id.started()
+                ),
+            );
+        }
         self.write(said);
     }
 
