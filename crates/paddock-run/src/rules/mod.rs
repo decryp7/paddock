@@ -38,7 +38,7 @@ pub mod walk;
 use decision::Denial;
 use file::Rules;
 use input::ToolCall;
-use lex::{LexError, Script};
+use lex::{LexError, Script, Simple, Word};
 use walk::{Start, Step, walk};
 
 /// What is asked about: one tool call of an agent.
@@ -111,6 +111,30 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
             ),
         }),
     }
+}
+
+/// Decides one command that a program is about to start, by its words as they are: nothing is filled in any more.
+pub fn decide_call(
+    words: impl Iterator<Item = String>,
+    folder: Option<&str>,
+    rules: &Rules,
+    see: &dyn See,
+) -> Option<Denial> {
+    let line = Simple {
+        words: words.map(Word::from).collect(),
+        ..Simple::default()
+    };
+    let step = Step {
+        words: line.program(rules.starters()).to_vec(),
+        folder: folder.map(str::to_string),
+        ..Step::default()
+    };
+    let said = rules.first(&Ask {
+        script: None,
+        steps: &[step],
+        see,
+    });
+    said.map(|(rule, reason)| Denial { rule, reason })
 }
 
 /// A line as the rules see it.

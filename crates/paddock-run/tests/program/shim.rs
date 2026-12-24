@@ -1073,3 +1073,38 @@ fn a_typed_command_removes_the_logs_that_are_too_old() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(young.exists());
 }
+
+/// What a script starts is judged like a typed command, also inside `run`.
+#[test]
+fn an_agents_script_is_refused_too() {
+    let r = rig();
+    std::fs::create_dir_all(r.proj.join(".git/devkit")).unwrap();
+    std::fs::write(
+        r.proj.join(".git/devkit/agent-commands.toml"),
+        "# In force. Written from commit abc of x\n[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='x'\n",
+    )
+    .unwrap();
+    exe(&r.proj.join("t.sh"), "#!/bin/sh\ncargo test\n");
+    let started = |program: &Path, args: &[&str], agent: &str| {
+        let mut c = TestCommand::new(program);
+        base_env(&mut c, &r.w);
+        c.current_dir(&r.proj)
+            .env("PATH", r.path_var())
+            .env("CLAUDE_CODE_CHILD_SESSION", agent)
+            .args(args);
+        let out = c.output().unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code().unwrap(), said.contains("real-cargo test"))
+    };
+    let script = r.proj.join("t.sh");
+    assert_eq!(started(&script, &[], "1"), (77, false));
+    assert_eq!(
+        started(Path::new(BIN), &["--", "sh", "t.sh"], "1"),
+        (77, false)
+    );
+    assert_eq!(started(&script, &[], ""), (0, true));
+}

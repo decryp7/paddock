@@ -650,6 +650,34 @@ fn the_launcher_of_a_ci_step_is_the_tool_the_job_pinned() {
     assert_eq!(run(&["ci", "plan"], &[ci, pin(&pinned)]), "cached ran ci plan", "only the launcher");
 }
 
+/// The front of a tool judges an agent's command, not what `./dev` starts for it (`gen check` runs `cargo test`). What `./dev run` starts is the
+/// agent's own.
+#[cfg(unix)]
+#[test]
+fn what_the_tool_starts_counts_as_judged_and_the_command_of_run_does_not() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let (hash, _) = f.both(&[("RUSTC", rustc.clone())]);
+    let home = scratch.path().join("home");
+    write_tool(
+        &home.join("bin").join(&hash).join("paddock-dev-test-host"),
+        &StandIn::new(Path::new(""), "cached")
+            .answers(Actions::new().stdout_with("judged:{env:DEVKIT_RULES_JUDGED}"))
+            .when_args(&["--version"], Actions::new().stdout("0"))
+            .when_args(&["self"], Actions::new().stdout(&format!("embedded {hash}"))),
+    );
+    for (args, said) in [
+        (["gen", "check"], "judged:1"),
+        (["run", "--"], "judged:"),
+        (["throttle", "--"], "judged:"),
+    ] {
+        let env = [("RUSTC", rustc.clone())];
+        let (code, out, err) = run_wrapper_args(&f, &home, &args, &env, |c| building(c, shim_cargo()));
+        assert_eq!((code, out.trim()), (0, said), "{err}");
+    }
+}
+
 /// A git hook runs its commands with `GIT_DIR` set (and a worktree's hooks may set `GIT_WORK_TREE`): the wrapper finds the repository
 /// from where it is, never from what it inherited, or it hashes another repository's inputs (or none) and builds the wrong tool.
 #[cfg(unix)]

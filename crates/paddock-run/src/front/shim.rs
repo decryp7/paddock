@@ -7,6 +7,7 @@
 use crate::boot::{self, env_get};
 use crate::clock::SystemClock;
 use crate::exit;
+use crate::front::judge;
 use crate::front::project;
 use crate::front::record::{Beside, Ended, Typed};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
@@ -26,7 +27,24 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// The tools that have a shim. Adding one is adding its name here (open/closed).
-pub const FRONTED: &[&str] = &["cargo", "npm", "npx", "node", "git", "playwright", "ng"];
+pub const FRONTED: &[&str] = &[
+    "cargo",
+    "npm",
+    "npx",
+    "node",
+    "git",
+    "playwright",
+    "ng",
+    RUSTUP,
+];
+
+/// Its front only asks the command rules: a toolchain manager is no work to keep a record of.
+const RUSTUP: &str = "rustup";
+
+/// Whether a call of `tool` is put on record where the machine records.
+pub fn records(tool: &str) -> bool {
+    tool != RUSTUP
+}
 
 /// The one argument with which an install starts a new copy under a tool's name, to see that it starts. An argument and not a
 /// variable: a variable that stayed in an environment would turn every tool into nothing.
@@ -100,14 +118,25 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
         return exit::NOT_FOUND;
     };
     let cwd = std::env::current_dir().unwrap_or_default();
+    // Before the switches below: they are about the record.
+    let judged = judge::judge(tool, args, &cwd, &env_get);
+    match judged {
+        Ok(None) => {}
+        Ok(Some(denial)) => {
+            eprintln!("{}", judge::refusal(tool, &denial));
+            let folder = cwd.display().to_string();
+            let what = [("Rule", &*denial.rule), ("Tool", tool), ("Folder", &folder)];
+            note("a command rule refused a typed command", &what);
+            return exit::NOT_ALLOWED;
+        }
+        Err(why) => note("no command rule judged a typed command", &[("Error", &why)]),
+    }
     let mut real = real_command(&real, argv0, args, &own);
-    // A rule that refuses a command (part 6b) is asked here, before anything starts. A refusal is an answer and ends the front with its own
-    // code and a next step. A rule that cannot be asked is a fault of ours like one of the record, and lets the command run.
     let plan = plan(
         project::opted_out(&cwd, &|p| p.exists()),
         off(&env_get),
         part_of(&env_get).is_some(),
-        boot::records(&env_get),
+        records(tool) && boot::records(&env_get),
     );
     if plan == Plan::Straight {
         return straight(real);
@@ -206,6 +235,16 @@ fn record_of(
         // Nobody sends an end when the front itself fails; then there is none to write.
         typed.end(&ended.recv().map_err(|_| "the front has stopped")?)
     }
+}
+
+/// Keeps in the troubleshooting log what the command rules did.
+fn note(text: &'static str, fields: &[(&str, &str)]) {
+    let h = session_of(&boot::run_id(&env_get, &SystemClock, std::process::id()));
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(name, value)| (*name, Field::from(h.own(value))))
+        .collect();
+    h.log.warn("run.rules", text, &fields);
 }
 
 /// Keeps in the troubleshooting log that a typed command is not on record, or not whole, so that a view can say so.

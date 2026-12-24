@@ -506,6 +506,16 @@ struct Lexer {
     nest: usize,
 }
 
+impl From<String> for Word {
+    /// A word that is what it says.
+    fn from(text: String) -> Word {
+        Word {
+            text,
+            ..Word::default()
+        }
+    }
+}
+
 impl Word {
     /// Adds `text` that the shell replaces by what `fill` says.
     fn hole(&mut self, text: &str, fill: Fill) {

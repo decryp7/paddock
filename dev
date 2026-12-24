@@ -22,6 +22,10 @@ unset PADDOCK_DEV_RESTARTED
 # folder the hook runs in, or name another repository. The repository is the one this folder is in, for the wrapper and the tool.
 unset GIT_DIR GIT_WORK_TREE
 
+# The command rules judge what an agent types, not what this tool starts for it (crates/paddock-run/src/front/judge.rs). `run` starts the
+# caller's own command: that one is judged.
+case ${1:-} in run | throttle | heavy) ;; *) export DEVKIT_RULES_JUDGED=1 ;; esac
+
 # A CI job pins its tool once (PADDOCK_DEV, job-isolation). The launcher of a step (`ci step`, `ci run`) is that one: finding it anew for each
 # command took 2.5 to 6 s on Windows (CI run 11805). Only the launcher: any other command still gets the tool of the sources as they are now.
 if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${PADDOCK_DEV:-}" ] && [ -x "$PADDOCK_DEV" ]; then

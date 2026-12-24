@@ -4,6 +4,8 @@
 /// 64 and 78 mean `run` itself refused, 126/127 the command could not start, 128+n a signal; everything else is
 /// the command's own code, passed through. The log and the failure line say which.
 pub const USAGE: i32 = 64;
+/// A command rule refused it for a coding agent, before anything ran.
+pub const NOT_ALLOWED: i32 = 77;
 /// Refused before anything ran (the home guard).
 pub const REFUSED: i32 = 78;
 /// The command ran longer than `--run-max` and was ended.

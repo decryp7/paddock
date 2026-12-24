@@ -44,7 +44,7 @@ impl Coverage {
             bare: Vec::new(),
             gaps: gaps(cfg, days),
         };
-        for tool in FRONTED {
+        for tool in FRONTED.iter().filter(|t| super::shim::records(t)) {
             let first = std::env::split_paths(path).find(|dir| tool_in(dir, tool).is_some());
             match first {
                 Some(dir) if dir.join(settings::FILE).is_file() => out.fronted.push((*tool).into()),

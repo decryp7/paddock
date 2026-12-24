@@ -76,6 +76,99 @@ fn git_gets_a_front_only_by_its_name() {
     assert!(git.exists());
 }
 
+/// The rules of the folder a command is typed in, as a repository has them in force.
+fn rules_in(f: &Front, copy: &str) -> PathBuf {
+    let dir = f.w.path("proj");
+    std::fs::create_dir_all(dir.join(".git/devkit")).unwrap();
+    std::fs::write(dir.join(".git/devkit/agent-commands.toml"), copy).unwrap();
+    dir
+}
+
+const RULES: &str = "# In force. Written from commit abc of x\n[[rule]]\nid='no-plain-cargo-test'\nkind='built-in'\ninstead='Use the runner.'\n";
+const AGENT: (&str, &str) = ("CLAUDE_CODE_CHILD_SESSION", "1");
+
+/// Exit code and standard error of `cargo args` in `dir` with `env`.
+fn typed(f: &Front, dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String) {
+    let mut c = f.command(args);
+    c.current_dir(dir)
+        .env("DEVKIT_RECORD", "0")
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let out = c.output().unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The troubleshooting log of the world.
+fn own_log(f: &Front) -> String {
+    let files = std::fs::read_dir(f.w.root().join("logs")).unwrap();
+    let text =
+        |file: std::io::Result<std::fs::DirEntry>| std::fs::read_to_string(file.unwrap().path());
+    files.map(|file| text(file).unwrap()).collect()
+}
+
+#[test]
+fn an_agent_is_refused_before_the_real_tool_starts_and_a_person_is_not() {
+    let f = front(Some(Actions::new().exit(7)));
+    let dir = rules_in(&f, RULES);
+    for more in [
+        &[][..],
+        &[("DEVKIT_FRONT", "off")],
+        &[("DEVKIT_RECORD", "1")],
+    ] {
+        let (code, err) = typed(&f, &dir, &["test"], &[&[AGENT], more].concat());
+        assert_eq!(code, 77, "{err}");
+        assert!(
+            err.contains("`no-plain-cargo-test`") && err.contains("Use the runner."),
+            "{err}"
+        );
+        assert!(
+            err.contains("`cargo` did not start") && err.contains("normal terminal"),
+            "{err}"
+        );
+    }
+    assert!(f.real.as_ref().unwrap().calls().unwrap().is_empty());
+    let log = own_log(&f);
+    assert!(
+        log.contains("no-plain-cargo-test") && log.contains("run.rules"),
+        "{log}"
+    );
+
+    let judged = ("DEVKIT_RULES_JUDGED", "1");
+    assert_eq!(typed(&f, &dir, &["test"], &[]).0, 7, "a person");
+    assert_eq!(
+        typed(&f, &dir, &["test"], &[AGENT, judged]).0,
+        7,
+        "judged before"
+    );
+    assert_eq!(
+        typed(&f, &dir, &["build"], &[AGENT]).0,
+        7,
+        "nothing forbids it"
+    );
+    let elsewhere = f.w.path("shims");
+    assert_eq!(
+        typed(&f, &elsewhere, &["test"], &[AGENT]).0,
+        7,
+        "no repository"
+    );
+    assert_eq!(f.real.unwrap().calls().unwrap().len(), 4);
+}
+
+/// The hook of an agent refuses here; the front lets a command run that it cannot judge, and says so in the log.
+#[test]
+fn rules_that_cannot_be_read_stop_no_typed_command() {
+    let f = front(Some(Actions::new().exit(7)));
+    let dir = rules_in(&f, "damaged");
+    assert_eq!(typed(&f, &dir, &["test"], &[AGENT]), (7, String::new()));
+    let log = own_log(&f);
+    assert!(log.contains("no command rule judged"), "{log}");
+}
+
 /// The names and the rules are two things: what cannot be done for one is done for the other, and the exit code tells.
 #[test]
 fn rules_that_cannot_be_put_in_force_leave_the_names_there_and_say_why() {
