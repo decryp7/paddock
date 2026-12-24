@@ -1120,7 +1120,11 @@ impl Step<'_> {
                 let tier = s3_tier_of(&plain);
                 (plain, "20G".to_string(), tier)
             };
-            if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
+            if release_run(&CtxVars(&self.ctx)).is_some() {
+                // ADR 0085: a release or tag run reads and writes nothing kept that a branch job can write: no lane, no cargo downloads
+                // linked from the mount, a folder of the job (what the shell step did, review of 90480eafdc P1-1).
+                own(self, "a release or tag build keeps no compile cache a branch job can write (ADR 0085)")
+            } else if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
                 match self.lane(&mount) {
                     Ok(lane) => {
                         self.keep_cargo_downloads(&mount, &lane);

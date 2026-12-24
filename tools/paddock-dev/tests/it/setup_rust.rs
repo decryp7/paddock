@@ -357,6 +357,40 @@ fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_p
     assert!(!rs.env.contains("SCCACHE_BASEDIRS"), "{}", rs.env);
 }
 
+/// ADR 0085: a tag run reads nothing kept that a branch job can write. On Linux with the kept mount present a branch job takes a lane and
+/// links cargo's downloads there; a release run keeps its compile cache in a folder of the job and writes nothing to the mount (the
+/// shell step did this; the guard was lost when the shell went, 670, review of 90480eafdc P1-1).
+#[test]
+fn a_tag_run_on_linux_keeps_its_cache_in_the_job_and_never_touches_the_mount() {
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let mount_text = mount.display().to_string();
+    for tag in [
+        &[("GITHUB_REF", "refs/tags/dyno-v1.3.0")][..],
+        &[("PADDOCK_TAG_REHEARSAL", "1")][..],
+        &[("PADDOCK_DEV_DOWNLOAD", "0")][..],
+    ] {
+        let mut env = vec![("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", mount_text.as_str()), ("PADDOCK_CI_SLOT", "s1")];
+        env.extend_from_slice(tag);
+        let rs = same(&r, &LOCAL, &env);
+        assert_eq!(rs.code, 0, "{tag:?}: {}", rs.out);
+        let dir = rs.env.lines().find_map(|l| l.strip_prefix("SCCACHE_DIR=")).unwrap_or("");
+        assert!(
+            dir.contains("/temp/sccache") && !dir.starts_with(&mount_text),
+            "{tag:?}: the cache is the job's own folder, not the mount: {}",
+            rs.env
+        );
+        assert!(!rs.env.contains("PADDOCK_CI_LANE"), "{tag:?}: no lane is taken: {}", rs.env);
+        assert!(
+            std::fs::read_dir(&mount).unwrap().next().is_none(),
+            "{tag:?}: nothing is written to the mount: {:?}",
+            std::fs::read_dir(&mount).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>()
+        );
+        assert!(!rs.env.contains(&format!("{mount_text}/cargo")), "{tag:?}: cargo's downloads are not linked to the mount: {}", rs.env);
+    }
+}
+
 #[test]
 fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
     let r = Runner::new(Some(Fail::Never));
