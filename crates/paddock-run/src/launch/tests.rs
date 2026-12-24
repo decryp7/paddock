@@ -1667,6 +1667,16 @@ const PRINTS: &str = "LAUNCH_TEST_PRINTS";
 /// Runs a step that prints `prints` and is still from then on, judged by `judge`, until its log holds `until` (`None`: nobody lets it go
 /// on). Its log, how it ended and the end in its record.
 fn still_step(prints: &str, judge: Option<Limits>, until: Option<&str>) -> (String, Ended, End) {
+    still_step_with(prints, judge, until, |_| {})
+}
+
+/// [`still_step`] with a step changed by `change`.
+fn still_step_with(
+    prints: &str,
+    judge: Option<Limits>,
+    until: Option<&str>,
+    change: impl FnOnce(&mut Step),
+) -> (String, Ended, End) {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1675,10 +1685,11 @@ fn still_step(prints: &str, judge: Option<Limits>, until: Option<&str>) -> (Stri
     command
         .env(LETS_GO, test.local_addr().unwrap().to_string())
         .env(PRINTS, prints);
-    let step = Step {
+    let mut step = Step {
         target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
         ..Step::new(command, "cc", title("build"), Work::Test)
     };
+    change(&mut step);
     let record = Record {
         folder: dir.path().into(),
         trace: Id::new("one").unwrap(),
@@ -1986,6 +1997,13 @@ fn a_finding_ends_the_step_only_where_the_settings_say_so() {
         (Outcome::EndedByJudge, Ok(Judged::Silence))
     );
     assert_eq!(said.matches("the step is ended").count(), 1, "{said}");
+
+    // At a terminal a person sees it, and it may wait for one.
+    let (said, ended, end) = still_step_with("at work\n", Some(limits), Some("stuck?"), |s| {
+        s.at_terminal = true
+    });
+    assert_eq!((ended.by, end.outcome), (By::Itself, Outcome::Ok), "{said}");
+    assert!(said.contains("the judge only reports"), "{said}");
 
     let lock = "    Blocking waiting for file lock on build directory\n";
     let line = "waiting for a lock of cargo";
