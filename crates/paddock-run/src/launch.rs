@@ -40,7 +40,7 @@ use crate::programs::{
     Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
 };
 use local::Local;
-pub use local::{LocalCommand, LocalFacts, local_file_of, read_local};
+pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};

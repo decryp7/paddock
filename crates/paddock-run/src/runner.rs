@@ -610,7 +610,7 @@ fn run_into(
 /// The longest command line in the log.
 pub const MAX_CMD: usize = 500;
 /// The longest masked command line in a record that stays on this machine (decision 1677 of 2026-12-23).
-const LOCAL_CMD: usize = 1000;
+pub(crate) const LOCAL_CMD: usize = 1000;
 /// How often the machine's state is written into such a record.
 const SAMPLE: Duration = Duration::from_secs(5);
 
