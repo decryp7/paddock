@@ -9,7 +9,7 @@ use paddock_proc::helper::use_register;
 use paddock_proc::{OsSource, ProcessId, command, kill_tree, tree_progress_from};
 use paddock_testkit::stand_in::Spawn;
 use paddock_testkit::wait::{wait_for, wait_until};
-use paddock_testkit::{Scratch, StandIn};
+use paddock_testkit::{Actions, Scratch, StandIn};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::Duration;
@@ -55,12 +55,24 @@ struct Group {
 }
 
 fn group(leader_sleeps: bool) -> Group {
+    group_with(leader_sleeps, false)
+}
+
+/// A group of a leader and a helper; the helper stand-in stops itself first when `helper_stops`.
+fn group_with(leader_sleeps: bool, helper_stops: bool) -> Group {
     let scratch = Scratch::new();
     let bin = scratch.work().join("bin");
     std::fs::create_dir_all(&bin).expect("the stand-in folder");
     let pid_file = scratch.work().join("helper.pid");
     // The helper is a stand-in named `sccache` and started with no arguments: the register's cache server.
-    install(&bin, "sccache", None, true);
+    if helper_stops {
+        StandIn::new(&bin, "sccache")
+            .answers(Actions::new().stops_itself().sleeps(LIFE))
+            .install()
+            .expect("the stopping helper stand-in installs");
+    } else {
+        install(&bin, "sccache", None, true);
+    }
     let leader_path = install(
         &bin,
         "leader",
@@ -588,20 +600,14 @@ fn terminating_a_found_helper_says_spared_and_ends_nothing() {
 }
 
 /// B: a registered helper that is found stopped (our own death between two signals of an ending left it so) runs again at the next
-/// ending of its group. The stand-in is stopped by hand.
+/// ending of its group. The stand-in stops itself.
 #[cfg(unix)]
 #[test]
 fn a_helper_found_stopped_runs_again_when_its_group_is_ended() {
-    let mut g = group(false);
+    let mut g = group_with(false, true);
     wait_until("the leader has exited", || {
         g.leader.try_wait().expect("the leader is ours").is_some()
     });
-    // The stand-in of this test only, by its pid just read from the group this test started.
-    let stopped = paddock_proc::command("kill")
-        .arg("-STOP")
-        .arg(g.helper.pid().to_string())
-        .status();
-    assert!(stopped.is_ok_and(|s| s.success()));
     assert!(paddock_proc::statewait::wait_state(
         g.helper,
         paddock_testkit::wait::HANG_GUARD,

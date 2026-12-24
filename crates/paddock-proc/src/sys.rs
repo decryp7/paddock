@@ -95,23 +95,6 @@ mod unix {
         sent
     }
 
-    /// The group signal, as one `killpg`, for the measurement of the ways to end a group (`helper::group_measure`).
-    #[cfg(test)]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a measurement of the ways to end a group: the group is one the measurement started itself, with stand-ins only"
-    )]
-    pub(crate) fn signal_group_raw(pgid: u32, signal: i32) -> bool {
-        // SAFETY: killpg takes two integers; the group is one this measurement started.
-        unsafe { libc::killpg(libc::pid_t::try_from(pgid).unwrap_or(0), signal) == 0 }
-    }
-
-    /// The current way ([`signal_all_but_helpers`]) with the signal KILL, for the measurement.
-    #[cfg(test)]
-    pub(crate) fn end_in_passes_for_measure(pgid: u32) {
-        signal_all_but_helpers(pgid, SIGKILL);
-    }
-
     /// The members of the group `pgid` that run (zombies left out), each with its identity.
     pub(crate) fn group_members_now(pgid: u32) -> Option<Vec<crate::ProcessId>> {
         Some(

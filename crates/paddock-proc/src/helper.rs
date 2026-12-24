@@ -359,7 +359,5 @@ pub fn without_helpers(ids: Vec<ProcessId>) -> Vec<ProcessId> {
         .collect()
 }
 
-#[cfg(all(test, unix))]
-mod group_measure;
 #[cfg(test)]
 mod tests;
