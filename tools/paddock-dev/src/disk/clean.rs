@@ -1,18 +1,19 @@
-//! `disk clean`: removes folders that are merged or stale-pushed and not live, and nothing else.
+//! `disk clean`: takes away folders that are merged or stale-pushed and not live, and nothing else. What cargo and npm make again is
+//! deleted; the rest is set aside for a week ([`super::aside`]).
 //!
-//! Dry run is the default; only `--apply` removes. The state is worked out again right before each removal, never taken from
-//! the index. Worktrees go through `git worktree remove` (no force: git itself refuses a locked or modified one); other
-//! folders are removed only when they carry an owner record and lie under a configured root. Orphans, unsaved and live folders,
+//! Dry run is the default; only `--apply` changes something. The state is worked out again right before each removal, never taken from
+//! the index. Folders go only when they carry an owner record and lie under a configured root. Orphans, unsaved and live folders,
 //! CI slot folders, user folders, runners, sccache, VMs and Docker (none of which carry a record) are never touched. The one exception is
 //! an orphan build output (user decision 168): [`super::orphan`].
 
+use super::aside;
 use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use super::measure::folder_size;
 use super::record::{self, Kind};
 use super::scan::{Found, Sizes, discover, scan};
 use super::state::{Context, State, inspect};
-use crate::safe_remove;
+use crate::safe_remove::{self, Fate};
 use crate::worktree::inventory;
 use clap::Args;
 use paddock_ci_config::settings::PADDOCK_DF;
@@ -57,36 +58,24 @@ pub fn refusal(f: &Found, state: State) -> Option<String> {
 /// Releases the locked worktrees of every repository the records name whose owner is gone and whose work is pushed
 /// ([`crate::worktree::inventory::release_expired`]); one call per repository, never per worktree. Returns the JSON of what was
 /// removed or kept and the report text. A repository that cannot be read is said, never fatal.
-fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
-    let mut repos: Vec<String> = discover(s)
-        .found
-        .into_iter()
-        .filter_map(|f| f.record)
-        .filter(|r| r.kind == Kind::Worktree && !r.repo.is_empty())
-        .map(|r| r.repo)
-        .collect();
-    repos.sort();
-    repos.dedup();
+fn release_expired_locks(found: &[Found], apply: bool, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
     let (mut data, mut text) = (Vec::new(), String::new());
-    for common in repos {
+    for common in aside::repositories(found) {
         // per-item: one release pass per repository, which lists its worktrees once (a handful of repositories, never one per folder)
         let repo = match crate::worktree::git::Repo::discover(Path::new(&common)) {
             Ok(r) => r,
             Err(e) => {
                 text.push_str(&format!(
-                    "lock release: {common} cannot be read ({e}). Next step: mount its disk; when the repository is gone for good, each folder \
-                     below that names it says what to do\n"
+                    "lock release: {common} cannot be read ({e}). Next step: mount its disk; when the repository is gone for good, look \
+                     whether its worktrees hold something you need, then delete them\n"
                 ));
                 continue;
             }
         };
         match inventory::release_expired(&repo, crate::worktree::REMOTE_MAIN, !apply) {
             Ok(r) => {
-                for line in r
-                    .text
-                    .lines()
-                    .filter(|l| ["removed ", "would remove ", "failed "].iter().any(|w| l.starts_with(w)))
-                {
+                let said = ["set aside ", "would set aside "];
+                for line in r.text.lines().filter(|l| said.iter().any(|w| l.starts_with(w))) {
                     note(&format!("disk clean: {line}"));
                 }
                 text.push_str(&r.text);
@@ -132,39 +121,6 @@ fn phase(name: &str, since: &mut Instant, note: &mut dyn FnMut(&str)) {
     *since = Instant::now();
 }
 
-/// Why nothing may go by its age now: the clock may have jumped ahead ([`super::self_clean::clock_jump`]). An `apply` notes when that
-/// was first seen.
-fn clock_refusal(index: &Path, apply: bool) -> Option<CliError> {
-    use super::self_clean::{JUMP_SECS, KEY_JUMP, clock_jump, read_stamps};
-    let now = crate::worktree::note::now_secs();
-    let stamps = match read_stamps(index) {
-        Ok(s) => s,
-        Err(why) => {
-            return Some(
-                CliError::refused(format!(
-                    "When the last clean ran is not known ({why}), so a clock that jumped ahead would not be seen."
-                ))
-                .with_hint("Next step: run `./dev disk scan`, which sets a damaged index aside, then the clean again."),
-            );
-        }
-    };
-    let days = clock_jump(now, stamps.done, stamps.jump)?;
-    let mut hint =
-        "Next step: check the date of this machine. When it is right, run the clean again tomorrow: it goes ahead then.".to_string();
-    if apply && stamps.jump.is_none_or(|t| t > now || now - t > JUMP_SECS) {
-        let noted = Index::open(index).and_then(|i| i.set_meta(KEY_JUMP, now));
-        if let Err(why) = noted {
-            hint.push_str(&format!(" (This could not be noted in the index: {why}.)"));
-        }
-    }
-    Some(
-        CliError::refused(format!(
-            "The clock says that the last clean was {days} days ago. If it jumped ahead, everything looks old, so nothing is removed."
-        ))
-        .with_hint(hint),
-    )
-}
-
 fn context_of(s: &Settings, processes: &safe_remove::ProcessFolders) -> Context {
     Context {
         now: crate::worktree::note::now_secs(),
@@ -188,48 +144,41 @@ pub fn run_probed(
     let seen = (probes.processes)();
     let open_seen: OnceCell<super::idle::OpenPaths> = OnceCell::new();
     let opened = || open_seen.get_or_init(|| (probes.open)()).clone();
-    if a.apply && seen.is_err() {
+    // On Windows it never can be read, and the rename asks instead ([`safe_remove::in_use`]).
+    if a.apply && seen.is_err() && !cfg!(windows) {
         return Err(
-            CliError::refused("The processes' current folders cannot be read here, so whether a folder is in use is not known.").with_hint(
-                "Run `./dev disk clean --apply` on a machine where they can be read (Linux, macOS); `--dry-run` works everywhere.",
-            ),
+            CliError::refused("The processes' current folders cannot be read here, so whether a folder is in use is not known.")
+                .with_hint("Run `./dev disk clean --apply` where they can be read; `--dry-run` works everywhere."),
         );
     }
     let mut text = String::new();
-    if let Some(e) = clock_refusal(&index_path, a.apply) {
-        if a.apply {
-            return Err(e);
-        }
-        let line = format!("::warning::disk clean: {} {}", e.message, e.hint);
-        note(&line);
-        text.push_str(&format!("{line}\n"));
-    }
     let mut cached = Index::open_read_only(&index_path)
         .and_then(|i| i.latest_sizes())
         .unwrap_or_default();
-    let (mut removed, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut total = 0u64;
+    let (mut removed, mut kept) = (Vec::new(), Vec::new());
+    let (mut total, mut waiting) = (0u64, 0u64);
     note(&format!(
         "disk clean: {} (state is worked out fresh; {} thread(s))",
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
         s.jobs
     ));
+    let mut since = Instant::now();
+    // What had its week goes first: it frees the most.
+    let homes = aside::homes(&a.common, &s, env, &discover(&s).found);
+    let week = aside::tidy(&homes, &aside::seen_with(seen.clone(), &opened), a.apply, note);
+    text.push_str(&week.text);
+    phase("set aside", &mut since, note);
     // User decision 380: the locks whose owner is proven gone are released first (the same checks as `./dev worktree clean`), so the
     // worktrees they held are folders this pass can judge.
-    let mut since = Instant::now();
-    let (released, released_text) = release_expired_locks(&s, a.apply, note);
+    let (released, released_text) = release_expired_locks(&discover(&s).found, a.apply, note);
     text.push_str(&released_text);
     phase("release locks", &mut since, note);
-    // What that pass left part way counts with the rest.
-    let earlier = released.as_array().into_iter().flatten();
-    failed.extend(earlier.flat_map(|r| r["failed"].as_array().cloned().unwrap_or_default()));
     let super::scan::Listing { found, unread } = discover(&s);
     for (p, why) in &unread {
         let line = format!("not read: {} ({why})", p.display());
         note(&format!("disk clean: {line}"));
         text.push_str(&format!("{line}\n"));
     }
-    let mut lists = Listed::default();
     // The worktrees this pass removes (or would): their build output goes with them and is not listed twice.
     let (worktrees, folders) = with_released(&released);
     let mut gone: Vec<PathBuf> = worktrees.iter().map(PathBuf::from).collect();
@@ -242,157 +191,101 @@ pub fn run_probed(
         // The clock is read for every folder; what may go is looked at again, afresh, right before its removal.
         let ctx = context_of(&s, &seen);
         let state = inspect(&f.path, f.record.as_ref(), &ctx).state;
-        // An orphan build output (no owner record, cargo or node markers, idle seven days, open in no process): user decision 168.
-        if f.record.is_none() && f.record_error.is_none() {
-            if super::orphan::ours(&f.path, &s.roots, None).is_err() {
-                if let Some(why) = interrupted(&f.path) {
-                    refused(&listed, &why.into(), note, &mut text, &mut kept, &mut failed);
-                }
-                continue;
-            }
-            let p = f.path.display().to_string();
-            let kind = safe_remove::Kind::Orphan { worktree: None };
-            let seen_now = safe_remove::Seen {
-                open: &opened,
-                ..safe_remove::Seen::with(seen.clone())
-            };
-            // Ours but not to go now: said, with the reason, like every folder that is kept.
-            if let Err(why) = safe_remove::check_kind(&kind, &f.path, &s.roots, &seen_now) {
-                refused(&p, &why.into(), note, &mut text, &mut kept, &mut failed);
-                continue;
-            }
-            let bytes = cached
-                .remove(&p)
-                .map(|r| r.bytes)
-                .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-            if !a.apply {
-                text.push_str(&format!("would remove {p} ({}, orphan build output, idle 7+ days)\n", gib(bytes)));
-                removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": "", "dry_run": true}));
-                total += bytes;
-                continue;
-            }
-            before_remove(&f.path);
-            // Again, right before acting: processes, open files and the clock afresh.
-            let fresh = safe_remove::Seen {
-                open: probes.open,
-                ..safe_remove::Seen::with((probes.processes)())
-            };
-            match safe_remove::remove_kind(&kind, &f.path, &s.roots, &fresh) {
-                Ok(_) => {
-                    note(&format!(
-                        "disk clean: removed {p} ({}, orphan build output, idle 7+ days)",
-                        gib(bytes)
-                    ));
-                    text.push_str(&format!("removed {p} ({}, orphan build output, idle 7+ days)\n", gib(bytes)));
-                    removed.push(json!({"path": p, "bytes": bytes, "state": "orphan", "kind": "orphan-build", "owner": ""}));
-                    total += bytes;
-                }
-                Err(why) => refused(&p, &why, note, &mut text, &mut kept, &mut failed),
-            }
+        // An orphan build output (no owner record, made again by cargo or npm, idle seven days, open in no process): user decision 168.
+        let orphan = f.record.is_none() && f.record_error.is_none();
+        if orphan && super::orphan::ours(&f.path, &s.roots, None).is_err() {
             continue;
         }
         if let Some(e) = &f.record_error {
-            let why = format!("its owner record is unreadable ({e})");
-            refused(&f.path.display().to_string(), &why.into(), note, &mut text, &mut kept, &mut failed);
+            refused(
+                &listed,
+                &format!("its owner record is unreadable ({e})"),
+                note,
+                &mut text,
+                &mut kept,
+            );
             continue;
         }
-        if let Some(why) = refusal(f, state) {
-            // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line, and a worktree's
-            // record on a folder that is none: nothing else would name it again.
-            let named = |r: &record::Record| {
-                let lost = r.kind == Kind::Worktree && inventory::is_lost(&f.path);
-                lists
-                    .no_worktree(&f.path, r)
-                    .or_else(|| serves_unknown(r))
-                    .or_else(|| lost.then(|| inventory::LOST.to_string()))
-                    .or_else(|| interrupted(&f.path))
-            };
-            if let Some(why) = f.record.as_ref().and_then(named) {
-                refused(&f.path.display().to_string(), &why.into(), note, &mut text, &mut kept, &mut failed);
-                continue;
-            }
-            if state.reclaimable() {
-                kept.push(json!({"path": f.path.display().to_string(), "reason": why}));
-                text.push_str(&format!("keep {} ({why})\n", f.path.display()));
+        if let Some(why) = refusal(f, state).filter(|_| !orphan) {
+            // Orphans and non-reclaimable states are the bulk: only the reclaimable-but-refused ones are worth a line, and what nothing
+            // else would name.
+            let lost = |r: &record::Record| (r.kind == Kind::Worktree && inventory::is_lost(&f.path)).then(|| inventory::LOST.to_string());
+            let named = f.record.as_ref().and_then(|r| serves_unknown(r).or_else(|| lost(r)));
+            if let Some(why) = named.or_else(|| state.reclaimable().then_some(why)) {
+                refused(&listed, &why, note, &mut text, &mut kept);
             }
             continue;
         }
-        let p = f.path.display().to_string();
-        let (kind, owner) = f.record.as_ref().map_or(("", String::new()), |r| (r.kind.word(), r.owner.clone()));
+        let (removal, word, owner) = match &f.record {
+            None => (safe_remove::Kind::Orphan { worktree: None }, "orphan-build", String::new()),
+            Some(r) => (safe_remove::Kind::Recorded, r.kind.word(), r.owner.clone()),
+        };
+        // The size is read before the folder goes.
+        let mut size = || {
+            let known = cached.remove(&listed).map(|r| r.bytes);
+            known.unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes)
+        };
         let result = if a.apply {
             before_remove(&f.path);
-            // Again, right before acting: state, processes and the clock afresh, then the shared check inside `remove_with`.
+            // Again, right before acting: state, processes, open files and the clock afresh, then the one removal's own questions.
             let fresh = (probes.processes)();
-            let ctx = context_of(&s, &fresh);
-            let again = inspect(&f.path, record::read(&f.path).ok().flatten().as_ref(), &ctx).state;
-            if again.reclaimable() {
-                // The size is read before the folder goes.
-                let bytes = cached
-                    .remove(&p)
-                    .map(|r| r.bytes)
-                    .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-                safe_remove::remove_with(&f.path, &s.roots, fresh).map(|_| bytes)
+            let again = inspect(&f.path, record::read(&f.path).ok().flatten().as_ref(), &context_of(&s, &fresh)).state;
+            if orphan || again.reclaimable() {
+                let bytes = size();
+                safe_remove::remove_kind(&removal, &f.path, &s.roots, &aside::seen_with(fresh, probes.open))
+                    .map(|r| (bytes, r.fate, r.id.clone()))
             } else {
-                Err(format!("it became {} while cleaning", again.word()).into())
+                Err(format!("it became {} while cleaning", again.word()))
             }
         } else {
-            let bytes = cached
-                .remove(&p)
-                .map(|r| r.bytes)
-                .unwrap_or_else(|| folder_size(&f.path, s.folder_timeout).bytes);
-            safe_remove::check_with(&f.path, &s.roots, seen.clone())
-                .map(|_| bytes)
-                .map_err(safe_remove::Refusal::from)
+            safe_remove::check_kind(&removal, &f.path, &s.roots, &aside::seen_with(seen.clone(), &opened)).map(|fate| (size(), fate, None))
         };
-        if result.is_ok() {
-            gone.push(f.path.clone());
-        }
-        match result {
-            Ok(bytes) if !a.apply => {
-                text.push_str(&format!(
-                    "would remove {p} ({}, {kind}, {}, owner {owner})\n",
-                    gib(bytes),
-                    state.word()
-                ));
-                removed.push(json!({"path": p, "bytes": bytes, "state": state.word(), "kind": kind, "owner": owner, "dry_run": true}));
-                total += bytes;
+        let (bytes, fate, id) = match result {
+            Ok(r) => r,
+            Err(why) => {
+                refused(&listed, &why, note, &mut text, &mut kept);
+                continue;
             }
-            Ok(bytes) => {
-                note(&format!(
-                    "disk clean: removed {p} ({}, {kind}, {}, owner {owner})",
-                    gib(bytes),
-                    state.word()
-                ));
-                text.push_str(&format!("removed {p} ({}, {kind}, {}, owner {owner})\n", gib(bytes), state.word()));
-                removed.push(json!({"path": p, "bytes": bytes, "state": state.word(), "kind": kind, "owner": owner}));
-                total += bytes;
-            }
-            Err(why) => refused(&p, &why, note, &mut text, &mut kept, &mut failed),
+        };
+        gone.push(f.path.clone());
+        let line = format!(
+            "{} {listed} ({}, {word}, {}{})",
+            verb(fate, a.apply),
+            gib(bytes),
+            state.word(),
+            by(&owner)
+        );
+        if a.apply {
+            note(&format!("disk clean: {line}"));
         }
+        text.push_str(&format!("{line}\n"));
+        removed.push(
+            json!({"path": listed, "bytes": bytes, "state": state.word(), "kind": word, "owner": owner, "dry_run": !a.apply,
+                            "fate": fate.word(), "aside": id}),
+        );
+        *match fate {
+            Fate::Deleted => &mut total,
+            Fate::SetAside => &mut waiting,
+        } += bytes;
     }
     phase("folders", &mut since, note);
     let idle = idle_build_output(a.apply, &s, &found, &gone, &mut cached, &seen, &opened, probes, before_remove, note);
     text.push_str(&idle.text);
-    total += idle.bytes;
-    failed.extend(idle.failed.iter().cloned());
+    total += idle.bytes + week.bytes;
+    waiting += idle.waiting;
     phase("idle build output", &mut since, note);
     text.push_str(&format!(
-        "{} {} folder(s), {}\n",
+        "{} {} folder(s): {} free at once, {} set aside for a week\n",
         if a.apply { "Removed" } else { "Would remove" },
         removed.len() + idle.removed.len(),
-        gib(total)
+        gib(total),
+        gib(waiting)
     ));
     if !worktrees.is_empty() {
         text.push_str(&format!(
             "Not in that number: {} worktree(s) and {} folder(s) of theirs, named first above\n",
             worktrees.len(),
             folders.len()
-        ));
-    }
-    if !failed.is_empty() {
-        text.push_str(&format!(
-            "::warning::disk clean: {} folder(s) were partly removed; each line above says what to do\n",
-            failed.len()
         ));
     }
     // ER-24: the disk stays under 70% full. Said after a real clean (a dry run changes nothing), with the next step when it is not.
@@ -456,56 +349,16 @@ pub fn run_probed(
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
     phase("temp folder", &mut since, note);
+    // A person started it and reads this, so what it names has its week from now; the clean that starts by itself has no reader.
+    if a.apply && !a.scheduled {
+        text.push_str(&aside::view(&aside::homes(&a.common, &s, env, &found), false, true).1);
+    }
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "failed": failed, "bytes": total, "temp": temp, "released_locks": released,
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "set_aside_bytes": waiting, "finished": week.finished, "temp": temp, "released_locks": released,
                "not_read": unread.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
                "idle": {"removed": idle.removed, "kept": idle.kept, "bytes": idle.bytes}}),
         text,
     ))
-}
-
-/// The worktrees of the repositories the records name, each repository read once.
-#[derive(Default)]
-struct Listed(std::collections::HashMap<String, Result<Vec<String>, String>>);
-
-impl Listed {
-    /// Why a folder whose record says it is a worktree is none, or may be none: its repository does not list it, as after a removal
-    /// that stopped part way, or cannot be asked. The folder's own `.git` says which repository that is, also when the record names the
-    /// place it had before; the record speaks for a folder without one.
-    fn no_worktree(&mut self, path: &Path, rec: &record::Record) -> Option<String> {
-        use crate::worktree::git::{Repo, key};
-        if rec.kind != Kind::Worktree {
-            return None;
-        }
-        let me = key(path);
-        if self.of(&rec.repo).as_ref().is_ok_and(|l| l.contains(&me)) {
-            return None;
-        }
-        let own = path.join(".git").symlink_metadata().is_ok().then(|| Repo::discover(path));
-        let repo = match own {
-            Some(Ok(r)) => r.common_dir.display().to_string(),
-            _ => rec.repo.clone(),
-        };
-        match self.of(&repo) {
-            Ok(l) if l.contains(&me) => None,
-            Ok(_) => Some(safe_remove::NOT_LISTED.to_string()),
-            Err(why) => Some(format!(
-                "its record says it is a worktree of {repo}, whose worktrees cannot be listed ({why}); mount its disk when that is away; \
-                 when the repository is gone for good, look whether the folder holds something you need, then delete it"
-            )),
-        }
-    }
-
-    /// The worktrees the repository at `repo` lists.
-    fn of(&mut self, repo: &str) -> &Result<Vec<String>, String> {
-        use crate::worktree::git::{Repo, key, worktrees};
-        self.0.entry(repo.to_string()).or_insert_with(|| {
-            // per-item: one list per repository (a handful), never one per folder
-            let repo = Repo::discover(Path::new(repo)).map_err(|e| e.to_string())?;
-            let list = worktrees(&repo).map_err(|e| e.to_string())?;
-            Ok(list.iter().map(|w| key(Path::new(&w.path))).collect())
-        })
-    }
 }
 
 /// Why a folder that serves a worktree stays when that worktree cannot be found and may still be there.
@@ -525,15 +378,6 @@ fn serves_unknown(rec: &record::Record) -> Option<String> {
     }
 }
 
-/// What is left of a worktree whose removal was killed, said when deleted files are all that git finds changed in it.
-fn interrupted(path: &Path) -> Option<String> {
-    if !path.join(".git").is_file() {
-        return None;
-    }
-    let state = crate::worktree::git::WorkState::files(path).ok()?;
-    state.only_deleted().then(|| state.holds()).flatten()
-}
-
 /// The worktrees the first pass removed (or would), and the folders that go with them, by path.
 fn with_released(released: &serde_json::Value) -> (Vec<String>, Vec<String>) {
     let rows = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
@@ -546,22 +390,29 @@ fn with_released(released: &serde_json::Value) -> (Vec<String>, Vec<String>) {
     )
 }
 
-/// A folder that did not go: `kept` when nothing of it was touched, `failed` when the removal stopped part way.
-fn refused(
-    p: &str,
-    why: &safe_remove::Refusal,
-    note: &mut dyn FnMut(&str),
-    text: &mut String,
-    kept: &mut Vec<serde_json::Value>,
-    failed: &mut Vec<serde_json::Value>,
-) {
-    let (done, list) = match why {
-        safe_remove::Refusal::Kept(_) => ("kept", kept),
-        safe_remove::Refusal::Partly(_) => ("failed on", failed),
-    };
-    note(&format!("disk clean: {done} {p} ({why})"));
-    text.push_str(&format!("{} {p} ({why})\n", why.word()));
-    list.push(json!({"path": p, "reason": why.to_string()}));
+/// The verb of a report's line.
+fn verb(fate: Fate, apply: bool) -> &'static str {
+    match (fate, apply) {
+        (Fate::Deleted, true) => "deleted",
+        (Fate::Deleted, false) => "would delete",
+        (Fate::SetAside, true) => "set aside",
+        (Fate::SetAside, false) => "would set aside",
+    }
+}
+
+fn by(owner: &str) -> String {
+    if owner.is_empty() {
+        String::new()
+    } else {
+        format!(", owner {owner}")
+    }
+}
+
+/// A folder that did not go, with the reason.
+fn refused(p: &str, why: &str, note: &mut dyn FnMut(&str), text: &mut String, kept: &mut Vec<serde_json::Value>) {
+    note(&format!("disk clean: kept {p} ({why})"));
+    text.push_str(&format!("keep {p} ({why})\n"));
+    kept.push(json!({"path": p, "reason": why}));
 }
 
 /// What the pass over idle worktrees did.
@@ -569,22 +420,10 @@ fn refused(
 struct IdleOut {
     removed: Vec<serde_json::Value>,
     kept: Vec<serde_json::Value>,
-    failed: Vec<serde_json::Value>,
+    /// What is free at once, and what waits its week.
     bytes: u64,
+    waiting: u64,
     text: String,
-}
-
-impl IdleOut {
-    fn keep(&mut self, path: &Path, why: &safe_remove::Refusal, bytes: u64) {
-        let p = path.display().to_string();
-        let list = match why {
-            safe_remove::Refusal::Kept(_) => &mut self.kept,
-            safe_remove::Refusal::Partly(_) => &mut self.failed,
-        };
-        self.text
-            .push_str(&format!("{} {p} ({}, build output: {why})\n", why.word(), gib(bytes)));
-        list.push(json!({"path": p, "reason": why.to_string(), "bytes": bytes}));
-    }
 }
 
 /// Removes (or names) the build output of idle worktrees ([`super::idle`]).
@@ -621,39 +460,29 @@ fn idle_build_output(
             let result = if apply {
                 before_remove(&worktree);
                 // Again for each output, right before acting: a build or a process that came meanwhile keeps it.
-                let open = || (probes.open)();
-                let fresh = safe_remove::Seen {
-                    open: &open,
-                    ..safe_remove::Seen::with((probes.processes)())
-                };
-                safe_remove::remove_kind(&kind, &path, roots, &fresh).map(|_| ())
+                safe_remove::remove_kind(&kind, &path, roots, &aside::seen_with((probes.processes)(), probes.open)).map(|r| r.fate)
             } else {
-                let seen_now = safe_remove::Seen {
-                    open: opened,
-                    now,
-                    ..safe_remove::Seen::with(seen.clone())
-                };
-                safe_remove::check_kind(&kind, &path, roots, &seen_now)
-                    .map(|_| ())
-                    .map_err(safe_remove::Refusal::from)
+                safe_remove::check_kind(&kind, &path, roots, &aside::seen_with(seen.clone(), opened))
             };
-            if let Err(why) = result {
-                out.keep(&path, &why, bytes);
-                continue;
-            }
+            let fate = match result {
+                Ok(fate) => fate,
+                Err(why) => {
+                    out.text.push_str(&format!("keep {p} ({}, build output: {why})\n", gib(bytes)));
+                    out.kept.push(json!({"path": p, "reason": why, "bytes": bytes}));
+                    continue;
+                }
+            };
+            let line = format!("{} {p} ({}, build output, idle 7+ days)", verb(fate, apply), gib(bytes));
             if apply {
-                note(&format!(
-                    "disk clean: removed {p} ({}, build output of an idle worktree)",
-                    gib(bytes)
-                ));
-                out.text
-                    .push_str(&format!("removed {p} ({}, build output, idle 7+ days)\n", gib(bytes)));
-            } else {
-                out.text
-                    .push_str(&format!("would remove {p} ({}, build output, idle 7+ days)\n", gib(bytes)));
+                note(&format!("disk clean: {line}"));
             }
-            out.bytes += bytes;
-            out.removed.push(json!({"path": p, "bytes": bytes, "dry_run": !apply}));
+            out.text.push_str(&format!("{line}\n"));
+            *match fate {
+                Fate::Deleted => &mut out.bytes,
+                Fate::SetAside => &mut out.waiting,
+            } += bytes;
+            out.removed
+                .push(json!({"path": p, "bytes": bytes, "dry_run": !apply, "fate": fate.word()}));
         }
     }
     out
@@ -725,8 +554,13 @@ mod tests {
     fn the_default_is_a_dry_run_that_removes_nothing_and_names_what_it_would() {
         let (d, a) = setup();
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(r.text.contains("would remove") && r.text.contains("stale-build"), "{}", r.text);
-        assert!(r.text.contains("Would remove 1 folder(s)"), "{}", r.text);
+        assert!(r.text.contains("would set aside") && r.text.contains("stale-build"), "{}", r.text);
+        assert!(
+            r.text
+                .contains("Would remove 1 folder(s): 0.0 GiB free at once, 0.0 GiB set aside for a week"),
+            "{}",
+            r.text
+        );
         for n in ["stale-build", "fresh-build", "stale-slot", "stale-orphan"] {
             assert!(d.path().join("dev-targets").join(n).is_dir(), "{n} must still be there");
         }
@@ -771,41 +605,6 @@ mod tests {
         let r = run(&a, &|_| None, &mut |_| {}).unwrap();
         let line = r.text.lines().find(|l| l.starts_with("lock release: ")).unwrap_or_default();
         assert!(line.contains(&rec.repo) && line.contains("Next step: mount its disk"), "{}", r.text);
-    }
-
-    /// A clock that jumped ahead makes everything old. The last clean's stamp shows it: nothing goes, and a day later the clock is
-    /// believed.
-    #[cfg(not(windows))]
-    #[test]
-    fn a_clock_that_jumped_ahead_removes_nothing() {
-        use super::super::self_clean::{KEY_DONE, KEY_JUMP};
-        let (d, mut a) = setup();
-        let now = crate::worktree::note::now_secs();
-        let index = Index::open(a.common.index.as_ref().unwrap()).unwrap();
-        index.set_meta(KEY_DONE, now - 40 * 86_400).unwrap();
-        let build = d.path().join("dev-targets/stale-build");
-        let dry = run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(dry.text.contains("::warning::") && dry.text.contains("40 days"), "{}", dry.text);
-        assert!(index.meta(KEY_JUMP).unwrap().is_none(), "a dry run writes nothing");
-        a.apply = true;
-        for _ in 0..2 {
-            let e = run(&a, &|_| None, &mut |_| {}).unwrap_err();
-            assert!(
-                e.message.contains("40 days") && e.hint.contains("tomorrow"),
-                "{} {}",
-                e.message,
-                e.hint
-            );
-            assert!(build.is_dir());
-        }
-        // The clock still says so a day after it was first seen: the machine was off that long.
-        index.set_meta(KEY_JUMP, now - 86_400).unwrap();
-        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(!build.exists(), "{}", r.text);
-        // An index that cannot be read is no proof that the clock is right.
-        drop(index);
-        std::fs::write(a.common.index.as_ref().unwrap(), "no database").unwrap();
-        assert!(run(&a, &|_| None, &mut |_| {}).unwrap_err().message.contains("not known"));
     }
 
     /// A root or container that cannot be looked at is said, never taken for an empty one.
@@ -859,7 +658,7 @@ mod tests {
         assert!(
             logged
                 .iter()
-                .any(|l| l.contains("removed") && l.contains("stale-build") && l.contains("GiB")),
+                .any(|l| l.contains("set aside") && l.contains("stale-build") && l.contains("GiB")),
             "{logged:?}"
         );
         assert_eq!(r.data["removed"].as_array().unwrap().len(), 1);
@@ -903,7 +702,7 @@ mod tests {
         dry.apply = false;
         let r = run(&dry, &|_| None, &mut |_| {}).unwrap();
         assert!(
-            r.text.lines().any(|l| l.starts_with("would remove") && l.contains("old-target")),
+            r.text.lines().any(|l| l.starts_with("would delete") && l.contains("old-target")),
             "{}",
             r.text
         );
@@ -970,7 +769,7 @@ mod tests {
             let named = format!("{} ", p.display());
             r.text.lines().find(|l| l.contains(&named)).unwrap_or_default().to_string()
         };
-        assert!(line(&r, &old).starts_with("would remove"), "{}", r.text);
+        assert!(line(&r, &old).starts_with("would delete"), "{}", r.text);
         assert!(
             line(&r, &young).starts_with("keep") && line(&r, &young).contains("in the last 7 days"),
             "{}",
@@ -1009,7 +808,11 @@ mod tests {
                 open: &open,
             };
             let r = run_probed(&a, &|_| None, &mut |_| {}, &mut |_| {}, &probes).unwrap();
-            for (dir, word) in [(&clone, "git could not say"), (&busy, "current folder"), (&garbled, "unreadable")] {
+            for (dir, word) in [
+                (&clone, "a git repository lies in it"),
+                (&busy, "current folder"),
+                (&garbled, "unreadable"),
+            ] {
                 let row = r.data["kept"]
                     .as_array()
                     .unwrap()
@@ -1070,31 +873,6 @@ mod tests {
         assert!(tmp.join("not-ours").exists());
     }
 
-    #[test]
-    fn a_partly_removed_folder_is_counted_as_failed_not_kept() {
-        let (mut text, mut kept, mut failed) = (String::new(), Vec::new(), Vec::new());
-        let partly = || {
-            safe_remove::Refusal::Partly(safe_remove::Partly {
-                dir: "/a".into(),
-                at: "/a/b".into(),
-                why: "denied".into(),
-                left: 1,
-                next: "look".into(),
-            })
-        };
-        for why in [partly(), "it is in use".to_string().into()] {
-            refused("/a", &why, &mut |_| {}, &mut text, &mut kept, &mut failed);
-        }
-        assert_eq!((kept.len(), failed.len()), (1, 1), "{text}");
-        assert!(
-            text.starts_with("failed /a (partly removed") && text.contains("\nkeep /a (it is in use)"),
-            "{text}"
-        );
-        let mut idle = IdleOut::default();
-        idle.keep(Path::new("a"), &partly(), 1);
-        assert_eq!((idle.kept.len(), idle.failed.len()), (0, 1), "{}", idle.text);
-    }
-
     // Reading other processes' folders is not implemented on Windows (ADR 0083 §1), so it never judges a folder unused: see the test below.
     #[cfg(not(windows))]
     #[test]
@@ -1117,19 +895,25 @@ mod tests {
         assert_eq!(r.data["removed"].as_array().unwrap().len(), 0);
     }
 
-    /// Reading what other processes use is not implemented on Windows (ADR 0083 §1), so a dry run would remove nothing and `--apply` is refused: no folder is ever
-    /// removed on a guess (the cleaning tests above run where the process list can be read).
+    /// Windows does not say what other processes use (ADR 0083 §1). A dry run says that; the removal itself is the question there,
+    /// because the system refuses to rename a folder while a file in it is open.
     #[cfg(windows)]
     #[test]
-    fn on_windows_a_dry_run_would_remove_nothing_and_apply_is_refused() {
+    fn on_windows_the_rename_answers_whether_a_folder_is_in_use() {
         let (d, mut a) = setup();
-        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
-        assert!(r.text.contains("Would remove 0 folder(s)"), "{}", r.text);
-        assert!(r.text.contains("not implemented on this OS"), "{}", r.text);
+        let build = d.path().join("dev-targets/stale-build");
+        std::fs::write(build.join("held.txt"), "x").unwrap();
+        old_record(&build, Kind::Build, "");
+        let dry = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(dry.text.contains("until its removal is tried"), "{}", dry.text);
         a.apply = true;
-        let e = run(&a, &|_| None, &mut |_| {}).unwrap_err();
-        assert!(e.message.contains("cannot be read here"), "{}", e.message);
-        for n in ["stale-build", "fresh-build", "stale-slot", "stale-orphan"] {
+        let held = std::fs::File::open(build.join("held.txt")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(build.is_dir() && r.text.contains("could not be renamed"), "{}", r.text);
+        drop(held);
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!build.exists(), "{}", r.text);
+        for n in ["fresh-build", "stale-slot", "stale-orphan"] {
             assert!(d.path().join("dev-targets").join(n).is_dir(), "{n} must still be there");
         }
     }

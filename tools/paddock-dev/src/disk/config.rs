@@ -54,6 +54,10 @@ pub struct CommonArgs {
     /// Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth).
     #[arg(long)]
     pub jobs: Option<usize>,
+    /// The folder the command was started in, given by [`super::command`] alone: a caller in this process, a test above all, must not
+    /// reach the repository it happens to stand in (25 December 2026: unit tests took seven worktrees of the real one).
+    #[arg(skip)]
+    pub started_in: Option<PathBuf>,
 }
 
 /// Resolved settings.

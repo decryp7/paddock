@@ -18,27 +18,9 @@ pub const PROTECTED: &[&str] = &[
     "docker", "orbstack", "cache", "runs", "trials", "throttle", "pre-push", "wt", GEN_CHECK, "mutants",
 ];
 
-/// The files cargo puts at the top of every folder it builds in.
-const CARGO_MARKS: [&str; 2] = [".rustc_info.json", "CACHEDIR.TAG"];
-
 fn protected(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.starts_with('.') || PROTECTED.iter().any(|p| n == *p || n.starts_with(&format!("{p}-")))
-}
-
-/// What marks `dir` as a build output, in it or in one of its folders. The second is enough only for a folder that a worktree's key
-/// names ([`ours`]): anybody's folder of work has a build folder in it.
-pub fn marker(dir: &Path) -> Option<PathBuf> {
-    let here = |d: &Path| {
-        let mut marks = CARGO_MARKS.iter().chain(&["node_modules"]).map(|m| d.join(m));
-        marks.find(|m| m.symlink_metadata().is_ok())
-    };
-    here(dir).or_else(|| {
-        let folders = std::fs::read_dir(dir).ok()?.flatten();
-        folders
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .find_map(|e| here(&e.path()))
-    })
 }
 
 fn secs(t: SystemTime) -> u64 {
@@ -76,21 +58,9 @@ pub fn swept(path: &Path, roots: &[PathBuf]) -> bool {
         .any(|r| (parent == r && !protected(name)) || (parent == r.join(GEN_CHECK) && crate::kept_folders::is_worktree_key(name)))
 }
 
-/// The first file directly in `dir`, where only build folders belong.
-fn a_file_in(dir: &Path) -> Result<Option<PathBuf>, String> {
-    let unread = |e: std::io::Error| format!("{} cannot be read ({e})", dir.display());
-    for e in std::fs::read_dir(dir).map_err(unread)? {
-        let e = e.map_err(unread)?;
-        if !e.file_type().map_err(unread)?.is_dir() {
-            return Ok(Some(e.path()));
-        }
-    }
-    Ok(None)
-}
-
 /// `Ok(())` when `path` is a build output without an owner record that is the tooling's to remove: `disk clean` looks for it there
-/// ([`swept`]), or the key of `worktree` names it. `roots` are the roots `disk` tracks. Directly under a root only cargo's own marks at
-/// its top say so, as nothing but the folder itself does there.
+/// ([`swept`]), or the key of `worktree` names it, and it holds only what cargo or npm makes again ([`crate::safe_remove::made_again`]).
+/// `roots` are the roots `disk` tracks.
 pub fn ours(path: &Path, roots: &[PathBuf], worktree: Option<&Path>) -> Result<(), String> {
     match worktree {
         Some(w) => {
@@ -109,25 +79,11 @@ pub fn ours(path: &Path, roots: &[PathBuf], worktree: Option<&Path>) -> Result<(
         Ok(Some(_)) => return Err("it has an owner record".into()),
         Err(e) => return Err(format!("its owner record is unreadable ({e})")),
     }
-    match path.join(".git").symlink_metadata() {
-        Ok(_) => return Err("it is a git repository or worktree".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("whether it is a git repository is not known ({e})")),
+    if crate::safe_remove::made_again(path)? {
+        Ok(())
+    } else {
+        Err("it is no build folder of cargo or npm, or holds something else too".into())
     }
-    if CARGO_MARKS.iter().any(|m| path.join(m).symlink_metadata().is_ok()) {
-        return Ok(());
-    }
-    if worktree.is_none() {
-        if roots.iter().any(|r| path.parent() == Some(r.as_path())) {
-            return Err("it has no cargo mark at its top".into());
-        }
-        if let Some(file) = a_file_in(path)? {
-            return Err(format!("{} is no build folder of a worktree", file.display()));
-        }
-    }
-    marker(path)
-        .map(|_| ())
-        .ok_or_else(|| "it has no cargo or node build markers".into())
 }
 
 #[cfg(test)]
@@ -207,7 +163,10 @@ mod tests {
             }
             let later = secs(SystemTime::now()) + 60 * 86_400;
             let got = judge(&dir, &r, later, &|| Ok(Vec::new()));
-            assert!(got.as_ref().is_err_and(|e| e.contains("no cargo")), "{name}: {got:?}");
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains("no build folder of cargo")),
+                "{name}: {got:?}"
+            );
         }
         // In `gen-check`, under a worktree's key, the marks lie one folder down; a file beside them is not cargo's.
         let keyed = r[0].join("gen-check/gone-1a2b3c4d");
@@ -217,7 +176,7 @@ mod tests {
         assert_eq!(judge(&keyed, &r, later, &|| Ok(Vec::new())), Ok(()), "control");
         std::fs::write(keyed.join("REPORT.md"), "x").unwrap();
         let got = judge(&keyed, &r, later, &|| Ok(Vec::new()));
-        assert!(got.as_ref().is_err_and(|e| e.contains("REPORT.md")), "{got:?}");
+        assert!(got.as_ref().is_err_and(|e| e.contains("holds something else")), "{got:?}");
     }
 
     #[test]
@@ -261,7 +220,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = roots(&d);
         let dir = orphan(&r[0], "someones-photos", None, 400);
-        assert!(judge(&dir, &r, NOW, &|| Ok(Vec::new())).unwrap_err().contains("no cargo mark"));
+        assert!(
+            judge(&dir, &r, NOW, &|| Ok(Vec::new()))
+                .unwrap_err()
+                .contains("no build folder of cargo")
+        );
     }
 
     #[test]
@@ -286,7 +249,11 @@ mod tests {
         }
         let repo = orphan(&r[0], "a-clone", Some("CACHEDIR.TAG"), 90);
         std::fs::write(repo.join(".git"), "gitdir: x").unwrap();
-        assert!(judge(&repo, &r, NOW, &|| Ok(Vec::new())).unwrap_err().contains("git"));
+        assert!(
+            judge(&repo, &r, NOW, &|| Ok(Vec::new()))
+                .unwrap_err()
+                .contains("holds something else")
+        );
         let nested = orphan(&r[0].join("inner"), "deep", Some("CACHEDIR.TAG"), 90);
         assert!(judge(&nested, &r, NOW, &|| Ok(Vec::new())).unwrap_err().contains("directly under"));
     }

@@ -1,6 +1,7 @@
 //! The git side of `./dev worktree`: running git, finding the repository and reading `git worktree list --porcelain`.
 
 use crate::git::{Git, GitError};
+use crate::safe_remove::aside::is_aside;
 use std::path::{Path, PathBuf};
 
 /// The longest one git call may run, in seconds.
@@ -58,8 +59,15 @@ pub struct WorktreeInfo {
     pub prunable: bool,
 }
 
-/// Parses `git worktree list --porcelain`; the first entry is the primary checkout.
+/// Parses `git worktree list --porcelain`; the first entry is the primary checkout. One that is set aside is nobody's worktree now, so
+/// it is left out here, for every reader.
 pub fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
+    let mut all = parse_all(text);
+    all.retain(|w| !is_aside(&w.path));
+    all
+}
+
+fn parse_all(text: &str) -> Vec<WorktreeInfo> {
     let mut out: Vec<WorktreeInfo> = Vec::new();
     for line in text.lines() {
         if let Some(p) = line.strip_prefix("worktree ") {
@@ -94,6 +102,13 @@ pub fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
 /// The worktrees of the repository, primary first.
 pub fn worktrees(repo: &Repo) -> Result<Vec<WorktreeInfo>, GitError> {
     Ok(parse_worktrees(&repo.git().text(&["worktree", "list", "--porcelain"])?))
+}
+
+/// The worktrees that are set aside, which no other list has ([`crate::safe_remove::aside`]).
+pub fn worktrees_aside(repo: &Repo) -> Result<Vec<WorktreeInfo>, GitError> {
+    let mut all = parse_all(&repo.git().text(&["worktree", "list", "--porcelain"])?);
+    all.retain(|w| is_aside(&w.path));
+    Ok(all)
 }
 
 /// The real path of `p` (on Windows in the verbatim form `canonicalize` gives: compare it through [`key`], hand it to git through
@@ -131,86 +146,37 @@ pub fn is_under(child: &str, parent: &str) -> bool {
     c == p || c.starts_with(&format!("{p}/"))
 }
 
-/// What a checkout holds that no remote has: the work no removal may take. **The one reader of it** (ER-22): `worktree drop` and
+/// What a linked worktree holds that no remote has: the work no removal may take. **The one reader of it** (ER-22): `worktree drop` and
 /// `clean`, `disk`'s states and the one removal ([`crate::safe_remove`]) all ask here.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WorkState {
     /// Files with a change in the index.
     pub staged: u64,
-    /// Tracked files that are gone, which are modified ones too.
-    pub deleted: u64,
     /// Tracked files modified (or deleted) in the folder.
     pub modified: u64,
     /// Files git does not track and does not ignore.
     pub untracked: u64,
-    /// Commits no remote-tracking branch has: of a linked worktree those of its HEAD, of a repository of its own those of its HEAD
-    /// and of every ref but the tags.
+    /// Commits of its HEAD that no remote-tracking branch has.
     pub unpushed: u64,
-    /// A repository of its own without any remote branch: nothing in it is known to be pushed.
-    pub no_remote: bool,
-    /// The stash that counts, as a sentence. `refs/stash` is one for all worktrees of a repository, so of a linked worktree only a
-    /// stash that names its branch counts; of a repository of its own every stash does.
+    /// The stash that names its branch, as a sentence: `refs/stash` is one for all worktrees of a repository.
     pub stash: Option<String>,
-    /// The operation git has stopped in (a rebase, a merge): what it set aside is in no stash and on no branch.
-    pub stopped: Option<&'static str>,
-    /// A file git was told not to look at (`update-index --skip-worktree` or `--assume-unchanged`): its changes are not reported.
-    pub hidden: Option<String>,
-    /// The name of a tag of a repository of its own that is on no remote, when no branch has its commit.
-    pub tag: Option<String>,
-    /// A remote of a repository of its own that is a folder on this machine, by its real path.
-    pub local_remotes: Vec<PathBuf>,
 }
-
-/// What git keeps in a checkout's own git folder while an operation has stopped.
-const STOPPED: [(&str, &str); 5] = [
-    ("rebase-merge", "a rebase"),
-    ("rebase-apply", "a rebase or an `am`"),
-    ("MERGE_HEAD", "a merge"),
-    ("CHERRY_PICK_HEAD", "a cherry-pick"),
-    ("REVERT_HEAD", "a revert"),
-];
 
 impl WorkState {
     /// Reads the checkout at `dir`; an error is an unknown state, which callers treat as not removable.
     pub fn of(dir: &Path) -> Result<WorkState, GitError> {
         let git = git_at(dir);
         let mut s = WorkState::files(dir)?;
-        let (git_dir, linked) = own_git_dir(&git)?;
-        s.stopped = stopped_in(&git_dir)?;
-        s.hidden = hidden_in(&git, dir)?;
-        s.stash = stash_of(&git, linked)?;
-        s.no_remote = !linked
-            && git
-                .text(&["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"])?
-                .trim()
-                .is_empty();
-        // `--all` is every ref and HEAD, a detached one too; a repository without a commit has no HEAD and counts 0.
-        let mut count = vec!["rev-list", "--count"];
-        count.extend(if linked {
-            &["HEAD"][..]
-        } else {
-            &["--exclude=refs/tags/*", "--all"]
-        });
-        count.extend(["--not", "--remotes"]);
+        let stashes = Stashes::read(&git)?;
+        if !stashes.is_empty() {
+            s.stash = stashes.naming(git.text(&["branch", "--show-current"])?.trim());
+        }
+        let count = ["rev-list", "--count", "HEAD", "--not", "--remotes"];
         let ahead = git.text(&count)?;
         s.unpushed = ahead.trim().parse().map_err(|_| GitError {
             args: count.join(" "),
             stderr: format!("its count of unpushed commits was no number ({})", ahead.trim()),
         })?;
-        if !linked {
-            let ask = [
-                "rev-list",
-                "-1",
-                "--no-commit-header",
-                "--format=%h %D",
-                "--tags",
-                "--not",
-                "--branches",
-                "--remotes",
-            ];
-            s.tag = Some(git.text(&ask)?.trim().to_string()).filter(|t| !t.is_empty());
-            s.local_remotes = local_remotes(&git, dir)?;
-        }
         Ok(s)
     }
 
@@ -244,7 +210,6 @@ impl WorkState {
             }
             s.staged += u64::from(b[0] != b' ');
             s.modified += u64::from(b[1] != b' ');
-            s.deleted += u64::from(b.starts_with(b" D"));
         }
         Ok(s)
     }
@@ -255,24 +220,10 @@ impl WorkState {
         if !uncommitted.is_empty() {
             return Some(format!("it has uncommitted changes ({uncommitted})"));
         }
-        if let Some(what) = self.stopped {
-            return Some(format!("git stopped in {what} here, and what it set aside is in no commit"));
-        }
-        if let Some(file) = &self.hidden {
-            return Some(format!("git was told not to look at {file}, so whether it is changed is not known"));
-        }
         if self.stash.is_some() {
             return self.stash.clone();
         }
-        if self.no_remote {
-            return Some("it has no remote branch, so nothing in it is known to be pushed".to_string());
-        }
-        if self.unpushed > 0 {
-            return Some(format!("it has {} commit(s) that are on no remote", self.unpushed));
-        }
-        self.tag
-            .as_ref()
-            .map(|t| format!("only a tag names a commit that is on no remote ({t})"))
+        (self.unpushed > 0).then(|| format!("it has {} commit(s) that are on no remote", self.unpushed))
     }
 
     /// The uncommitted part, for a message: `1 staged, 2 modified, 3 untracked`; empty when there is none.
@@ -282,93 +233,8 @@ impl WorkState {
             .filter(|(n, _)| *n > 0)
             .map(|(n, w)| format!("{n} {w}"))
             .collect();
-        let mut said = parts.join(", ");
-        if self.only_deleted() {
-            said.push_str(
-                ": only deleted files, so perhaps a removal of it was interrupted; `git restore .` in it brings them back, and \
-                 `git worktree remove --force` finishes it",
-            );
-        }
-        said
+        parts.join(", ")
     }
-
-    /// Whether deleted files are the only change: a removal that was killed leaves the folder so.
-    pub fn only_deleted(&self) -> bool {
-        self.deleted > 0 && self.modified == self.deleted && self.staged == 0
-    }
-}
-
-/// Whether the top folder of the checkout git finds at `dir` is `dir` itself. Git looks upwards, so for a repository whose own git folder
-/// is damaged it answers with the one around it.
-pub fn is_top_of_its_checkout(dir: &Path) -> Result<bool, GitError> {
-    let top = git_at(dir).text(&["rev-parse", "--show-toplevel"])?;
-    Ok(key(Path::new(top.trim())) == key(dir))
-}
-
-fn stopped_in(git_dir: &Path) -> Result<Option<&'static str>, GitError> {
-    for (mark, what) in STOPPED {
-        match git_dir.join(mark).symlink_metadata() {
-            Ok(_) => return Ok(Some(what)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(GitError {
-                    args: format!("(reading {mark})"),
-                    stderr: e.to_string(),
-                });
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// The first file git was told not to look at that is there. A sparse checkout marks files too, but those are not in the folder.
-fn hidden_in(git: &Git<'_>, dir: &Path) -> Result<Option<String>, GitError> {
-    let listed = git.text(&["ls-files", "-v", "-z"])?;
-    // `S` is skip-worktree; a small letter is assume-unchanged.
-    let marked = |l: &&str| l.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase());
-    let mut names = listed.split('\0').filter(marked).filter_map(|l| l.get(2..));
-    Ok(names.find(|n| dir.join(n).symlink_metadata().is_ok()).map(str::to_string))
-}
-
-/// The remotes that are folders on this machine. A name with a scheme or a host is none; whatever else is there is one.
-fn local_remotes(git: &Git<'_>, dir: &Path) -> Result<Vec<PathBuf>, GitError> {
-    let names = git.text(&["remote"])?;
-    let mut out = Vec::new();
-    for name in names.lines() {
-        // per-item: one config read per remote of one repository (one or two)
-        for url in git.text(&["remote", "get-url", "--all", name])?.lines() {
-            let path = dir.join(url.strip_prefix("file://").unwrap_or(url));
-            if path.is_dir() {
-                out.push(canonical(&path));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The checkout's own git folder, and whether it is a linked worktree's, as git says it: not the repository's. A submodule and a
-/// repository made with `--separate-git-dir` have a `.git` file too and are repositories of their own.
-fn own_git_dir(git: &Git<'_>) -> Result<(PathBuf, bool), GitError> {
-    let out = git.text(&["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])?;
-    match out.lines().collect::<Vec<_>>()[..] {
-        [own, common] => Ok((PathBuf::from(own), own != common)),
-        _ => Err(GitError {
-            args: "rev-parse --git-dir --git-common-dir".into(),
-            stderr: format!("it did not name two folders ({})", out.trim()),
-        }),
-    }
-}
-
-fn stash_of(git: &Git<'_>, linked: bool) -> Result<Option<String>, GitError> {
-    let stashes = Stashes::read(git)?;
-    if !linked {
-        return Ok((!stashes.is_empty()).then(|| "it holds a stash".to_string()));
-    }
-    if stashes.is_empty() {
-        return Ok(None);
-    }
-    let branch = git.text(&["branch", "--show-current"])?;
-    Ok(stashes.naming(branch.trim()))
 }
 
 /// The stashes of a repository, by their subjects.

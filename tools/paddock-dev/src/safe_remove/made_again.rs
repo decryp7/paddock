@@ -1,0 +1,176 @@
+//! Which folder holds only what cargo and npm make again: the one kind a removal deletes at once ([`super::Fate::Deleted`]).
+//!
+//! The list is closed. A name at the top of a build folder that is not on it was put there by somebody else, so the folder is
+//! somebody's.
+
+use super::Reason;
+use crate::disk::record;
+use std::path::Path;
+
+/// What cargo puts at the top of a folder it builds in.
+const CARGO_MARKS: [&str; 2] = [".rustc_info.json", "CACHEDIR.TAG"];
+
+/// The other names cargo, nextest and our own tools put beside a mark (and the Finder's file).
+const BESIDE: [&str; 15] = [
+    record::FILE,
+    ".DS_Store",
+    ".cargo-lock",
+    ".cargo-build-lock",
+    ".rustdoc_fingerprint.json",
+    ".future-incompat-report.json",
+    "debug",
+    "release",
+    "doc",
+    "tmp",
+    "nextest",
+    "package",
+    "xwin",
+    "libduckdb",
+    "paddock-test-toolchain",
+];
+
+/// What cargo puts into the folder of a profile (`debug`, `release`, one of our own).
+const PROFILE_MARKS: [&str; 3] = [".fingerprint", ".cargo-lock", ".cargo-build-lock"];
+
+/// Whether `dir` holds only what is made again: a cargo build folder with nothing beside cargo's own at its top, a folder of such
+/// folders and nothing else (`gen-check`), or a `node_modules` npm filled. What cannot be read is an error, never "yes".
+pub fn made_again(dir: &Path) -> Result<bool, Reason> {
+    let top = entries(dir)?;
+    if dir.file_name().is_some_and(|n| n == "node_modules") {
+        return Ok(top.iter().any(|(n, folder)| n == ".package-lock.json" && !folder));
+    }
+    if by_cargo(dir, &top)? {
+        return Ok(true);
+    }
+    let mut folders = 0;
+    for (name, folder) in &top {
+        if !folder {
+            if name == record::FILE || name == ".DS_Store" {
+                continue;
+            }
+            return Ok(false);
+        }
+        let sub = dir.join(name);
+        if !by_cargo(&sub, &entries(&sub)?)? {
+            return Ok(false);
+        }
+        folders += 1;
+    }
+    Ok(folders > 0)
+}
+
+type Entries = Vec<(String, bool)>;
+
+/// The names in `dir`, and whether each is a real folder.
+fn entries(dir: &Path) -> Result<Entries, Reason> {
+    let unread = |e: std::io::Error| format!("{} cannot be read ({e}), so what is in it is not known", dir.display());
+    std::fs::read_dir(dir)
+        .map_err(unread)?
+        .map(|e| {
+            let e = e.map_err(unread)?;
+            Ok((
+                e.file_name().to_string_lossy().into_owned(),
+                e.file_type().map_err(unread)?.is_dir(),
+            ))
+        })
+        .collect()
+}
+
+fn by_cargo(dir: &Path, top: &Entries) -> Result<bool, Reason> {
+    if !top.iter().any(|(n, folder)| CARGO_MARKS.contains(&n.as_str()) && !folder) {
+        return Ok(false);
+    }
+    for (name, folder) in top {
+        let known = CARGO_MARKS.contains(&name.as_str()) || BESIDE.contains(&name.as_str());
+        if !known && !(*folder && (is_rustc_info(name) || profile_or_target(&dir.join(name))?)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `rustc-<hash>`, where the test toolchain is kept.
+fn is_rustc_info(name: &str) -> bool {
+    name.strip_prefix("rustc-")
+        .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The folder of a profile, or of another system (`x86_64-pc-windows-msvc`) with nothing but profiles in it.
+fn profile_or_target(dir: &Path) -> Result<bool, Reason> {
+    let is_profile = |e: &Entries| e.iter().any(|(n, _)| PROFILE_MARKS.contains(&n.as_str()));
+    let top = entries(dir)?;
+    if is_profile(&top) {
+        return Ok(true);
+    }
+    let mut profiles = 0;
+    for (name, folder) in &top {
+        if name == "CACHEDIR.TAG" || name == ".DS_Store" || name == "doc" {
+            continue;
+        }
+        if !folder || !is_profile(&entries(&dir.join(name))?) {
+            return Ok(false);
+        }
+        profiles += 1;
+    }
+    Ok(profiles > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each row is a folder by its files; only the first ones are made again. `dotnet-profiler-trial` held the only copy of a report
+    /// beside the `target` of what it had tried.
+    #[test]
+    fn only_a_folder_with_nothing_of_anybody_else_is_made_again() {
+        let rows: &[(&str, &[&str], bool)] = &[
+            ("t", &[".rustc_info.json", "debug/a", "tmp/x"], true),
+            ("t", &["CACHEDIR.TAG", record::FILE, "nextest/x", "rustc-0ef1bc386059/x"], true),
+            ("t", &[".rustc_info.json", "x86_64-pc-windows-msvc/debug/.fingerprint/x"], true),
+            ("t", &[".rustc_info.json", "ci-test/.cargo-lock"], true),
+            ("k", &["crates/.rustc_info.json", "root/CACHEDIR.TAG", record::FILE], true),
+            ("node_modules", &[".package-lock.json", "a/index.js"], true),
+            ("node_modules", &["a/index.js"], false),
+            ("t", &["debug/a"], false),
+            ("t", &[".rustc_info.json", "REPORT.md"], false),
+            ("t", &[".rustc_info.json", "notes/a.md"], false),
+            ("t", &[".rustc_info.json", "x86_64-pc-windows-msvc/notes.md"], false),
+            ("t", &[".rustc_info.json", "wasm/debug/.fingerprint/x", "wasm/REVIEW.md"], false),
+            ("k", &["crates/.rustc_info.json", "REPORT.md"], false),
+            ("k", &["crates/.rustc_info.json", "review/a.md"], false),
+            ("dotnet-profiler-trial", &["REPORT.md", "target/CACHEDIR.TAG"], false),
+            ("a-project", &["src/main.ts", "node_modules/.package-lock.json"], false),
+            ("empty", &[], false),
+        ];
+        for (name, files, yes) in rows {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            for f in *files {
+                std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(f), "x").unwrap();
+            }
+            assert_eq!(made_again(&dir), Ok(*yes), "{name}: {files:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_with_a_known_name_is_a_file_and_an_unread_folder_is_no_answer() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::denied::modes_bind() {
+            paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("CACHEDIR.TAG"), "x").unwrap();
+        std::os::unix::fs::symlink("/", d.path().join("other")).unwrap();
+        assert_eq!(made_again(d.path()), Ok(false));
+        std::fs::remove_file(d.path().join("other")).unwrap();
+        std::fs::create_dir(d.path().join("other")).unwrap();
+        let mode = |m| std::fs::set_permissions(d.path().join("other"), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let got = made_again(d.path());
+        mode(0o700);
+        assert!(got.as_ref().is_err_and(|e| e.contains("not known")), "{got:?}");
+    }
+}

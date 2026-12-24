@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str)] = &[
     ("tools/paddock-dev/src/safe_remove.rs", "the shared check itself"),
     (
-        "tools/paddock-dev/src/safe_remove/held.rs",
-        "the shared check itself: the open folder it deletes through (the Windows half goes by path)",
+        "tools/paddock-dev/src/safe_remove/tests.rs",
+        "the shared check's own tests, in their temp folders",
+    ),
+    (
+        "tools/paddock-dev/src/safe_remove/aside.rs",
+        "part of the shared check: the emptied folder of a thing that came back or is gone (remove_dir, never recursive)",
     ),
     (
         "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
@@ -24,7 +28,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "tools/paddock-dev/src/worktree/pool.rs",
-        "the one `git worktree remove` of a linked worktree, under the lane or slot lock; only safe_remove calls it, after its questions",
+        "git's own entry of a worktree whose folder is gone already; only safe_remove calls it",
     ),
     (
         "tools/paddock-dev/src/release_isolation/fixture.rs",
@@ -313,18 +317,18 @@ fn the_lighter_removal_is_called_only_by_the_listed_files() {
     assert_eq!(lighter_callers(&planted), ["tools/paddock-dev/src/x.rs"]);
 }
 
-/// `worktree::pool::remove` takes the lane lock and asks git; it asks nothing else, so only the one removal calls it.
+/// `worktree::pool` moves a worktree and forgets it and asks nothing, so only the one removal calls it.
 #[test]
-fn a_worktree_is_removed_only_through_the_one_removal() {
+fn a_worktree_is_moved_or_forgotten_only_through_the_one_removal() {
+    let calls = ["pool::rename(", "pool::let_go(", "pool::take_up(", "pool::forget("];
     let callers: Vec<String> = sources()
         .into_iter()
         .filter(|(rel, _)| !rel.ends_with("tests.rs") && !rel.contains("/tests/"))
         .filter(|(_, text)| {
-            paddock_dev::check::lex::rust::production_lines(text)
-                .join("\n")
-                .contains("pool::remove(")
+            let code = paddock_dev::check::lex::rust::production_lines(text).join("\n");
+            calls.iter().any(|c| code.contains(c))
         })
         .map(|(rel, _)| rel)
         .collect();
-    assert_eq!(callers, ["tools/paddock-dev/src/safe_remove.rs"]);
+    assert_eq!(callers, ["tools/paddock-dev/src/safe_remove/aside.rs"]);
 }

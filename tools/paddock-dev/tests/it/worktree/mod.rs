@@ -5,6 +5,7 @@
 // not implemented on Windows (there `clean` keeps everything). The Windows build is type-checked with `cargo xwin check`.
 #![cfg(unix)]
 
+mod aside;
 mod concurrent;
 mod disk;
 mod expiry;
@@ -31,11 +32,6 @@ pub struct HeldAdd {
 }
 
 impl HeldAdd {
-    /// Waits until the held call is reached, bounded by the shared hang guard.
-    pub fn wait_reached(&self) {
-        paddock_testkit::wait::recv("the held git call", &self.reached);
-    }
-
     /// Lets the held `git worktree add` go on.
     pub fn release(&self) {
         std::fs::write(&self.release, "go\n").unwrap();
@@ -198,13 +194,6 @@ impl Fixture {
     // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
     #[allow(clippy::disallowed_methods)]
     pub fn fake_held_add(&self, name: &str) -> HeldAdd {
-        self.fake_held(name, "worktree add")
-    }
-
-    /// [`Fixture::fake_held_add`] for the git call whose arguments contain `call`.
-    // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
-    #[allow(clippy::disallowed_methods)]
-    pub fn fake_held(&self, name: &str, call: &str) -> HeldAdd {
         let fifo = self.root.join(format!("reached-{name}.fifo"));
         let release = self.root.join(format!("release-{name}"));
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
@@ -212,7 +201,7 @@ impl Fixture {
             name,
             Actions::new(),
             vec![(
-                Case::new().args_text_contains(call),
+                Case::new().args_text_contains("worktree add"),
                 Actions::new()
                     .writes(&fifo, "reached\n")
                     // Polls for the file; it gives up after the stand-in's cap (exit 70), so a test that never releases fails.

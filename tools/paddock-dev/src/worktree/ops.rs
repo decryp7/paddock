@@ -354,7 +354,6 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
                 return Err(CliError::refused(format!("{k} is being made by another `worktree add` right now."))
                     .with_hint("Pick another name, or run it again once that command has finished."));
             }
-            refuse_while_removed(map, &k)?;
             check_nesting(repo, &k, map)?;
             if Path::new(&k).symlink_metadata().is_ok() {
                 return Err(
@@ -561,7 +560,6 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path, session: Option<paddock_
     let (k, outcome) = store
         .update(|map| -> Result<(String, Claim), CliError> {
             let (w, k) = find_secondary(repo, path)?;
-            refuse_while_removed(map, &k)?;
             require_locked(&w, &k)?;
             let c = map.claim(&k, &agent.id, &agent.kind, &format_utc(now_secs()));
             if let (Claim::Granted | Claim::Already, Some(session)) = (&c, session) {
@@ -598,13 +596,6 @@ fn renew_session(path: &Path, session: paddock_proc::ProcessId) -> Result<(), Cl
     paddock_env::write_atomic(&file, note.render().as_bytes(), false).map_err(|e| cannot(&e))
 }
 
-/// A worktree that is being removed takes no claim, add, release, reassign or drop.
-fn refuse_while_removed(map: &OwnerMap, k: &str) -> Result<(), CliError> {
-    safe_remove::not_being_removed(map, k).map_err(|why| {
-        CliError::refused(format!("{k}: {why}.")).with_hint("Wait for that removal to end; `./dev worktree list` shows what is left.")
-    })
-}
-
 /// `reassign`: the coordinator clears the owner entry and keeps the lock.
 pub fn reassign(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliError> {
     if caller.agent.is_some() {
@@ -622,7 +613,6 @@ pub fn reassign(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
                 return Err(CliError::refused(format!("{k} is not a worktree and has no owner entry."))
                     .with_hint("`./dev worktree list` shows the worktrees."));
             }
-            refuse_while_removed(map, &k)?;
             map.remove(&k);
             Ok((prev, w.is_some_and(|w| w.locked.is_some())))
         })
@@ -642,7 +632,6 @@ pub fn release(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliE
     let k = store
         .update(|map| -> Result<String, CliError> {
             let (w, k) = find_secondary(repo, path)?;
-            refuse_while_removed(map, &k)?;
             require_locked(&w, &k)?;
             authorize_owner(map, caller, &k, "release")?;
             repo.git().text(&["worktree", "unlock", &k]).map_err(git_failure)?;
@@ -712,11 +701,9 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
         }
     };
     let store = OwnerStore::open(&repo.common_dir);
-    // 1. Under the lock: check, then mark it as being removed. 2. Without the lock: git, which takes long for a large tree.
     let (k, free) = store
         .update(|map| -> Result<(String, bool), CliError> {
             let (w, k) = find_secondary(repo, path)?;
-            refuse_while_removed(map, &k)?;
             let mut free = false;
             match (map.get(&k), &caller.agent) {
                 (Some(e), Some(a)) if e.agent_id == a.id => {}
@@ -771,20 +758,19 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if free {
                 not_in_use(&k, procs::process_folders())?;
             }
-            if !opts.dry_run {
-                safe_remove::mark_removing(map, &k).map_err(|why| CliError::refused(format!("{k}: {why}.")))?;
-            }
             Ok((k, free))
         })
         .map_err(owner_failure)??;
-    // The one removal: it asks every question again and holds the lane or slot lock. The lock and the claim are the caller's own, checked
-    // above under the owner map's lock.
+    // The one removal: it asks every question again, holds the lane or slot lock and sets the worktree aside under the owner map's lock. A
+    // claim made since then by somebody else keeps it.
     let kind = safe_remove::Kind::Worktree {
         repo,
         allow: safe_remove::Allow {
             lock: true,
-            claim: true,
-            marked: true,
+            claim: caller
+                .agent
+                .as_ref()
+                .map_or(safe_remove::Claimant::Nobody, |a| safe_remove::Claimant::Agent(a.id.clone())),
             current_folder: !free,
             covered_head: covered.as_ref().map(|c| c.head.clone()),
         },
@@ -792,24 +778,17 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
     let folders = if free { procs::process_folders() } else { Ok(Vec::new()) };
     let seen = safe_remove::Seen::with(folders);
     // The lane or slot lock goes on being held past the eviction of the kept folders below.
-    let _lane = if opts.dry_run {
+    let gone = if opts.dry_run {
         safe_remove::check_kind(&kind, Path::new(&k), &[], &seen)
             .map_err(|why| CliError::refused(format!("{k} would not be removed: {why}.")).with_hint("Settle the reason, then drop."))?;
         None
     } else {
-        let removed = safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen);
-        if let Some(warning) = safe_remove::done_removing(&repo.common_dir, &k, removed.is_ok()) {
-            eprintln!("{warning}");
-        }
-        let (_, held) = removed.map_err(|why| match why {
-            safe_remove::Refusal::Kept(why) => CliError::failure(format!("{k} was not removed: {why}."))
-                .with_hint("Nothing was removed; read the reason, then drop again."),
-            safe_remove::Refusal::Partly(safe_remove::Partly { ref next, .. }) => {
-                CliError::failure(format!("{k} was {why}.")).with_hint(next.clone())
-            }
+        let gone = safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen).map_err(|why| {
+            CliError::failure(format!("{k} was not removed: {why}.")).with_hint("Nothing was removed; read the reason, then drop again.")
         })?;
-        held
+        Some(gone)
     };
+    let id = gone.as_ref().and_then(|g| g.id.clone());
     let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
     let kept_in = covered.as_ref().map(|c| {
         json!({
@@ -825,10 +804,13 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             if opts.dry_run { " (dry run)" } else { "" }
         );
     }
+    let back = id.as_ref().map_or(String::new(), |id| {
+        format!(" It is set aside: `./dev disk back {id}` brings it back.")
+    });
     let (verb, removed) = if opts.dry_run { ("Would drop", false) } else { ("Dropped", true) };
     Ok(Report::new(
-        json!({"path": k, "removed": removed, "dry_run": opts.dry_run, "evicted": evicted, "kept_in": kept_in}),
-        format!("{verb} {k}.{why}{note}"),
+        json!({"path": k, "removed": removed, "dry_run": opts.dry_run, "evicted": evicted, "kept_in": kept_in, "aside": id}),
+        format!("{verb} {k}.{back}{why}{note}"),
     ))
 }
 
@@ -873,23 +855,23 @@ pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_jso
         crate::kept_folders::evict_for_worktree(&targets, Path::new(k))
     };
     let mut text = String::new();
-    let verb = if plan { "would remove" } else { "removed" };
+    let would = if plan { "would be " } else { "" };
     for e in &ev.removed {
-        text.push_str(&format!("\n{verb} {} ({} MiB)", e.path.display(), e.bytes / (1 << 20)));
+        text.push_str(&format!(
+            "\n{would}{} {} ({} MiB)",
+            e.fate.word(),
+            e.path.display(),
+            e.bytes / (1 << 20)
+        ));
     }
     for (p, why) in &ev.kept {
-        let word = match why {
-            safe_remove::Refusal::Kept(_) => "kept",
-            safe_remove::Refusal::Partly(_) => "failed",
-        };
-        text.push_str(&format!("\n{word} {} ({why})", p.display()));
+        text.push_str(&format!("\nkept {} ({why})", p.display()));
     }
     let data = json!({
         "looked": true,
         "dry_run": plan,
-        "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes})).collect::<Vec<_>>(),
-        "kept": safe_remove::refused_rows(&ev.kept, false),
-        "failed": safe_remove::refused_rows(&ev.kept, true),
+        "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes, "fate": e.fate.word()})).collect::<Vec<_>>(),
+        "kept": ev.kept.iter().map(|(p, why)| json!({"path": p.display().to_string(), "reason": why})).collect::<Vec<_>>(),
         "bytes": ev.bytes(),
     });
     (text, data)

@@ -59,26 +59,10 @@ impl From<GitError> for String {
 pub struct Out {
     /// Exit status 0.
     pub ok: bool,
-    /// The exit status; `None` when a signal or this tool ended it.
-    pub code: Option<i32>,
     /// Standard output.
     pub stdout: String,
     /// Standard error.
     pub stderr: String,
-}
-
-impl Out {
-    fn of(out: &paddock_proc::Output) -> Out {
-        Out {
-            ok: out.success(),
-            code: match out.outcome {
-                paddock_proc::Outcome::Exited(st) => st.code(),
-                _ => None,
-            },
-            stdout: out.stdout_text(),
-            stderr: out.stderr_text(),
-        }
-    }
 }
 
 /// The git configuration key of the lessons merge driver (`merge=lessons`); `./dev hooks install` sets it in a worktree.
@@ -400,13 +384,14 @@ impl<'a> Git<'a> {
 
     /// Runs git once: what it printed whatever its exit status, or why it could not run, did not finish or wrote too much.
     fn exec(&self, args: &[&str]) -> Result<paddock_proc::Output, GitError> {
+        self.starts.set(self.starts.get() + 1);
+        let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
+        let cmd = self.command_for(args, &parent);
         let fail = |why: String| GitError {
             args: args.join(" "),
             stderr: why,
         };
-        let out = self
-            .start(args, Limits::new(TIMEOUT))
-            .map_err(|e| fail(format!("could not run: {e}")))?;
+        let out = run_bounded(cmd, Limits::new(TIMEOUT).max_output(self.max_output)).map_err(|e| fail(format!("could not run: {e}")))?;
         if out.truncated {
             return Err(fail(format!("wrote more than {} bytes", self.max_output)));
         }
@@ -414,31 +399,6 @@ impl<'a> Git<'a> {
             return Err(fail(format!("did not finish ({:?})", out.outcome)));
         }
         Ok(out)
-    }
-
-    fn start(&self, args: &[&str], limits: Limits) -> Result<paddock_proc::Output, paddock_proc::RunError> {
-        self.starts.set(self.starts.get() + 1);
-        let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
-        run_bounded(self.command_for(args, &parent), limits.max_output(self.max_output))
-    }
-
-    /// Runs one long git call that changes files, to its end: a clock that ended it would leave the change half done, so only a run in
-    /// which nothing moves any more is ended ([`Limits::hang_guarded`]). `Err` says git did not start, so it changed nothing.
-    pub fn run_to_its_end(&self, args: &[&str]) -> Result<Out, GitError> {
-        use paddock_proc::RunError;
-        match self.start(args, Limits::hang_guarded()) {
-            Ok(out) => Ok(Out::of(&out)),
-            Err(e @ RunError::Wait(..)) => Ok(Out {
-                ok: false,
-                code: None,
-                stdout: String::new(),
-                stderr: e.to_string(),
-            }),
-            Err(e) => Err(GitError {
-                args: args.join(" "),
-                stderr: format!("could not run: {e}"),
-            }),
-        }
     }
 
     fn run_git(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
@@ -459,7 +419,12 @@ impl<'a> Git<'a> {
 
     /// Runs git and returns what it printed whatever its exit status (an error only when it did not run or finish).
     pub fn output(&self, args: &[&str]) -> Result<Out, GitError> {
-        Ok(Out::of(&self.exec(args)?))
+        let out = self.exec(args)?;
+        Ok(Out {
+            ok: out.success(),
+            stdout: out.stdout_text(),
+            stderr: out.stderr_text(),
+        })
     }
 
     /// Runs git for a yes/no question (`rev-parse --verify --quiet`): exit 0 is true, any other status false.

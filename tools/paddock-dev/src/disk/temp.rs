@@ -7,7 +7,8 @@
 //! temp entry row: nothing written at any depth for the prefix's age, no process inside and no file of it open). The whole folder's entry count, ours or not, is reported, with a warning past
 //! `warn_entries`: a process standing in a deleted folder there makes macOS's getcwd read every entry (2026-11-23).
 //!
-//! Dry run unless `--apply`. With `--apply` a process list that cannot be read is a refusal, as in `disk clean`. The decision is the
+//! Dry run unless `--apply`. What goes is set aside for a week, or deleted when cargo or npm makes it again. With `--apply` a process
+//! list that cannot be read is a refusal, as in `disk clean`. The decision is the
 //! pure [`plan`]; [`run`] does the reading and removing.
 
 use crate::safe_remove::{self, Kind, Seen};
@@ -282,13 +283,14 @@ fn run_seeing(
     let readable = processes.is_ok();
     let folders = match (processes, a.apply) {
         (Ok(f), _) => f,
-        (Err(why), true) => {
+        // Windows says it nowhere: there the rename asks (`safe_remove::in_use`).
+        (Err(why), true) if !cfg!(windows) => {
             return Err(CliError::refused(format!(
                 "The processes' current folders cannot be read here ({why}), so whether a temp folder is in use is not known."
             ))
             .with_hint("Run `./dev disk temp --apply` where they can be read (Linux, macOS); without --apply it only lists."));
         }
-        (Err(_), false) => Vec::new(),
+        (Err(_), _) => Vec::new(),
     };
     let listing = std::fs::read_dir(&root).map_err(|e| CliError::failure(format!("{} cannot be read: {e}.", root.display())))?;
     let now = SystemTime::now();
@@ -321,7 +323,7 @@ fn run_seeing(
             decl.warn_entries
         ));
     }
-    let (mut removed, mut kept, mut failed, mut per_prefix) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut removed, mut kept, mut per_prefix) = (Vec::new(), Vec::new(), Vec::new());
     // One look for the pass: each takes a fraction of a second, and there may be hundreds of entries.
     let opened = std::cell::OnceCell::new();
     let open = || opened.get_or_init(open_files).clone();
@@ -342,48 +344,34 @@ fn run_seeing(
                 ..Seen::with(Ok(folders.clone()))
             };
             // The one removal's questions, in the dry run too, so the list names only what would go.
-            if readable && let Err(e) = safe_remove::check_kind(&kind, &path, &[], &seen) {
-                kept.push(json!({"name": name, "why": e}));
-                continue;
-            }
-            if !a.apply {
-                removed.push(json!({"name": name, "why": why, "removed": false}));
-                continue;
-            }
-            match safe_remove::remove_kind(&kind, &path, &[], &seen) {
-                Ok(_) => removed.push(json!({"name": name, "why": why, "removed": true})),
-                Err(e) => {
-                    let row = json!({"name": name, "why": e.to_string()});
-                    match e {
-                        safe_remove::Refusal::Kept(_) => kept.push(row),
-                        safe_remove::Refusal::Partly(_) => failed.push(row),
-                    }
-                }
+            let fate = if a.apply {
+                safe_remove::remove_kind(&kind, &path, &[], &seen).map(|r| r.fate.word())
+            } else if readable {
+                safe_remove::check_kind(&kind, &path, &[], &seen).map(safe_remove::Fate::word)
+            } else {
+                Ok("not known")
+            };
+            match fate {
+                Ok(fate) => removed.push(json!({"name": name, "why": why, "removed": a.apply, "fate": fate})),
+                Err(e) => kept.push(json!({"name": name, "why": e})),
             }
         }
     }
     let mut text = String::new();
-    for (word, rows) in [("keep", &kept), ("failed", &failed)] {
-        for r in rows {
-            let (name, why) = (r["name"].as_str().unwrap_or("?"), r["why"].as_str().unwrap_or("?"));
-            text.push_str(&format!("{word} {name} ({why})\n"));
-        }
+    for r in &kept {
+        let (name, why) = (r["name"].as_str().unwrap_or("?"), r["why"].as_str().unwrap_or("?"));
+        text.push_str(&format!("keep {name} ({why})\n"));
     }
     text.push_str(&format!(
-        "disk temp: {} ({}): {total} entries, {} of ours past their limits{}{}.",
+        "disk temp: {} ({}): {total} entries, {} of ours past their limits{}.",
         root.display(),
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
         removed.len(),
-        if failed.is_empty() {
-            String::new()
-        } else {
-            format!(", {} could not be removed", failed.len())
-        },
         if warn { "; over the warning threshold" } else { "" }
     ));
     Ok(Report::new(
         json!({"root": root.display().to_string(), "apply": a.apply, "entries": total, "warn_entries": decl.warn_entries, "warn": warn,
-            "prefixes": per_prefix, "removed": removed, "kept": kept, "failed": failed}),
+            "prefixes": per_prefix, "removed": removed, "kept": kept}),
         text,
     ))
 }

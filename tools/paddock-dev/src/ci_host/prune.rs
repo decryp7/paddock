@@ -15,7 +15,7 @@
 //! - **`prune-agent-builds --app <id> [--remove] [--keep <suffix>]...`**: lists the build folders agents left (`~/.<app>-target*` and
 //!   `<repo>/target/*` except debug, release, rust-analyzer, doc, tmp and flycheck*) with their sizes; with `--remove` deletes those
 //!   not kept (a `--keep 6c` keeps `~/.<app>-target-6c*` and `target/agent-6c*`) and held by nothing: each goes through the one
-//!   removal (the agent build row: nothing written for 7 days, no process inside, no file open, no unsaved repository; where the
+//!   removal (the agent build row: nothing written for 7 days, no process inside, no file open, nothing in it that cargo did not make; where the
 //!   process list cannot be read, as on Windows, all are held). Ends with the free space of the repository's drive.
 //!
 //! Deletions go through [`safe_remove`](crate::safe_remove): only under the folder being capped, never through a link.
@@ -702,6 +702,10 @@ mod tests {
         let d = crate::ci_host::canonical_tempdir();
         let home = d.path().join("u/home");
         let repo = d.path().join("repo");
+        let build = |root: &Path, name: &str| {
+            big(root, &format!("{name}/debug"), 4);
+            std::fs::write(root.join(name).join("CACHEDIR.TAG"), "Signature").unwrap();
+        };
         for p in [
             ".debrief-target-6c",
             ".debrief-target-6c2",
@@ -709,7 +713,7 @@ mod tests {
             ".other-target-1",
             "plain",
         ] {
-            big(&home, p, 4);
+            build(&home, p);
         }
         for p in [
             "debug",
@@ -720,13 +724,16 @@ mod tests {
             "flycheck0",
             "agent-6c1",
             "agent-7d",
+            "agent-7e",
             "agent-now",
         ] {
-            big(&repo, &format!("target/{p}"), 4);
+            build(&repo, &format!("target/{p}"));
         }
+        // Somebody's report beside what was built: no clean decides about it.
+        std::fs::write(repo.join("target/agent-7e/REPORT.md"), "the only one").unwrap();
         // Built long ago, but for one that was written just now, below its top folder.
         age(d.path(), std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400));
-        std::fs::write(repo.join("target/agent-now/blob"), "now").unwrap();
+        std::fs::write(repo.join("target/agent-now/debug/blob"), "now").unwrap();
         let env: HashMap<String, String> = [("HOME".to_string(), home.display().to_string())].into();
         let run = |remove: bool, keep: &[&str]| {
             let (mut o, mut e) = (Vec::new(), Vec::new());
@@ -742,7 +749,7 @@ mod tests {
         let (code, out, _) = run(false, &[]);
         assert_eq!(code, 0);
         let listed: Vec<&str> = out.lines().filter(|l| l.contains(" GB  ")).collect();
-        assert_eq!(listed.len(), 6, "{out}");
+        assert_eq!(listed.len(), 7, "{out}");
         assert!(listed.iter().all(|l| l.contains("found")), "{out}");
         assert!(out.lines().last().unwrap().starts_with("Free on "), "{out}");
         assert!(listed[0].starts_with("     0.0 GB  found     "), "{}", listed[0]);
@@ -762,6 +769,7 @@ mod tests {
         assert!(repo.join("target/agent-6c1").exists(), "kept by suffix");
         assert!(!repo.join("target/agent-7d").exists());
         assert!(repo.join("target/agent-now").exists(), "written lately: {err}");
+        assert!(repo.join("target/agent-7e/REPORT.md").exists(), "{out}");
         for stays in [".other-target-1", "plain"] {
             assert!(home.join(stays).exists(), "{stays}");
         }

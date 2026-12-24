@@ -1086,7 +1086,7 @@ fn remove_scratch(parent: &Path, scratch: &Path) {
             scratch.display()
         );
     }
-    if let Err(e) = crate::safe_remove::remove(scratch, std::slice::from_ref(&parent.to_path_buf())) {
+    if let Err(e) = crate::safe_remove::remove_own(scratch, std::slice::from_ref(&parent.to_path_buf())) {
         eprintln!(
             "::warning::mutants gate: the scratch folder {} was not removed ({e}); remove it with `./dev` or by hand",
             scratch.display()

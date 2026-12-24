@@ -146,7 +146,7 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
 }
 
 /// What a person is told of a worktree that [`is_lost`].
-pub const LOST: &str = "git has lost it though its folder is there: perhaps a removal of it was interrupted, or its `.git` was deleted. \
+pub const LOST: &str = "git has lost it though its folder is there: its `.git` was deleted. \
     Look whether it holds something you need, delete it, then run `git worktree prune`";
 
 /// Whether a worktree's folder is there and its `.git` is not.
@@ -501,7 +501,7 @@ fn clean_rows(
     rows: &[Row],
     folders: &Result<Vec<PathBuf>, String>,
 ) -> Result<Report, CliError> {
-    let (mut removed, mut kept, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
     for r in rows
         .iter()
@@ -543,7 +543,11 @@ fn clean_rows(
             repo,
             allow: crate::safe_remove::Allow {
                 lock: landed.is_some(),
-                claim: landed.is_some(),
+                claim: if landed.is_some() {
+                    crate::safe_remove::Claimant::Anybody
+                } else {
+                    crate::safe_remove::Claimant::Nobody
+                },
                 ..crate::safe_remove::Allow::default()
             },
         };
@@ -558,28 +562,24 @@ fn clean_rows(
             let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
-                "would remove {k}{}{}{kept_text}\n",
+                "would set aside {k}{}{}{kept_text}\n",
                 r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}")),
                 released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
             ));
             removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data, "lock_released": released}));
             continue;
         }
-        // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it or its owner is released:
-        // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a lane's or slot's lock throughout.
-        // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
-        let _lane = match crate::safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen) {
-            Ok((_, held)) => held,
+        // A locked worktree reaches here only when its landing named it or its owner is released. The lane or slot lock in the answer is held
+        // until this iteration ends, past the eviction of the kept build folders below.
+        let gone = match crate::safe_remove::remove_kind(&kind, Path::new(&k), &[], &seen) {
+            Ok(gone) => gone,
             Err(why) => {
-                text.push_str(&format!("{} {k} ({why})\n", why.word()));
-                let row = json!({"path": k, "reason": why.to_string()});
-                match why {
-                    crate::safe_remove::Refusal::Kept(_) => kept.push(row),
-                    crate::safe_remove::Refusal::Partly(_) => failed.push(row),
-                }
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
                 continue;
             }
         };
+        let id = gone.id.as_deref().unwrap_or("?");
         let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
@@ -595,10 +595,10 @@ fn clean_rows(
             _ => None,
         };
         text.push_str(&format!(
-            "removed {k}{branch_note}{}{kept_text}\n",
+            "set aside {k} as {id}{branch_note}{}{kept_text}\n",
             released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
         ));
-        removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data, "lock_released": released}));
+        removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data, "lock_released": released, "aside": id}));
     }
     // The landing's sync branches that no worktree holds (decision 357): after the worktrees, whose branches went with them.
     let (removed_branches, kept_branches) = match landed {
@@ -610,7 +610,7 @@ fn clean_rows(
         None => (Vec::new(), Vec::new()),
     };
     Ok(Report::new(
-        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.train.clone()), "removed": removed, "kept": kept, "failed": failed,
+        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.train.clone()), "removed": removed, "kept": kept,
                "removed_branches": removed_branches, "kept_branches": kept_branches}),
         text,
     ))

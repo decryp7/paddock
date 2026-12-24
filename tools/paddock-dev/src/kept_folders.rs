@@ -22,7 +22,7 @@ pub mod lanes;
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
-use crate::safe_remove::Refusal;
+use crate::safe_remove::{Fate, Reason};
 use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use paddock_proc::{Claim, InstanceLock};
@@ -66,12 +66,7 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
 
 fn record_as(dir: &Path, kind: Kind, owner: &str, worktree: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    if let Ok(Some(mut r)) = record::read(dir) {
-        if r.stands_elsewhere(dir).is_some() {
-            // Its own tool uses the folder here, so here is where it belongs now.
-            r.path = key(dir);
-            record::write(dir, &r)?;
-        }
+    if let Ok(Some(_)) = record::read(dir) {
         record::touch(dir);
         return Ok(());
     }
@@ -197,19 +192,19 @@ fn lock_of(dir: &Path) -> PathBuf {
 }
 
 /// Removes a run's folder and then its lock file; `lock` is released in between (Windows cannot delete a held file).
-fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), Refusal> {
+fn remove_run(dir: &Path, lock: Option<InstanceLock>) -> Result<(), Reason> {
     let parent = dir.parent().ok_or_else(|| "it has no parent".to_string())?.to_path_buf();
     if dir.symlink_metadata().is_ok() {
         let kind = crate::safe_remove::Kind::RunTmp(lock.as_ref());
         // The run's lock is the proof that no process has the folder; the list is not read.
         let seen = crate::safe_remove::Seen::with(Ok(Vec::new()));
-        crate::safe_remove::remove_kind(&kind, dir, std::slice::from_ref(&parent), &seen)?;
+        let _ = crate::safe_remove::remove_kind(&kind, dir, std::slice::from_ref(&parent), &seen)?;
     }
     drop(lock);
     match std::fs::remove_file(lock_of(dir)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Refusal::Kept(format!("its lock file could not be removed ({e})"))),
+        Err(e) => Err(format!("its lock file could not be removed ({e})")),
     }
 }
 
@@ -284,6 +279,8 @@ pub struct Evicted {
     pub path: PathBuf,
     /// Its size in bytes (the walk stopped at [`MEASURE_LIMIT`] gives the part counted).
     pub bytes: u64,
+    /// Whether it is deleted or set aside.
+    pub fate: Fate,
 }
 
 /// What an eviction found: what it removed and what it kept, with the reason.
@@ -291,8 +288,8 @@ pub struct Evicted {
 pub struct Eviction {
     /// The folders removed (or, for a plan, to be removed).
     pub removed: Vec<Evicted>,
-    /// Folders that name the worktree and did not go, or only in part, with `safe_remove`'s refusal.
-    pub kept: Vec<(PathBuf, Refusal)>,
+    /// Folders that name the worktree and did not go, with `safe_remove`'s reason.
+    pub kept: Vec<(PathBuf, Reason)>,
 }
 
 impl Eviction {
@@ -312,7 +309,7 @@ pub fn folders_of(dev_targets: &Path, worktree: &Path) -> Vec<PathBuf> {
 }
 
 /// [`folders_of`], and what could not be looked at: it may hold one of them.
-fn folders_and_unread(dev_targets: &Path, worktree: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, Refusal)>) {
+fn folders_and_unread(dev_targets: &Path, worktree: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, Reason)>) {
     let wanted = key(worktree);
     let containers: Vec<String> = crate::disk::config::DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect();
     let listing = crate::disk::scan::discover_in(&[dev_targets.to_path_buf()], &containers);
@@ -330,7 +327,7 @@ fn folders_and_unread(dev_targets: &Path, worktree: &Path) -> (Vec<PathBuf>, Vec
             out.push(p);
         }
     }
-    (out, listing.unread.into_iter().map(|(p, why)| (p, why.into())).collect())
+    (out, listing.unread)
 }
 
 /// Where a folder named by the key of `worktree` lies: directly under `dev_targets`, or in a container of it (agent scratch aside).
@@ -357,7 +354,7 @@ const MAX_LOOKALIKES: usize = 20;
 /// Folders directly under `dev_targets` (and its `build` folder) named like `worktree` (`<name>` or `<name>-...`) that no owner
 /// record links to it and that [`folders_of`] did not name: they may be its build folders (an agent's own `--config build.target-dir`),
 /// but nothing proves it, so a drop leaves them and says so (ER-27). At most [`MAX_LOOKALIKES`].
-pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Refusal)> {
+pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Reason)> {
     let Some(name) = worktree
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -384,9 +381,9 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, Refusal)
             }
             out.push((
                 p,
-                Refusal::Kept(format!(
+                format!(
                     "named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"
-                )),
+                ),
             ));
         }
     }
@@ -406,14 +403,14 @@ pub fn plan_for_worktree(dev_targets: &Path, worktree: &Path) -> Eviction {
         ..crate::safe_remove::Seen::with(crate::worktree::procs::process_folders())
     };
     for p in folders {
-        if let Err(why) = crate::safe_remove::check_kind(&kind_of(&p, worktree), &p, &roots, &seen) {
-            out.kept.push((p, why.into()));
-            continue;
+        match crate::safe_remove::check_kind(&kind_of(&p, worktree), &p, &roots, &seen) {
+            Ok(fate) => out.removed.push(Evicted {
+                bytes: folder_size(&p, MEASURE_LIMIT).bytes,
+                path: p,
+                fate,
+            }),
+            Err(why) => out.kept.push((p, why)),
         }
-        out.removed.push(Evicted {
-            bytes: folder_size(&p, MEASURE_LIMIT).bytes,
-            path: p,
-        });
     }
     out.kept.extend(lookalikes(dev_targets, worktree));
     out
@@ -437,11 +434,15 @@ pub fn evict_with(dev_targets: &Path, worktree: &Path, processes: crate::safe_re
         let bytes = folder_size(&p, MEASURE_LIMIT).bytes;
         let seen = crate::safe_remove::Seen::with(processes.clone());
         match crate::safe_remove::remove_kind(&kind_of(&p, worktree), &p, &roots, &seen) {
-            Ok((r, _)) => out.removed.push(Evicted { path: r.path, bytes }),
+            Ok(r) => out.removed.push(Evicted {
+                path: p,
+                bytes,
+                fate: r.fate,
+            }),
             // Nothing asks about it again there, so the line says what a person does.
-            Err(Refusal::Kept(why)) if matches!(record::read(&p), Ok(None)) && !crate::disk::orphan::swept(&p, &roots) => {
+            Err(why) if matches!(record::read(&p), Ok(None)) && !crate::disk::orphan::swept(&p, &roots) => {
                 let why = format!("{why}; it has no owner record and no clean looks for it there: delete it by hand when nothing uses it");
-                out.kept.push((p, why.into()));
+                out.kept.push((p, why));
             }
             Err(why) => out.kept.push((p, why)),
         }

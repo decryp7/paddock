@@ -573,6 +573,7 @@ mod real {
         std::fs::write(dir.join("debug/incremental/x/blob"), vec![0u8; 4096]).unwrap();
         std::fs::write(dir.join("debug/keep.rlib"), b"keep").unwrap();
         std::fs::write(dir.join("debug/.cargo-build-lock"), b"").unwrap();
+        std::fs::write(dir.join("CACHEDIR.TAG"), b"Signature").unwrap();
         age_all(&dir, idle);
         let mut r = Record::new(Kind::Build, "builder:test");
         r.last_used = now() - idle;
@@ -659,7 +660,7 @@ mod real {
     }
 
     #[test]
-    fn pruning_removes_incremental_data_then_sets_the_folder_aside_and_deletes_it() {
+    fn pruning_removes_incremental_data_then_the_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let old = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
@@ -672,53 +673,8 @@ mod real {
         assert!(g.remove_folder(&k).unwrap() > 0);
         assert!(!old.exists() && dt.exists());
         let leftovers: Vec<_> = std::fs::read_dir(&dt).unwrap().flatten().collect();
-        assert!(
-            leftovers.is_empty(),
-            "nothing is left set aside after a removal that worked: {leftovers:?}"
-        );
-    }
-
-    #[test]
-    fn a_folder_set_aside_keeps_its_owner_record_and_disk_clean_finds_it() {
-        // If the delete stops after the rename, what is left is a sibling under the same root with its record: the scan `disk clean`
-        // runs lists it as a build folder, so it is cleaned later.
-        let tmp = tempfile::tempdir().unwrap();
-        let dt = tmp.path().join("dev-targets");
-        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        let aside = crate::safe_remove::aside_path(&dir);
-        assert_eq!(aside.parent(), dir.parent(), "under the same root");
-        std::fs::rename(&dir, &aside).unwrap();
-        let found = crate::disk::scan::discover_in(std::slice::from_ref(&dt), &[]).found;
-        let f = found.iter().find(|f| f.path == aside).expect("the leftover is found");
-        assert_eq!(f.record.as_ref().map(|r| r.kind), Some(Kind::Build));
-        let env = HashMap::new();
-        let mut g = ground(&env, &dt);
-        assert!(
-            g.kept().unwrap().iter().any(|k| k.path == aside),
-            "health lists it too and can finish the job"
-        );
-    }
-
-    #[test]
-    fn a_whole_folder_that_cannot_be_deleted_is_left_set_aside_with_its_record_not_half_removed_in_place() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let dt = tmp.path().join("dev-targets");
-        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
-        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let env = HashMap::new();
-        let mut g = ground(&env, &dt);
-        let k = kept_of(&mut g, &dir);
-        let r = g.remove_folder(&k);
-        let aside = crate::safe_remove::aside_path(&dir);
-        std::fs::set_permissions(aside.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
-        std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).ok();
-        let Err(e) = r else {
-            return; // running as a user that ignores permissions
-        };
-        assert!(e.why.contains(".removing-"), "{}", e.why);
-        assert!(!dir.exists(), "the folder is not left half-deleted under its own name");
-        assert!(record::read(&aside).unwrap().is_some(), "the owner record is with the leftover");
+        assert_eq!(leftovers.len(), 1, "only the set-aside folder, which is empty: {leftovers:?}");
+        assert_eq!(crate::safe_remove::aside::items(&leftovers[0].path()), Ok(Vec::new()));
     }
 
     #[test]
@@ -860,12 +816,15 @@ mod real {
     #[test]
     fn a_folder_with_work_in_it_or_just_written_in_is_not_pruned() {
         let mut wrong = Vec::new();
-        for (what, word) in [("a repository", "no remote"), ("written deep inside", "written in the last")] {
+        for (what, word) in [
+            ("a repository", "a git repository lies in it"),
+            ("written deep inside", "written in the last"),
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             let dt = tmp.path().join("dev-targets");
             let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
             if what == "a repository" {
-                for clone in [dir.join("clone"), dir.join("debug/incremental/clone")] {
+                for clone in [dir.join("debug/clone"), dir.join("debug/incremental/clone")] {
                     std::fs::create_dir_all(&clone).unwrap();
                     git(&clone, &["init", "-q", "-b", "main"]);
                     git(&clone, &["commit", "-q", "--allow-empty", "-m", "the only copy"]);

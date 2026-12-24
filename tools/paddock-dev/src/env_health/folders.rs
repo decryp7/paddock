@@ -8,13 +8,13 @@
 //!
 //! Whether one is in use is the one removal's to say ([`crate::safe_remove::remove_kind`], the kept build row of
 //! [`crate::safe_remove::rules`]): cargo's locks, two hours without a write at any depth, no process or open file in it, nobody holds the
-//! worktree it serves, no repository with unsaved work in what goes; not known is in use (ER-33).
+//! worktree it serves, no repository in what goes; not known is in use (ER-33).
 
 use super::check::{Failed, Ground, Kept};
 use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
 use crate::disk::state;
-use crate::safe_remove::{self, Refusal};
+use crate::safe_remove;
 use crate::worktree::procs;
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::cell::OnceCell;
@@ -118,10 +118,7 @@ impl Ground for RealGround<'_> {
         };
         let mut freed = 0;
         for f in incremental_folders(&k.path) {
-            freed += remove(&kind, &f, k, &seen).map_err(|e| Failed {
-                freed: freed + e.freed,
-                why: e.why,
-            })?;
+            freed += remove(&kind, &f, k, &seen).map_err(|why| Failed { freed, why })?;
         }
         Ok(freed)
     }
@@ -138,27 +135,22 @@ impl Ground for RealGround<'_> {
             );
         }
         let kind = safe_remove::Kind::KeptBuild { build: &k.path };
-        remove(&kind, &k.path, k, &safe_remove::Seen::with(procs::process_folders()))
+        Ok(remove(&kind, &k.path, k, &safe_remove::Seen::with(procs::process_folders()))?)
+    }
+
+    fn waiting(&mut self) -> Option<String> {
+        use crate::kept_folders::{SCRATCH_CONTAINER, TEST_TMP_CONTAINER};
+        let root = self.dev_targets.clone()?;
+        let containers = [crate::disk::config::GEN_CHECK, SCRATCH_CONTAINER, TEST_TMP_CONTAINER, "wt"];
+        crate::disk::aside::waiting(&[root], &containers)
     }
 }
 
 /// Removes `path`, which is `k`'s folder or a cache in it, through the one removal; the bytes freed.
-fn remove(kind: &safe_remove::Kind<'_>, path: &Path, k: &Kept, seen: &safe_remove::Seen<'_>) -> Result<u64, Failed> {
+fn remove(kind: &safe_remove::Kind<'_>, path: &Path, k: &Kept, seen: &safe_remove::Seen<'_>) -> Result<u64, String> {
     let (a, b) = sizes(path);
-    let before = a.max(b);
-    match safe_remove::remove_kind(kind, path, std::slice::from_ref(&k.root), seen) {
-        Ok(_) => Ok(before),
-        Err(why) => Err(Failed {
-            freed: match &why {
-                Refusal::Kept(_) => 0,
-                Refusal::Partly(p) => {
-                    let (a, b) = sizes(&p.dir);
-                    before.saturating_sub(a.max(b))
-                }
-            },
-            why: why.to_string(),
-        }),
-    }
+    let _ = safe_remove::remove_kind(kind, path, std::slice::from_ref(&k.root), seen)?;
+    Ok(a.max(b))
 }
 
 /// The cargo lock files cargo takes in a build folder.

@@ -4,17 +4,19 @@
 //!
 //! | class | ours | age (newest file at any depth) | holder | process | repositories inside |
 //! |---|---|---|---|---|---|
-//! | recorded folder | owner record | the caller's rule | | current folder | nothing unsaved |
+//! | recorded folder | owner record | the caller's rule | | current folder | none |
+//! | the calling process's own folder | owner record, and the caller's word | | | current folder | not asked |
+//! | `gen-check` build folder of a worktree that is there | owner record | 7 days | lock, claim, lane of its worktree | current folder, open file | none |
 //! | test temp folder | owner record | 48 hours, none once its worktree is gone | no run lock held inside | current folder | declared scratch: not asked |
 //! | agent scratch | owner record | 14 days | | current folder, open file | declared scratch: not asked |
 //! | run temp folder | run name below `tt` | the run ended: its lock is the caller's | the run's lock | the lock is the proof | declared scratch: not asked |
-//! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
-//! | kept build folder, or an `incremental` cache in it, for a full disk | a build folder's owner record | 2 hours, the whole build folder | cargo's locks; lock, claim, lane of the worktree it serves | current folder, open file | nothing unsaved in what goes |
-//! | an `incremental` cache of the running job's own build folder | the caller is the job | | cargo's locks | the job is the user | nothing unsaved |
-//! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | 7 days, none once it is merged or its landing or agent names it; a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
-//! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
-//! | orphan build folder | no owner record, no repository itself; directly under a root with cargo's mark at its top and not kept on purpose, or named by a worktree's key with a cargo or node mark in it or one folder down | 7 days | | current folder, open file | nothing unsaved |
-//! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
+//! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | none |
+//! | kept build folder, or an `incremental` cache in it, for a full disk | a build folder's owner record | 2 hours, the whole build folder | cargo's locks; lock, claim, lane of the worktree it serves | current folder, open file | none in what goes |
+//! | an `incremental` cache of the running job's own build folder | the caller is the job | | cargo's locks | the job is the user | none |
+//! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | 7 days, none once it is merged or its landing or agent names it; a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | none below it; its own work is asked: files, commits, a stash that names its branch |
+//! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: none |
+//! | orphan build folder | no owner record, no repository itself; made again ([`super::made_again`]); directly under a root and not kept on purpose, or named by a worktree's key | 7 days | | current folder, open file | none |
+//! | agent build folder | made again; directly in the folder the command lists | 7 days | | current folder, open file | none |
 
 use super::{Reason, WALK_ENTRIES, WALK_LIMIT};
 use crate::disk::record;
@@ -36,6 +38,10 @@ pub const TEST_TMP_AGE: Duration = Duration::from_secs(48 * 60 * 60);
 pub enum Class {
     /// A recorded folder that is none of the others.
     Recorded,
+    /// A folder the calling process made for itself.
+    Own,
+    /// The recorded `gen-check` build folder of a worktree that is still there.
+    GenCheck,
     /// A worktree's folder of test temp folders.
     TestTmp,
     /// An agent's scratch folder.
@@ -69,7 +75,7 @@ pub struct Rule {
     pub current_folder: bool,
     /// A process's open file inside keeps it.
     pub open_files: bool,
-    /// A git repository inside with unsaved work keeps it.
+    /// A git repository inside keeps it.
     pub repositories: bool,
 }
 
@@ -77,6 +83,8 @@ pub struct Rule {
 pub const fn rule(class: Class) -> Rule {
     let (age, holder, current_folder, open_files, repositories) = match class {
         Class::Recorded => (None, false, true, false, true),
+        Class::Own => (None, false, true, false, false),
+        Class::GenCheck => (Some(IDLE), true, true, true, true),
         Class::TestTmp => (Some(TEST_TMP_AGE), true, true, false, false),
         Class::Scratch => (Some(crate::kept_folders::SCRATCH_MAX_AGE), false, true, true, false),
         Class::RunTmp => (None, true, false, false, false),

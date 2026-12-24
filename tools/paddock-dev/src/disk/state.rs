@@ -187,9 +187,10 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
         ..Facts::default()
     };
     // A worktree is judged by its own git state; a build folder or scratch by the worktree it serves, when it names one.
-    // Scratch by declaration is judged by its own use, never by the git state of the worktree it serves (roadmap 1116).
+    // Scratch by declaration, and a worktree's `gen-check` folder, are judged by their own use, never by the git state of the worktree they
+    // serve (roadmap 1116).
     let judged: Option<PathBuf> = match rec.kind {
-        _ if scratch => None,
+        _ if scratch || crate::safe_remove::serves_as_target(dir, rec) => None,
         Kind::Worktree => Some(dir.to_path_buf()),
         _ if !rec.link.is_empty() && !crate::worktree::expiry::is_gone(Path::new(&rec.link)) => Some(PathBuf::from(&rec.link)),
         _ => None,

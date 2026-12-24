@@ -4,7 +4,7 @@
 
 use super::Fixture;
 use paddock_dev::disk::record::{self, Kind as RecordKind, Record};
-use paddock_dev::safe_remove::{self, Allow, Kind, Seen};
+use paddock_dev::safe_remove::{self, Allow, Fate, Kind, Seen};
 use paddock_dev::worktree::git::{Repo, key};
 use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_proc::{Claim, InstanceLock};
@@ -28,7 +28,7 @@ pub(super) fn age_tree(path: &Path, at: SystemTime) {
     }
 }
 
-fn long_ago() -> SystemTime {
+pub(super) fn long_ago() -> SystemTime {
     SystemTime::now() - Duration::from_secs(20 * 86_400)
 }
 
@@ -69,8 +69,6 @@ struct Subject {
     cargo: Option<HeldLock>,
     /// What another agent does while the removal looks.
     meanwhile: fn(&Subject),
-    /// What another agent does while git removes the worktree.
-    during: fn(&Subject),
 }
 
 fn held_lock(path: &Path) -> InstanceLock {
@@ -80,11 +78,11 @@ fn held_lock(path: &Path) -> InstanceLock {
     }
 }
 
-/// A folder under the fixture with a record of `owner`, 20 days old.
-fn recorded(fx: &Fixture, rel: &str, owner: &str) -> PathBuf {
+/// A folder under the fixture with a record of `owner`, 20 days old, and a file deep inside `sub`.
+fn recorded(fx: &Fixture, rel: &str, owner: &str, sub: &str) -> PathBuf {
     let dir = fx.root.join(rel);
-    std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
-    std::fs::write(dir.join("a/b/c/file"), "x\n").unwrap();
+    std::fs::create_dir_all(dir.join(sub).join("b/c")).unwrap();
+    std::fs::write(dir.join(sub).join("b/c/file"), "x\n").unwrap();
     let mut r = Record::new(RecordKind::Build, owner);
     (r.created, r.last_used) = (1_000_000, 1_000_000);
     record::write(&dir, &r).unwrap();
@@ -108,13 +106,13 @@ fn subject(class: &'static str) -> Subject {
     let mut worktree = PathBuf::new();
     let mut run_lock = None;
     let (path, roots) = match class {
-        "recorded" => (recorded(&fx, "build-x", "dev:worktree-build"), vec![fx.root.clone()]),
+        "recorded" => (recorded(&fx, "build-x", "dev:worktree-build", "a"), vec![fx.root.clone()]),
         "test-tmp" => (
-            recorded(&fx, "tt/abc", paddock_dev::kept_folders::TEST_TMP_OWNER),
+            recorded(&fx, "tt/abc", paddock_dev::kept_folders::TEST_TMP_OWNER, "a"),
             vec![fx.root.clone()],
         ),
         "scratch" => (
-            recorded(&fx, "scratch/notes", paddock_dev::kept_folders::SCRATCH_OWNER),
+            recorded(&fx, "scratch/notes", paddock_dev::kept_folders::SCRATCH_OWNER, "a"),
             vec![fx.root.clone()],
         ),
         // A build folder without a record: directly under a root, or named by the key of a worktree that is gone.
@@ -124,9 +122,8 @@ fn subject(class: &'static str) -> Subject {
                 "orphan" => "old-target".to_string(),
                 _ => format!("gen-check/{}", paddock_dev::kept_folders::worktree_key(&worktree)),
             };
-            let dir = recorded(&fx, &rel, "x");
+            let dir = recorded(&fx, &rel, "x", if class == "orphan" { "debug" } else { "crates/debug" });
             std::fs::remove_file(record::path_of(&dir)).unwrap();
-            std::fs::create_dir(dir.join("crates")).unwrap();
             let mark = if class == "orphan" { "CACHEDIR.TAG" } else { "crates/CACHEDIR.TAG" };
             std::fs::write(dir.join(mark), "Signature").unwrap();
             age_tree(&dir, long_ago());
@@ -136,7 +133,8 @@ fn subject(class: &'static str) -> Subject {
         "kept-build" | "kept-cache" | "own-cache" => {
             worktree = fx.add("w");
             assert_eq!(fx.dev(&["worktree", "release", worktree.to_str().unwrap()]).code, 0);
-            let dir = recorded(&fx, "w-crates", "dev:worktree-build");
+            let dir = recorded(&fx, "w-crates", "dev:worktree-build", "debug");
+            std::fs::write(dir.join("CACHEDIR.TAG"), "Signature").unwrap();
             std::fs::create_dir_all(dir.join("debug/incremental/x")).unwrap();
             std::fs::write(dir.join("debug/incremental/x/blob"), "x").unwrap();
             std::fs::write(dir.join("debug/.cargo-lock"), "").unwrap();
@@ -151,6 +149,19 @@ fn subject(class: &'static str) -> Subject {
             };
             (path, vec![fx.root.clone()])
         }
+        // The `gen-check` folder of a worktree that is there: scratch of its owner, and nobody holds it.
+        "gen-check" => {
+            worktree = fx.add("w");
+            assert_eq!(fx.dev(&["worktree", "release", worktree.to_str().unwrap()]).code, 0);
+            let rel = format!("gen-check/{}", paddock_dev::kept_folders::worktree_key(&worktree));
+            let dir = recorded(&fx, &rel, "dev:gen-check", "crates/debug");
+            std::fs::write(dir.join("crates/CACHEDIR.TAG"), "Signature").unwrap();
+            let mut r = record::read(&dir).unwrap().unwrap();
+            r.link = worktree.display().to_string();
+            record::write(&dir, &r).unwrap();
+            age_tree(&dir, long_ago());
+            (dir, vec![fx.root.clone()])
+        }
         "run-tmp" => {
             let dir = fx.root.join("tt/abc/r000001");
             std::fs::create_dir_all(&dir).unwrap();
@@ -162,6 +173,7 @@ fn subject(class: &'static str) -> Subject {
             assert_eq!(fx.dev(&["worktree", "release", worktree.to_str().unwrap()]).code, 0);
             std::fs::create_dir_all(worktree.join("node_modules/pkg")).unwrap();
             std::fs::write(worktree.join("node_modules/pkg/index.js"), "x\n").unwrap();
+            std::fs::write(worktree.join("node_modules/.package-lock.json"), "{}\n").unwrap();
             unused(&fx, &worktree);
             match class {
                 "worktree" => (worktree.clone(), vec![worktree.clone()]),
@@ -184,12 +196,30 @@ fn subject(class: &'static str) -> Subject {
         held: Vec::new(),
         cargo: None,
         meanwhile: |_| {},
-        during: |_| {},
     }
 }
 
 impl Subject {
-    fn remove(&self) -> Result<(), String> {
+    /// A folder and a file deep inside it.
+    fn sub(&self) -> PathBuf {
+        let sub = match self.class {
+            "orphan" | "kept-build" | "kept-cache" | "own-cache" => "debug",
+            "keyed" | "gen-check" => "crates/debug",
+            _ => "a",
+        };
+        let top = if self.class.ends_with("-cache") {
+            self.build()
+        } else {
+            self.path.clone()
+        };
+        top.join(sub)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.sub().join("b/c/file")
+    }
+
+    fn remove(&self) -> Result<Fate, String> {
         let repo = Repo::discover(&self.fx.primary).unwrap();
         let build = self.build();
         let kind = match self.class {
@@ -210,16 +240,14 @@ impl Subject {
         };
         let open = || self.open.clone();
         let seen = Seen {
-            processes: self.processes.clone(),
             open: &open,
-            now: paddock_dev::worktree::note::now_secs(),
-            going: None,
             looked: &|| (self.meanwhile)(self),
-            removing: &|| (self.during)(self),
+            ..Seen::with(self.processes.clone())
         };
-        safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let dry = safe_remove::check_kind(&kind, &self.path, &self.roots, &seen);
+        let done = safe_remove::remove_kind(&kind, &self.path, &self.roots, &seen).map(|r| r.fate);
+        assert!(done.is_err() || done == dry, "the dry run said {dry:?}, the removal did {done:?}");
+        done
     }
 
     fn lock_cargo(&mut self) {
@@ -278,23 +306,23 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         |s| s.roots = vec![s.fx.primary.clone()],
         "allowed root",
     ),
-    (
-        "recorded",
-        "process",
-        |s| s.processes = Ok(vec![s.path.join("a")]),
-        "current folder",
-    ),
+    ("recorded", "process", |s| s.processes = Ok(vec![s.sub()]), "current folder"),
     (
         "recorded",
         "unknown processes",
         |s| s.processes = Err("no list".into()),
         "cannot be read",
     ),
-    ("recorded", "repository", |s| only_copy(&s.fx, &s.path.join("a/clone")), "no remote"),
+    (
+        "recorded",
+        "repository",
+        |s| only_copy(&s.fx, &s.sub().join("clone")),
+        "a git repository lies in it",
+    ),
     (
         "test-tmp",
         "age at any depth",
-        |s| std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap(),
+        |s| std::fs::write(s.file(), "now\n").unwrap(),
         "written in the last",
     ),
     (
@@ -302,7 +330,7 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         "age: its worktree's disk is away",
         |s| {
             // Only a worktree known to be gone ends the wait; one on a disk that is not mounted is not.
-            std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap();
+            std::fs::write(s.file(), "now\n").unwrap();
             let mut r = record::read(&s.path).unwrap().unwrap();
             r.link = s.fx.root.join("no-such-disk/wt/w").display().to_string();
             record::write(&s.path, &r).unwrap();
@@ -319,25 +347,15 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         },
         "run holds",
     ),
-    (
-        "test-tmp",
-        "process",
-        |s| s.processes = Ok(vec![s.path.join("a")]),
-        "current folder",
-    ),
+    ("test-tmp", "process", |s| s.processes = Ok(vec![s.sub()]), "current folder"),
     (
         "scratch",
         "age at any depth",
-        |s| std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap(),
+        |s| std::fs::write(s.file(), "now\n").unwrap(),
         "written in the last",
     ),
-    ("scratch", "process", |s| s.processes = Ok(vec![s.path.join("a")]), "current folder"),
-    (
-        "scratch",
-        "open file",
-        |s| s.open = Ok(vec![s.path.join("a/b/c/file")]),
-        "folder or file inside",
-    ),
+    ("scratch", "process", |s| s.processes = Ok(vec![s.sub()]), "current folder"),
+    ("scratch", "open file", |s| s.open = Ok(vec![s.file()]), "folder or file inside"),
     (
         "scratch",
         "unknown open files",
@@ -401,7 +419,7 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
             only_copy(&s.fx, &s.path.join("pkg/clone"));
             unused(&s.fx, &s.worktree);
         },
-        "no remote",
+        "a git repository lies in it",
     ),
     (
         "lane-output",
@@ -415,6 +433,25 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         "holds this lane",
     ),
     (
+        "gen-check",
+        "age at any depth",
+        |s| std::fs::write(s.file(), "now\n").unwrap(),
+        "written in the last 7 days",
+    ),
+    ("gen-check", "holder: its worktree's lock", |s| s.lock(), "is locked"),
+    ("gen-check", "holder: its worktree's claim", |s| s.claim(), "claimed"),
+    ("gen-check", "process", |s| s.processes = Ok(vec![s.sub()]), "current folder"),
+    ("gen-check", "open file", |s| s.open = Ok(vec![s.file()]), "folder or file inside"),
+    (
+        "gen-check",
+        "repository",
+        |s| {
+            only_copy(&s.fx, &s.sub().join("clone"));
+            age_tree(&s.path, long_ago());
+        },
+        "a git repository lies in it",
+    ),
+    (
         "kept-build",
         "ours: a record",
         |s| std::fs::remove_file(record::path_of(&s.path)).unwrap(),
@@ -423,7 +460,7 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
     (
         "kept-cache",
         "ours: an incremental cache",
-        |s| s.path = s.build().join("a"),
+        |s| s.path = s.build().join("debug/b"),
         "no `incremental` cache",
     ),
     (
@@ -435,13 +472,13 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
     (
         "kept-build",
         "age at any depth",
-        |s| std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap(),
+        |s| std::fs::write(s.file(), "now\n").unwrap(),
         "written in the last 2 hours",
     ),
     (
         "kept-cache",
         "age: the rest of its build folder",
-        |s| std::fs::write(s.build().join("a/b/c/file"), "now\n").unwrap(),
+        |s| std::fs::write(s.file(), "now\n").unwrap(),
         "written in the last 2 hours",
     ),
     ("kept-build", "holder: a running build", |s| s.lock_cargo(), "held by a build"),
@@ -468,7 +505,7 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
     (
         "kept-cache",
         "process in its build folder",
-        |s| s.processes = Ok(vec![s.build().join("a")]),
+        |s| s.processes = Ok(vec![s.sub()]),
         "current folder",
     ),
     (
@@ -480,7 +517,7 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
     (
         "kept-cache",
         "open file in its build folder",
-        |s| s.open = Ok(vec![s.build().join("a/b/c/file")]),
+        |s| s.open = Ok(vec![s.file()]),
         "folder or file inside",
     ),
     (
@@ -493,12 +530,26 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         "kept-build",
         "repository",
         |s| {
-            only_copy(&s.fx, &s.path.join("a/clone"));
+            only_copy(&s.fx, &s.sub().join("clone"));
             age_tree(&s.path, long_ago());
         },
-        "no remote",
+        "a git repository lies in it",
     ),
-    ("own-cache", "repository", |s| only_copy(&s.fx, &s.path.join("clone")), "no remote"),
+    (
+        "kept-build",
+        "ours: more than cargo makes",
+        |s| {
+            std::fs::write(s.path.join("REPORT.md"), "the only one\n").unwrap();
+            age_tree(&s.path, long_ago());
+        },
+        "more than cargo makes",
+    ),
+    (
+        "own-cache",
+        "repository",
+        |s| only_copy(&s.fx, &s.path.join("clone")),
+        "a git repository lies in it",
+    ),
     (
         "worktree",
         "age: a gone owner's lock, used lately",
@@ -535,7 +586,7 @@ const ROWS: &[(&str, &str, Break, &str)] = &[
         "worktree",
         "repository at depth",
         |s| only_copy(&s.fx, &s.path.join("node_modules/pkg/clone")),
-        "no remote",
+        "a git repository lies in it",
     ),
     (
         "worktree",
@@ -679,235 +730,46 @@ fn a_stash_that_cannot_be_read_keeps_the_worktree_whoever_asks() {
     }
 }
 
-fn own_git_dir(s: &Subject) -> PathBuf {
-    PathBuf::from(s.fx.git(&s.worktree, &["rev-parse", "--absolute-git-dir"]))
-}
-
-/// What a linked worktree holds that neither its changed files nor its commits show.
+/// Any repository in a folder keeps it, whatever it holds: an open list of what a repository may hold was wrong in three reviews.
 #[test]
-fn a_linked_worktree_keeps_what_its_files_and_commits_do_not_show() {
-    type Hide = fn(&Subject);
-    let hidden: [(&str, Hide, &str); 5] = [
-        ("a pushed commit", |_| {}, ""),
-        (
-            "a rebase that stopped, with what it set aside",
-            |s| {
-                let w = &s.worktree;
-                std::fs::write(w.join("README.md"), "ours\n").unwrap();
-                s.fx.git(w, &["commit", "-qam", "ours"]);
-                s.fx.git(w, &["push", "-q", "origin", "HEAD:refs/heads/w"]);
-                std::fs::write(w.join("mine.txt"), "never committed\n").unwrap();
-                assert!(!s.fx.git_ok(w, &["rebase", "-q", "--autostash", "--exec", "false", "HEAD~1"]));
-            },
-            "rebase",
-        ),
-        (
-            "a merge that stopped",
-            |s| {
-                std::fs::write(
-                    own_git_dir(s).join("MERGE_HEAD"),
-                    format!("{}\n", s.fx.git(&s.worktree, &["rev-parse", "HEAD"])),
-                )
-                .unwrap()
-            },
-            "merge",
-        ),
-        (
-            "a file git was told not to look at",
-            |s| {
-                s.fx.git(&s.worktree, &["update-index", "--skip-worktree", "mine.txt"]);
-                std::fs::write(s.worktree.join("mine.txt"), "changed\n").unwrap();
-            },
-            "mine.txt",
-        ),
-        (
-            "a file git was told to take as unchanged",
-            |s| {
-                s.fx.git(&s.worktree, &["update-index", "--assume-unchanged", "mine.txt"]);
-                std::fs::write(s.worktree.join("mine.txt"), "changed\n").unwrap();
-            },
-            "mine.txt",
-        ),
-    ];
-    let mut wrong = Vec::new();
-    for (what, inside, word) in hidden {
-        let s = subject("worktree");
-        s.fx.commit_in(&s.worktree, "mine.txt");
-        s.fx.git(&s.worktree, &["push", "-q", "origin", "HEAD:refs/heads/w"]);
-        s.fx.git(&s.fx.primary, &["fetch", "-q", "origin"]);
-        inside(&s);
-        unused(&s.fx, &s.worktree);
-        let got = s.remove();
-        let right = match word {
-            "" => got.is_ok() && !s.path.exists(),
-            w => got.as_ref().is_err_and(|e| e.contains(w)) && s.path.exists(),
-        };
-        wrong.extend((!right).then(|| format!("{what}: {got:?}")));
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// A repository inside a folder keeps its stricter rule: any stash of a repository of its own, a commit on a detached HEAD, a
-/// worktree of it that stands elsewhere; a linked worktree by any lock, one whose owner is gone too.
-#[test]
-fn a_repository_inside_a_folder_keeps_it_by_the_stricter_rule() {
+fn a_repository_inside_a_folder_keeps_it_whatever_it_holds() {
     type Inside = fn(&Subject, &Path);
-    let clone = |s: &Subject| {
-        let inner = s.path.join("a/clone");
-        s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", inner.to_str().unwrap()]);
-        inner
-    };
-    // A repository inside the clone, in a folder the clone ignores: git asked there answers for the clone when the inner one is damaged.
-    fn ignored(s: &Subject, inner: &Path) -> PathBuf {
-        std::fs::write(inner.join(".git/info/exclude"), "copies/\n").unwrap();
-        let mine = inner.join("copies/mine");
-        std::fs::create_dir_all(&mine).unwrap();
-        s.fx.git(&mine, &["init", "-q"]);
-        std::fs::write(mine.join("draft.md"), "never committed\n").unwrap();
-        mine
-    }
-    let rows: [(&str, Inside, &str); 13] = [
-        ("nothing", |_, _| {}, ""),
-        ("a repository in it", |s, inner| drop(ignored(s, inner)), "uncommitted"),
-        (
-            "a repository in it with an empty HEAD",
-            |s, inner| std::fs::write(ignored(s, inner).join(".git/HEAD"), "").unwrap(),
-            "damaged",
-        ),
-        (
-            "a repository in it without a HEAD",
-            |s, inner| std::fs::remove_file(ignored(s, inner).join(".git/HEAD")).unwrap(),
-            "damaged",
-        ),
-        (
-            "a repository in it that has lost its objects",
-            |s, inner| std::fs::remove_dir_all(ignored(s, inner).join(".git/objects")).unwrap(),
-            "damaged",
-        ),
-        (
-            "a bare repository in it",
-            |s, inner| {
-                let mine = ignored(s, inner);
-                std::fs::remove_dir_all(&mine).unwrap();
-                s.fx.git(inner, &["clone", "-q", "--bare", ".", "copies/mine.git"]);
-            },
-            "without a working copy",
-        ),
-        (
-            "a remote in the same folder",
-            |s, inner| {
-                let other = s.path.join("a/other");
-                s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", other.to_str().unwrap()]);
-                s.fx.commit_in(inner, "mine.txt");
-                s.fx.git(inner, &["remote", "set-url", "origin", "../other"]);
-                s.fx.git(inner, &["push", "-q", "origin", "HEAD:refs/heads/mine"]);
-                // Each is the other's remote: neither has a commit that is on no remote.
-                s.fx.git(&other, &["remote", "set-url", "origin", "../clone"]);
-                s.fx.git(&other, &["fetch", "-q", "origin"]);
-            },
-            "goes with it",
-        ),
-        (
-            "a commit only a tag names",
-            |s, inner| {
-                s.fx.commit_in(inner, "mine.txt");
-                s.fx.git(inner, &["tag", "keep-me"]);
-                s.fx.git(inner, &["reset", "-q", "--hard", "HEAD~1"]);
-            },
-            "keep-me",
-        ),
-        (
-            "a worktree of it elsewhere that is gone",
-            |s, inner| {
-                let away = s.fx.root.join("away");
-                s.fx.git(inner, &["worktree", "add", "-q", "--detach", away.to_str().unwrap()]);
-                std::fs::remove_dir_all(away).unwrap();
-            },
-            "worktree prune",
-        ),
-        (
-            "a stash of another branch",
-            |s, inner| {
-                std::fs::write(inner.join("README.md"), "stashed\n").unwrap();
-                s.fx.git(inner, &["stash", "push", "-q"]);
-                s.fx.git(inner, &["checkout", "-q", "-b", "other"]);
-            },
-            "stash",
-        ),
-        (
-            "a commit on a detached HEAD",
-            |s, inner| {
-                s.fx.git(inner, &["checkout", "-q", "--detach"]);
-                s.fx.commit_in(inner, "mine.txt");
-            },
-            "no remote",
-        ),
-        (
-            "a worktree of it elsewhere",
-            |s, inner| {
-                let away = s.fx.root.join("away");
-                s.fx.git(inner, &["worktree", "add", "-q", "--detach", away.to_str().unwrap()]);
-            },
-            "worktree",
-        ),
-        (
-            "a worktree of it elsewhere, listed after one that is gone",
-            |s, inner| {
-                for name in ["away-1", "away-2"] {
-                    s.fx.git(
-                        inner,
-                        &["worktree", "add", "-q", "--detach", s.fx.root.join(name).to_str().unwrap()],
-                    );
-                }
-                let first = s.fx.git(inner, &["worktree", "list", "--porcelain"]);
-                let first = first
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("worktree "))
-                    .nth(1)
-                    .unwrap()
-                    .to_string();
-                std::fs::remove_dir_all(first).unwrap();
-            },
-            "worktree",
-        ),
+    let rows: [(&str, Inside); 4] = [
+        ("a clone with everything pushed", |s, at| {
+            s.fx.git(&s.fx.root, &["clone", "-q", "origin.git", at.to_str().unwrap()]);
+        }),
+        ("a repository without a working copy", |s, at| {
+            s.fx.git(&s.fx.root, &["clone", "-q", "--bare", "origin.git", at.to_str().unwrap()]);
+        }),
+        ("a linked worktree", |s, at| {
+            s.fx.git(
+                &s.fx.primary,
+                &["worktree", "add", "-q", "--detach", at.to_str().unwrap(), "origin/main"],
+            );
+        }),
+        ("a damaged repository", |_, at| {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(at.join(".git"), "gitdir: /nowhere\n").unwrap();
+        }),
     ];
     let mut wrong = Vec::new();
-    for (what, inside, word) in rows {
-        let s = subject("recorded");
-        let inner = clone(&s);
-        inside(&s, &inner);
-        let got = s.remove();
-        let right = match word {
-            "" => got.is_ok() && !s.path.exists(),
-            w => {
-                got.as_ref()
-                    .is_err_and(|e| e.contains(w) && e.replace('\\', "/").contains("a/clone"))
-                    && s.path.exists()
+    for class in ["recorded", "orphan", "worktree"] {
+        for (what, inside) in rows {
+            let s = subject(class);
+            let at = match class {
+                "worktree" => s.path.join("node_modules/pkg/x"),
+                _ => s.sub().join("x"),
+            };
+            inside(&s, &at);
+            age_tree(&s.path, long_ago());
+            let got = s.remove();
+            let named = |e: &String| e.contains("a git repository lies in it") && e.contains("by hand");
+            if !(got.as_ref().is_err_and(named) && at.exists()) {
+                wrong.push(format!("{class}, {what}: {got:?}"));
             }
-        };
-        wrong.extend((!right).then(|| format!("{what}: {got:?}")));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    // A linked worktree inside, unused for 20 days: any lock keeps it, one whose session is gone too, and so does what is only in it.
-    for (what, goes) in [("nothing", true), ("a lock", false), ("a commit", false)] {
-        let s = subject("recorded");
-        let inner = s.path.join("a/linked");
-        s.fx.git(
-            &s.fx.primary,
-            &["worktree", "add", "-q", "--detach", inner.to_str().unwrap(), "origin/main"],
-        );
-        stash_on_main(&s.fx);
-        if what == "a commit" {
-            s.fx.commit_in(&inner, "mine.txt");
-        }
-        if what == "a lock" {
-            let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
-            s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, inner.to_str().unwrap()]);
-        }
-        unused(&s.fx, &inner);
-        let got = s.remove();
-        assert_eq!((got.is_ok(), s.path.exists()), (goes, !goes), "{what}: {got:?}");
-    }
 }
 
 /// A landing's checkout is kept by design. `worktree clean` looked at that before it asked; the removal itself did not.
@@ -940,9 +802,9 @@ fn a_folder_without_a_record_is_asked_its_own_row() {
                 assert!(gone.contains(&true));
                 age_tree(&s.path, long_ago());
             },
-            "it has no cargo",
+            "no build folder of cargo",
         ),
-        ("ours: a repository", |s| only_copy(&s.fx, &s.path), "git repository"),
+        ("ours: a repository", |s| only_copy(&s.fx, &s.path), "holds something else"),
         (
             "ours: a record",
             |s| record::write(&s.path, &Record::new(RecordKind::Build, "someone")).unwrap(),
@@ -956,24 +818,20 @@ fn a_folder_without_a_record_is_asked_its_own_row() {
         ("ours: below a root", |s| s.roots = vec![s.fx.primary.clone()], "allowed root"),
         (
             "age at any depth",
-            |s| std::fs::write(s.path.join("a/b/c/file"), "now\n").unwrap(),
+            |s| std::fs::write(s.file(), "now\n").unwrap(),
             "written in the last 7 days",
         ),
-        ("process", |s| s.processes = Ok(vec![s.path.join("a")]), "current folder"),
+        ("process", |s| s.processes = Ok(vec![s.sub()]), "current folder"),
         ("unknown processes", |s| s.processes = Err("no list".into()), "cannot be read"),
-        (
-            "open file",
-            |s| s.open = Ok(vec![s.path.join("a/b/c/file")]),
-            "folder or file inside",
-        ),
+        ("open file", |s| s.open = Ok(vec![s.file()]), "folder or file inside"),
         ("unknown open files", |s| s.open = Err("no list".into()), "cannot be read"),
         (
             "repository",
             |s| {
-                only_copy(&s.fx, &s.path.join("a/clone"));
+                only_copy(&s.fx, &s.sub().join("clone"));
                 age_tree(&s.path, long_ago());
             },
-            "no remote",
+            "a git repository lies in it",
         ),
     ];
     let mut wrong = Vec::new();
@@ -1007,57 +865,65 @@ fn a_folder_without_a_record_is_asked_its_own_row() {
     assert!(s.path.exists() && wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What cargo and npm make again, and the caller's own, is deleted at once; everything else is set aside.
 #[test]
 fn a_subject_with_nothing_wrong_goes() {
-    for class in [
-        "recorded",
-        "test-tmp",
-        "scratch",
-        "orphan",
-        "keyed",
-        "run-tmp",
-        "build-output",
-        "lane-output",
-        "worktree",
-        "recorded-worktree",
-        "kept-build",
-        "kept-cache",
-        "own-cache",
+    for (class, fate) in [
+        ("recorded", Fate::SetAside),
+        ("test-tmp", Fate::SetAside),
+        ("scratch", Fate::SetAside),
+        ("orphan", Fate::Deleted),
+        ("keyed", Fate::Deleted),
+        ("gen-check", Fate::Deleted),
+        ("run-tmp", Fate::Deleted),
+        ("build-output", Fate::Deleted),
+        ("lane-output", Fate::Deleted),
+        ("worktree", Fate::SetAside),
+        ("recorded-worktree", Fate::SetAside),
+        ("kept-build", Fate::Deleted),
+        ("kept-cache", Fate::Deleted),
+        ("own-cache", Fate::Deleted),
     ] {
         let s = subject(class);
         let got = s.remove();
-        assert!(got.is_ok() && !s.path.exists(), "{class}: {got:?}");
+        assert!(got == Ok(fate) && !s.path.exists(), "{class}: {got:?}");
     }
 }
 
-/// A copy carries the hidden record along (`cp -R tt/x evidence`), and the record is a label: a copied or moved folder is kept and named,
-/// whatever it says. A record written before records named their folder counts as test temp or scratch only in that container.
+/// A folder is a build folder only when nobody put anything of his own at its top: then it can be brought back, whatever its class.
 #[test]
-fn a_copied_folder_is_not_what_its_record_says() {
-    let mut wrong = Vec::new();
-    for class in ["recorded", "test-tmp", "scratch", "kept-build"] {
-        for old_record in [false, true] {
-            if old_record && !matches!(class, "test-tmp" | "scratch") {
-                continue; // skip-ok: nothing in such a record says where the folder stood
-            }
-            let mut s = subject(class);
-            let copy = s.fx.root.join("evidence");
-            std::fs::rename(&s.path, &copy).unwrap();
-            std::fs::write(copy.join("REPORT.md"), "the only one\n").unwrap();
-            if old_record {
-                let text = std::fs::read_to_string(record::path_of(&copy)).unwrap();
-                let without: Vec<&str> = text.lines().filter(|l| !l.starts_with("path = ")).collect();
-                std::fs::write(record::path_of(&copy), without.join("\n")).unwrap();
-            }
-            age_tree(&copy, long_ago());
-            s.path = copy;
-            let got = s.remove();
-            if !(got.as_ref().is_err_and(|e| e.contains("copied or moved")) && s.path.join("REPORT.md").is_file()) {
-                wrong.push(format!("{class}, old record {old_record}: {got:?}"));
-            }
+fn a_file_of_somebody_else_makes_it_a_folder_that_comes_back() {
+    for class in ["gen-check", "build-output"] {
+        let s = subject(class);
+        match class {
+            "gen-check" => std::fs::write(s.path.join("REPORT.md"), "the only one\n").unwrap(),
+            _ => std::fs::remove_file(s.path.join(".package-lock.json")).unwrap(),
         }
+        age_tree(&s.path, long_ago());
+        unused(&s.fx, &s.worktree);
+        let got = s.remove();
+        assert!(got == Ok(Fate::SetAside) && !s.path.exists(), "{class}: {got:?}");
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A copy carries the hidden record along (`cp -R tt/x evidence`), so what counts as scratch is decided by where it stands.
+#[test]
+fn a_copied_folder_is_not_scratch_whatever_its_record_says() {
+    for class in ["test-tmp", "scratch"] {
+        let mut s = subject(class);
+        let copy = s.fx.root.join("evidence");
+        std::fs::rename(&s.path, &copy).unwrap();
+        only_copy(&s.fx, &copy.join("a/clone"));
+        age_tree(&copy, long_ago());
+        s.path = copy;
+        let got = s.remove();
+        assert!(
+            got.as_ref().is_err_and(|e| e.contains("a git repository lies in it")),
+            "{class}: {got:?}"
+        );
+        std::fs::remove_dir_all(s.path.join("a/clone")).unwrap();
+        assert_eq!(s.remove(), Ok(Fate::SetAside), "{class}");
+    }
 }
 
 /// What was looked at is what goes: another folder, or a link, that stands in its place by then is kept, and so is everything behind
@@ -1096,7 +962,7 @@ fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
             };
             let got = s.remove();
             let there = if link { precious(&s) } else { s.path.clone() };
-            if !(got.as_ref().is_err_and(|e| e.contains("another folder or a link")) && there.join("sub/thesis.md").is_file()) {
+            if !(got.is_err() && there.join("sub/thesis.md").is_file()) {
                 wrong.push(format!(
                     "{class}, {what}: {got:?}, there: {}",
                     there.join("sub/thesis.md").is_file()
@@ -1110,48 +976,18 @@ fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A link inside a folder that goes is deleted as a link, and an empty folder that takes the name while the delete runs is not ours.
+/// A link inside a folder that is deleted goes as a link.
 #[cfg(unix)]
 #[test]
-fn a_link_inside_goes_as_a_link_and_an_empty_folder_put_there_stays() {
-    for swap in [false, true] {
-        let mut s = subject("recorded");
-        let precious = s.fx.root.join("precious");
-        std::fs::create_dir(&precious).unwrap();
-        std::fs::write(precious.join("thesis.md"), "the only one\n").unwrap();
-        std::os::unix::fs::symlink(&precious, s.path.join("link")).unwrap();
-        age_tree(&s.path, long_ago());
-        if swap {
-            s.during = |s| {
-                std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
-                std::fs::create_dir(&s.path).unwrap();
-            };
-        }
-        let got = s.remove();
-        assert_eq!(got.is_err(), swap, "{got:?}");
-        assert_eq!(s.path.is_dir(), swap, "{got:?}");
-        assert!(precious.join("thesis.md").is_file());
-    }
-}
-
-/// The same while the delete runs: it goes on in the folder it holds, never through the name.
-#[cfg(unix)]
-#[test]
-fn a_link_put_there_while_the_delete_runs_is_not_followed() {
-    for class in ["recorded", "test-tmp", "orphan"] {
-        let mut s = subject(class);
-        let precious = s.fx.root.join("precious");
-        // The same names as in the folder that goes.
-        std::fs::create_dir_all(precious.join("a/b/c")).unwrap();
-        std::fs::write(precious.join("a/b/c/file"), "the only one\n").unwrap();
-        s.during = |s| {
-            std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
-            std::os::unix::fs::symlink(s.fx.root.join("precious"), &s.path).unwrap();
-        };
-        let got = s.remove();
-        assert!(got.is_err() && precious.join("a/b/c/file").is_file(), "{class}: {got:?}");
-        assert!(std::fs::symlink_metadata(&s.path).unwrap().is_symlink(), "{class}: the link stays");
-    }
+fn a_link_inside_goes_as_a_link() {
+    let s = subject("orphan");
+    let precious = s.fx.root.join("precious");
+    std::fs::create_dir(&precious).unwrap();
+    std::fs::write(precious.join("thesis.md"), "the only one\n").unwrap();
+    std::os::unix::fs::symlink(&precious, s.sub().join("link")).unwrap();
+    age_tree(&s.path, long_ago());
+    assert_eq!(s.remove(), Ok(Fate::Deleted));
+    assert!(!s.path.exists() && precious.join("thesis.md").is_file());
 }
 
 /// Review P2-5: the questions include a walk of the whole tree, which takes seconds; what is written meanwhile still counts.
@@ -1175,115 +1011,6 @@ fn what_another_agent_writes_while_the_removal_looks_keeps_the_worktree() {
     }
 }
 
-/// Review P2-10: git takes 26 s for a large tree, and a claim gives up after 15 s; the map's lock is not held over it.
-#[test]
-fn while_git_removes_the_map_is_free_and_a_claim_is_refused_with_the_reason() {
-    let mut s = subject("worktree");
-    s.during = |s| {
-        let repo = Repo::discover(&s.fx.primary).unwrap();
-        let store = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir).with_wait(Duration::ZERO);
-        store.update(|_| ()).expect("the map's lock is free while git removes");
-        let got = s.fx.dev(&["worktree", "claim", s.worktree.to_str().unwrap(), "--agent", "agent-2"]);
-        assert!(
-            got.code != 0 && got.err.contains("being removed"),
-            "{}: {}{}",
-            got.code,
-            got.json,
-            got.err
-        );
-    };
-    let repo = Repo::discover(&s.fx.primary).unwrap();
-    s.remove().unwrap();
-    assert!(!s.path.exists());
-    let store = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir);
-    assert!(store.read().unwrap().removal_of(&key(&s.path)).is_none(), "the entry is taken off");
-}
-
-/// A live remover keeps the worktree from a second one; one that died does not.
-#[test]
-fn an_entry_of_a_dead_remover_holds_nothing() {
-    let gone = paddock_proc::ProcessId::new(999_999_999, paddock_proc::StartTime::from_micros(1));
-    let live = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-    for (by, goes) in [(live, false), (gone, true)] {
-        let s = subject("worktree");
-        let repo = Repo::discover(&s.fx.primary).unwrap();
-        paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir)
-            .update(|m| m.begin_removal(&key(&s.path), by))
-            .unwrap();
-        let got = s.remove();
-        assert_eq!((got.is_ok(), s.path.exists()), (goes, !goes), "{got:?}");
-    }
-}
-
-/// Every command that writes the owner map refuses a worktree that is being removed: `add` too, or the remover would take its
-/// new entry off with its own.
-#[test]
-fn every_owner_command_refuses_a_worktree_that_is_being_removed() {
-    let s = subject("worktree");
-    let repo = Repo::discover(&s.fx.primary).unwrap();
-    let store = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir);
-    let live = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-    let new = s.fx.path("later");
-    store
-        .update(|m| {
-            m.begin_removal(&key(&s.path), live);
-            m.begin_removal(&key(&new), live);
-        })
-        .unwrap();
-    let w = s.path.to_str().unwrap();
-    for args in [
-        &["worktree", "claim", w, "--agent", "a"][..],
-        &["worktree", "release", w],
-        &["worktree", "reassign", w],
-        &["worktree", "drop", w],
-        &["worktree", "drop", w, "--dry-run"],
-        &["worktree", "add", "later", "--base", "origin/main", "--owner", "implementer:later"],
-    ] {
-        let got = s.fx.dev(args);
-        assert!(
-            got.code != 0 && got.err.contains("being removed"),
-            "{args:?} {}: {}{}",
-            got.code,
-            got.json,
-            got.err
-        );
-    }
-    assert!(s.path.is_dir() && !new.exists());
-}
-
-/// Both halves ask: the questions (so a dry run does not list one being removed) and the last look under the lock (a removal that
-/// began while this one looked).
-#[test]
-fn a_live_removal_is_seen_by_the_dry_run_and_by_the_last_look() {
-    fn begin(s: &Subject) {
-        let repo = Repo::discover(&s.fx.primary).unwrap();
-        let live = paddock_proc::ProcessId::of(std::process::id()).unwrap();
-        paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir)
-            .update(|m| m.begin_removal(&key(&s.path), live))
-            .unwrap();
-    }
-    let mut s = subject("worktree");
-    s.meanwhile = begin;
-    let why = s.remove().unwrap_err();
-    assert!(why.contains("being removed") && s.path.is_dir(), "{why}");
-    let repo = Repo::discover(&s.fx.primary).unwrap();
-    let open = || Ok(Vec::new());
-    let seen = Seen {
-        going: None,
-        processes: Ok(Vec::new()),
-        open: &open,
-        now: paddock_dev::worktree::note::now_secs(),
-        looked: &|| {},
-        removing: &|| {},
-    };
-    let kind = Kind::Worktree {
-        repo: &repo,
-        allow: Allow::default(),
-    };
-    let dry = safe_remove::check_kind(&kind, &s.path, &s.roots, &seen);
-    assert!(dry.as_ref().is_err_and(|e| e.contains("being removed")), "{}", dry.is_ok());
-}
-
 /// `drop --dry-run` says what `drop` would do: it asks the removal, so a question `drop` itself does not ask refuses here too.
 #[test]
 fn a_dry_run_of_drop_refuses_what_the_drop_would_refuse() {
@@ -1303,88 +1030,6 @@ fn a_dry_run_of_drop_refuses_what_the_drop_would_refuse() {
     }
 }
 
-/// `drop` does not hold the owner map's lock over git either: a claim meanwhile is answered at once, with the reason.
-#[test]
-fn a_drop_does_not_hold_the_map_while_git_removes() {
-    let fx = Fixture::new();
-    let w = fx.add("w");
-    let w_arg = w.to_str().unwrap();
-    assert_eq!(fx.dev(&["worktree", "release", w_arg]).code, 0);
-    let held = fx.fake_held("drop", "worktree remove");
-    let dropping = fx
-        .cmd(&fx.primary, &["worktree", "drop", w_arg])
-        .path_first(&held.path_env)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    held.wait_reached();
-    let got = fx.dev(&["worktree", "claim", w_arg, "--agent", "a"]);
-    held.release();
-    let dropped = dropping.wait_with_output().unwrap();
-    assert!(
-        got.code != 0 && got.err.contains("being removed"),
-        "{}: {}{}",
-        got.code,
-        got.json,
-        got.err
-    );
-    assert!(
-        dropped.status.success() && !w.exists(),
-        "{}",
-        String::from_utf8_lossy(&dropped.stderr)
-    );
-    let repo = Repo::discover(&fx.primary).unwrap();
-    let map = paddock_dev::worktree::owners::OwnerStore::open(&repo.common_dir).read().unwrap();
-    assert!(map.removal_of(&key(&w)).is_none() && map.get(&key(&w)).is_none());
-}
-
-/// A removal that was killed leaves a worktree whose files are gone and that git still lists: both cleans say so, with the way back.
-#[test]
-fn a_removal_that_was_killed_is_called_that() {
-    for (what, git_file, recorded) in [
-        ("with its `.git`", true, true),
-        ("and no record", true, false),
-        ("without its `.git`", false, true),
-    ] {
-        let s = subject("worktree");
-        let (w, dir) = (s.path.to_str().unwrap(), &s.path);
-        s.fx.commit_in(dir, "merged.txt");
-        s.fx.land("w");
-        for f in s.fx.git(dir, &["ls-files"]).lines() {
-            std::fs::remove_file(dir.join(f)).unwrap();
-        }
-        std::fs::create_dir_all(dir.join("node_modules/rest")).unwrap();
-        if !git_file {
-            std::fs::remove_file(dir.join(".git")).unwrap();
-        }
-        if !recorded {
-            std::fs::remove_file(record::path_of(dir)).unwrap();
-        }
-        let said = s.fx.dev(&["worktree", "clean", "--dry-run"]);
-        let row = |json: &serde_json::Value| {
-            let kept = json["kept"].as_array().unwrap();
-            let mine: Vec<_> = kept.iter().filter(|r| r["path"] == w).collect();
-            assert_eq!(mine.len(), 1, "{what}: {json}");
-            mine[0]["reason"].as_str().unwrap().to_string()
-        };
-        let index = s.fx.root.join("i.sqlite");
-        let args = [
-            "disk",
-            "clean",
-            "--root",
-            s.fx.wt.to_str().unwrap(),
-            "--index",
-            index.to_str().unwrap(),
-        ];
-        let disk = super::run_of(s.fx.cmd(&s.fx.primary, &args).env_remove("TMPDIR").output().unwrap());
-        for why in [row(&said.json), row(&disk.json)] {
-            assert!(why.contains("a removal of it was interrupted"), "{what}: {why}");
-        }
-        assert_eq!(row(&said.json).contains("git restore"), git_file, "{what}: {}", said.json);
-    }
-}
-
 /// The dry run of `disk clean` names a folder once, though more than one of its passes looks at it.
 #[cfg(unix)]
 #[test]
@@ -1393,8 +1038,6 @@ fn a_dry_run_names_each_folder_once() {
     let (w, dir) = (s.path.to_str().unwrap(), &s.path);
     let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
     s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, w]);
-    let output = dir.join("node_modules/x");
-    std::fs::create_dir_all(&output).unwrap();
     let dt = s.fx.wt.parent().unwrap();
     let build = dt.join("w-build");
     std::fs::create_dir_all(&build).unwrap();
@@ -1422,108 +1065,4 @@ fn a_dry_run_names_each_folder_once() {
         .collect();
     // The output goes with its worktree.
     assert_eq!(named, [w, build.to_str().unwrap()], "{} {}", got.json, got.err);
-}
-
-/// Review D2, case B: `git worktree remove` deletes until something denies it, stops, and forgets the worktree all the same. What it
-/// left is reported as partly removed by every command, with what a person does, and the next clean names the folder again: also when git
-/// had already deleted the owner record, and never by removing the rest.
-#[cfg(unix)]
-#[test]
-fn a_worktree_git_removes_half_is_reported_so_and_named_again() {
-    use std::os::unix::fs::PermissionsExt;
-    if !paddock_testkit::denied::modes_bind() {
-        paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
-    }
-    let mode = |dir: &Path, m: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
-    for (command, recorded) in [
-        ("clean", true),
-        ("clean", false),
-        ("drop", true),
-        ("disk", true),
-        ("disk, locked", true),
-    ] {
-        let s = subject("worktree");
-        let (w, dir) = (s.path.to_str().unwrap(), &s.path);
-        let locked = dir.join("node_modules/locked");
-        std::fs::create_dir_all(&locked).unwrap();
-        std::fs::write(locked.join("held"), "x").unwrap();
-        // Merged work, which is what `worktree clean` takes.
-        s.fx.commit_in(dir, "merged.txt");
-        s.fx.land("w");
-        if command == "disk, locked" {
-            // The pass that frees the lock of a gone session comes first, and what it leaves half done counts as failed too.
-            let note = "owner=implementer:w; branch=w; base=abc; created=2026-01-01T00:00:00Z; by=coordinator; session=999999999@1";
-            s.fx.git(&s.fx.primary, &["worktree", "lock", "--reason", note, w]);
-        }
-        unused(&s.fx, dir);
-        if !recorded {
-            // As when git came to the record before it came to what stopped it.
-            std::fs::remove_file(record::path_of(dir)).unwrap();
-        }
-        mode(&locked, 0o500);
-        let disk = |apply: &str| {
-            let (index, tmp) = (s.fx.root.join("i.sqlite"), s.fx.root.join("os-tmp"));
-            std::fs::create_dir_all(&tmp).unwrap();
-            let args = [
-                "disk",
-                "clean",
-                apply,
-                "--root",
-                s.fx.wt.to_str().unwrap(),
-                "--index",
-                index.to_str().unwrap(),
-            ];
-            // The clean sweeps the temp folder too: the fixture's, never the machine's.
-            super::run_of(s.fx.cmd(&s.fx.primary, &args).env("TMPDIR", &tmp).output().unwrap())
-        };
-        let got = match command {
-            "clean" => s.fx.dev(&["worktree", "clean"]),
-            "drop" => s.fx.dev(&["worktree", "drop", w]),
-            _ => disk("--apply"),
-        };
-        let what = format!("{command}, recorded {recorded}: {} {}", got.json, got.err);
-        let said = if command == "drop" {
-            got.err.clone()
-        } else {
-            assert_eq!(got.json["failed"].as_array().map(Vec::len), Some(1), "{what}");
-            assert_eq!(got.json["removed"].as_array().map(Vec::len), Some(0), "{what}");
-            got.json["failed"][0]["reason"].to_string()
-        };
-        for word in [
-            "partly removed",
-            "Permission denied",
-            "bytes are left",
-            "git has forgotten the worktree",
-            "delete the folder",
-        ] {
-            assert!(said.contains(word), "{word}: {what}");
-        }
-        assert!(!said.contains("Nothing was removed"), "{what}");
-        // How much of the rest is gone depends on the order the system lists the folder in.
-        assert!(locked.join("held").is_file(), "{what}");
-        assert!(!s.fx.porcelain().contains(w), "{what}");
-        // The next clean names it, dry or not, and takes nothing.
-        for apply in ["--dry-run", "--apply"] {
-            let again = disk(apply);
-            let row = again.json["kept"].as_array().unwrap().iter().find(|r| r["path"] == w);
-            assert!(
-                row.is_some_and(|r| r["reason"].as_str().unwrap().contains("git lists none there")),
-                "{apply} after {command}, recorded {recorded}: {} {}",
-                again.json,
-                again.err
-            );
-            assert!(locked.join("held").is_file(), "{apply} after {command}");
-        }
-        mode(&locked, 0o700);
-        let roots = std::slice::from_ref(&s.fx.wt);
-        let refused = safe_remove::remove_with(dir, roots, Ok(Vec::new()));
-        assert!(refused.is_err() && dir.is_dir(), "a person decides about the rest: {refused:?}");
-        // Nor when git had deleted the `.git` file with the rest: then the record alone says what it was.
-        let _ = std::fs::remove_file(dir.join(".git"));
-        let refused = safe_remove::remove_with(dir, roots, Ok(Vec::new()));
-        assert!(
-            refused.as_ref().is_err_and(|e| e.to_string().contains("git lists none there")) && dir.is_dir(),
-            "{refused:?}"
-        );
-    }
 }

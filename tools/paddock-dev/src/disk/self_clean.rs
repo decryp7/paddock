@@ -44,20 +44,6 @@ fn hold_old_checkouts(index: &Path, now: u64) {
     }
 }
 
-/// The `meta` key of the time a `disk clean --apply` first saw the clock too far past the last clean ([`clock_jump`]).
-pub const KEY_JUMP: &str = "clock_jump_seen";
-/// A clean runs every week, so a clock this far past the last one is doubted.
-pub const JUMP_SECS: u64 = 30 * 86_400;
-
-/// The days since the last clean, when the clock may have jumped ahead: over [`JUMP_SECS`] past the last clean, and not the same a day
-/// after that was first seen (a machine that was off for weeks). A machine that never cleaned gives nothing to compare with, and
-/// neither does this see a jump of less.
-pub fn clock_jump(now: u64, done: Option<u64>, seen: Option<u64>) -> Option<u64> {
-    let since = now.saturating_sub(done?);
-    let still = seen.is_some_and(|t| (86_400..=JUMP_SECS).contains(&now.saturating_sub(t)));
-    (since > JUMP_SECS && !still).then_some(since / 86_400)
-}
-
 /// Why a clean is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
@@ -85,8 +71,6 @@ pub struct Stamps {
     pub done: Option<u64>,
     /// When the last scheduled clean started.
     pub started: Option<u64>,
-    /// When a clean first saw that the clock may have jumped.
-    pub jump: Option<u64>,
 }
 
 /// The verdict. `used_percent` is asked only when the weekly rule did not already decide (it runs `df`); a disk whose fullness is not
@@ -236,7 +220,6 @@ pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
     Ok(Stamps {
         done: i.meta(KEY_DONE)?,
         started: i.meta(KEY_STARTED)?,
-        jump: i.meta(KEY_JUMP)?,
     })
 }
 
@@ -410,41 +393,17 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_far_past_the_last_clean_is_doubted_for_a_day() {
-        let day = 86_400;
-        for (what, done, seen, want) in [
-            ("never cleaned", None, None, None),
-            ("30 days", Some(NOW - 30 * day), None, None),
-            ("31 days", Some(NOW - 31 * day), None, Some(31)),
-            ("seen an hour ago", Some(NOW - 31 * day), Some(NOW - 3600), Some(31)),
-            ("seen a day ago", Some(NOW - 31 * day), Some(NOW - day), None),
-            ("seen in an earlier jump", Some(NOW - 80 * day), Some(NOW - 40 * day), Some(80)),
-            (
-                "seen by a clock that went back since",
-                Some(NOW - 31 * day),
-                Some(NOW + day),
-                Some(31),
-            ),
-            ("a clock behind the last clean", Some(NOW + day), None, None),
-        ] {
-            assert_eq!(clock_jump(NOW, done, seen), want, "{what}");
-        }
-    }
-
-    #[test]
     fn due_when_no_clean_ever_finished_or_the_last_is_seven_days_old() {
         let never = Stamps::default();
         assert_eq!(decide(NOW, &never, &used(10)), Verdict::Due(Why::Weekly(None)));
         let week = Stamps {
             done: Some(NOW - 7 * DAY),
             started: None,
-            jump: None,
         };
         assert_eq!(decide(NOW, &week, &used(10)), Verdict::Due(Why::Weekly(Some(7))));
         let nearly = Stamps {
             done: Some(NOW - 7 * DAY + 1),
             started: None,
-            jump: None,
         };
         assert_eq!(decide(NOW, &nearly, &used(10)), Verdict::NotDue);
     }
@@ -454,7 +413,6 @@ mod tests {
         let s = Stamps {
             done: Some(NOW - DAY),
             started: Some(NOW - DAY),
-            jump: None,
         };
         assert_eq!(decide(NOW, &s, &used(50)), Verdict::NotDue);
         assert_eq!(decide(NOW, &s, &used(70)), Verdict::NotDue, "70% is the target, not above it");
@@ -465,7 +423,6 @@ mod tests {
         let s = Stamps {
             done: Some(NOW - DAY),
             started: Some(NOW - 2 * DAY),
-            jump: None,
         };
         assert_eq!(decide(NOW, &s, &used(71)), Verdict::Due(Why::DiskFull(71)));
     }
@@ -475,7 +432,6 @@ mod tests {
         let s = Stamps {
             done: Some(NOW - DAY),
             started: None,
-            jump: None,
         };
         assert_eq!(decide(NOW, &s, &|| Err("df failed".into())), Verdict::NotDue);
     }
@@ -485,13 +441,11 @@ mod tests {
         let s = Stamps {
             done: None,
             started: Some(NOW - 3_600),
-            jump: None,
         };
         assert_eq!(decide(NOW, &s, &used(95)), Verdict::RecentAttempt);
         let later = Stamps {
             done: None,
             started: Some(NOW - RETRY_AFTER_SECS),
-            jump: None,
         };
         assert_eq!(decide(NOW, &later, &used(95)), Verdict::Due(Why::Weekly(None)));
     }
@@ -510,7 +464,6 @@ mod tests {
             &Stamps {
                 done: Some(NOW - DAY),
                 started: None,
-                jump: None,
             },
             &probe,
         );
@@ -610,7 +563,6 @@ mod tests {
         let due = Stamps {
             done: Some(NOW - 8 * DAY),
             started: None,
-            jump: None,
         };
         assert_eq!(fire(&w, &no_env, false, due, 10), Outcome::Started(4242, Why::Weekly(Some(8))));
         assert_eq!(fire(&w, &no_env, false, due, 10), Outcome::Busy);
@@ -636,11 +588,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn positive_control_the_facts_that_start_a_clean_start_none_in_ci_or_under_a_test_run() {
-        let due = Stamps {
-            done: None,
-            started: None,
-            jump: None,
-        };
+        let due = Stamps { done: None, started: None };
         let w = world();
         assert!(matches!(fire(&w, &no_env, false, due, 10), Outcome::Started(..)), "control");
         let w = world();
@@ -656,7 +604,6 @@ mod tests {
                 Stamps {
                     done: Some(NOW - DAY),
                     started: None,
-                    jump: None
                 },
                 40
             ),
@@ -670,7 +617,6 @@ mod tests {
                 Stamps {
                     done: Some(NOW - DAY),
                     started: None,
-                    jump: None
                 },
                 71
             ),
@@ -760,7 +706,6 @@ mod tests {
             Stamps {
                 done: Some(11),
                 started: Some(22),
-                jump: None
             }
         );
         std::fs::write(d.path().join("bad.sqlite"), b"not a database at all, just text").unwrap();
@@ -794,7 +739,6 @@ mod tests {
         let old = Stamps {
             done: None,
             started: Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap(),
-            jump: None,
         };
         let later = now + 29 * DAY;
         assert_eq!(decide(later, &old, &used(99)), Verdict::RecentAttempt, "{old:?}");

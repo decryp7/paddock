@@ -6,11 +6,13 @@
 //! - [`scan`], [`measure`], [`state`]: find the folders, measure them in parallel, work out what state each is in;
 //! - [`grown`]: what the folders of a push or a CI job grew by, said at its end;
 //! - [`report`], [`clean`], [`adopt`]: the commands built on them;
+//! - [`aside`]: what a clean set aside, and the way back;
 //! - [`temp`]: the OS temp folder entries our tests and tools leave, declared in `temp-prefixes.toml` and swept past their limits.
 //!
 //! Nothing here deletes without `clean --apply`, and `clean` never touches a folder without a record.
 
 pub mod adopt;
+pub mod aside;
 pub mod check;
 pub mod clean;
 pub mod config;
@@ -42,9 +44,13 @@ pub enum DiskCommand {
     Report(report::ReportArgs),
     /// Refresh the usage index: the folders, their states and their sizes (parallel, bounded, a time limit per folder).
     Scan(ScanArgs),
-    /// Remove folders that are merged or stale-pushed and not live. A dry run unless --apply; never touches unsaved or orphan
-    /// folders, CI slots, runners, sccache, VMs or Docker.
+    /// Take away folders that are merged or stale-pushed and not live: what cargo and npm make again is deleted, the rest is set aside
+    /// for a week. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker.
     Clean(clean::CleanArgs),
+    /// What a clean or a drop set aside, with its size and its last day. A week after it was named here, a clean deletes it.
+    Aside(aside::AsideArgs),
+    /// Bring back what was set aside: a worktree with its files and its branch, any other folder as it was.
+    Back(aside::BackArgs),
     /// Write owner records for the existing worktrees and the build folders named after them.
     Adopt(adopt::AdoptArgs),
     /// Write (or, when there is one, touch) the owner record of a folder a tool made, for example a CARGO_TARGET_DIR.
@@ -98,16 +104,27 @@ fn say(line: &str) {
 }
 
 /// Runs a `disk` command other than `check` (which prints its own annotations, see [`check::run`]).
-pub fn command(c: DiskCommand) -> Result<Report, CliError> {
+pub fn command(mut c: DiskCommand) -> Result<Report, CliError> {
+    let started_in = match &mut c {
+        DiskCommand::Clean(a) => Some(&mut a.common.started_in),
+        DiskCommand::Aside(a) => Some(&mut a.common.started_in),
+        DiskCommand::Back(a) => Some(&mut a.common.started_in),
+        _ => None,
+    };
+    if let Some(at) = started_in {
+        *at = std::env::current_dir().ok();
+    }
     match c {
         DiskCommand::Check(_) => Err(CliError::failure("`disk check` was dispatched through the report path.")),
         DiskCommand::Report(a) => report::run(&a, &env, &mut say),
         DiskCommand::Clean(a) if a.scheduled => self_clean::run_scheduled(&a, &env, &mut say),
         DiskCommand::Clean(a) => clean::run(&a, &env, &mut say),
+        DiskCommand::Aside(a) => aside::run(&a, &env),
+        DiskCommand::Back(a) => aside::back(&a, &env),
         DiskCommand::Adopt(a) => adopt::run(&a, &env),
         DiskCommand::Scan(a) => scan_command(&a),
         DiskCommand::Record(a) => record_command(&a),
-        DiskCommand::Temp(a) => temp::run(&a, &env, &mut say),
+        DiskCommand::Temp(a) => aside::of_temp(&a, &env, temp::run(&a, &env, &mut say)?, &mut say),
     }
 }
 

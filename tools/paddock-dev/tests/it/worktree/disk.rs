@@ -3,6 +3,7 @@
 use super::removal_rules::age_tree;
 use super::{Fixture, Run};
 use paddock_dev::disk::record::{Kind, Record};
+use paddock_dev::safe_remove::{self, Fate, Seen};
 use paddock_testkit::Actions;
 use std::path::{Path, PathBuf};
 
@@ -136,9 +137,9 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     for p in [&young, &unpushed, &dirty, &locked, &fx.primary] {
         assert!(p.is_dir(), "{p:?} must be kept");
     }
-    assert!(!fx.porcelain().contains("merged-one") && fx.porcelain().contains("dirty-one"));
+    assert!(fx.porcelain().contains(".paddock-set-aside/merged-one-1/merged-one") && fx.porcelain().contains("dirty-one"));
     assert!(
-        go.err.contains("removed") && go.err.contains("merged-one"),
+        go.err.contains("set aside") && go.err.contains("merged-one"),
         "every path is logged: {}",
         go.err
     );
@@ -166,10 +167,7 @@ fn a_record_that_names_a_missing_repository_is_checked_against_the_folder_itself
     };
     assert!(!why(&moved).contains("cannot be listed"), "git lists it: {}", why(&moved));
     let said = why(&left);
-    assert!(
-        said.contains("cannot be listed") && said.contains("mount its disk") && said.contains("delete"),
-        "{said}"
-    );
+    assert!(said.contains("`.git` was deleted") && said.contains("delete it"), "{said}");
 }
 
 #[test]
@@ -312,7 +310,7 @@ fn a_build_folder_with_no_link_that_holds_a_repository_with_an_unpushed_commit_i
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
     assert!(dir.join("inner/unsaved.txt").exists(), "unpushed work must survive: {}", go.err);
     assert!(
-        go.err.contains("no remote") || go.json.to_string().contains("no remote"),
+        go.json.to_string().contains("a git repository lies in it"),
         "{} {}",
         go.json,
         go.err
@@ -320,7 +318,7 @@ fn a_build_folder_with_no_link_that_holds_a_repository_with_an_unpushed_commit_i
 }
 
 #[test]
-fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_clean_pushed_one_goes() {
+fn a_nested_repository_is_kept_whatever_it_holds() {
     let fx = Fixture::new();
     let clean = build_with_clone(&fx, "nested-clean");
     let dirty = build_with_clone(&fx, "nested-dirty");
@@ -354,8 +352,7 @@ fn nested_repositories_with_a_dirty_file_a_stash_or_no_remote_are_kept_and_a_cle
     }
     let go = disk(&fx, &["clean", "--apply"]);
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
-    assert!(!clean.exists(), "{}", go.err);
-    for kept in [&dirty, &stash, &local] {
+    for kept in [&clean, &dirty, &stash, &local] {
         assert!(kept.is_dir(), "{kept:?} must be kept: {}", go.err);
     }
 }
@@ -404,16 +401,26 @@ fn a_build_folder_linked_to_a_dirty_worktree_is_kept() {
     assert!(build.is_dir() && wt.is_dir(), "{} {}", go.json, go.err);
 }
 
+/// What the one removal would do with the recorded folder `dir` now.
+fn check_with(dir: &Path, roots: &[PathBuf], processes: safe_remove::ProcessFolders) -> Result<Fate, String> {
+    let open = || Ok(Vec::new());
+    let seen = Seen {
+        open: &open,
+        ..Seen::with(processes)
+    };
+    safe_remove::check_kind(&safe_remove::Kind::Recorded, dir, roots, &seen)
+}
+
 #[test]
 fn safe_remove_refuses_a_locked_or_claimed_worktree_even_with_an_old_record() {
     let fx = Fixture::new();
     let wt = fx.add("proof-locked");
     let roots = vec![fx.root.clone()];
-    let e = paddock_dev::safe_remove::check_with(&wt, &roots, Ok(vec![])).unwrap_err();
+    let e = check_with(&wt, &roots, Ok(vec![])).unwrap_err();
     assert!(e.contains("locked"), "{e}");
     assert_eq!(fx.claim(&wt, "implementer:x").code, 0);
     fx.git(&fx.primary, &["worktree", "unlock", s(&wt)]);
-    let e = paddock_dev::safe_remove::check_with(&wt, &roots, Ok(vec![])).unwrap_err();
+    let e = check_with(&wt, &roots, Ok(vec![])).unwrap_err();
     assert!(e.contains("claimed"), "{e}");
     assert!(wt.is_dir());
 }
@@ -495,55 +502,31 @@ fn a_test_temp_folder_is_removable_whatever_repository_it_holds() {
     let (tmp, scratch) = (paddock_dev::kept_folders::TEST_TMP_OWNER, paddock_dev::kept_folders::SCRATCH_OWNER);
     for (name, owner, dirty) in [("a1", tmp, false), ("a2", tmp, true), ("a3", scratch, true)] {
         let dir = test_tmp_with_repo(&fx, name, owner, dirty);
-        let proof = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+        let proof = check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
         assert!(proof.is_ok(), "{name}: {proof:?}");
     }
 }
 
-/// The removal of a folder that is scratch by declaration lifts what a test left that denies it. Another owner's folder is
-/// left as it is, permissions and all.
+/// A test may leave a folder nobody can write. It is set aside all the same; the delete a week later lifts what denies it (`aside.rs`).
 #[cfg(unix)]
 #[test]
-fn a_scratch_folder_is_removed_though_a_test_left_something_that_denies_it() {
+fn a_scratch_folder_with_something_that_denies_its_delete_is_set_aside_whole() {
     use std::os::unix::fs::PermissionsExt;
-    if !paddock_testkit::denied::modes_bind() {
-        paddock_testkit::not_measured!(paddock_testkit::denied::NOT_BOUND);
-    }
     let fx = Fixture::new();
-    let tmp = paddock_dev::kept_folders::TEST_TMP_OWNER;
-    for (name, owner, goes) in [("c1", tmp, true), ("c2", "implementer:probe", false)] {
-        let dir = test_tmp_with_repo(&fx, name, owner, false);
-        std::fs::remove_dir_all(dir.join("full-checkout-abc123")).unwrap();
-        let locked = dir.join("locked");
-        std::fs::create_dir_all(&locked).unwrap();
-        std::fs::write(locked.join("x"), b"x").unwrap();
-        age_tree(&dir, std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400));
-        #[cfg(target_os = "macos")]
-        {
-            let chmod = paddock_env::command::command("/bin/chmod")
-                .args(["+a", "everyone deny delete"])
-                .arg(locked.join("x"))
-                .status();
-            assert!(chmod.unwrap().success());
-        }
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let r = paddock_dev::safe_remove::remove_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-        assert_eq!(r.is_ok(), goes, "{name}: {r:?}");
-        assert_eq!(locked.join("x").exists(), !goes, "{name}");
-        if !goes {
-            // So the fixture itself can be removed.
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-            #[cfg(target_os = "macos")]
-            assert!(
-                paddock_env::command::command("/bin/chmod")
-                    .arg("-N")
-                    .arg(locked.join("x"))
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-    }
+    let dir = test_tmp_with_repo(&fx, "c1", paddock_dev::kept_folders::TEST_TMP_OWNER, true);
+    let clone = dir.join("full-checkout-abc123/clone");
+    std::fs::set_permissions(&clone, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let open = || Ok(Vec::new());
+    let seen = Seen {
+        open: &open,
+        ..Seen::with(Ok(Vec::new()))
+    };
+    let gone = safe_remove::remove_kind(&safe_remove::Kind::Recorded, &dir, std::slice::from_ref(&fx.root), &seen).unwrap();
+    assert!(gone.fate == Fate::SetAside && !dir.exists());
+    let home = fx.root.join("tt").join(safe_remove::aside::DIR);
+    let at = home.join(gone.id.as_ref().unwrap()).join("c1/full-checkout-abc123/clone");
+    assert!(at.join("b.txt").is_file());
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 /// Positive controls: the same repository under another owner is kept (it could be anyone's work), and a test temp folder that a
@@ -552,10 +535,10 @@ fn a_scratch_folder_is_removed_though_a_test_left_something_that_denies_it() {
 fn the_same_repository_under_another_owner_or_with_a_process_inside_is_still_kept() {
     let fx = Fixture::new();
     let elsewhere = test_tmp_with_repo(&fx, "b2", "implementer:probe", false);
-    let r = paddock_dev::safe_remove::check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
-    assert!(r.as_ref().is_err_and(|e| e.contains("no remote")), "{r:?}");
+    let r = check_with(&elsewhere, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+    assert!(r.as_ref().is_err_and(|e| e.contains("a git repository lies in it")), "{r:?}");
     let busy = test_tmp_with_repo(&fx, "b3", paddock_dev::kept_folders::TEST_TMP_OWNER, false);
-    let r = paddock_dev::safe_remove::check_with(&busy, std::slice::from_ref(&fx.root), Ok(vec![busy.join("full-checkout-abc123")]));
+    let r = check_with(&busy, std::slice::from_ref(&fx.root), Ok(vec![busy.join("full-checkout-abc123")]));
     assert!(r.as_ref().is_err_and(|e| e.contains("current folder")), "{r:?}");
 }
 
@@ -669,7 +652,7 @@ fn a_scratch_folder_written_deep_below_is_kept_and_an_untouched_one_goes() {
         if edited {
             std::fs::write(deep.join("a.rs"), "edited now\n").unwrap();
         }
-        let r = paddock_dev::safe_remove::check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
+        let r = check_with(&dir, std::slice::from_ref(&fx.root), Ok(Vec::new()));
         assert_eq!(r.is_ok(), !edited, "{name}: {r:?}");
     }
 }

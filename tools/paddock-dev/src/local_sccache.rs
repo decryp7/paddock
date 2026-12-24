@@ -1228,7 +1228,7 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
         })
     })();
     // Our own unique folder, made above: nothing else is removed (ER-14).
-    if let Err(why) = crate::safe_remove::remove(&work, std::slice::from_ref(&parent)) {
+    if let Err(why) = crate::safe_remove::remove_own(&work, std::slice::from_ref(&parent)) {
         eprintln!(
             "::warning::local-sccache: the download folder {} was not removed: {why}. Next: delete it by hand",
             work.display()

@@ -6,7 +6,6 @@
 //! of [`crate::safe_remove::rules`].
 
 use super::record::{self, Kind};
-use crate::kept_folders::lanes::{self, Hold};
 use crate::safe_remove::ProcessFolders;
 use crate::safe_remove::rules::{self, IDLE};
 use crate::worktree::git::{Repo, git_at, key, worktrees};
@@ -80,15 +79,6 @@ pub fn holder(worktree: &Path, processes: &ProcessFolders, lane_taken: bool) -> 
         return Err("an agent has claimed the worktree".to_string());
     }
     crate::worktree::expiry::held_reason_in(worktree, processes, lane_taken).map_or(Ok(()), Err)
-}
-
-/// The lane or landing slot lock of `worktree`, taken for a removal: while the returned value lives, no `ready-check` or `land` run
-/// starts in it.
-pub fn hold_for_removal(worktree: &Path) -> Result<Hold, String> {
-    match lanes::hold(worktree)? {
-        Hold::Held => Err("a `merge ready-check` or `land` run holds this lane".to_string()),
-        hold => Ok(hold),
-    }
 }
 
 /// The outputs git ignores and tracks nothing in, and those it does not, with the reason. Two git calls for all of them.

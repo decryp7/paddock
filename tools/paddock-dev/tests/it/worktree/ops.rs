@@ -1277,19 +1277,17 @@ fn add_takes_only_a_plain_folder_name() {
     }
 }
 
+/// The move is one step, so a drop that git refuses leaves the worktree as it was: folder, branch, lock and claim.
 #[test]
-fn drop_says_so_when_the_lock_could_not_be_put_back() {
+fn a_drop_that_git_refuses_changes_nothing() {
     let fx = Fixture::new();
     let path = add_copy(&fx, "copy", "agent-R");
-    // git refuses the removal (a refusal of its own ends with 128), and then refuses to lock again.
-    let refuse = || Actions::new().stderr("fatal: simulated").exit(128);
+    let before = fx.porcelain();
+    let refuse = Actions::new().stderr("fatal: simulated").exit(128);
     let path_env = fx.fake_git(
-        "nolock",
+        "nomove",
         Actions::new(),
-        vec![
-            (Case::new().args_text_contains("worktree remove"), refuse()),
-            (Case::new().args_text_contains("worktree lock"), refuse()),
-        ],
+        vec![(Case::new().args_text_contains("worktree move"), refuse)],
     );
     let out = fx
         .cmd(&fx.primary, &["worktree", "drop", p(&path), "--agent", "agent-R"])
@@ -1298,11 +1296,12 @@ fn drop_says_so_when_the_lock_could_not_be_put_back() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("could NOT be put back") && err.contains("git worktree lock"), "{err}");
     assert!(
-        path.exists() && fx.owner_of(&path).as_deref() == Some("agent-R"),
-        "nothing was removed, the entry stays"
+        err.contains("git would not move it: fatal: simulated") && err.contains("Nothing was removed"),
+        "{err}"
     );
+    assert!(path.exists() && fx.owner_of(&path).as_deref() == Some("agent-R"));
+    assert_eq!(fx.porcelain(), before);
 }
 
 #[test]

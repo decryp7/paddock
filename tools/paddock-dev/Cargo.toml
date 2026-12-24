@@ -76,8 +76,6 @@ tree-sitter-bash = "=0.25.1"
 tree-sitter-yaml = "=0.7.2"
 
 [target.'cfg(unix)'.dependencies]
-# safe_remove/held.rs: a removal deletes through the folder it looked at, held open, never through its name (openat, unlinkat).
-rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 # fds.rs: the holder closes the descriptors it inherited.
 libc = "0.2"
 # pre_push: SIGINT and SIGTERM set a flag that ends the running gates' process trees (as tools/throttle does).

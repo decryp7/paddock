@@ -109,6 +109,7 @@ fn the_gaps_of_the_register_only_shrink() {
 fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_not() {
     let d = tempfile::tempdir().unwrap();
     let dt = paddock_env::winpath::real(d.path()).unwrap();
+    std::fs::create_dir(dt.join("worktrees")).unwrap();
     let wt = |name: &str| dt.join("worktrees").join(name);
     let alpha = wt("alpha");
     let make = |rel: &str, kind: Kind, link: Option<PathBuf>| {
@@ -141,7 +142,7 @@ fn a_folder_of_one_worktree_is_named_and_removed_by_a_drop_and_a_neighbours_is_n
     // The unrecorded `alpha-unrecorded` is named, with its reason, and never removed (the lookalike rule, user 2026-12-03).
     assert_eq!(done.kept.len(), 1, "{done:?}");
     assert!(
-        done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.to_string().contains("no owner record"),
+        done.kept[0].0.ends_with("alpha-unrecorded") && done.kept[0].1.contains("no owner record"),
         "{done:?}"
     );
     assert!(done.bytes() >= 3 * 4096);
@@ -163,6 +164,7 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     let dt = paddock_env::winpath::real(d.path()).unwrap();
     let dir = dt.join("gen-check/alpha-1111");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir(dt.join("worktrees")).unwrap();
     let alpha = dt.join("worktrees/alpha");
     let mut r = Record::new(Kind::Build, "dev:test");
     r.link = key(&alpha);
@@ -170,7 +172,7 @@ fn a_folder_a_process_works_in_is_kept_and_the_reason_is_said() {
     let busy = evict_with(&dt, &alpha, Ok(vec![dir.clone()]));
     assert!(busy.removed.is_empty() && dir.exists(), "{busy:?}");
     assert_eq!(busy.kept.len(), 1, "{busy:?}");
-    assert!(busy.kept[0].1.to_string().contains("process"), "{busy:?}");
+    assert!(busy.kept[0].1.contains("process"), "{busy:?}");
     let unknown = evict_with(&dt, &alpha, Err("unreadable".into()));
     assert!(
         unknown.removed.is_empty() && dir.exists(),
@@ -221,8 +223,8 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_once_nothing_used_it_for_seve
     let wt = d.path().join("wt/alpha");
     std::fs::create_dir_all(&wt).unwrap();
     let keyed = d.path().join("gen-check").join(worktree_key(&wt));
-    std::fs::create_dir_all(keyed.join("crates")).unwrap();
-    std::fs::write(keyed.join("crates/artifact"), b"x").unwrap();
+    std::fs::create_dir_all(keyed.join("crates/debug")).unwrap();
+    std::fs::write(keyed.join("crates/debug/artifact"), b"x").unwrap();
     std::fs::write(keyed.join("crates/CACHEDIR.TAG"), b"Signature").unwrap();
     record::write(&keyed.join("crates"), &Record::new(Kind::Build, "dev:gen-check")).unwrap();
     let other = d.path().join("gen-check/beta-00000000");
@@ -230,31 +232,38 @@ fn a_folder_named_by_the_worktree_key_goes_with_it_once_nothing_used_it_for_seve
     // Written just now: the plan and the drop say why it stays, and nobody writes it a record.
     for ev in [plan_for_worktree(d.path(), &wt), evict_with(d.path(), &wt, Ok(vec![]))] {
         assert!(ev.removed.is_empty() && ev.kept.len() == 1, "{ev:?}");
-        assert!(ev.kept[0].1.to_string().contains("in the last 7 days"), "{ev:?}");
+        assert!(ev.kept[0].1.contains("in the last 7 days"), "{ev:?}");
         assert!(keyed.is_dir() && record::read(&keyed) == Ok(None), "{ev:?}");
     }
-    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.to_string();
+    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.clone();
     assert!(!said.contains("by hand"), "a later clean asks about it again there: {said}");
     // Where no clean looks, the line says what a person does.
     let unswept = d.path().join("wt").join(worktree_key(&wt));
     std::fs::rename(&keyed, &unswept).unwrap();
-    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.to_string();
+    let said = evict_with(d.path(), &wt, Ok(vec![])).kept[0].1.clone();
     assert!(said.contains("in the last 7 days") && said.contains("delete it by hand"), "{said}");
     std::fs::rename(&unswept, &keyed).unwrap();
     // A record that cannot be read is not overwritten: whose the folder is is not known.
     std::fs::write(record::path_of(&keyed), "not a record").unwrap();
     let ev = evict_with(d.path(), &wt, Ok(vec![]));
-    assert!(ev.removed.is_empty() && ev.kept[0].1.to_string().contains("unreadable"), "{ev:?}");
+    assert!(ev.removed.is_empty() && ev.kept[0].1.contains("unreadable"), "{ev:?}");
     assert_eq!(std::fs::read_to_string(record::path_of(&keyed)).unwrap(), "not a record");
     std::fs::remove_file(record::path_of(&keyed)).unwrap();
     let old = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
-    for p in ["crates/artifact", "crates/CACHEDIR.TAG", "crates/.paddock-owner.toml", "crates", ""] {
+    for p in [
+        "crates/debug/artifact",
+        "crates/debug",
+        "crates/CACHEDIR.TAG",
+        "crates/.paddock-owner.toml",
+        "crates",
+        "",
+    ] {
         paddock_testkit::file_time::set_folder_time(&keyed.join(p), old);
     }
     let ev = evict_with(d.path(), &wt, Ok(vec![]));
     if cfg!(windows) {
         // Which files other programs have open cannot be read there, so whether something uses it is not known: it stays.
-        assert!(keyed.exists() && ev.kept[0].1.to_string().contains("not known"), "{ev:?}");
+        assert!(keyed.exists() && ev.kept[0].1.contains("not known"), "{ev:?}");
         return;
     }
     assert!(!keyed.exists(), "the key-named folder goes: {ev:?}");

@@ -166,7 +166,7 @@ fn an_idle_worktree_loses_its_build_output_and_nothing_else_and_a_dry_run_only_n
     );
     assert!(r.text.contains("git tracks files in it"), "{}", r.text);
     assert!(
-        lines.iter().any(|l| l.contains("removed") && l.contains("node_modules")),
+        lines.iter().any(|l| l.contains("set aside") && l.contains("node_modules")),
         "{lines:?}"
     );
 }
@@ -304,7 +304,7 @@ fn a_lane_is_held_from_the_last_look_to_the_end_of_the_removal() {
     use crate::kept_folders::lanes::{Hold, hold};
     let w = world();
     let slot = worktree(&w, "land-1", 30);
-    let guard = hold_for_removal(&slot).unwrap();
+    let guard = crate::worktree::pool::hold(&slot).unwrap();
     assert!(matches!(hold(&slot), Ok(Hold::Held)), "nobody else takes it");
     drop(guard);
     assert!(matches!(hold(&slot), Ok(Hold::Taken(_))), "control");

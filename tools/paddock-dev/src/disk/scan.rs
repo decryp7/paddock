@@ -35,7 +35,7 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// The real folders directly in `dir`, sorted; what cannot be read goes to `unread`.
+    /// The real folders directly in `dir`, sorted, without what is set aside there; what cannot be read goes to `unread`.
     fn children(&mut self, dir: &std::path::Path) -> Vec<PathBuf> {
         let mut unread = |p: PathBuf, e: std::io::Error| {
             let next = if e.kind() == std::io::ErrorKind::NotFound {
@@ -54,7 +54,7 @@ impl Listing {
             Ok(entries) => {
                 for e in entries {
                     match e.and_then(|e| Ok((e.path(), e.file_type()?))) {
-                        Ok((p, t)) if t.is_dir() => v.push(p),
+                        Ok((p, t)) if t.is_dir() && p.file_name().is_none_or(|n| n != crate::safe_remove::aside::DIR) => v.push(p),
                         Ok(_) => {}
                         Err(e) => unread(dir.to_path_buf(), e),
                     }
