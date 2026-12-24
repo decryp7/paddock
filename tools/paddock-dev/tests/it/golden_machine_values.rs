@@ -19,7 +19,7 @@ const CLASSES: [(&str, &str); 6] = [
         r"(?i)\brustc \d|\bcargo \d+\.\d|git version \d|\bDarwin \d|\bLinux \d+\.\d|\bmacOS \d|\bWindows \d+\.\d",
     ),
     ("a time of the recording", r"\b20\d\d-\d\d-\d\dT\d\d:\d\d|\b\d\d:\d\d:\d\d\b"),
-    ("a user or machine name", r"(?i)\bdecryp7\b[^_]|\bd-gtr9\b|\.local\b"),
+    ("a machine name of a local network", r"(?i)\b[a-z0-9-]+\.(?:local|lan|internal)\b"),
 ];
 
 /// The fixtures' own values, named once: the files named `blob` the prune tests make to give a folder a size, and the volume name the boot-volume tests
@@ -81,7 +81,7 @@ fn the_scan_sees_each_class_it_names() {
         (r#"  "l link -> /Users/someone/x""#, "an absolute path of the machine"),
         ("rustc 1.100.0 (abc)", "a version of the toolchain or the system"),
         ("at 2026-12-24T10:05:58Z", "a time of the recording"),
-        ("host d-gtr9", "a user or machine name"),
+        ("host box.local", "a machine name of a local network"),
     ];
     for (line, class) in cases {
         assert!(found(line).contains(&class), "{line} is not seen as {class}");
