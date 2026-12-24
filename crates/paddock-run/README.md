@@ -99,8 +99,8 @@ below it do not wait again.
 - **One after the other.** Whoever looks holds a lock in the state folder, and keeps it for 5 seconds after the start, so the next one sees
   what this one brought. Everyone with the same state folder waits in one line. A run with `DEVKIT_RUN_FIRST=1` goes first.
 - **The longest wait is 10 minutes,** the time behind others included. Then the step starts with one thread and a warning. It is never
-  refused. `cargo`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything else starts as it is, and the
-  warning says "threads unchanged".
+  refused. Cargo's own build commands, `cargo xwin`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything
+  else (`cargo fuzz build`, `cargo deny check`) starts as it is, and the warning says "threads unchanged".
 - While it waits it says once a minute what is missing and which steps run. They are shown, not counted.
 
 Options: `--max-wait <s>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.
