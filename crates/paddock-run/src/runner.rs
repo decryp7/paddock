@@ -910,13 +910,7 @@ fn exec(
         Some(code - exit::SIGNAL)
     };
     let record = run_log.as_ref().and_then(|l| record(h, args, l));
-    let ran = launch::run(step, record, &mut asked).or_else(|e| match e {
-        NotRun::Unrecorded(step, why) => {
-            not_recorded(h, &why);
-            launch::run(*step, None, &mut asked)
-        }
-        no_start => Err(no_start),
-    });
+    let ran = launch::run_or_unrecorded(step, record, &mut asked, &|why| not_recorded(h, why));
     let ran = match ran {
         Ok(ran) => ran,
         Err(NotRun::NoStart(code, why)) => {
