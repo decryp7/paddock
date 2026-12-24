@@ -64,7 +64,11 @@ fn a_step_of_another_repository_is_recorded_by_its_own_settings() {
         assert_eq!(commit.as_ref().unwrap().as_str(), "5a".repeat(20));
         assert!(host.as_ref().unwrap().cores.is_ok_and(|n| n > 0) && session.is_none());
         made.extend(step.lines.iter().filter_map(|l| match &l.event {
-            Event::Fact(Fact::Output(m)) => Some((m.file.as_str().to_string(), m.bytes, m.sha256.as_str().to_string())),
+            Event::Fact(Fact::Output(m)) => Some((
+                m.file.as_str().to_string(),
+                m.bytes.unwrap(),
+                m.sha256.as_ref().unwrap().as_str().to_string(),
+            )),
             _ => None,
         }));
     }

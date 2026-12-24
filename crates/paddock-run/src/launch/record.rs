@@ -84,8 +84,14 @@ impl Writer {
     }
 
     /// The step's last line and the record's. Waits up to `most` for the disk.
+    #[cfg(test)]
     pub fn end(mut self, line: Line, most: Duration) -> Result<(), String> {
         self.line(&line);
+        self.close(line, most)
+    }
+
+    /// The record's last line, at the time and place of `line`. Waits up to `most` for the disk.
+    pub fn close(mut self, line: Line, most: Duration) -> Result<(), String> {
         let event = self.room.end();
         self.line(&Line { event, ..line });
         drop(self.lines);

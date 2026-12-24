@@ -896,10 +896,10 @@ pub enum Fact {
 pub struct Made {
     /// Its name.
     pub file: FileName,
-    /// Its size.
-    pub bytes: u64,
-    /// The SHA-256 of its content.
-    pub sha256: Key,
+    /// Its size; `Err` when it was not measured, in time or at all.
+    pub bytes: Reading<u64>,
+    /// The SHA-256 of its content, likewise.
+    pub sha256: Reading<Key>,
 }
 
 /// What one build did, as its program told it. With the samples it says why the same build takes longer another time: more packages were
@@ -1251,8 +1251,11 @@ impl Fact {
             }
             Fact::Output(made) => {
                 o.text("File", made.file.as_str());
-                o.num("Bytes", made.bytes);
-                o.text("Sha256", made.sha256.as_str());
+                o.reading("Bytes", made.bytes);
+                o.text_reading(
+                    "Sha256",
+                    made.sha256.as_ref().map(Key::as_str).map_err(|why| *why),
+                );
             }
         }
     }
@@ -1292,8 +1295,8 @@ impl Fact {
             }
             "output" => Ok(Fact::Output(Made {
                 file: k.typed("File", FileName::new)?,
-                bytes: k.num("Bytes")?,
-                sha256: k.typed("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
+                bytes: k.reading("Bytes")?,
+                sha256: k.word_reading("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
             })),
             other => Err(Refusal::Event(keys::shown(other))),
         }

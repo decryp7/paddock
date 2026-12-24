@@ -255,8 +255,8 @@ fn facts() -> [FactLine; 5] {
         }),
         Fact::Output(Made {
             file: FileName::new("Demo App_1.0.0_x64-setup.exe").unwrap(),
-            bytes: 5_242_880,
-            sha256: Key::new(&"0f".repeat(32)).unwrap(),
+            bytes: Ok(5_242_880),
+            sha256: Ok(Key::new(&"0f".repeat(32)).unwrap()),
         }),
     ]
     .into_iter()

@@ -39,7 +39,6 @@ use crate::programs::{
     MAX_BYTES, Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse,
     Service, Slug, Span, Start, Title, Unread, Used, Work, file_of, read, tell_to,
 };
-use crate::safe::Safe;
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local};
 use machine::Machine;
@@ -69,6 +68,8 @@ pub const TURN: Duration = Duration::from_millis(5);
 const GRACE: Duration = Duration::from_secs(10);
 /// What the end of a step may wait for its record.
 const LAST_LINES: Duration = Duration::from_secs(5);
+/// What measuring the files that a step made may take, after the step's end is written.
+pub const MADE_TIME: Duration = Duration::from_secs(60);
 
 /// A step to run.
 pub struct Step {
@@ -153,7 +154,7 @@ pub struct Record {
     /// What the caller says of the run. The machine is added here.
     pub about: About,
     /// Asked once, after the command has ended well: the files it made.
-    pub made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
+    pub made: Option<Box<dyn FnOnce(Instant) -> Vec<Made> + Send>>,
 }
 
 /// How a step ended.
@@ -695,7 +696,7 @@ struct Watcher {
     local: Option<Local>,
     /// Where the command runs.
     folder: PathBuf,
-    made: Option<Box<dyn FnOnce() -> Vec<Made> + Send>>,
+    made: Option<Box<dyn FnOnce(Instant) -> Vec<Made> + Send>>,
 }
 
 /// What the watcher is asked for.
@@ -725,20 +726,22 @@ struct Finish {
 struct Watch(Mutex<Sender<Ask>>);
 
 impl Watch {
-    fn ask<T>(&self, question: impl FnOnce(Sender<T>) -> Ask) -> Option<T> {
+    fn ask<T>(&self, most: Duration, question: impl FnOnce(Sender<T>) -> Ask) -> Option<T> {
         let (say, answer) = channel();
         self.0.lock().ok()?.send(question(say)).ok()?;
         // Longer than the writer's own limit, so that its reason arrives.
-        answer.recv_timeout(LAST_LINES * 2).ok()
+        answer.recv_timeout(most).ok()
     }
 
     fn last_look(&self) -> Option<Last> {
-        self.ask(Ask::Last)
+        self.ask(LAST_LINES * 2, Ask::Last)
     }
 
     fn finish(self, end: Finish) -> Result<(), String> {
-        self.ask(|say| Ask::Finish(Box::new(end), say))
-            .unwrap_or_else(|| Err("the part that writes it has stopped".into()))
+        self.ask(LAST_LINES * 2 + MADE_TIME, |say| {
+            Ask::Finish(Box::new(end), say)
+        })
+        .unwrap_or_else(|| Err("the part that writes it has stopped".into()))
     }
 }
 
@@ -869,11 +872,6 @@ impl Watcher {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Reuse(key)));
         }
         self.take_facts();
-        if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
-            for m in made() {
-                self.line(SystemClock.now_micros(), Event::Fact(Fact::Output(m)));
-            }
-        }
         if let Some(build) = self.printed.builds.fact(&*self.listed) {
             self.line(SystemClock.now_micros(), Event::Fact(Fact::Build(build)));
         }
@@ -890,8 +888,21 @@ impl Watcher {
             place: self.place,
             event: Event::StepEnd(step),
         };
+        // The end first: what the step made can take long to measure, and a launcher that is ended meanwhile has said how the step ended.
+        self.writer.line(&last);
+        if let Some(made) = self.made.take().filter(|_| end.end.outcome == Outcome::Ok) {
+            let until = Instant::now() + MADE_TIME;
+            for m in made(until) {
+                let line = Line {
+                    at: SystemClock.now_micros(),
+                    place: last.place.clone(),
+                    event: Event::Fact(Fact::Output(m)),
+                };
+                self.writer.fact(&line, until);
+            }
+        }
         // As above.
-        let _ = say.send(self.writer.end(last, LAST_LINES));
+        let _ = say.send(self.writer.close(last, LAST_LINES));
     }
 
     fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration) {

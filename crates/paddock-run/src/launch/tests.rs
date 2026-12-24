@@ -1,6 +1,6 @@
 use super::*;
 use crate::programs::{
-    About, Hundredths, MissReason, ReuseAnswer, Sign, Slug,
+    About, Fact, FileName, Hundredths, Made, MissReason, ReuseAnswer, Sign, Slug, Unread,
     read::{StepRecord, read_folder},
 };
 use paddock_env::lifeline;
@@ -1043,6 +1043,37 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
             _ => None,
         });
     assert_eq!(last, Some(Err(Unread::Failed)));
+}
+
+/// The step's end stands before what takes long to measure, and a file that was not measured in time says so.
+#[test]
+fn a_steps_end_is_written_before_what_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("records");
+    let (_, mut record, _) = talking(
+        dir.path(),
+        "alone",
+        std::fs::File::create(dir.path().join("x")).unwrap(),
+    );
+    record.trace = Id::new("made").unwrap();
+    record.made = Some(Box::new(|_| {
+        vec![Made {
+            file: FileName::new("part.bin").unwrap(),
+            bytes: Err(Unread::Failed),
+            sha256: Err(Unread::Failed),
+        }]
+    }));
+    let step = Step::new(me("facts"), "cc", title("build"), Work::Test);
+    let Ok(_) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let read = read_folder(&records, &Id::new("made").unwrap()).unwrap();
+    let step = &read.steps[0];
+    assert!(step.whole(), "{:?}", step.why);
+    let at = |want: fn(&Event) -> bool| step.lines.iter().position(|l| want(&l.event)).unwrap();
+    let ended = at(|e| matches!(e, Event::StepEnd(_)));
+    let made = at(|e| matches!(e, Event::Fact(Fact::Output(_))));
+    assert!(ended < made, "the end at {ended}, what was made at {made}");
 }
 
 /// A target that says it made the step wait, and ends no line of it.

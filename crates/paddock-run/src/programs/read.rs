@@ -4,7 +4,7 @@
 //! steps with the job's own list of them.
 
 use super::{
-    End, Event, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, file_of, span_of,
+    End, Event, Fact, FactLine, Id, Line, MAX_BYTES, Place, Refusal, Span, Start, file_of, span_of,
 };
 use paddock_proc::ProcessId;
 use std::collections::BTreeMap;
@@ -85,6 +85,8 @@ impl Seen {
                     open.map(|(span, _)| format!("the program {} has no end", span.as_str()))
                 }
             }
+            // What the step made is measured after its end is written: that can take long.
+            Event::Fact(Fact::Output(_)) => None,
             _ if self.step_end => Some("a line after `step.end`".into()),
             Event::StepStart(..) => Some("a second `step.start`".into()),
             Event::StepEnd(_) => {

@@ -13,7 +13,7 @@ use paddock_run::history::History;
 use paddock_run::launch::{self, By, Ended, NotRun, Record, Step, Stop};
 use paddock_run::mask::Secrets;
 use paddock_run::program::Around;
-use paddock_run::programs::{About, FileName, Id, Key, Made, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Version, Work};
+use paddock_run::programs::{About, FileName, Id, Key, Made, MissReason, Reuse, ReuseAnswer, Slug, Span, Title, Unread, Version, Work};
 use paddock_run::room::{self, Room};
 use paddock_run::runner::room_for;
 use paddock_run::session::Session;
@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// `dev ci step`.
 #[derive(Args, Debug)]
@@ -198,30 +199,58 @@ fn recorded(step: Step, record: Record, stop: Stop<'_>) -> Result<Ended, NotRun>
     launch::run(step, Some(record), stop)
 }
 
-/// The files below `root` that `patterns` name. One that cannot be read is said and left out, like a pattern that names none.
-fn made(root: &Path, patterns: &[String]) -> Vec<Made> {
-    let mut out = Vec::new();
+/// The files below `root` that `patterns` name, each with its size and checksum, or without them when they were not measured by `until`.
+fn made(root: &Path, patterns: &[String], until: Instant) -> Vec<Made> {
+    let mut files = Vec::new();
     for pattern in patterns {
-        let files = crate::ci_host::kept_clone::glob_expand(root, pattern);
-        if files.is_empty() {
+        let found = crate::ci_host::kept_clone::glob_expand(root, pattern);
+        if found.is_empty() {
             launch::say(&format!("this step made no file {pattern}"));
         }
+        files.extend(found);
+    }
+    let sum = |file: &Path| -> Result<(u64, String), String> {
+        let sha = crate::release_isolation::crates::sha256_file(file).map_err(|e| e.to_string())?;
+        Ok((file.metadata().map_err(|e| e.to_string())?.len(), sha))
+    };
+    measured(files, sum, until)
+}
+
+/// Each of `files` with what `sum` says of it by `until`. A file that `sum` could not read, or has not read by then, is not measured.
+fn measured(files: Vec<PathBuf>, sum: impl Fn(&Path) -> Result<(u64, String), String> + Send + 'static, until: Instant) -> Vec<Made> {
+    let (say, answers) = std::sync::mpsc::channel();
+    let asked = files.clone();
+    // Left behind when a read takes too long: the process ends soon after.
+    std::thread::spawn(move || {
         // per-item: each file is read once for its checksum
-        for file in files {
-            let one = || {
-                let sha = crate::release_isolation::crates::sha256_file(&file).map_err(|e| e.to_string())?;
-                let name = file.file_name().unwrap_or_default().to_string_lossy();
-                Ok::<_, String>(Made {
-                    file: FileName::new(&name).ok_or("its name cannot stand in a record")?,
-                    bytes: file.metadata().map_err(|e| e.to_string())?.len(),
-                    sha256: Key::new(&sha).ok_or("its checksum cannot stand in a record")?,
-                })
-            };
-            match one() {
-                Ok(m) => out.push(m),
-                Err(why) => launch::say(&format!("{} is not in the record: {why}", file.display())),
+        for file in &asked {
+            if say.send(sum(file)).is_err() {
+                return;
             }
         }
+    });
+    let mut out = Vec::new();
+    for file in &files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let answer = answers.recv_timeout(until.saturating_duration_since(Instant::now()));
+        let why = match &answer {
+            Ok(Ok(_)) => None,
+            Ok(Err(why)) => Some(why.clone()),
+            Err(_) => Some("it was not read in time".into()),
+        };
+        if let Some(why) = why {
+            launch::say(&format!("{} is not measured: {why}", file.display()));
+        }
+        let Some(name) = FileName::new(&name) else {
+            launch::say(&format!("{} is not in the record: its name cannot stand in one", file.display()));
+            continue;
+        };
+        let answer = answer.ok().and_then(Result::ok);
+        out.push(Made {
+            file: name,
+            bytes: answer.as_ref().map(|(bytes, _)| *bytes).ok_or(Unread::Failed),
+            sha256: answer.and_then(|(_, sha)| Key::new(&sha)).ok_or(Unread::Failed),
+        });
     }
     out
 }
@@ -311,7 +340,7 @@ pub fn run(args: &StepArgs) -> i32 {
     let mut record = recorder.record(&step.title, args.command.clone(), &dir);
     if !args.made.is_empty() {
         let (root, patterns) = (recorder.root.clone(), args.made.clone());
-        record.made = Some(Box::new(move || made(&root, &patterns)));
+        record.made = Some(Box::new(move |until| made(&root, &patterns, until)));
     }
     match recorder.waited(step, record, &mut || told.next()) {
         Ok(ended) => {
@@ -385,7 +414,30 @@ fn bare(mut command: Command, program: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::super::role::Role;
+    use std::time::Duration;
     use super::*;
+
+    /// A file whose checksum is not there in time is named, with no size and no checksum (ER-33).
+    #[test]
+    fn a_file_that_is_not_measured_in_time_says_so() {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let files = vec![PathBuf::from("out/quick.bin"), PathBuf::from("out/slow.bin")];
+        let got = measured(
+            files,
+            move |file| {
+                if file.ends_with("slow.bin") {
+                    // Until the test is over.
+                    let _ = held.lock().map(|h| h.recv());
+                }
+                Ok((3, "ab".repeat(32)))
+            },
+            Instant::now() + paddock_testkit::HANG_GUARD.min(Duration::from_millis(200)),
+        );
+        drop(hold);
+        let shown: Vec<_> = got.iter().map(|m| (m.file.as_str(), m.bytes.is_ok(), m.sha256.is_ok())).collect();
+        assert_eq!(shown, [("quick.bin", true, true), ("slow.bin", false, false)]);
+    }
 
     /// A run that goes before others holds its runners already, and full processors are usual there.
     #[test]

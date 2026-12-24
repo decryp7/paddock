@@ -71,6 +71,9 @@ impl Out {
     pub(super) fn word_reading(&mut self, key: &str, v: Reading<&'static str>) {
         self.put_reading(key, v.map(Value::from));
     }
+    pub(super) fn text_reading(&mut self, key: &str, v: Reading<&str>) {
+        self.put_reading(key, v.map(Value::from));
+    }
     pub(super) fn hundredths(&mut self, key: &str, v: Reading<Hundredths>) {
         self.put_reading(key, v.map(|h| Value::from(f64::from(h.0) / 100.0)));
     }
