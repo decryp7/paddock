@@ -135,6 +135,56 @@ fn a_step_that_needed_more_than_is_free_waits() {
     assert!(waits_with_a_need_of(6 << 30));
 }
 
+/// Two steps of one process wait together: the one that joins leaves at its own stop, and what it needs counts for the look of the first.
+#[test]
+fn a_step_that_joins_a_wait_keeps_its_stop_and_brings_its_need() {
+    use std::sync::mpsc::channel;
+    let rig = Rig::new();
+    rig.load.set_memory_mb(Some(512));
+    let a = rig.agent(46);
+    let h = &a.h;
+    learn(h, "small", Some(1 << 30)).unwrap();
+    learn(h, "large", Some(6 << 30)).unwrap();
+    let words = ["cargo", "build"].map(String::from);
+    let asks = |name| Asks {
+        name,
+        key: Some(name),
+        words: &words,
+        ..Asks::default()
+    };
+    let (begun, has_begun) = channel();
+    let (go, may_go) = channel::<()>();
+    let asks = &asks;
+    let first = std::thread::scope(|s| {
+        let first = s.spawn(move || {
+            // Asked in each turn of the wait; the first turn stands until the test lets it go on.
+            let stopped = || {
+                let _ = begun.send(());
+                let _ = may_go.recv();
+                false
+            };
+            Admission::of(Some(h), &asks("small"), &stopped)
+        });
+        has_begun.recv().unwrap();
+        let joins = s.spawn(move || Admission::of(Some(h), &asks("large"), &|| true));
+        paddock_testkit::wait::wait_until("the one that is stopped leaves", || joins.is_finished());
+        assert!(
+            joins.join().unwrap().words().is_none(),
+            "nothing of the wait"
+        );
+        // Enough for the first alone, and not for both.
+        rig.load.set_memory_mb(Some(4096));
+        drop(go);
+        first.join().unwrap()
+    });
+    assert!(first.words().is_some(), "no room for both, so one thread");
+    assert!(
+        a.said().contains("only 4.0 GB of memory is free"),
+        "{}",
+        a.said()
+    );
+}
+
 /// A typed command of a few milliseconds must not wait for the next look of a slow loop. One quick start out of many proves it, so a
 /// loaded machine makes this test longer and never red: a loop that sleeps longer than the limit cannot give a single one.
 #[test]

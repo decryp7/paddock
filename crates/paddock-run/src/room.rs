@@ -311,20 +311,24 @@ pub fn wait(world: &World<'_>, limits: &Limits) -> Room {
 /// Looks at the machine. A machine with idle time shows it in a moment; only one without is looked at for [`Limits::look`]. A waiter always
 /// takes the long look.
 fn look(world: &World<'_>, limits: &Limits, room: &mut Room, long: bool) -> Option<Why> {
-    let limits = &Limits {
-        memory_mb: (world.need)(),
-        ..*limits
+    // Asked after each reading: one that joined the wait meanwhile counts.
+    let full = |seen: Seen| {
+        seen.full(&Limits {
+            memory_mb: (world.need)(),
+            ..*limits
+        })
     };
     if !long {
         room.seen = read(world, SHORT);
-        if !matches!(room.seen.full(limits), Some(Why::Processor(_))) {
-            return room.seen.full(limits);
+        let why = full(room.seen);
+        if !matches!(why, Some(Why::Processor(_))) {
+            return why;
         }
     }
     // A longest wait that is nearly over makes the look short, and never none.
     let left = limits.longest.saturating_sub(room.waited);
     room.seen = read(world, limits.look.min(left).max(SHORT));
-    room.seen.full(limits)
+    full(room.seen)
 }
 
 /// The share of idle time over the next `during`, and the memory after it.
