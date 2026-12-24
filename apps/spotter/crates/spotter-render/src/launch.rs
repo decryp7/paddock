@@ -438,7 +438,7 @@ impl Chromium {
     /// Ends the browser at once.
     pub fn kill(&mut self) {
         self.alive.store(false, Ordering::Release);
-        lock(&self.process).kill();
+        lock(&self.process).kill().logged("the browser");
     }
 }
 

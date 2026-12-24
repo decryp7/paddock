@@ -10,6 +10,7 @@
     )
 )]
 
+use crate::Leftover;
 use crate::identity::ProcessId;
 use crate::tree::{self, Terminated, kill_tree};
 use crate::usage;
@@ -595,7 +596,7 @@ impl Supervised {
     pub fn wait(&mut self) -> Option<ExitStatus> {
         let mut c = self.child.take()?;
         let status = c.wait().ok();
-        self.release();
+        self.release().logged("what a program left behind");
         status
     }
 
@@ -604,7 +605,7 @@ impl Supervised {
     /// macOS. Idempotent.
     pub fn terminate(&mut self, grace: Duration) -> Terminated {
         if !self.is_running() {
-            self.kill();
+            self.kill().logged("a program that had ended");
             return Terminated::Gone;
         }
         if self.process.is_some_and(tree::ask) {
@@ -618,13 +619,14 @@ impl Supervised {
         } else {
             Terminated::Gracefully
         };
-        self.kill();
+        self.kill().logged("a program asked to quit");
         how
     }
 
-    /// Ends the whole process tree now and reaps it. Idempotent.
-    pub fn kill(&mut self) {
-        self.kill_on(&tree::RealOs);
+    /// Ends the whole process tree now, reaps it and says who still runs of it: the caller tells whoever waits for the end
+    /// ([`Leftover::logged`] when there is nobody). Idempotent: a tree that was ended before has nobody left.
+    pub fn kill(&mut self) -> Leftover {
+        self.kill_on(&tree::RealOs)
     }
 
     /// Whether this child is guarded if this process dies: registered with the orphan guardian (Unix) or in a kill-on-close job
@@ -655,7 +657,8 @@ impl Supervised {
     }
 
     /// [`Supervised::kill`] over `os` (a scope's end shares one look at the table among its children, ER-20).
-    pub(crate) fn kill_on(&mut self, os: &dyn tree::Os) {
+    pub(crate) fn kill_on(&mut self, os: &dyn tree::Os) -> Leftover {
+        let mut left = Leftover::Nobody;
         if let Some(mut c) = self.child.take() {
             // Windows: the job's members are the tree (each identified through a handle that checks it is in the job), and
             // the job ends them all at once, by handle, with no pid to go stale.
@@ -670,13 +673,15 @@ impl Supervised {
             // Not reaped yet (`try_wait` reaps one that has ended): its pid and group are still its own. On Windows the
             // `Child`'s handle pins the pid until it is dropped, reaped or not.
             let unreaped = matches!(c.try_wait(), Ok(None)) || cfg!(windows);
-            match self.process {
-                Some(id) if unreaped => {
-                    tree::kill_tree_on(os, id, true, members);
+            let ending = self.process.map(|id| {
+                if unreaped {
+                    tree::kill_tree_on(os, id, true, members)
+                } else {
+                    tree::kill_tree_with(os, id)
                 }
-                Some(id) => {
-                    tree::kill_tree_with(os, id);
-                }
+            });
+            match ending {
+                Some(_) => {}
                 None if unreaped => {
                     // No start time, but an unreaped child is ours by definition (ADR 0033 decision 4): its group too.
                     log::warn!(
@@ -685,24 +690,31 @@ impl Supervised {
                     );
                     // A guarded child does not lead its group: its group is ended through the keeper (round 4, P2-3).
                     #[cfg(unix)]
-                    match self.guard.as_ref() {
-                        Some(g) => {
-                            g.end_group();
-                        }
-                        None => crate::tree::end_unreaped_group(self.pid),
-                    }
+                    let guarded = self.guard.as_ref().map(|g| g.end_group());
+                    #[cfg(unix)]
+                    let ended = guarded.unwrap_or_else(|| tree::end_unreaped_group(self.pid));
                     #[cfg(not(unix))]
-                    crate::tree::end_unreaped_group(self.pid);
+                    let ended = tree::end_unreaped_group(self.pid);
+                    left = ended;
                 }
-                None => {}
+                None => {
+                    left = Leftover::NotKnown(format!(
+                        "child {} had ended, and its start time could not be read",
+                        self.pid
+                    ));
+                }
             }
             crate::cleanup::logged("killing the child", c.kill());
             crate::cleanup::logged("reaping the child", c.wait());
+            if let Some(ending) = ending {
+                left = ending.left();
+            }
         }
-        self.release();
+        left.and(self.release()).now()
     }
 
-    fn release(&mut self) {
+    /// Forgets the tree and ends what is left of its group or job. Who still runs of that is the answer.
+    fn release(&mut self) -> Leftover {
         // The memory watcher ends first: it ends the child by identity (`kill_tree`), which needs the guarded group's entry
         // (round 4, P2-2); then the registry forgets the root.
         if let Some(w) = self.watcher.take() {
@@ -715,12 +727,16 @@ impl Supervised {
         // tree but not the group) ends through its keeper, then the guardian forgets the group and the keeper ends.
         #[cfg(unix)]
         if let Some(g) = self.guard.take() {
-            g.end_group();
-            drop(g);
+            return g.end_group();
         }
-        // Windows: closing the job ends whatever of the tree is left (helpers that left it included).
+        // Windows: whatever of the tree is left (helpers that left it included) ends with its job. It is not left to the job's closing:
+        // somebody else may still hold it ([`crate::Looker`]).
         #[cfg(windows)]
-        drop(self.job.take());
+        if let Some(job) = self.job.take() {
+            job.terminate();
+            return job.left();
+        }
+        Leftover::Nobody
     }
 }
 
@@ -739,7 +755,7 @@ fn group_members(leader: ProcessId) -> Vec<ProcessId> {
 
 impl Drop for Supervised {
     fn drop(&mut self) {
-        self.kill();
+        self.kill().logged("a program nobody waits for");
     }
 }
 
@@ -852,7 +868,7 @@ mod tests {
         };
         assert!(status.code().is_some(), "{status:?}");
         assert_eq!(s.exit_status(), Some(status), "the status stays");
-        s.kill();
+        drop(s.kill());
         assert!(s.exit_status().is_none(), "kill took the child");
         let mut rest = Vec::new();
         r.read_to_end(&mut rest).unwrap();
@@ -865,14 +881,14 @@ mod tests {
             running.exit_status().is_none(),
             "a running child has no status"
         );
-        running.kill();
+        drop(running.kill());
     }
 
     #[test]
     fn a_windows_child_runs_in_a_kill_on_close_job() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Sleep), None).unwrap();
         assert_eq!(s.in_job(), cfg!(windows));
-        s.kill();
+        drop(s.kill());
         assert!(!s.in_job(), "the job closed with the tree");
     }
 
@@ -925,7 +941,7 @@ mod tests {
         let id = s.process().expect("a setuid child has an identity");
         assert_eq!(reg.pids(), vec![id.pid()]);
         assert!(s.watcher.is_some(), "the memory cap watches it");
-        s.kill();
+        drop(s.kill());
         assert!(
             crate::testchild::is_gone(id.pid()),
             "the setuid child was ended"
@@ -952,7 +968,7 @@ mod tests {
             (crate::presence(grand) == crate::Presence::Running),
             "the helper outlived the child"
         );
-        s.kill();
+        drop(s.kill());
         let mut rest = Vec::new();
         r.read_to_end(&mut rest).unwrap();
         assert!(
@@ -972,13 +988,12 @@ mod tests {
             Supervised::spawn_identified(&reg, piped(Mode::Tree), Some(cap), |_| None, None)
                 .unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = pid_line(&mut r);
+        let grand = ProcessId::of(pid_line(&mut r)).unwrap();
         assert!(s.process().is_none() && reg.pids().is_empty() && s.watcher.is_none());
-        s.kill();
-        let mut rest = Vec::new();
-        r.read_to_end(&mut rest).unwrap();
+        assert_eq!(s.kill(), Leftover::Nobody);
+        // At once: a grandchild that was missed ends by itself after a while.
         assert!(
-            crate::testchild::is_gone(grand),
+            crate::own::has_ended(grand),
             "the grandchild in its group was ended"
         );
         // Reaped and without an identity: nothing more is signalled.
@@ -990,7 +1005,7 @@ mod tests {
             assert!(Instant::now() < end, "the child did not exit");
             std::thread::yield_now();
         }
-        gone.kill();
+        assert!(matches!(gone.kill(), Leftover::NotKnown(_)));
         assert_eq!(gone.wait(), None);
     }
 
@@ -1017,7 +1032,7 @@ mod tests {
         let mut s = Supervised::spawn(child(Mode::Sleep)).unwrap();
         let pid = s.id().unwrap();
         assert!(global_registry().pids().contains(&pid));
-        s.kill();
+        drop(s.kill());
         assert!(!global_registry().pids().contains(&pid));
     }
 
@@ -1025,8 +1040,8 @@ mod tests {
     fn kill_and_wait_are_idempotent() {
         let mut s = Supervised::spawn_in(&Registry::new(), child(Mode::Sleep), None).unwrap();
         assert!(s.is_running());
-        s.kill();
-        s.kill();
+        drop(s.kill());
+        drop(s.kill());
         assert!(!s.is_running());
         assert_eq!(s.id(), None);
         assert_eq!(s.wait(), None);
@@ -1050,16 +1065,43 @@ mod tests {
     /// On every system (a job on Windows, a group elsewhere).
     #[test]
     fn a_chain_of_programs_ends_with_the_step_that_started_it() {
-        let cut = crate::testchild::chains_end_whole(10, |links, file| {
-            let mut first = crate::testchild::with_ready_file(Mode::Chain, file);
-            first
-                .env(crate::testchild::LEFT, (links - 1).to_string())
-                .stdout(Stdio::piped());
+        crate::testchild::chains_end_whole(10, |chain| {
+            let mut first = child(Mode::Chain);
+            chain.give(&mut first);
             Supervised::spawn(first).unwrap()
         });
-        if cut == 0 {
-            paddock_testkit::not_measured!("every chain was over before its step was ended");
+    }
+
+    /// What the system does not end is named by whoever ended it: the answer comes from a look, not from the signals that were sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_the_end_did_not_reach_is_named_in_its_answer() {
+        /// The table is the real one, and no signal reaches anybody.
+        struct Deaf;
+        impl tree::Os for Deaf {
+            fn table(&self) -> usage::Table {
+                tree::RealOs.table()
+            }
+            fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
+                tree::RealOs.start_of(pid)
+            }
+            fn end_group(&self, _: ProcessId) -> Leftover {
+                Leftover::Nobody
+            }
+            fn kill_pid(&self, _: u32) -> bool {
+                true
+            }
+            fn end(&self, _: ProcessId) -> crate::Ending {
+                crate::Ending::Ended
+            }
         }
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Tree), None).unwrap();
+        let mut r = BufReader::new(s.take_stdout().unwrap());
+        let grand = ProcessId::of(pid_line(&mut r)).unwrap();
+        assert_eq!(s.kill_on(&Deaf), Leftover::Programs(vec![grand]));
+        // Positive control: once it is ended, nobody is left.
+        assert_eq!(crate::kill_tree(grand).left(), Leftover::Nobody);
+        assert_eq!(s.kill(), Leftover::Nobody);
     }
 
     #[cfg(unix)]
@@ -1153,7 +1195,7 @@ mod tests {
         while samples.load(Ordering::SeqCst) < 3 {
             std::thread::yield_now();
         }
-        s.kill();
+        drop(s.kill());
         let events = heard.lock().unwrap().clone();
         assert_eq!(
             events
@@ -1214,7 +1256,7 @@ mod tests {
         let pid = s.id().unwrap();
         assert!(global_registry().pids().contains(&pid));
         assert_eq!(s.stopped_over_memory(), None);
-        s.kill();
+        drop(s.kill());
         assert!(!global_registry().pids().contains(&pid));
     }
 
@@ -1280,7 +1322,7 @@ mod tests {
         assert!(s.lower_priority());
         // A parent already below the target (a niced test run) keeps its level.
         assert_eq!(nice(pid), own.max(crate::sys::LOWERED_NICE));
-        s.kill();
+        drop(s.kill());
         assert!(!s.lower_priority(), "nothing left to lower");
     }
 
@@ -1310,7 +1352,7 @@ mod tests {
         unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, level) };
         assert!(s.lower_priority(), "already below the target");
         assert_eq!(nice(pid), level, "never raised");
-        s.kill();
+        drop(s.kill());
     }
 }
 

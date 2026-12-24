@@ -227,6 +227,7 @@ mod tests {
         }
         let rest = Rest {
             left: &[],
+            still: &[],
             outcome: Outcome::Released,
         };
         let end: End = super::super::end_of(None, super::super::By::Itself, Duration::ZERO);

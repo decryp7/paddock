@@ -431,6 +431,11 @@ mod tests {
         git.text(&["worktree", "add", "-q", "--detach", &linked.to_string_lossy()]).unwrap();
         let real = |p: &Path| paddock_env::winpath::real(p).unwrap();
         assert_eq!(real(&main_checkout(&linked).unwrap()), real(&main));
+        let below = main.join("below");
+        std::fs::create_dir(&below).unwrap();
+        assert!(Repo::is_primary(&main).unwrap() && Repo::is_primary(&below).unwrap());
+        assert!(!Repo::is_primary(&linked).unwrap());
+        assert!(Repo::is_primary(d.path()).is_err(), "no repository: not known");
         let none = |_: &str| None;
         assert_eq!(dev_targets(&linked, &none).unwrap(), PathBuf::from(abs("/srv/disk-d/dev-targets")));
         // `--pinned` is for the Mac host's VM guards; on Windows it is refused (its own test below).

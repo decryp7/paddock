@@ -222,6 +222,8 @@ words! {
         EndedByJudge = "ended by judge",
         /// Still running after its step succeeded, and left to run.
         Released = "released",
+        /// Told to end with its step, and still running at the launcher's last look.
+        NotEnded = "not ended",
     }
 }
 
@@ -229,7 +231,11 @@ impl Outcome {
     /// Who ended it (`EndedBy`); `None` when it ended by itself or still runs.
     pub fn ended_by(self) -> Option<&'static str> {
         match self {
-            Outcome::Ok | Outcome::Failed | Outcome::NotKnown | Outcome::Released => None,
+            Outcome::Ok
+            | Outcome::Failed
+            | Outcome::NotKnown
+            | Outcome::Released
+            | Outcome::NotEnded => None,
             Outcome::Cancelled => Some("cancel"),
             Outcome::SteppedDown => Some("failed step"),
             Outcome::EndedByJudge => Some("judge"),
@@ -244,7 +250,7 @@ impl Outcome {
             Outcome::Ok => left == Left::Code(0),
             Outcome::Failed => !matches!(left, Left::Code(0) | Left::Unread(_)),
             Outcome::NotKnown => matches!(left, Left::Unread(_)) && !still,
-            Outcome::Released => still,
+            Outcome::Released | Outcome::NotEnded => still,
             // Ended from here: whatever it left, it does not run any more.
             Outcome::Cancelled | Outcome::SteppedDown | Outcome::EndedByJudge => !still,
         }
@@ -916,6 +922,9 @@ pub enum Fact {
     Build(Build),
     /// `output`.
     Output(Made),
+    /// `leftover`: how many programs of a step that was ended still run, at least. `Err` when it could not be found out; nothing is written
+    /// when nobody is left. Each program that could be named has its own end too ([`Outcome::NotEnded`]).
+    Leftover(Reading<u64>),
 }
 
 /// A file the step made for others (an installer, a package), or one it was asked for and that the record cannot hold (ER-33).
@@ -1101,7 +1110,9 @@ impl Line {
             }
             // The launcher waits for the step's own command, so that one is never left to run.
             "step.end" => match End::read(&mut k)? {
-                e if e.outcome == Outcome::Released => return Err(Refusal::Value("Outcome")),
+                e if matches!(e.outcome, Outcome::Released | Outcome::NotEnded) => {
+                    return Err(Refusal::Value("Outcome"));
+                }
                 e => Event::StepEnd(e),
             },
             "program.end" => Event::ProgramEnd(End::read(&mut k)?),
@@ -1264,6 +1275,7 @@ impl Fact {
             Fact::Service(_) => "service",
             Fact::Build(_) => "build",
             Fact::Output(_) => "output",
+            Fact::Leftover(_) => "leftover",
         }
     }
 
@@ -1312,6 +1324,7 @@ impl Fact {
                 o.text("Asked", asked.as_str());
                 o.text("Missing", why.word());
             }
+            Fact::Leftover(programs) => o.reading("Programs", *programs),
         }
     }
 
@@ -1360,6 +1373,10 @@ impl Fact {
                     sha256: k.word_reading("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
                 }
             })),
+            "leftover" => match k.reading("Programs")? {
+                Ok(0) => Err(Refusal::Value("Programs")),
+                programs => Ok(Fact::Leftover(programs)),
+            },
             other => Err(Refusal::Event(keys::shown(other))),
         }
     }

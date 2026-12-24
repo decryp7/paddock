@@ -193,7 +193,9 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
 - **A branch never changes what the others use.** Each text of the shim has a folder of its own, `<tools>/sccache/<version>/<key>/`, named
   after the hash of that text. The gates of a worktree use the shim of their own tool. What all worktrees share (the configuration below and
   the file `launcher`) stays as long as the shim or program it names is there, whoever runs `./dev sccache env`; only `./dev sccache
-  restart` moves it. So after a change of the shim has landed, run `./dev sccache restart` once from the main checkout.
+  restart` in the main checkout moves it. In another worktree the same command restarts the server and leaves these files as they are.
+  So run it once from the main checkout after a change of the shim has landed, and also after a change of the code that starts the
+  server: the program `launch` beside the shim is a copy of the tool, and only this command replaces it.
 - **Always on, in any shell.** Agents' Bash tool starts a fresh shell for every command, so an `eval` per shell never held (2026-11-26:
   the live server had 0 compile requests in three hours of builds). `./dev sccache env` therefore also writes, when there is none that works,
   `<worktree root>/.cargo/config.toml` (first line marks it as this tool's; a file of somebody else's is never touched) with

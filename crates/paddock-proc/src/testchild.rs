@@ -11,8 +11,10 @@ const MODE: &str = "PADDOCK_PROC_MODE";
 /// the pipe, [`Mode::Tree`] and [`Mode::Leave`] after the line that names the grandchild's pid is. A [`Mode::Sleep`] child (the
 /// grandchild too, it inherits the variable) writes `<file>.lived` when [`LIFETIME`] runs out: a test sees that nothing ended it.
 const READY_FILE: &str = "PADDOCK_PROC_READY_FILE";
-/// How many links a [`Mode::Chain`] still starts.
-pub const LEFT: &str = "PADDOCK_PROC_LEFT";
+/// How many links a [`Chain`] still starts, the file that tells it to stop, and the second of the epoch at which it ends by itself.
+const LEFT: &str = "PADDOCK_PROC_LEFT";
+const STOP: &str = "PADDOCK_PROC_STOP";
+const UNTIL: &str = "PADDOCK_PROC_UNTIL";
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -39,7 +41,7 @@ pub enum Mode {
     /// Write to stdout forever. With `PADDOCK_PROC_READY_FILE` set ([`endless_with_ready_file`]) it first writes one block, then creates
     /// that file.
     Endless,
-    /// Add one byte to the ready file, start the next link with one less left (`PADDOCK_PROC_LEFT`), and end.
+    /// One link of a [`Chain`]: add a point to its file, start the next link, and end.
     Chain,
     /// Print the environment.
     PrintEnv,
@@ -126,54 +128,95 @@ pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
     c
 }
 
-/// Ends steps whose programs each start the next one and end, `rounds` times, and sees that nobody goes on once that is done. `chain`
-/// starts one: a step of so many links that each add one byte to the file and hold its piped output, which closes when nobody is left.
-/// Gives how many chains were ended on their way: one that got to its own end before its step was ended shows nothing.
-pub fn chains_end_whole(
-    rounds: usize,
-    mut chain: impl FnMut(u32, &std::path::Path) -> crate::Supervised,
-) -> usize {
-    const LINKS: u32 = 900;
+/// A step whose programs each start the next one and end. It goes on until it is told to stop: only [`TOTAL`] links and 60 s end it before.
+pub struct Chain {
+    /// Each link adds a point, and the one that ends the chain by itself an `E`.
+    links: std::path::PathBuf,
+    stop: std::path::PathBuf,
+    until: u64,
+}
+
+/// The most links of one chain.
+const TOTAL: u32 = 20_000;
+
+impl Chain {
+    fn new(dir: &std::path::Path, name: &str) -> Chain {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        Chain {
+            links: dir.join(name),
+            stop: dir.join(format!("{name}.stop")),
+            until: (now + paddock_testkit::HANG_GUARD / 5).as_secs(),
+        }
+    }
+
+    /// Tells `first` how the chain goes on, and gives it the piped output that closes when no link is left.
+    pub fn give(&self, first: &mut Command) {
+        first
+            .env(READY_FILE, &self.links)
+            .env(STOP, &self.stop)
+            .env(UNTIL, self.until.to_string())
+            .env(LEFT, TOTAL.to_string())
+            .stdout(std::process::Stdio::piped());
+    }
+
+    fn links(&self) -> u64 {
+        std::fs::metadata(&self.links).map_or(0, |m| m.len())
+    }
+
+    fn ended_by_itself(&self) -> bool {
+        std::fs::read(&self.links).unwrap().ends_with(b"E")
+    }
+}
+
+/// Ends chains while they run, `rounds` times, and sees that nobody goes on once that is done. `start` starts one.
+pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::Supervised) {
     // In a container nobody else may reap the links, and they fill the process table.
     crate::own::become_child_subreaper();
     let dir = tempfile::tempdir().unwrap();
-    let mut start = |name: &str| {
-        let file = dir.path().join(name);
-        let mut step = chain(LINKS, &file);
+    let mut begin = |name: &str| {
+        let chain = Chain::new(dir.path(), name);
+        let mut step = start(&chain);
         let mut output = step.take_stdout().unwrap();
         // Read all the time: a link of a full pipe would wait.
         let closed = std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
-        let links = move || std::fs::metadata(&file).map_or(0, |m| m.len());
-        (step, closed, links)
+        paddock_testkit::wait_for("the chain to run", || (chain.links() > 1).then_some(()));
+        (chain, step, closed)
     };
     let mut cut = 0;
     for round in 0..rounds {
-        let (mut step, closed, links) = start(&round.to_string());
-        paddock_testkit::wait_for("the chain to run", || (links() > 1).then_some(()));
+        let (chain, mut step, closed) = begin(&round.to_string());
         let group = step.group_leader().unwrap().pid();
-        step.kill();
-        let then = links();
+        let left = step.kill();
+        let then = chain.links();
+        // One link may have written while it was ended. A chain that was missed goes on past that.
+        let goes_on = || chain.links() > then + 1;
+        paddock_testkit::wait_for("the end of the chain, or its next links", || {
+            (closed.is_finished() || goes_on()).then_some(())
+        });
+        let missed = goes_on();
+        std::fs::write(&chain.stop, "").unwrap();
         closed.join().unwrap().unwrap();
         reap_group(group);
-        let last = links();
-        // One that wrote while it was ended.
         assert!(
-            last <= then + 1,
-            "round {round}: {} links after the step was ended",
-            last - then
+            !missed,
+            "round {round}: goes on after its end, which said {left:?}"
         );
-        cut += usize::from(last < u64::from(LINKS));
+        assert_eq!(left, crate::Leftover::Nobody, "round {round}");
+        cut += usize::from(!chain.ended_by_itself());
     }
-    // Positive control: a chain that nobody ends gets to its last link.
-    let (mut step, closed, links) = start("control");
-    paddock_testkit::wait_for("the last link", || {
-        (links() == u64::from(LINKS)).then_some(())
-    });
+    println!("{cut} of {rounds} chains were cut on their way");
+    assert_eq!(cut, rounds, "a chain that was over before shows nothing");
+    // Positive control: a chain that nobody ends goes on until it is told to stop, and that is seen.
+    let (chain, mut step, closed) = begin("control");
+    paddock_testkit::wait_for("many links", || (chain.links() > 600).then_some(()));
+    std::fs::write(&chain.stop, "").unwrap();
+    paddock_testkit::wait_for("its own end", || chain.ended_by_itself().then_some(()));
     let group = step.group_leader().unwrap().pid();
-    step.kill();
+    drop(step.kill());
     closed.join().unwrap().unwrap();
     reap_group(group);
-    cut
 }
 
 /// Linux: collects the ended orphans of the group `group`, which are this process's since it became their reaper.
@@ -250,17 +293,21 @@ fn helper_main() {
             while out.write_all(&block).is_ok() {}
         }
         "chain" => {
-            let left = std::env::var(LEFT)
-                .ok()
-                .and_then(|n| n.parse::<u32>().ok())
-                .unwrap_or(0);
-            if let Some(ready) = std::env::var_os(READY_FILE) {
+            let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+            let (left, until) = (number(LEFT).unwrap_or(0), number(UNTIL).unwrap_or(0));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(u64::MAX, |d| d.as_secs());
+            let told = std::env::var_os(STOP).is_none_or(|f| std::path::Path::new(&f).exists());
+            let over = left == 0 || now >= until || told;
+            if let Some(links) = std::env::var_os(READY_FILE) {
                 let mut file = std::fs::File::options();
                 file.append(true).create(true);
+                let mark: &[u8] = if over { b"E" } else { b"." };
                 // silent: the test counts the links
-                let _ = file.open(ready).and_then(|mut f| f.write_all(b"."));
+                let _ = file.open(links).and_then(|mut f| f.write_all(mark));
             }
-            if left > 0 {
+            if !over {
                 let _ = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn();
             }
         }

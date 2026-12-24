@@ -385,9 +385,11 @@ impl Registration {
         self.keeper_id
     }
 
-    /// Ends every process of the group while the keeper still holds it (the owner's own end of its child's group).
-    pub(crate) fn end_group(&self) -> bool {
-        crate::tree::end_pinned_group(self.group, self.keeper_id)
+    /// Ends every process of the group while the keeper still holds it (the owner's own end of its child's group), and says who is left of
+    /// it either way: an earlier end took the keeper with the rest.
+    pub(crate) fn end_group(&self) -> crate::Leftover {
+        use crate::tree::{Os, RealOs};
+        RealOs.end_pinned(self.group, self.keeper_id)
     }
 
     /// Takes the child out of the map again (tests: a child that was never bound, the control of the map path).
@@ -941,7 +943,7 @@ impl Ends for OsEnds {
         // The keeper must be a keeper: the program the owner starts for it.
         self.cat.is_some()
             && crate::sys::exe_of(g.keeper.pid()) == self.cat
-            && crate::tree::end_pinned_group(g.group, g.keeper)
+            && crate::tree::end_pinned_group(g.group, g.keeper).is_some()
     }
     fn group_exists(&mut self, group: u32) -> bool {
         crate::tree::group_exists(group)

@@ -139,8 +139,12 @@ impl<'a> Tool<'a> {
         let version = paddock_dev::ci_setup_rust::SCCACHE_VERSION;
         let installed = home.join("tools").join("sccache").join(version);
         std::fs::create_dir_all(&installed).unwrap();
-        // Our server never ends by itself: this one does, soon, when its test is killed.
-        let real = cache.program().display().to_string();
+        // Our server never ends by itself: this one does, soon, when its test is killed. The tool takes a server for its own by the path
+        // of its program, `<home>/tools/sccache/<version>/sccache` and what follows after a space.
+        let real = installed.join("sccache itself").join("sccache");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::copy(cache.program(), &real).unwrap();
+        let real = real.display();
         let text =
             format!("#!/bin/sh\n[ \"$1\" = --version ] && exec echo 'sccache {version}'\nSCCACHE_IDLE_TIMEOUT=60 exec '{real}' \"$@\"\n");
         paddock_testkit::exe::write_program(installed.join("sccache"), text).unwrap();
@@ -159,6 +163,25 @@ impl<'a> Tool<'a> {
     fn lose_the_server(&self) {
         self.cache.stop();
         wait_until("nobody answers for a stopped server", || self.cache.asked().is_none());
+    }
+
+    /// Compiles through the server, as a build does.
+    fn compile(&self, compile: &[String]) {
+        let out = self.cache.command("sccache").args(compile).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// `./dev sccache restart` in `folder`; what it said.
+    fn restart(&self, folder: &Path) -> String {
+        let out = self
+            .command(crate::dev_bin::PATH)
+            .current_dir(folder)
+            .args(["sccache", "restart"])
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{said}");
+        said
     }
 
     /// What `./dev sccache env` in `folder` exports; the wrapper is among it.
@@ -180,6 +203,77 @@ impl<'a> Tool<'a> {
     }
 }
 
+/// What every worktree of a machine uses, in the state in which main's tool of 24 December 2026 left it: one place for its wrapper and its
+/// starter, and two shared files that name them.
+#[cfg(unix)]
+struct Shared {
+    /// The main checkout and a linked worktree of it.
+    main: PathBuf,
+    branch: PathBuf,
+    wrapper: PathBuf,
+    /// Names the wrapper.
+    config: PathBuf,
+    /// Names the starter.
+    launcher: PathBuf,
+    files: [PathBuf; 4],
+}
+
+#[cfg(unix)]
+impl Shared {
+    fn make(tool: &Tool<'_>, scratch: &Path) -> Shared {
+        let (main, branch, root) = (scratch.join("repository"), scratch.join("branch"), scratch.join("worktrees"));
+        std::fs::create_dir_all(&main).unwrap();
+        let worktree_root = root.display().to_string();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "paddock.worktreeRoot", &worktree_root],
+            &["config", "user.name", "test"],
+            &["config", "user.email", "test@example.invalid"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &["worktree", "add", "-q", &branch.display().to_string()],
+        ] {
+            let out = tool.command("git").current_dir(&main).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let (wrapper, launch) = (tool.installed.join("shim").join("sccache"), tool.installed.join("launch"));
+        let (launcher, config) = (
+            tool.home.join("sccache-run").join("launcher"),
+            root.join(".cargo").join("config.toml"),
+        );
+        let mark = "# Written by `./dev sccache env` (local_sccache::ensure_machine_config); remove the file to stop.";
+        for (file, text) in [
+            (&wrapper, "#!/bin/bash\n# paddock-sccache-shim-format: 3\n".to_string()),
+            (&launch, "#!/bin/sh\n".to_string()),
+            (&launcher, launch.display().to_string()),
+            (
+                &config,
+                format!("{mark}\n[build]\nrustc-wrapper = {:?}\n", wrapper.display().to_string()),
+            ),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        Shared {
+            files: [wrapper.clone(), launch, launcher.clone(), config.clone()],
+            main,
+            branch,
+            wrapper,
+            config,
+            launcher,
+        }
+    }
+
+    /// The text of each shared file and when it was written.
+    fn state(&self) -> [(String, std::time::SystemTime); 4] {
+        self.files.each_ref().map(|f| {
+            (
+                std::fs::read_to_string(f).unwrap(),
+                std::fs::metadata(f).unwrap().modified().unwrap(),
+            )
+        })
+    }
+}
+
 /// A branch with another wrapper than main's changes nothing that the other worktrees use. `./dev worktree add` runs the same command.
 #[cfg(unix)]
 #[test]
@@ -189,54 +283,48 @@ fn sccache_env_of_a_branch_leaves_the_wrapper_of_the_others_and_their_configurat
     let scratch = scratch.path();
     let cache = Cache::start(&scratch.join("cache"), &scratch.join("work"));
     let tool = Tool::install(&cache, scratch.join("home"));
-    let (repository, root) = (scratch.join("repository"), scratch.join("worktrees"));
-    std::fs::create_dir_all(&repository).unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &["config", "paddock.worktreeRoot", &root.display().to_string()],
-    ] {
-        let out = tool.command("git").current_dir(&repository).args(args).output().unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    // Main's tool of 24 December 2026 has one place for its wrapper and its launcher, and names them in two shared files.
-    let (wrapper, launch) = (tool.installed.join("shim").join("sccache"), tool.installed.join("launch"));
-    let (named, config) = (
-        tool.home.join("sccache-run").join("launcher"),
-        root.join(".cargo").join("config.toml"),
-    );
-    let mark = "# Written by `./dev sccache env` (local_sccache::ensure_machine_config); remove the file to stop.";
-    let shared = [
-        (&wrapper, "#!/bin/bash\n# paddock-sccache-shim-format: 3\n".to_string()),
-        (&launch, "#!/bin/sh\n".to_string()),
-        (&named, launch.display().to_string()),
-        (
-            &config,
-            format!("{mark}\n[build]\nrustc-wrapper = {:?}\n", wrapper.display().to_string()),
-        ),
-    ];
-    for (file, text) in &shared {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    let state = || {
-        shared.each_ref().map(|(f, _)| {
-            (
-                std::fs::read_to_string(f).unwrap(),
-                std::fs::metadata(f).unwrap().modified().unwrap(),
-            )
-        })
-    };
-    let before = state();
-    let vars = tool.sccache_env(&repository);
-    assert_eq!(state(), before);
+    let shared = Shared::make(&tool, scratch);
+    let before = shared.state();
+    let vars = tool.sccache_env(&shared.branch);
+    assert_eq!(shared.state(), before);
     let own = &vars.iter().find(|(k, _)| k == "RUSTC_WRAPPER").unwrap().1;
-    assert!(Path::new(own).is_file() && *own != wrapper.display().to_string(), "{own}");
+    assert!(Path::new(own).is_file() && *own != shared.wrapper.display().to_string(), "{own}");
 
     // Positive control: the same command does write the configuration when the wrapper it names is gone.
-    std::fs::remove_file(&wrapper).unwrap();
-    tool.sccache_env(&repository);
-    assert!(std::fs::read_to_string(&config).unwrap().contains(own));
+    std::fs::remove_file(&shared.wrapper).unwrap();
+    tool.sccache_env(&shared.branch);
+    assert!(std::fs::read_to_string(&shared.config).unwrap().contains(own));
+}
+
+/// `./dev sccache restart` in a branch's worktree gives a new server and leaves what every worktree uses, with a server up and with none.
+/// The positive control is the same command in the main checkout: it moves both files.
+#[cfg(unix)]
+#[test]
+fn a_restart_in_a_branch_moves_the_server_and_nothing_that_the_other_worktrees_use() {
+    // Short names: sccache makes a socket below its work folder.
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path();
+    let cache = Cache::start(&scratch.join("cache"), &scratch.join("work"));
+    let tool = Tool::install(&cache, scratch.join("home"));
+    let shared = Shared::make(&tool, scratch);
+    let before = shared.state();
+    // None is up yet; the second one replaces the server of the first.
+    for up in [false, true] {
+        assert_eq!(cache.asked().is_some(), up);
+        if up {
+            // The count is the server's own since its start: a new one begins at none.
+            tool.compile(&cache.one_crate());
+            assert_eq!(cache.asked(), Some(1));
+        }
+        let said = tool.restart(&shared.branch);
+        assert_eq!(cache.asked(), Some(0), "a server up before: {up}; {said}");
+        assert_eq!(shared.state(), before, "a server up before: {up}; {said}");
+        assert!(said.contains("only a restart in the main checkout moves it"), "{said}");
+    }
+    tool.restart(&shared.main);
+    for (file, old) in [(&shared.config, &before[3].0), (&shared.launcher, &before[2].0)] {
+        assert_ne!(&std::fs::read_to_string(file).unwrap(), old, "{}", file.display());
+    }
 }
 
 /// A server that is lost in the middle of a step comes back with the next compile, a C compile of a build script too: cargo gives a build

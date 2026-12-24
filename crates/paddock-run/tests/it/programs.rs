@@ -586,6 +586,29 @@ fn a_value_that_was_not_read_needs_its_reason_and_nothing_else_has_one() {
     assert_eq!(refused(&both), Refusal::UnknownKey("CpuMsWhy".into()));
 }
 
+/// Who is left of an ended step is a number or not known, and never "0": nobody left has no line.
+#[test]
+fn who_is_left_of_an_ended_step_reads_back_and_nobody_is_refused() {
+    for programs in [Ok(2), Err(Unread::Failed)] {
+        let told = FactLine {
+            at: 1_770_000_000_000_000,
+            fact: Fact::Leftover(programs),
+        };
+        assert_eq!(FactLine::parse(told.text().as_bytes()), Ok(told));
+    }
+    let text = FactLine {
+        at: 1_770_000_000_000_000,
+        fact: Fact::Leftover(Ok(2)),
+    }
+    .text();
+    let nobody = text.replace("\"Programs\":2", "\"Programs\":0");
+    assert_ne!(nobody, text);
+    assert_eq!(
+        FactLine::parse(nobody.as_bytes()),
+        Err(Refusal::Value("Programs"))
+    );
+}
+
 #[test]
 fn values_that_contradict_each_other_are_refused() {
     let cases = [

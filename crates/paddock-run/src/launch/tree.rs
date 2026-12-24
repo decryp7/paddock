@@ -49,6 +49,8 @@ pub(super) struct Rest<'a> {
     pub left: &'a [ProcessId],
     /// What became of them.
     pub outcome: Outcome,
+    /// Those that were told to end and still run.
+    pub still: &'a [ProcessId],
 }
 
 /// Processor time and bytes.
@@ -471,7 +473,7 @@ impl<'a> Tree<'a> {
             ..end.clone()
         };
         let mut said = Vec::new();
-        for id in rest.left {
+        for id in rest.left.iter().chain(rest.still) {
             // Started between the last look and the step's end.
             let name = self.name;
             self.known
@@ -483,6 +485,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let how = match rest.outcome {
+                _ if rest.still.contains(&id) => (Outcome::NotEnded, Unread::StillRunning),
                 // Missed by the last look and never confirmed gone: that it ended could not be read.
                 _ if self.unsure.contains(&id) && !rest.left.contains(&id) => {
                     (Outcome::NotKnown, Unread::Failed)
