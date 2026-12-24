@@ -272,7 +272,7 @@ pub(super) fn ran_from(over: &Over, text: String, full: bool) -> Ran {
     match over.by {
         None => Ran::Unavailable(over.why.clone()),
         Some(_) if full => Ran::OutputCap,
-        Some(By::Limit | By::Still) => Ran::TimedOut,
+        Some(By::Limit | By::Still | By::Judge(_)) => Ran::TimedOut,
         Some(By::Itself | By::Stop(_)) => Ran::Exited {
             code: over.status.and_then(|s| s.code()),
             tail: tail(&text),

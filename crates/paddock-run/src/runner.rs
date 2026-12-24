@@ -319,7 +319,7 @@ fn close(
     run_log: Option<&Arc<RunLog>>,
 ) -> capture::RunEnd {
     let launched = ended.launched();
-    let hung = launched.is_some_and(|l| l.by == By::Still);
+    let hung = launched.is_some_and(|l| matches!(l.by, By::Still | By::Judge(_)));
     let held = run_log.map_or(Duration::ZERO, |l| l.held());
     let summary = h.own(&format!(
         "run: {name} summary: exit {}, {:.1} s, {}{}{}",
@@ -550,6 +550,10 @@ fn end_words(
                 )),
             )
         }
+        (By::Judge(found), _) => {
+            let what = found.text(true);
+            of(exit::HUNG, format!("hung: {what}"), Some(what))
+        }
         (By::Limit, _) => {
             let limit = secs(opts.run_max);
             of(
@@ -696,7 +700,7 @@ fn exec(
     let end = end_words(&ran, &opts, class, h.cfg.judge.silence);
     if let Some(said) = &end.said {
         (h.say)(said);
-        if ran.by == By::Still {
+        if matches!(ran.by, By::Still | By::Judge(_)) {
             let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
             h.log.warn(
                 "run.hang",

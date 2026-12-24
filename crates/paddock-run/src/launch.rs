@@ -41,7 +41,7 @@ use crate::programs::{
     Made, Outcome, PARENT_ID_VAR, Place, Program, RECORD_VAR, RUN_ID_VAR, Reuse, Service, Span,
     Start, Title, Unread, Used, Work, file_of, read,
 };
-pub use judge::Limits;
+pub use judge::{Finding, Limits};
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tree::{Look, Rest, Said, Tree};
 
@@ -190,6 +190,8 @@ pub enum By {
     Limit,
     /// [`Still::Ends`].
     Still,
+    /// The judge, for this finding ([`Limits::ends`]).
+    Judge(Finding),
 }
 
 /// Why a step did not run through the launcher.
@@ -330,11 +332,23 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let said_at = record
         .as_ref()
         .map(|(r, _)| (r.folder.clone(), r.trace.clone(), step_name.clone()));
-    let eyes = child.looker().zip(record).map(|(looker, (record, files))| {
-        let printed = Arc::clone(&output);
-        // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
-        Watch::start(move || Watcher::of(looker, record, files, title, work, printed, folder))
-    });
+    let judged = Arc::new(OnceLock::new());
+    let eyes = child
+        .looker()
+        .zip(record)
+        .map(|(looker, (mut record, files))| {
+            let printed = Arc::clone(&output);
+            let judged = Arc::clone(&judged);
+            if let Some(limits) = &mut record.judge {
+                // At a terminal it may wait for a person, who can end it.
+                limits.ends &= !at_terminal;
+            }
+            // On its own thread from here on: the command, its limit and a stop never wait for the record's disk.
+            Watch::start(move || Watcher {
+                judged,
+                ..Watcher::of(looker, record, files, title, work, printed, folder)
+            })
+        });
     let mut turn = Turn {
         child: &mut child,
         stop: &mut *stop,
@@ -348,6 +362,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             Still::Ends(after) => Some(HangWatch::new(after, 0)),
         },
         told: still == Still::Measured,
+        judged: &judged,
         by: By::Itself,
         kill_at: None,
         below: Vec::new(),
@@ -412,7 +427,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             left,
             left_as: match (well, by) {
                 (true, _) => Outcome::Released,
-                (false, By::Itself) => Outcome::SteppedDown,
+                (false, By::Itself | By::Judge(_)) => Outcome::SteppedDown,
                 (false, _) => Outcome::Cancelled,
             },
             totals: watched.and_then(|w| w.totals),
@@ -596,6 +611,8 @@ struct Turn<'a, 'b> {
     still: Option<HangWatch>,
     /// It was said that they cannot be read, or nobody waits for it.
     told: bool,
+    /// What the watcher found that ends the step.
+    judged: &'a OnceLock<Finding>,
     by: By,
     /// When the step's programs are ended after a stop.
     kill_at: Option<Instant>,
@@ -643,6 +660,8 @@ impl Turn<'_, '_> {
             if self.by == By::Itself {
                 if self.limit.is_some_and(over) {
                     self.by = By::Limit;
+                } else if let Some(found) = self.judged.get() {
+                    self.by = By::Judge(*found);
                 } else if self.is_still() {
                     self.by = By::Still;
                 }
@@ -782,6 +801,7 @@ fn end_of(status: Option<ExitStatus>, by: By, took: Duration) -> End {
     let left = status.map_or(Left::Unread(Unread::Failed), left_of);
     let outcome = match (by, left) {
         (By::Stop(_) | By::Limit | By::Still, _) => Outcome::Cancelled,
+        (By::Judge(_), _) => Outcome::EndedByJudge,
         (_, Left::Code(0)) => Outcome::Ok,
         (_, Left::Unread(_)) => Outcome::NotKnown,
         _ => Outcome::Failed,
@@ -839,6 +859,8 @@ struct Watcher {
     place: Place,
     sample: Duration,
     judge: Option<Limits>,
+    /// Where the launcher reads what ends the step.
+    judged: Arc<OnceLock<Finding>>,
     listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     printed: Arc<Output>,
     facts: PathBuf,
@@ -961,6 +983,7 @@ impl Watcher {
             place,
             sample: record.sample,
             judge: record.judge,
+            judged: Arc::default(),
             listed: record.listed,
             printed,
             facts: files.facts,
@@ -1127,7 +1150,13 @@ impl Watcher {
             ..one_look(&rows)
         });
         if let Some(finding) = tree.take_finding() {
-            say_to(&*self.printed.target, &finding.text());
+            let ends =
+                self.judge.is_some_and(|l| l.ends) && finding.can_end(cfg!(target_os = "macos"));
+            say_to(&*self.printed.target, &finding.text(ends));
+            if ends {
+                // Only the first can be set, and it is enough.
+                let _ = self.judged.set(finding);
+            }
         }
         for id in tree.take_missed() {
             // What is needed to find why: the number, the start, and what reads under the number now.

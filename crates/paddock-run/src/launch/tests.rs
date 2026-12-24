@@ -1664,8 +1664,9 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
 const LETS_GO: &str = "LAUNCH_TEST_LETS_GO";
 const PRINTS: &str = "LAUNCH_TEST_PRINTS";
 
-/// Runs a step that prints `prints` and is still from then on, judged by `judge`, until its log holds `until`. Its log and its end.
-fn still_step(prints: &str, judge: Option<Limits>, until: &str) -> (String, End) {
+/// Runs a step that prints `prints` and is still from then on, judged by `judge`, until its log holds `until` (`None`: nobody lets it go
+/// on). Its log, how it ended and the end in its record.
+fn still_step(prints: &str, judge: Option<Limits>, until: Option<&str>) -> (String, Ended, End) {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1694,7 +1695,7 @@ fn still_step(prints: &str, judge: Option<Limits>, until: &str) -> (String, End)
     let mut its = None;
     let mut let_go = || {
         its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
-        if std::fs::read_to_string(&log).unwrap().contains(until) {
+        if until.is_some_and(|u| std::fs::read_to_string(&log).unwrap().contains(u)) {
             // Its end of the line is closed: the read in the program is over.
             its = None;
         }
@@ -1703,11 +1704,9 @@ fn still_step(prints: &str, judge: Option<Limits>, until: &str) -> (String, End)
     let Ok(ended) = run(step, Some(record), &mut let_go) else {
         panic!("it did not run")
     };
-    assert_eq!(ended.by, By::Itself);
-    assert_eq!(ended.status.and_then(|s| s.code()), Some(0));
     let said = std::fs::read_to_string(&log).unwrap();
     let all = steps(dir.path(), "one");
-    (said, step_end(&all[0]).clone())
+    (said, ended, step_end(&all[0]).clone())
 }
 
 /// A step that shows no sign of life is told as stuck, once, and goes on: the judge only reports. The same silence after cargo's line is a
@@ -1718,6 +1717,7 @@ fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
     let limits = Limits {
         silence: Duration::from_secs(2),
         spin: HANG_GUARD,
+        ends: false,
     };
     let lock = "    Blocking waiting for file lock on build directory\n";
     for (prints, found, line) in [
@@ -1733,13 +1733,15 @@ fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
             "stuck? nothing",
         ),
     ] {
-        let (said, end) = still_step(&prints, Some(limits), line);
+        let (said, ended, end) = still_step(&prints, Some(limits), Some(line));
+        assert_eq!(ended.by, By::Itself);
+        assert_eq!(ended.status.and_then(|s| s.code()), Some(0));
         assert_eq!(end.judge.found, Ok(found), "{prints}: {said}");
         assert_eq!(end.outcome, Outcome::Ok);
         assert_eq!(said.matches("the judge only reports").count(), 1, "{said}");
         assert!(end.judge.looks <= end.judge.due, "{:?}", end.judge);
     }
-    let (said, end) = still_step("at work\n", None, "at work");
+    let (said, _, end) = still_step("at work\n", None, Some("at work"));
     assert_eq!(end.judge, NO_JUDGE);
     assert!(!said.contains("the judge only reports"), "{said}");
 }
@@ -1963,4 +1965,31 @@ fn the_line_of_a_miss_says_what_is_known_of_the_read_of_its_start() {
     for unknown in [start_read(&full, 1000, true), start_read(&[], 7, false)] {
         assert_eq!(unknown, "whether the read of its start failed is not known");
     }
+}
+
+/// Where the settings say so, the same finding ends the step, and its record says who did. A wait for cargo's lock still ends nothing.
+#[test]
+fn a_finding_ends_the_step_only_where_the_settings_say_so() {
+    // clock: absence — as in the test above
+    let limits = Limits {
+        silence: Duration::from_secs(2),
+        spin: HANG_GUARD,
+        ends: true,
+    };
+    let (said, ended, end) = still_step("at work\n", Some(limits), None);
+    assert!(
+        matches!(ended.by, By::Judge(f) if f.what == Judged::Silence),
+        "{ended:?}: {said}"
+    );
+    assert_eq!(
+        (end.outcome, end.judge.found),
+        (Outcome::EndedByJudge, Ok(Judged::Silence))
+    );
+    assert_eq!(said.matches("the step is ended").count(), 1, "{said}");
+
+    let lock = "    Blocking waiting for file lock on build directory\n";
+    let line = "waiting for a lock of cargo";
+    let (said, ended, end) = still_step(lock, Some(limits), Some(line));
+    assert_eq!((ended.by, end.outcome), (By::Itself, Outcome::Ok), "{said}");
+    assert!(said.contains("the judge only reports"), "{said}");
 }

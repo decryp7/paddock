@@ -364,7 +364,7 @@ fn end_of(over: &Over) -> Result<(String, Ending), String> {
         Some(By::Stop(_)) => ("cancelled".into(), Ending::Cancelled),
         Some(By::Limit) => (format!("timed out after {:.0} s of running", over.end.seconds), Ending::RowCap),
         // Silent and idle for the hang limit of its kind.
-        Some(By::Still) => (over.why.clone(), Ending::Hung),
+        Some(By::Still | By::Judge(_)) => (over.why.clone(), Ending::Hung),
     })
 }
 
@@ -2710,6 +2710,11 @@ mod tests {
             };
             let end = |exit, by| end_of(&over(exit, Some(by))).unwrap();
             assert_eq!(end(81, By::Still), ("hung: no output for 900 s".into(), Ending::Hung));
+            let judged = By::Judge(paddock_run::launch::Finding {
+                what: paddock_run::programs::Judged::Silence,
+                after: Duration::from_secs(1800),
+            });
+            assert_eq!(end(81, judged).1, Ending::Hung);
             assert_eq!(end(80, By::Limit), ("timed out after 910 s of running".into(), Ending::RowCap));
             assert_eq!(end(143, By::Stop(15)), ("cancelled".into(), Ending::Cancelled));
             assert!(end_of(&over(127, None)).is_err(), "it never ran");

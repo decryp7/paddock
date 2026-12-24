@@ -85,6 +85,7 @@ pub fn limits(settings: &crate::run_settings::Settings) -> paddock_run::launch::
     paddock_run::launch::Limits {
         silence: settings.step_silence,
         spin: settings.spin_cpu,
+        ends: settings.judge == crate::run_settings::JudgeMode::End,
     }
 }
 

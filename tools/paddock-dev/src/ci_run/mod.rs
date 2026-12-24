@@ -458,7 +458,7 @@ impl Shell<'_> {
         match ran {
             Ok(e) => match (e.by, e.status) {
                 (By::Stop(_), _) => cancelled(),
-                (By::Limit | By::Still, _) => self.over_limit(),
+                (By::Limit | By::Still | By::Judge(_), _) => self.over_limit(),
                 (By::Itself, Some(s)) => ended(s),
                 (By::Itself, None) => (1, "its exit status could not be read".into()),
             },

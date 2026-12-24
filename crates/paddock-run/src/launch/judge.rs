@@ -1,5 +1,5 @@
 //! What the looks at a step say of it: at work, silent, spinning, waiting for a lock, or not known. Pure: the looks come in, a finding and
-//! the counts for the record go out. It ends nothing.
+//! the counts for the record go out. It ends nothing itself: the launcher does, and only where [`Limits::ends`] says so.
 
 use crate::programs::{Judge, Judged, Unread};
 use paddock_proc::hang::{HangWatch, Verdict};
@@ -12,6 +12,8 @@ pub struct Limits {
     pub silence: Duration,
     /// This much processor time, not time, with nothing printed, read or written.
     pub spin: Duration,
+    /// Whether a finding ends the step (`mode = "end"` in the repository's settings) or is only reported.
+    pub ends: bool,
 }
 
 impl Default for Limits {
@@ -21,20 +23,33 @@ impl Default for Limits {
         Limits {
             silence: Duration::from_secs(30 * 60),
             spin: Duration::from_secs(15 * 60),
+            ends: false,
         }
     }
 }
 
-/// A finding, for a line in the step's output.
+/// What the judge found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Finding {
+pub struct Finding {
+    /// Never [`Judged::Alive`].
     pub what: Judged,
+    /// The silence, or for a spin the processor time.
     pub after: Duration,
 }
 
 impl Finding {
-    /// What the output of the step says of it.
-    pub fn text(&self) -> String {
+    /// Whether it can end a step, on macOS or elsewhere. A wait for a lock is no fault of the one that waits, and ending it helps nobody. On
+    /// macOS a spin is only reported (ADR 0131).
+    pub(super) fn can_end(&self, macos: bool) -> bool {
+        match self.what {
+            Judged::Silence => true,
+            Judged::Spin => !macos,
+            Judged::Waiting | Judged::Alive => false,
+        }
+    }
+
+    /// What the output of the step says of it; `ends`: it ends the step.
+    pub fn text(&self, ends: bool) -> String {
         let s = self.after.as_secs_f64();
         let what = match self.what {
             Judged::Waiting => format!("silent for {s:.0} s, waiting for a lock of cargo"),
@@ -45,7 +60,11 @@ impl Finding {
                 "stuck? nothing printed, no processor time, nothing read or written for {s:.0} s"
             ),
         };
-        format!("{what} (the judge only reports)")
+        if ends {
+            format!("{what}; the step is ended with everything it started")
+        } else {
+            format!("{what} (the judge only reports)")
+        }
     }
 }
 
@@ -88,13 +107,14 @@ impl Judging {
             Verdict::Hung(quiet) => (Judged::Silence, quiet),
             Verdict::Spinning(spun) => (Judged::Spin, spun),
         };
-        let new = match self.found {
-            Judged::Alive => true,
-            // A wait is no fault of the step; what comes after it can be one.
-            Judged::Waiting => what != Judged::Waiting,
-            Judged::Silence | Judged::Spin => false,
+        // A wait is no fault of the step, and a spin may only be reported; what comes after them can be more.
+        let weight = |found| match found {
+            Judged::Alive => 0,
+            Judged::Waiting => 1,
+            Judged::Spin => 2,
+            Judged::Silence => 3,
         };
-        if !new || !self.is_measured() {
+        if weight(what) <= weight(self.found) || !self.is_measured() {
             return None;
         }
         self.found = what;
@@ -113,7 +133,8 @@ impl Judging {
             found: if self.looks == 0 {
                 // It had ended before the first look.
                 Err(Unread::Gone)
-            } else if self.is_measured() {
+            } else if self.found != Judged::Alive || self.is_measured() {
+                // A finding was made while enough looks could see; it stays.
                 Ok(self.found)
             } else {
                 Err(Unread::Failed)
@@ -143,6 +164,8 @@ mod tests {
         read: fn(u64) -> u64,
         output: fn(u64) -> u64,
         waits: fn(u64) -> bool,
+        /// Said before what it was found to be in the end.
+        first: Option<Judged>,
         found: Result<Judged, Unread>,
     }
 
@@ -153,6 +176,7 @@ mod tests {
         read: |_| 7,
         output: |_| 3,
         waits: |_| false,
+        first: None,
         found: Ok(Judged::Alive),
     };
 
@@ -180,6 +204,7 @@ mod tests {
     const LIMITS: Limits = Limits {
         silence: Duration::from_secs(1800),
         spin: Duration::from_secs(900),
+        ends: false,
     };
 
     /// Hands on the looks of one second.
@@ -221,6 +246,26 @@ mod tests {
             held: false,
             paused: &|| false,
             gone: &<[ProcessId]>::to_vec,
+        }
+    }
+
+    #[test]
+    fn a_wait_for_a_lock_never_ends_a_step_and_a_spin_does_not_on_macos() {
+        for (what, elsewhere, macos) in [
+            (Judged::Silence, true, true),
+            (Judged::Spin, true, false),
+            (Judged::Waiting, false, false),
+            (Judged::Alive, false, false),
+        ] {
+            let found = Finding {
+                what,
+                after: Duration::from_secs(1),
+            };
+            assert_eq!(
+                (found.can_end(false), found.can_end(true)),
+                (elsewhere, macos),
+                "{what:?}"
+            );
         }
     }
 
@@ -293,6 +338,21 @@ mod tests {
                 ..IDLE
             },
             Case {
+                what: "it only computes, and then does nothing at all",
+                secs: 3000,
+                cpu: |s| Some(s.min(1000) as f64),
+                first: Some(Judged::Spin),
+                found: Ok(Judged::Silence),
+                ..IDLE
+            },
+            Case {
+                what: "idle for the limit, then no look can read any more: the finding stays",
+                secs: 9000,
+                cpu: |s| (s < 2000).then_some(1.0),
+                found: Ok(Judged::Silence),
+                ..IDLE
+            },
+            Case {
                 what: "no look could read",
                 cpu: |_| None,
                 secs: 4000,
@@ -339,11 +399,10 @@ mod tests {
                 "{}",
                 c.what
             );
-            let stuck = matches!(
-                c.found,
-                Ok(Judged::Silence | Judged::Spin | Judged::Waiting)
-            );
-            assert_eq!(said.len(), usize::from(stuck), "{}: {said:?}", c.what);
+            let stuck = c.found.ok().filter(|f| *f != Judged::Alive);
+            let want: Vec<Judged> = c.first.into_iter().chain(stuck).collect();
+            let said: Vec<Judged> = said.iter().map(|f| f.what).collect();
+            assert_eq!(said, want, "{}", c.what);
         }
     }
 

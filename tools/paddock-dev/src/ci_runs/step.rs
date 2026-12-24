@@ -402,9 +402,12 @@ pub fn run(args: &StepArgs) -> i32 {
     }
 }
 
-/// The code a shell reports for how a step ended.
+/// The code a shell reports for how a step ended; a step that the judge ended is hung, whatever its command left behind.
 fn code_of(ended: &Ended) -> i32 {
-    paddock_run::exit::describe_status(ended.status).0
+    match ended.by {
+        By::Judge(_) => paddock_run::exit::HUNG,
+        _ => paddock_run::exit::describe_status(ended.status).0,
+    }
 }
 
 /// The command of `argv`. On Windows a bare name is looked up as the shell does it: `npm` is `npm.cmd`, which the system alone does not find.
@@ -453,6 +456,26 @@ mod tests {
     use super::super::role::Role;
     use super::*;
     use std::time::Duration;
+
+    /// What its command left behind can look like a success; the step was hung.
+    #[test]
+    fn a_step_that_the_judge_ended_has_the_code_of_a_hung_one() {
+        let ended = |by, status| {
+            code_of(&Ended {
+                status,
+                by,
+                quiet: None,
+                peak: None,
+            })
+        };
+        let well = Some(std::process::ExitStatus::default());
+        let found = paddock_run::launch::Finding {
+            what: paddock_run::programs::Judged::Silence,
+            after: Duration::from_secs(1800),
+        };
+        assert_eq!(ended(By::Judge(found), well), paddock_run::exit::HUNG);
+        assert_eq!(ended(By::Itself, well), 0);
+    }
 
     /// A file whose checksum is not there in time is named, with no size and no checksum (ER-33).
     #[test]
