@@ -9,7 +9,13 @@ use std::time::{Duration, Instant};
 
 /// Makes the step's file, which must not be there yet: a launcher never writes into the file of another.
 pub(super) fn make(path: &Path) -> Result<File, String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    // The file's name and no folder: the text can end up in the record, which never holds a path.
+    let fail = |e: std::io::Error| {
+        format!(
+            "{}: {e}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )
+    };
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(fail)?;
     }

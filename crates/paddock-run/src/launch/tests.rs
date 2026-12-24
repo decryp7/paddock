@@ -377,8 +377,8 @@ fn end_line(trace: &str) -> Line {
 /// The steps of the run `trace`, none of its files refused.
 fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
     let run = read_folder(folder, &Id::new(trace).unwrap()).unwrap();
-    assert_eq!(run.refused, Vec::<String>::new());
-    run.steps
+    assert_eq!(run.parts().1, [""; 0]);
+    run.parts().0.to_vec()
 }
 
 /// A step's file, in the place the reader looks for it.
@@ -1088,7 +1088,7 @@ fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
     };
     assert_eq!(ended.by, By::Itself);
     let read = read_folder(&records, &Id::new("disk").unwrap()).unwrap();
-    let last = read.steps[0]
+    let last = read.parts().0[0]
         .lines
         .iter()
         .rev()
@@ -1122,7 +1122,7 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
         panic!("it did not run")
     };
     let read = read_folder(&records, &Id::new("room").unwrap()).unwrap();
-    let said: Vec<(String, Answer)> = read.steps[0]
+    let said: Vec<(String, Answer)> = read.parts().0[0]
         .lines
         .iter()
         .filter_map(|l| match &l.event {
@@ -1164,7 +1164,7 @@ fn a_steps_end_is_written_before_what_it_made() {
         panic!("it did not run")
     };
     let read = read_folder(&records, &Id::new("made").unwrap()).unwrap();
-    let step = &read.steps[0];
+    let step = &read.parts().0[0];
     assert!(step.whole(), "{:?}", step.why);
     let at = |want: fn(&Event) -> bool| step.lines.iter().position(|l| want(&l.event)).unwrap();
     let ended = at(|e| matches!(e, Event::StepEnd(_)));
@@ -1444,4 +1444,30 @@ fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() 
             "{since:?} {ended} {looked_at_end}"
         );
     }
+}
+
+/// The note is uploaded with the record, which never holds a path (ADR 0118).
+#[test]
+fn a_note_for_a_step_without_a_record_holds_no_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("secret-folder");
+    std::fs::create_dir(&taken).unwrap();
+    std::fs::write(taken.join("x.clef"), "").unwrap();
+    let why = record::make(&taken.join("x.clef")).unwrap_err();
+    assert!(
+        !why.contains("secret-folder") && why.contains("x.clef"),
+        "{why}"
+    );
+    let id = Id::new("one").unwrap();
+    not_recorded(
+        dir.path(),
+        &id,
+        "Test",
+        r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z",
+    );
+    let note = read_folder(dir.path(), &id).unwrap().parts().1.join(" ");
+    assert!(
+        !note.contains("secret-folder") && note.contains("y.toml: denied"),
+        "{note}"
+    );
 }

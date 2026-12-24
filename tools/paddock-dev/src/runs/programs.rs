@@ -6,7 +6,7 @@ use super::model::{Micros, human};
 use super::reused;
 use crate::ci_runs::artifact::{unzip_one, zip_names};
 use crate::ci_runs::job_record::{JobRecord, MAX_RECORD_BYTES, RECORD_FILE};
-use paddock_run::programs::read::{RunRecord, UNRECORDED, read_step, unrecorded};
+use paddock_run::programs::read::RunRecord;
 use paddock_run::programs::{About, End, Event, Fact, Id, Left, MAX_BYTES, Outcome, Reading, Sample, Span, Unread, Version};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -135,31 +135,9 @@ pub struct JobPrograms {
 pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
     let mut run = RunRecord::default();
     let names = zip_names(zip)?;
-    for name in names
-        .iter()
-        .filter(|n| n.split_once('/').is_some_and(|(_, f)| f.starts_with(UNRECORDED)))
-    {
-        match unzip_one(zip, name, MAX_BYTES as u64) {
-            Ok(note) => run.refused.push(unrecorded(&note)),
-            Err(e) => run.refused.push(format!("{name}: {e}")),
-        }
-    }
-    let files = names.iter().filter_map(|n| {
-        let (trace, file) = n.split_once('/')?;
-        let span = file.strip_prefix("programs-")?.strip_suffix(".clef")?;
-        Some((n, Id::new(trace), Span::read(span)))
-    });
-    for (name, trace, span) in files {
-        let (Some(trace), Some(span)) = (trace, span) else {
-            // says-none: the reason why a file is refused
-            run.refused.push(format!("{name}: no usable name"));
-            continue;
-        };
-        let step = unzip_one(zip, name, MAX_BYTES as u64).and_then(|b| read_step(&trace, &span, &b));
-        match step {
-            Ok(step) => run.steps.push(step),
-            Err(e) => run.refused.push(format!("{}: {e}", span.as_str())),
-        }
+    for name in &names {
+        let Some((trace, file)) = name.split_once('/') else { continue };
+        run.take(Id::new(trace).as_ref(), file, || unzip_one(zip, name, MAX_BYTES as u64));
     }
     let mut out = view(&run);
     let record = unzip_one(zip, RECORD_FILE, MAX_RECORD_BYTES).ok();
@@ -181,6 +159,7 @@ pub fn of_zip(zip: &[u8]) -> Result<JobPrograms, String> {
 
 /// The steps of a record with their programs, each counted once, in the innermost step.
 pub fn view(run: &RunRecord) -> JobPrograms {
+    let (recorded, missing) = run.parts();
     let mut of_step: BTreeMap<&Span, BTreeMap<&str, Group>> = BTreeMap::new();
     for p in run.programs() {
         let groups = of_step.entry(&p.step.span).or_default();
@@ -198,8 +177,7 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         }
         g.peak_bytes = g.peak_bytes.max(p.end.used.peak_bytes.ok());
     }
-    let mut steps: Vec<StepView> = run
-        .steps
+    let mut steps: Vec<StepView> = recorded
         .iter()
         .filter_map(|s| {
             let place = s.place()?;
@@ -240,12 +218,12 @@ pub fn view(run: &RunRecord) -> JobPrograms {
         })
         .collect();
     steps.sort_by_key(|s| s.at);
-    let unplaced = run.steps.len() - steps.len();
-    let mut refused = run.refused.clone();
+    let unplaced = recorded.len() - steps.len();
+    let mut refused = missing.to_vec();
     if unplaced > 0 {
         refused.push(format!("{unplaced} records do not say which step they are"));
     }
-    let about = run.steps.iter().flat_map(|s| &s.lines).find_map(|l| match &l.event {
+    let about = recorded.iter().flat_map(|s| &s.lines).find_map(|l| match &l.event {
         Event::StepStart(_, _, about) => about_text(about),
         _ => None,
     });

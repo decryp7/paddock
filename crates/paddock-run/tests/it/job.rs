@@ -340,7 +340,7 @@ fn a_recorded_step_says_the_session_it_belongs_to() {
     let trace = run.file_name().to_string_lossy().into_owned();
     let read =
         paddock_run::programs::read::read_folder(&record, &Id::new(&trace).unwrap()).unwrap();
-    let Event::StepStart(_, _, about) = &read.steps[0].lines[0].event else {
+    let Event::StepStart(_, _, about) = &read.parts().0[0].lines[0].event else {
         panic!("not a start")
     };
     assert_eq!(about.session, Id::new(env!("CARGO_PKG_NAME")));

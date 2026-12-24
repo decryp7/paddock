@@ -94,6 +94,31 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     assert!(watcher.look(&runs.join("none")).unwrap_err().contains("cannot be read"));
 }
 
+/// What a command has no record of is shown where the running commands are (ER-33).
+#[test]
+fn a_local_step_that_is_not_recorded_is_said_to_be_not_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = RunLog::create(
+        "land-1",
+        dir.path(),
+        &"pre-push-5".into(),
+        "20261223T100000.000Z",
+        &"x".into(),
+        Keep::Off,
+    )
+    .unwrap();
+    launch::not_recorded(&record_of(log.path()), &Id::new("land-1").unwrap(), "cargo", "no thread");
+    let view = View {
+        local: Watcher::default().look(dir.path()),
+        landing: Ok(None),
+        ci: None,
+    };
+    let lines = view.text(START).join("\n");
+    assert!(lines.contains("not measured: a step is not recorded: cargo: no thread"), "{lines}");
+    let again = super::watch::again(log.path()).unwrap_or_default();
+    assert!(again.contains("a step is not recorded: cargo: no thread"), "{again}");
+}
+
 #[test]
 fn a_landing_is_shown_only_while_its_own_process_lives() {
     let dir = tempfile::tempdir().unwrap();

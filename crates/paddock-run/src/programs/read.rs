@@ -178,20 +178,76 @@ pub fn read_step(trace: &Id, span: &Span, bytes: &[u8]) -> Result<StepRecord, St
 pub const UNRECORDED: &str = "unrecorded-";
 
 /// What a view says for such a file.
-pub fn unrecorded(note: &[u8]) -> String {
+fn unrecorded(note: &[u8]) -> String {
     let text = String::from_utf8_lossy(&note[..note.len().min(2000)]);
     let words: Vec<&str> = text.split_whitespace().collect();
     let text: String = words.join(" ").chars().take(300).collect();
     format!("a step is not recorded: {text}")
 }
 
-/// The record of a run.
+/// The record of a run: its steps, and what of it is not there. The two come out only together ([`RunRecord::parts`]), so that no view
+/// shows the steps and forgets what is missing (ER-33).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunRecord {
-    /// Its steps, by their file names. The order of time is in their lines.
-    pub steps: Vec<StepRecord>,
-    /// The files nothing could be read from, each with why.
-    pub refused: Vec<String>,
+    steps: Vec<StepRecord>,
+    missing: Vec<String>,
+}
+
+impl RunRecord {
+    /// A record that came another way than as files.
+    pub fn new(steps: Vec<StepRecord>, missing: Vec<String>) -> RunRecord {
+        RunRecord { steps, missing }
+    }
+
+    /// Its steps, by their file names (the order of time is in their lines), and what of the run is not recorded or cannot be read.
+    pub fn parts(&self) -> (&[StepRecord], &[String]) {
+        (&self.steps, &self.missing)
+    }
+
+    /// Takes the file `name` of the folder of the run `trace`, which `read` reads: a step's record or the note that a step has none.
+    /// Every other file is left alone.
+    pub fn take(
+        &mut self,
+        trace: Option<&Id>,
+        name: &str,
+        read: impl FnOnce() -> Result<Vec<u8>, String>,
+    ) {
+        if name.starts_with(UNRECORDED) {
+            let said = read().map_or_else(
+                |_| format!("{name}: not readable"),
+                |note| unrecorded(&note),
+            );
+            self.missing.push(said);
+            return;
+        }
+        let Some(span) = span_of(name) else { return };
+        let Some(span) = span else {
+            self.missing
+                .push(format!("{name}: no usable span in its name"));
+            return;
+        };
+        let Some(trace) = trace else {
+            self.missing
+                .push(format!("{name}: its folder names no run"));
+            return;
+        };
+        match read().and_then(|b| read_step(trace, &span, &b)) {
+            Ok(step) => self.steps.push(step),
+            Err(e) => self.missing.push(format!("{}: {e}", span.as_str())),
+        }
+    }
+}
+
+/// The bytes of a file of a record: not a link and not a folder, and its size is looked at before it is read.
+pub fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let size = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return Err("not a file".into()),
+    };
+    if size > MAX_BYTES as u64 {
+        return Err(format!("the file has {size} bytes, more than {MAX_BYTES}"));
+    }
+    std::fs::read(path).map_err(|e| e.to_string())
 }
 
 /// A program of a run, from its start to its end.
@@ -295,55 +351,18 @@ pub fn read_folder(folder: &Path, trace: &Id) -> Result<RunRecord, String> {
     let entries = std::fs::read_dir(&dir)
         .map_err(|e| format!("the run {} has no record: {e}", trace.as_str()))?;
     let mut out = RunRecord::default();
-    let mut spans = Vec::new();
+    let mut names = Vec::new();
     for entry in entries {
-        let Ok(entry) = entry else {
-            out.refused
-                .push("an entry of the folder could not be read".into());
-            continue;
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        match span_of(&name) {
-            Some(Some(span)) => spans.push(span),
-            Some(None) => out
-                .refused
-                .push(format!("{name}: no usable span in its name")),
-            None if name.starts_with(UNRECORDED) => {
-                // A plain file of its own, and no more of it than the line keeps.
-                let note = std::fs::symlink_metadata(entry.path())
-                    .is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES as u64);
-                let note = note.then(|| std::fs::read(entry.path()).ok()).flatten();
-                out.refused
-                    .push(note.map_or_else(|| format!("{name}: not readable"), |n| unrecorded(&n)));
-            }
-            None => {}
+        match entry {
+            Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
+            Err(_) => out
+                .missing
+                .push("an entry of the folder could not be read".into()),
         }
     }
-    spans.sort();
-    for span in &spans {
-        let path = file_of(folder, trace, span);
-        // Not a link and not a folder; its size is looked at before it is read.
-        let size = match std::fs::symlink_metadata(&path) {
-            Ok(m) if m.is_file() => m.len(),
-            _ => {
-                out.refused.push(format!("{}: not a file", span.as_str()));
-                continue;
-            }
-        };
-        if size > MAX_BYTES as u64 {
-            out.refused.push(format!(
-                "{}: the file has {size} bytes, more than {MAX_BYTES}",
-                span.as_str()
-            ));
-            continue;
-        }
-        let step = std::fs::read(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| read_step(trace, span, &b));
-        match step {
-            Ok(step) => out.steps.push(step),
-            Err(e) => out.refused.push(format!("{}: {e}", span.as_str())),
-        }
+    names.sort();
+    for name in names {
+        out.take(Some(trace), &name, || file_bytes(&dir.join(&name)));
     }
     Ok(out)
 }

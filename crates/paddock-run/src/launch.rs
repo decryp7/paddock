@@ -233,6 +233,12 @@ pub fn not_recorded(folder: &Path, trace: &Id, step: &str, why: &str) {
     let text = crate::mask::Secrets::of(paddock_env::vars())
         .own(&format!("{step}: {why}"))
         .to_string();
+    // The note goes where the record goes, which never holds a path: of each word only what follows its last separator stays.
+    let text = text
+        .split(' ')
+        .map(|w| w.rsplit(['/', '\\']).next().unwrap_or(w))
+        .collect::<Vec<_>>()
+        .join(" ");
     let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(name), text));
 }
 
@@ -408,6 +414,7 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             tell(&format!("the record of this step is not whole: {why}"));
         }
     } else if recorded {
+        // No test reaches this: a process this launcher has just started cannot be made unreadable to it.
         let why = "its process could not be looked at";
         tell(&format!("this step is not recorded: {why}"));
         if let Some((folder, trace, step)) = &said_at {
