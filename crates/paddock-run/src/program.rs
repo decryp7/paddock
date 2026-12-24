@@ -50,8 +50,14 @@ impl Default for Around {
     }
 }
 
-/// Stop flags: (interrupt, terminate, hangup).
-fn stop_flags() -> (Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>) {
+/// Stop flags: (interrupt, terminate, hangup), and a fourth that any of them sets and that is taken down by who looks at it.
+fn stop_flags() -> (
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+) {
+    let any = Arc::new(AtomicBool::new(false));
     let (int, term, hup) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -63,13 +69,19 @@ fn stop_flags() -> (Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicBool>) {
         let _ = signal_hook::flag::register(SIGINT, Arc::clone(&int));
         let _ = signal_hook::flag::register(SIGTERM, Arc::clone(&term));
         let _ = signal_hook::flag::register(SIGHUP, Arc::clone(&hup));
+        for signal in [SIGINT, SIGTERM, SIGHUP] {
+            let _ = signal_hook::flag::register(signal, Arc::clone(&any));
+        }
     }
     #[cfg(windows)]
     {
-        let i = Arc::clone(&int);
-        let _ = ctrlc::set_handler(move || i.store(true, Ordering::SeqCst));
+        let (i, a) = (Arc::clone(&int), Arc::clone(&any));
+        let _ = ctrlc::set_handler(move || {
+            i.store(true, Ordering::SeqCst);
+            a.store(true, Ordering::SeqCst);
+        });
     }
-    (int, term, hup)
+    (int, term, hup, any)
 }
 
 /// What this program is by the name it was called as, before anything else is looked at: no settings, no log, no repository. `None`: a name
@@ -114,7 +126,7 @@ pub fn leave(code: i32) -> ! {
 
 /// Whether the caller was asked to stop, and the exit code of that.
 fn stop_requests() -> impl Fn() -> Option<i32> {
-    let (int, term, hup) = stop_flags();
+    let (int, term, hup, _) = stop_flags();
     move || {
         exit::stop_code(
             int.load(Ordering::SeqCst),
@@ -203,7 +215,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
         .into_iter()
         .chain(former_names(paddock_env::vars().map(|(name, _)| name)))
         .collect();
-    let h: Session = boot::session(cfg, &warnings, &run_id, "run");
+    let mut h: Session = boot::session(cfg, &warnings, &run_id, "run");
     match parsed {
         Cli::QuietReport => {
             for line in crate::quiet::read_report(&h.cfg.runs_dir()).lines() {
@@ -212,7 +224,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             0
         }
         Cli::Look { max_wait } => look(&h, max_wait),
-        Cli::Run(r) => start(&h, &r, &run_id),
+        Cli::Run(r) => start(&mut h, &r, &run_id),
         _ => exit::USAGE,
     }
 }
@@ -294,7 +306,7 @@ pub fn job(
 }
 
 /// Runs the command of `r`, or refuses it.
-fn start(h: &Session, r: &cli::RunArgs, run_id: &str) -> i32 {
+fn start(h: &mut Session, r: &cli::RunArgs, run_id: &str) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_default();
     let home = env_get("HOME")
         .or_else(|| env_get("USERPROFILE"))
@@ -348,7 +360,8 @@ fn start(h: &Session, r: &cli::RunArgs, run_id: &str) -> i32 {
             r.without_effect.join(", ")
         ));
     }
-    let (int, term, hup) = stop_flags();
+    let (int, term, hup, any) = stop_flags();
+    h.signalled = Arc::new(move || any.swap(false, Ordering::SeqCst));
     let stop = move || {
         exit::stop_code(
             int.load(Ordering::SeqCst),
