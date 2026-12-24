@@ -41,9 +41,10 @@ pub struct StepArgs {
     pub command: Vec<String>,
 }
 
-/// Whether the steps of a job with this role wait for room. A landing's do not: they hold a runner already, and full processors are usual there.
+/// Whether the steps of a job with this role wait for room. A run that goes first (a landing's, rule 54's) does not: it holds a runner
+/// already, and full processors are usual there.
 fn waits(role: super::role::Role) -> bool {
-    role != super::role::Role::Landing
+    !role.goes_first()
 }
 
 /// Where this job's steps are recorded.
@@ -102,10 +103,11 @@ impl Recorder {
 
     /// Waits for room before the job's first compile or test step. Each step is a process of its own, so a file beside the records says that
     /// one has waited. `None`: this one does not wait.
-    fn room(&self, step: &str, work: Work, stopped: &dyn Fn() -> bool) -> Option<&'static Room> {
+    fn room(&self, step: &str, work: Work, words: &[String], stopped: &dyn Fn() -> bool) -> Option<&'static Room> {
         let run = self.run.as_ref().filter(|r| !r.cfg.waited)?;
         let done = self.folder.with_extension(format!("{}.room", self.trace.as_str()));
-        if !matches!(work, Work::Compile | Work::Test) || done.exists() {
+        // The kind, or the command's own words: a whole-workspace Clippy step is of the kind `check`.
+        if !(matches!(work, Work::Compile | Work::Test) || room::is_heavy(words)) || done.exists() {
             return None;
         }
         if !self.shared {
@@ -126,7 +128,8 @@ impl Recorder {
 
     /// Keeps what a good compile or test step needed of the memory for its next run on this machine.
     fn learn(&self, step: &str, work: Work, ended: &Ended) {
-        let good = matches!(work, Work::Compile | Work::Test) && ended.by == By::Itself && ended.status.is_some_and(|s| s.success());
+        let good =
+            matches!(work, Work::Compile | Work::Test | Work::Check) && ended.by == By::Itself && ended.status.is_some_and(|s| s.success());
         if let (Some(run), Some(bytes), true) = (&self.run, ended.peak.filter(|b| *b > 0), good)
             && let Err(e) = History::of_memory(&run.cfg.root).add(&self.key(step), bytes, SystemClock.now_secs())
         {
@@ -162,10 +165,14 @@ impl Recorder {
         let (kept, asked) = (Cell::new(None), RefCell::new(stop));
         let next = || kept.take().or_else(|| (asked.borrow_mut())());
         if step.waited.is_none() {
-            step.waited = self.room(&title, step.work, &|| {
+            step.waited = self.room(&title, step.work, &[], &|| {
                 kept.set(next());
                 kept.get().is_some()
             });
+            // A line of `ci run` is a shell's: no number of threads is put into it.
+            if step.waited.is_some_and(|r| r.late.is_some()) {
+                launch::say("threads unchanged: the command takes no number, or an unknown one");
+            }
         }
         if step.waited.is_some() {
             step.command.env(room::PASSED_VAR, "1");
@@ -285,7 +292,7 @@ pub fn run(args: &StepArgs) -> i32 {
     let told = Told::listen();
     let title = Title::given(args.name.as_deref());
     let stopped = Cell::new(None);
-    let room = recorder.room(title.as_str(), args.kind, &|| {
+    let room = recorder.room(title.as_str(), args.kind, &args.command, &|| {
         stopped.set(stopped.get().or_else(|| told.next()));
         stopped.get().is_some()
     });
@@ -371,6 +378,25 @@ fn bare(mut command: Command, program: &str) -> i32 {
             let (code, why) = launch::no_start(program, &e);
             launch::say(&why);
             code
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::role::Role;
+    use super::*;
+
+    /// A run that goes before others holds its runners already, and full processors are usual there.
+    #[test]
+    fn the_runs_that_go_first_do_not_wait() {
+        for (role, waits_there) in [
+            (Role::Landing, false),
+            (Role::Rule54, false),
+            (Role::Trial, true),
+            (Role::Main, true),
+        ] {
+            assert_eq!(waits(role), waits_there, "{}", role.name());
         }
     }
 }

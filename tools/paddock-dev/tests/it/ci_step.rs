@@ -366,6 +366,28 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
         c.env_remove("DEVKIT_RUN_ROOM");
         assert_eq!(text(&c.output().unwrap().stdout), "1 --maxWorkers=1 run\n");
         forget();
+        // The whole-workspace Clippy steps are of the kind `check`, and are the largest compile.
+        let cargo = job.dir.path().join("cargo");
+        std::fs::copy(&tool, &cargo).unwrap();
+        let mut c = job.step(true, &["--name", "K", "--kind", "check", "--", cargo.to_str().unwrap(), "clippy"]);
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        assert_eq!(text(&c.output().unwrap().stdout), "1 clippy --jobs=1\n");
+        forget();
+        // The lines of `ci run` are not changed, and a late start says so.
+        std::fs::create_dir_all(job.repo().join("crates")).unwrap();
+        let line = serde_json::json!({ "checks": [format!("{} run", tool.display())] });
+        std::fs::write(job.repo().join("crates/paddock.ci.json"), line.to_string()).unwrap();
+        let mut c = job.ci(true);
+        c.args(["run", "crates", "checks", "--kind", "test", "--root"]).arg(job.repo());
+        c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+        c.env_remove("DEVKIT_RUN_ROOM");
+        let out = c.output().unwrap();
+        let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(said.contains("threads unchanged"), "{said}");
+        forget();
     }
     let memory = paddock_run::history::History::of_memory(&job.dir.path().join("shared"));
     memory.add("Quick checks / F", 1 << 20, 1).unwrap();

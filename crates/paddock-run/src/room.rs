@@ -413,7 +413,8 @@ impl Room {
     }
 }
 
-/// The wait of this process: its first compile or test step waits, others that come meanwhile wait with it, and later ones do not.
+/// The wait of this process: its first compile or test step waits, others that come meanwhile wait with it, and later ones do not: they
+/// have nothing of it, neither the time nor its one thread.
 static OF_THIS_RUN: OnceLock<Room> = OnceLock::new();
 
 /// Whether what started this process has waited.
@@ -423,6 +424,10 @@ pub fn passed(get: &dyn Fn(&str) -> Option<String>) -> bool {
 
 /// Waits with `wait` unless this process has waited; who comes while it waits, waits with it. The room is the same for all of them.
 pub fn once(wait: impl FnOnce() -> Room) -> &'static Room {
+    static OVER: OnceLock<Room> = OnceLock::new();
+    if OF_THIS_RUN.get().is_some() {
+        return OVER.get_or_init(Room::default);
+    }
     OF_THIS_RUN.get_or_init(wait)
 }
 
@@ -442,13 +447,16 @@ fn cargo(args: &[String]) -> Option<(usize, &'static [&'static str])> {
         return Some((at, &["--jobs"]));
     }
     let at = word(at + 1, &["run", "archive", "list"])?;
-    let both = args[at] == "run";
+    let reads_an_archive = args[at + 1..end]
+        .iter()
+        .any(|a| a.split('=').next() == Some("--archive-file"));
     Some((
         at,
-        if both {
-            &["--build-jobs", "--test-threads"]
-        } else {
-            &["--build-jobs"]
+        match args[at].as_str() {
+            // From an archive nothing is built, and nextest refuses the option.
+            "run" if reads_an_archive => &["--test-threads"],
+            "run" => &["--build-jobs", "--test-threads"],
+            _ => &["--build-jobs"],
         },
     ))
 }
@@ -482,7 +490,9 @@ pub fn with_threads(args: &[String], n: u32) -> Option<Vec<String>> {
     let mut own = args[at + 1..end].iter();
     while let Some(a) = own.next() {
         let name = a.split('=').next().unwrap_or(a);
-        if options.contains(&name) || (short && a == "-j") {
+        // `--jobs` is nextest's other name for the number of its tests: given twice, it is refused.
+        let other_name = name == "--jobs" && options.contains(&"--test-threads");
+        if options.contains(&name) || other_name || (short && a == "-j") {
             if !a.contains('=') {
                 own.next();
             }

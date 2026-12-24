@@ -1342,13 +1342,16 @@ impl Exec for RealExec {
         };
         let watch = self.watchdog.watch(&info);
         let root: Arc<Mutex<Option<paddock_proc::ProcessId>>> = Arc::default();
+        // When the command started: what the row waited for room before is no part of its cap.
+        let started: Arc<std::sync::OnceLock<Instant>> = Arc::default();
         let given = Given {
             argv: call.argv(),
             command: Box::new(|words| call.clone().with_argv(words).command(&self.env)),
             target: Arc::clone(&kept) as Arc<dyn Target>,
             started: Some({
-                let root = Arc::clone(&root);
+                let (root, started) = (Arc::clone(&root), Arc::clone(&started));
                 Box::new(move |id| {
+                    let _ = started.set(Instant::now());
                     if let Ok(mut r) = root.lock() {
                         *r = id;
                     }
@@ -1362,13 +1365,13 @@ impl Exec for RealExec {
             row: gate.heavy.then_some(gate.id.as_str()),
         };
         let stuck: Mutex<Option<(Stuck, String)>> = Mutex::new(None);
-        let began = Instant::now();
         let done = AtomicBool::new(false);
         let ran = std::thread::scope(|s| {
             // Always watched: the row cap is enforced here (so the stacks are written before the tree is ended), and the
             // watchdog, when there is one, judges the step.
             let (log, root, done, stuck, progress) = (&log, &root, &done, &stuck, gate.progress);
-            let watcher = s.spawn(move || self.watch_step(watch, log, root, done, stuck, began, progress));
+            let started = &started;
+            let watcher = s.spawn(move || self.watch_step(watch, log, root, done, stuck, started, progress));
             let over = crate::run_step::run(&self.root, &self.env, &self.around, job, &self.stop);
             done.store(true, Ordering::SeqCst);
             (over, watcher.join().ok().flatten())
@@ -1597,7 +1600,7 @@ impl RealExec {
         root: &Mutex<Option<paddock_proc::ProcessId>>,
         done: &AtomicBool,
         stuck: &Mutex<Option<(Stuck, String)>>,
-        began: Instant,
+        started: &std::sync::OnceLock<Instant>,
         progress: Progress,
     ) -> Option<Box<dyn StepWatch>> {
         let mut counter = Counter::new(progress);
@@ -1615,7 +1618,7 @@ impl RealExec {
             let tail = crate::ci_tool::read_tail(log, 4096);
             let last_line = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
             let now = Instant::now();
-            let active_for = now.saturating_duration_since(began);
+            let active_for = started.get().map_or(Duration::ZERO, |from| now.saturating_duration_since(*from));
             let verdict = if let Some(over) = row_cap_verdict(active_for, self.row_cap) {
                 Some(over)
             } else {
@@ -1974,6 +1977,41 @@ mod tests {
             assert!(done.success, "{}", done.how);
             let timing = done.timing.expect("the row is timed");
             assert!(timing.queued >= 1.0, "it waited a second for room: {timing:?}");
+        }
+
+        /// The row cap counts from the start of the command: what the row waited for room is not taken from it.
+        #[test]
+        fn the_row_cap_does_not_count_the_wait_for_room() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path());
+            for (name, value) in [
+                (paddock_run::room::PASSED_VAR, ""),
+                ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096"),
+                ("DEVKIT_RUN_WAIT_MAX", "3"),
+                ("DEVKIT_RUN_WAIT_APART", "0"),
+            ] {
+                ex.env.insert(name.into(), value.into());
+            }
+            // clock: expires — the wait of 3 s spends the cap; the command after it takes a third of the cap.
+            ex.row_cap = Duration::from_secs(3);
+            let program = d.path().join("vitest");
+            std::fs::write(&program, "#!/bin/sh\nsleep 1\n").unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let g = Gate {
+                program: program.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                heavy: false,
+                ..gate("tests crates", "")
+            };
+            let done = ex
+                .run(
+                    &g,
+                    Limits {
+                        stall: Duration::from_secs(60),
+                    },
+                )
+                .expect("the row ran");
+            assert!(done.success, "{}", done.how);
         }
 
         /// A log that a full disk cut says so where the row is read, and the row's result is still the command's.

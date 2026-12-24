@@ -312,3 +312,50 @@ fn threads_go_where_the_command_takes_them() {
     }
     assert_eq!(with_threads(&[], 1), None);
 }
+
+/// One long wait slows the steps that waited, and no step that comes when it is over.
+#[test]
+fn a_step_that_comes_when_the_wait_is_over_has_nothing_of_it() {
+    let long = || Room {
+        waited: Duration::from_secs(600),
+        why: Some(Why::Behind),
+        late: Some(Why::Behind),
+        ..Room::default()
+    };
+    let first = once(long);
+    assert!(
+        first.late.is_some(),
+        "the control: the step that waited is told"
+    );
+    let next = once(long);
+    assert_eq!(
+        (next.waited, next.late, next.service(), next.text()),
+        (Duration::ZERO, None, None, None)
+    );
+}
+
+/// nextest's other names for the number of its tests, and what it refuses beside an archive.
+#[test]
+fn a_nextest_line_keeps_a_form_that_nextest_takes() {
+    for (line, want) in [
+        (
+            "cargo nextest run --jobs 4 -p a",
+            "cargo nextest run --build-jobs=1 --test-threads=1 -p a",
+        ),
+        (
+            "cargo nextest run --jobs=4",
+            "cargo nextest run --build-jobs=1 --test-threads=1",
+        ),
+        (
+            "cargo nextest run --archive-file a.tar.zst",
+            "cargo nextest run --test-threads=1 --archive-file a.tar.zst",
+        ),
+        (
+            "cargo nextest run --archive-file=a.tar.zst -j 8",
+            "cargo nextest run --test-threads=1 --archive-file=a.tar.zst",
+        ),
+    ] {
+        let got = with_threads(&words(line), 1).map(|w| w.join(" "));
+        assert_eq!(got.as_deref(), Some(want), "{line}");
+    }
+}
