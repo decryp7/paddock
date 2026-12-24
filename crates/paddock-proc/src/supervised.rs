@@ -1064,11 +1064,19 @@ mod tests {
             paddock_testkit::wait_for("the chain to run", || left().filter(|n| *n < 198));
             // Positive control: the last round ends nothing, and its chain reaches its end.
             let ended = round < 10;
+            let (asked, before) = (Instant::now(), left());
             if ended {
                 s.kill();
             }
+            let (took, after) = (asked.elapsed(), left());
             std::io::copy(&mut output, &mut std::io::sink()).unwrap();
-            assert_eq!(left() != Some(0), ended, "round {round}: {:?} left", left());
+            let last = left();
+            let listed = usage::snapshot().len();
+            assert_eq!(
+                last != Some(0),
+                ended,
+                "round {round}: {before:?} left when asked, {after:?} when done after {took:?}, {last:?} at the end; {listed} in the table"
+            );
         }
     }
 

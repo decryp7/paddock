@@ -857,7 +857,7 @@ fn a_chain_ends_whole(guarded: bool) {
     let chain = |name: &str| {
         let last = dir.path().join(name);
         let mut cmd = crate::command("/bin/sh");
-        cmd.env("LAST", &last).args([
+        cmd.env("LAST", &last).stdout(std::process::Stdio::piped()).args([
             "-c",
             r#"f() { [ $1 -gt 0 ] || { : >"$LAST"; return; }; f $(($1 - 1)) & }; f 1500; exec sleep 30"#,
         ]);
@@ -865,6 +865,7 @@ fn a_chain_ends_whole(guarded: bool) {
     };
     for round in 0..CHAIN_ROUNDS {
         let (mut s, last) = chain(&format!("last-{round}"));
+        let mut output = s.take_stdout().unwrap();
         assert_eq!(s.guard.is_some(), guarded);
         let group = s.group_leader().unwrap().pid();
         let members = || crate::sys::group_pids(group).unwrap();
@@ -873,10 +874,17 @@ fn a_chain_ends_whole(guarded: bool) {
             (members().len() > if guarded { 2 } else { 1 }).then_some(())
         });
         s.kill();
-        // A chain that goes on is on every list until its last link, which leaves a file.
-        paddock_testkit::wait_for("the step's group to be empty", || {
-            members().is_empty().then_some(())
-        });
+        // Every link holds the output, so it closes when nobody is left.
+        std::io::copy(&mut output, &mut std::io::sink()).unwrap();
+        let listed = members();
+        let ended = |p: &u32| crate::sys::is_zombie(*p);
+        assert!(
+            listed.is_empty(),
+            "round {round}: {} listed, of them {} that only wait to be reaped, last {}",
+            listed.len(),
+            listed.iter().filter(|p| ended(p)).count(),
+            last.exists()
+        );
         assert!(
             !last.exists(),
             "round {round}: the chain ran to its own end"
