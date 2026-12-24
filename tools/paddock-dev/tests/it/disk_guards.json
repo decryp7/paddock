@@ -1,0 +1,947 @@
+[
+ {
+  "guard": "set aside: only what is made again is deleted",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        _ if meta.is_dir() && made_again(path)? => Fate::Deleted,",
+  "without": "        _ if meta.is_dir() => Fate::Deleted,",
+  "tests": "test(worktree::aside)"
+ },
+ {
+  "guard": "set aside: a worktree is never deleted at once",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        return Ok((class, Fate::SetAside));",
+  "without": "        return Ok((class, Fate::Deleted));",
+  "tests": "test(worktree::aside)"
+ },
+ {
+  "guard": "closed list: a name beside the marks",
+  "file": "tools/paddock-dev/src/safe_remove/made_again.rs",
+  "text": "        if !known && !(*folder && (is_rustc_info(name) || profile_or_target(&dir.join(name))?)) {",
+  "without": "        if false && !known && !(*folder && (is_rustc_info(name) || profile_or_target(&dir.join(name))?)) {",
+  "tests": "test(made_again) | test(removal_rules)"
+ },
+ {
+  "guard": "closed list: the mark",
+  "file": "tools/paddock-dev/src/safe_remove/made_again.rs",
+  "text": "    if !top.iter().any(|(n, folder)| CARGO_MARKS.contains(&n.as_str()) && !folder) {",
+  "without": "    if false {",
+  "tests": "test(made_again)"
+ },
+ {
+  "guard": "closed list: a file beside folders of build folders",
+  "file": "tools/paddock-dev/src/safe_remove/made_again.rs",
+  "text": "            return Ok(false);\n        }\n        let sub",
+  "without": "            continue;\n        }\n        let sub",
+  "tests": "test(made_again)"
+ },
+ {
+  "guard": "closed list: another target holds only profiles",
+  "file": "tools/paddock-dev/src/safe_remove/made_again.rs",
+  "text": "        if !folder || !is_profile(&entries(&dir.join(name))?) {\n            return Ok(false);",
+  "without": "        if !folder || !is_profile(&entries(&dir.join(name))?) {\n            continue;",
+  "tests": "test(made_again)"
+ },
+ {
+  "guard": "closed list: a full disk and agent builds take nothing else",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            return Err(\"it holds more than cargo makes again; look into it, and delete it by hand when nobody needs it\".into());",
+  "without": "            Fate::Deleted",
+  "tests": "test(env_health) | test(agents_build_folders)"
+ },
+ {
+  "guard": "orphan: made again",
+  "file": "tools/paddock-dev/src/disk/orphan.rs",
+  "text": "    if crate::safe_remove::made_again(path)? {",
+  "without": "    if crate::safe_remove::made_again(path)? || true {",
+  "tests": "test(orphan)"
+ },
+ {
+  "guard": "orphan: it has a record",
+  "file": "tools/paddock-dev/src/disk/orphan.rs",
+  "text": "        Ok(Some(_)) => return Err(\"it has an owner record\".into()),",
+  "without": "        Ok(Some(_)) => {}",
+  "tests": "test(orphan)"
+ },
+ {
+  "guard": "orphan: kept on purpose",
+  "file": "tools/paddock-dev/src/disk/orphan.rs",
+  "text": "            return Err(\"it is a folder the tooling keeps on purpose (CI, runners, sccache, VMs, Docker, caches)\".into());",
+  "without": "            {}",
+  "tests": "test(orphan)"
+ },
+ {
+  "guard": "a repository inside keeps it",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if rule.repositories && !fixture && meta.is_dir() {",
+  "without": "    if false {",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(a_nested_repository_is_kept)"
+ },
+ {
+  "guard": "a repository inside a worktree keeps it",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        no_repository(&real, true, seen)?;\n",
+  "without": "",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "a bare repository",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            if bare == 3 {",
+  "without": "            if bare == 9 {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "repositories: a walk that ran out",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            if looked_at > seen.walk.1 || (looked_at.is_multiple_of(512) && Instant::now() >= deadline) {",
+  "without": "            if false && deadline.elapsed().is_zero() {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "fixtures only",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            fixture = prefix.is_fixture(name);",
+  "without": "            let _ = prefix.is_fixture(name);\n            fixture = true;",
+  "tests": "test(disk::temp) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "worktree: git lists it",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "                    \"its record says it is a worktree and git lists none there; look whether it holds something you need, then \\\n                            delete the folder\"\n                        .into(),\n                );",
+  "without": "                    String::new());",
+  "tests": "test(zzz)"
+ },
+ {
+  "guard": "worktree record without a worktree",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            if record::read(path).is_ok_and(|r| r.is_some_and(|r| r.kind == record::Kind::Worktree)) {",
+  "without": "            if false {",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(worktree::disk)"
+ },
+ {
+  "guard": "gen-check asked like target",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        Ok(Some(r)) if serves_as_target(path, &r) && !worktree_is_gone(path, going) => Ok(Class::GenCheck),\n",
+  "without": "",
+  "tests": "test(kept_folders) | test(removal_rules) | test(safe_remove::) | test(worktree::disk)"
+ },
+ {
+  "guard": "gen-check: age",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::GenCheck => (Some(IDLE), true, true, true, true),",
+  "without": "        Class::GenCheck => (None, true, true, true, true),",
+  "tests": "test(kept_folders) | test(removal_rules) | test(safe_remove::) | test(worktree::disk)"
+ },
+ {
+  "guard": "gen-check: holder",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::GenCheck => (Some(IDLE), true, true, true, true),",
+  "without": "        Class::GenCheck => (Some(IDLE), false, true, true, true),",
+  "tests": "test(kept_folders) | test(removal_rules) | test(safe_remove::) | test(worktree::disk)"
+ },
+ {
+  "guard": "gen-check: processes",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::GenCheck => (Some(IDLE), true, true, true, true),",
+  "without": "        Class::GenCheck => (Some(IDLE), true, false, true, true),",
+  "tests": "test(kept_folders) | test(removal_rules) | test(safe_remove::) | test(worktree::disk)"
+ },
+ {
+  "guard": "row recorded: processes",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Recorded => (None, false, true, false, true),",
+  "without": "        Class::Recorded => (None, false, false, false, true),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row recorded: repositories",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Recorded => (None, false, true, false, true),",
+  "without": "        Class::Recorded => (None, false, true, false, false),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(worktree::disk)"
+ },
+ {
+  "guard": "row own: processes",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Own => (None, false, true, false, false),",
+  "without": "        Class::Own => (None, false, false, false, false),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row test temp: age",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::TestTmp => (Some(TEST_TMP_AGE), true, true, false, false),",
+  "without": "        Class::TestTmp => (None, true, true, false, false),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row test temp: holder",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::TestTmp => (Some(TEST_TMP_AGE), true, true, false, false),",
+  "without": "        Class::TestTmp => (Some(TEST_TMP_AGE), false, true, false, false),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row test temp: processes",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::TestTmp => (Some(TEST_TMP_AGE), true, true, false, false),",
+  "without": "        Class::TestTmp => (Some(TEST_TMP_AGE), true, false, false, false),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row scratch: age",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Scratch => (Some(crate::kept_folders::SCRATCH_MAX_AGE), false, true, true, false),",
+  "without": "        Class::Scratch => (None, false, true, true, false),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row scratch: open files",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Scratch => (Some(crate::kept_folders::SCRATCH_MAX_AGE), false, true, true, false),",
+  "without": "        Class::Scratch => (Some(crate::kept_folders::SCRATCH_MAX_AGE), false, true, false, false),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "row build output: age",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::BuildOutput => (Some(IDLE), true, true, true, true),",
+  "without": "        Class::BuildOutput => (None, true, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(disk::idle)"
+ },
+ {
+  "guard": "row build output: holder",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::BuildOutput => (Some(IDLE), true, true, true, true),",
+  "without": "        Class::BuildOutput => (Some(IDLE), false, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(disk::idle)"
+ },
+ {
+  "guard": "row build output: processes",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::BuildOutput => (Some(IDLE), true, true, true, true),",
+  "without": "        Class::BuildOutput => (Some(IDLE), true, false, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(disk::idle)"
+ },
+ {
+  "guard": "row temp entry: open files",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::TempEntry => (Some(Duration::from_secs(24 * 60 * 60)), false, true, true, true),",
+  "without": "        Class::TempEntry => (Some(Duration::from_secs(24 * 60 * 60)), false, true, false, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(disk::temp)"
+ },
+ {
+  "guard": "scratch only in its container",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        Ok(Some(r)) if r.owner == SCRATCH_OWNER && within(SCRATCH_CONTAINER) => Ok(Class::Scratch),",
+  "without": "        Ok(Some(r)) if r.owner == SCRATCH_OWNER => Ok(Class::Scratch),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "after the walk: the same object is renamed",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "            if object_of(&to).is_ok_and(|now| now == looked) {",
+  "without": "            if true || object_of(&to).is_ok_and(|now| now == looked) {",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(worktree::aside)"
+ },
+ {
+  "guard": "after the walk: standing compared",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            if before != Some(&now) {",
+  "without": "            if false && before != Some(&now) {",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(what_another_agent_writes)"
+ },
+ {
+  "guard": "Windows: the rename asks",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if cfg!(windows) && seen.renames && seen.processes.is_err() {",
+  "without": "    if seen.renames && seen.processes.is_err() {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "aside: an apply takes the rename lock",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "                Ok(Claim::Held) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),\n                Ok(_) =>",
+  "without": "                Ok(Claim::Held) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),\n                Ok(Claim::Held) if true => {}\n                Ok(_) =>",
+  "tests": "test(zzz)"
+ },
+ {
+  "guard": "aside: not through a link",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {",
+  "without": "        if false {",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(worktree::aside)"
+ },
+ {
+  "guard": "second delete: named",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        return Err(\"nobody was told about it yet: `./dev disk aside` does\".into());",
+  "without": "        return Ok(());",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "second delete: a week since then",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    if since(named) < WEEK.as_secs() {",
+  "without": "    if false && since(named) < WEEK.as_secs() {",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "second delete: not written since",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    if since(written.max(note.at)) < WEEK.as_secs() {",
+  "without": "    if false && since(written.max(note.at)) < WEEK.as_secs() {",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "way back: not half of it",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        State::Going(_) => return Err(\"it is being deleted\".into()),",
+  "without": "        State::Going(n) => (n.unwrap_or_default(), item.dir().join(GOING)),",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "way back: a branch that moved on",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    } else if at.trim() != head {",
+  "without": "    } else if false && at.trim() != head {",
+  "tests": "test(worktree::aside)"
+ },
+ {
+  "guard": "way back: a lock of today",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if let Err(e) = lock_anew(repo, path, &note.render()) {",
+  "without": "    if let Err(e) = Ok::<(), GitError>(()) {\n        let _ = &note;",
+  "tests": "test(worktree::aside)"
+ },
+ {
+  "guard": "set aside: locked against prune",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    for done in [detached.map(|_| ()), lock_anew(repo, path, reason)] {",
+  "without": "    let _ = reason;\n    for done in [detached.map(|_| ())] {",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "set aside: no folder of its own to the scan",
+  "file": "tools/paddock-dev/src/disk/scan.rs",
+  "text": "crate::safe_remove::aside::DIR",
+  "without": "\"zzz\"",
+  "tests": "test(worktree::aside) | test(disk::scan)"
+ },
+ {
+  "guard": "worktree outputs: made again only",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        .filter(|o| made_again(o) == Ok(true))\n",
+  "without": "",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "a unit test stays in its folder",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Removed, Reason> {\n    #[cfg(test)]\n    only_a_tests_own(path)?;\n",
+  "without": "pub fn remove_kind(kind: &Kind<'_>, path: &Path, roots: &[PathBuf], seen: &Seen<'_>) -> Result<Removed, Reason> {\n",
+  "tests": "test(zzz)"
+ },
+ {
+  "guard": "drop: the folders of the worktree are named as gone",
+  "file": "tools/paddock-dev/src/kept_folders.rs",
+  "text": "        going: Some(worktree),\n",
+  "without": "",
+  "tests": "test(the_plan_of_a_drop) | test(kept_folders)"
+ },
+ {
+  "guard": "end of a worktree: its commit and its files are asked",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    let entry = match untouched(repo, slot, at, head) {",
+  "without": "    let entry = match entry_of(repo, slot) {",
+  "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted): stays green while may_go asks too; take the next row out with it"
+ },
+ {
+  "guard": "second delete: may_go asks the worktree question",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        && pool::untouched(&repo, &item.dir(), at, &note.head)?.is_none()",
+  "without": "        && pool::entry_of(&repo, &item.dir())?.is_none()",
+  "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted) (its dry run)"
+ },
+ {
+  "guard": "end of a worktree: HEAD is the noted commit",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if entry.head != head {",
+  "without": "    if false && entry.head != head {",
+  "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted)"
+ },
+ {
+  "guard": "end of a worktree: nothing is changed",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if !changed.is_empty() {",
+  "without": "    if false && !changed.is_empty() {",
+  "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted)"
+ },
+ {
+  "guard": "end of a worktree: git still lists it in the slot",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if !is_under(&key(Path::new(&entry.path)), &key(slot)) {",
+  "without": "    if false {",
+  "tests": "no test shows it alone: a worktree that was moved is State::Left and never comes here"
+ },
+ {
+  "guard": "end of a worktree: somebody else locked it",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if entry.locked.as_deref().is_some_and(|why| !is_ours(why, slot)) {",
+  "without": "    if false {",
+  "tests": "no test yet; git itself refuses only without the unlock that follows"
+ },
+ {
+  "guard": "second delete: git's entry goes only by our own delete",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "            if let Err(why) = nobody_has_it(item, note.as_ref()) {",
+  "without": "            if let Err(why) = Ok::<(), Reason>(()) {",
+  "tests": "test(worktree::aside_work::a_worktree_that_was_moved_out_by_hand_keeps_gits_entry) | test(worktree::aside_work::a_way_back_that_stopped_is_finished_by_the_next_one)"
+ },
+ {
+  "guard": "second delete: files go only after git let go",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        && let Err(why) = pool::forget(&repo, &item.dir(), &going, &note.head)",
+  "without": "        && let Err(why) = Ok::<(), Reason>(())",
+  "tests": "test(worktree::aside) (git keeps an entry of a folder that is gone)"
+ },
+ {
+  "guard": "second delete: no process in it",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    in_use(\n        at,\n        at,\n        true,",
+  "without": "    let _ = in_use(\n        at,\n        at,\n        true,",
+  "tests": "test(worktree::aside) (the row with a process inside); on Windows test(on_windows_what_had_its_week_goes_unless_a_file_in_it_is_open)"
+ },
+ {
+  "guard": "second delete: what cannot be told stays",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        State::Unknown(why) => return Finished::Unknown(why.clone()),",
+  "without": "        State::Unknown(_) => 0,",
+  "tests": "test(worktree::aside_told::what_stays_after_its_week_says_why)"
+ },
+ {
+  "guard": "second delete: the state again under the lock",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        if Item::read(&item.home, &item.id).state != item.state {\n            return Err(\"it changed while it was looked at\".into());",
+  "without": "        if false {\n            return Err(\"it changed while it was looked at\".into());",
+  "tests": "no test: it needs a second process between the look and the lock"
+ },
+ {
+  "guard": "second delete: rights only after the questions",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        Err(NoAge::Unread(_)) if apply => {",
+  "without": "        _ if apply => {",
+  "tests": "test(worktree::aside_work::what_stays_keeps_its_rights) stays green (the process is asked before); a test with a young file would show it"
+ },
+ {
+  "guard": "gone is only what is not there",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "            Err(e) if says_absent(p, &e) => Ok(false),",
+  "without": "            Err(_) => Ok(false),",
+  "tests": "no test shows the item alone; test(worktree::aside_work::a_set_aside_folder_that_cannot_be_read_is_said) shows the folder"
+ },
+ {
+  "guard": "closed list: asked again after the rename",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    if made_again(at) != Ok(true) || std::fs::rename",
+  "without": "    if std::fs::rename",
+  "tests": "test(a_file_written_while_the_questions_are_asked_is_not_deleted_with_the_build_folder)"
+ },
+ {
+  "guard": "closed list: asked again before a delete in place",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "matches!(kind, Kind::AgentBuild { .. }) && !made_again(path)?",
+  "without": "false",
+  "tests": "test(a_file_written_while_the_questions_are_asked_is_not_deleted_with_the_build_folder)"
+ },
+ {
+  "guard": "in place: the same object",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        if !object_of(path).is_ok_and(|now| now == looked_at) {",
+  "without": "        if false {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "worktree outputs: ignored and untracked only",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            false => crate::disk::idle::regenerable(at, &outputs).map_or_else(|_| Vec::new(), |(may, _)| may),",
+  "without": "            false => outputs.clone(),",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "a name that is no text stays",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "        if path.to_str().is_none() || note.from.to_str().is_none() {",
+  "without": "        if false {",
+  "tests": "test(worktree::aside_work::a_folder_whose_name_cannot_be_written_down_stays) (Linux)"
+ },
+ {
+  "guard": "set aside: HEAD moves only from the noted commit",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "\"HEAD\", head, head]",
+  "without": "\"HEAD\", head]",
+  "tests": "test(a_commit_made_while_it_was_renamed_stays_its_head)"
+ },
+ {
+  "guard": "set aside: the branch is let go",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "text(&[\"update-ref\", \"--no-deref\", \"HEAD\", head, head])",
+  "without": "text(&[\"rev-parse\", head])",
+  "tests": "test(worktree::aside) | test(a_commit_made_while_it_was_renamed_stays_its_head)"
+ },
+ {
+  "guard": "dry run: a stopped delete somebody worked in",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "            if !apply && let Err(why) = asked() {",
+  "without": "            if !apply && let Err(why) = Ok::<(), Reason>(()) {",
+  "tests": "test(a_stopped_delete_somebody_worked_in_is_given_up)"
+ },
+ {
+  "guard": "way back: nothing stands there",
+  "file": "tools/paddock-dev/src/safe_remove/aside.rs",
+  "text": "    if at.is_some() && path.symlink_metadata().is_ok() {",
+  "without": "    if false {",
+  "tests": "test(worktree::aside) | test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "way back: another branch or commit stays",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "        None if here.head != head => {",
+  "without": "        None if false && here.head != head => {",
+  "tests": "test(worktree::aside_work::a_set_aside_worktree_somebody_worked_in_is_not_deleted)"
+ },
+ {
+  "guard": "way back: a branch in use",
+  "file": "tools/paddock-dev/src/worktree/pool.rs",
+  "text": "    if others.iter().any(|w| w.branch.as_deref() == Some(branch)) {",
+  "without": "    if false {",
+  "tests": "test(worktree::aside)"
+ },
+ {
+  "guard": "week: only a terminal with text",
+  "file": "tools/paddock-dev/src/cmd/disk.rs",
+  "text": "            let reader = !io.json && std::io::IsTerminal::is_terminal(&std::io::stdout());",
+  "without": "            let reader = true;",
+  "tests": "test(worktree::aside_told::the_week_starts_only_when_a_person_saw_the_name)"
+ },
+ {
+  "guard": "week: not in CI, not an agent",
+  "file": "tools/paddock-dev/src/disk/mod.rs",
+  "text": "    let told = reader && a_person_reads(&env);",
+  "without": "    let told = reader;",
+  "tests": "no test: a terminal with CI or an agent id set"
+ },
+ {
+  "guard": "week: not the clean that starts by itself",
+  "file": "tools/paddock-dev/src/disk/clean.rs",
+  "text": "    if a.apply && !a.scheduled {",
+  "without": "    if a.apply {",
+  "tests": "test(worktree::aside_told::the_week_starts_only_when_a_person_saw_the_name)"
+ },
+ {
+  "guard": "--root keeps a clean there",
+  "file": "tools/paddock-dev/src/disk/mod.rs",
+  "text": "            common.started_in = common.roots.is_empty().then(|| std::env::current_dir().ok()).flatten();",
+  "without": "            common.started_in = std::env::current_dir().ok();",
+  "tests": "test(worktree::aside_work::a_clean_of_another_root_leaves_this_repositorys_worktrees_alone)"
+ },
+ {
+  "guard": "only main's tool starts the clean",
+  "file": "tools/paddock-dev/src/disk/self_clean.rs",
+  "text": "    if let Err(not) = (d.landed)() {",
+  "without": "    if let Err(not) = Ok::<(), String>(()) {",
+  "tests": "test(only_mains_tool_starts_a_due_clean)"
+ },
+ {
+  "guard": "only main's tool starts the prune",
+  "file": "tools/paddock-dev/src/env_health/mod.rs",
+  "text": "        } else if let Err(not) = crate::disk::self_clean::landed(root) {",
+  "without": "        } else if let Err(not) = Ok::<(), String>(()) {",
+  "tests": "no test: the start stands in on_heavy_step, which skips a test run"
+ },
+ {
+  "guard": "no link at tt",
+  "file": "tools/paddock-dev/src/kept_folders.rs",
+  "text": "    no_link(&container)?;",
+  "without": "",
+  "tests": "test(a_link_in_the_place_of_the_test_temp_folder_is_refused_and_nothing_behind_it_goes)"
+ },
+ {
+  "guard": "no link at tt/<hash>",
+  "file": "tools/paddock-dev/src/kept_folders.rs",
+  "text": "    no_link(&dir)?;",
+  "without": "",
+  "tests": "test(a_link_in_the_place_of_the_test_temp_folder_is_refused_and_nothing_behind_it_goes)"
+ },
+ {
+  "guard": "set aside: left out of the lists",
+  "file": "tools/paddock-dev/src/worktree/git.rs",
+  "text": "    all.retain(|w| !is_aside(&w.path));",
+  "without": "    let _ = &mut all;",
+  "tests": "test(worktree::aside)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D1 landing asked by the removal",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if rule.holder && !allow.lock && crate::kept_folders::lanes::is_landing(path, entry.locked.as_deref()) {",
+  "without": "    if false {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D1 recorded + linked goes through git",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        Kind::Recorded if has_git_file(path) => {",
+  "without": "        Kind::Recorded if false && has_git_file(path) => {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D1 drop --dry-run asks",
+  "file": "tools/paddock-dev/src/worktree/ops.rs",
+  "text": "        safe_remove::check_kind(&kind, Path::new(&k), &[], &seen)\n            .map_err(",
+  "without": "        Ok::<(), String>(())\n            .map_err(",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D1 a path nobody can look at is not gone",
+  "file": "tools/paddock-dev/src/worktree/expiry.rs",
+  "text": "        Err(e) => return Place::Unknown(format!(\"it cannot be looked at ({e})\")),",
+  "without": "        Err(_) => {}",
+  "tests": "test(cannot_be_looked_at)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D4 stash ref asked, empty list is an error",
+  "file": "tools/paddock-dev/src/worktree/git.rs",
+  "text": "        if subjects.is_empty() {",
+  "without": "        if false {",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(a_sync_branch_stays)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D4 broken stash ref",
+  "file": "tools/paddock-dev/src/worktree/git.rs",
+  "text": "        if !found.ok || !found.stderr.trim().is_empty() {",
+  "without": "        if !found.ok {",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D4 sync branch: unread stash",
+  "file": "tools/paddock-dev/src/worktree/inventory.rs",
+  "text": "                Err(e) => Some(format!(\"whether a stash names it is not known: {}\", e.stderr.trim())),",
+  "without": "                Err(_) => None,",
+  "tests": "test(a_sync_branch_stays)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 row: age",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Orphan | Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "without": "        Class::Orphan => (None, false, true, true, true),\n        Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 row: current folder",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Orphan | Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "without": "        Class::Orphan => (Some(IDLE), false, false, true, true),\n        Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 row: open files",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Orphan | Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "without": "        Class::Orphan => (Some(IDLE), false, true, false, true),\n        Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 row: repositories",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::Orphan | Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "without": "        Class::Orphan => (Some(IDLE), false, true, true, false),\n        Class::AgentBuild => (Some(IDLE), false, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 ours is asked",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            crate::disk::orphan::ours(path, roots, *worktree)?;\n",
+  "without": "            let _ = worktree;\n",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 clean names an unreadable record",
+  "file": "tools/paddock-dev/src/disk/clean.rs",
+  "text": "        if let Some(e) = &f.record_error {",
+  "without": "        if let Some(e) = f.record_error.as_ref().filter(|_| false) {",
+  "tests": "test(an_orphan_is_kept)"
+ },
+ {
+  "guard": "(rounds 1 to 3) D3 a keyed folder is asked the row",
+  "file": "tools/paddock-dev/src/kept_folders.rs",
+  "text": "        Ok(None) => crate::safe_remove::Kind::Orphan { worktree: Some(worktree) },",
+  "without": "        Ok(None) if { let _ = worktree; false } => crate::safe_remove::Kind::Orphan { worktree: Some(worktree) },",
+  "tests": "test(kept_folders)"
+ },
+ {
+  "guard": "(rounds 1 to 3) lane nobody can look at",
+  "file": "tools/paddock-dev/src/kept_folders/lanes.rs",
+  "text": "crate::worktree::expiry::is_gone(dir) {",
+  "without": "!dir.exists() {",
+  "tests": "test(a_lane_that_cannot)"
+ },
+ {
+  "guard": "(rounds 1 to 3) git mark nobody can look at",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "                Err(e) => return Err(unread(&f, e)),",
+  "without": "                Err(_) => {}",
+  "tests": "test(a_git_mark_that)"
+ },
+ {
+  "guard": "(rounds 1 to 3) adopt: unreadable build record",
+  "file": "tools/paddock-dev/src/disk/adopt.rs",
+  "text": " || f.record_error.is_some()",
+  "without": "",
+  "tests": "test(adopt_records_existing)"
+ },
+ {
+  "guard": "(rounds 1 to 3) adopt: unreadable worktree record",
+  "file": "tools/paddock-dev/src/disk/adopt.rs",
+  "text": "if !matches!(record::read(&path), Ok(None)) {",
+  "without": "if matches!(record::read(&path), Ok(Some(_))) {",
+  "tests": "test(adopt_records_existing)"
+ },
+ {
+  "guard": "(rounds 1 to 3) list: no walk",
+  "file": "tools/paddock-dev/src/worktree/inventory.rs",
+  "text": "super::expiry::lock_life_by_marks(&w, now);",
+  "without": "super::expiry::lock_life(&w, now);",
+  "tests": "test(listing_walks_no_tree)"
+ },
+ {
+  "guard": "(rounds 1 to 3) clean dry run asks the removal",
+  "file": "tools/paddock-dev/src/worktree/inventory.rs",
+  "text": "if let Err(why) = crate::safe_remove::check_kind(&kind, Path::new(&k), &[], &seen) {",
+  "without": "if let Err(why) = Ok::<(), String>(()) {",
+  "tests": "test(listing_walks_no_tree)"
+ },
+ {
+  "guard": "(rounds 1 to 3) row: holder (lock life)",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": ".filter(|_| rule.holder);",
+  "without": ";",
+  "tests": "test(the_worktree_row_decides)"
+ },
+ {
+  "guard": "(rounds 1 to 3) row: holder (claim)",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if rule.holder {\n        let owners = OwnerStore",
+  "without": "    if true {\n        let owners = OwnerStore",
+  "tests": "test(the_worktree_row_decides)"
+ },
+ {
+  "guard": "(rounds 1 to 3) row: current folder",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if rule.current_folder && !allow.current_folder {",
+  "without": "    if !allow.current_folder {",
+  "tests": "test(the_worktree_row_decides)"
+ },
+ {
+  "guard": "(rounds 1 to 3) row: repositories",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if rule.repositories {\n        let mut state",
+  "without": "    if true {\n        let mut state",
+  "tests": "test(the_worktree_row_decides)"
+ },
+ {
+  "guard": "(rounds 1 to 3) listed: directly in the folder",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if path.parent() != Some(root) {",
+  "without": "    if false && path.parent() != Some(root) {",
+  "tests": "test(every_question_of_a_temp_entry)"
+ },
+ {
+  "guard": "(rounds 1 to 3) listed: a link keeps its path",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if meta.file_type().is_symlink() {\n        return Ok(path.to_path_buf());\n    }\n    winpath",
+  "without": "    winpath",
+  "tests": "test(every_question_of_a_temp_entry)"
+ },
+ {
+  "guard": "(rounds 1 to 3) walk: a file is its own newest write",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        stack.clear();\n",
+  "without": "",
+  "tests": "test(every_question_of_a_temp_entry)"
+ },
+ {
+  "guard": "(rounds 1 to 3) prune: agent builds held",
+  "file": "tools/paddock-dev/src/ci_host/prune.rs",
+  "text": ".then(|| safe_remove::check_kind(&kind, &dir, &[], &seen).err())",
+  "without": ".then(|| None::<String>)",
+  "tests": "test(agents_build_folders)"
+ },
+ {
+  "guard": "(rounds 1 to 3) main checkout has no build output",
+  "file": "tools/paddock-dev/src/disk/idle.rs",
+  "text": "    if !std::fs::symlink_metadata(worktree.join(\".git\")).is_ok_and(|m| m.is_file()) {\n        return Err(\"it is not in a linked worktree\".to_string());\n    }\n",
+  "without": "",
+  "tests": "test(the_main_checkout_has_no_build_output)"
+ },
+ {
+  "guard": "(rounds 1 to 3) build output: record kind",
+  "file": "tools/paddock-dev/src/disk/idle.rs",
+  "text": "if rec.is_none_or(|r| r.kind != Kind::Worktree) {",
+  "without": "if rec.is_none() {",
+  "tests": "test(only_a_worktree_record)"
+ },
+ {
+  "guard": "(rounds 1 to 3) build output: failed ls-files",
+  "file": "tools/paddock-dev/src/disk/idle.rs",
+  "text": "    if !tracked.ok {\n        return Err(\"git could not say what it tracks in them\".to_string());\n    }\n",
+  "without": "",
+  "tests": "test(a_git_that_cannot_say_what_it_tracks)"
+ },
+ {
+  "guard": "(rounds 1 to 3) run name in the sweep",
+  "file": "tools/paddock-dev/src/kept_folders.rs",
+  "text": "dir.file_name().and_then(|n| n.to_str()).is_some_and(is_run_name);",
+  "without": "dir.file_name().is_some();",
+  "tests": "test(a_run_removes_the_leftover)"
+ },
+ {
+  "guard": "(rounds 1 to 3) fixtures only",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "fixture = prefix.is_fixture(name);",
+  "without": "let _ = prefix.is_fixture(name);\n            fixture = true;",
+  "tests": "test(a_clone_with_unpushed_work)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 a worktree nobody named waits",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "    if let Some(age) = rule.age.filter(|_| !allow.lock && !released)",
+  "without": "    if let Some(age) = rule.age.filter(|_| false && !allow.lock && !released)",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 a merged one need not wait",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        && !WorkState::merged(path).unwrap_or(false)",
+  "without": "        && true",
+  "tests": "test(removal_rules) | test(safe_remove::)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 a disk that is away",
+  "file": "tools/paddock-dev/src/worktree/expiry.rs",
+  "text": "        Some(parent) if parent.is_dir() && crate::safe_remove::check_root(parent, None).is_ok() => Place::Gone,\n        _ =>",
+  "without": "        Some(_) | None if true => Place::Gone,\n        _ =>",
+  "tests": "test(a_worktree_on_a_disk) | test(missing_disk)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 a path through a file (Windows answer)",
+  "file": "tools/paddock-dev/src/worktree/expiry.rs",
+  "text": "    e.kind() == std::io::ErrorKind::NotFound && !through_a_file()",
+  "without": "    let _ = &through_a_file;\n    e.kind() == std::io::ErrorKind::NotFound",
+  "tests": "test(a_not_found_below_a_file)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 orphan: gen-check children need a key",
+  "file": "tools/paddock-dev/src/disk/orphan.rs",
+  "text": " && crate::kept_folders::is_worktree_key(name)))",
+  "without": "))",
+  "tests": "test(gen_check) | test(orphan)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: the row is asked for age",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::KeptBuild => (Some(IN_USE), true, true, true, true),",
+  "without": "        Class::KeptBuild => (None, true, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: holder",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::KeptBuild => (Some(IN_USE), true, true, true, true),",
+  "without": "        Class::KeptBuild => (Some(IN_USE), false, true, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: processes",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::KeptBuild => (Some(IN_USE), true, true, true, true),",
+  "without": "        Class::KeptBuild => (Some(IN_USE), true, false, true, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: open files",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::KeptBuild => (Some(IN_USE), true, true, true, true),",
+  "without": "        Class::KeptBuild => (Some(IN_USE), true, true, false, true),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: repositories",
+  "file": "tools/paddock-dev/src/safe_remove/rules.rs",
+  "text": "        Class::KeptBuild => (Some(IN_USE), true, true, true, true),",
+  "without": "        Class::KeptBuild => (Some(IN_USE), true, true, true, false),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: cargo locks",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "            crate::env_health::folders::hold_locks(build).map_err(|lock| format!(\"{} is held by a build\", lock.display()))?",
+  "without": "            Vec::<paddock_env::held_lock::HeldLock>::new()",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: a job never takes its own folder whole",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        Kind::OwnCache { build } if *build == path => return Err(\"the job's own folder is never removed whole\".into()),\n",
+  "without": "",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: the served worktree",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        Place::There => crate::disk::idle::holder(worktree, processes, false).map_err(serves),",
+  "without": "        Place::There => {\n            let _ = processes;\n            Ok(())\n        }",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 health: a served worktree that is not known",
+  "file": "tools/paddock-dev/src/safe_remove.rs",
+  "text": "        Place::Unknown(why) => Err(serves(why)),",
+  "without": "        Place::Unknown(_) => Ok(()),",
+  "tests": "test(removal_rules) | test(safe_remove::) | test(env_health)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 an unreadable root is said",
+  "file": "tools/paddock-dev/src/disk/scan.rs",
+  "text": "            Err(e) => unread(dir.to_path_buf(), e),\n            Ok(entries)",
+  "without": "            Err(_) => {}\n            Ok(entries)",
+  "tests": "test(cannot_be_listed) | test(cannot_be_read_is_named)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 an unreadable container is said",
+  "file": "tools/paddock-dev/src/disk/scan.rs",
+  "text": "                Err(_) if container && std::fs::read_dir(&child).is_err() => {",
+  "without": "                Err(_) if false => {",
+  "tests": "test(cannot_be_listed) | test(cannot_be_read_is_named)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 a drop names an unread container",
+  "file": "tools/paddock-dev/src/kept_folders.rs",
+  "text": "    let (folders, kept) = folders_and_unread(dev_targets, worktree);\n    let mut out = Eviction {\n        kept,\n        ..Eviction::default()\n    };\n    let seen",
+  "without": "    let (folders, _) = folders_and_unread(dev_targets, worktree);\n    let mut out = Eviction::default();\n    let seen",
+  "tests": "test(cannot_be_read_is_named)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 another person's process",
+  "file": "tools/paddock-dev/src/worktree/procs.rs",
+  "text": "    no_unread_person(unread, me)?;\n",
+  "without": "    let _ = (unread, me);\n",
+  "tests": "test(a_process_of_another_person)"
+ },
+ {
+  "guard": "(rounds 1 to 3) R3 an empty process list",
+  "file": "tools/paddock-dev/src/worktree/procs.rs",
+  "text": "    if shown.is_empty() || ps.trim().is_empty() {",
+  "without": "    if false {",
+  "tests": "test(a_process_of_another_person)"
+ }
+]

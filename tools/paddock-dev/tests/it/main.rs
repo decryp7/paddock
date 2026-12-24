@@ -70,6 +70,7 @@ mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
 mod dev_toolchain_lock;
+mod disk_guards;
 mod doctests_off;
 mod download_lint;
 mod dyno_check_bundle;
