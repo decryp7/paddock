@@ -868,7 +868,8 @@ fn build_folder(os: &'static str, name: &'static str, slot: &'static str) -> Ste
         env.push(("PADDOCK_CI_SLOT", slot.to_string()));
     }
     Step {
-        shell: vec!["conformance/ci/build-folder.sh", "<ROOT>/ws", name],
+        // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
+        shell: vec![],
         shell_env: vec![],
         rust: vec!["build-folder", "<ROOT>/ws", name],
         env,
@@ -911,6 +912,25 @@ fn build_folder_writes_the_kept_folder_to_the_included_ci_toml_and_target_in_a_c
         let seen = same(&move |fx| cargo_ws(fx, include), &build_folder(os, name, slot));
         assert_eq!(seen.code, code, "{os} {name} {slot} {include}: {seen:?}");
     }
+    // A relocated CI home (a runner's external disk): the job slot's folder is made there, and a home that is not mounted fails the step
+    // and is not made (the job stops rather than fill the internal disk). Cases the JavaScript test of the script alone had.
+    let relocated = |home: &'static str| {
+        let mut step = build_folder("macOS", "x-app", "s1");
+        step.env.push(("PADDOCK_CI_HOME", home.to_string()));
+        step
+    };
+    let there = same(
+        &|fx| {
+            cargo_ws(fx, true);
+            std::fs::create_dir_all(fx.p("disk")).unwrap();
+        },
+        &relocated("<ROOT>/disk"),
+    );
+    assert_eq!(there.code, 0, "{there:?}");
+    assert!(there.tree.iter().any(|l| l == "d disk/target-x-app-s1"), "{:?}", there.tree);
+    let gone = same(&|fx| cargo_ws(fx, true), &relocated("<ROOT>/unmounted"));
+    assert_ne!(gone.code, 0, "{gone:?}");
+    assert!(!gone.tree.iter().any(|l| l.contains("unmounted")), "{:?}", gone.tree);
 }
 
 // ---- prune ----

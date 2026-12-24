@@ -1,6 +1,6 @@
 //! `dev ci build-folder <workspace> <name>`: a job's Rust build folder, set as cargo configuration and never with
 //! `CARGO_TARGET_DIR` (sccache puts every `CARGO_*` variable into its cache key; Paddock lessons, "Test and build speed"). The
-//! port of `conformance/ci/build-folder.sh`.
+//! step the shell script `build-folder.sh` had (670: that twin is deleted).
 //!
 //! Linux containers build in the workspace's `target/` (a new container every run; sccache keeps the compiled crates), so their
 //! `ci.toml` holds only the path remap below. Host runners (macOS, Windows) build in a folder that outlives the job, outside the checkout:

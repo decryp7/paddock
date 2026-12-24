@@ -118,3 +118,44 @@ Seen {
         "f ws/.cargo/config.toml \"include = [{ path = \\\"ci.toml\\\", optional = true }]\\n\"",
     ],
 }
+== call 7
+Seen {
+    code: 0,
+    stdout: "build folder: <ROOT>/disk/target-x-app-s1",
+    github_env: "PADDOCK_BUILD_FOLDER=<ROOT>/disk/target-x-app-s1\nPADDOCK_BUILD_FOLDER_KEPT=1",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d disk",
+        "d disk/target-x-app-s1",
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/.cargo",
+        "f disk/target-x-app-s1/CACHEDIR.TAG \"Signature: 8a477f597d28d172789f06886806bc55\\n# This file is a cache directory tag created by cargo.\\n# For information about cache directory tags see https://bford.info/cachedir/\\n\"",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+        "f ws/.cargo/ci.toml \"# Written by <the step>\\n[build]\\ntarget-dir = '<ROOT>/disk/target-x-app-s1'\\n[target.'cfg(all())']\\nrustflags = ['--remap-path-prefix=<ROOT>/disk/target-x-app-s1=/paddock-target']\\n\"",
+        "f ws/.cargo/config.toml \"include = [{ path = \\\"ci.toml\\\", optional = true }]\\n\"",
+    ],
+}
+== call 8
+Seen {
+    code: 1,
+    stdout: "::error::PADDOCK_CI_HOME (<ROOT>/unmounted) does not exist: is its disk mounted? Mount it (or create the folder once by hand); the job stops here rather than fill the internal disk.",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "d ws",
+        "d ws/.cargo",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+        "f ws/.cargo/ci.toml \"# left by an earlier job\\n\"",
+        "f ws/.cargo/config.toml \"include = [{ path = \\\"ci.toml\\\", optional = true }]\\n\"",
+    ],
+}

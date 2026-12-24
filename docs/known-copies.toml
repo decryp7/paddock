@@ -1176,7 +1176,6 @@ adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
     "conformance/ci/host/stable-workspace.sh",
     "conformance/ci/host/node-caches.sh",
     "conformance/ci/host/host-tools.sh",
-    "conformance/ci/build-folder.sh",
     "tools/prune-build-folders.sh",
     "tools/prune-ci-build-folder.sh",
     "tools/host-cleanup.sh",

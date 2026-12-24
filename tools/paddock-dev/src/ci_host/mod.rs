@@ -66,7 +66,7 @@ pub enum HostStep {
     /// Is a folder on an external volume (macOS), and the boot volume's temp folder for programs that are their own responsible process
     /// (the port of conformance/ci/boot-volume.sh).
     BootVolume(boot_volume::Args),
-    /// A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the port of conformance/ci/build-folder.sh).
+    /// A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone).
     BuildFolder(build_folder::Args),
     /// Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of
     /// prune-folder (the port of tools/prune-ci-build-folder.sh). Always exits 0.

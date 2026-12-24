@@ -14,7 +14,7 @@
 #     stable-workspace <name>                     ci stable-workspace --name | host/stable-workspace.sh (NAME)
 #     node-caches <angular-dir> <name>            ci node-caches --angular-dir --name | host/node-caches.sh (ANGULAR_DIR, NAME)
 #     host-tools | sccache-stats                  ci host-tools | ci sccache-stats | host/<step>.sh
-#     build-folder <workspace> <name>             ci build-folder | build-folder.sh
+#     build-folder <workspace> <name>             ci build-folder (always Rust)
 #     prune-build-folder <max-gb|none> [drop-bundles]  ci prune-build-folder --max-gb|--no-cap [--drop-bundles] | tools/prune-ci-build-folder.sh
 #     health                                      health check (warnings only, never fails) | skipped
 #     prune-folder <folder> <max-gb>              ci prune-folder | tools/prune-build-folders.sh
@@ -254,7 +254,7 @@ kit_host() {
     sccache-stats) command -v sccache >/dev/null 2>&1 || exit 0 ;;
   esac
   # A step with no shell twin any more (670, part 11): it always runs in Rust, a release run included.
-  case "$step" in sccache-stats) kit=dev ;; esac
+  case "$step" in sccache-stats | build-folder) kit=dev ;; esac
   if [ "$kit" = dev ]; then
     case "$step" in
       stable-workspace) dev_run stable-workspace --name "${1:?stable-workspace needs a name}" ;;
@@ -284,7 +284,6 @@ kit_host() {
     host-tools) exec bash -e -o pipefail "$here/host/$step.sh" ;;
     kept-clone) NAME="${1:?kept-clone needs a name}" PROFILE="${2:?kept-clone needs a profile}" FRESH="${3:-false}" exec bash "$here/kept-clone.sh" ;;
     guardian-as-user) exec bash "$here/guardian-as-user.sh" ;;
-    build-folder) exec bash "$here/build-folder.sh" "$@" ;;
     prune-folder) exec bash "$root/tools/prune-build-folders.sh" "$@" ;;
     health) echo "kit: health needs the Rust tool (PADDOCK_CI_KIT=shell or a tag run): skipped; it never fails a job." >&2; exit 0 ;;
     host-cleanup) exec bash "$root/tools/host-cleanup.sh" "$@" ;;

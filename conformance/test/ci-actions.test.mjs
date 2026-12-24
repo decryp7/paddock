@@ -799,7 +799,7 @@ test('every job that builds Rust on a host sets its build folder with the build-
       const ws = /workspace: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}\/([^\n]+)\n\s+name: (\S+)/.exec(job.text.slice(at));
       assert.ok(ws, `${file} ${job.id}: the workspace in the stable checkout, and a folder name`);
       uses.push(`${file}:${job.id}`);
-      // The kit's jobs (ci.yml's app leg, app-release.yml) take the folder from an input or the matrix: build-folder.sh
+      // The kit's jobs (ci.yml's app leg, app-release.yml) take the folder from an input or the matrix: `dev ci build-folder`
       // checks the include at run time, and the app tests below check every app that lists a host OS.
       if (ws[1].startsWith('${{')) continue;
       const conf = read(join(PADDOCK, ws[1], '.cargo', 'config.toml'));
@@ -1148,53 +1148,6 @@ test('the host-tools pin is a release version with SHA-256 sums', () => {
 import { parseJobs } from '../src/util/workflows.mjs';
 const KIT_APPS = ['pitcrew', 'spotter', 'pitwall', 'dyno'];
 const ciContract = (app) => JSON.parse(read(join(PADDOCK, 'apps', app, 'paddock.ci.json')));
-
-/** Runs conformance/ci/build-folder.sh for `os` on a scratch Cargo workspace; returns what it wrote. */
-function runBuildFolder(os, { include = true, name = 'spotter-rust', slot = 's1' } = {}) {
-  const root = realpathSync(makeTempDir('paddock-build-folder-'));
-  const ws = join(root, 'ws');
-  mkdirSync(join(ws, '.cargo'), { recursive: true });
-  writeFileSync(join(ws, '.cargo', 'config.toml'), include ? 'include = [{ path = "ci.toml", optional = true }]\n' : '[alias]\n');
-  writeFileSync(join(ws, '.cargo', 'ci.toml'), '# left by an earlier job\n');
-  const r = spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'build-folder.sh'), ws, name], {
-    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: os, PADDOCK_CI_SLOT: slot, GITHUB_ENV: join(root, 'github-env') },
-    encoding: 'utf8',
-  });
-  const env = existsSync(join(root, 'github-env')) ? readFileSync(join(root, 'github-env'), 'utf8') : '';
-  const ci = existsSync(join(ws, '.cargo', 'ci.toml')) ? readFileSync(join(ws, '.cargo', 'ci.toml'), 'utf8') : null;
-  return { ...r, root, ws, env, ci };
-}
-
-test('build-folder keeps a host job\'s build folder outside the checkout as cargo configuration, and target/ in a container', () => {
-  const mac = runBuildFolder('macOS');
-  assert.equal(mac.status, 0, mac.stderr + mac.stdout);
-  const kept = join(mac.root, 'home', '.paddock-ci', 'target-spotter-rust-s1');
-  assert.equal(
-    mac.ci.split('\n').slice(1).join('\n'),
-    `[build]\ntarget-dir = '${kept}'\n[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=${kept}=/paddock-target']\n`,
-    'cargo reads the folder from the included ci.toml, and the folder is remapped to one fixed name (the same bytes in any slot)',
-  );
-  assert.match(mac.env, new RegExp(`^PADDOCK_BUILD_FOLDER=${kept}$`, 'm'));
-  assert.ok(existsSync(kept), 'the kept folder exists');
-  const linux = runBuildFolder('Linux');
-  assert.equal(linux.status, 0, linux.stderr + linux.stdout);
-  assert.equal(
-    linux.ci.split('\n').slice(1).join('\n'),
-    `[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=${linux.ws}/target=/paddock-target']\n`,
-    'a container builds in cargo\'s default target/ (no target-dir); the old file is replaced by the remap',
-  );
-  assert.match(linux.env, new RegExp(`^PADDOCK_BUILD_FOLDER=${linux.ws}/target$`, 'm'));
-  const missing = runBuildFolder('macOS', { include: false });
-  assert.notEqual(missing.status, 0, 'a workspace whose config does not include ci.toml would silently build elsewhere');
-  assert.match(missing.stdout, /must include the job's build folder/);
-  const bad = runBuildFolder('macOS', { name: 'a b' });
-  assert.notEqual(bad.status, 0);
-  const second = runBuildFolder('macOS', { slot: 's2' });
-  assert.match(second.env, /^PADDOCK_BUILD_FOLDER=.*\/\.paddock-ci\/target-spotter-rust-s2$/m, 'a concurrent job of the same name builds in its own slot');
-  const noSlot = runBuildFolder('macOS', { slot: '' });
-  assert.notEqual(noSlot.status, 0, 'a host job without a slot could share a folder: it fails');
-  assert.match(noSlot.stderr, /holds no slot/);
-});
 
 test('every app workspace has a nextest ci profile with one retry and no time limit of its own (the default profile\'s one guard, C114)', () => {
   for (const app of KIT_APPS) {
@@ -2041,16 +1994,6 @@ test('ci-home: PADDOCK_CI_HOME relocates the CI home, a missing relocated home s
   assert.equal(run({ HOME: join(root, 'home'), PADDOCK_CI_HOME: join(root, 'link') }).stdout.trim(), disk, 'a link is resolved');
   const there = run({ HOME: join(root, 'home'), PADDOCK_CI_HOME: disk });
   assert.equal(there.stdout.trim(), disk);
-  // build-folder follows it (and fails the same way).
-  const ws = join(root, 'ws');
-  mkdirSync(join(ws, '.cargo'), { recursive: true });
-  writeFileSync(join(ws, '.cargo', 'config.toml'), 'include = [{ path = "ci.toml", optional = true }]\n');
-  const bf = (home) => spawnSync('bash', [join(PADDOCK, 'conformance', 'ci', 'build-folder.sh'), ws, 'x-app'], {
-    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), RUNNER_OS: 'macOS', GITHUB_ENV: join(root, 'env'), PADDOCK_CI_HOME: home, PADDOCK_CI_SLOT: 's1' }, encoding: 'utf8' });
-  assert.equal(bf(disk).status, 0);
-  assert.ok(existsSync(join(disk, 'target-x-app-s1')), 'the job slot\'s build folder in the relocated home');
-  assert.notEqual(bf(join(root, 'unmounted')).status, 0);
-  assert.ok(!existsSync(join(root, 'unmounted')));
   assert.deepEqual(hardCodedCacheRoot(), [], 'one implementation: ask conformance/ci/ci-home.sh');
 });
 
