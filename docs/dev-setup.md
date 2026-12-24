@@ -114,6 +114,9 @@ not read), and `./dev` runs the code of the checkout it is called from. So every
 trigger reads (`meta` key `last_clean_started`) 30 days ahead: that trigger then starts nothing, until 30 days after the last such step.
 The newer code keeps its own start under `scheduled_clean_started`. A clean started by hand in such a checkout still uses the old rules.
 
+A linked worktree that is pushed but not merged waits until nothing in it, at any depth, was written for 7 days; a merged one, and one its
+landing or its own agent names, does not wait.
+
 Beside merged and pushed folders with an owner record, a clean removes (roadmap 1116 and 1683): the `target` and `node_modules` folders of a
 linked worktree nothing has written in for 7 days, where git ignores them and tracks nothing in them, and no live lock, lane or process holds
 the worktree; a worktree's test temp folder after 48 hours and its agent scratch folder after 14 days without a write, whatever git

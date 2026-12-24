@@ -91,6 +91,10 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     // stale-pushed: clean, pushed to a branch of origin, not merged.
     let pushed = released(&fx, "pushed-one");
     fx.git(&pushed, &["push", "-q", "origin", "pushed-one"]);
+    super::removal_rules::unused(&fx, &pushed);
+    // The same, but written in today: nobody said it is done, so it waits its seven days.
+    let young = released(&fx, "young-one");
+    fx.git(&young, &["push", "-q", "origin", "young-one"]);
     // unsaved: an unpushed commit; another with a dirty file.
     let unpushed = released(&fx, "unpushed-one");
     // Pushed first, so that only the dirty file can make it unsaved (the dirty check must stand on its own).
@@ -104,6 +108,7 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
     assert_eq!(state_of(&r, &merged), "merged");
     assert_eq!(state_of(&r, &pushed), "stale-pushed");
+    assert_eq!(state_of(&r, &young), "stale-pushed");
     assert_eq!(state_of(&r, &unpushed), "unsaved");
     assert_eq!(state_of(&r, &dirty), "unsaved");
     assert_eq!(state_of(&r, &locked), "live");
@@ -119,7 +124,7 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
         .map(|x| x["path"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(would.len(), 2, "{would:?}");
-    for p in [&merged, &pushed, &unpushed, &dirty, &locked, &fx.primary] {
+    for p in [&merged, &pushed, &young, &unpushed, &dirty, &locked, &fx.primary] {
         assert!(p.is_dir(), "{p:?} must survive a dry run");
     }
 
@@ -127,7 +132,7 @@ fn report_gives_each_worktree_its_state_and_clean_removes_only_merged_and_stale_
     let go = disk(&fx, &["clean", "--apply"]);
     assert_eq!(go.code, 0, "{} {}", go.json, go.err);
     assert!(!merged.exists() && !pushed.exists());
-    for p in [&unpushed, &dirty, &locked, &fx.primary] {
+    for p in [&young, &unpushed, &dirty, &locked, &fx.primary] {
         assert!(p.is_dir(), "{p:?} must be kept");
     }
     assert!(!fx.porcelain().contains("merged-one") && fx.porcelain().contains("dirty-one"));

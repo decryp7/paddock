@@ -179,6 +179,19 @@ impl WorkState {
         Ok(s)
     }
 
+    /// Whether the HEAD of the checkout at `dir` is in main or a train on the remote.
+    pub fn merged(dir: &Path) -> Result<bool, GitError> {
+        let ask = [
+            "for-each-ref",
+            "--contains",
+            "HEAD",
+            "--format=%(refname)",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/train",
+        ];
+        Ok(!git_at(dir).text(&ask)?.trim().is_empty())
+    }
+
     /// Only the files that are in no commit, with one git call. The owner record is ours and does not count.
     pub fn files(dir: &Path) -> Result<WorkState, GitError> {
         let mut s = WorkState::default();

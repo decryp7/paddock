@@ -482,6 +482,44 @@ fn a_linked_worktree_is_asked_the_same_whoever_asks() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A worktree nobody named waits seven days, at any depth, like its own `target`; one that is merged does not, nor one its landing or
+/// its agent names. `disk clean` asked the time of the top folder only, and 48 hours.
+#[test]
+fn a_worktree_nobody_named_waits_seven_days_at_any_depth_unless_it_is_merged() {
+    let mut wrong = Vec::new();
+    for class in ["worktree", "recorded-worktree"] {
+        for (what, merged, young, goes) in [
+            ("pushed, a file deep inside is new", false, true, false),
+            ("pushed, unused for 20 days", false, false, true),
+            ("merged, a file deep inside is new", true, true, true),
+        ] {
+            let s = subject(class);
+            s.fx.commit_in(&s.worktree, "mine.txt");
+            s.fx.git(&s.worktree, &["push", "-q", "origin", "HEAD:refs/heads/w"]);
+            s.fx.git(&s.fx.primary, &["fetch", "-q", "origin"]);
+            if merged {
+                s.fx.land("w");
+            }
+            unused(&s.fx, &s.worktree);
+            if young {
+                std::fs::write(s.worktree.join("node_modules/pkg/index.js"), "new\n").unwrap();
+                paddock_testkit::file_time::set_folder_time(&s.worktree.join("node_modules/pkg"), long_ago());
+            }
+            let got = s.remove();
+            let kept = got.as_ref().is_err_and(|e| e.contains("in the last 7 days"));
+            if (got.is_ok(), kept, s.path.exists()) != (goes, !goes, !goes) {
+                wrong.push(format!("{class}, {what}: {got:?}"));
+            }
+            if !goes && s.path.exists() {
+                // Its own agent, or a person, names it: that is the answer to "does somebody still want it".
+                let dropped = s.fx.dev(&["worktree", "drop", s.worktree.to_str().unwrap()]);
+                assert!(dropped.code == 0 && !s.path.exists(), "{class}: {} {}", dropped.json, dropped.err);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A stash of another branch in the shared repository: it holds nothing of this worktree.
 fn stash_on_main(fx: &Fixture) {
     std::fs::write(fx.primary.join("README.md"), "stashed\n").unwrap();

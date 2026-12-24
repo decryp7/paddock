@@ -191,7 +191,7 @@ pub enum Kind<'a> {
 /// What a caller of a worktree removal has established itself.
 #[derive(Debug, Clone, Default)]
 pub struct Allow {
-    /// The lock does not keep it: the landing named it, or its own agent drops it.
+    /// The caller named it: its landing, or its own agent that drops it. Neither its lock nor its age keeps it.
     pub lock: bool,
     /// A claim does not keep it: the caller is the claimant, or checked the owner map under its lock.
     pub claim: bool,
@@ -536,15 +536,27 @@ fn worktree_questions(path: &Path, linked: &Linked, seen: &Seen<'_>, rule: rules
             return Err("a process has its current folder inside".into());
         }
     }
-    if !rule.repositories {
-        return Ok(());
+    if rule.repositories {
+        let mut state = WorkState::of(path)
+            .map_err(|e| format!("git could not say whether it holds unsaved work ({}: {})", e.args, e.stderr.trim()))?;
+        if allow.covered_head.as_deref() == Some(entry.head.as_str()) {
+            state.unpushed = 0;
+        }
+        if let Some(why) = state.holds() {
+            return Err(why);
+        }
     }
-    let mut state =
-        WorkState::of(path).map_err(|e| format!("git could not say whether it holds unsaved work ({}: {})", e.args, e.stderr.trim()))?;
-    if allow.covered_head.as_deref() == Some(entry.head.as_str()) {
-        state.unpushed = 0;
+    // The walk comes last, and only where nothing else says that nobody wants the worktree any more. Whether it is merged and not known
+    // is not merged: it waits.
+    if let Some(age) = rule.age.filter(|_| !allow.lock && !released)
+        && !WorkState::merged(path).unwrap_or(false)
+    {
+        let since = seen.now.saturating_sub(age.as_secs());
+        if rules::last_sign(path, since + 1)? > since {
+            return Err(format!("it was written in the last {}", span(age)));
+        }
     }
-    state.holds().map_or(Ok(()), Err)
+    Ok(())
 }
 
 /// The home folder as the environment names it, when it does.
@@ -1378,6 +1390,14 @@ mod worktree_row {
                     ..none
                 },
                 "current folder",
+            ),
+            (
+                "age",
+                rules::Rule {
+                    age: Some(rules::IDLE),
+                    ..none
+                },
+                "in the last 7 days",
             ),
             (
                 "repositories",

@@ -9,7 +9,7 @@
 //! | agent scratch | owner record | 14 days | | current folder, open file | declared scratch: not asked |
 //! | run temp folder | run name below `tt` | the run ended: its lock is the caller's | the run's lock | the lock is the proof | declared scratch: not asked |
 //! | build output | linked worktree's record, cargo or node output, untracked and ignored | 7 days, the whole worktree | lock, claim, lane | current folder, open file | nothing unsaved |
-//! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
+//! | worktree, recorded or not | git lists it as a linked one, no landing's checkout | 7 days, none once it is merged or its landing or agent names it; a gone owner's lock: 7 days ([`crate::worktree::expiry`]) | lock, claim, lane | current folder | nothing unsaved; a stash counts when it names the branch |
 //! | temp entry | directly in the temp folder, a declared prefix | 24 hours, or what its prefix asks | | current folder, open file | a declared fixture name: not asked; any other: nothing unsaved |
 //! | orphan build folder | no owner record, cargo or node markers, no repository itself; directly under a root and not kept on purpose, or named by its worktree's key | 7 days | | current folder, open file | nothing unsaved |
 //! | agent build folder | directly in the folder the command lists | 7 days | | current folder, open file | nothing unsaved |
@@ -71,8 +71,8 @@ pub const fn rule(class: Class) -> Rule {
         Class::Scratch => (Some(crate::kept_folders::SCRATCH_MAX_AGE), false, true, true, false),
         Class::RunTmp => (None, true, false, false, false),
         Class::BuildOutput => (Some(IDLE), true, true, true, true),
-        // Its age is part of whether its lock still holds (`worktree::expiry`), so it is asked with the holder.
-        Class::Worktree => (None, true, true, false, true),
+        // Asked with the worktree's other questions: a merged one, a named one and one whose lock ran out need not wait again.
+        Class::Worktree => (Some(IDLE), true, true, false, true),
         // The age is the floor; a prefix may ask for more. The names the declaration lists as fixtures are not asked for repositories.
         Class::TempEntry => (Some(Duration::from_secs(24 * 60 * 60)), false, true, true, true),
         Class::Orphan | Class::AgentBuild => (Some(IDLE), false, true, true, true),
