@@ -822,9 +822,8 @@ fn child() {
             let mut test = std::net::TcpStream::connect(at).unwrap();
             print!("{}", std::env::var(PRINTS).unwrap());
             std::io::Write::flush(&mut std::io::stdout()).unwrap();
-            // clock: guard — it ends by itself when its test is gone
-            test.set_read_timeout(Some(Duration::from_secs(60)))
-                .unwrap();
+            // It ends when its test closes the line, at the latest with the test itself, and after a minute in any case.
+            test.set_read_timeout(Some(HANG_GUARD / 5)).unwrap();
             let _ = test.read(&mut [0]);
             0
         }
@@ -1706,7 +1705,8 @@ fn still_step_with(
     let mut its = None;
     let mut let_go = || {
         its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
-        if until.is_some_and(|u| std::fs::read_to_string(&log).unwrap().contains(u)) {
+        let said = std::fs::read_to_string(&log).unwrap();
+        if until.is_some_and(|u| said.contains(u)) {
             // Its end of the line is closed: the read in the program is over.
             its = None;
         }
