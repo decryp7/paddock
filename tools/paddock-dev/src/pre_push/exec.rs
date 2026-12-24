@@ -1963,7 +1963,14 @@ mod tests {
                 heavy: false,
                 ..gate("tests crates", "")
             };
-            let done = ex.run(&g, Limits { stall: Duration::from_secs(60) }).expect("the row ran");
+            let done = ex
+                .run(
+                    &g,
+                    Limits {
+                        stall: Duration::from_secs(60),
+                    },
+                )
+                .expect("the row ran");
             assert!(done.success, "{}", done.how);
             let timing = done.timing.expect("the row is timed");
             assert!(timing.queued >= 1.0, "it waited a second for room: {timing:?}");

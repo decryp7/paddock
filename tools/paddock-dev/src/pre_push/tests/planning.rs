@@ -916,15 +916,16 @@ fn a_push_plans_the_secret_search_and_c99() {
             .unwrap_or_else(|| panic!("no {id} row: {:?}", ids(planned)))
             .clone()
     };
-    let skipped = |planned: &[Planned], id: &str| {
-        planned.iter().any(|p| matches!(p, Planned::Skip { id: got, .. } if got == id))
-    };
+    let skipped = |planned: &[Planned], id: &str| planned.iter().any(|p| matches!(p, Planned::Skip { id: got, .. } if got == id));
     let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
     assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
     let keychain = row(&planned, "keychain");
     assert_eq!(keychain.program, "node");
     assert_eq!(keychain.args.last().map(String::as_str), Some("C99"), "{:?}", keychain.args);
-    assert!(crate::gate_rows::is_static_first("secrets"), "a value found stops the push before any build");
+    assert!(
+        crate::gate_rows::is_static_first("secrets"),
+        "a value found stops the push before any build"
+    );
     // Two pushed ranges, two searches.
     let two = Change {
         ranges: vec!["a..b".into(), "c..d".into()],

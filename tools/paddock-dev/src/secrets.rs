@@ -13,7 +13,16 @@ use std::path::{Path, PathBuf};
 /// The action that names the version and the settings.
 pub const ACTION: &str = ".gitea/actions/gitleaks/action.yml";
 /// The options of each search, as the action has them.
-pub const OPTIONS: &[&str] = &["--config", ".gitleaks.toml", "--redact=100", "--no-banner", "--exit-code", "1", "-f", "json"];
+pub const OPTIONS: &[&str] = &[
+    "--config",
+    ".gitleaks.toml",
+    "--redact=100",
+    "--no-banner",
+    "--exit-code",
+    "1",
+    "-f",
+    "json",
+];
 
 /// One finding: where, and by which rule. The value is never read (`--redact=100`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +102,11 @@ pub fn search(root: &Path, range: &str, env: &HashMap<String, String>) -> Result
     let ran = ToolCall::new(tool)
         .args(["git", "."])
         .args(OPTIONS.iter().copied())
-        .args(["-r".to_string(), report.to_string_lossy().into_owned(), format!("--log-opts={range}")])
+        .args([
+            "-r".to_string(),
+            report.to_string_lossy().into_owned(),
+            format!("--log-opts={range}"),
+        ])
         .cwd(root)
         .run(env, &mut log);
     judge(&ran, std::fs::read_to_string(&report).ok().as_deref())
@@ -175,7 +188,17 @@ mod tests {
         let commit = |file: &str, text: &str| {
             std::fs::write(root.join(file), text).unwrap();
             git(&["add", "-A"]);
-            git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--no-verify", "-m", file]);
+            git(&[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--no-verify",
+                "-m",
+                file,
+            ]);
             git(&["rev-parse", "HEAD"])
         };
         std::fs::create_dir_all(root.join(ACTION).parent().unwrap()).unwrap();
@@ -212,7 +235,10 @@ mod tests {
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let env = HashMap::from([
             ("PATH".to_string(), format!("{}:/bin:/usr/bin", d.path().display())),
-            (crate::places::DEV_TARGETS_ENV.to_string(), d.path().join("dt").display().to_string()),
+            (
+                crate::places::DEV_TARGETS_ENV.to_string(),
+                d.path().join("dt").display().to_string(),
+            ),
         ]);
         let look = |version: &str| program(d.path(), version, &env, &mut Vec::new());
         assert_eq!(look("8.0.0"), Ok("gitleaks".to_string()), "the control: that version is taken");

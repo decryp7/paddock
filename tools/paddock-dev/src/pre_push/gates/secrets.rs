@@ -15,7 +15,8 @@ pub(super) fn secrets(change: &Change, facts: &Facts) -> Vec<Planned> {
     let one = change.ranges.len() == 1;
     let row = |range: &String| {
         let id = if one { "secrets".to_string() } else { format!("secrets {range}") };
-        let next = "a real secret: do not push, tell the owner; a test value: build it from parts and make the commit again on a new branch";
+        let next =
+            "a real secret: do not push, tell the owner; a test value: build it from parts and make the commit again on a new branch";
         dev_run(
             facts,
             Gate {
@@ -38,7 +39,15 @@ pub(super) fn keychain(plan: &Value, facts: &Facts) -> Planned {
         };
     }
     super::conformance::conformance_not_ready(id, facts).unwrap_or_else(|| {
-        let line = ["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--root", ".", "--only", "C99"];
+        let line = [
+            "conformance/bin/paddock-conformance.mjs",
+            "--app",
+            "paddock",
+            "--root",
+            ".",
+            "--only",
+            "C99",
+        ];
         let next = "fix the finding of C99 it printed (ADR 0057, section 3)";
         Planned::Run(Gate {
             env: vec![("RUSTC_WRAPPER".into(), String::new())],
