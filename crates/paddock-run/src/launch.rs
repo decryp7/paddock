@@ -324,9 +324,6 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
                 left.push(*id);
             }
         }
-        // A helper program of the register is never ours to end, and it is not what this step left: a step that failed beside a shared
-        // compile server leaves the server running and does not say it was ended.
-        left = paddock_proc::helper::without_helpers(left);
         names = names_of(&left, well);
         if well {
             child.let_go();
