@@ -543,8 +543,7 @@ pub struct FailedStart {
 }
 
 /// How many of them a thread keeps until they are taken.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const FAILED_STARTS: usize = 64;
+pub const FAILED_STARTS: usize = 64;
 
 thread_local! {
     static FAILED: std::cell::RefCell<Vec<FailedStart>> = const { std::cell::RefCell::new(Vec::new()) };

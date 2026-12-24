@@ -20,6 +20,7 @@ use crate::ci_runs::{
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use crate::looked::Looked;
+use paddock_cli::outcome::Measured;
 use paddock_run::capture::logs_of;
 use paddock_run::timefmt::{rfc3339_micros, stamp_text};
 use serde_json::{Value, json};
@@ -313,7 +314,8 @@ pub fn warnings_of(c: &mut Client<'_>, run: u64, wanted: &[String], helpers: &[S
     let mut compiled = BTreeMap::new();
     if !without.is_empty() {
         for (j, p) in without.iter().zip(records(c, run, &without)?) {
-            if let Some(ms) = p.ok().and_then(|p| p.compile_ms()) {
+            // A job that is not here is named by the summary as not measured.
+            if let Ok(Measured::Value(ms)) = p.map(|p| p.compile_ms()) {
                 compiled.insert(j.name.clone(), ms);
             }
         }

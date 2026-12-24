@@ -4,6 +4,7 @@
 
 use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
+use paddock_cli::outcome::Measured;
 use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -163,7 +164,7 @@ pub struct Again {
     /// The jobs that did it, one that did it several times with how often.
     pub jobs: Vec<String>,
     /// What all but the longest took; `None` for a result a tool made, whose time it does not tell.
-    pub ms: Option<u64>,
+    pub ms: Option<Measured<u64>>,
 }
 
 /// The work that was done more than once in one run with the same input, the most expensive first.
@@ -184,12 +185,11 @@ pub fn again(jobs: &[(&str, &JobPrograms)]) -> Vec<Again> {
     for ((kind, _), all) in of.into_iter().filter(|(_, all)| all.len() > 1) {
         let names = all.iter().map(|(job, _)| (*job).to_string());
         if kind == WHOLE_STEP {
-            let took = |s: &StepView| s.end.as_ref().map_or(0, |e| e.duration_ms);
-            let took: Vec<u64> = all.iter().map(|(_, s)| took(s)).collect();
+            let took = Measured::all(all.iter().map(|(_, s)| s.took()));
             steps.push(Again {
                 what: all[0].1.title.clone(),
                 jobs: counted(names),
-                ms: Some(took.iter().sum::<u64>() - took.iter().max().unwrap_or(&0)),
+                ms: Some(took.map(|t| t.iter().sum::<u64>() - t.iter().max().unwrap_or(&0))),
             });
         } else {
             let (n, jobs) = results.entry(kind).or_default();
@@ -197,7 +197,12 @@ pub fn again(jobs: &[(&str, &JobPrograms)]) -> Vec<Again> {
             jobs.extend(names);
         }
     }
-    steps.sort_by(|a, b| b.ms.cmp(&a.ms).then_with(|| a.what.cmp(&b.what)));
+    // The most expensive first; one whose cost is not measured may be that.
+    let order = |a: &Again| match &a.ms {
+        Some(Measured::Value(ms)) => *ms,
+        _ => u64::MAX,
+    };
+    steps.sort_by(|a, b| order(b).cmp(&order(a)).then_with(|| a.what.cmp(&b.what)));
     steps.extend(results.into_iter().map(|(kind, (n, mut jobs))| {
         jobs.sort();
         jobs.dedup();
@@ -227,7 +232,9 @@ pub fn again_lines(all: &[Again], looked: &Looked) -> Vec<String> {
     }
     let mut out = vec![format!("Done more than once with the same input, in {}:", looked.those())];
     for a in all.iter().take(MOST) {
-        let cost = a.ms.map_or_else(String::new, |ms| format!("; again: {}", time(ms)));
+        let cost =
+            a.ms.as_ref()
+                .map_or_else(String::new, |ms| format!("; again: {}", ms.text(|ms| time(*ms))));
         out.push(format!("  {}, in {}{cost}", a.what, a.jobs.join(", ")));
     }
     if all.len() > MOST {
@@ -239,7 +246,14 @@ pub fn again_lines(all: &[Again], looked: &Looked) -> Vec<String> {
 /// The same for a program.
 pub fn json(all: &[Again]) -> Value {
     all.iter()
-        .map(|a| json!({"what": a.what, "jobs": a.jobs, "againMs": a.ms}))
+        .map(|a| {
+            let (ms, why) = match &a.ms {
+                Some(Measured::Value(ms)) => (Some(*ms), None),
+                Some(Measured::Not(why)) => (None, Some(why.as_str())),
+                None => (None, None),
+            };
+            json!({"what": a.what, "jobs": a.jobs, "againMs": ms, "notMeasured": why})
+        })
         .collect()
 }
 
@@ -251,17 +265,11 @@ mod tests {
     use std::time::Duration;
 
     fn step(title: &str, key: &str) -> StepView {
-        StepView {
-            title: title.into(),
-            work: "compile".into(),
-            at: 0,
-            end: None,
-            groups: Vec::new(),
-            facts: vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
-            gap: None,
-            dropped: 0,
-            machine: None,
-        }
+        StepView::empty(
+            title,
+            "compile",
+            vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
+        )
     }
 
     fn job(steps: Vec<StepView>) -> JobPrograms {
@@ -289,7 +297,7 @@ mod tests {
             again_lines(&found, &records(2)),
             [
                 "Done more than once with the same input, in the 2 job records that were read:",
-                "  Build, in one, two; again: 0.0s"
+                "  Build, in one, two; again: not measured: the end of Build is not in the record"
             ]
         );
         let other = job(vec![step("Build", "ab")]);

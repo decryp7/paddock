@@ -1699,3 +1699,24 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
     assert_eq!(lines, tree::MISSES_SAID as usize, "{text}");
     assert_eq!(tree.misses_left_out(), 1);
 }
+
+/// "No read failed" is said only where it is known: a system that keeps no failed reads, or a full list, knows nothing.
+#[test]
+fn the_line_of_a_miss_says_what_is_known_of_the_read_of_its_start() {
+    let failed = |pid| FailedStart {
+        pid,
+        errno: 3,
+        len: 0,
+    };
+    let full: Vec<FailedStart> = (0..paddock_proc::FAILED_STARTS as u32)
+        .map(failed)
+        .collect();
+    assert_eq!(start_read(&[], 7, true), "no read of its start failed");
+    assert_eq!(
+        start_read(&[failed(7)], 7, true),
+        "the read of its start failed with error 3 and length 0"
+    );
+    for unknown in [start_read(&full, 1000, true), start_read(&[], 7, false)] {
+        assert_eq!(unknown, "whether the read of its start failed is not known");
+    }
+}
