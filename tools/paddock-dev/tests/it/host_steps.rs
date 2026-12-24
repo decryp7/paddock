@@ -595,7 +595,10 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
         },
         &node_caches("Linux", "ui", vec![]),
     );
-    assert!(seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/node-caches/npm"), "{seen:?}");
+    assert!(
+        seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/node-caches/npm"),
+        "{seen:?}"
+    );
     assert!(
         seen.tree
             .contains(&"l ws/ui/.angular/cache -> <ROOT>/job-temp/node-caches/angular".to_string()),

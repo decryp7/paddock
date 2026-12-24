@@ -895,9 +895,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         let found = problems(&parse(&text.replacen(&from, &to, 1)), &shared).problems;
         assert!(found.iter().any(|p| p.contains(want)), "{file}: want {want:?}, found {found:?}");
     }
-    for (action, from, to, want) in [
-        ("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step"),
-    ] {
+    for (action, from, to, want) in [("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step")] {
         let text = std::fs::read_to_string(root().join(format!(".gitea/actions/{action}/action.yml"))).unwrap();
         assert!(text.contains(from), "{action} no longer has {from:?}");
         let mut changed = Shared::of_the_tree();
