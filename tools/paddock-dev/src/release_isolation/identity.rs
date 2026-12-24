@@ -44,8 +44,13 @@ pub fn identity_of(path: &Path) -> io::Result<Identity> {
         Ok(d) => i128::try_from(d.as_nanos()).unwrap_or(i128::MAX),
         Err(e) => -i128::try_from(e.duration().as_nanos()).unwrap_or(i128::MAX),
     };
-    let (dev, ino) = imp::device_and_inode(path, &meta)?;
+    let (dev, ino) = imp::device_and_inode(path, &meta, true)?;
     Ok(Identity { dev, ino, birth_ns })
+}
+
+/// Which object stands at `path` itself: a link is not followed.
+pub fn object_of(path: &Path) -> io::Result<(u64, u128)> {
+    imp::device_and_inode(path, &std::fs::symlink_metadata(path)?, false)
 }
 
 #[cfg(unix)]
@@ -54,7 +59,7 @@ mod imp {
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
-    pub fn device_and_inode(_path: &Path, m: &std::fs::Metadata) -> io::Result<(u64, u128)> {
+    pub fn device_and_inode(_path: &Path, m: &std::fs::Metadata, _follow: bool) -> io::Result<(u64, u128)> {
         Ok((m.dev(), u128::from(m.ino())))
     }
 }
@@ -66,18 +71,19 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
     };
 
     const ERROR_INVALID_PARAMETER: i32 = 87;
 
     #[allow(unsafe_code)] // two Win32 calls on a handle this function opened itself
-    pub fn device_and_inode(path: &Path, _m: &std::fs::Metadata) -> io::Result<(u64, u128)> {
+    pub fn device_and_inode(path: &Path, _m: &std::fs::Metadata, follow: bool) -> io::Result<(u64, u128)> {
         // A folder is opened only with backup semantics.
+        let link = if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
         let file = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | link)
             .open(path)?;
         // SAFETY: plain data written by the call below.
         let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };

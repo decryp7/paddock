@@ -927,6 +927,77 @@ fn a_subject_with_nothing_wrong_goes() {
     }
 }
 
+/// What was looked at is what goes: another folder, or a link, that stands in its place by then is kept, and so is everything behind
+/// the link. A name was taken for the folder.
+#[test]
+fn what_is_put_in_the_folders_place_while_it_is_looked_at_stays() {
+    let mut wrong = Vec::new();
+    for class in [
+        "recorded",
+        "test-tmp",
+        "scratch",
+        "orphan",
+        "keyed",
+        "build-output",
+        "recorded-worktree",
+        "worktree",
+    ] {
+        for (what, link) in [("another folder", false), ("a link", true)] {
+            if link && cfg!(windows) {
+                continue; // skip-ok: a link needs a right there that a test does not have; the other row runs
+            }
+            let mut s = subject(class);
+            let precious = |s: &Subject| s.fx.root.join("precious");
+            std::fs::create_dir_all(precious(&s).join("sub")).unwrap();
+            std::fs::write(precious(&s).join("sub/thesis.md"), "the only one\n").unwrap();
+            s.meanwhile = if link {
+                |s| {
+                    std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(s.fx.root.join("precious"), &s.path).unwrap();
+                }
+            } else {
+                |s| {
+                    std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
+                    std::fs::rename(s.fx.root.join("precious"), &s.path).unwrap();
+                }
+            };
+            let got = s.remove();
+            let there = if link { precious(&s) } else { s.path.clone() };
+            if !(got.as_ref().is_err_and(|e| e.contains("another folder or a link")) && there.join("sub/thesis.md").is_file()) {
+                wrong.push(format!(
+                    "{class}, {what}: {got:?}, there: {}",
+                    there.join("sub/thesis.md").is_file()
+                ));
+            }
+            if !s.fx.root.join("moved").exists() {
+                wrong.push(format!("{class}, {what}: the folder that was looked at is gone"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same while the delete runs: it goes on in the folder it holds, never through the name.
+#[cfg(unix)]
+#[test]
+fn a_link_put_there_while_the_delete_runs_is_not_followed() {
+    for class in ["recorded", "test-tmp", "orphan"] {
+        let mut s = subject(class);
+        let precious = s.fx.root.join("precious");
+        // The same names as in the folder that goes.
+        std::fs::create_dir_all(precious.join("a/b/c")).unwrap();
+        std::fs::write(precious.join("a/b/c/file"), "the only one\n").unwrap();
+        s.during = |s| {
+            std::fs::rename(&s.path, s.fx.root.join("moved")).unwrap();
+            std::os::unix::fs::symlink(s.fx.root.join("precious"), &s.path).unwrap();
+        };
+        let got = s.remove();
+        assert!(got.is_err() && precious.join("a/b/c/file").is_file(), "{class}: {got:?}");
+        assert!(std::fs::symlink_metadata(&s.path).unwrap().is_symlink(), "{class}: the link stays");
+    }
+}
+
 /// Review P2-5: the questions include a walk of the whole tree, which takes seconds; what is written meanwhile still counts.
 #[test]
 fn what_another_agent_writes_while_the_removal_looks_keeps_the_worktree() {

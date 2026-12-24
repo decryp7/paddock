@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str)] = &[
     ("tools/paddock-dev/src/safe_remove.rs", "the shared check itself"),
     (
+        "tools/paddock-dev/src/safe_remove/held.rs",
+        "the shared check itself: the open folder it deletes through (the Windows half goes by path)",
+    ),
+    (
         "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
         "a job's own temp and socket folders, not a dev-targets root",
     ),
