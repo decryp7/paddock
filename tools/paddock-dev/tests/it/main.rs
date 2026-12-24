@@ -1,5 +1,5 @@
 //! paddock-dev's integration tests, one binary (C37): the command line, the planner against its recorded answers, the
-//! `inputs.txt` list, the slot commands with the real binary, the CI kit's job-isolation.sh over it and the `./dev` wrapper.
+//! `inputs.txt` list, the slot commands with the real binary, the CI kit's `ci isolation` over it and the `./dev` wrapper.
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod append_merge;
 mod audit_npm;
@@ -82,6 +82,7 @@ mod gate_rows_in_ci;
 mod gates_planner;
 mod generators;
 mod golden;
+mod golden_machine_values;
 mod host_steps;
 mod host_steps_golden;
 mod hostile;

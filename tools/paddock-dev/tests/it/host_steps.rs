@@ -198,6 +198,12 @@ fn tree(fx: &Fx) -> Vec<String> {
             if e.file_name() == ".paddock-owner.toml" {
                 continue;
             }
+            // The fixture's own repository (the origin the kept clone fetches from) is made by `git clone --bare` of this machine's git: its
+            // config keys (`ignorecase`, `precomposeunicode`), hooks and object files are git's and the disk's, not what the step wrote.
+            // A recorded answer holds only what the step under test wrote (ER-62; review of 921ee20ce7, P1-8).
+            if rel == "origin.git" || rel.starts_with("origin.git/") {
+                continue;
+            }
             let t = e.file_type().unwrap();
             if t.is_symlink() {
                 let target = std::fs::read_link(&p)
@@ -630,7 +636,7 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
     );
 }
 
-/// A tag run (rule 78, ADR 0085 section 4): kit.sh picks the shell on a tag (`release_reason`), so both sides are held to the same
+/// A tag run (rule 78, ADR 0085 section 4): the deleted kit.sh picked the shell on a tag (`release_reason`), so both sides were held to the same
 /// fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
 fn tag_run(os: &'static str) -> Step {
     node_caches(
@@ -1517,6 +1523,8 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
     let mut keys: Vec<String> = q(&["config", "--local", "--list"])
         .lines()
         .map(|l| l.split('=').next().unwrap().to_string())
+        // Git writes these two on a case-insensitive or Unicode-decomposing disk only (macOS), never on Linux's: not the step's doing.
+        .filter(|k| !matches!(k.as_str(), "core.ignorecase" | "core.precomposeunicode"))
         .collect();
     keys.sort();
     vec![
