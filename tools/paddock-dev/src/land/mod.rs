@@ -1105,7 +1105,7 @@ fn front_line(changed: Result<bool, String>) -> Option<String> {
     match changed {
         Ok(false) => None,
         Ok(true) => Some(
-            "`run` has changed. If you have installed it in front of your tools, run `./dev run front install <folder>` again; until then the old one keeps working".into(),
+            "`run` has changed. If you have installed it in front of your tools, run `./dev run front install <folder>` again in a checkout of the new main: it copies the program of the checkout it runs in. Until then the old one keeps working".into(),
         ),
         Err(why) => Some(format!("::warning::whether `run` has changed is not known: {why}")),
     }

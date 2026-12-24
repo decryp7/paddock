@@ -85,8 +85,9 @@ program can know what it means, so give a script its secrets in variables.
 - **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
   its tool running there.
 - **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
-  record; `ps` shows it as the bare name of the tool. (On Windows it is a thread of the front, which gets up to 200 ms at the end.) When the
-  record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
+  record; `ps` shows it as the bare name of the tool. So a search by name (`pkill node`) finds it as well as the tool, and a search by the
+  words of the command (`pkill -f server.js`) finds the tool alone. (On Windows it is a thread of the front, which gets up to 200 ms at the
+  end.) When the record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
   `front::coverage` counts it for a view.
 - On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end, and the view counts it
   as one without its exit code, not as a missing one.
