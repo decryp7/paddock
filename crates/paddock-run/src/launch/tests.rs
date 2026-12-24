@@ -1113,6 +1113,7 @@ fn what_the_wait_for_room_could_not_do_is_in_the_record() {
     record.trace = Id::new("room").unwrap();
     let mut step = Step::new(me("facts"), "cc", title("build"), Work::Test);
     let mut room = Room::default();
+    // clock: data — how long the record says the wait was
     room.waited = Duration::from_secs(3);
     room.alone = Some("no shared folder".into());
     step.waited = Some(Box::leak(Box::new(room)));
