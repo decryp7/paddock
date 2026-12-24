@@ -68,6 +68,7 @@ mod contracts;
 mod coverage_gate;
 mod deny_flags;
 mod dev_bin;
+mod dev_kit_steps;
 mod dev_prebuild_job;
 mod dev_tool_publish;
 mod dev_tool_workflow;
