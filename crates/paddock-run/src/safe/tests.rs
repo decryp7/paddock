@@ -114,6 +114,26 @@ fn a_known_tool_keeps_its_arguments_and_no_secret() {
     // A program's text, and what another program gets.
     is(&["node", "-e", &format!("f('{v}')"), "x"], "node -e *** x");
     is(
+        &[
+            "node",
+            &format!("--import=data:text/javascript,f('{v}')"),
+            "x.js",
+        ],
+        "node --import=*** x.js",
+    );
+    is(&["node", "--import", v, "x.js"], "node --import *** x.js");
+    for tool in ["npx", "npm"] {
+        is(
+            &[tool, &format!("--call=f {v}")],
+            &format!("{tool} --call=***"),
+        );
+        is(
+            &[tool, "--call", &format!("f {v}")],
+            &format!("{tool} --call ***"),
+        );
+        is(&[tool, "-c", &format!("f {v}")], &format!("{tool} -c ***"));
+    }
+    is(
         &["cargo", "run", "-p", "x", "--", "--name", v],
         "cargo run -p x -- --name ***",
     );

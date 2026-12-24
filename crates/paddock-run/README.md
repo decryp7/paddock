@@ -77,7 +77,8 @@ and is never a speed limit. `--stall S` or `DEVKIT_RUN_STALL` sets it, 0 turns i
 `run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`
 by itself: put it first to use the front, take it off to stop. A typed command behaves as if the front were not there, and the front says
 nothing of its own. Where this machine records commands (`record = true` in its `config.toml`), a typed command is kept with its masked line,
-its time and its exit code, never its output; of git only the subcommand.
+its time and its exit code, never its output; of git only the subcommand. A bare word behind a script (`node app.js <word>`) is kept too: no
+program can know what it means, so give a script its secrets in variables.
 
 - **On macOS and Linux the front becomes the tool** (`exec`): the same process, so the terminal, signals, job control, an ignored signal
   (`nohup`) and the exit status are the tool's own. Stopping the front is stopping the tool.
