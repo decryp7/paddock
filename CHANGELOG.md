@@ -26,7 +26,7 @@ Conventional Commits; one semver tag for the whole repo.
 ### `./dev`: build folders that go with their worktree, and typed commands that nobody records
 
 - `./dev land` says when a landing changed `run`: the fronts that are installed are copies and keep working, and `./dev run front install <folder>` renews them.
-- `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), and how many since yesterday should be and are not.
+- `./dev runs watch` says which typed commands are on record on this machine, which are not (also when a script starts them), how many since yesterday should be and are not, and how many are there without their exit code (every one on Linux before 6.15). Where the front is switched off it says that none is, and why.
 - `./dev worktree build-dir <workspace> --windows-lint` prints the folder of the Windows lint (`cargo xwin clippy`), the one the push check uses.
 - A build folder that `./dev run -- cargo ...` names by hand gets an owner record when it has none, so it goes with its worktree. Only a folder directly in the dev-targets folder that is new or that cargo made.
 

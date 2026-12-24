@@ -9,7 +9,7 @@ use crate::clock::SystemClock;
 use crate::exit;
 use crate::front::judge;
 use crate::front::project;
-use crate::front::record::{Beside, Ended, Typed};
+use crate::front::record::{Beside, Ended, Gap, Typed};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
 use crate::log::Field;
@@ -68,13 +68,22 @@ fn explicit_dir(argv0: &OsStr) -> Option<PathBuf> {
     std::path::absolute(parent).ok()
 }
 
-fn off(get: &dyn Fn(&str) -> Option<String>) -> bool {
-    get("DEVKIT_FRONT").is_some_and(|v| {
+/// What turns the record of the front off for a command in `cwd`; the front asks it, and so does the view that names the gaps.
+pub(super) fn switched_off(
+    cwd: &Path,
+    get: &dyn Fn(&str) -> Option<String>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<&'static str> {
+    let off = get("DEVKIT_FRONT").is_some_and(|v| {
         matches!(
             v.to_ascii_lowercase().as_str(),
             "off" | "0" | "false" | "no"
         )
-    })
+    });
+    if off {
+        return Some("DEVKIT_FRONT is set to off");
+    }
+    project::opted_out(cwd, exists).then_some("a file .devkit-front-off is in this project")
 }
 
 /// What the run does about the shim itself.
@@ -86,8 +95,8 @@ enum Plan {
     Record,
 }
 
-fn plan(opted_out: bool, switched_off: bool, nested: bool, records: bool) -> Plan {
-    if switched_off || opted_out || nested || !records {
+fn plan(switched_off: bool, nested: bool, records: bool) -> Plan {
+    if switched_off || nested || !records {
         Plan::Straight
     } else {
         Plan::Record
@@ -133,8 +142,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     }
     let mut real = real_command(&real, argv0, args, &own);
     let plan = plan(
-        project::opted_out(&cwd, &|p| p.exists()),
-        off(&env_get),
+        switched_off(&cwd, &env_get, &|p| p.exists()).is_some(),
         part_of(&env_get).is_some(),
         records(tool) && boot::records(&env_get),
     );
@@ -224,7 +232,7 @@ fn record_of(
     args: Vec<String>,
     cwd: PathBuf,
     run_id: String,
-) -> impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static {
+) -> impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static {
     // The process that was typed: on Unix the tool's own.
     let me = ProcessId::of(std::process::id());
     move |ended| {
@@ -248,26 +256,32 @@ fn note(text: &'static str, fields: &[(&str, &str)]) {
 }
 
 /// Keeps in the troubleshooting log that a typed command is not on record, or not whole, so that a view can say so.
-fn missing(run_id: &str, why: &str) {
+fn missing(run_id: &str, gap: &Gap) {
     let h = session_of(run_id);
-    let why = Field::from(h.own(why));
-    h.log.warn(
-        NOT_RECORDED,
-        "a typed command is not on record",
-        &[("Error", why)],
-    );
+    let (source, text, why) = match gap {
+        Gap::Missing(why) => (NOT_RECORDED, "a typed command is not on record", why),
+        Gap::NoCode(why) => (
+            NO_CODE,
+            "a typed command is on record without its exit code",
+            why,
+        ),
+    };
+    h.log
+        .warn(source, text, &[("Error", Field::from(h.own(why)))]);
 }
 
 /// The source of the log lines about typed commands that are not on record.
 pub const NOT_RECORDED: &str = "run.front";
+/// The source of the log lines about typed commands whose record lacks the exit code: on Linux before 6.15 that is every one.
+pub const NO_CODE: &str = "run.front.code";
 
 /// Runs `real` in this process's place, with `record` beside it; `gap` is told when the record is not whole. Returns only when `real` did not
 /// start.
 #[cfg(unix)]
 fn recorded(
     real: Command,
-    record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
-    gap: impl FnOnce(&str) + Send + 'static,
+    record: impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static,
+    gap: impl FnOnce(&Gap) + Send + 'static,
 ) -> i32 {
     let begun = Instant::now();
     // Without a helper there is no record, and nobody to say so: the machine has no room for one more process.
@@ -287,8 +301,8 @@ fn recorded(
 #[cfg(not(unix))]
 fn recorded(
     real: Command,
-    record: impl FnOnce(&Receiver<Ended>) -> Result<(), String> + Send + 'static,
-    gap: impl FnOnce(&str) + Send + 'static,
+    record: impl FnOnce(&Receiver<Ended>) -> Result<(), Gap> + Send + 'static,
+    gap: impl FnOnce(&Gap) + Send + 'static,
 ) -> i32 {
     crate::front::record::quiet_panics();
     let beside = Beside::start(record);
@@ -325,18 +339,20 @@ mod tests {
 
     #[test]
     fn the_plan_passes_straight_through_when_off_opted_out_nested_or_without_records() {
-        assert_eq!(plan(false, false, false, true), Plan::Record);
-        assert_eq!(plan(true, false, false, true), Plan::Straight);
-        assert_eq!(plan(false, true, false, true), Plan::Straight);
-        assert_eq!(plan(false, false, true, true), Plan::Straight);
-        assert_eq!(plan(false, false, false, false), Plan::Straight);
+        assert_eq!(plan(false, false, true), Plan::Record);
+        assert_eq!(plan(true, false, true), Plan::Straight);
+        assert_eq!(plan(false, true, true), Plan::Straight);
+        assert_eq!(plan(false, false, false), Plan::Straight);
     }
 
     #[test]
     fn the_switch_reads_off_in_any_case() {
-        assert!(off(&|_| Some("OFF".into())));
-        assert!(!off(&|_| Some("on".into())));
-        assert!(!off(&|_| None));
+        let off = |value: Option<&str>| {
+            switched_off(Path::new("p"), &|_| value.map(String::from), &|_| false).is_some()
+        };
+        assert!(off(Some("OFF")));
+        assert!(!off(Some("on")));
+        assert!(!off(None));
     }
 
     #[test]

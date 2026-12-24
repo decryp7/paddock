@@ -88,7 +88,8 @@ program can know what it means, so give a script its secrets in variables.
   record; `ps` shows it as the bare name of the tool. (On Windows it is a thread of the front, which gets up to 200 ms at the end.) When the
   record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
   `front::coverage` counts it for a view.
-- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end.
+- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end, and the view counts it
+  as one without its exit code, not as a missing one.
 - Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
 - Where nothing is recorded, the tool runs with nothing beside it.
 - `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
