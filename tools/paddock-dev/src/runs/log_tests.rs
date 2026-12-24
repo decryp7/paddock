@@ -491,7 +491,7 @@ fn all_lines_stand_in_the_order_of_time_with_the_landings_steps_between_them() {
         &step_span(),
     );
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
-    std::fs::write(own, "{\"Event\":\"command\",\"Command\":\"cargo test\",\"Folder\":\"/w/it's\"}\n").unwrap();
+    std::fs::write(own, "{\"Event\":\"command\",\"Command\":\"cargo test\",\"Again\":\"cargo test\",\"Folder\":\"/w/it's\"}\n").unwrap();
     let around = Landing {
         events: &events,
         runs: runs.path(),

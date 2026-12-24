@@ -104,12 +104,17 @@ fn is_local(file: &Path) -> bool {
     file.file_name().is_some_and(|n| n.to_string_lossy().starts_with("local-"))
 }
 
-/// The line that does the command of the log at `log` again: its folder and its command, with what is secret taken out. `None` when it was not
-/// recorded.
+/// The line that does the command of the log at `log` again, in its folder; or, in words that no shell would run by mistake, why there is
+/// none. `None` when it was not recorded.
 pub fn again(log: &Path) -> Option<String> {
     let file = files_of(log).find(|f| is_local(f))?;
     let facts = read_local(&std::fs::read_to_string(file).ok()?);
-    Some(format!("(cd '{}' && {})", facts.folder?.replace('\'', r"'\''"), facts.command?))
+    let folder = facts.folder?.replace('\'', r"'\''");
+    Some(match facts.again {
+        Some(Ok(line)) => format!("(cd '{folder}' && {line})"),
+        Some(Err(why)) => format!("no line to repeat it: {why}"),
+        None => "no line to repeat it: not measured, the record does not hold one".to_string(),
+    })
 }
 
 /// A running command from its files, and its process.

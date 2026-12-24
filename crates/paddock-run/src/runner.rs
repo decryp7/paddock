@@ -615,7 +615,10 @@ fn record(h: &Session, args: &Argv, log: &RunLog) -> Option<Record> {
         // Every name may stand here: the record stays on this machine.
         listed: Arc::new(|_| true),
         key: None,
-        local: Some(h.cfg.secrets.command(args).cut(LOCAL_CMD)),
+        local: Some(crate::launch::LocalCommand {
+            shown: h.cfg.secrets.command(args).cut(LOCAL_CMD),
+            repeat: h.cfg.secrets.repeat(args, LOCAL_CMD),
+        }),
         about: About::of(
             crate::boot::env_get,
             h.cfg.session_var.as_deref(),

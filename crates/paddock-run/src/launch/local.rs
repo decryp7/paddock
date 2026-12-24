@@ -3,7 +3,7 @@
 //! CI and everything that goes to a server get no such file: [`super::Record::local`] is `None` there.
 
 use crate::programs::{Id, Span, file_of};
-use crate::safe::Safe;
+use crate::safe::{Repeat, Safe};
 use crate::timefmt::rfc3339_micros;
 use paddock_proc::ProcessId;
 use serde_json::{Value, json};
@@ -37,9 +37,18 @@ type Table = HashMap<(u32, u64), (String, u64, u64)>;
 /// Program names, each with its amount.
 type Named<T> = Vec<(String, T)>;
 
+/// The command of a local file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalCommand {
+    /// The command line as it is shown.
+    pub shown: Safe,
+    /// The line that does it again, or why there is none.
+    pub repeat: Repeat,
+}
+
 impl Local {
     /// Makes the file and writes the command into it; `None` when it cannot.
-    pub fn start(path: &Path, command: &Safe, folder: &Path, at: u64) -> Option<Local> {
+    pub fn start(path: &Path, command: &LocalCommand, folder: &Path, at: u64) -> Option<Local> {
         let mut new = File::options();
         let mut local = Local {
             file: new.write(true).create_new(true).open(path).ok()?,
@@ -47,7 +56,12 @@ impl Local {
             before: Table::new(),
             at: Instant::now(),
         };
-        local.line(at, json!({"Event": "command", "Command": command.as_str(), "Folder": folder.to_string_lossy()}));
+        let mut line = json!({"Event": "command", "Command": command.shown.as_str(), "Folder": folder.to_string_lossy()});
+        match &command.repeat {
+            Repeat::Line(again) => line["Again"] = json!(again.as_str()),
+            other => line["NoAgain"] = json!(other.why_not()),
+        }
+        local.line(at, line);
         local.before = local.table();
         Some(local)
     }
@@ -139,7 +153,9 @@ fn busiest(
 pub struct LocalFacts {
     /// The command, masked.
     pub command: Option<String>,
-    /// The folder it ran in: with the command it repeats the step.
+    /// The line that does it again, or why there is none; `None` when the file does not say.
+    pub again: Option<Result<String, String>>,
+    /// The folder it ran in.
     pub folder: Option<String>,
     /// The programs that used the most cores.
     pub cores: Vec<(String, f64)>,
@@ -164,6 +180,11 @@ pub fn read_local(text: &str) -> LocalFacts {
             Some("command") => {
                 out.command = line["Command"].as_str().map(String::from);
                 out.folder = line["Folder"].as_str().map(String::from);
+                let why = || line["NoAgain"].as_str().map(|w| Err(w.to_string()));
+                out.again = line["Again"]
+                    .as_str()
+                    .map(|a| Ok(a.to_string()))
+                    .or_else(why);
             }
             Some("busiest") => {
                 out.cores = pairs("Cores")
@@ -223,8 +244,16 @@ mod tests {
     fn the_file_reads_back_and_a_half_line_is_passed_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local-1-1-1.clef");
-        let mut local =
-            Local::start(&path, &"cargo test --token ***".into(), dir.path(), 5).unwrap();
+        let mut local = Local::start(
+            &path,
+            &LocalCommand {
+                shown: "cargo test --token ***".into(),
+                repeat: Repeat::Masked,
+            },
+            dir.path(),
+            5,
+        )
+        .unwrap();
         assert!(
             !local.before.is_empty(),
             "this machine's processes can be listed"
@@ -243,7 +272,16 @@ mod tests {
         assert_eq!(read.folder.as_deref(), dir.path().to_str());
         assert!(!read.bytes.is_empty() && read.bytes.len() <= MOST);
         assert!(
-            Local::start(&path, &"x".into(), dir.path(), 5).is_none(),
+            Local::start(
+                &path,
+                &LocalCommand {
+                    shown: "x".into(),
+                    repeat: Repeat::Cut
+                },
+                dir.path(),
+                5
+            )
+            .is_none(),
             "never into a file that is there"
         );
     }

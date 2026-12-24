@@ -41,7 +41,7 @@ use crate::programs::{
 };
 use crate::safe::Safe;
 use local::Local;
-pub use local::{LocalFacts, local_file_of, read_local};
+pub use local::{LocalCommand, LocalFacts, local_file_of, read_local};
 use machine::Machine;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
@@ -148,8 +148,8 @@ pub struct Record {
     pub listed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// The key of the step's result.
     pub key: Option<KeyOf>,
-    /// The command line, masked, for the file that stays on this machine ([`local_file_of`]). `None` in CI, and for every record that is sent.
-    pub local: Option<Safe>,
+    /// The command, masked, for the file that stays on this machine ([`local_file_of`]). `None` in CI, and for every record that is sent.
+    pub local: Option<LocalCommand>,
     /// What the caller says of the run. The machine is added here.
     pub about: About,
     /// Asked once, after the command has ended well: the files it made.

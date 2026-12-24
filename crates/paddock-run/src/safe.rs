@@ -220,14 +220,71 @@ fn tool(program: &str) -> Option<&'static Tool> {
 
 const HIDDEN: &str = "***";
 
+/// Whether a command can be typed again from what is kept of it, and the line when it can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repeat {
+    /// The words, each quoted for a POSIX shell: the line runs as it stands.
+    Line(Safe),
+    /// Longer than the record keeps: the start of a command looks like a whole one.
+    Cut,
+    /// A value was hidden: the line would run something else.
+    Masked,
+}
+
+impl Repeat {
+    /// Why there is no line, in words; `None` with a line.
+    pub fn why_not(&self) -> Option<&'static str> {
+        match self {
+            Repeat::Line(_) => None,
+            Repeat::Cut => Some("the command is longer than the record keeps"),
+            Repeat::Masked => Some("a value of the command is hidden"),
+        }
+    }
+}
+
+/// `word` as one word of a POSIX shell.
+fn quoted(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
 impl Secrets {
-    /// The form of a command that may be kept and printed, on one line.
-    pub fn command(&self, args: &Argv) -> Safe {
+    /// The words of a command as they may be kept and printed.
+    fn words(&self, args: &Argv) -> Vec<String> {
         // Each word first: a value may stand inside one.
         let words: Vec<String> = args.raw().iter().map(|a| self.hide(a)).collect();
         let mut out = Vec::with_capacity(words.len());
         command(&words, &mut out);
-        Safe(oneline(&out.join(" ")))
+        out
+    }
+
+    /// The form of a command that may be kept and printed, on one line.
+    pub fn command(&self, args: &Argv) -> Safe {
+        Safe(oneline(&self.words(args).join(" ")))
+    }
+
+    /// The line that does `args` again, of at most `most` characters.
+    pub fn repeat(&self, args: &Argv, most: usize) -> Repeat {
+        let words = self.words(args);
+        if words.iter().any(|w| w.contains(HIDDEN)) {
+            return Repeat::Masked;
+        }
+        let line = words
+            .iter()
+            .map(|w| quoted(w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.chars().count() > most {
+            return Repeat::Cut;
+        }
+        Repeat::Line(Safe(line))
     }
 
     /// The name of a command in a file's name: its program, and its subcommand when that is known.
@@ -550,3 +607,66 @@ fn line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Argv {
+        Argv::new(args.iter().map(|w| w.to_string()))
+    }
+
+    /// The command of a record on this machine that did not run as printed: a filter with brackets, a bar and a dollar.
+    const AUDITS: [&str; 9] = [
+        "cargo",
+        "nextest",
+        "run",
+        "--profile",
+        "member-audits",
+        "--locked",
+        "--no-tests=fail",
+        "-E",
+        "not (test(/(^|::)graph_[^:]*$/) | test(/(^|::)tree_[^:]*$/))",
+    ];
+
+    #[cfg(unix)]
+    #[test]
+    fn the_line_that_repeats_a_command_gives_the_shell_its_very_words() {
+        let mut all = AUDITS.to_vec();
+        all.extend(["it's", "a;b&c>d", ""]);
+        let Repeat::Line(line) = Secrets::default().repeat(&words(&all), 1000) else {
+            panic!("it is whole and hides nothing")
+        };
+        let out = paddock_proc::command("sh")
+            .args(["-c", &format!("printf '%s\\n' {line}")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{line}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            all,
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_cut_or_masked_command_has_no_line() {
+        let secrets = Secrets::of([(
+            "NAS_PASSWORD".to_string(),
+            ["quiet", "Harbour", "73"].concat(),
+        )]);
+        let long = "x".repeat(2000);
+        assert_eq!(
+            secrets.repeat(&words(&["cargo", "test", &long]), 1000),
+            Repeat::Cut
+        );
+        let value = ["quiet", "Harbour", "73"].concat();
+        assert_eq!(
+            secrets.repeat(&words(&["sh", "-c", &value]), 1000),
+            Repeat::Masked
+        );
+        assert!(Repeat::Cut.why_not().is_some() && Repeat::Masked.why_not().is_some());
+    }
+}

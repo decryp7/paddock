@@ -9,6 +9,7 @@ use paddock_run::launch::{self, By, LocalFacts, Record, Step};
 use paddock_run::mask::Secrets;
 use paddock_run::programs::About;
 use paddock_run::programs::{Id, Title, Work};
+use paddock_run::safe::Repeat;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +52,10 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
         key: None,
         about: About::default(),
         made: None,
-        local: Some("cargo test --token ***".into()),
+        local: Some(launch::LocalCommand {
+            shown: "cargo test --token ***".into(),
+            repeat: Repeat::Masked,
+        }),
     };
     // It reads until the other end of its input is closed.
     let (input, open) = std::io::pipe().unwrap();
@@ -72,7 +76,11 @@ fn a_command_is_shown_while_it_runs_and_not_after() {
     let l = &found[0];
     assert_eq!((l.agent.as_str(), l.run.as_str(), l.start), ("pre-push-5", "land-1", START));
     assert_eq!(l.facts.command.as_deref(), Some("cargo test --token ***"));
-    assert!(super::watch::again(log.path()).unwrap().ends_with("' && cargo test --token ***)"));
+    // With a value hidden there is nothing to type again, and it is said so.
+    assert_eq!(
+        super::watch::again(log.path()).as_deref(),
+        Some("no line to repeat it: a value of the command is hidden")
+    );
     assert_eq!(
         l.said.as_ref().map(|s| s.1.as_str()),
         Some("building"),
@@ -177,6 +185,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         agent: "pre-push-5".into(),
         start: START,
         facts: LocalFacts {
+            again: None,
             command: Some("cargo nextest run".into()),
             folder: Some("/w".into()),
             cores: vec![("browser".into(), 1.3)],
