@@ -325,6 +325,8 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
     let waited = |name: &str, kind: &str, id: &str| {
         let mut c = job.step(true, &["--name", name, "--kind", kind, "--", "git", "--version"]);
         c.env("DEVKIT_RUN_WAIT_MEMORY_GB", "4096").env("DEVKIT_RUN_WAIT_MAX", "1");
+        // Only memory says whether it is full: the processors of the machine that runs this test do not.
+        c.env("DEVKIT_RUN_WAIT_IDLE", "0");
         c.env("GITHUB_REF", "refs/heads/ci/x").env("PADDOCK_DISPATCH_ID", id);
         c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
         c.env_remove("DEVKIT_RUN_ROOM");
@@ -375,6 +377,7 @@ fn the_first_step_of_a_job_waits_for_room_and_no_other_one() {
     let held = r#"n=0; while [ $n -lt 40 ]; do n=$((n+1)); sleep 0.05; done"#;
     let mut c = job.step(true, &["--name", "G", "--kind", "test", "--", "bash", "-c", held]);
     c.env("DEVKIT_RUN_DIR", job.dir.path().join("shared"));
+    c.env("DEVKIT_RUN_WAIT_IDLE", "0").env("DEVKIT_RUN_WAIT_MEMORY_GB", "0");
     assert!(c.output().unwrap().status.success());
     assert!(memory.highest("Quick checks / G").is_some_and(|bytes| bytes > 0));
 }
