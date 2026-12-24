@@ -4,7 +4,7 @@
 
 use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
-use paddock_run::programs::{Answer, Fact, Key, ReuseAnswer};
+use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -38,11 +38,18 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 };
                 *answers.entry(answer).or_default() += 1;
             }
-            Fact::Output(m) => {
-                let bytes = m.bytes.map_or_else(|_| "size not measured".into(), size);
-                let sha = m.sha256.as_ref().map_or("not measured", Key::as_str);
-                out.push(format!("made {}, {bytes}, sha256 {sha}", m.file.as_str()));
+            Fact::Output(Made::File { file, bytes, sha256 }) => {
+                let bytes = bytes.map_or_else(|_| "size not measured".into(), size);
+                let sha = sha256.as_ref().map_or("not measured", Key::as_str);
+                out.push(format!("made {}, {bytes}, sha256 {sha}", file.as_str()));
             }
+            Fact::Output(Made::Missed { asked, why }) => out.push(match why {
+                Missing::NotThere => format!("made: asked for {}, not there", asked.as_str()),
+                Missing::NameRefused => format!(
+                    "made: a file of {} is not measured: its name cannot stand in a record",
+                    asked.as_str()
+                ),
+            }),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),

@@ -1066,7 +1066,7 @@ fn a_steps_end_is_written_before_what_it_made() {
     );
     record.trace = Id::new("made").unwrap();
     record.made = Some(Box::new(|_| {
-        vec![Made {
+        vec![Made::File {
             file: FileName::new("part.bin").unwrap(),
             bytes: Err(Unread::Failed),
             sha256: Err(Unread::Failed),

@@ -479,6 +479,13 @@ text! {
         && t.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | ' ' | '(' | ')'))
 }
 
+text! {
+    /// A pattern of files as a workflow asks for it: relative to the step's checkout, so no drive, address or leading `/`.
+    Asked, 200, |t| !t.starts_with(['/', ' ']) && !t.ends_with(' ')
+        && t.chars().all(|c| c.is_ascii_alphanumeric()
+            || matches!(c, '.' | '_' | '-' | '+' | '/' | '*' | '?' | '{' | '}' | '[' | ']' | '(' | ')' | ',' | ' '))
+}
+
 /// Whether a word may stand in a [`Title`]. A dot or a colon only ends a word (`172.16.1.1`, `host.net` and `http://` do not pass), and a
 /// slash stands only between digits (`2/3`). `?` stands for a word that was refused.
 fn title_word(word: &str) -> bool {
@@ -891,15 +898,35 @@ pub enum Fact {
     Output(Made),
 }
 
-/// A file the step made for others: an installer, a package.
+/// A file the step made for others (an installer, a package), or one it was asked for and that the record cannot hold (ER-33).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Made {
-    /// Its name.
-    pub file: FileName,
-    /// Its size; `Err` when it was not measured, in time or at all.
-    pub bytes: Reading<u64>,
-    /// The SHA-256 of its content, likewise.
-    pub sha256: Reading<Key>,
+pub enum Made {
+    /// A file.
+    File {
+        /// Its name.
+        file: FileName,
+        /// Its size; `Err` when it was not measured, in time or at all.
+        bytes: Reading<u64>,
+        /// The SHA-256 of its content, likewise.
+        sha256: Reading<Key>,
+    },
+    /// None for a pattern that was asked for, or one of its files.
+    Missed {
+        /// The pattern.
+        asked: Asked,
+        /// What kept it out.
+        why: Missing,
+    },
+}
+
+words! {
+    /// Why a file that was asked for is not in the record.
+    Missing {
+        /// The pattern matched no file.
+        NotThere = "not there",
+        /// Its name cannot stand in a record, so it is not measured.
+        NameRefused = "name refused",
+    }
 }
 
 /// What one build did, as its program told it. With the samples it says why the same build takes longer another time: more packages were
@@ -1249,13 +1276,21 @@ impl Fact {
                 o.reading("FromCache", b.from_cache);
                 o.word_reading("Stale", b.stale.map(Stale::word));
             }
-            Fact::Output(made) => {
-                o.text("File", made.file.as_str());
-                o.reading("Bytes", made.bytes);
+            Fact::Output(Made::File {
+                file,
+                bytes,
+                sha256,
+            }) => {
+                o.text("File", file.as_str());
+                o.reading("Bytes", *bytes);
                 o.text_reading(
                     "Sha256",
-                    made.sha256.as_ref().map(Key::as_str).map_err(|why| *why),
+                    sha256.as_ref().map(Key::as_str).map_err(|why| *why),
                 );
+            }
+            Fact::Output(Made::Missed { asked, why }) => {
+                o.text("Asked", asked.as_str());
+                o.text("Missing", why.word());
             }
         }
     }
@@ -1293,10 +1328,17 @@ impl Fact {
                     .then_some(Fact::Build(build))
                     .ok_or(Refusal::Value("Stale"))
             }
-            "output" => Ok(Fact::Output(Made {
-                file: k.typed("File", FileName::new)?,
-                bytes: k.reading("Bytes")?,
-                sha256: k.word_reading("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
+            "output" => Ok(Fact::Output(if k.has("Asked") {
+                Made::Missed {
+                    asked: k.typed("Asked", Asked::new)?,
+                    why: k.typed("Missing", Missing::of)?,
+                }
+            } else {
+                Made::File {
+                    file: k.typed("File", FileName::new)?,
+                    bytes: k.reading("Bytes")?,
+                    sha256: k.word_reading("Sha256", |s| Key::new(s).filter(|_| s.len() == 64))?,
+                }
             })),
             other => Err(Refusal::Event(keys::shown(other))),
         }
