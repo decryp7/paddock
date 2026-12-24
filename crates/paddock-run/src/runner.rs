@@ -94,7 +94,7 @@ pub fn run_nested(
     let run_log = open_run_log(h, name, args);
     let ended = exec(h, Given::of(args), opts, stop, true, run_log.clone(), None);
     close(h, name, args, &ended, t.elapsed(), run_log.as_ref());
-    let Ended { code, desc, .. } = ended;
+    let code = ended.code();
     (h.say)(&format!(
         "{name} done rc={code} inside {outer}, ran {:.1} s",
         t.elapsed().as_secs_f64()
@@ -103,7 +103,7 @@ pub fn run_nested(
         h.log.event(
             crate::log::Level::Error,
             "run.run",
-            h.own(&format!("the nested command failed: {desc}")),
+            h.own(&format!("the nested command failed: {}", ended.desc())),
             &[("ExitCode", Field::from(code))],
         );
     }
@@ -373,11 +373,12 @@ fn close(
     took: Duration,
     run_log: Option<&Arc<RunLog>>,
 ) -> capture::RunEnd {
-    let hung = ended.by == Some(By::Still);
+    let launched = ended.launched();
+    let hung = launched.is_some_and(|l| l.by == By::Still);
     let held = run_log.map_or(Duration::ZERO, |l| l.held());
     let summary = h.own(&format!(
         "run: {name} summary: exit {}, {:.1} s, {}{}{}",
-        ended.code,
+        ended.code(),
         took.as_secs_f64(),
         if hung { "hung" } else { "ran" },
         held_words(held),
@@ -385,11 +386,11 @@ fn close(
     ));
     (h.say)(summary.as_str().trim_start_matches("run: "));
     let end = capture::RunEnd {
-        exit: ended.code,
+        exit: ended.code(),
         seconds: took.as_secs_f64(),
         hung,
         class: Some(crate::quiet::classify(args.raw()).name().to_string()),
-        quiet_max_secs: ended.quiet_max,
+        quiet_max_secs: launched.and_then(|l| l.quiet).map(|q| q.as_secs_f64()),
         held_secs: Some(held.as_secs_f64()),
     };
     if let Some(l) = run_log {
@@ -440,19 +441,20 @@ fn run_into(
     let ran = h.now().saturating_sub(t2);
     let held = run_log.as_ref().map_or(Duration::ZERO, |l| l.held());
     let end = close(h, name, args, &ended, t_run.elapsed(), run_log.as_ref());
-    let Ended {
-        code,
-        desc,
-        tail,
-        by,
-        status,
-        peak,
-        ..
-    } = ended;
+    let (code, launched) = (ended.code(), ended.launched().copied());
+    let (desc, tail) = match ended {
+        Ended::NotStarted(_, why) => (why, None),
+        Ended::Ran(ran) => (ran.end.desc, ran.tail),
+    };
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
-        && let Err(e) = learn(h, row, end.seconds - held.as_secs_f64(), peak)
+        && let Err(e) = learn(
+            h,
+            row,
+            end.seconds - held.as_secs_f64(),
+            launched.and_then(|l| l.peak),
+        )
     {
         h.log.warn(
             "run.history",
@@ -514,9 +516,9 @@ fn run_into(
     }
     Over {
         end,
-        by,
+        by: launched.map(|l| l.by),
         why: desc,
-        status,
+        status: launched.and_then(|l| l.status),
         log: run_log.map(|l| l.path().to_path_buf()),
         waited: room.map_or(Duration::ZERO, |r| r.waited),
     }
@@ -524,18 +526,103 @@ fn run_into(
 
 /// The longest command line in the log.
 pub const MAX_CMD: usize = 500;
+/// What became of the command.
+enum Ended {
+    /// It never started: the code to leave with, and why.
+    NotStarted(i32, String),
+    /// It ran.
+    Ran(Ran),
+}
+
 /// How the command ended.
-struct Ended {
-    code: i32,
-    desc: String,
+struct Ran {
+    /// The code to leave with, and the same in words.
+    end: EndWords,
+    /// The end of its errors, when it failed.
     tail: Option<Safe>,
-    /// Why it did not end by itself; `None`: it never started.
-    by: Option<By>,
-    status: Option<std::process::ExitStatus>,
-    /// The longest stretch with no output and no CPU change, in seconds; `None` when the CPU could not be read (not measured).
-    quiet_max: Option<f64>,
-    /// See [`launch::Ended::peak`].
-    peak: Option<u64>,
+    launched: launch::Ended,
+}
+
+impl Ended {
+    fn code(&self) -> i32 {
+        match self {
+            Ended::NotStarted(code, _) => *code,
+            Ended::Ran(ran) => ran.end.code,
+        }
+    }
+
+    fn desc(&self) -> &str {
+        match self {
+            Ended::NotStarted(_, why) => why,
+            Ended::Ran(ran) => &ran.end.desc,
+        }
+    }
+
+    fn launched(&self) -> Option<&launch::Ended> {
+        match self {
+            Ended::NotStarted(..) => None,
+            Ended::Ran(ran) => Some(&ran.launched),
+        }
+    }
+}
+
+/// The end of a command for whoever reads of it.
+#[derive(Debug, PartialEq, Eq)]
+struct EndWords {
+    /// The code to leave with.
+    code: i32,
+    /// What happened.
+    desc: String,
+    /// Said at once when it was `run` that ended the command for a limit.
+    said: Option<String>,
+}
+
+/// [`EndWords`] of the end `ran` of a command of the kind `class`, started with `opts`.
+fn end_words(ran: &launch::Ended, opts: &RunOpts, class: crate::quiet::Class) -> EndWords {
+    let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
+    let of = |code, desc: String, said| EndWords { code, desc, said };
+    match (ran.by, ran.status) {
+        (By::Stop(signal), _) => of(
+            exit::SIGNAL + signal,
+            "stopped by a signal to `run`".into(),
+            None,
+        ),
+        (By::Still, _) => {
+            let what = format!(
+                "hung: no output, CPU or I/O for {} s (class {}",
+                secs(opts.stall),
+                class.name()
+            );
+            let basis = crate::quiet::BASIS;
+            let usual = crate::quiet::default_limit(class).as_secs();
+            of(
+                exit::HUNG,
+                format!("{what}, {basis}), so it was ended"),
+                Some(format!(
+                    "{what}, default {usual} s, {basis}); ended the command and everything it started"
+                )),
+            )
+        }
+        (By::Limit, _) => {
+            let limit = secs(opts.run_max);
+            of(
+                exit::RUN_LIMIT,
+                format!("ended after the run limit of {limit} s"),
+                Some(format!(
+                    "run limit: the command ran {limit} s; ended it and everything it started"
+                )),
+            )
+        }
+        (By::Itself, None) => of(1, "could not wait for the command".into(), None),
+        (By::Itself, Some(status)) => {
+            #[cfg(unix)]
+            let sig = std::os::unix::process::ExitStatusExt::signal(&status);
+            #[cfg(not(unix))]
+            let sig = None;
+            let (code, desc) = describe_exit(status.code(), sig);
+            of(code, desc, None)
+        }
+    }
 }
 
 /// Gives the command of a step what every step gets.
@@ -563,7 +650,27 @@ fn dress(h: &Session, cmd: &mut std::process::Command, low: bool, nested: bool) 
     }
 }
 
-/// Starts the command through the launcher and waits for it; its words for how it ended.
+/// The caller's stop as the launcher asks for it: the signal, once, and every further one, which the launcher takes for a second stop or for
+/// the first one again.
+fn signals<'a>(h: &'a Session, stop: Stop<'a>) -> impl FnMut() -> Option<i32> + 'a {
+    let mut told = false;
+    move || {
+        let code = stop()?;
+        // Looked at from the first time on, so that "a further signal" is one after the signal that asked for the stop.
+        let further = (h.signalled)();
+        if std::mem::replace(&mut told, true) {
+            return further.then_some(code - exit::SIGNAL);
+        }
+        h.log.warn(
+            "run.run",
+            "stop requested: ending the command and everything it started",
+            &[("ExitCode", Field::from(code))],
+        );
+        Some(code - exit::SIGNAL)
+    }
+}
+
+/// Starts the command through the launcher and waits for it.
 fn exec(
     h: &Session,
     given: Given<'_>,
@@ -573,18 +680,9 @@ fn exec(
     run_log: Option<Arc<RunLog>>,
     room: Option<&'static Room>,
 ) -> Ended {
-    let ended = |code: i32, desc: String| Ended {
-        code,
-        desc,
-        tail: None,
-        by: None,
-        status: None,
-        quiet_max: None,
-        peak: None,
-    };
     // Told to stop while it waited for room.
     if let Some(code) = stop() {
-        return ended(code, "stopped before it started".into());
+        return Ended::NotStarted(code, "stopped before it started".into());
     }
     let changed = opts
         .threads
@@ -640,24 +738,10 @@ fn exec(
             class.work(),
         )
     };
-    let mut told = false;
-    let mut asked = || {
-        let code = stop()?;
-        // Looked at from the first time on, so that "a further signal" is one after the signal that asked for the stop.
-        let further = (h.signalled)();
-        if std::mem::replace(&mut told, true) {
-            // Every further signal reaches the launcher, which knows whether it is a second stop or the first one again.
-            return further.then_some(code - exit::SIGNAL);
-        }
-        h.log.warn(
-            "run.run",
-            "stop requested: ending the command and everything it started",
-            &[("ExitCode", Field::from(code))],
-        );
-        Some(code - exit::SIGNAL)
-    };
     let record = run_log.as_ref().and_then(|l| record(h, args, l));
-    let ran = launch::run_or_unrecorded(step, record, &mut asked, &|why| not_recorded(h, why));
+    let ran = launch::run_or_unrecorded(step, record, &mut signals(h, stop), &|why| {
+        not_recorded(h, why);
+    });
     let ran = match ran {
         Ok(ran) => ran,
         Err(NotRun::NoStart(code, why)) => {
@@ -665,75 +749,42 @@ fn exec(
             if let Some(l) = &run_log {
                 l.note(&h.own(&format!("run: {why}")));
             }
-            return ended(code, why);
+            return Ended::NotStarted(code, why);
         }
         // Not even its output could be passed on: no pipe or no thread.
         Err(NotRun::Unrecorded(_, why)) => {
             (h.say)(&format!("run: {why}"));
-            return ended(exit::NOT_RUNNABLE, why);
+            return Ended::NotStarted(exit::NOT_RUNNABLE, why);
         }
     };
-    let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
-    let (code, desc) = match (ran.by, ran.status) {
-        (By::Stop(signal), _) => (exit::SIGNAL + signal, "stopped by a signal to `run`".into()),
-        (By::Still, _) => {
-            let limit = secs(opts.stall);
-            let basis = crate::quiet::BASIS;
-            let msg = format!(
-                "hung: no output, CPU or I/O for {limit} s (class {}, default {} s, {basis}); ended the command and everything it started",
-                class.name(),
-                crate::quiet::default_limit(class).as_secs(),
-            );
-            (h.say)(&msg);
+    let end = end_words(&ran, &opts, class);
+    if let Some(said) = &end.said {
+        (h.say)(said);
+        if ran.by == By::Still {
+            let secs = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64());
             h.log.warn(
                 "run.hang",
-                h.own(&msg),
+                h.own(said),
                 &[
                     ("QuietSeconds", Field::from(secs(ran.quiet))),
-                    ("StallSeconds", Field::from(limit)),
+                    ("StallSeconds", Field::from(secs(opts.stall))),
                     ("Class", Field::from(class.name())),
                 ],
             );
             if let Some(l) = &run_log {
-                l.note(&h.own(&format!("run: {msg}")));
+                l.note(&h.own(&format!("run: {said}")));
             }
-            let desc = format!(
-                "hung: no output, CPU or I/O for {limit} s (class {}, {basis}), so it was ended",
-                class.name()
-            );
-            (exit::HUNG, desc)
+        } else {
+            h.log.warn("run.run", h.own(said), &[]);
         }
-        (By::Limit, _) => {
-            let limit = secs(opts.run_max);
-            let msg =
-                format!("run limit: the command ran {limit} s; ended it and everything it started");
-            (h.say)(&msg);
-            h.log.warn("run.run", h.own(&msg), &[]);
-            (
-                exit::RUN_LIMIT,
-                format!("ended after the run limit of {limit} s"),
-            )
-        }
-        (By::Itself, None) => (1, "could not wait for the command".into()),
-        (By::Itself, Some(status)) => {
-            #[cfg(unix)]
-            let sig = std::os::unix::process::ExitStatusExt::signal(&status);
-            #[cfg(not(unix))]
-            let sig = None;
-            describe_exit(status.code(), sig)
-        }
-    };
+    }
     let tail = target.tail.as_ref().and_then(|t| t.lock().ok());
     let tail = tail.map(|t| safe_tail(&t, &h.cfg.secrets));
-    Ended {
-        code,
-        desc,
-        tail: tail.filter(|t| code != 0 && !t.as_str().is_empty()),
-        by: Some(ran.by),
-        status: ran.status,
-        quiet_max: ran.quiet.map(|q| q.as_secs_f64()),
-        peak: ran.peak,
-    }
+    Ended::Ran(Ran {
+        tail: tail.filter(|t| end.code != 0 && !t.as_str().is_empty()),
+        end,
+        launched: ran,
+    })
 }
 
 #[cfg(test)]
