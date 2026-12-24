@@ -415,6 +415,17 @@ cap = "one script of a few KiB and a stamp of a few lines"
 eviction = "none: rerunning `./dev hooks install-launcher` replaces both; the dev wrapper's prune_cache only removes folders, never this file"
 sites = ["tools/paddock-dev/src/hook/launcher.rs"]
 
+[[entry]]
+id = "windows-git-copy"
+path = "<Windows runner folder>/paddock-git/git-<16 hex of the key>/ (a whole copy of the installed Git, its /tmp inside it)"
+shared_by = "every job of one Windows runner that is not a release, signing or publishing job (those make a copy in their own job folder, `scope: job`, which the runner deletes with the job)"
+key = "the Git version, the size and time of msys-2.0.dll and git.exe, and the tag of the fstab edit; computed only by .gitea/actions/git-private/git-private.ps1"
+lock = "<folder name>.lock, opened exclusively while a copy is made and checked (Windows frees it when the process ends; a job waits 5 minutes, then goes on with the installed Git and one warning); a published copy is never changed apart from its `used` file and its `tmp`"
+owner = ".gitea/actions/git-private (owner file paddock-git-owner); cleaned by ./dev ci isolation tmpdir sweep (ci_isolation/git_copies.rs)"
+cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has twice its size free"
+eviction = "a copy of another key, not used for 2 days, is removed when it can be renamed (Windows refuses while a program runs in it); entries of the job's copy's tmp older than 7 days go, the folder stays; only folders with the owner file are touched"
+sites = []
+
 [[derivation]]
 file = "tools/paddock-dev/src/places.rs"
 why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"

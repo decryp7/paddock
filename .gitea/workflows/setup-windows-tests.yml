@@ -73,11 +73,10 @@ jobs:
             docs
           filter: blob:none
 
-      - name: Git bash on PATH (Windows)
-        shell: cmd
-        run: |
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
 
       # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs

@@ -900,7 +900,12 @@ jobs:
 
       # Host-mode Windows runners may not have Git's bash on PATH; actions and `shell: bash` need it. The npm cache lives in
       # a host folder that outlives the job (npm ci then installs from disk).
-      - name: Git bash on PATH (Windows)
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: kept
+
+      - name: Runner account and npm settings (Windows)
         if: runner.os == 'Windows'
         # cmd, not PowerShell: runners with a restricted execution policy refuse the .ps1 act writes for a step.
         shell: cmd
@@ -909,8 +914,6 @@ jobs:
           rem Which account runs the job: WebView2 smoke tests cannot run as SYSTEM (its temp is C:\Windows\SystemTemp).
           whoami
           echo the job temp folder is %TEMP%
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner: no bash.exe in "%ProgramFiles%\Git\bin" & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
           echo npm_config_prefer_offline=true>>"%GITHUB_ENV%"
           echo npm_config_audit=false>>"%GITHUB_ENV%"
           echo npm_config_fund=false>>"%GITHUB_ENV%"
@@ -1209,15 +1212,19 @@ jobs:
           persist-credentials: false
 
       # Host-mode Windows runners may not have Git's bash on PATH; actions and `shell: bash` need it.
-      - name: Git bash on PATH (Windows)
+      # Git's bash from a private copy of the installed Git (.gitea/actions/git-private; nightly 11848), before the first bash step.
+      # A release or signing job makes its own copy in its job folder, so it runs no program that other jobs can write (ADR 0085, ER-51).
+      - uses: ./.gitea/actions/git-private
+        with:
+          scope: job
+
+      - name: Runner account and npm settings (Windows)
         if: runner.os == 'Windows'
         # cmd, not PowerShell: runners with a restricted execution policy refuse the .ps1 act writes for a step.
         shell: cmd
         working-directory: .
         run: |
           whoami
-          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner: no bash.exe in "%ProgramFiles%\Git\bin" & exit /b 1)
-          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
           echo npm_config_prefer_offline=true>>"%GITHUB_ENV%"
           echo npm_config_audit=false>>"%GITHUB_ENV%"
           echo npm_config_fund=false>>"%GITHUB_ENV%"

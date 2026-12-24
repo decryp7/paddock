@@ -508,7 +508,7 @@ test('every job that may run on a host and uses a kept folder takes a slot first
       const first = steps.findIndex((s) => KEPT.test(s.text));
       assert.ok(acquire >= 0, `${f} ${job.id}: no job-isolation step (it runs on ${runsOn})`);
       assert.ok(acquire < first, `${f} ${job.id}: the slot is taken before the first kept folder`);
-      const gitBash = steps.findIndex((s) => /Git bash on PATH/.test(s.text));
+      const gitBash = steps.findIndex((s) => /uses: \.\/\.gitea\/actions\/git-private/.test(s.text));
       if (gitBash >= 0) assert.ok(gitBash < acquire, `${f} ${job.id}: Git bash is on PATH before the slot's bash step`);
       // The job's result record (user decision 172) is written after the slot is back: it touches no slot folder (the runner's own temp folder and
       // the shared tools folder only), and it reads the job's status as the release step left it.

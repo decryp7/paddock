@@ -2,6 +2,11 @@
   "$comment": "C173 (ADR 0022 section 3.7 a and b). One entry per tracked non-Rust tooling file that may stay. Permanent entries say why they cannot be Rust; every other entry is the baseline of 2026-11-26 and may only shrink: delete the entry in the change that ports or deletes the file. Growth needs the user (ER-46).",
   "allow": [
     {
+      "path": ".gitea/actions/git-private/git-private.ps1",
+      "site": "tooling file",
+      "reason": "permanent: runs before the job's first bash on Windows, so before ./dev exists (nightly 11848)"
+    },
+    {
       "path": "apps/debrief/scripts/build-plugins.sh",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
