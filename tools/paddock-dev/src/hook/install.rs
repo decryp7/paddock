@@ -157,6 +157,12 @@ pub fn verify(embedded: Option<&str>, expected: &str, base: &str) -> Result<(), 
 }
 
 /// Runs the check for the real binary: [`EMBEDDED`] against the hash at `base`.
+/// Whether the running tool is the one `base` has: what else but the sources of the tool decides that is not asked. `Err` says why not,
+/// or why it is not known.
+pub fn is_from(root: &Path, base: &str) -> Result<(), String> {
+    check_origin(&Real, root, base).map(|_| ()).map_err(|e| e.message)
+}
+
 fn check_origin(exec: &dyn Exec, root: &Path, base: &str) -> Result<Origin, CliError> {
     let commit = exec
         .run(

@@ -726,6 +726,23 @@ mod real {
         assert!(super::super::prune_lock(&s).is_ok(), "free once the first ends");
     }
 
+    /// A clean that main's tool should have made and did not is said, with who makes it.
+    #[test]
+    fn a_disk_clean_that_is_overdue_is_a_warning() {
+        const DAY: u64 = 86_400;
+        let now = 1_800_000_000;
+        for (done, warns, word) in [
+            (Ok(Some(now - 6 * DAY)), false, "finished"),
+            (Ok(Some(now - 8 * DAY)), true, "8 days ago"),
+            (Ok(None), true, "none finished yet"),
+            (Err("the index is locked".to_string()), true, "not known (the index is locked)"),
+        ] {
+            let said = super::super::clean_line(done.clone(), now);
+            assert!(said.starts_with("::warning::") == warns && said.contains(word), "{done:?}: {said}");
+            assert_eq!(said.contains("./dev land"), warns && done.is_ok(), "{said}");
+        }
+    }
+
     #[test]
     fn a_removal_that_fails_half_way_reports_what_it_removed() {
         use std::os::unix::fs::PermissionsExt;

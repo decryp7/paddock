@@ -270,7 +270,13 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
                 Ok(k) => kept_lines(&k.into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect::<Vec<_>>()),
                 Err(e) => vec![format!("health: kept build folders: not measured ({e})")],
             };
-            Ok(report(&o, true, &[kept_text, vec![server_line()]].concat()))
+            let stamps = s
+                .dev_targets
+                .as_deref()
+                .ok_or_else(|| "the dev-targets folder cannot be derived".to_string());
+            let done = stamps.and_then(|dt| crate::disk::self_clean::read_stamps(&schedule::index_of(dt)).map(|s| s.done));
+            let clean = clean_line(done, crate::worktree::note::now_secs());
+            Ok(report(&o, true, &[kept_text, vec![clean, server_line()]].concat()))
         }
     }
 }
@@ -284,6 +290,27 @@ fn kept_lines(kept: &[(PathBuf, u64)]) -> Vec<String> {
     let mut out = vec![format!("health: kept build folders ({}):", v.len())];
     out.extend(v.iter().map(|(p, b)| format!("  {:>10}  {}", judge::gib(*b), p.display())));
     out
+}
+
+/// When the last disk clean finished, with a warning when that is longer ago than its interval.
+fn clean_line(done: Result<Option<u64>, String>, now: u64) -> String {
+    use crate::disk::self_clean::DUE_AFTER_SECS;
+    let next = "Next: it starts with the next heavy step of a checkout that has main's tool, for example `./dev land`";
+    match done {
+        Err(why) => format!("::warning::health: last disk clean: not known ({why})"),
+        Ok(None) => format!("::warning::health: last disk clean: none finished yet. {next}"),
+        Ok(Some(t)) => {
+            let line = format!("health: last disk clean: finished {}", crate::worktree::note::format_utc(t));
+            match now.saturating_sub(t) {
+                old if old >= DUE_AFTER_SECS => format!(
+                    "::warning::{line}, {} days ago, over the {}. {next}",
+                    old / 86_400,
+                    DUE_AFTER_SECS / 86_400
+                ),
+                _ => line,
+            }
+        }
+    }
 }
 
 /// Whether the CI server answers (the one place the runners' side is known from here; nothing is sent but a GET of its version).
@@ -379,6 +406,8 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
             eprintln!("health: the disk is at the emergency level; no new prune is started ({why}).");
         } else if !dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
             eprintln!("health: the disk is at the emergency level; a prune or clean is already running.");
+        } else if let Err(not) = crate::disk::self_clean::landed(root) {
+            eprintln!("::warning::health: the disk is at the emergency level; the prune is not started: {not}.");
         } else {
             match start_prune(&s, root) {
                 Ok(pid) => eprintln!(

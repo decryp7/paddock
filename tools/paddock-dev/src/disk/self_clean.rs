@@ -8,6 +8,9 @@
 //! again whatever its outcome (a clean that cannot get the disk under 70% would otherwise start with every command). One lock
 //! ([`crate::wait_lock`]) keeps one clean per machine: the child takes it, a second child exits at once. Every place comes from the
 //! worktree configuration ([`crate::places::dev_targets`]), never a named path (ER-62). It never runs in CI or under a test run.
+//!
+//! It takes folders of every worktree of the machine, so only landed code starts it ([`landed`], ER-51): the tool of a branch says that a
+//! clean is due and leaves it to main's.
 
 use super::check::TARGET_USED_PERCENT;
 use super::config::{CommonArgs, Settings};
@@ -42,6 +45,18 @@ fn hold_old_checkouts(index: &Path, now: u64) {
     if let Err(why) = Index::open(index).and_then(|i| i.set_meta(KEY_OLD_CHECKOUTS, now + OLD_HOLD_SECS)) {
         eprintln!("::warning::disk clean (scheduled): an older checkout may still start its own clean: {why}.");
     }
+}
+
+/// Whether the running tool is main's, so it may start something that takes other people's folders. `Err` is the sentence for the
+/// person: why not, and who does it.
+pub fn landed(root: &Path) -> Result<(), String> {
+    crate::hook::install::is_from(root, "origin/main").map_err(|why| {
+        format!(
+            "only main's tool starts it, and whether this is main's is not shown: {} It starts with the next heavy step of a checkout \
+             that has main's tool, for example `./dev land`",
+            why.trim()
+        )
+    })
 }
 
 /// Why a clean is due.
@@ -147,6 +162,8 @@ pub enum Outcome {
     RecentAttempt,
     /// Another clean holds the lock.
     Busy,
+    /// One is due, and the running tool is not main's: why, and who starts it.
+    NotLanded(String, Why),
     /// A clean was started (pid).
     Started(u32, Why),
     /// The state could not be read or the clean not started: warned once, the command goes on.
@@ -173,6 +190,9 @@ pub fn trigger(env: &dyn Fn(&str) -> Option<String>, test_run: bool, d: &Deps<'_
     };
     if !(d.lock_free)() {
         return Outcome::Busy;
+    }
+    if let Err(not) = (d.landed)() {
+        return Outcome::NotLanded(not, why);
     }
     match (d.spawn)(&why) {
         Ok(pid) => Outcome::Started(pid, why),
@@ -267,7 +287,7 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         stamps: &stamps,
         used_percent: &used,
         lock_free: &free,
-        landed: &|| Ok(()),
+        landed: &|| landed(root),
         spawn: &spawn,
     };
     hold_old_checkouts(&index, d.now);
@@ -277,6 +297,7 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
             "disk clean: started in the background (pid {pid}, nice 10): {why}. It never blocks this command; its log is {}.",
             log.display()
         ),
+        Outcome::NotLanded(not, why) => eprintln!("disk clean: due ({why}), not started: {not}."),
         Outcome::Failed(_) => {
             return warn_once(outcome);
         }
@@ -611,7 +632,23 @@ mod tests {
                 },
             );
             assert_eq!(started.get() == 1, starts, "{landed:?}: {o:?}");
+            assert_eq!(
+                matches!(&o, Outcome::NotLanded(why, Why::Weekly(None)) if Err(why.as_str()) == landed),
+                !starts,
+                "{o:?}"
+            );
         }
+    }
+
+    /// Where main cannot be read, whether this is its tool is not known: that is a no, and it says who starts the clean.
+    #[test]
+    fn a_tool_that_cannot_be_compared_with_mains_is_not_mains() {
+        let d = tempfile::tempdir().unwrap();
+        let why = landed(d.path()).unwrap_err();
+        assert!(
+            why.contains("only main's tool") && why.contains("origin/main") && why.contains("./dev land"),
+            "{why}"
+        );
     }
 
     #[test]
