@@ -130,7 +130,7 @@ pub fn with_ready_file(mode: Mode, ready: &std::path::Path) -> Command {
 
 /// A step whose programs each start the next one and end. It goes on until it is told to stop: only [`TOTAL`] links and 60 s end it before.
 pub struct Chain {
-    /// Each link adds a point, and the one that ends the chain by itself an `E`.
+    /// Each link adds a point, the one that ends the chain by itself an `E`, and one that can't start the next an `X` with the reason.
     links: std::path::PathBuf,
     stop: std::path::PathBuf,
     until: u64,
@@ -165,8 +165,10 @@ impl Chain {
         std::fs::metadata(&self.links).map_or(0, |m| m.len())
     }
 
-    fn ended_by_itself(&self) -> bool {
-        std::fs::read(&self.links).unwrap().ends_with(b"E")
+    /// How the chain ended when nobody ended it.
+    fn own_end(&self) -> Option<String> {
+        let links = std::fs::read_to_string(&self.links).unwrap();
+        links.find(['E', 'X']).map(|at| links[at..].to_string())
     }
 }
 
@@ -184,18 +186,20 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
         paddock_testkit::wait_for("the chain to run", || (chain.links() > 1).then_some(()));
         (chain, step, closed)
     };
-    let mut cut = 0;
-    for round in 0..rounds {
-        let (chain, mut step, closed) = begin(&round.to_string());
-        let group = step.group_leader().unwrap().pid();
-        let left = step.kill();
+    // Whether the chain goes on from here. One link may have written while it was ended; a chain that was missed goes on past that.
+    let on = |chain: &Chain, closed: &std::thread::JoinHandle<_>| {
         let then = chain.links();
-        // One link may have written while it was ended. A chain that was missed goes on past that.
         let goes_on = || chain.links() > then + 1;
         paddock_testkit::wait_for("the end of the chain, or its next links", || {
             (closed.is_finished() || goes_on()).then_some(())
         });
-        let missed = goes_on();
+        goes_on()
+    };
+    for round in 0..rounds {
+        let (chain, mut step, closed) = begin(&round.to_string());
+        let group = step.group_leader().unwrap().pid();
+        let left = step.kill();
+        let missed = on(&chain, &closed);
         std::fs::write(&chain.stop, "").unwrap();
         closed.join().unwrap().unwrap();
         reap_group(group);
@@ -204,15 +208,19 @@ pub fn chains_end_whole(rounds: usize, mut start: impl FnMut(&Chain) -> crate::S
             "round {round}: goes on after its end, which said {left:?}"
         );
         assert_eq!(left, crate::Leftover::Nobody, "round {round}");
-        cut += usize::from(!chain.ended_by_itself());
+        assert_eq!(
+            chain.own_end(),
+            None,
+            "round {round}: over before its end, which shows nothing"
+        );
     }
-    println!("{cut} of {rounds} chains were cut on their way");
-    assert_eq!(cut, rounds, "a chain that was over before shows nothing");
-    // Positive control: a chain that nobody ends goes on until it is told to stop, and that is seen.
+    println!("{rounds} of {rounds} chains were cut on their way");
+    // Positive control: a chain that nobody ends goes on until it is told to stop, and the same look sees it.
     let (chain, mut step, closed) = begin("control");
-    paddock_testkit::wait_for("many links", || (chain.links() > 600).then_some(()));
+    assert!(on(&chain, &closed), "{:?}", chain.own_end());
     std::fs::write(&chain.stop, "").unwrap();
-    paddock_testkit::wait_for("its own end", || chain.ended_by_itself().then_some(()));
+    let end = paddock_testkit::wait_for("its own end", || chain.own_end());
+    assert_eq!(end, "E");
     let group = step.group_leader().unwrap().pid();
     drop(step.kill());
     closed.join().unwrap().unwrap();
@@ -300,15 +308,20 @@ fn helper_main() {
                 .map_or(u64::MAX, |d| d.as_secs());
             let told = std::env::var_os(STOP).is_none_or(|f| std::path::Path::new(&f).exists());
             let over = left == 0 || now >= until || told;
-            if let Some(links) = std::env::var_os(READY_FILE) {
-                let mut file = std::fs::File::options();
-                file.append(true).create(true);
-                let mark: &[u8] = if over { b"E" } else { b"." };
-                // silent: the test counts the links
-                let _ = file.open(links).and_then(|mut f| f.write_all(mark));
-            }
-            if !over {
-                let _ = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn();
+            let mark = |text: &str| {
+                if let Some(links) = std::env::var_os(READY_FILE) {
+                    let mut file = std::fs::File::options();
+                    file.append(true).create(true);
+                    // silent: the test counts the links
+                    let _ = file
+                        .open(links)
+                        .and_then(|mut f| f.write_all(text.as_bytes()));
+                }
+            };
+            mark(if over { "E" } else { "." });
+            if !over && let Err(why) = child(Mode::Chain).env(LEFT, (left - 1).to_string()).spawn()
+            {
+                mark(&format!("X {why}"));
             }
         }
         "print_env" => {
