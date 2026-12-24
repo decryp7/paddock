@@ -10,6 +10,9 @@ pub const FILE: &str = ".paddock-owner.toml";
 /// A touch within this many seconds of the last one is skipped (the record is rewritten at most once a minute).
 pub const TOUCH_EVERY_SECS: u64 = 60;
 
+/// What the removal puts after the name of a folder it sets aside, before its pid ([`crate::safe_remove::aside_path`]).
+pub const ASIDE: &str = ".removing-";
+
 /// What the folder is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -74,6 +77,8 @@ pub struct Record {
     pub repo: String,
     /// For a build folder, the worktree it serves (empty when none).
     pub link: String,
+    /// Where the folder stood when the record was written ([`write`] fills it in; empty in a record older than that).
+    pub path: String,
     /// Its size when it was last measured whole ([`super::grown`]); `None` when it never was.
     pub measured: Option<Measured>,
 }
@@ -91,8 +96,21 @@ impl Record {
             last_used: now,
             repo: String::new(),
             link: String::new(),
+            path: String::new(),
             measured: None,
         }
+    }
+
+    /// Where the record says its folder is, when that is not `dir`: the folder was copied or moved, and the record tells about
+    /// another one. One the removal set aside in the same place is still itself.
+    pub fn stands_elsewhere(&self, dir: &Path) -> Option<&str> {
+        let here = crate::worktree::git::key(dir);
+        let aside = |rest: &str| {
+            rest.strip_prefix(ASIDE)
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let same = self.path.is_empty() || here.strip_prefix(&self.path).is_some_and(|rest| rest.is_empty() || aside(rest));
+        (!same).then_some(self.path.as_str())
     }
 
     /// The file text.
@@ -113,12 +131,17 @@ impl Record {
             out.push('"');
             out
         };
+        let path = if self.path.is_empty() {
+            String::new()
+        } else {
+            format!("path = {}\n", q(&self.path))
+        };
         let measured = self.measured.map_or_else(String::new, |m| {
             format!("bytes = {}\nmeasured = {}\n", m.bytes, q(&format_utc(m.at)))
         });
         format!(
             "# Written by `./dev` (disk tracking). Safe to delete; `./dev disk adopt` can write it again.\n\
-             version = 1\nkind = {}\nowner = {}\nbranch = {}\nhead = {}\ncreated = {}\nlast_used = {}\nrepo = {}\nlink = {}\n{measured}",
+             version = 1\nkind = {}\nowner = {}\nbranch = {}\nhead = {}\ncreated = {}\nlast_used = {}\nrepo = {}\nlink = {}\n{path}{measured}",
             q(self.kind.word()),
             q(&self.owner),
             q(&self.branch),
@@ -145,6 +168,7 @@ impl Record {
             last_used: time("last_used")?,
             repo: s("repo"),
             link: s("link"),
+            path: s("path"),
             // A size is only a comparison: one that cannot be read is none, and the record stays good.
             measured: table
                 .get("bytes")
@@ -171,9 +195,14 @@ pub fn read(dir: &Path) -> Result<Option<Record>, String> {
     }
 }
 
-/// Writes a folder's record atomically (a temp file, then rename).
+/// Writes a folder's record atomically (a temp file, then rename). One without a place gets this one; a place it has stays, so a
+/// copied folder that is only measured or touched does not become the original.
 pub fn write(dir: &Path, r: &Record) -> Result<(), String> {
     let target = path_of(dir);
+    let mut r = r.clone();
+    if r.path.is_empty() {
+        r.path = crate::worktree::git::key(dir);
+    }
     paddock_env::write_atomic(&target, r.render().as_bytes(), false).map_err(|e| format!("cannot write {}: {e}", target.display()))
 }
 
@@ -224,6 +253,7 @@ mod tests {
             last_used: 1_700_000_500,
             repo: "/r/.git".into(),
             link: String::new(),
+            path: "/w/x".into(),
             measured: Some(Measured { bytes: 7, at: 86_400 }),
         }
     }

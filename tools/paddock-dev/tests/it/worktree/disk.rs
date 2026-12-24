@@ -470,7 +470,8 @@ fn a_missing_root_is_not_measured_in_the_report_not_an_empty_disk() {
 /// is removable, with no git proof. Landings and the scheduled clean kept 478 such folders ("it has no remote branch", "2 commit(s)
 /// that are on no remote", 23 December, 1422.9 s).
 fn test_tmp_with_repo(fx: &Fixture, name: &str, owner: &str, dirty: bool) -> PathBuf {
-    let dir = fx.root.join("tt").join(name);
+    let scratch = owner == paddock_dev::kept_folders::SCRATCH_OWNER;
+    let dir = fx.root.join(if scratch { "scratch" } else { "tt" }).join(name);
     let repo = dir.join("full-checkout-abc123/clone");
     std::fs::create_dir_all(&repo).unwrap();
     let mut rec = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, owner);

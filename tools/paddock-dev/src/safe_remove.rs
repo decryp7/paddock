@@ -301,10 +301,25 @@ fn has_git_file(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_file())
 }
 
+/// The class a folder's record gives it, when the record is about this folder: a copy carries it along, and what it says of the
+/// original says nothing about the copy. A worktree is git's to name, not the record's.
 fn class_of_record(path: &Path) -> Result<Class, Reason> {
+    use crate::kept_folders::{SCRATCH_CONTAINER, SCRATCH_OWNER, TEST_TMP_CONTAINER, TEST_TMP_OWNER};
+    let copied = |from: &str| {
+        Err(format!(
+            "its owner record is about {from}: the folder was copied or moved here, so what it holds is not known; delete it by hand when \
+             nobody needs it"
+        ))
+    };
+    let within = |container: &str| path.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new(container));
     match record::read(path) {
-        Ok(Some(r)) if r.owner == crate::kept_folders::SCRATCH_OWNER => Ok(Class::Scratch),
-        Ok(Some(r)) if r.owner == crate::kept_folders::TEST_TMP_OWNER => Ok(Class::TestTmp),
+        Ok(Some(r)) if r.kind != record::Kind::Worktree && r.stands_elsewhere(path).is_some() => {
+            copied(r.stands_elsewhere(path).unwrap_or(""))
+        }
+        Ok(Some(r)) if r.owner == SCRATCH_OWNER && within(SCRATCH_CONTAINER) => Ok(Class::Scratch),
+        Ok(Some(r)) if r.owner == TEST_TMP_OWNER && within(TEST_TMP_CONTAINER) => Ok(Class::TestTmp),
+        // A record from before they named their folder.
+        Ok(Some(r)) if crate::kept_folders::declared_scratch(&r.owner) => copied("a folder of `tt` or `scratch`"),
         Ok(Some(_)) => Ok(Class::Recorded),
         Ok(None) => Err("it has no owner record".into()),
         Err(e) => Err(format!("its owner record is unreadable ({e})")),
@@ -496,7 +511,7 @@ fn kept_build(build: &Path, path: &Path, roots: &[PathBuf]) -> Result<PathBuf, R
     let real = under_root(build, roots, home_dir().as_deref())?;
     if path == build {
         return match record::read(build).map_err(|e| format!("its owner record is unreadable ({e})"))? {
-            Some(r) if r.kind == record::Kind::Build && class_of_record(build) == Ok(Class::Recorded) => Ok(real),
+            Some(r) if r.kind == record::Kind::Build && class_of_record(build)? == Class::Recorded => Ok(real),
             Some(_) => Err("its owner record is not a build folder's".into()),
             None => Err("it has no owner record".into()),
         };
@@ -1170,7 +1185,7 @@ fn take(folder: &Folder, p: &Path, taken: &mut Taken) -> Result<(), Denied> {
 /// It keeps its owner record to the last, so a removal that stops leaves a folder `./dev disk clean` finds.
 pub fn aside_path(dir: &Path) -> PathBuf {
     let name = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    dir.with_file_name(format!("{name}.removing-{}", std::process::id()))
+    dir.with_file_name(format!("{name}{}{}", record::ASIDE, std::process::id()))
 }
 
 /// Lifts what a test left at or below `dir` that denies its removal: a folder its owner may not write, and on macOS an access

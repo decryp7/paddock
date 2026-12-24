@@ -66,7 +66,12 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
 
 fn record_as(dir: &Path, kind: Kind, owner: &str, worktree: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    if matches!(record::read(dir), Ok(Some(_))) {
+    if let Ok(Some(mut r)) = record::read(dir) {
+        if r.stands_elsewhere(dir).is_some() {
+            // Its own tool uses the folder here, so here is where it belongs now.
+            r.path = key(dir);
+            record::write(dir, &r)?;
+        }
         record::touch(dir);
         return Ok(());
     }

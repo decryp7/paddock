@@ -198,7 +198,8 @@ impl Subject {
                 repo: &repo,
                 allow: Allow::default(),
             },
-            "kept-build" | "kept-cache" => Kind::KeptBuild { build: &build },
+            "kept-build" => Kind::KeptBuild { build: &self.path },
+            "kept-cache" => Kind::KeptBuild { build: &build },
             "own-cache" => Kind::OwnCache { build: &build },
             "orphan" => Kind::Orphan { worktree: None },
             "keyed" => Kind::Orphan {
@@ -1024,6 +1025,36 @@ fn a_subject_with_nothing_wrong_goes() {
         let got = s.remove();
         assert!(got.is_ok() && !s.path.exists(), "{class}: {got:?}");
     }
+}
+
+/// A copy carries the hidden record along (`cp -R tt/x evidence`), and the record is a label: a copied or moved folder is kept and named,
+/// whatever it says. A record written before records named their folder counts as test temp or scratch only in that container.
+#[test]
+fn a_copied_folder_is_not_what_its_record_says() {
+    let mut wrong = Vec::new();
+    for class in ["recorded", "test-tmp", "scratch", "kept-build"] {
+        for old_record in [false, true] {
+            if old_record && !matches!(class, "test-tmp" | "scratch") {
+                continue; // skip-ok: nothing in such a record says where the folder stood
+            }
+            let mut s = subject(class);
+            let copy = s.fx.root.join("evidence");
+            std::fs::rename(&s.path, &copy).unwrap();
+            std::fs::write(copy.join("REPORT.md"), "the only one\n").unwrap();
+            if old_record {
+                let text = std::fs::read_to_string(record::path_of(&copy)).unwrap();
+                let without: Vec<&str> = text.lines().filter(|l| !l.starts_with("path = ")).collect();
+                std::fs::write(record::path_of(&copy), without.join("\n")).unwrap();
+            }
+            age_tree(&copy, long_ago());
+            s.path = copy;
+            let got = s.remove();
+            if !(got.as_ref().is_err_and(|e| e.contains("copied or moved")) && s.path.join("REPORT.md").is_file()) {
+                wrong.push(format!("{class}, old record {old_record}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What was looked at is what goes: another folder, or a link, that stands in its place by then is kept, and so is everything behind
