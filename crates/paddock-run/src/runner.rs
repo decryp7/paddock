@@ -9,6 +9,7 @@ use crate::room::{self, Room};
 use crate::safe::{Argv, Safe};
 use crate::session::{Request, Session};
 use crate::timefmt::clock_text;
+use paddock_env::held_lock::{HeldLock, Mode, is_held};
 use paddock_proc::{command, lower_priority};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -183,45 +184,61 @@ fn ms(a: Instant) -> u64 {
 }
 
 /// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` with its name, so that one that waits can say who
-/// works. Shown, never counted. By identity (pid plus start time, rule 53): the file of a step that ended without removing it is not shown
-/// and is removed by whoever looks. Removed when the step ends.
+/// works. Shown, never counted. The step holds a kernel lock on its file for as long as it runs: the lock ends with the process, and holds
+/// across containers that share the folder, where a process number says nothing. The file of a step that ended without removing it is not
+/// shown and is removed by whoever looks. Removed when the step ends.
 #[derive(Debug)]
-pub struct RunMark(std::path::PathBuf);
+pub struct RunMark {
+    path: std::path::PathBuf,
+    _held: HeldLock,
+}
 
 impl RunMark {
     fn make(root: &std::path::Path, name: &Safe) -> Option<RunMark> {
-        let id = paddock_proc::ProcessId::of(std::process::id())?;
         let dir = root.join("running");
         std::fs::create_dir_all(&dir).ok()?;
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
-        let path = dir.join(format!("{}.{}.{n}", id.pid(), id.started().as_micros()));
-        std::fs::write(&path, name.as_str()).ok()?;
-        Some(RunMark(path))
+        let pid = std::process::id();
+        let started = paddock_proc::ProcessId::of(pid).map_or(0, |id| id.started().as_micros());
+        let file = format!("{pid}.{started}.{n}");
+        // Under a name that no reader takes until it is locked: an unlocked record is one that may be removed.
+        let (path, new) = (dir.join(&file), dir.join(format!(".{file}")));
+        std::fs::write(&new, name.as_str()).ok()?;
+        // Shared: on Windows a reader can then still read the name.
+        let held = std::fs::File::open(&new)
+            .and_then(|f| HeldLock::try_lock(f, Mode::Shared))
+            .ok()
+            .flatten();
+        let made = held.filter(|_| std::fs::rename(&new, &path).is_ok());
+        if made.is_none() {
+            let _ = std::fs::remove_file(&new);
+        }
+        Some(RunMark { path, _held: made? })
     }
 
-    /// The names of the steps that run now: the files whose process is confirmed running; a file whose process is confirmed gone is removed.
+    /// The names of the steps that run now: the files that are locked. One that nobody holds is removed; one whose lock cannot be asked for
+    /// is shown and kept, because not known is not gone.
     fn running(root: &std::path::Path) -> Vec<String> {
         let Ok(dir) = std::fs::read_dir(root.join("running")) else {
             return Vec::new();
         };
         let mut names = Vec::new();
         for e in dir.filter_map(Result::ok) {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let mut parts = name.split('.');
-            let Some((pid, at)) = parts
-                .next()
-                .zip(parts.next())
-                .and_then(|(p, a)| Some((p.parse::<u32>().ok()?, a.parse::<u64>().ok()?)))
-            else {
+            if e.file_name().to_string_lossy().starts_with('.') {
                 continue;
-            };
-            let id = paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(at));
-            if id.confirmed_running() {
-                let said = std::fs::read_to_string(e.path()).unwrap_or_default();
-                names.push(if said.is_empty() { "?".into() } else { said });
-            } else if id.has_ended() {
-                let _ = std::fs::remove_file(e.path());
+            }
+            let held = std::fs::File::open(e.path()).and_then(|f| is_held(f, Mode::Exclusive));
+            match held {
+                Ok(false) => {
+                    let _ = std::fs::remove_file(e.path());
+                }
+                // Gone between the listing and the look.
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                _ => {
+                    let said = std::fs::read_to_string(e.path()).unwrap_or_default();
+                    names.push(if said.is_empty() { "?".into() } else { said });
+                }
             }
         }
         names.sort();
@@ -231,7 +248,7 @@ impl RunMark {
 
 impl Drop for RunMark {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -974,6 +991,32 @@ fn exec(
 mod tests {
     use super::*;
     use crate::mask::Secrets;
+
+    /// A record is alive as long as its file is locked, whatever process number it names: in another container that number is nobody's
+    /// or somebody else's.
+    #[test]
+    fn a_record_of_a_running_step_is_judged_by_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir.path().join("running");
+        std::fs::create_dir_all(&running).unwrap();
+        // No process of this machine has this number.
+        let elsewhere = running.join("4000000000.1.0");
+        std::fs::write(&elsewhere, "of another container").unwrap();
+        let held = HeldLock::try_lock(std::fs::File::open(&elsewhere).unwrap(), Mode::Shared)
+            .unwrap()
+            .unwrap();
+        let mine = RunMark::make(dir.path(), &Safe::from("mine")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                RunMark::running(dir.path()),
+                ["mine", "of another container"]
+            );
+        }
+        drop(held);
+        drop(mine);
+        assert!(RunMark::running(dir.path()).is_empty());
+        assert!(!elsewhere.exists(), "one that nobody holds is removed");
+    }
 
     /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
     #[test]

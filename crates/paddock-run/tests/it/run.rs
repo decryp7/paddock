@@ -1,8 +1,8 @@
 //! A build waits for room and never is refused; a run's limits, and what its log and its lines hold. Fake load, real files in a temp folder;
-//! the other "running" step is a real process (the count goes by identity).
+//! the other "running" step is a file that is held locked, as a step holds its own.
 use crate::helpers::*;
 #[cfg(unix)]
-use paddock_proc::ProcessId;
+use paddock_env::held_lock::{HeldLock, Mode};
 #[cfg(unix)]
 use paddock_run::exit;
 use paddock_run::history::History;
@@ -12,24 +12,18 @@ use paddock_run::runner::{RunOpts, room_for, run};
 use paddock_run::safe::Argv;
 use std::time::{Duration, Instant};
 
-/// Plants the "running" entry of another live process (a `sleep` the test started) and returns its handle.
+/// Plants the "running" entry of another step that still runs: a file somebody holds locked, for as long as the answer lives.
 #[cfg(unix)]
-fn plant_other(rig: &Rig) -> paddock_testkit::TestChild {
-    let child = paddock_testkit::TestCommand::new("sleep")
-        .arg("60")
-        .spawn()
-        .expect("sleep");
-    let id = ProcessId::of(child.id()).expect("identity");
+fn plant_other(rig: &Rig) -> HeldLock {
     let dir = rig.root().join("running");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{}.{}", id.pid(), id.started().as_micros())),
-        b"other",
-    )
-    .unwrap();
-    // A step that ended without removing its entry: not counted, and removed by the next count.
+    let other = dir.join("41.1.0");
+    std::fs::write(&other, b"other").unwrap();
+    // A step that ended without removing its entry: nobody holds it, so the next count removes it.
     std::fs::write(dir.join("4294967294.1"), b"").unwrap();
-    child
+    HeldLock::try_lock(std::fs::File::open(&other).unwrap(), Mode::Shared)
+        .unwrap()
+        .expect("nobody else holds the planted file")
 }
 
 /// A build on a machine with `memory_mb` MiB free, beside another running step: its exit code, what was said, the log.
@@ -37,7 +31,7 @@ fn plant_other(rig: &Rig) -> paddock_testkit::TestChild {
 fn build(memory_mb: u64) -> (i32, String, String) {
     let rig = Rig::new();
     rig.load.set_memory_mb(Some(memory_mb));
-    let mut other = plant_other(&rig);
+    let other = plant_other(&rig);
     let a = rig.agent(41);
     let args = Argv::new(["vitest", "run"]);
     let mut given = Given::of(&args);
@@ -53,8 +47,7 @@ fn build(memory_mb: u64) -> (i32, String, String) {
     let log = std::fs::read_to_string(rig.root().join("log-41.clef")).unwrap_or_default();
     let left = std::fs::read_dir(rig.root().join("running")).unwrap();
     assert_eq!(left.count(), 1, "only the other step's entry is left");
-    let _ = other.kill();
-    let _ = other.wait();
+    drop(other);
     let given = std::fs::read_to_string(rig.root().join("given")).unwrap();
     (over.end.exit, a.said(), log + "\n" + &given)
 }
