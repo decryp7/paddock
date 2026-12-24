@@ -97,7 +97,7 @@ jobs:
   build:
     name: build (${{ matrix.os }})
     needs: [gate]
-    if: ${{ github.ref == 'refs/heads/main' && !cancelled() && needs.gate.result != 'failure' && needs.gate.result != 'cancelled' && needs.gate.outputs.run != 'false' }}
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -193,7 +193,7 @@ jobs:
     name: build (macos-latest)
     # A manual run can leave this leg out while the macOS runner is busy (macos: false).
     needs: [gate]
-    if: ${{ github.ref == 'refs/heads/main' && github.event.inputs.macos != 'false' && !cancelled() && needs.gate.result != 'failure' && needs.gate.result != 'cancelled' && needs.gate.outputs.run != 'false' }}
+    if: ${{ !cancelled() }}
     runs-on: macos-latest
     defaults:
       run:
