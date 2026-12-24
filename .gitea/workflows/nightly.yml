@@ -163,7 +163,7 @@ jobs:
   ci:
     name: everything
     needs: [gate]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -278,7 +278,7 @@ jobs:
   setup-windows-tests:
     name: paddock-setup Windows tests
     needs: [gate]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     uses: ./.gitea/workflows/setup-windows-tests.yml
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -298,7 +298,7 @@ jobs:
   # The inputs are copied from each app's installers job in <app>-release.yml; conformance/test/release-verdict.test.mjs fails when
   # they drift apart. Debrief builds its installers in debrief.yml (its schedule has `full`), the demos have manual releases only.
   installers-gate:
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     name: installers gate (main or the toolchain image changed since the last nightly build?)
     needs: [gate]
     runs-on: ubuntu-latest
@@ -345,7 +345,7 @@ jobs:
   installers-dyno:
     name: installers (Dyno, no publish)
     needs: [installers-gate]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -395,7 +395,7 @@ jobs:
   installers-spotter:
     name: installers (Spotter, no publish)
     needs: [installers-gate]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -428,7 +428,7 @@ jobs:
   installers-pitcrew:
     name: installers (Pitcrew, no publish)
     needs: [installers-gate]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -459,7 +459,7 @@ jobs:
   installers-pitwall:
     name: installers (Pitwall, no publish)
     needs: [installers-gate]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -501,7 +501,7 @@ jobs:
   installers-verdict:
     name: installers verdict (the nightly built the listed ones, or it fails)
     needs: [gate, installers-gate, installers-dyno, installers-spotter, installers-pitcrew, installers-pitwall]
-    if: false
+    if: ${{ github.event_name == 'schedule' && needs.gate.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -721,7 +721,7 @@ jobs:
   # step, and fails this job, which is the nightly's failure path. It blocks: the repository variable PADDOCK_AUDIT_ENFORCE is 1 (read on the server
   # 2026-12-23; nightly run 11736 was red in this job); it is in `mark`'s needs.
   audit:
-    if: false
+    if: ${{ github.event_name == 'schedule' }}
     name: audit (advisories on main)
     runs-on: ubuntu-latest
     container:
@@ -758,7 +758,7 @@ jobs:
   # (job isolation points TMPDIR at the job's own), so the root is named. macOS only: the sweep needs the processes' folders, which
   # Windows cannot list (it refuses there), and a Linux job runs in a fresh container.
   temp-sweep:
-    if: false
+    if: ${{ github.event_name == 'schedule' }}
     name: temp sweep (the host's temp folder, our leftovers)
     runs-on: macos-latest
     defaults:
