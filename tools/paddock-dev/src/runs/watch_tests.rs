@@ -248,7 +248,7 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         "    said 4.0s ago: Compiling x",
         "  other programs, cores: browser 1.3",
         "  other programs, memory: browser 3.0 GiB",
-        "typed commands on record: cargo",
+        "typed commands on record, unless they are called by a path: cargo",
         "  not on record, also when a script starts them: git",
         "  missing since yesterday: 1 that should be on record; the last: the disk is full",
         "landing land-1",

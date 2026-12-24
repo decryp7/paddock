@@ -67,7 +67,7 @@ impl Coverage {
             ));
         } else {
             out.push(format!(
-                "typed commands on record: {}",
+                "typed commands on record, unless they are called by a path: {}",
                 self.fronted.join(", ")
             ));
             if !self.bare.is_empty() {

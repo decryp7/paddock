@@ -47,7 +47,7 @@ fn the_view_says_which_typed_commands_are_not_on_record() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let both = said(&[&fronts, &others]);
-    assert!(both.contains("typed commands on record: cargo\n"), "{both}");
+    assert!(both.contains("on record, unless they are called by a path: cargo\n"), "{both}");
     assert!(both.contains("not on record, also when a script starts them: npm"), "{both}");
     let none = said(&[&others, &fronts]);
     assert!(none.contains("Next: `./dev run front install <folder>`"), "{none}");
