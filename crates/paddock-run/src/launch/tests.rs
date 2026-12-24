@@ -585,6 +585,29 @@ fn child() {
             }
             0
         }
+        // It takes its own folder away, and ends once two samples lie behind that.
+        "removes its folder" => {
+            std::fs::remove_dir(std::env::current_dir().unwrap()).unwrap();
+            let record = PathBuf::from(std::env::var_os(DEAF).unwrap());
+            let samples = || {
+                let of = |file: PathBuf| {
+                    std::fs::read_to_string(file)
+                        .unwrap_or_default()
+                        .matches("\"Event\":\"sample\"")
+                        .count()
+                };
+                let inside = std::fs::read_dir(&record)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok);
+                inside.map(|e| of(e.path())).sum::<usize>()
+            };
+            let then = samples();
+            paddock_testkit::wait::wait_until("two samples of the folder that is gone", || {
+                samples() >= then + 2
+            });
+            0
+        }
         "deaf" => {
             #[cfg(unix)]
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::default()).unwrap();
@@ -986,6 +1009,39 @@ fn a_helper_started_during_a_stop_is_gone_afterwards() {
     kill_tree(helper);
     assert!(gone.is_ok(), "the late helper still runs");
     assert_eq!(ended.by, By::Stop(15));
+}
+
+/// The free space of a sample is that of the disk the step works on: asked at the step's own folder, not at some other one.
+#[cfg(unix)]
+#[test]
+fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, records) = (dir.path().join("work"), dir.path().join("records"));
+    std::fs::create_dir(&folder).unwrap();
+    let mut command = me("removes its folder");
+    command.env(DEAF, records.join("disk")).current_dir(&folder);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let (_, mut record, _) = talking(
+        dir.path(),
+        "alone",
+        std::fs::File::create(dir.path().join("x")).unwrap(),
+    );
+    record.trace = Id::new("disk").unwrap();
+    record.sample = Duration::from_millis(50);
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Itself);
+    let read = read_folder(&records, &Id::new("disk").unwrap()).unwrap();
+    let last = read.steps[0]
+        .lines
+        .iter()
+        .rev()
+        .find_map(|l| match &l.event {
+            Event::Sample(s) => Some(s.disk_free_bytes),
+            _ => None,
+        });
+    assert_eq!(last, Some(Err(Unread::Failed)));
 }
 
 /// A target that says it made the step wait, and ends no line of it.

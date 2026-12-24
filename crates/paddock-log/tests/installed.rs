@@ -4,8 +4,24 @@
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use paddock_log::{CrashMarker, LogConfig, LogError, LogLevel, Logging};
 
+/// The id that the second process of the test is given.
+const GIVEN: &str = "installed-test-7";
+
 #[test]
 fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
+    // The run's id is read from the environment at the install: a second process of this test is given one, whatever the shell here has.
+    if std::env::var("DEVKIT_RUN_ID").as_deref() != Ok(GIVEN) {
+        let out = paddock_env::command::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "install_logs_log_records_and_a_worker_panic_with_a_crash_marker",
+            ])
+            .env("DEVKIT_RUN_ID", GIVEN)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
     let tmp = tempfile::tempdir().unwrap();
     let app = AppId::new("demo", "Demo").unwrap();
     let vars = MapVars::new().with("DEMO_HOME", tmp.path().as_os_str());
@@ -56,12 +72,13 @@ fn install_logs_log_records_and_a_worker_panic_with_a_crash_marker() {
     );
     let text = std::fs::read_to_string(&file).unwrap();
     // The run this test belongs to, when it is started by a tool that names one.
-    let run = std::env::var("DEVKIT_RUN_ID").ok();
-    assert_eq!(
-        text.contains("\"RunId\":"),
-        run.is_some(),
-        "{run:?}: {text}"
-    );
+    match std::env::var("DEVKIT_RUN_ID") {
+        Ok(run) => assert!(
+            text.contains(&format!("\"RunId\":\"{run}\"")),
+            "{run}: {text}"
+        ),
+        Err(_) => assert!(!text.contains("\"RunId\":"), "{text}"),
+    }
     assert!(
         text.contains("hello from the log facade")
             && text.contains("shown at Debug")
