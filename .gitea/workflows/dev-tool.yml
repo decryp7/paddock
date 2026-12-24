@@ -113,6 +113,8 @@ jobs:
       linux: ${{ matrix.os == 'ubuntu-latest' && steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
       windows: ${{ matrix.os == 'windows-latest' && steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
     env:
+      # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+      DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
       # setup-rust runs ./dev (docs/plans/ci-in-rust.md): a tag run builds the tool from source.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
@@ -163,7 +165,7 @@ jobs:
           DEV_TOOL_NAME: ${{ steps.plan.outputs.name }}
           # The runner's own cache and artifact token, which no build script needs.
           ACTIONS_RUNTIME_TOKEN: ''
-        run: bash conformance/ci/dev-tool-publish.sh --build dev-tool-out
+        run: ./dev ci step --name "Build the tool" --kind compile --made 'dev-tool-out/*' -- bash conformance/ci/dev-tool-publish.sh --build dev-tool-out
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: steps.plan.outputs.needed == 'true'
@@ -179,6 +181,14 @@ jobs:
         with:
           mode: release
 
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: build (${{ matrix.os }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   build-macos:
     name: build (macos-latest)
     # A manual run can leave this leg out while the macOS runner is busy (macos: false).
@@ -191,6 +201,8 @@ jobs:
     outputs:
       macos: ${{ steps.build.outputs.sha256 != '' && format('{0} {1} {2}', steps.plan.outputs.hash, steps.plan.outputs.name, steps.build.outputs.sha256) || '' }}
     env:
+      # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+      DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
       # setup-rust runs ./dev (docs/plans/ci-in-rust.md): a tag run builds the tool from source.
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
@@ -235,7 +247,7 @@ jobs:
           DEV_TOOL_NAME: ${{ steps.plan.outputs.name }}
           # The runner's own cache and artifact token, which no build script needs.
           ACTIONS_RUNTIME_TOKEN: ''
-        run: bash conformance/ci/dev-tool-publish.sh --build dev-tool-out
+        run: ./dev ci step --name "Build the tool" --kind compile --made 'dev-tool-out/*' -- bash conformance/ci/dev-tool-publish.sh --build dev-tool-out
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: steps.plan.outputs.needed == 'true'
@@ -250,6 +262,14 @@ jobs:
         if: always()
         with:
           mode: release
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: build (macos-latest)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # The one job with the write token. Its container is named because our Linux runner has no default one: a job without `container:` runs in the
   # runner's own environment, which earlier jobs used and which has no node (run 11149). git, node, curl and sha256sum are all it needs. It

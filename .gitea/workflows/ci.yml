@@ -90,7 +90,7 @@ env:
   PADDOCK_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
   # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml). Never in a release: there the launcher only
   # starts the command. A job that holds a secret which publishes or signs sets it to '' (tools/paddock-dev/tests/it/ci_step_switch.rs).
-  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && '1' || '' }}
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   # The run whose failures this one repeats, for the record of its steps (`Repeats`).
   DEVKIT_REPEATS: ${{ github.event.inputs.since_run && format('ci-{0}', github.event.inputs.since_run) || '' }}
   # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
@@ -841,7 +841,7 @@ jobs:
           echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
           bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb" \
             || { echo "::error::could not fetch the pinned draw.io $v (see the line above). Fix: re-run, or check the release still exists and the SHA-256 in ci-image/Dockerfile."; exit 1; }
-          dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio" \
+          ./dev ci step --name "draw.io for the SVG drift check" --kind setup -- dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio" \
             || { echo "::error::unpacking draw.io $v failed. Fix: run dpkg-deb -x on the same file in the paddock-ci image to see why."; exit 1; }
           echo "DRAWIO=$RUNNER_TEMP/drawio/opt/drawio/drawio" >> "$GITHUB_ENV"
 

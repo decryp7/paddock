@@ -185,7 +185,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 
 **Three proofs that it looked:** (1) at least 90 % of the looks due, at most 5 % not measured, none missing for a step over 10 s. (2) T5 has a control that must end a program. (3) The 4,355 recorded silences, numbers only, go through the judge on a fake clock before part 8 starts: 0 ended at 30 and 15 minutes, 17 at 5.
 
-**The remaining CI steps (part 11):** one trial job per system first, because of quoting on Windows. A step before `./dev` exists says `# before the launcher: <why>`; exceptions stand beside the step; short steps are printed as a count. The check's number comes from `./dev check new-id --reserve`.
+**The remaining CI steps (part 11, built):** one trial job per system ran first, because of quoting on Windows (run 11948: twelve commands, each with and without a record, no difference). A step before `./dev` exists says `# before the launcher: <why>`. No new check: the test `every_build_command_of_a_recorded_job_goes_through_the_launcher` (`tools/paddock-dev/tests/it/ci_step_switch.rs`) reads every workflow and shared action and names each step that starts a program of `[kinds]` without the launcher, and each recorded job without the step `job-record`. It lets through what is never recorded: a release, a step for a tag, a job that signs or publishes. The build of `./dev` itself records its files (`--made`, `dev-tool.yml`). A rehearsal records nothing, as a release.
 
 **Trials,** on throwaway refs `trial/run-<name>` (the head plus one commit, one ref per run), which go on the user's delete list:
 
@@ -257,7 +257,7 @@ The front's folder goes first on `PATH`. It finds the real tool, steps aside ins
 ## 10. No longer needed
 
 Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev load`'s look at slots, the second build before a push with its release workflow and installer, the "heavy tool" CI steps, `row-timings.tsv`, `step-history.jsonl`, two judges, the limits per kind of command, `terminate-after`.
-**One in, one out:** new are the short wait, the register, the check for unwrapped steps and the test wrapper.
+**One in, one out:** new are the short wait, the register, and the test wrapper.
 
 ## 11. Risks
 
@@ -323,7 +323,7 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 | Part | Answer |
 |---|---|
 | Steps 1 to 9 | steps 1 to 3 on main, 4 to 9 done in feat/ci-shim-2; what they leave open in part 4 |
-| 2: the launcher as the job's shell, shared actions by hand | the check covers what it was for: in part 11. The shell itself is not built: the short steps are all it would add (build brief, 4; 759) |
+| 2: the launcher as the job's shell, shared actions by hand | the test of part 11 covers what it was for. The shell itself is not built: the short steps are all it would add (build brief, 4; 759) |
 | 2: "held, then released", fail-open table | done; for push rows in part 3 |
 | 6: end on the process, a slow disk holds up nothing | done; for the target per step in part 3 |
 | 7: `SpanId` for `EventId` in the landing's events, both read for 14 days; run id in our apps' logs | in part 4 |
@@ -340,14 +340,14 @@ Tickets, slots, load gate, light lane, train priority, `quiet-report`, `./dev lo
 |---|---|
 | P, A, B, C, D | done, except the sample repository of C: in part 4 |
 | Reviews M1, M2 | in part 13, for what is new here |
-| E: other CI steps, check for unwrapped steps | in part 11 |
+| E: other CI steps, check for unwrapped steps | built in part 11; the check is a test |
 | H: C201 | in part 12 |
 | R: helper register | in part 7 |
 | F: judge, check against `end`, `waiting` | in part 8; old judges in part 9 |
 | G: watcher; `./dev`'s program tried as the wrapper | in part 10, first hour; it is the first choice now |
 | M3 with another reviewer | in part 13 |
 | 3: one switch, empty for release and secret jobs, test with control | done; new workflows in part 11 |
-| 3: `# before the launcher: <why>` | in part 11 |
+| 3: `# before the launcher: <why>` | built in part 11 |
 | 4: sample repository | in part 4 for `ci step` and `runs why`: `tools/paddock-dev/tests/fixtures/sample-repo`. The program of a few lines from the crate alone is `src/bin/run.rs`, tested by the crates job. Parts 5 and 6 add the wait and the front |
 | 4: other fixed limits | in part 8 |
 | 4: five named losses | stay, named: short steps show only the server's time; no week of real use; macOS spin only named; publish jobs and ready-made actions unrecorded. Typed commands are no loss any more |

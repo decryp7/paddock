@@ -57,6 +57,8 @@ permissions:
   contents: read
 
 env:
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   CARGO_TERM_COLOR: always
   # Line tables only (file:line in backtraces, no variable info): smaller debug builds and caches and much less
   # memory when linking the test binaries. The test profile inherits this from dev.
@@ -283,7 +285,7 @@ jobs:
 
       # Cheap and first: a formatting slip fails in seconds.
       - name: Format
-        run: cargo fmt --all --check
+        run: ../../dev ci step --name "Format" --kind check -- cargo fmt --all --check
 
       # ADR 0060 3.2, C13: the workspace lint tables, the opt-in of every member not on the adoption list (docs/gates.toml
       # [[ratchet]] C13 debrief: the list only shrinks) and the clippy.toml paths. Run from the repository root: the check
@@ -298,10 +300,18 @@ jobs:
         run: bash scripts/ci/libduckdb-env.sh
 
       - name: Clippy (workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: ../../dev ci step --name "Clippy (workspace)" --kind check -- cargo clippy --workspace --all-targets -- -D warnings
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: rust format + clippy
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   rust-test:
     name: rust tests
@@ -379,10 +389,10 @@ jobs:
         run: |
           # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
           if [ -n "$RERUN_FILTER" ]; then
-            cargo nextest list --workspace -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
+            ../../dev ci step --name "Tests, the list of a rerun" --kind compile -- cargo nextest list --workspace -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
             "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
           fi
-          xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
+          ../../dev ci step --name "Tests (workspace)" --kind test -- xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
 
       - name: Test report (JUnit)
         if: always()
@@ -410,7 +420,7 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
         run: |
           code=0
-          cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture || code=$?
+          ../../dev ci step --name "Memory budget" --kind test -- cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture || code=$?
           "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-exit --code "$code" --name "Memory budget"
 
       - uses: ./.gitea/actions/sccache-stats
@@ -420,6 +430,14 @@ jobs:
         if: always()
         with:
           mode: remove
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: rust tests
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # The same tests on the macOS host runner: the contained-plugin sandbox (sandbox-exec profiles, the private socket,
   # symlinked temp paths) and other platform code only run here; a macOS-only bug once passed the Linux-only suite.
@@ -515,7 +533,7 @@ jobs:
           sel=(--workspace); filter=()
           if [ -n "$RERUN_FILTER" ]; then
             # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
-            cargo nextest list "${sel[@]}" -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
+            ../../dev ci step --name "Tests, the list of a rerun" --kind compile -- cargo nextest list "${sel[@]}" -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
             "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
             filter=(-E "$RERUN_FILTER")
           else
@@ -528,7 +546,7 @@ jobs:
           no_window='not (package(chromium-driver) & test(/^real_browser::/))'
           if [ ${#filter[@]} -gt 0 ]; then filter=(-E "(${filter[1]}) & $no_window"); else filter=(-E "$no_window"); fi
           echo "::notice::not run on this runner (no window server): chromium-driver's real_browser:: tests"
-          cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
+          ../../dev ci step --name "Tests (workspace)" --kind test -- cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
 
       - name: No temp folders left behind
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
@@ -543,6 +561,14 @@ jobs:
         if: always()
         with:
           mode: release
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: rust tests (macOS)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # The plugin SDK as an author uses it: a project of every kind from `cargo debrief-plugin new` builds, and one of them
   # passes `cargo debrief-plugin test` (conformance in the sandbox, then its own tests). The examples themselves are
@@ -580,26 +606,34 @@ jobs:
           printf "[build]\ntarget-dir = '/tmp/debrief-sdk-target'\n\n[registries.decryp7]\nindex = \"sparse+https://dev.decryptology.net/api/packages/decryp7/cargo/\"\n" > /tmp/plugins/.cargo/config.toml
 
       - name: Install cargo debrief-plugin
-        run: cargo install --path crates/cargo-debrief-plugin --locked --debug --target-dir /tmp/debrief-sdk-target
+        run: ../../dev ci step --name "Install cargo debrief-plugin" --kind compile -- cargo install --path crates/cargo-debrief-plugin --locked --debug --target-dir /tmp/debrief-sdk-target
 
       - name: New projects of every kind build
         run: |
           set -e
           for kind in importer transform tool collector annotator; do
-            cargo debrief-plugin new "my-$kind" --kind "$kind" --dir /tmp/plugins --sdk-path .
-            (cd "/tmp/plugins/my-$kind" && cargo build --all-targets)
+            ../../dev ci step --name "New project: $kind" --kind other -- cargo debrief-plugin new "my-$kind" --kind "$kind" --dir /tmp/plugins --sdk-path .
+            ../../dev ci step --name "Build the new $kind" --kind compile -- env -C "/tmp/plugins/my-$kind" cargo build --all-targets
           done
 
       - name: A new importer passes cargo debrief-plugin test, packages and signs
-        working-directory: /tmp/plugins/my-importer
         run: |
-          cargo debrief-plugin test
-          cargo debrief-plugin keygen --out ci.secret-key
-          cargo debrief-plugin package --sign ci.secret-key
-          cargo debrief-plugin inspect my-importer-0.1.0.debriefplugin
+          # `./dev` needs the checkout as its folder; env gives each command the new project's.
+          ../../dev ci step --name "The new importer: test" --kind test -- env -C /tmp/plugins/my-importer cargo debrief-plugin test
+          ../../dev ci step --name "The new importer: keygen" --kind test -- env -C /tmp/plugins/my-importer cargo debrief-plugin keygen --out ci.secret-key
+          ../../dev ci step --name "The new importer: package" --kind test -- env -C /tmp/plugins/my-importer cargo debrief-plugin package --sign ci.secret-key
+          ../../dev ci step --name "The new importer: inspect" --kind test -- env -C /tmp/plugins/my-importer cargo debrief-plugin inspect my-importer-0.1.0.debriefplugin
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: plugin SDK templates
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   licences:
     name: licences, notices + commits
@@ -637,7 +671,7 @@ jobs:
       - name: Install npm packages (for the notices check)
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: npm ci --ignore-scripts
+        run: ./dev ci step --name "Install npm packages" --kind setup -- npm ci --ignore-scripts
         working-directory: .
 
       # cargo about reads every crate's licence from its sources and cargo deny clones the advisory database: without a
@@ -666,7 +700,7 @@ jobs:
       - name: Licences, advisories and sources
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+        run: ../../dev ci step --name "Licences, advisories and sources" --kind check -- cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       - name: Third-party notices are up to date
         env:
@@ -740,6 +774,14 @@ jobs:
           key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
           save-outcome: ${{ steps.cache3.outcome }}
 
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: licences, notices + commits
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   frontend:
     name: frontend build, lint + unit tests
     needs: [plan]
@@ -779,7 +821,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          (cd ../../.. && npm ci)
+          (cd ../../.. && ./dev ci step --name "Install" --kind setup -- npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
           ../../../dev audit npm
 
@@ -787,13 +829,13 @@ jobs:
       - name: Build the shared UI
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: (cd ../../.. && npm run build -w ui)
+        run: (cd ../../.. && ./dev ci step --name "Build the shared UI" --kind compile -- npm run build -w ui)
 
       - name: Lint
         if: needs.plan.outputs.frontend_include == ''
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: npm run lint
+        run: ../../../dev ci step --name "Lint" --kind check -- npm run lint
 
       # Needs the installed TypeScript (a type-checked call-graph walk), so it runs here and not with the other script tests.
       - name: Dialog command lint tests
@@ -807,7 +849,7 @@ jobs:
         if: needs.plan.outputs.frontend_include == ''
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: npx ng build --stats-json
+        run: ../../../dev ci step --name "Frontend build" --kind compile -- npx ng build --stats-json
 
       # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
       # app.config) stays under its budget (measured + 10%, docs/performance.md). The windows and their budgets are
@@ -832,7 +874,7 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
           node --test scripts/i18n/locales.test.mjs
-          npx ng extract-i18n --output-path .i18n-check 2>&1 | tee .i18n-check.log
+          ../../../dev ci step --name "Translations are extracted" --kind compile -- npx ng extract-i18n --output-path .i18n-check 2>&1 | tee .i18n-check.log
           if grep -qi 'duplicate' .i18n-check.log; then echo 'Duplicate i18n message ids (see above)'; exit 1; fi
           node scripts/i18n/build-locales.mjs --check .i18n-check/messages.xlf
 
@@ -846,13 +888,21 @@ jobs:
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --snapshot "$RUNNER_TEMP/temp-leaks-ui.json"
           args=()
           if [ -n "$RERUN_INCLUDE" ]; then for f in $RERUN_INCLUDE; do args+=(--include "$f"); done; fi
-          npx ng test --watch=false ${args[@]+"${args[@]}"}
+          ../../../dev ci step --name "Frontend unit tests" --kind test -- npx ng test --watch=false ${args[@]+"${args[@]}"}
           node ../scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --shared --check "$RUNNER_TEMP/temp-leaks-ui.json"
 
       - uses: ./.gitea/actions/job-tmpdir
         if: always()
         with:
           mode: remove
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: frontend build, lint + unit tests
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # A few WebdriverIO smoke tests of the real app (engine + shell + production UI, no mock), through
   # tauri-driver: msedgedriver for WebView2 on Windows, WebKitWebDriver under Xvfb on Linux (both in place: the image's,
@@ -1000,7 +1050,7 @@ jobs:
 
       - name: tauri-driver
         if: runner.os != 'macOS'
-        run: command -v tauri-driver || cargo install tauri-driver --locked
+        run: command -v tauri-driver || ../../dev ci step --name "tauri-driver" --kind setup -- cargo install tauri-driver --locked
 
       # The Edge WebDriver must match the runner's WebView2 runtime exactly: the script reads the runtime's
       # version from the registry (EdgeUpdate client {F3017226-…}) and downloads
@@ -1036,10 +1086,10 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          [ -d ../../../node_modules ] || (cd ../../.. && npm ci)
+          [ -d ../../../node_modules ] || (cd ../../.. && ./dev ci step --name "Install" --kind setup -- npm ci)
           # The app imports the shared library from ui/dist (tsconfig paths).
-          (cd ../../.. && npm run build -w ui)
-          npm run e2e:tauri:build
+          (cd ../../.. && ./dev ci step --name "Build the shared UI" --kind compile -- npm run build -w ui)
+          ../../../dev ci step --name "Debug app binary" --kind compile -- npm run e2e:tauri:build
 
       # macOS: a real debug .app (ad-hoc sealed by tauri.macos.conf.json) with the sidecars and libduckdb inside, the same
       # layout the installer ships; then the signature/Team-ID/load checks and the sidecar starts (no launch: no window server).
@@ -1050,10 +1100,10 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_CARGO_PROFILE: debug
         run: |
-          (cd ../../.. && npm ci)
+          (cd ../../.. && ./dev ci step --name "Install" --kind setup -- npm ci)
           # The app imports the shared library from ui/dist (tsconfig paths).
-          (cd ../../.. && npm run build -w ui)
-          npx tauri build --debug --bundles app --config src-tauri/tauri.sidecars.conf.json
+          (cd ../../.. && ./dev ci step --name "Build the shared UI" --kind compile -- npm run build -w ui)
+          ../../../dev ci step --name "Debug .app (macOS)" --kind compile -- npx tauri build --debug --bundles app --config src-tauri/tauri.sidecars.conf.json
 
       - name: Smoke test, sidecars only (macOS)
         if: runner.os == 'macOS'
@@ -1075,7 +1125,7 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
           DEBRIEF_E2E_KEEP_DATA: "1"
-        run: npm run e2e:tauri
+        run: ../../../dev ci step --name "Smoke tests (Windows)" --kind test -- npm run e2e:tauri
 
       - name: Debrief logs of the failed smoke run (Windows)
         if: failure() && runner.os == 'Windows'
@@ -1102,7 +1152,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           # Keep Debrief's folders so a failure can show the app's own logs (next step).
           DEBRIEF_E2E_KEEP_DATA: "1"
-        run: dbus-run-session -- xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run e2e:tauri
+        run: ../../../dev ci step --name "Smoke tests (Linux)" --kind test -- dbus-run-session -- xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run e2e:tauri
 
       - name: Debrief logs of the failed smoke run (Linux)
         if: failure() && runner.os == 'Linux'
@@ -1176,6 +1226,14 @@ jobs:
         with:
           mode: release
 
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: real-app smoke (${{ matrix.os }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   # Installers only on full runs that ask for them (the plan's `installers`): debrief-v* tags, manual runs with `bundles: true`, and pushes
   # to main and the nightly only while Debrief is in release preparation (user decisions 731 and 736); never for branch or pull request runs. They are the slowest jobs and the Windows leg runs on a developer PC.
   bundle:
@@ -1194,6 +1252,8 @@ jobs:
             bundles: dmg
     runs-on: ${{ matrix.os }}
     env:
+      # It signs: its steps are not recorded.
+      DEVKIT_RECORD: ''
       # Only a tag builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 run of the installers is a branch
       # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs keep the shell path (run 10226: +122 s, +133 s).
       # The download credential below has the same condition turned around: a leg that may not download gets an empty one.
@@ -1530,6 +1590,8 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
+      # It publishes: its steps are not recorded.
+      DEVKIT_RECORD: ''
       # A release job: ./dev ci steps never download a stored tool binary here.
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:

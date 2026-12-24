@@ -62,11 +62,14 @@ permissions:
   contents: read
 
 env:
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   CARGO_TERM_COLOR: always
 
 jobs:
   fuzz:
-    name: fuzz (shard ${{ matrix.shard }})
+    # With the folder: the nightly calls this five times, and two jobs of one name would keep one record between them.
+    name: fuzz ${{ inputs.fuzz-dir }} (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     container:
@@ -137,11 +140,12 @@ jobs:
           saved: pending
 
       - name: Install cargo-fuzz
-        run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
+        run: command -v cargo-fuzz || ./dev ci step --name "Install cargo-fuzz" --kind setup -- cargo install cargo-fuzz --locked
 
       - name: Build every fuzz target
         working-directory: ${{ inputs.fuzz-dir }}
-        run: cargo fuzz build
+        run: |
+          "$GITHUB_WORKSPACE/dev" ci step --name "Build every fuzz target" --kind compile -- cargo fuzz build
 
       # Every target of the shard runs even after one crashes; the step fails at the end if any did.
       - name: Fuzz ${{ matrix.targets }}
@@ -156,7 +160,7 @@ jobs:
           for target in $TARGETS; do
             echo "::group::$target"
             mkdir -p "work/$target" "corpus/$target"
-            if ! cargo fuzz run "$target" "corpus/$target" "work/$target" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -max_len="$MAX_LEN" -timeout=20; then
+            if ! "$GITHUB_WORKSPACE/dev" ci step --name "Fuzz $target" --kind test -- cargo fuzz run "$target" "corpus/$target" "work/$target" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -max_len="$MAX_LEN" -timeout=20; then
               failed+=("$target")
             fi
             echo "::endgroup::"
@@ -198,3 +202,11 @@ jobs:
           name: crashes-shard-${{ matrix.shard }}
           path: ${{ inputs.fuzz-dir }}/artifacts/
           if-no-files-found: ignore
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: fuzz ${{ inputs.fuzz-dir }} (shard ${{ matrix.shard }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}

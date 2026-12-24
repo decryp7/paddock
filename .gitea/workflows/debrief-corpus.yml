@@ -15,6 +15,8 @@ permissions:
   contents: read
 
 env:
+  # Each step writes down what it and its programs used (`ci step`, `ci run`; docs/runs.toml), as in ci.yml. Never in a release.
+  DEVKIT_RECORD: ${{ !startsWith(github.ref, 'refs/tags/') && inputs.release != true && inputs.rehearsal != true && '1' || '' }}
   CARGO_TERM_COLOR: always
   # The test is off unless this is set; the verified archive (about 6 MB, pinned by commit and SHA-256) is cached.
   DEBRIEF_EVTX_CORPUS: "1"
@@ -149,7 +151,15 @@ jobs:
 
       - name: EVTX-ATTACK-SAMPLES through the EVTX importer
         run: |
-          cargo nextest run --profile bench -p debrief-plugins --test it evtx_corpus::
+          ../../dev ci step --name "EVTX samples through the importer" --kind test -- cargo nextest run --profile bench -p debrief-plugins --test it evtx_corpus::
+
+      # The programs of the steps above, for `./dev runs log --program`: the last step, always.
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: real-world EVTX corpus
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
   # Never runs when anything failed, so a red commit is retried every night.

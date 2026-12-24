@@ -49,6 +49,7 @@ runs:
         # The install itself is ./dev's (the repository root's wrapper, present in every checkout): one install per runner at a time.
         PADDOCK_DEV_SCRIPT: ${{ github.action_path }}/../../../dev
       run: |
+        # before the launcher: it installs the toolchain that the tool is built with
         set -euo pipefail
         command -v rustup >/dev/null || { echo "::error::rustup is not installed on this runner"; exit 1; }
         # One source for the version: the root rust-toolchain.toml (rule 55). A job that names a toolchain (the fuzz jobs' nightly) keeps it.
