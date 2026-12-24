@@ -263,11 +263,22 @@ impl Try {
         say(format!("compiled in {} s, exit {code}: {tail:?}", from.elapsed().as_secs()));
         assert!(code == 0);
         let junit = crates.join("target/nextest/ci/junit.xml");
-        let rounds: [[&str; 3]; 5] = [["without", "big", "small"], ["without", "big", "small"], ["big", "without", "small"], ["small", "without", "big"], ["small", "big", "without"]];
+        // The first run gave each arm five times on a quiet runner. This one: one pair to warm up, four quiet pairs, then four pairs with
+        // eight of the sixteen cores kept busy, as other jobs do at a landing.
+        let rounds: [[&str; 2]; 9] = std::array::from_fn(|r| if r % 2 == 0 { ["without", "big"] } else { ["big", "without"] });
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         for (r, arms) in rounds.iter().enumerate() {
+            if r == 5 {
+                busy.store(true, std::sync::atomic::Ordering::Relaxed);
+                for _ in 0..8 {
+                    let b = busy.clone();
+                    std::thread::spawn(move || while b.load(std::sync::atomic::Ordering::Relaxed) { std::hint::spin_loop() });
+                }
+                say("== from here with eight cores kept busy");
+            }
             for arm in arms {
                 let _ = fs::remove_file(&junit);
-                let busy = powershell("(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average").trim().to_string();
+                let load = powershell("(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average").trim().to_string();
                 let (at, from) = (now(), Instant::now());
                 let mut c = base(&["-E", "not ((package(=paddock-service) & test(/^(?:resume_tests::|scenarios::)/)))", "--config-file"]);
                 let (code, text) = run(c.arg(self.t.join(format!("cost-{arm}.toml"))));
@@ -275,7 +286,7 @@ impl Try {
                 let x = fs::read_to_string(&junit).unwrap_or_default();
                 let own: Vec<f64> = x.split("<testcase ").skip(1).filter_map(|t| t.split(" time=\"").nth(1)?.split('"').next()?.parse().ok()).collect();
                 let s = text.lines().find(|l| l.contains("Summary [")).unwrap_or("no summary").trim();
-                say(format!("cost round {r} {arm}: whole command {ms} ms, exit {code}, at {at}, CPU before {busy} %; {s}; the tests' own times {:.1} s over {}", own.iter().sum::<f64>(), own.len()));
+                say(format!("cost round {r} {arm}: whole command {ms} ms, exit {code}, at {at}, CPU before {load} %; {s}; the tests' own times {:.1} s over {}", own.iter().sum::<f64>(), own.len()));
                 let mut bad: Vec<_> = text.lines().map(str::trim).filter(|l| ["FAIL", "FLAKY", "LEAK", "TIMEOUT", "ABORT", "TRY "].iter().any(|k| l.starts_with(k)) && l.contains('[')).collect();
                 bad.sort();
                 bad.dedup();
@@ -283,6 +294,7 @@ impl Try {
                 fs::write(self.out.join(format!("cost-{r}-{arm}.log")), &text).unwrap();
             }
         }
+        busy.store(false, std::sync::atomic::Ordering::Relaxed);
         for d in [".run", ".run-small"] {
             let _ = fs::remove_dir_all(crates.join(d));
         }
