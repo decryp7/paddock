@@ -75,6 +75,46 @@ fn a_folder_of_the_process_itself_is_deleted_and_needs_its_record() {
     }
 }
 
+/// The closed list is asked before the slow questions. What somebody writes meanwhile is on no list: it must not go with the folder.
+#[cfg(unix)]
+#[test]
+fn a_file_written_while_the_questions_are_asked_is_not_deleted_with_the_build_folder() {
+    let root_of = |d: &tempfile::TempDir| paddock_env::winpath::real(d.path()).unwrap().join("root");
+    let then = std::time::SystemTime::now() - Duration::from_secs(20 * 86_400);
+    for agent in [false, true] {
+        let (d, _) = setup();
+        let root = root_of(&d);
+        let p = recorded(&root, "target");
+        std::fs::write(p.join("CACHEDIR.TAG"), "Signature").unwrap();
+        if agent {
+            std::fs::remove_file(record::path_of(&p)).unwrap();
+            paddock_testkit::file_time::set_folder_time(&p.join("CACHEDIR.TAG"), then);
+            paddock_testkit::file_time::set_folder_time(&p, then);
+        }
+        let write = || std::fs::write(p.join("REPORT.md"), "the only one").unwrap();
+        let open = || Ok(Vec::new());
+        let seen = Seen {
+            looked: &write,
+            open: &open,
+            ..Seen::with(Ok(vec![]))
+        };
+        let kind = if agent { Kind::AgentBuild { root: &root } } else { Kind::Recorded };
+        let got = remove_kind(&kind, &p, std::slice::from_ref(&root), &seen).map(|r| r.fate);
+        let mut stack = vec![root.clone()];
+        let mut there = false;
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                there |= e.file_name() == "REPORT.md";
+                if e.path().is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+        assert!(there, "agent {agent}: {got:?}");
+        assert_ne!(got, Ok(Fate::Deleted), "agent {agent}");
+    }
+}
+
 #[test]
 fn a_folder_outside_every_root_or_a_root_itself_is_never_removed() {
     let (d, root) = setup();

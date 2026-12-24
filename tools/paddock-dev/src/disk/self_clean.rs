@@ -130,6 +130,8 @@ pub struct Deps<'a> {
     pub used_percent: &'a dyn Fn() -> Result<u8, String>,
     /// Whether no clean holds the lock now.
     pub lock_free: &'a dyn Fn() -> bool,
+    /// Whether the running tool is main's: `Err` says why not, or why that is not known.
+    pub landed: &'a dyn Fn() -> Result<(), String>,
     /// Starts the detached clean and gives its pid.
     pub spawn: &'a dyn Fn(&Why) -> Result<u32, String>,
 }
@@ -265,6 +267,7 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         stamps: &stamps,
         used_percent: &used,
         lock_free: &free,
+        landed: &|| Ok(()),
         spawn: &spawn,
     };
     hold_old_checkouts(&index, d.now);
@@ -494,6 +497,7 @@ mod tests {
                 stamps: &stamps,
                 used_percent: &used(99),
                 lock_free: &free,
+                landed: &|| Ok(()),
                 spawn: &spawn,
             },
         );
@@ -542,6 +546,7 @@ mod tests {
                 stamps: &stamps_f,
                 used_percent: &used_f,
                 lock_free: &free,
+                landed: &|| Ok(()),
                 spawn: &spawn,
             },
         )
@@ -572,6 +577,36 @@ mod tests {
             matches!(fire(&w, &no_env, false, due, 10), Outcome::Started(..)),
             "the lock is free again when the clean ended"
         );
+    }
+
+    /// Only landed code cleans the whole machine (ER-51). The start is recorded, never done.
+    #[cfg(unix)]
+    #[test]
+    fn only_mains_tool_starts_a_due_clean() {
+        for (landed, starts) in [
+            (Ok(()), true),
+            (Err("this binary was built from other sources than origin/main"), false),
+            (Err("whether this is main's tool is not known: no git"), false),
+        ] {
+            let started = Cell::new(0);
+            let spawn = |_: &Why| -> Result<u32, String> {
+                started.set(started.get() + 1);
+                Ok(1)
+            };
+            let o = trigger(
+                &no_env,
+                false,
+                &Deps {
+                    now: NOW,
+                    stamps: &|| Ok(Stamps::default()),
+                    used_percent: &used(10),
+                    lock_free: &|| true,
+                    landed: &|| landed.map_err(str::to_string),
+                    spawn: &spawn,
+                },
+            );
+            assert_eq!(started.get() == 1, starts, "{landed:?}: {o:?}");
+        }
     }
 
     #[test]
@@ -639,6 +674,7 @@ mod tests {
                 stamps: &bad,
                 used_percent: &used(10),
                 lock_free: &free,
+                landed: &|| Ok(()),
                 spawn: &spawn,
             },
         );
@@ -654,6 +690,7 @@ mod tests {
                 stamps: &never,
                 used_percent: &used(10),
                 lock_free: &free,
+                landed: &|| Ok(()),
                 spawn: &start_fails,
             },
         );

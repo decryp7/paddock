@@ -677,6 +677,34 @@ mod real {
         assert_eq!(crate::safe_remove::aside::items(&leftovers[0].path()), Ok(Vec::new()));
     }
 
+    /// The delete stops at a file nobody may remove (`uchg` is the one mark that `unlock` does not lift). Then the bytes are not free, and the
+    /// prune must say where the rest is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_whole_folder_that_cannot_be_deleted_is_left_set_aside_with_its_record_not_half_removed_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = paddock_env::winpath::real(tmp.path()).unwrap().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let flag = |mark: &str, at: &Path| {
+            let mut c = paddock_env::command::command("/usr/bin/chflags");
+            c.args(["-R", mark]).arg(at);
+            paddock_proc::run_bounded(c, paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 12)).unwrap()
+        };
+        assert!(flag("uchg", &dir.join("debug/keep.rlib")).success());
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let r = g.remove_folder(&k);
+        let home = dt.join(".paddock-set-aside");
+        let _ = flag("nouchg", &dt);
+        let Err(e) = r else {
+            panic!("it is not gone, and the prune says {r:?}")
+        };
+        assert_eq!(e.freed, 0, "{}", e.why);
+        assert!(e.why.contains(&home.display().to_string()), "{}", e.why);
+        assert!(!dir.exists(), "the folder is not left half-deleted under its own name");
+    }
+
     #[test]
     fn a_second_scheduled_prune_does_not_run_while_one_holds_the_lock() {
         let tmp = tempfile::tempdir().unwrap();

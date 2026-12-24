@@ -474,6 +474,56 @@ fn a_worktree_inside_the_test_temp_container_gets_no_folder_of_its_own() {
     assert!(real_one.is_some(), "control: a worktree outside the container gets one");
 }
 
+/// The clean-up of killed runs lists the worktree's folder. Behind a link that is somebody else's folder, with names it may take for runs.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_place_of_the_test_temp_folder_is_refused_and_nothing_behind_it_goes() {
+    for link_at in ["tt", "tt/<hash>"] {
+        let d = tempfile::tempdir().unwrap();
+        let dt = paddock_env::winpath::real(d.path()).unwrap();
+        let env = dev_targets_env(&dt);
+        let wt = dt.join("wt/alpha");
+        let own = test_tmp_folder(&dt, &wt);
+        let foreign = dt.join("foreign");
+        let link = if link_at == "tt" { dt.join("tt") } else { own.clone() };
+        // What a link at that place leads the run to.
+        let behind = if link_at == "tt" {
+            foreign.join(own.file_name().unwrap())
+        } else {
+            foreign.clone()
+        };
+        std::fs::create_dir_all(behind.join("r00aa11")).unwrap();
+        std::fs::write(behind.join("r00aa11.lock"), "").unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&foreign, &link).unwrap();
+        let got = run_tmp_capped(&wt, &env, usize::MAX).map(|r| r.is_some());
+        assert!(behind.join("r00aa11").is_dir(), "{link_at}: {got:?}");
+        let why = got.expect_err(link_at);
+        for part in [&link, &foreign] {
+            let part = part.display().to_string();
+            assert!(why.contains(&part), "{link_at}: {why}");
+        }
+        assert!(why.contains("Next"), "{link_at}: {why}");
+    }
+}
+
+/// The dev-targets folder itself may be a link (to another disk): it is where the machine's owner put it.
+#[cfg(unix)]
+#[test]
+fn a_dev_targets_folder_behind_a_link_works_as_before() {
+    let d = tempfile::tempdir().unwrap();
+    let base = paddock_env::winpath::real(d.path()).unwrap();
+    std::fs::create_dir(base.join("disk")).unwrap();
+    std::os::unix::fs::symlink(base.join("disk"), base.join("dt")).unwrap();
+    let dt = base.join("dt");
+    let env = dev_targets_env(&dt);
+    let run = run_tmp_capped(&dt.join("wt/alpha"), &env, usize::MAX).unwrap().unwrap();
+    let path = run.path().to_path_buf();
+    assert!(path.is_dir());
+    drop(run);
+    assert!(!path.exists());
+}
+
 /// A test that leaves a folder nobody may write, or a file whose access list denies its removal (paddock-env's own ACL test did,
 /// on every run), must not keep the run's folder for ever.
 #[cfg(unix)]

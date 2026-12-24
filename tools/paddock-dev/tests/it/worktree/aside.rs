@@ -5,26 +5,46 @@ use super::removal_rules::{age_tree, long_ago, unused};
 use super::{Fixture, Run};
 use paddock_dev::disk::record::{self, Kind as RecordKind, Record};
 use paddock_dev::worktree::note::{format_utc, now_secs};
+use paddock_testkit::TestCommand;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const DAY: u64 = 86_400;
+pub(super) const DAY: u64 = 86_400;
 
-fn s(p: &Path) -> &str {
+pub(super) fn s(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
 /// `dev disk <args>` over the fixture's folder as the only root, with a temp folder of its own.
-fn disk(fx: &Fixture, args: &[&str]) -> Run {
-    let (index, tmp) = (fx.root.join("i.sqlite"), fx.root.join("os-tmp"));
-    std::fs::create_dir_all(&tmp).unwrap();
-    let common = ["--root", s(&fx.root), "--index", s(&index), "--live-hours", "0"];
-    let all = [&["disk"], args, &common].concat();
-    super::run_of(fx.cmd(&fx.primary, &all).env("TMPDIR", &tmp).output().unwrap())
+pub(super) fn disk(fx: &Fixture, args: &[&str]) -> Run {
+    super::run_of(command(fx, args, "0").arg("--json").output().unwrap())
+}
+
+/// The same as a person reads it, both streams.
+pub(super) fn said(fx: &Fixture, args: &[&str]) -> String {
+    let out = command(fx, args, "0").output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// The command of [`disk`], where a folder used in the last `live` hours is in use.
+pub(super) fn command(fx: &Fixture, args: &[&str], live: &str) -> TestCommand {
+    let mut c = fx.cmd_text(
+        &fx.primary,
+        &all_args(fx, args, live).iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.env("TMPDIR", fx.root.join("os-tmp"));
+    c
+}
+
+pub(super) fn all_args(fx: &Fixture, args: &[&str], live: &str) -> Vec<String> {
+    std::fs::create_dir_all(fx.root.join("os-tmp")).unwrap();
+    let index = fx.root.join("i.sqlite");
+    let common = ["--root", s(&fx.root), "--index", s(&index), "--live-hours", live];
+    [&["disk"], args, &common].concat().iter().map(|a| (*a).to_string()).collect()
 }
 
 /// The worktree `w` with a pushed commit and a file git ignores, unlocked.
-fn pushed(fx: &Fixture) -> PathBuf {
+pub(super) fn pushed(fx: &Fixture) -> PathBuf {
     std::fs::write(fx.primary.join(".git/info/exclude"), "node_modules/\n*.local\n").unwrap();
     let w = fx.add("w");
     fx.commit_in(&w, "mine.txt");
@@ -36,14 +56,14 @@ fn pushed(fx: &Fixture) -> PathBuf {
 }
 
 /// Drops `w` and gives back what `disk aside` says of it.
-fn dropped(fx: &Fixture, w: &Path) -> Value {
+pub(super) fn dropped(fx: &Fixture, w: &Path) -> Value {
     let got = fx.dev(&["worktree", "drop", s(w)]);
     assert!(got.code == 0 && !w.exists(), "{} {}", got.json, got.err);
     only(fx)
 }
 
 /// The one thing that is set aside.
-fn only(fx: &Fixture) -> Value {
+pub(super) fn only(fx: &Fixture) -> Value {
     let view = disk(fx, &["aside"]);
     let items = view.json["items"]
         .as_array()
@@ -52,25 +72,30 @@ fn only(fx: &Fixture) -> Value {
     items[0].clone()
 }
 
-fn id(item: &Value) -> &str {
+pub(super) fn id(item: &Value) -> &str {
     item["id"].as_str().unwrap()
 }
 
-/// Rewrites the times in the note of `item` to `days` ago, and those of the files in it.
-fn as_if(item: &Value, days: u64) {
+/// Makes `item` one that was set aside and named `days` ago, and its files (of a worktree git's own too) old.
+pub(super) fn as_if(item: &Value, days: u64) {
     let at = Path::new(item["at"].as_str().unwrap());
     let note = at.with_file_name("note.toml");
     let then = format_utc(now_secs() - days * DAY);
-    let text: Vec<String> = std::fs::read_to_string(&note)
-        .unwrap()
+    let text = std::fs::read_to_string(&note).unwrap();
+    let mut lines: Vec<String> = text
         .lines()
-        .map(|l| match l.split_once(" = ") {
-            Some((k @ ("at" | "named"), _)) => format!("{k} = \"{then}\""),
-            _ => l.to_string(),
-        })
+        .filter(|l| !["at = ", "named = "].iter().any(|k| l.starts_with(k)))
+        .map(str::to_string)
         .collect();
-    std::fs::write(&note, text.join("\n")).unwrap();
+    lines.extend(["at", "named"].map(|k| format!("{k} = \"{then}\"")));
+    std::fs::write(&note, lines.join("\n")).unwrap();
     age_tree(at, long_ago());
+    if let Some(git) = std::fs::read_to_string(at.join(".git"))
+        .ok()
+        .and_then(|t| t.strip_prefix("gitdir: ").map(str::to_string))
+    {
+        age_tree(Path::new(git.trim()), long_ago());
+    }
 }
 
 #[test]
@@ -127,7 +152,7 @@ fn a_branch_that_went_or_moved_on_does_not_stop_the_way_back() {
 }
 
 /// A recorded folder at `rel`, 20 days old; with `cargo` it is a build folder and nothing else.
-fn folder(fx: &Fixture, rel: &str, cargo: bool) -> PathBuf {
+pub(super) fn folder(fx: &Fixture, rel: &str, cargo: bool) -> PathBuf {
     let dir = fx.root.join(rel);
     std::fs::create_dir_all(dir.join("debug/.fingerprint")).unwrap();
     std::fs::write(dir.join(".rustc_info.json"), "{}").unwrap();
@@ -227,9 +252,16 @@ fn what_was_set_aside_goes_a_week_after_it_was_named_and_not_before() {
             "{what}: {}",
             dry.json
         );
-        let got = disk(&fx, &["clean", "--apply"]);
+        // What came back counts as used, so it is left alone as long as any folder is.
+        let live = if what == "brought back" { "48" } else { "0" };
+        let got = super::run_of(command(&fx, &["clean", "--apply"], live).arg("--json").output().unwrap());
         assert_eq!(!at.exists() && !mixed.exists(), goes, "{what}: {} {}", got.json, got.err);
-        assert!(goes || at.exists() || mixed.join("REPORT.md").is_file(), "{what}: {}", got.json);
+        let stays = if what == "brought back" {
+            mixed.join("REPORT.md").is_file()
+        } else {
+            at.exists()
+        };
+        assert!(goes || stays, "{what}: {} {}", got.json, got.err);
     }
 }
 
@@ -251,6 +283,9 @@ fn what_a_process_uses_is_not_deleted_a_week_later() {
     sleeper.kill().unwrap();
     sleeper.wait().unwrap();
     assert!(at.is_dir(), "{} {}", got.json, got.err);
+    // Nothing but the process kept it.
+    let got = disk(&fx, &["clean", "--apply"]);
+    assert!(!at.exists(), "{} {}", got.json, got.err);
 }
 
 /// After its week a worktree is gone for git too, and its `target` and `node_modules` did not wait for that.
@@ -268,7 +303,6 @@ fn a_worktree_that_had_its_week_is_gone_for_git_too() {
     assert!(!at.join("node_modules").exists() && at.join("other/node_modules/mine.js").is_file());
     assert!(fx.porcelain().contains(id(&item)));
     as_if(&item, 8);
-    // The self-started clean finishes what somebody has named.
     let got = disk(&fx, &["clean", "--apply"]);
     assert!(!at.exists() && !fx.porcelain().contains(id(&item)), "{} {}", got.json, got.err);
     assert!(
@@ -342,8 +376,12 @@ fn the_temp_sweep_names_and_ends_its_own() {
         .find(|e| e.path().is_dir())
         .unwrap()
         .path();
-    let name = entry.file_name().unwrap().to_str().unwrap().trim_end_matches("-1").to_string();
-    as_if(&serde_json::json!({"at": entry.join(name)}), 8);
+    let thing = std::fs::read_dir(&entry)
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name() != "note.toml")
+        .unwrap();
+    as_if(&serde_json::json!({"at": thing.path()}), 8);
     let got = sweep();
     assert!(
         got.json["finished"][0]["id"].is_string() && waits() == 0,

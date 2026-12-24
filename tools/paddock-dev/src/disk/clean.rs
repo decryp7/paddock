@@ -929,6 +929,47 @@ mod tests {
         }
     }
 
+    /// The delete a week later asks the same way: the rename to its last name is refused while a file in it is open.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_what_had_its_week_goes_unless_a_file_in_it_is_open() {
+        let (d, mut a) = setup();
+        a.apply = true;
+        let build = d.path().join("dev-targets/stale-build");
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!build.exists(), "{}", r.text);
+        let home = d.path().join("dev-targets/.paddock-set-aside");
+        let slot = std::fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        let then = crate::worktree::note::format_utc(crate::worktree::note::now_secs() - 8 * 86_400);
+        let note = std::fs::read_to_string(slot.join("note.toml")).unwrap();
+        let kept: Vec<&str> = note
+            .lines()
+            .filter(|l| !l.starts_with("at = ") && !l.starts_with("named = "))
+            .collect();
+        std::fs::write(
+            slot.join("note.toml"),
+            format!("{}\nat = \"{then}\"\nnamed = \"{then}\"\n", kept.join("\n")),
+        )
+        .unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let thing = slot.join("stale-build");
+        for e in std::fs::read_dir(&thing).unwrap().flatten() {
+            paddock_testkit::file_time::set_folder_time(&e.path(), old);
+        }
+        paddock_testkit::file_time::set_folder_time(&thing, old);
+        let held = std::fs::File::open(thing.join("data")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(thing.is_dir(), "{}", r.text);
+        drop(held);
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(!slot.exists(), "{}", r.text);
+    }
+
     #[test]
     fn a_missing_root_is_not_measured_in_the_report() {
         let d = tempfile::tempdir().unwrap();
