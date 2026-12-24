@@ -750,3 +750,41 @@ fn the_command_line_readers_survive_hostile_bytes_and_keep_a_bound() {
     let wide: Vec<u16> = "a ".repeat(100_000).encode_utf16().collect();
     assert!(crate::sys::split_windows_command_line(&wide).len() <= 8192);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_group_end_goes_on_until_a_pass_finds_nobody_and_a_member_started_meanwhile_is_found() {
+    use std::cell::RefCell;
+    let (a, b, c) = (id(21), id(22), id(23));
+    // Pass 1 finds the leader (21) and a member (22), in that order of the listing; pass 2 finds 23, which 22 started before it ended.
+    let passes = RefCell::new(vec![vec![a, b], vec![c], vec![]].into_iter());
+    let ended = RefCell::new(Vec::new());
+    let sent = crate::sys::end_in_passes(
+        21,
+        || passes.borrow_mut().next(),
+        |m| {
+            ended.borrow_mut().push(m.pid());
+            true
+        },
+    );
+    assert!(sent);
+    // The leader goes last in its pass, and the member started in between is ended by the next one.
+    assert_eq!(*ended.borrow(), vec![22, 21, 23]);
+    // Without a helper the end is one plain group signal and no pass runs: nobody listed, nothing sent.
+    assert!(!crate::sys::end_in_passes(
+        21,
+        || Some(Vec::new()),
+        |_| true
+    ));
+    // A program that never stops starting the next one is left to the bound, never a loop without end.
+    let mut calls = 0;
+    crate::sys::end_in_passes(
+        21,
+        || {
+            calls += 1;
+            Some(vec![b])
+        },
+        |_| true,
+    );
+    assert!(calls <= 16, "{calls} passes");
+}

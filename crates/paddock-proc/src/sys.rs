@@ -60,22 +60,32 @@ mod unix {
         if crate::helper::without_helpers(listed.clone()).len() == listed.len() {
             return None;
         }
+        Some(end_in_passes(
+            pgid,
+            || group_members_now(pgid).map(crate::helper::without_helpers),
+            |m| group_of(m.pid()) == Some(pgid) && signal_one(m, signal),
+        ))
+    }
+
+    /// Ends what `list` names, again and again until a pass names nobody (at most [`GROUP_PASSES`] passes), the group's leader last in each
+    /// pass: a member that starts another before it ends is found by the next pass. `end` answers whether the signal was sent. Whether any was.
+    pub(crate) fn end_in_passes(
+        pgid: u32,
+        mut list: impl FnMut() -> Option<Vec<crate::ProcessId>>,
+        mut end: impl FnMut(crate::ProcessId) -> bool,
+    ) -> bool {
         let mut sent = false;
         for _ in 0..GROUP_PASSES {
-            let mut ends: Vec<crate::ProcessId> =
-                crate::helper::without_helpers(group_members_now(pgid)?);
-            if ends.is_empty() {
+            let Some(mut ends) = list().filter(|e| !e.is_empty()) else {
                 break;
-            }
+            };
             ends.sort_by_key(|m| m.pid() == pgid);
             for m in ends {
                 // Each by identity, and only while it is still in this group: a pid handed on since the listing is no member (rule 53).
-                if group_of(m.pid()) == Some(pgid) {
-                    sent |= signal_one(m, signal);
-                }
+                sent |= end(m);
             }
         }
-        Some(sent)
+        sent
     }
 
     /// The members of the group `pgid` that run (zombies left out), each with its identity.
