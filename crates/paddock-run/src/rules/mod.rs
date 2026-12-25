@@ -67,6 +67,8 @@ pub(crate) struct Ask<'a> {
     pub edits: Option<&'a str>,
     /// A subagent asks, not the main session.
     pub sub: bool,
+    /// The line runs beside the session, which goes on and does not wait for its end (Claude Code's `Monitor`).
+    pub beside: bool,
     /// The machine it runs on.
     pub see: &'a dyn See,
 }
@@ -148,9 +150,6 @@ fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
     })
 }
 
-/// The tools of Claude Code that change the file they name.
-const FILE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
-
 /// The id of the refusal of a command that could not be read.
 pub const UNREADABLE: &str = "unreadable-command";
 
@@ -159,7 +158,7 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
     let said = |(rule, reason)| Denial { rule, reason };
     let sub = call.agent_id.is_some();
     let command = match (call.tool_name.as_str(), call.command.as_deref()) {
-        ("Bash", Some(cmd)) => cmd,
+        ("Bash" | "Monitor", Some(cmd)) => cmd,
         _ => {
             let ask = Ask {
                 script: None,
@@ -167,8 +166,9 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
                 edits: call
                     .file_path
                     .as_deref()
-                    .filter(|_| FILE_TOOLS.contains(&call.tool_name.as_str())),
+                    .filter(|_| input::FILE_TOOLS.contains(&call.tool_name.as_str())),
                 sub,
+                beside: false,
                 see,
             };
             return rules.first(&ask).map(said);
@@ -181,6 +181,7 @@ pub fn decide(call: &ToolCall, rules: &Rules, see: &dyn See) -> Option<Denial> {
                 steps: &steps,
                 edits: None,
                 sub,
+                beside: call.tool_name == "Monitor",
                 see,
             })
             .map(said),
@@ -224,6 +225,7 @@ pub fn decide_call(
         edits: None,
         // The front does not know which of the two asks; a program that it stands for has no rule that would.
         sub: true,
+        beside: false,
         see,
     });
     said.map(|(rule, reason)| Denial { rule, reason })
@@ -279,6 +281,7 @@ pub(crate) mod try_out {
             steps: &steps,
             edits: None,
             sub: true,
+            beside: false,
             see: &Nothing,
         })
     }

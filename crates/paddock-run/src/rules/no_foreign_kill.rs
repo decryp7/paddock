@@ -445,6 +445,7 @@ mod tests {
         let judge = |line: &str, folder: Option<&str>, sub: bool| {
             let (script, steps) = crate::rules::read(line, folder, &[], &Mine).unwrap();
             NoForeignKill.check(&Ask {
+                beside: false,
                 script: Some(&script),
                 steps: &steps,
                 edits: None,

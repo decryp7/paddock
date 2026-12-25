@@ -1178,8 +1178,7 @@ fn the_hook_obeys_the_rules_in_force_and_refuses_without_them() {
         base_env(&mut c, &r.w);
         c.env("CLAUDE_PROJECT_DIR", &r.proj).current_dir(r.w.root());
         c.args(["hook", "pre-tool-use"]);
-        let call =
-            serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command}});
+        let call = serde_json::json!({"tool_name": tool, "cwd": "/", "tool_input": {"command": command, "file_path": "/x"}});
         let input = r.w.path("call.json");
         std::fs::write(&input, call.to_string()).unwrap();
         c.stdin(std::fs::File::open(&input).unwrap());

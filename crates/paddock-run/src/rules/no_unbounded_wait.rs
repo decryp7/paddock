@@ -15,8 +15,9 @@
 //! A `while` loop that counts or looks at the clock does end, but its condition is not read (39 of 56 recorded refusals were such): a counted
 //! `for` loop says the same and passes.
 //!
-//! Known gap (the lexer reads a heredoc as data unless the command is a shell): `cat <<EOF | bash` with a sleeping loop in the body
-//! is allowed. Variables and functions that build the loop are not read either (ADR 0083 D7).
+//! A line that runs beside the session (Claude Code's `Monitor`) may wait: nobody waits for it, and the tool has a limit of its own.
+//!
+//! Known gap: variables and functions that build the loop are not read (ADR 0083 D7).
 
 use crate::rules::lex::{Item, basename};
 use crate::rules::loops::{Kind, Loop, loops};
@@ -29,7 +30,7 @@ const SEEN: &str = "This loop may wait forever: this check cannot see its end, a
 
 impl Rule for NoUnboundedWait {
     fn check(&self, ask: &Ask) -> Option<String> {
-        let script = ask.script?;
+        let script = ask.script.filter(|_| !ask.beside)?;
         let sleeps_unbounded = |lp: &Loop| {
             lp.kind != Kind::For
                 && !lp.timeout_wrapped

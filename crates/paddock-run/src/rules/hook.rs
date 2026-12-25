@@ -18,6 +18,10 @@ use std::path::Path;
 /// The most standard input read.
 pub const MAX_INPUT: u64 = 8 << 20;
 
+/// The exit code that refuses the call (<https://code.claude.com/docs/en/hooks>, read on 25 December 2026). With any other one but 0 the call
+/// runs.
+const REFUSED: i32 = 2;
+
 /// The id of the refusal where no rules can be read.
 const NO_RULES: &str = "no-command-rules";
 
@@ -67,7 +71,8 @@ pub fn of_the_session(
 pub type InForceFor<'a, S> = dyn Fn(&ToolCall) -> Result<(Rules, S), String> + 'a;
 
 /// Reads the call from `stdin`, asks `in_force` for the rules that hold for it, writes the decision to `out` and why it was refused to `err`.
-/// Returns the exit code, always 0: a refusal is the JSON, not the code.
+/// Returns the exit code. It is 0, also for a refusal, which is the JSON; where that cannot be written it is [`REFUSED`], with the reason on
+/// `err`: Claude Code takes an end without a decision as a yes.
 pub fn pre_tool_use<S: See>(
     stdin: &mut dyn Read,
     out: &mut dyn Write,
@@ -90,11 +95,18 @@ pub fn pre_tool_use<S: See>(
             ),
         }),
     };
-    if let Some(denial) = denial {
-        let _ = writeln!(err, "command rules: refused by {}", denial.rule);
-        let _ = writeln!(out, "{}", denial.json());
+    let Some(denial) = denial else {
+        return 0;
+    };
+    let _ = writeln!(err, "command rules: refused by {}", denial.rule);
+    if writeln!(out, "{}", denial.json())
+        .and_then(|()| out.flush())
+        .is_ok()
+    {
+        return 0;
     }
-    0
+    let _ = writeln!(err, "{}", denial.reason);
+    REFUSED
 }
 
 /// The call on `stdin`, or why there is none; the cause never holds the input.
@@ -147,6 +159,9 @@ mod tests {
             b"{}",
             br#"{"tool_name":"Bash"}"#,
             br#"{"tool_name":"Bash","tool_input":5}"#,
+            br#"{"tool_name":"Bash","tool_input":{}}"#,
+            br#"{"tool_name":"Bash","tool_input":{"command":["SECRET"]}}"#,
+            br#"{"tool_name":"Write","tool_input":{"content":"SECRET"}}"#,
             &[0xff, 0xfe, b'{'],
             &big,
         ] {
@@ -165,12 +180,47 @@ mod tests {
         assert!(!out.is_empty());
     }
 
+    /// Where the refusal does not arrive, the exit code says no and the error output says why.
     #[test]
-    fn other_tools_and_a_bash_call_without_a_command_are_allowed_silently() {
+    fn a_refusal_that_cannot_be_written_is_an_exit_code() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        /// Takes the text and cannot hand it on.
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+        }
+        let mut nowhere: [Box<dyn Write>; 2] = [Box::new(Closed), Box::new(Full)];
+        for out in &mut nowhere {
+            let mut err = Vec::new();
+            let code = pre_tool_use(&mut &b"{}"[..], out, &mut err, &|_| {
+                Ok((Rules::default(), Nothing))
+            });
+            let err = String::from_utf8(err).unwrap();
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("could not read this call"), "{err}");
+        }
+    }
+
+    /// A tool that no rule judges needs no field of its own; the judged ones do (`ToolCall::parse`).
+    #[test]
+    fn other_tools_are_allowed_silently() {
         for call in [
             r#"{"tool_name":"Edit","tool_input":{"file_path":"/x"}}"#,
             r#"{"tool_name":"mcp__serena__serena_repl","tool_input":{}}"#,
-            r#"{"tool_name":"Bash","tool_input":{}}"#,
+            r#"{"tool_name":"Monitor","tool_input":{"description":"a socket"}}"#,
         ] {
             assert_eq!(
                 run(call.as_bytes()),
