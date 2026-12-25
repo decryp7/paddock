@@ -560,6 +560,31 @@ pub struct Reconciled {
     pub missing_from_file: Vec<TestId>,
 }
 
+/// What the runner writes in the log in the place of each of its secrets, also inside a test's name.
+const MASK: &str = "***";
+
+/// Gives the tests whose names the log masks the names they have in the results file, and says so. One that fits several tests of the file, or
+/// none, keeps its masked name: which test it was cannot be told.
+fn unmask(stress: &mut StressLog, file: &BTreeMap<TestId, (u32, u32)>) -> Vec<String> {
+    let name = |(bin, test): &TestId| format!("{bin} {test}");
+    let masked: Vec<TestId> = stress.tests.keys().filter(|id| name(id).contains(MASK)).cloned().collect();
+    let mut notes = Vec::new();
+    for id in masked {
+        let parts: Vec<String> = name(&id).split(MASK).map(regex::escape).collect();
+        let Ok(fits) = regex::Regex::new(&format!("^{}$", parts.join(r"\S+"))) else {
+            continue;
+        };
+        let free = |real: &&TestId| !stress.tests.contains_key(*real) && fits.is_match(&name(real));
+        let fitting: Vec<&TestId> = file.keys().filter(free).collect();
+        let [real] = fitting[..] else { continue };
+        if let Some(t) = stress.tests.remove(&id) {
+            notes.push(format!("{}: the log masks a part of this name", name(real)));
+            stress.tests.insert(real.clone(), t);
+        }
+    }
+    notes
+}
+
 /// Puts the counts of the results file into `stress` and says where the job log differed. A test the log shows and the file lacks keeps
 /// the log's count and is named in `missing_from_file`.
 pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Outcome)]) -> Reconciled {
@@ -574,7 +599,10 @@ pub fn reconcile(stress: &mut StressLog, results: &[(String, super::results::Out
             O::Skipped => {}
         }
     }
-    let mut out = Reconciled::default();
+    let mut out = Reconciled {
+        differences: unmask(stress, &file),
+        ..Reconciled::default()
+    };
     let notes = &mut out.differences;
     for ((bin, test), (passed, failed)) in &file {
         let t = stress.tests.entry((bin.clone(), test.clone())).or_default();
