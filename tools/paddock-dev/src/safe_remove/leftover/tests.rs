@@ -633,10 +633,10 @@ fn main() {
         Package(dir)
     }
 
-    fn build(&self, folder: &Path) -> Build {
+    fn start(&self, command: &str, folder: &Path) -> Build {
         paddock_testkit::build_cost::charge("cargo build");
         let mut cmd = paddock_testkit::process::TestCommand::new("cargo");
-        cmd.args(["build", "--offline", "--color", "never", "--target-dir"]).arg(folder);
+        cmd.args([command, "--offline", "--color", "never", "--target-dir"]).arg(folder);
         cmd.env("CARGO_HOME", self.0.join("cargo-home"));
         cmd.current_dir(&self.0).stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().unwrap();
@@ -670,37 +670,40 @@ impl Build {
     }
 }
 
-/// Real cargo, twice. One build starts right before the first delete: it waits for the lock that the removal holds. The other starts when
-/// the first one builds: it waits for that one, so the two never write into the folder at the same time. Then both builds are whole.
+/// Real cargo, twice. One run starts right before the first delete: it waits for the lock that the removal holds. The other starts when
+/// the first one builds: it waits for that one, so the two never write into the folder at the same time. Then both are whole. `check`
+/// takes one lock and `build` two, so a removal that deletes the lock files shows with `check` only.
 #[test]
 fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
-    let w = world("w");
-    let folder = w.at(ORPHAN);
-    let package = Package::new(w.root.join("package"));
-    let waiting = Cell::new(None);
-    let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
-        let first = waiting.take().unwrap_or_else(|| {
-            let mut b = package.build(&folder);
-            b.until(&WAITS);
-            b
+    for command in ["check", "build"] {
+        let w = world("w");
+        let folder = w.at(ORPHAN);
+        let package = Package::new(w.root.join("package"));
+        let waiting = Cell::new(None);
+        let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
+            let first = waiting.take().unwrap_or_else(|| {
+                let mut b = package.start(command, &folder);
+                b.until(&WAITS);
+                b
+            });
+            waiting.set(Some(first));
         });
-        waiting.set(Some(first));
-    });
-    assert!(done.is_ok(), "{done:?}");
-    let mut first = waiting.take().unwrap();
-    first.until(&["Compiling"]);
-    while package.log().is_empty() {
-        std::thread::yield_now();
+        let mut first = waiting.take().unwrap();
+        first.until(&["Compiling"]);
+        while package.log().is_empty() {
+            std::thread::yield_now();
+        }
+        put(&package.0.join("again"), "");
+        let mut second = package.start(command, &folder);
+        let said = second.until(&[WAITS[0], WAITS[1], "Compiling"]);
+        put(&package.0.join("go"), "");
+        first.ends_well();
+        second.ends_well();
+        assert!(!said.contains("Compiling"), "{command}, two at once: {}", package.log());
+        assert_eq!(package.log(), "start end start end ", "{command}");
+        assert!(done.is_ok(), "{command}: {done:?}");
+        assert_eq!(folder.join("debug/a").is_file(), command == "build");
     }
-    put(&package.0.join("again"), "");
-    let mut second = package.build(&folder);
-    let said = second.until(&[WAITS[0], WAITS[1], "Compiling"]);
-    put(&package.0.join("go"), "");
-    first.ends_well();
-    second.ends_well();
-    assert!(!said.contains("Compiling"), "two builds at once: {}", package.log());
-    assert_eq!(package.log(), "start end start end ");
-    assert!(folder.join("debug/a").is_file());
 }
 
 /// EXPERIMENT (never lands): the first build stops in its linker with the old source, the second one builds the new source.
@@ -725,7 +728,7 @@ fn build_two_at_once_worst_result() {
     let waiting = Cell::new(None);
     let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
         let b = waiting.take().unwrap_or_else(|| {
-            let mut b = p.build(&folder);
+            let mut b = p.start("build", &folder);
             b.until(&WAITS);
             b
         });
@@ -737,7 +740,7 @@ fn build_two_at_once_worst_result() {
         std::thread::yield_now();
     }
     put(&p.0.join("src/main.rs"), "fn main() { println!(\"new\") }\n");
-    let mut two = p.build(&folder);
+    let mut two = p.start("build", &folder);
     let said = two.until(&[WAITS[0], WAITS[1], "Compiling"]);
     use std::io::Read;
     if said.contains("Compiling") {
@@ -755,7 +758,7 @@ fn build_two_at_once_worst_result() {
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
     };
     let before = run();
-    let mut three = p.build(&folder);
+    let mut three = p.start("build", &folder);
     three.1.read_to_string(&mut three.2).unwrap();
     let s3 = three.0.wait().unwrap();
     panic!(
