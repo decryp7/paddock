@@ -16,6 +16,10 @@ Conventional Commits; one semver tag for the whole repo.
 - `run_bounded` and its variants keep the ended program open until they return. While a helper still held its output, Windows could give its number to another program before; the end at the time limit could then have ended that program's children. On macOS and Linux nothing changes.
 - A run whose waiting thread is lost is still an error, now with a test.
 
+### `paddock-proc`: on Windows a program of a step that can't be looked at is said
+
+- Who is left of a step on Windows is asked of its job. A program of the job that the system lets nobody look at was left out, as if it had ended. Now the answer names its number and says that it is not known of it. One that has left the job by the second look is not counted.
+
 ### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
 
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.

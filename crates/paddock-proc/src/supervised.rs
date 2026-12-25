@@ -564,11 +564,10 @@ impl Supervised {
     /// that is on its way out is not left.
     pub fn left_behind(&self) -> Leftover {
         #[cfg(windows)]
-        let found = match self.job.as_deref().map(crate::job::Job::programs) {
-            Some(Some(ids)) => Leftover::Programs(ids, None),
-            Some(None) => Leftover::NotKnown("the system does not say who is in the job".into()),
-            None => Leftover::NotKnown("it has no job that could be asked".into()),
-        };
+        let found = self.job.as_deref().map_or_else(
+            || Leftover::NotKnown("it has no job that could be asked".into()),
+            crate::job::Job::programs,
+        );
         #[cfg(not(windows))]
         let found = self.group_leader().map_or_else(
             || Leftover::NotKnown("the start time of its process could not be read".into()),
@@ -673,7 +672,8 @@ impl Supervised {
             let members = self.job.as_ref().and_then(|job| {
                 let members = job.members();
                 job.terminate();
-                members
+                // Who can't be looked at ends with the job, and `Job::left` says who is left of it.
+                members.map(|m| m.ids)
             });
             #[cfg(not(windows))]
             let members = None;

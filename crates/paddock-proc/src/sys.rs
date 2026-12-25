@@ -512,13 +512,19 @@ pub fn close_request(id: crate::ProcessId) -> (crate::Holder, bool) {
 }
 
 /// `pid` by identity if it is a member of the job `job`: the membership and the creation time are read through one process
-/// handle, so a pid that left the job and was handed on is not mistaken for a member.
+/// handle, so a pid that left the job and was handed on is not mistaken for a member. `Ok(None)`: no process has the pid, or one that is not
+/// in the job.
+///
+/// # Errors
+///
+/// The system doesn't say.
 #[cfg(windows)]
 pub fn identity_in_job(
     pid: u32,
     job: windows_sys::Win32::Foundation::HANDLE,
-) -> Option<crate::ProcessId> {
-    use windows_sys::Win32::Foundation::CloseHandle;
+) -> std::io::Result<Option<crate::ProcessId>> {
+    use std::io::Error;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     // SAFETY: OpenProcess takes plain values; the handle is used only while open and closed below; `inside` is a writable
@@ -526,16 +532,23 @@ pub fn identity_in_job(
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
-            return None;
+            let why = GetLastError();
+            if crate::identity::ended_when_open_fails(why) {
+                return Ok(None);
+            }
+            return Err(Error::from_raw_os_error(why.cast_signed()));
         }
         let mut inside = 0;
-        let started = if IsProcessInJob(h, job, &raw mut inside) != 0 && inside != 0 {
-            creation_time(h)
+        let found = if IsProcessInJob(h, job, &raw mut inside) == 0 {
+            Err(Error::last_os_error())
+        } else if inside == 0 {
+            Ok(None)
         } else {
-            None
+            let started = creation_time(h).ok_or_else(|| Error::other("no start time"));
+            started.map(|s| Some(crate::ProcessId::new(pid, s)))
         };
         CloseHandle(h);
-        started.map(|s| crate::ProcessId::new(pid, s))
+        found
     }
 }
 
