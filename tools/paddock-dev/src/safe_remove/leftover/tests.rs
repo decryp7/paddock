@@ -564,7 +564,7 @@ fn a_unit_test_moves_nothing_outside_the_temp_folder() {
     let going = Going {
         path: &outside.join("x"),
         root: &outside,
-        bytes: None,
+        bytes: 0,
         parts: Vec::new(),
         locks: CargoLocks::default(),
         lane: None,
@@ -849,6 +849,31 @@ fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
             w.clear_moved();
             assert!(w.went(kind), "{kind}, stopped at {stop}");
         }
+    }
+}
+
+/// The delete would empty it, so it is asked for before anything is moved. In a worktree's outputs too.
+#[test]
+fn another_volume_mounted_in_a_folder_keeps_it() {
+    let w = world("w");
+    for kind in ALL {
+        let theirs = w.at(kind).join("debug/out").join(MOUNTED).join("f");
+        put(&theirs, "theirs");
+        w.age();
+        let before = w.content(kind);
+        let got = w.remove_with(kind, &|| Ok(Vec::new()), &|p| assert_eq!(p, w.at(kind), "{kind}: it is moved"));
+        assert!(
+            matches!(&got, Err(Stays::Kept(why)) if why.contains("another volume is mounted at") && why.contains("unmount it")),
+            "{kind}: {got:?}"
+        );
+        assert_eq!(w.content(kind), before, "{kind}");
+        let mounted = theirs.parent().unwrap();
+        std::fs::rename(mounted, mounted.with_file_name("plain")).unwrap();
+        w.age();
+        assert!(
+            w.remove(kind).is_ok(),
+            "{kind}: the control: the same folder on the same volume goes"
+        );
     }
 }
 

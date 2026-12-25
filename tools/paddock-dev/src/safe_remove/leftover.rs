@@ -109,7 +109,7 @@ pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -
     let going = Going {
         path: &r.path,
         root: &r.root,
-        bytes: Some(r.bytes),
+        bytes: r.bytes,
         parts: r.parts,
         locks: r.builds,
         lane: r.lane,
@@ -218,13 +218,43 @@ fn in_use(paths: &[&Path], worktree: Option<&Path>, look: &Look<'_>) -> Result<(
     worktree.and_then(|w| expiry::held_reason(w, &open)).map_or(Ok(()), Err)
 }
 
-/// The bytes at and below `dir`; none when it is not there, `None` when that cannot be read.
-pub fn bytes_in(dir: &Path) -> Option<u64> {
+/// The bytes at and below `dir`, none when it is not there. `Err`: what in it cannot be read, or that another volume is mounted in it.
+pub fn looked_through(dir: &Path) -> Result<u64, String> {
     match dir.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
-        Err(_) => None,
-        Ok(_) => walk(dir, dir, u64::MAX, WALK_LIMIT, WALK_ENTRIES).ok()?.map(|w| w.bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("{} cannot be read ({e})", dir.display())),
+        Ok(_) => walk(dir, dir, u64::MAX, WALK_LIMIT, WALK_ENTRIES)?
+            .map(|w| w.bytes)
+            .ok_or_else(|| format!("a time in {} cannot be read", dir.display())),
     }
+}
+
+/// [`looked_through`]; `None`: not known.
+pub fn bytes_in(dir: &Path) -> Option<u64> {
+    looked_through(dir).ok()
+}
+
+/// The name of a folder that a test says another volume is mounted at.
+#[cfg(test)]
+pub(crate) const MOUNTED: &str = "mounted-in-a-test";
+
+/// The number of the volume that holds the folder `path`. Windows has no number to compare; a mounted volume is a link there, and no walk or
+/// delete follows one.
+fn volume(path: &Path, m: &std::fs::Metadata) -> u64 {
+    // A test cannot mount one.
+    #[cfg(test)]
+    if path.ends_with(MOUNTED) {
+        return u64::MAX;
+    }
+    let _ = path;
+    #[cfg(unix)]
+    let number = std::os::unix::fs::MetadataExt::dev(m);
+    #[cfg(not(unix))]
+    let number = {
+        let _ = m;
+        0
+    };
+    number
 }
 
 /// Whether the folder is of the kind the caller says; the worktree it belongs to, when it names one.
@@ -338,13 +368,16 @@ pub struct Walked {
 }
 
 /// Looks at everything at and below `dir`: `None` when something was written at or after `since` (the walk ends there). Links are not
-/// followed. What cannot be read, and a walk that takes too long, are errors: what was not seen may be new.
+/// followed. What cannot be read, and a walk that takes too long, are errors: what was not seen may be new. So is another volume that is
+/// mounted in it, because the delete would empty it. Only folders are asked: in a container a file can have another number than its folder.
 fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64) -> Result<Option<Walked>, String> {
     let unread = |p: &Path, e: std::io::Error| format!("{} cannot be read ({e}), so its age is not known", p.display());
     let end = Instant::now() + limit;
-    if written(&dir.symlink_metadata().map_err(|e| unread(dir, e))?) >= since {
+    let start = dir.symlink_metadata().map_err(|e| unread(dir, e))?;
+    if written(&start) >= since {
         return Ok(None);
     }
+    let on = volume(dir, &start);
     let mut out = Walked {
         repos: Vec::new(),
         bytes: 0,
@@ -374,7 +407,11 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
                 out.repos.push(e.path());
             }
             if m.is_dir() {
-                stack.push(e.path());
+                let path = e.path();
+                if volume(&path, &m) != on {
+                    return Err(format!("another volume is mounted at {}: unmount it", path.display()));
+                }
+                stack.push(path);
             }
         }
         // A bare repository.

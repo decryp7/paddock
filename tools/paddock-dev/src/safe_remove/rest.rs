@@ -2,7 +2,11 @@
 //!
 //! `std::fs::remove_dir_all` stops at the first entry it cannot delete and does not name it: on 25 December 2026 a clean left 110 test
 //! leftovers and said only "Permission denied". So what it leaves is gone through once more, entry by entry. That pass takes no rights and
-//! no entries off, follows no link and enters no other volume; the message names what stays and the command that deletes it.
+//! no entries off; the message names what stays and the command that deletes it.
+//!
+//! **Links and volumes.** A link that is there is deleted and not followed. This pass goes by paths, so it doesn't notice a folder that is
+//! swapped for a link while it runs. That needs a program of the same user that knows a name made moments ago, and such a program could
+//! delete the files itself. Another volume in the folder has kept it before anything was moved ([`super::leftover`]).
 
 use super::{RemoveError, remove_under};
 use std::path::{Path, PathBuf};
@@ -52,13 +56,9 @@ impl Away {
     /// The second pass over `p`, which `remove_under` has just allowed.
     #[cfg(unix)]
     fn go_on(&self, p: &Path, _first: &str) -> Result<(), String> {
-        use std::os::unix::fs::MetadataExt;
         super::only_a_tests_own(p)?;
-        let volume = std::fs::symlink_metadata(&self.0)
-            .map_err(|e| format!("{} cannot be read ({e})", self.0.display()))?
-            .dev();
         let mut left = Left::default();
-        if left.clear(p, volume) {
+        if left.clear(p) {
             return Ok(());
         }
         Err(left.text(&self.0))
@@ -82,8 +82,6 @@ struct Left {
     count: usize,
     /// Some stay because of rights: no later clean changes that.
     rights: bool,
-    /// Another volume is mounted in it.
-    volume: bool,
     /// Some stay for another reason.
     other: bool,
 }
@@ -95,7 +93,6 @@ impl Left {
             // Somebody else has deleted it.
             std::io::ErrorKind::NotFound => return true,
             std::io::ErrorKind::PermissionDenied => self.rights = true,
-            std::io::ErrorKind::CrossesDevices => self.volume = true,
             _ => self.other = true,
         }
         self.count += 1;
@@ -105,18 +102,13 @@ impl Left {
         false
     }
 
-    /// Deletes `p` with everything in it that can be deleted, on the volume with the number `volume`. Whether nothing stayed.
-    fn clear(&mut self, p: &Path, volume: u64) -> bool {
-        use std::os::unix::fs::MetadataExt;
+    /// Deletes `p` with everything in it that can be deleted. Whether nothing stayed.
+    fn clear(&mut self, p: &Path) -> bool {
         // Of a link itself, so it is deleted and not followed.
         let meta = match std::fs::symlink_metadata(p) {
             Ok(m) => m,
             Err(e) => return self.stays(p, &e),
         };
-        if meta.dev() != volume {
-            let mounted = std::io::Error::new(std::io::ErrorKind::CrossesDevices, "another volume is mounted here");
-            return self.stays(p, &mounted);
-        }
         if !meta.is_dir() {
             return std::fs::remove_file(p).map_or_else(|e| self.stays(p, &e), |()| true);
         }
@@ -125,7 +117,7 @@ impl Left {
             Ok(entries) => {
                 for e in entries {
                     gone &= match e {
-                        Ok(e) => self.clear(&e.path(), volume),
+                        Ok(e) => self.clear(&e.path()),
                         Err(e) => self.stays(p, &e),
                     };
                 }
@@ -147,17 +139,13 @@ impl Left {
             n => format!(" and {n} more"),
         };
         let mut out = format!("not deleted: {}{more}.", self.named.join(", "));
-        if self.volume {
-            out.push_str(" Another volume is mounted in it: unmount it.");
-        }
         if self.rights {
             out.push_str(" Their rights forbid it, so a later clean cannot delete them either.");
         }
         if self.other {
             out.push_str(" A clean in a week tries again; whether that helps is not known.");
         }
-        // Never beside a mounted volume: the command would empty it.
-        if self.rights && !self.volume {
+        if self.rights {
             out.push_str(&format!(" If they are your files, this deletes them: `{}`", by_hand(away)));
         } else {
             out.push_str(&format!(" The rest is in {}", away.display()));
@@ -181,7 +169,6 @@ fn by_hand(away: &Path) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
 
     /// A folder of a removal with `it/a/x`, `it/b` and a link to a file outside.
     fn away(d: &Path) -> Away {
@@ -226,20 +213,6 @@ mod tests {
         assert!(away.path().starts_with(d.path()) && command.ends_with(&format!("rm -rf {}", away.path().display())));
         let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
         assert!(!away.path().exists(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
-    }
-
-    /// Nothing here can mount a volume, so the folder is said to be on another one than its entries.
-    #[test]
-    fn nothing_on_another_volume_goes_and_no_command_is_offered() {
-        let d = tempfile::tempdir().unwrap();
-        let away = away(d.path());
-        let volume = std::fs::metadata(away.path()).unwrap().dev();
-        let mut left = Left::default();
-        assert!(!left.clear(&away.parts(), volume + 1));
-        assert!(away.parts().join("a/x").exists() && away.parts().join("b").exists());
-        left.rights = true;
-        let text = left.text(away.path());
-        assert!(text.contains("unmount it") && !text.contains("rm -rf"), "{text}");
     }
 
     /// The second pass asks itself whether this is a test run: nothing is made or deleted here, the folder is not there.

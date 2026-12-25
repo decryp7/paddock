@@ -590,6 +590,36 @@ mod real {
         g.kept().unwrap().into_iter().find(|k| k.path == dir).unwrap()
     }
 
+    /// `prune` meets a folder with another volume in its incremental cache; everything stays, and the message says where the volume is.
+    fn another_volume_keeps_it(prune: fn(&mut RealGround<'_>, &Kept) -> Result<u64, Failed>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dt = tmp.path().join("dev-targets");
+        let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
+        let theirs = dir
+            .join("debug/incremental/x")
+            .join(crate::safe_remove::leftover::MOUNTED)
+            .join("f");
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&theirs, "theirs").unwrap();
+        let env = HashMap::new();
+        let mut g = ground(&env, &dt);
+        let k = kept_of(&mut g, &dir);
+        let e = prune(&mut g, &k).unwrap_err();
+        assert!(e.why.contains("another volume is mounted at") && e.freed == 0, "{e:?}");
+        assert!(theirs.exists() && dir.join("debug/keep.rlib").exists());
+        assert!(!dt.join("tt").exists(), "nothing was moved");
+    }
+
+    #[test]
+    fn an_incremental_cache_with_another_volume_in_it_is_not_pruned() {
+        another_volume_keeps_it(|g, k| g.remove_incremental(k));
+    }
+
+    #[test]
+    fn a_folder_with_another_volume_in_it_is_not_pruned() {
+        another_volume_keeps_it(|g, k| g.remove_folder(k));
+    }
+
     #[test]
     fn a_dev_targets_folder_that_cannot_be_listed_is_an_error_from_the_real_ground() {
         let tmp = tempfile::tempdir().unwrap();

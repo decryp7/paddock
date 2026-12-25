@@ -38,8 +38,8 @@ pub struct Going<'a> {
     pub path: &'a Path,
     /// The allowed root it lies under; `tt` is directly below it.
     pub root: &'a Path,
-    /// The bytes in it now; `None`: not known.
-    pub bytes: Option<u64>,
+    /// The bytes in it now, from [`super::leftover::looked_through`] or the same walk: it refuses a folder with another volume in it.
+    pub bytes: u64,
     /// What goes: [`beside_locks`], or the folder itself.
     pub parts: Vec<PathBuf>,
     /// Cargo's locks in it.
@@ -104,7 +104,7 @@ impl Going<'_> {
             return Err(self.back(why, away.path(), &moved));
         }
         let (path, root, step) = (self.path, self.root, self.step);
-        let went = self.bytes.zip(bytes_in(path)).map(|(b, stays)| b.saturating_sub(stays));
+        let went = bytes_in(path).map(|stays| self.bytes.saturating_sub(stays));
         drop((self.locks, self.lane));
         if let Err(why) = away.delete(root, home_dir().as_deref(), step) {
             let rest = bytes_in(away.path());
