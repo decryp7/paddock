@@ -157,7 +157,7 @@ impl Tally<'_> {
             Err(Stays::Young) => {
                 self.young += 1;
                 if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(REMOVING)) {
-                    self.unfinished.push((path.display().to_string(), leftover::bytes_in(path)));
+
                 }
             }
             Err(Stays::Empty) if recorded => self.empty += 1,

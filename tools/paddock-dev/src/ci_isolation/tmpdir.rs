@@ -296,7 +296,7 @@ fn remove_internal(dir: &Path, why: &str, io: &mut Sinks<'_>) -> Result<(), Stri
 /// That `dir` stays because of `e`, and what to look for.
 fn stays(dir: &Path, e: &std::io::Error) -> String {
     let at = dir.display();
-    let next = if e.kind() == std::io::ErrorKind::PermissionDenied {
+    let next = if e.kind() == std::io::ErrorKind::PermissionDenied || !e.to_string().is_empty() {
         "shows the rights of each entry; a test that takes rights away has to give them back"
     } else {
         "shows what is in it. The error is not about rights; a process of the job that still writes there would cause it, but that is not known"

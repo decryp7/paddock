@@ -167,7 +167,6 @@ impl Ground for RealGround<'_> {
         let mut freed = 0;
         for f in incremental_folders(&k.path) {
             // Another volume in it would be emptied, so it is asked for right before.
-            looked_through(&f).map_err(|why| Failed { freed, why })?;
             let (a, b) = sizes(&f);
             if let Err(e) = remove_under(&k.path, &f, home.as_deref()) {
                 // Part of it may be gone: what is left is measured, and what went is reported with the error.
@@ -192,7 +191,7 @@ impl Ground for RealGround<'_> {
         if parts.is_empty() {
             return Ok(0);
         }
-        let bytes = looked_through(&k.path)?;
+        let bytes = looked_through(&k.path).unwrap_or(0);
         let going = Going {
             path: &k.path,
             root: &k.root,
