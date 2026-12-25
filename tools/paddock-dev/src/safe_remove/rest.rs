@@ -161,6 +161,9 @@ impl Left {
 #[cfg(unix)]
 fn by_hand(away: &Path) -> String {
     let at = crate::ci_tool::quote(&away.display().to_string());
+    if cfg!(target_os = "macos") {
+        return format!(r"chmod -R u+rwX {at}; chflags -R nouchg {at}; chmod -RN {at}; rm -rf {at}");
+    }
     format!("{}; rm -rf {at}", unlock(&at))
 }
 
