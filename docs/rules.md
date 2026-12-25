@@ -17,7 +17,7 @@ every open origin branch), which replaces every citation and sets the rule field
 1. **One release at a time.** Release-critical work comes first. Other apps may progress in parallel only while load and
    CI capacity allow, and only if they don't change shared code (`crates/`, `ui/`) the release depends on; tags stay
    serialized (amended twice on 2026-10-28; ER-1).
-2. **Every agent works in its own git worktree** with its own `CARGO_TARGET_DIR` and its own e2e port; the main checkout
+2. **Every agent works in its own git worktree** with its own build folder and its own e2e port; the main checkout
    stays on `main` for the coordinator.
 3. **Tests in a branch: only the affected ones** (touched crates, touched specs). The full suite runs once on the combined result before a local
    build or release, plus CI. There are no browser tests since decision 938 of 2026-12-23. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation and the active apps (the demo apps left CI on 23 December 2026), and every app runs once a week, its failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push and member gates, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
@@ -263,8 +263,7 @@ every open origin branch), which replaces every citation and sets the rule field
     has a changed file of its own, its Clippy on the host and (Windows) through xwin; Linux Clippy is CI's Linux job, since no VM or container starts on this Mac (user 2026-11-26, rule 101). A gate that cannot run (no
     cargo-xwin) is "not measured", exit 6, never a pass. It checks every commit the remote
     lacks (`git rev-list <tip> --not --remotes`), measured from the nearest commit of the remote the push contains (the header says
-    which and why; never a local branch), and its 15 minutes count run time only; time queued for the heavy slot behind other
-    agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
+    which and why; never a local branch); no total limits it, each row has its own cap (ADR 0102, amendment of 2026-11-21). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected host tests (`tests <ws>`, macOS; the Linux tests are
     CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. A developer's push runs the fast rows and no host test (user decision 550,
@@ -534,7 +533,7 @@ every open origin branch), which replaces every citation and sets the rule field
     through the one accessor that owns that data (`ci_run::contract::conformance_args`, `cargo metadata`, the register's parser, a
     constant the owning module exports), never by grepping or slicing that file's text. A source audit that must read another
     crate's code names the file through a path the owner exports and ends its span at an item boundary, not at a comment it
-    remembers. A hand list that must equal generated data (the throttle's `inputs.txt`) is generated, or its test prints the
+    remembers. A hand list that must equal generated data (a tool's `inputs.txt`) is generated, or its test prints the
     regenerate command (ER-40). Not linted: review and the train's test run cover it (the check that flagged a regular expression
     over `.gitea/workflows/*.yml` was dropped on 2026-11-25: its report-only phase found only fixture text).
     *Why:* on train 8 (2026-11-13) eight fixes after the merges were combination failures; `bddd2947c` was a second reader of
@@ -543,7 +542,7 @@ every open origin branch), which replaces every citation and sets the rule field
 
 ## Waiting, fixes, checks, lists and environments (user, 2026-11-15 and 2026-11-16; ER-43 to ER-47)
 Status is as of train 14 planning: "planned" is not built, "in progress" is on a branch. Rules 80 to 84 map the engineering rules to Paddock's mechanisms.
-80. **A waiter never holds the capacity the work it waits for needs** (ER-43). Paddock: `./dev wait` and the throttle-slot queue take no slot for the wait; the waiter guard (duplicate waits, grep polling) and the scheduled-runs-yield rule follow. Status: planned, train 14.
+80. **A waiter never holds the capacity the work it waits for needs** (ER-43). Paddock: `./dev wait` takes no lock that the awaited work needs; the waiter guard (duplicate waits, grep polling) and the scheduled-runs-yield rule follow. Status: planned, train 14.
 81. **A complete fix, not a quick one** (ER-44). The principle (user, 2026-11-24): the minimum simplest complete fix, and a redesign only if it is necessary for the long term; rules 76, 83 and ER-21, ER-36, ER-41 enforce it. A review's or incident's cause, its fix and its copies in `docs/known-copies.toml` (rule 55) land in one round; ask the user only above 1 agent-day beyond common practice (rule 76). Status: in force.
 82. **Checks have no side effects** (ER-45). Paddock: launcher probes and `setup-rust` set `RUSTUP_AUTO_INSTALL=0`, shell checks print the cause before exiting under `set -e`, and a check's positive control runs on in-memory data . Container runs go through `tools/linux-container.sh` only (ER-14); tests use `StandIn` programs, never installed apps or `~/.rustup`. Status: in progress, train 14.
 83. **Lists only shrink; goldens hold no machine** (ER-46). Paddock: planned growth checks compare each list with the merge base and fail on growth without the user's approval (one each for the exceptions list, the allow list and the baselines; the ids are reserved with `./dev check new-id`); goldens are normalised (uid, names, paths, sizes) and the e2e suites use the fixed clock. Status: the three checks are planned (report-only first, ER-41); fixed e2e clock in progress.
@@ -622,7 +621,7 @@ Amendments of the same date, no new number: the member gate runs each member's a
 merge check (`./dev merge check`) refuses a member whose base is older than main: the stale-base check, being made blocking on
 `ci/old-base-block` (report-only until it lands). A refused member merges main, re-runs `./dev merge check --gates` on the result and
 is offered again. After merging main (or the train) into the member, `./dev merge sync-member <train>` runs the fast static rows
-(the rows `tools/paddock-dev/src/gate_rows.rs` marks `sync`, among them `overlap-tests`: the host tests of the packages the member and main both changed since the member forked, in the train lane of the queue) on that sync tip and ends non-zero on a failing
+(the rows `tools/paddock-dev/src/gate_rows.rs` marks `sync`, among them `overlap-tests`: the host tests of the packages the member and main both changed since the member forked) on that sync tip and ends non-zero on a failing
 or unmeasured row; fix it on the member and re-sync. `--no-static "<reason>"` is the logged escape. Once the rows pass it dispatches the member's own narrowed CI run on the train
 (`ci dispatch ci.yml --trial`, the plan's affected jobs on its Linux and Windows legs; the integrator's sync-member pushes the sync tip as the new ref
 `sync/<member>/<short sha>` first) and prints the run id, **only for a member with no green trial of its own on main** (user 2026-11-27): a Linux trial with
@@ -638,7 +637,7 @@ went red on other members' defects and proved little, at about 30 minutes each; 
 ## Monorepo (ADR 0014 §10; effective for an app from its import into `paddock/apps/<app>`, for Paddock from the first import)
 Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as written. From its import, these replace them:
 - **Rule 2:** every agent works in its own git worktree of `paddock` (a full checkout: `./dev worktree add --profile gates`,
-  the default; sparse only for a `--detach` review copy), with its own `CARGO_TARGET_DIR` per app and its own e2e port; the
+  the default; sparse only for a `--detach` review copy), with its own build folder per app and its own e2e port; the
   main checkout stays on `main` for the coordinator.
 - **Rule 3:** the affected tests are what `./dev plan` selects (the one planner, the repository graph's), plus the touched specs; otherwise unchanged
   (no browser tests since decision 938 of 2026-12-23; the full suite runs once on the combined
@@ -733,7 +732,7 @@ Status: in force.
 ## A test that could not measure says so (build decision 255, 2026-12-04)
 109. **A test that cannot look (no browser, no service, no library folder) calls `paddock_testkit::not_measured!(reason, next_step)`; it never prints and returns**
 (user, 2026-12-04; ER-33, ER-21, ER-22). nextest has no "not measured" state, so an early return passes. The call prints the line and appends one record (test, package, reason,
-next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`, after the `THROTTLE_STATUS_FILE` channel); with the
+next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`); with the
 variable unset it only prints. The push gate's and member gate's host-test rows (`tests <ws>`, `overlap-tests <ws>`) set the variable, read the file when nextest ends and report
 the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored for the row (the row reuse) or for the package of a recorded test (`ci test-cache run`). A file that exists and
 cannot be read is `not measured` too; a failed test stays failed. **One case is CI's, not the push's (decision 1634 of 2026-12-23, ER-14):** with no `CHROMIUM_TEST_PATH`, a recorded test
@@ -773,7 +772,7 @@ be made. A link of a file that is never run (a lock file, a test's data file) ta
 (a gate) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
 path it scans is gone it kills a process that shares the inode: two stand-ins died with signal 9 at their start on 2026-12-05, and a
 reproduction gave 14 kills in 26,000 starts with hard links and 0 with copies ([lessons.md](lessons.md#a-removed-hard-link-of-a-program-gets-its-siblings-killed-on-macos-2026-12-06-fixstand-in-sigkill-er-28-er-21-decision-282);
-<https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the paddock-shim install and a Debrief
+<https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the install of the tools' fronts and a Debrief
 test's fake plug-in. Status: in force.
 
 ## A broken check is never green (user decision 285, 2026-12-06)

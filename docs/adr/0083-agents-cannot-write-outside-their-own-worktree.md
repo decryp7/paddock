@@ -4,6 +4,7 @@
   (ER-21). Revised after independent review rounds 1 (4 P1, 8 P2), 2 (2 P1, 4 P2) and 3 (2 P1); the round-3 fixes were
   checked before acceptance.
 - Date: 2026-11-10
+- Amendment 2026-12-25 (Proposed): the guard rules move into `run`: [amendments/0083-command-rules-2026-12-25.md](amendments/0083-command-rules-2026-12-25.md)
 - Related: ER-2 / rule 2 (every agent works in its own worktree; the main checkout stays on `main` for the coordinator),
   ER-3 (no `git stash`), ER-14 (an agent's run must not change the machine), ER-21 / rule 40 (recurring bugs mean a
   missing design rule), ER-25 (roles: the `integrator` merges and pushes to shared branches in its own locked worktree;

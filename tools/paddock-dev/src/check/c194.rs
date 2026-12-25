@@ -140,7 +140,7 @@ pub fn scan_shell(script: &str) -> Scan {
             scan.sites.push(n.start_position().row + 1);
         }
     }
-    // A region the grammar could not read (bash extglob such as `+(...)` in job-isolation.sh) is read line by line: a word that names the tool
+    // A region the grammar could not read (bash extglob such as `+(...)`) is read line by line: a word that names the tool
     // and a discarding redirect on one line is a site, so a script the parser only half reads is still looked at (ER-33).
     let mut errors = Vec::new();
     error_regions(root, &mut errors);

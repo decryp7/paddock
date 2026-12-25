@@ -76,7 +76,7 @@ fn a_number_is_a_u64_and_a_bad_one_falls_back_to_the_default() {
 
 #[test]
 fn a_switch_is_on_unless_empty_zero_or_false_and_an_exact_one_only_for_its_value() {
-    let sw = declaration("PADDOCK_CI_RELEASE").unwrap();
+    let sw = declaration("PADDOCK_AUDIT_ENFORCE").unwrap();
     let on = |d: &Decl, v: &str| Settings::new(&MapVars::new().with(d.name, v)).is_on(d);
     assert!(on(sw, "1") && on(sw, "yes"));
     assert!(!on(sw, "0") && !on(sw, "false") && !on(sw, ""));
@@ -178,7 +178,8 @@ fn a_release_a_tag_or_a_rehearsal_never_reads_the_shared_store() {
     for (k, v) in [
         ("GITHUB_REF", "refs/tags/v1"),
         ("PADDOCK_TAG_REHEARSAL", "1"),
-        ("PADDOCK_CI_RELEASE", "yes"),
+        ("PADDOCK_DEV_DOWNLOAD", "0"),
+        ("PADDOCK_DEV_DOWNLOAD", "unknown"),
     ] {
         let off = S3Ci::from_vars(&ci_vars(&[(k, v)]), "Linux", "x86_64").unwrap_err();
         assert!(
@@ -189,7 +190,7 @@ fn a_release_a_tag_or_a_rehearsal_never_reads_the_shared_store() {
     assert!(
         S3Ci::from_vars(
             &ci_vars(&[
-                ("PADDOCK_CI_RELEASE", "0"),
+                ("PADDOCK_DEV_DOWNLOAD", "local"),
                 ("PADDOCK_TAG_REHEARSAL", "yes")
             ]),
             "Linux",
@@ -441,4 +442,47 @@ fn a_declared_variable_is_set_for_a_child_by_its_declaration_and_nothing_else() 
         ],
         "the value is the one given, the name is the declaration's"
     );
+}
+
+/// The one definition of a release run (670; the shell kit's `release_reason` is gone): a tag ref, a rehearsal, or a download setting of 0
+/// or one nobody knows. `local`, 1 and unset are branch runs.
+#[test]
+fn a_release_run_is_a_tag_a_rehearsal_or_a_strict_download_setting_and_nothing_else() {
+    let why = |pairs: &[(&str, &str)]| {
+        let mut v = MapVars::new();
+        for (k, val) in pairs {
+            v = v.with(k, val);
+        }
+        sccache::release_run(&v)
+    };
+    assert_eq!(why(&[]), None);
+    assert!(
+        why(&[("GITHUB_REF", "refs/tags/dyno-v1.2.0")])
+            .unwrap()
+            .contains("a tag run")
+    );
+    assert_eq!(why(&[("GITHUB_REF", "refs/heads/main")]), None);
+    assert!(
+        why(&[("PADDOCK_TAG_REHEARSAL", "1")])
+            .unwrap()
+            .contains("rehearsal")
+    );
+    assert_eq!(
+        why(&[("PADDOCK_TAG_REHEARSAL", "yes")]),
+        None,
+        "an exact 1 only"
+    );
+    assert!(
+        why(&[("PADDOCK_DEV_DOWNLOAD", "0")])
+            .unwrap()
+            .contains("PADDOCK_DEV_DOWNLOAD=0")
+    );
+    assert!(
+        why(&[("PADDOCK_DEV_DOWNLOAD", "off")])
+            .unwrap()
+            .contains("unknown value counts as 0")
+    );
+    for branch in ["1", "local", ""] {
+        assert_eq!(why(&[("PADDOCK_DEV_DOWNLOAD", branch)]), None, "{branch:?}");
+    }
 }

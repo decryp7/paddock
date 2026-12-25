@@ -2041,7 +2041,6 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(c99["c99"], "true", "the quick job's C99 step reruns");
-        assert_eq!(c99["tools"], "true", "and its heavy tool steps");
         assert_eq!(c99["rerun_jobs"], r#"["quick"]"#);
         assert_eq!(
             serde_json::from_str::<Vec<Value>>(&c99["crate_legs"]).unwrap().len(),

@@ -98,7 +98,7 @@ test('C115 reads shell scripts without an extension and skips docs, fixtures and
   assert.equal(isCleanupSource('docs/x.md'), false);
   assert.equal(isCleanupSource('a/fixtures/x.sh'), true);
   assert.equal(isCleanupSource('conformance/fixtures/x.sh'), false);
-  assert.equal(isCleanupSource('tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs'), false);
+  assert.equal(isCleanupSource('crates/paddock-run/src/rules/no_unscoped_cleanup.rs'), false);
   assert.equal(isCleanupSource('crates/a/src/x.rs'), true);
 });
 
@@ -137,7 +137,7 @@ test('C115 baseline: a listed site passes, a new one fails, a gone one warns', a
 
 test('C115 agrees with the shared corpus (the guard hook rule reads the same file)', async () => {
   const { readFileSync } = await import('node:fs');
-  const text = readFileSync(new URL('../../tools/paddock-dev/tests/fixtures/cleanup-corpus.tsv', import.meta.url), 'utf8');
+  const text = readFileSync(new URL('../../crates/paddock-run/tests/fixtures/cleanup-corpus.tsv', import.meta.url), 'utf8');
   const wrong = [];
   for (const row of text.split('\n').filter((l) => l && !l.startsWith('#'))) {
     const [verdict, , cmd] = row.split('\t');
@@ -161,8 +161,8 @@ test('C115 skips only its own rule file and the oracle fixtures', () => {
   assert.equal(isCleanupSource('docs/tools/x.sh'), true);
   assert.equal(isCleanupSource('crates/a/fixtures/x.sh'), true);
   assert.equal(isCleanupSource('tools/paddock-dev/tests/fixtures/worktree-oracle/worktree-sh.txt'), false);
-  assert.equal(isCleanupSource('tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs'), false);
-  assert.equal(isCleanupSource('tools/paddock-dev/src/hook/lex.rs'), true);
+  assert.equal(isCleanupSource('crates/paddock-run/src/rules/no_unscoped_cleanup.rs'), false);
+  assert.equal(isCleanupSource('crates/paddock-run/src/rules/lex.rs'), true);
 });
 
 test('C115 skips the guard hooks\' deny-case tests under .claude/hooks/, and only those', async () => {
@@ -225,8 +225,8 @@ test('C115 ignores for, while and done inside quotes when it looks for a loop', 
 });
 
 test('C115 skips the tests/fixtures folders', () => {
-  assert.equal(isCleanupSource('tools/throttle/tests/fixtures/plock.sh'), false);
-  assert.equal(isCleanupSource('tools/throttle/tests/plock.sh'), true);
+  assert.equal(isCleanupSource('tools/x/tests/fixtures/plock.sh'), false);
+  assert.equal(isCleanupSource('tools/x/tests/plock.sh'), true);
 });
 
 test('C115 does not count a value that only climbs (dot segments) as a literal path part', () => {

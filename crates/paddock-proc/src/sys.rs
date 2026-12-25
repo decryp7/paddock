@@ -404,7 +404,15 @@ pub fn is_zombie(pid: u32) -> bool {
 /// Linux: the state letter of `/proc/<pid>/stat` is Z (zombie) or X (dead).
 #[cfg(target_os = "linux")]
 pub fn is_zombie(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|t| zombie_from_stat(&t))
+    read_stat(pid).is_ok_and(|t| zombie_from_stat(&t))
+}
+
+/// The line of `/proc/<pid>/stat`: the one reader of it. The kernel cuts a program's name after 15 bytes, also in the middle of a letter, so
+/// the line need not be UTF-8; such a letter is replaced, and every field stands after the name.
+#[cfg(target_os = "linux")]
+fn read_stat(pid: u32) -> std::io::Result<String> {
+    let line = std::fs::read(format!("/proc/{pid}/stat"))?;
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 /// No state read here: not known to be a zombie.
@@ -529,6 +537,39 @@ pub fn identity_in_job(
         CloseHandle(h);
         started.map(|s| crate::ProcessId::new(pid, s))
     }
+}
+
+/// A read of a process's start that gave none: the system's error number (0: it answered, with nothing to use) and the bytes it gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedStart {
+    /// The process asked about.
+    pub pid: u32,
+    /// The error number.
+    pub errno: i32,
+    /// The length of the answer.
+    pub len: usize,
+}
+
+/// How many of them a thread keeps until they are taken.
+pub const FAILED_STARTS: usize = 64;
+
+thread_local! {
+    static FAILED: std::cell::RefCell<Vec<FailedStart>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The failed reads of a start that this thread has made since this was asked last, the first [`FAILED_STARTS`]. On Windows, whose
+/// looks do not rest on this read, none.
+pub fn take_failed_starts() -> Vec<FailedStart> {
+    FAILED.with_borrow_mut(std::mem::take)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn note_failed_start(pid: u32, errno: i32, len: usize) {
+    FAILED.with_borrow_mut(|f| {
+        if f.len() < FAILED_STARTS {
+            f.push(FailedStart { pid, errno, len });
+        }
+    });
 }
 
 /// When `pid` started (Windows: its creation time), or `None` when there is no such process or it cannot be opened.
@@ -731,7 +772,16 @@ pub fn start_time(pid: u32) -> Option<crate::StartTime> {
             0,
         )
     };
-    start_from_kinfo(rc, len, &buf)
+    let start = start_from_kinfo(rc, len, &buf);
+    if start.is_none() {
+        let errno = if rc == 0 {
+            0
+        } else {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        };
+        note_failed_start(pid.unsigned_abs(), errno, len);
+    }
+    start
 }
 
 /// The start time in a `kinfo_proc` the sysctl answered with `rc` and `len` bytes: `kp_proc` comes first, and its first
@@ -758,7 +808,7 @@ pub(crate) fn start_from_kinfo(
 /// describe one process even if the pid was handed on after the list was read.
 #[cfg(target_os = "linux")]
 pub(crate) fn look(pid: u32) -> Option<crate::usage::Look> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = read_stat(pid).ok()?;
     let started = start_from_ticks(crate::identity::parse_stat_start(&stat)?)?;
     Some(crate::usage::Look {
         started,
@@ -804,10 +854,19 @@ pub(crate) fn listing_clock() -> crate::StartTime {
 /// When `pid` started: the boot time plus its start tick (`/proc/<pid>/stat`), or `None` when there is no such process.
 #[cfg(target_os = "linux")]
 pub fn start_time(pid: u32) -> Option<crate::StartTime> {
-    let ticks = crate::identity::parse_stat_start(
-        &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?,
-    )?;
-    start_from_ticks(ticks)
+    let stat = read_stat(pid);
+    let text = match &stat {
+        Ok(text) => text,
+        Err(e) => {
+            note_failed_start(pid, e.raw_os_error().unwrap_or(0), 0);
+            return None;
+        }
+    };
+    let start = crate::identity::parse_stat_start(text).and_then(start_from_ticks);
+    if start.is_none() {
+        note_failed_start(pid, 0, text.len());
+    }
+    start
 }
 
 /// The start time of a process that started `ticks` clock ticks after boot (field 22 of `/proc/<pid>/stat`).
@@ -947,6 +1006,7 @@ pub fn process_list() -> Option<Vec<crate::look::Listed>> {
             list.push(crate::look::Listed {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
+                threads: entry.cntThreads,
                 console_host: name.is_some_and(crate::look::is_console_host),
             });
             ok = Process32NextW(snap, &raw mut entry);
@@ -1080,7 +1140,7 @@ mod tests {
 pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
     // SAFETY: sysconf takes an integer and has no preconditions.
     let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = read_stat(pid).ok()?;
     Some(crate::usage::CpuSample {
         micros: crate::usage::cpu_micros_from_stat(&stat, hz)?,
         started: crate::identity::parse_stat_start(&stat).and_then(start_from_ticks),
@@ -1090,6 +1150,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             .ok()
             .as_deref()
             .and_then(io_from_proc),
+        threads: crate::usage::threads_from_stat(&stat),
     })
 }
 
@@ -1166,13 +1227,16 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             return None;
         }
         // SAFETY: filled by the call, which returned its whole size.
-        let micros = task_micros(unsafe { info.assume_init() }, numer, denom);
+        let info = unsafe { info.assume_init() };
+        let threads = u32::try_from(info.pti_threadnum).ok();
+        let micros = task_micros(info, numer, denom);
         return (start_time(raw)? == before).then_some(crate::usage::CpuSample {
             micros,
             started: Some(before),
             stopped: None,
             waited_micros: usage.map(|u| waited_micros(&u, numer, denom)),
             io: usage.map(|u| disk_io(&u)),
+            threads,
         });
     };
     Some(crate::usage::CpuSample {
@@ -1181,6 +1245,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         stopped,
         waited_micros: usage.map(|u| waited_micros(&u, numer, denom)),
         io: usage.map(|u| disk_io(&u)),
+        threads: u32::try_from(task.pti_threadnum).ok(),
     })
 }
 
@@ -1287,6 +1352,7 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
                 written: io.WriteTransferCount,
                 other: io.OtherTransferCount,
             }),
+            threads: None,
         })
     }
 }
@@ -1366,6 +1432,96 @@ pub fn machine_cpu() -> Option<(u64, u64)> {
     None
 }
 
+/// The programs that run on the machine and their threads, each `None` when the system does not tell. Linux keeps no count of programs, and
+/// a container's `/proc` holds only its own.
+#[cfg(target_os = "linux")]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    let text = std::fs::read_to_string("/proc/loadavg");
+    (None, text.ok().and_then(|t| threads_of_loadavg(&t)))
+}
+
+/// The threads in `/proc/loadavg`: `0.20 0.18 0.12 1/80 11206` has 80.
+#[cfg(any(target_os = "linux", test))]
+fn threads_of_loadavg(text: &str) -> Option<u64> {
+    let (_, all) = text.split_whitespace().nth(3)?.split_once('/')?;
+    all.parse().ok()
+}
+
+/// See the Linux version (`processor_set_statistics`).
+#[cfg(target_os = "macos")]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    /// `processor_set_load_info` of `<mach/processor_info.h>`.
+    #[repr(C)]
+    struct Load {
+        tasks: libc::c_int,
+        threads: libc::c_int,
+        load_average: libc::c_int,
+        mach_factor: libc::c_int,
+    }
+    const LOAD_INFO: libc::c_int = 4;
+    unsafe extern "C" {
+        fn mach_host_self() -> libc::c_uint;
+        fn processor_set_default(host: libc::c_uint, set: *mut libc::c_uint) -> libc::c_int;
+        fn processor_set_statistics(
+            set: libc::c_uint,
+            flavor: libc::c_int,
+            info: *mut Load,
+            count: *mut libc::c_uint,
+        ) -> libc::c_int;
+    }
+    // The port is asked for once: each time would add a right to it.
+    static SET: std::sync::OnceLock<Option<libc::c_uint>> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        let mut set = 0;
+        // SAFETY: the call fills the port it is given.
+        let rc = unsafe { processor_set_default(mach_host_self(), &raw mut set) };
+        (rc == 0).then_some(set)
+    });
+    let Some(set) = set else { return (None, None) };
+    let mut load = Load {
+        tasks: 0,
+        threads: 0,
+        load_average: 0,
+        mach_factor: 0,
+    };
+    let mut count = 4;
+    // SAFETY: the struct is as long as the count says, in integers; it is read only when the call filled it.
+    let rc = unsafe { processor_set_statistics(set, LOAD_INFO, &raw mut load, &raw mut count) };
+    if rc != 0 {
+        return (None, None);
+    }
+    (
+        u64::try_from(load.tasks).ok(),
+        u64::try_from(load.threads).ok(),
+    )
+}
+
+/// See the Linux version (`GetPerformanceInfo`).
+#[cfg(windows)]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // SAFETY: the struct is plain numbers, writable, and its size is given.
+    let (ok, info) = unsafe {
+        let mut info: PERFORMANCE_INFORMATION = std::mem::zeroed();
+        info.cb = size;
+        (GetPerformanceInfo(&raw mut info, size), info)
+    };
+    if ok == 0 {
+        return (None, None);
+    }
+    (
+        Some(info.ProcessCount.into()),
+        Some(info.ThreadCount.into()),
+    )
+}
+
+/// Elsewhere: not read.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn machine_programs() -> (Option<u64>, Option<u64>) {
+    (None, None)
+}
+
 /// What `pid`, ended or not, and the children it waited for have used, from the system's own count: CPU microseconds and bytes. On Unix
 /// it can be read until the process is reaped, so also after its end. No bytes: Linux can refuse them for a process that has ended (seen
 /// in CI run 11781).
@@ -1406,15 +1562,27 @@ pub fn peek_child(pid: u32) -> std::io::Result<Option<std::process::ExitStatus>>
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: both fields are set for a child that has ended; zero says that none has.
-    let (ended, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
-    Ok(ended.then(|| {
-        // The form `wait` gives: the code in the second byte, a signal in the low one.
-        std::process::ExitStatus::from_raw(match info.si_code {
-            libc::CLD_EXITED => (status & 0xff) << 8,
-            _ => status,
-        })
-    }))
+    // SAFETY: both fields are set for a child the call answers with; zero says that it has none.
+    let (answered, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
+    if !answered {
+        return Ok(None);
+    }
+    ended_status(info.si_code, status).map(|raw| raw.map(std::process::ExitStatus::from_raw))
+}
+
+/// What `waitid` says of a child, in the form `wait` gives: the code in the second byte, a signal in the low one, 0x80 for a core.
+/// `None` while it runs: macOS answers with a paused child too, although only ended ones were asked for. Another word is not known.
+#[cfg(unix)]
+fn ended_status(code: i32, status: i32) -> std::io::Result<Option<i32>> {
+    match code {
+        libc::CLD_EXITED => Ok(Some((status & 0xff) << 8)),
+        libc::CLD_KILLED => Ok(Some(status & 0x7f)),
+        libc::CLD_DUMPED => Ok(Some(status & 0x7f | 0x80)),
+        libc::CLD_STOPPED | libc::CLD_CONTINUED | libc::CLD_TRAPPED => Ok(None),
+        other => Err(std::io::Error::other(format!(
+            "waitid says {other} of the child, which is no known state"
+        ))),
+    }
 }
 
 /// Elsewhere: not read.
@@ -1427,8 +1595,7 @@ pub fn cpu_sample(_pid: u32) -> Option<crate::usage::CpuSample> {
 /// process.
 #[cfg(target_os = "linux")]
 pub fn run_state(id: crate::ProcessId) -> crate::RunState {
-    let read = std::fs::read_to_string(format!("/proc/{}/stat", id.pid()));
-    crate::runstate::from_read(id, read, start_from_ticks)
+    crate::runstate::from_read(id, read_stat(id.pid()), start_from_ticks)
 }
 
 /// The run state of `id` from the CPU sample (macOS: `pbi_status` of the same `proc_pidinfo` call as the CPU time and the
@@ -1436,6 +1603,29 @@ pub fn run_state(id: crate::ProcessId) -> crate::RunState {
 #[cfg(not(target_os = "linux"))]
 pub fn run_state(id: crate::ProcessId) -> crate::RunState {
     crate::runstate::from_sample(id, cpu_sample(id.pid()), || start_time(id.pid()))
+}
+
+#[cfg(all(test, unix))]
+mod ended_tests {
+    use super::ended_status;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn only_exited_killed_and_dumped_are_an_end() {
+        let ended = |code, status| {
+            let raw = ended_status(code, status).unwrap()?;
+            let s = ExitStatus::from_raw(raw);
+            Some((s.code(), s.signal(), s.core_dumped()))
+        };
+        assert_eq!(ended(libc::CLD_EXITED, 3), Some((Some(3), None, false)));
+        assert_eq!(ended(libc::CLD_KILLED, 9), Some((None, Some(9), false)));
+        assert_eq!(ended(libc::CLD_DUMPED, 6), Some((None, Some(6), true)));
+        for running in [libc::CLD_STOPPED, libc::CLD_CONTINUED, libc::CLD_TRAPPED] {
+            assert_eq!(ended(running, libc::SIGSTOP), None);
+        }
+        assert!(ended_status(0, 0).is_err() && ended_status(99, 0).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -1448,5 +1638,68 @@ mod io_tests {
             Some((1200, 34, 1234))
         );
         assert_eq!(super::io_from_proc("read_bytes: 9\nwrite_bytes: 9\n"), None);
+    }
+
+    #[test]
+    fn the_threads_of_the_machine_are_the_second_number_of_the_fourth_word() {
+        assert_eq!(
+            super::threads_of_loadavg("0.20 0.18 0.12 1/80 11206\n"),
+            Some(80)
+        );
+        assert_eq!(super::threads_of_loadavg("0.20 0.18 0.12"), None);
+    }
+
+    /// Three threads that wait more than before, in this process and on the machine.
+    #[test]
+    fn threads_that_wait_are_counted() {
+        let own = || {
+            let me = crate::ProcessId::of(std::process::id()).unwrap();
+            let rows = crate::Looker::of(me).look(&[]);
+            rows.iter().find(|r| r.id == me).unwrap().threads
+        };
+        let before = own();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let all: Vec<_> = (0..3)
+            .map(|_| {
+                let wait = std::sync::Arc::clone(&wait);
+                std::thread::spawn(move || wait.lock().map(|w| w.recv().is_ok()).is_ok())
+            })
+            .collect();
+        let now = own();
+        if cfg!(windows) {
+            // Without a job there is no listing.
+            assert_eq!((before, now), (None, None));
+        } else {
+            assert!(now.unwrap() >= 4 && now > before, "{before:?} {now:?}");
+        }
+        let (programs, threads) = crate::machine_programs();
+        assert!(threads.unwrap() >= 4, "{threads:?}");
+        assert_eq!(programs.is_none(), cfg!(target_os = "linux"));
+        assert!(programs.is_none_or(|p| p > 1 && p <= threads.unwrap()));
+        drop(go);
+        for t in all {
+            t.join().unwrap();
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod failed_start_tests {
+    use super::*;
+
+    #[test]
+    fn a_read_of_a_start_that_gives_none_is_kept_with_what_the_system_said() {
+        let _ = take_failed_starts();
+        // No system hands out this number.
+        let nobody = 999_999_999;
+        assert_eq!(start_time(nobody), None);
+        let failed = take_failed_starts();
+        assert_eq!(
+            failed.iter().map(|f| f.pid).collect::<Vec<_>>(),
+            [nobody],
+            "{failed:?}"
+        );
+        assert!(take_failed_starts().is_empty());
     }
 }

@@ -1,0 +1,2776 @@
+use super::tree::NO_JUDGE;
+use super::*;
+use crate::programs::{
+    About, Answer, AnswerWord, Fact, FileName, Hundredths, Judged, Made, MissReason, ReuseAnswer,
+    Sign, Slug, Unread,
+    read::{StepRecord, read_folder},
+};
+use paddock_env::lifeline;
+use paddock_proc::{CpuSample, IoBytes, StartTime, TreeRow};
+use paddock_testkit::HANG_GUARD;
+use paddock_testkit_start::recorded::{look_pid_file, read_pid_file};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const MIB: u64 = 1 << 20;
+
+fn id(pid: u32, started: u64) -> ProcessId {
+    ProcessId::new(pid, StartTime::from_micros(started))
+}
+
+/// The step of the launcher that these tests have in mind.
+fn a_step() -> Span {
+    Span::step(id(1, 10), 1)
+}
+
+fn title(t: &str) -> Title {
+    Title::given(Some(t))
+}
+
+/// A process as a look finds it: the processor time of itself and of what it waited for (`None`: the system does not keep it), the bytes
+/// it read.
+fn row(
+    at: ProcessId,
+    parent: Option<ProcessId>,
+    ms: u64,
+    waited: Option<u64>,
+    read: u64,
+) -> TreeRow {
+    TreeRow {
+        id: at,
+        parent,
+        sample: Some(CpuSample {
+            micros: ms * 1000,
+            started: Some(at.started()),
+            stopped: None,
+            waited_micros: waited.map(|w| w * 1000),
+            io: Some(IoBytes {
+                read,
+                ..IoBytes::default()
+            }),
+            threads: None,
+        }),
+        memory: Some(MIB),
+        threads: Some(3),
+    }
+}
+
+struct Names(BTreeMap<u32, &'static str>);
+
+impl Names {
+    fn of(&self, id: ProcessId) -> Option<String> {
+        self.0.get(&id.pid()).map(|n| n.to_string())
+    }
+}
+
+fn started(said: &[Said]) -> Vec<(String, String, String)> {
+    said.iter()
+        .filter_map(|s| match &s.event {
+            Event::ProgramStart(p) => Some((
+                p.program.as_str().to_string(),
+                Span::program(s.id).as_str().to_string(),
+                s.parent.as_str().to_string(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ended(said: &[Said]) -> Vec<(String, &End)> {
+    said.iter()
+        .filter_map(|s| match &s.event {
+            Event::ProgramEnd(e) => Some((Span::program(s.id).as_str().to_string(), e)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A look that comes when it is due.
+const SECOND: Since = Since {
+    elapsed: Duration::from_secs(1),
+    wait: Wait::NONE,
+};
+
+fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<Said> {
+    tree.look(&Look {
+        at: second * 1_000_000,
+        since: SECOND,
+        over: false,
+        waits: false,
+        held: false,
+        rows,
+        output,
+        // The made-up processes a look does not hold are over.
+        gone: &<[ProcessId]>::to_vec,
+    })
+}
+
+fn good() -> End {
+    // clock: data — the duration written into a record
+    end_of(None, By::Itself, Duration::from_secs(4))
+}
+
+/// A step that something pauses (App Tamer, `kill -STOP`) is waited for: it ends by itself, with its own exit code. It pauses itself, and
+/// a helper of its own lets it go on when the file is there, after 40 s at the latest.
+#[cfg(unix)]
+#[test]
+fn a_paused_step_is_waited_for_and_not_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let (go, pid) = (dir.path().join("go"), dir.path().join("pid"));
+    let mut command = paddock_proc::command("/bin/sh");
+    command
+        .args([
+            "-c",
+            r#"(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+echo $$ > "$PID.new"; mv "$PID.new" "$PID"
+kill -STOP $$
+exit 0"#,
+        ])
+        .env("GO", &go)
+        .env("PID", &pid);
+    let mut paused = 0;
+    let mut stop = || {
+        let id = look_pid_file(&pid).ok()?.running()?;
+        // Some turns of the wait see it paused before it goes on.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one read per turn of the wait under test"
+        )]
+        let state = paddock_proc::run_state(id);
+        paused += u32::from(state == paddock_proc::RunState::Stopped);
+        if paused == 5 {
+            std::fs::write(&go, "").unwrap();
+        }
+        None
+    };
+    let step = Step::new(command, "sh", title("sh"), Work::Test);
+    let ended = run(step, None, &mut stop).unwrap_or_else(|_| panic!("the step did not start"));
+    assert_eq!(ended.by, By::Itself);
+    assert_eq!(ended.status.and_then(|s| s.code()), Some(0), "{ended:?}");
+    assert!(paused >= 5, "the wait saw it paused {paused} times");
+}
+
+/// A look that misses a program that runs does not end it, so it is not started a second time.
+#[test]
+fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    look(&mut tree, 1, &both, 0);
+    assert_eq!(started(&look(&mut tree, 2, &both, 0)).len(), 1);
+    let missed = tree.look(&Look {
+        at: 3_000_000,
+        since: SECOND,
+        over: false,
+        waits: false,
+        held: false,
+        rows: &both[..1],
+        output: 0,
+        // It runs, or that cannot be told: not confirmed gone either way.
+        gone: &|_| Vec::new(),
+    });
+    assert_eq!(missed, []);
+    assert_eq!(look(&mut tree, 4, &both, 0), []);
+    // Once it does not run, it ends.
+    let gone = look(&mut tree, 5, &both[..1], 0);
+    assert!(
+        matches!(&gone[..], [said] if matches!(said.event, Event::ProgramEnd(_))),
+        "{gone:?}"
+    );
+}
+
+/// The launcher ends what a step left, and that can take longer than the pause between two looks. What a look sees then is the launcher's
+/// own doing: each program is written once, with the end that the launcher gave it, and the judge counts nothing.
+#[test]
+fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    let mut wrong = Vec::new();
+    for (last, late, outcome) in [
+        (&both[..], None, Outcome::SteppedDown),
+        // The late look sees the launcher's end of it, or that of a helper that went on and has ended since.
+        (&both, Some(&both[..0]), Outcome::SteppedDown),
+        (&both, Some(&both[..0]), Outcome::Released),
+        // It still runs at the late look.
+        (&both, Some(&both[1..]), Outcome::SteppedDown),
+        // The last look itself came so late that the launcher had ended it before.
+        (&both[..1], None, Outcome::SteppedDown),
+        (&both[..1], None, Outcome::Released),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name)
+            .judged_by(Some(Limits::default()));
+        let mut said = look(&mut tree, 1, &both, 0);
+        said.extend(look(&mut tree, 2, &both, 0));
+        said.extend(tree.look(&Look {
+            over: true,
+            since: SECOND,
+            ..one_look(last)
+        }));
+        if let Some(rows) = late {
+            said.extend(look(&mut tree, 4, rows, 0));
+        }
+        let rest = Rest {
+            left: &[kid],
+            outcome,
+            still: &[],
+        };
+        let (step, rest) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        said.extend(rest);
+        let ends: Vec<Outcome> = ended(&said).iter().map(|(_, e)| e.outcome).collect();
+        let judge = (step.judge.due, step.judge.looks);
+        if (started(&said).len(), &ends, judge) != (1, &vec![outcome], (2, 2)) {
+            wrong.push(format!(
+                "{} starts, ends {ends:?} for {outcome:?}, {judge:?} looks",
+                started(&said).len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A look in which a program that still runs could not be read whole is not a measurement: its memory would be too little, and the next run
+/// would ask for too little. One that has ended has nothing left to read.
+#[test]
+fn a_look_with_an_unread_program_is_no_whole_measurement() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("node".to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let (one, two) = (
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    );
+    let no_memory = TreeRow {
+        memory: None,
+        ..two
+    };
+    let no_bytes = TreeRow {
+        sample: two.sample.map(|s| CpuSample { io: None, ..s }),
+        ..two
+    };
+    let nothing = TreeRow {
+        memory: None,
+        sample: None,
+        ..two
+    };
+    let mut wrong = Vec::new();
+    for (what, kid_row, runs, want) in [
+        ("all read", two, true, (Some(2 * MIB), 0)),
+        ("no memory", no_memory, true, (Some(MIB), 1)),
+        ("no bytes", no_bytes, true, (Some(MIB), 1)),
+        ("nothing", nothing, true, (Some(MIB), 1)),
+        ("ended, not reaped", nothing, false, (Some(MIB), 0)),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+        look(&mut tree, 1, &[one], 0);
+        tree.look(&Look {
+            at: 2_000_000,
+            since: SECOND,
+            gone: &|ids| if runs { Vec::new() } else { ids.to_vec() },
+            ..one_look(&[one, kid_row])
+        });
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        let peak = tree.peak();
+        let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        let got = (peak, step.looks.not_measured);
+        if got != want {
+            wrong.push(format!("{what}: {got:?}, not {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What the last look missed and nobody confirmed gone has its end written with the step's, as one that could not be read.
+#[test]
+fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read() {
+    let listed = |_: &str| true;
+    let name = |id: ProcessId| Some(if id.pid() == 10 { "bash" } else { "node" }.to_string());
+    let (root, kid) = (id(10, 100), id(11, 1_500_000));
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+    ];
+    look(&mut tree, 1, &both, 0);
+    look(&mut tree, 2, &both, 0);
+    tree.look(&Look {
+        at: 3_000_000,
+        since: SECOND,
+        over: false,
+        waits: false,
+        held: false,
+        rows: &both[..1],
+        output: 0,
+        gone: &|_| Vec::new(),
+    });
+    assert_eq!(tree.take_missed(), [kid]);
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+        still: &[],
+    };
+    let (_, said) = tree.finish(4_000_000, 0, None, &good(), &rest);
+    assert!(
+        // The look that missed it is one in which it was not measured.
+        matches!(&said[..], [s] if matches!(&s.event, Event::ProgramEnd(e)
+            if e.left == Left::Unread(Unread::Failed) && (e.looks.taken, e.looks.not_measured) == (3, 1))),
+        "{said:?}"
+    );
+}
+
+/// The look the launcher takes asks the system about what it does not hold.
+#[cfg(unix)]
+#[test]
+fn a_look_of_the_launcher_keeps_a_program_that_runs_and_it_does_not_hold() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("node".to_string());
+    let spawned = || me("sleep").spawn().unwrap();
+    let (mut live, mut over) = (spawned(), spawned());
+    let id_of = |c: &std::process::Child| ProcessId::of(c.id()).unwrap();
+    let (live_id, over_id) = (id_of(&live), id_of(&over));
+    over.kill().unwrap();
+    over.wait().unwrap();
+    let root = ProcessId::of(std::process::id()).unwrap();
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let all = [
+        row(root, None, 10, Some(0), 5),
+        row(live_id, Some(root), 20, Some(0), 7),
+        row(over_id, Some(root), 20, Some(0), 7),
+    ];
+    tree.look(&one_look(&all));
+    tree.look(&one_look(&all[..1]));
+    let known = tree.known();
+    live.kill().unwrap();
+    live.wait().unwrap();
+    assert!(known.contains(&live_id), "{known:?}");
+    assert!(!known.contains(&over_id), "{known:?}");
+}
+
+#[test]
+fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
+    let names = std::cell::RefCell::new(Names(BTreeMap::from([
+        (10, "bash"),
+        (11, "sh"),
+        (12, "secret-tool"),
+    ])));
+    let listed = |p: &str| ["bash", "cargo", "node", "sh"].contains(&p);
+    let name = |id: ProcessId| names.borrow().of(id);
+    let (root, kid, below) = (id(10, 100), id(11, 1_500_000), id(12, 1_600_000));
+    let bash = Program::of("bash", listed);
+    let mut tree = Tree::new(root, a_step(), bash, &listed, &name);
+    let first = [
+        row(root, None, 10, Some(0), 5),
+        row(kid, Some(root), 20, Some(0), 7),
+        row(below, Some(kid), 40, Some(0), 1),
+    ];
+    assert_eq!(look(&mut tree, 1, &first, 0), [], "a name may still change");
+    // The shell became cargo, the starter became node.
+    names.borrow_mut().0.extend([(10, "cargo"), (11, "node")]);
+    let said = look(&mut tree, 2, &first, 0);
+    let want = [
+        ("cargo", "10-100", "1-10-1"),
+        ("node", "11-1500000", "10-100"),
+        ("other", "12-1600000", "11-1500000"),
+    ];
+    let want = want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()));
+    assert_eq!(
+        started(&said),
+        want,
+        "a program that is not listed has no name"
+    );
+    // Both are gone; the middle one had waited for the last, and the system added its time.
+    let said = look(&mut tree, 4, &[row(root, None, 10, Some(65), 20)], 0);
+    let gone = ended(&said);
+    assert_eq!(gone.len(), 2);
+    let of = |span: &str| gone.iter().find(|(s, _)| *s == span).unwrap().1;
+    let node = of("11-1500000");
+    assert_eq!((node.outcome, node.duration_ms), (Outcome::NotKnown, 2500));
+    assert_eq!(node.left, Left::Unread(Unread::NotOffered));
+    assert_eq!(node.used.cpu_ms, Ok(60), "its own and what it started");
+    assert_eq!(
+        (node.used.peak_bytes, node.used.output_bytes),
+        (Ok(2 * MIB), Err(Unread::NotOffered))
+    );
+    assert_eq!((node.looks.taken, node.looks.not_measured), (2, 0));
+    assert_eq!(of("12-1600000").used.read_bytes, Ok(1));
+    assert_eq!(tree.cpu_micros(), 75_000);
+    // The step's end closes the program its command became, with the step's own result.
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+        still: &[],
+    };
+    let end = End {
+        left: Left::Code(0),
+        outcome: Outcome::Ok,
+        ..good()
+    };
+    let totals = TreeTotals {
+        cpu_micros: 90_000,
+        // The system did not say: the bytes that were seen stay.
+        io: None,
+    };
+    let (step, said) = tree.finish(5_000_000, 9, Some(totals), &end, &rest);
+    assert_eq!((step.used.cpu_ms, step.used.output_bytes), (Ok(90), Ok(9)));
+    assert!(step.used.read_bytes.is_ok_and(|b| b > 0), "{step:?}");
+    assert_eq!(step.used.last_sign, Ok(Sign::Output));
+    let last = ended(&said);
+    assert_eq!(
+        (last.len(), last[0].0.clone(), last[0].1.outcome),
+        (1, "10-100".into(), Outcome::Ok)
+    );
+}
+
+/// A step too short for a look, of which the system names the time but not the bytes (Linux, once it has ended).
+#[test]
+fn bytes_nobody_read_are_not_a_zero() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| None;
+    let cc = Program::of("cc", listed);
+    let mut tree = Tree::new(id(1, 1), a_step(), cc, &listed, &name);
+    let totals = TreeTotals {
+        cpu_micros: 4_000,
+        io: None,
+    };
+    let rest = Rest {
+        left: &[],
+        outcome: Outcome::Released,
+        still: &[],
+    };
+    let (step, _) = tree.finish(1, 0, Some(totals), &good(), &rest);
+    assert_eq!(
+        (step.used.cpu_ms, step.used.read_bytes),
+        (Ok(4), Err(Unread::Failed))
+    );
+}
+
+/// Without a system that adds up the children, the launcher does it: an ended program's numbers stay in the sum above it.
+#[test]
+fn what_an_ended_program_used_is_not_lost() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, kid, below) = (id(1, 1), id(2, 2), id(3, 3));
+    let cc = Program::of("cc", listed);
+    let mut tree = Tree::new(root, a_step(), cc, &listed, &name);
+    look(
+        &mut tree,
+        1,
+        &[
+            row(root, None, 1, None, 0),
+            row(kid, Some(root), 10, None, 0),
+            row(below, Some(kid), 100, None, 0),
+        ],
+        0,
+    );
+    look(
+        &mut tree,
+        2,
+        &[
+            row(root, None, 1, None, 0),
+            row(below, Some(kid), 100, None, 0),
+        ],
+        0,
+    );
+    assert_eq!(tree.cpu_micros(), 111_000);
+    look(&mut tree, 3, &[row(root, None, 2, None, 0)], 0);
+    assert_eq!(tree.cpu_micros(), 112_000);
+    assert_eq!(tree.known(), [root], "nobody who is gone is remembered");
+}
+
+#[test]
+fn a_look_in_which_nothing_moved_is_idle_and_one_that_could_not_see_is_not() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let root = id(1, 1);
+    let step = |looks: &[(Option<u64>, u64)]| {
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+        for (n, (cpu, output)) in looks.iter().enumerate() {
+            let mut r = row(root, None, cpu.unwrap_or(0), Some(0), 0);
+            r.sample = r.sample.filter(|_| cpu.is_some());
+            look(&mut tree, n as u64, &[r], *output);
+        }
+        let output = looks.last().map_or(0, |l| l.1);
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        tree.finish(9_000_000, output, None, &good(), &rest).0
+    };
+    let quiet = step(&[
+        (Some(1), 0),
+        (Some(1), 0),
+        (Some(1), 0),
+        (Some(2), 0),
+        (Some(2), 0),
+    ]);
+    assert_eq!(
+        (quiet.used.idle_ms, quiet.used.longest_quiet_ms),
+        (Ok(3000), Ok(2000))
+    );
+    assert_eq!(quiet.used.last_sign, Ok(Sign::Cpu));
+    let prints = step(&[(Some(1), 0), (Some(1), 5), (Some(1), 6)]);
+    assert_eq!(
+        (prints.used.idle_ms, prints.used.last_sign),
+        (Ok(0), Ok(Sign::Output))
+    );
+    let blind = step(&[(Some(1), 0), (Some(1), 0), (None, 0), (Some(1), 0)]);
+    // The look that could not see adds nothing to the silence and does not end it.
+    assert_eq!(
+        (blind.used.idle_ms, blind.used.longest_quiet_ms),
+        (Ok(2000), Ok(2000))
+    );
+    assert_eq!((blind.looks.taken, blind.looks.not_measured), (4, 1));
+    let never = step(&[(None, 0), (None, 0)]);
+    assert_eq!(
+        (never.used.cpu_ms, never.used.idle_ms),
+        (Err(Unread::Failed), Err(Unread::Failed))
+    );
+}
+
+/// A program whose threads could not be read has some all the same.
+#[test]
+fn threads_that_were_not_read_are_no_zero() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let mut tree = Tree::new(
+        id(1, 1),
+        a_step(),
+        Program::of("cc", listed),
+        &listed,
+        &name,
+    );
+    let one = row(id(1, 1), None, 1, None, 0);
+    let two = row(id(2, 2), Some(id(1, 1)), 1, None, 0);
+    look(&mut tree, 1, &[one, two], 0);
+    assert_eq!(tree.counts(), (Ok(2), Ok(6)));
+    let blind = TreeRow {
+        threads: None,
+        ..two
+    };
+    look(&mut tree, 2, &[one, blind], 0);
+    assert_eq!(tree.counts(), (Ok(2), Err(Unread::Failed)));
+}
+
+/// What still ran at the end is released, or was ended with the step; what nobody saw go is not known.
+#[test]
+fn what_a_step_left_is_written_with_what_became_of_it() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, seen, new, lost) = (id(1, 1), id(2, 2), id(3, 3), id(4, 4));
+    for (outcome, left) in [
+        (Outcome::Released, Unread::StillRunning),
+        (Outcome::SteppedDown, Unread::NotOffered),
+        (Outcome::Cancelled, Unread::NotOffered),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+        look(
+            &mut tree,
+            1,
+            &[
+                row(root, None, 1, Some(0), 0),
+                row(seen, Some(root), 1, Some(0), 0),
+                row(lost, Some(root), 1, Some(0), 0),
+            ],
+            0,
+        );
+        let rest = Rest {
+            left: &[seen, new],
+            outcome,
+            still: &[],
+        };
+        let (_, said) = tree.finish(2_000_000, 0, None, &good(), &rest);
+        assert_eq!(started(&said).len(), 3);
+        for (span, end) in ended(&said) {
+            let want = if span == "4-4" {
+                (Outcome::NotKnown, Unread::NotOffered)
+            } else {
+                (outcome, left)
+            };
+            assert_eq!(
+                (end.outcome, end.left),
+                (want.0, Left::Unread(want.1)),
+                "{span}"
+            );
+            assert!(end.outcome.fits(end.left));
+        }
+    }
+}
+
+/// A program that was told to end and still runs is not written as ended, also when only the end itself found it.
+#[test]
+fn a_program_that_did_not_end_is_written_as_still_running() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, ends, stays, late) = (id(1, 1), id(2, 2), id(3, 3), id(4, 4));
+    let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+    look(&mut tree, 1, &[row(root, None, 1, Some(0), 0)], 0);
+    let rest = Rest {
+        left: &[ends, stays],
+        outcome: Outcome::SteppedDown,
+        still: &[stays, late],
+    };
+    let (_, said) = tree.finish(2_000_000, 0, None, &good(), &rest);
+    let said: Vec<_> = ended(&said)
+        .into_iter()
+        .map(|(span, end)| {
+            assert!(end.outcome.fits(end.left));
+            (span.to_string(), end.outcome, end.left)
+        })
+        .collect();
+    let still = Left::Unread(Unread::StillRunning);
+    assert_eq!(
+        said,
+        [
+            (
+                "2-2".into(),
+                Outcome::SteppedDown,
+                Left::Unread(Unread::NotOffered)
+            ),
+            ("3-3".into(), Outcome::NotEnded, still),
+            ("4-4".into(), Outcome::NotEnded, still),
+        ]
+    );
+}
+
+/// The end of a step tells the person and the record who still runs, or that nobody knows; when nobody is left it says nothing.
+#[test]
+fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
+    let mut helper = Supervised::spawn(me("sleep")).unwrap();
+    let id = helper.process().unwrap();
+    for (answer, line, fact) in [
+        (Leftover::Nobody, None, None),
+        (
+            Leftover::Programs(vec![id]),
+            Some(format!("({}). Look at the machine's list", id.pid())),
+            Some(Ok(1)),
+        ),
+        (
+            Leftover::NotKnown("no answer".into()),
+            Some("is not known: no answer. Look at the machine's list".into()),
+            Some(Err(Unread::Failed)),
+        ),
+    ] {
+        LEFTOVER.set(Some(answer.clone()));
+        let target = Arc::new(Errors::default());
+        let (ended, r) = launched_to(target.clone(), "sleep", None, true);
+        assert_eq!(ended.by, By::Stop(15));
+        assert!(LEFTOVER.take().is_none(), "the step's end asked");
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        let told = said
+            .lines()
+            .filter(|l| l.contains("Look at the machine's list"));
+        assert_eq!(
+            told.count(),
+            usize::from(line.is_some()),
+            "{answer:?}: {said}"
+        );
+        if let Some(line) = &line {
+            assert!(said.contains(line.as_str()), "{said}");
+        }
+        let facts: Vec<_> = r
+            .lines
+            .iter()
+            .filter_map(|l| match &l.event {
+                Event::Fact(Fact::Leftover(n)) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(facts, Vec::from_iter(fact), "{answer:?}");
+        let still = programs_of(&r)
+            .into_iter()
+            .any(|(p, end)| p == id && end.outcome == Outcome::NotEnded);
+        assert_eq!(still, answer == Leftover::Programs(vec![id]));
+    }
+    assert_eq!(helper.kill(), Leftover::Nobody);
+}
+
+fn a_line(trace: &str, event: Event) -> Line {
+    Line {
+        at: 1_770_000_000_000_000,
+        place: Place {
+            trace: Id::new(trace).unwrap(),
+            span: a_step(),
+            parent: None,
+            job: None,
+            step: title("build"),
+        },
+        event,
+    }
+}
+
+fn start_line(trace: &str) -> Line {
+    let start = Start {
+        program: Program::of("cc", |_| true),
+        process: id(1, 10),
+    };
+    a_line(
+        trace,
+        Event::StepStart(start, Work::Compile, About::default()),
+    )
+}
+
+fn end_line(trace: &str) -> Line {
+    a_line(trace, Event::StepEnd(good()))
+}
+
+/// The steps of the run `trace`, none of its files refused.
+fn steps(folder: &Path, trace: &str) -> Vec<StepRecord> {
+    let run = read_folder(folder, &Id::new(trace).unwrap()).unwrap();
+    assert_eq!(run.parts().1, [""; 0]);
+    run.parts().0.to_vec()
+}
+
+/// A step's file, in the place the reader looks for it.
+fn a_file(folder: &Path) -> PathBuf {
+    file_of(folder, &Id::new("one").unwrap(), &a_step())
+}
+
+#[test]
+fn a_file_that_is_there_is_never_written_into() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = a_file(dir.path());
+    let mut writer = Writer::start(record::make(&file).unwrap()).unwrap();
+    let why = record::make(&file).unwrap_err();
+    assert!(why.contains("programs-1-10-1.clef"), "{why}");
+    writer.line(&start_line("one"));
+    writer.end(end_line("one"), HANG_GUARD).unwrap();
+    let steps = steps(dir.path(), "one");
+    assert!(steps.len() == 1 && steps[0].whole(), "{steps:?}");
+}
+
+/// Room comes back for every kind of line: a long step whose disk keeps up writes many times what may wait, and loses nothing.
+#[test]
+fn a_long_step_gets_back_the_room_of_each_line_that_is_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = a_file(dir.path());
+    let mut writer = Writer::start(record::make(&file).unwrap()).unwrap();
+    writer.line(&start_line("one"));
+    let sample = crate::programs::Sample {
+        cores_busy: Ok(Hundredths(1)),
+        free_bytes: Ok(1),
+        pressure: Err(Unread::NotOffered),
+        other_cores: Ok(Hundredths(1)),
+        disk_free_bytes: Ok(1),
+        step_programs: Ok(1),
+        step_threads: Ok(1),
+        all_programs: Err(Unread::NotOffered),
+        all_threads: Ok(1),
+    };
+    let line = a_line("one", Event::Sample(sample));
+    let size = line.text().len() + 1;
+    // A quarter of a kind's share at a time, until twice of all that may wait went through.
+    let (round, rounds) = (crate::programs::WAITING / 40 / size, 80);
+    for n in 1..=rounds {
+        for _ in 0..round {
+            writer.line(&line);
+        }
+        let on_disk =
+            || std::fs::metadata(&file).is_ok_and(|m| m.len() >= (n * round * size) as u64);
+        paddock_testkit::wait::wait_until("the lines are on the disk", on_disk);
+    }
+    writer.end(end_line("one"), HANG_GUARD).unwrap();
+    let step = steps(dir.path(), "one").remove(0);
+    assert_eq!((step.dropped, step.lines.len()), (0, rounds * round + 2));
+}
+
+/// What a slow disk leaves no room for is counted in the last line, so a reader sees that the rest is not all. Facts wait for the disk.
+#[test]
+fn a_step_with_very_many_lines_keeps_its_end_and_counts_what_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = Writer::start(record::make(&a_file(dir.path())).unwrap()).unwrap();
+    writer.line(&start_line("one"));
+    let sample = crate::programs::Sample {
+        cores_busy: Ok(Hundredths(1)),
+        free_bytes: Ok(1),
+        pressure: Err(Unread::NotOffered),
+        other_cores: Ok(Hundredths(1)),
+        disk_free_bytes: Ok(1),
+        step_programs: Ok(1),
+        step_threads: Ok(1),
+        all_programs: Err(Unread::NotOffered),
+        all_threads: Ok(1),
+    };
+    for _ in 0..20_000 {
+        writer.line(&a_line("one", Event::Sample(sample)));
+    }
+    writer.lost(3);
+    let service = Fact::Service(crate::programs::Service {
+        service: crate::programs::Slug::new("package-registry").unwrap(),
+        tries: 1,
+        duration_ms: 1,
+        answer: crate::programs::Answer::Status(200),
+    });
+    let until = Instant::now() + HANG_GUARD;
+    for _ in 0..20_000 {
+        writer.fact(&a_line("one", Event::Fact(service.clone())), until);
+    }
+    writer.end(end_line("one"), HANG_GUARD).unwrap();
+    let step = steps(dir.path(), "one").remove(0);
+    assert!(step.whole(), "{:?}", step.why);
+    let is_fact = |l: &&Line| matches!(l.event, Event::Fact(_));
+    assert_eq!(step.lines.iter().filter(is_fact).count(), 20_000);
+    let kept = u64::try_from(step.lines.len()).unwrap() - 2;
+    assert_eq!(kept + step.dropped, 40_003);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_stops_the_record_with_a_reason() {
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let mut writer = Writer::start(full.unwrap()).unwrap();
+    writer.line(&start_line("one"));
+    let why = writer.end(end_line("one"), HANG_GUARD).unwrap_err();
+    assert!(why.contains("space"), "{why}");
+}
+
+#[test]
+fn only_the_one_value_switches_the_record_on() {
+    let on = |vars: &[(&str, &str)]| {
+        let vars: BTreeMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        is_on(|k| vars.get(k).cloned())
+    };
+    assert!(on(&[(RECORD_VAR, "1")]));
+    assert!(
+        !on(&[])
+            && !on(&[(RECORD_VAR, "")])
+            && !on(&[(RECORD_VAR, "0")])
+            && !on(&[(RECORD_VAR, "true")])
+    );
+}
+
+const CHILD: &str = "LAUNCH_TEST_CHILD";
+/// The file into which a deaf helper writes its process id once it no longer hears a SIGTERM.
+const DEAF: &str = "LAUNCH_TEST_DEAF";
+
+/// Not a test: the program the tests below run, this binary once more.
+#[test]
+fn child() {
+    let Ok(what) = std::env::var(CHILD) else {
+        return;
+    };
+    let sleeper = || {
+        let mut c = me("sleep");
+        c.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        c.spawn().unwrap().id()
+    };
+    let code = match what.as_str() {
+        "sleep" => {
+            stay();
+            0
+        }
+        // Its helper is in no group of the step and has no parent once this program has ended.
+        "hides a deaf one" => {
+            let mut helper = me("deaf");
+            helper
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+            let mut deaf = paddock_proc::spawn_detached(&mut helper, env).unwrap();
+            stay();
+            deaf.wait().unwrap();
+            0
+        }
+        // Its helper needs a moment to clean up once it is told to stop; the command itself ends at once.
+        "has one that cleans up" => {
+            std::fs::write(marker("command"), format!("{}\n", std::process::id())).unwrap();
+            let mut helper = me("cleans up");
+            helper
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+            let mut cleaner = paddock_proc::spawn_detached(&mut helper, env).unwrap();
+            stay();
+            cleaner.wait().unwrap();
+            0
+        }
+        "cleans up" => {
+            #[cfg(unix)]
+            {
+                let told = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&told))
+                    .unwrap();
+                std::fs::write(marker("ready"), format!("{}\n", std::process::id())).unwrap();
+                paddock_testkit::wait::wait_until("the helper is told to stop", || {
+                    told.load(std::sync::atomic::Ordering::SeqCst)
+                });
+                paddock_testkit::wait::wait_until("the test lets the helper finish", || {
+                    marker("release").exists()
+                });
+                std::fs::write(marker("cleaned"), "").unwrap();
+            }
+            0
+        }
+        // Told to stop, it starts a helper that does not hear it, and ends.
+        "starts one late" => {
+            #[cfg(unix)]
+            {
+                let told = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&told))
+                    .unwrap();
+                std::fs::write(marker("ready"), format!("{}\n", std::process::id())).unwrap();
+                paddock_testkit::wait::wait_until("the command is told to stop", || {
+                    told.load(std::sync::atomic::Ordering::SeqCst)
+                });
+                let mut helper = me("deaf");
+                helper
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+                drop(paddock_proc::spawn_detached(&mut helper, env).unwrap());
+                paddock_testkit::wait::wait_until("the test lets the command end", || {
+                    marker("release").exists()
+                });
+            }
+            0
+        }
+        // It takes its own folder away, and ends once two samples lie behind that.
+        "removes its folder" => {
+            std::fs::remove_dir(std::env::current_dir().unwrap()).unwrap();
+            let record = PathBuf::from(std::env::var_os(DEAF).unwrap());
+            let samples = || {
+                let of = |file: PathBuf| {
+                    std::fs::read_to_string(file)
+                        .unwrap_or_default()
+                        .matches("\"Event\":\"sample\"")
+                        .count()
+                };
+                let inside = std::fs::read_dir(&record)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok);
+                inside.map(|e| of(e.path())).sum::<usize>()
+            };
+            let then = samples();
+            paddock_testkit::wait::wait_until("two samples of the folder that is gone", || {
+                samples() >= then + 2
+            });
+            0
+        }
+        "nothing" => 0,
+        "facts that cannot be opened" => {
+            let file = std::env::var(FACTS_FILE_VAR).unwrap();
+            // A way that leads to itself, and on Windows a folder: neither can be opened, by an administrator either.
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&file, &file).unwrap();
+            #[cfg(windows)]
+            std::fs::create_dir(&file).unwrap();
+            0
+        }
+        "deaf" => {
+            #[cfg(unix)]
+            signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::default()).unwrap();
+            let file = PathBuf::from(std::env::var(DEAF).unwrap());
+            std::fs::write(file, format!("{}\n", std::process::id())).unwrap();
+            stay();
+            0
+        }
+        "facts" => {
+            let fact = Reuse {
+                key: crate::programs::Key::new("ab12").unwrap(),
+                kind: Slug::new("test-pass").unwrap(),
+                answer: ReuseAnswer::Hit(None),
+            };
+            let line = crate::programs::FactLine {
+                at: SystemClock.now_micros(),
+                fact: Fact::Reuse(fact),
+            };
+            // As cargo says it, with no test line before it on the line.
+            println!("\n   Compiling one v1.2.3\n    Finished `dev` profile in 1s");
+            std::fs::write(
+                std::env::var(FACTS_FILE_VAR).unwrap(),
+                format!("{}\nno fact\n", line.text()),
+            )
+            .unwrap();
+            0
+        }
+        // Until the helper and a sample are in the record.
+        "leaves" | "leaves and fails" => {
+            let record = std::env::var(FACTS_FILE_VAR)
+                .unwrap()
+                .replace("facts-", "programs-");
+            let helper = sleeper();
+            paddock_testkit::wait::wait_until("the record of the helper", || {
+                let text = std::fs::read_to_string(&record).unwrap();
+                let lines: Vec<Line> = text
+                    .lines()
+                    .filter_map(|l| Line::parse(l.as_bytes()).ok())
+                    .collect();
+                let has = |f: &dyn Fn(&Event) -> bool| lines.iter().any(|l| f(&l.event));
+                has(&|e| matches!(e, Event::Sample(_)))
+                    && has(&|e| matches!(e, Event::ProgramStart(p) if p.process.pid() == helper))
+            });
+            if what == "leaves" { 0 } else { 3 }
+        }
+        // Many lines of its own in both streams, and then the end of one that is ended or of one that is well.
+        talk if talk.starts_with("talk ") => {
+            for n in 0..TALK {
+                println!("{talk} out {n}");
+                eprintln!("{talk} err {n}");
+            }
+            if talk.ends_with("waits") {
+                stay();
+            }
+            0
+        }
+        "three" => 3,
+        // Prints what the test wants and is then still, in one read that needs no processor, until the test lets it go on. The second one has
+        // started a helper before, which is in no group of the step.
+        "still" | "hides one and is still" => {
+            if what != "still" {
+                let mut helper = me("sleep");
+                helper
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let env = paddock_proc::DetachedEnv::Only(&[]);
+                drop(paddock_proc::spawn_detached(&mut helper, env).unwrap());
+            }
+            let at = std::env::var(LETS_GO).unwrap();
+            let mut test = std::net::TcpStream::connect(at).unwrap();
+            print!("{}", std::env::var(PRINTS).unwrap());
+            std::io::Write::flush(&mut std::io::stdout()).unwrap();
+            // It ends when its test closes the line, at the latest with the test itself, and after a minute in any case.
+            test.set_read_timeout(Some(HANG_GUARD / 5)).unwrap();
+            let _ = test.read(&mut [0]);
+            0
+        }
+        other => panic!("{other}"),
+    };
+    std::process::exit(code);
+}
+
+fn me(what: &str) -> Command {
+    let mut c = paddock_proc::command(std::env::current_exe().unwrap());
+    c.args(["--exact", "launch::tests::child", "--nocapture"])
+        .env(CHILD, what)
+        .env(lifeline::VAR, test().to_string());
+    c
+}
+
+/// The process of the test: this one, or the one that a program below it was given.
+fn test() -> u32 {
+    lifeline::from_env().unwrap_or_else(std::process::id)
+}
+
+/// Stands for a program that does not end. The launcher ends it; without that it ends when its test is gone, however that ended, or after
+/// [`SLEEPER`].
+fn stay() {
+    let test = ProcessId::of(test());
+    // Rests between two looks: it stands for a program that does nothing.
+    let gone = || test.is_none_or(|t| t.has_ended());
+    // One that outlives its test by so much was not ended by anybody: said by its exit code, never as a good end.
+    if !paddock_testkit::wait::retry_within(SLEEPER, SLEEPER / 120, gone) {
+        std::process::exit(124);
+    }
+}
+
+/// Set for the test program that is killed: where a program of its step writes its pid.
+const KILLED: &str = "PADDOCK_RUN_KILLED";
+
+/// Not a test of its own: a step that goes on, in a test program that is killed.
+#[test]
+fn a_step_of_a_killed_test() {
+    let Some(file) = std::env::var_os(KILLED) else {
+        return;
+    };
+    let mut command = me("hides a deaf one");
+    command.env(DEAF, file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    assert!(run(step, None, &mut || None).is_ok());
+}
+
+/// A test run that is stopped from outside kills its tests, and no clean-up of theirs runs.
+#[test]
+fn a_killed_test_leaves_no_program_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut killed = paddock_proc::command(std::env::current_exe().unwrap())
+        .args(["--exact", "launch::tests::a_step_of_a_killed_test"])
+        .env(KILLED, &file)
+        .env_remove(lifeline::VAR)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let helper = read_pid_file(&file, "the helper").expect_running("the helper");
+    let above = ProcessId::of(killed.id()).unwrap();
+    let mut all = paddock_proc::descendants_of(above);
+    assert!(!all.is_empty());
+    all.push(helper);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    let left = || all.iter().any(|id| !id.has_ended());
+    let gone = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || !left());
+    for id in all {
+        kill_tree(id);
+    }
+    assert!(gone, "programs of a killed test still run");
+}
+
+/// How long a program lives that stands for one that does not end: longer than any wait for its end, or its natural end would pass for ours.
+const SLEEPER: Duration = paddock_testkit::HANG_GUARD.saturating_mul(2);
+
+/// A target that keeps the step's errors and the launcher's own lines.
+#[derive(Default)]
+struct Errors(std::sync::Mutex<Vec<u8>>);
+
+impl Target for Errors {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap().extend_from_slice(piece);
+        Ok(())
+    }
+    fn one_place(&self) -> bool {
+        false
+    }
+}
+
+/// Runs the child in `what`, told to stop as soon as it runs when `stopped`, and gives its record.
+fn launched(what: &str, limit: Option<Duration>, stopped: bool) -> (Ended, StepRecord) {
+    launched_to(Arc::new(Own), what, limit, stopped)
+}
+
+/// [`launched`], with its output for `target`.
+fn launched_to(
+    target: Arc<dyn Target>,
+    what: &str,
+    limit: Option<Duration>,
+    stopped: bool,
+) -> (Ended, StepRecord) {
+    let dir = tempfile::tempdir().unwrap();
+    let step = Step {
+        target,
+        limit,
+        ..Step::new(me(what), "cc", title("build"), Work::Test)
+    };
+    let key = Reuse {
+        key: crate::programs::Key::new("0f").unwrap(),
+        kind: Slug::new("tree").unwrap(),
+        answer: ReuseAnswer::Miss(MissReason::NoRecord),
+    };
+    let record = Record {
+        folder: dir.path().to_path_buf(),
+        trace: Id::new("ci-1-1-job").unwrap(),
+        parent: Some(Span::step(id(7, 70), 3)),
+        job: Some(title("job (linux, 1/2)")),
+        // clock: data — how often a sample is taken; no verdict waits for one
+        sample: Duration::from_secs(1),
+        judge: None,
+        listed: Arc::new(|p| p == "cc"),
+        key: Some(Box::new(move || Some(key))),
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    // The launcher asks while the command runs, so the first question is the moment to stop it.
+    let mut due = stopped;
+    let mut stop = || std::mem::take(&mut due).then_some(15);
+    let ended = run(step, Some(record), &mut stop).unwrap_or_else(|e| match e {
+        NotRun::Unrecorded(_, why) | NotRun::NoStart(_, why) => panic!("{why}"),
+    });
+    let left: Vec<PathBuf> = std::fs::read_dir(dir.path().join("ci-1-1-job"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(left.len(), 1, "the facts file is taken away: {left:?}");
+    let mut all = steps(dir.path(), "ci-1-1-job");
+    assert_eq!(all.len(), 1);
+    let step = all.remove(0);
+    assert!(step.whole(), "{:?}", step.why);
+    (ended, step)
+}
+
+fn step_end(r: &StepRecord) -> &End {
+    match &r.lines.last().unwrap().event {
+        Event::StepEnd(e) => e,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn step_pid(r: &StepRecord) -> u32 {
+    match &r.lines[0].event {
+        Event::StepStart(s, ..) => s.process.pid(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The programs the step started with their ends; its own process runs under this test's name, not the one it was given.
+fn programs_of(r: &StepRecord) -> Vec<(ProcessId, &End)> {
+    let end = |span: &Span| {
+        r.lines.iter().find_map(|l| match &l.event {
+            Event::ProgramEnd(e) if l.place.span == *span => Some(e),
+            _ => None,
+        })
+    };
+    r.lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::ProgramStart(p) if p.process.pid() != step_pid(r) => {
+                Some((p.process, end(&l.place.span).expect("every program ends")))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_steps_result_and_its_tools_facts_are_in_the_record() {
+    let (ended, r) = launched("facts", None, false);
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(0), By::Itself)
+    );
+    let first = &r.lines[0];
+    assert!(
+        matches!(&first.event, Event::StepStart(s, Work::Test, about) if s.program.as_str() == "cc" && about.host.as_ref().is_some_and(|h| h.cores.is_ok()))
+    );
+    assert_eq!(first.place.parent.as_ref().unwrap().as_str(), "7-70-3");
+    let facts = r
+        .lines
+        .iter()
+        .filter(|l| matches!(l.event, Event::Fact(_)))
+        .count();
+    assert_eq!(
+        (facts, r.dropped),
+        (3, 1),
+        "the step's key, the tool's fact, its build, and a line that is none"
+    );
+    let end = step_end(&r);
+    assert_eq!((end.left, end.outcome), (Left::Code(0), Outcome::Ok));
+    assert!(
+        end.used.cpu_ms.is_ok() && end.used.output_bytes.is_ok_and(|b| b > 0),
+        "{end:?}"
+    );
+    let (ended, r) = launched("three", None, false);
+    assert_eq!(ended.status.unwrap().code(), Some(3));
+    assert_eq!(
+        (step_end(&r).left, step_end(&r).outcome),
+        (Left::Code(3), Outcome::Failed)
+    );
+}
+
+#[test]
+fn a_helper_goes_on_after_a_good_step_and_ends_with_a_failed_one() {
+    let (_, r) = launched("leaves", None, false);
+    let [(helper, end)] = programs_of(&r)[..] else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        (end.outcome, end.left),
+        (Outcome::Released, Left::Unread(Unread::StillRunning))
+    );
+    assert!(helper.confirmed_running(), "the helper still runs");
+    kill_tree(helper);
+    assert!(
+        r.lines.iter().any(|l| matches!(l.event, Event::Sample(_))),
+        "the machine was looked at"
+    );
+    let sampled = |s: &crate::programs::Sample| {
+        s.disk_free_bytes.is_ok_and(|b| b > 0)
+            && s.step_programs.is_ok_and(|n| n > 1)
+            && s.step_threads.is_ok_and(|n| n > 1)
+    };
+    let seen = r
+        .lines
+        .iter()
+        .any(|l| matches!(&l.event, Event::Sample(s) if sampled(s)));
+    assert!(seen, "{r:?}");
+    assert!(step_end(&r).used.idle_ms.is_ok());
+    let (_, r) = launched("leaves and fails", None, false);
+    let [(helper, end)] = programs_of(&r)[..] else {
+        panic!("{r:?}")
+    };
+    assert_eq!(end.outcome, Outcome::SteppedDown);
+    // The launcher has sent the end and does not wait for it; the system takes a moment.
+    paddock_testkit::wait::wait_until("the helper of a failed step has ended", || {
+        helper.has_ended()
+    });
+}
+
+#[test]
+fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
+    // clock: expires — `me("sleep")`, which does not end
+    let (ended, r) = launched("sleep", Some(Duration::from_millis(300)), false);
+    assert_eq!(ended.by, By::Limit);
+    assert_eq!(step_end(&r).outcome, Outcome::Cancelled);
+    let (ended, r) = launched("sleep", None, true);
+    assert_eq!(ended.by, By::Stop(15));
+    assert_eq!(step_end(&r).outcome, Outcome::Cancelled);
+    #[cfg(unix)]
+    assert_eq!(
+        step_end(&r).left,
+        Left::Signal(15),
+        "the signal itself was passed on"
+    );
+}
+
+/// A stop finds what no look at the step's group or its tree finds any more: a helper with a group of its own that does not hear the
+/// signal, whose parent does.
+#[test]
+fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
+    stopped_with_a_hidden_helper(false);
+}
+
+/// Of a helper that cannot be looked at nobody knows that it has ended: the end of the step deals with it too.
+#[test]
+fn a_helper_that_cannot_be_looked_at_is_not_taken_for_ended() {
+    stopped_with_a_hidden_helper(true);
+}
+
+fn stopped_with_a_hidden_helper(unread: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut command = me("hides a deaf one");
+    command.env(DEAF, &file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let mut helper = None;
+    // Asked for once, when the helper no longer hears it.
+    let mut stop = || {
+        if helper.is_none() {
+            let said = look_pid_file(&file).ok();
+            helper = said.map(|r| r.expect_running("the helper"));
+            UNREAD.with_borrow_mut(|ids| ids.extend(helper.filter(|_| unread)));
+            return helper.map(|_| 15);
+        }
+        None
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    let helper = helper.unwrap();
+    // The launcher has sent the end and does not wait for it; the system takes a moment.
+    let gone = std::panic::catch_unwind(|| {
+        paddock_testkit::wait::wait_until("the helper has ended", || helper.has_ended());
+    });
+    kill_tree(helper);
+    assert!(gone.is_ok(), "the helper still runs");
+    assert_eq!(ended.by, By::Stop(15));
+}
+
+/// A step that ended well leaves its helpers alone. One that cannot be looked at is said to be unknown, and never left out.
+#[test]
+fn a_good_step_says_which_helper_it_could_not_look_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    test.set_nonblocking(true).unwrap();
+    let mut command = me("hides one and is still");
+    command
+        .env(LETS_GO, test.local_addr().unwrap().to_string())
+        .env(PRINTS, "");
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(command, "cc", title("build"), Work::Test)
+    };
+    let record = Record {
+        folder: dir.path().into(),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let (mut its, mut helper) = (None, None);
+    let mut let_go = || {
+        its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
+        // The watcher has written it down: from here on it is known without its parent.
+        let run = read_folder(dir.path(), &Id::new("one").unwrap()).ok();
+        let seen = run
+            .as_ref()
+            .and_then(|run| run.parts().0.first())
+            .and_then(|s| {
+                // The command itself has such a line too, once it is another program than the one that was typed.
+                let command = step_pid(s);
+                let program = |l: &Line| match &l.event {
+                    Event::ProgramStart(s) if s.process.pid() != command => Some(s.process),
+                    _ => None,
+                };
+                s.lines.iter().find_map(program)
+            });
+        if helper.is_none() && its.is_some() && seen.is_some() {
+            helper = seen;
+            UNREAD.with_borrow_mut(|ids| ids.extend(seen));
+            its = None;
+        }
+        None
+    };
+    let ended = run(step, Some(record), &mut let_go);
+    let helper = helper.expect("the helper was seen");
+    let lives = !helper.has_ended();
+    kill_tree(helper);
+    let Ok(ended) = ended else {
+        panic!("it did not run")
+    };
+    assert!(ended.status.unwrap().success() && lives, "{ended:?}");
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let named = format!("({}) could not be looked at", helper.pid());
+    assert!(
+        said.contains("is not known: ") && said.contains(&named),
+        "{said}"
+    );
+    let all = steps(dir.path(), "one");
+    let left = |l: &Line| matches!(l.event, Event::Fact(Fact::Leftover(Err(Unread::Failed))));
+    assert!(all[0].lines.iter().any(left), "{:?}", all[0]);
+}
+
+/// After a fault of the launcher's own the step still has its limit, and its programs are still looked at: here only a look ends it.
+#[test]
+fn a_fault_of_the_launcher_takes_neither_the_limit_nor_the_looks_away() {
+    // clock: data — how long a step may take that never ends by itself
+    let limit = Duration::from_secs(1);
+    let judge = Limits {
+        silence: limit,
+        spin: HANG_GUARD,
+        ends: true,
+    };
+    for (limit, judge) in [(Some(limit), None), (None, Some(judge))] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Arc::new(Errors::default());
+        let step = Step {
+            target: target.clone(),
+            limit,
+            ..Step::new(me("sleep"), "cc", title("build"), Work::Test)
+        };
+        let record = Record {
+            folder: dir.path().into(),
+            trace: Id::new("one").unwrap(),
+            parent: None,
+            job: None,
+            sample: HANG_GUARD,
+            judge,
+            listed: Arc::new(|_| true),
+            key: None,
+            local: None,
+            about: About::default(),
+            made: None,
+        };
+        let Ok(ended) = run(step, Some(record), &mut || panic!("a stop")) else {
+            panic!("it did not run")
+        };
+        let by = ended.by;
+        assert!(
+            if limit.is_some() {
+                by == By::Limit
+            } else {
+                matches!(by, By::Judge(_))
+            },
+            "{ended:?}"
+        );
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("own watch over this step failed"), "{said}");
+    }
+}
+
+/// The system does not say whether the command has ended: the step has its limit all the same, and one that ends keeps its result.
+#[test]
+fn a_command_that_the_system_says_nothing_of_is_still_watched() {
+    // clock: data — how long a step may take that never ends by itself
+    let limit = Some(Duration::from_secs(1));
+    for (what, limit) in [("sleep", limit), ("three", None)] {
+        SILENT.set(true);
+        let target = Arc::new(Errors::default());
+        let (ended, _) = launched_to(target.clone(), what, limit, false);
+        SILENT.set(false);
+        if limit.is_some() {
+            assert_eq!(ended.by, By::Limit);
+        } else {
+            let code = ended.status.unwrap().code();
+            assert_eq!((code, ended.by), (Some(3), By::Itself));
+        }
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            said.contains("whether the command had ended: no word"),
+            "{said}"
+        );
+    }
+}
+
+/// A file of a test's child, beside the file named by [`DEAF`].
+fn marker(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(DEAF).unwrap()).with_extension(name)
+}
+
+/// The programs below a stopped command have the time the command has: one that cleans up finishes it.
+#[cfg(unix)]
+#[test]
+fn a_program_below_has_time_to_clean_up_after_a_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x");
+    let mut command = me("has one that cleans up");
+    command.env(DEAF, &file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let mut sent = false;
+    let mut stop = || {
+        if !sent {
+            sent = file.with_extension("ready").exists();
+            return sent.then_some(15);
+        }
+        let above = look_pid_file(&file.with_extension("command")).ok();
+        if above.is_some_and(|r| r.has_ended()) {
+            std::fs::write(file.with_extension("release"), "").unwrap();
+        }
+        None
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    assert!(
+        file.with_extension("cleaned").exists(),
+        "the clean-up of the program below was cut off"
+    );
+}
+
+/// Each look reads every process of the machine, so a waiting stop takes one only now and then, and one more when the command has ended.
+/// Both are asked of the looks that were taken: load can only put them further apart.
+#[cfg(unix)]
+#[test]
+fn a_waiting_stop_looks_below_seldom_and_once_more_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ready, release) = (dir.path().join("ready"), dir.path().join("release"));
+    let script = format!(
+        r#"trap 'while [ ! -e {} ]; do sleep 0.01; done; exit 0' TERM; sleep 60 & : > {}; wait"#,
+        release.display(),
+        ready.display()
+    );
+    let mut command = paddock_proc::attached_command("sh");
+    command.args(["-c", &script]);
+    let step = Step::new(command, "sh", title("build"), Work::Test);
+    let mut sent = false;
+    let mut stop = || {
+        if !sent {
+            sent = ready.exists();
+            return sent.then_some(15);
+        }
+        // Two looks are all the test asks for. A number of turns can outlast the time after which everything is ended.
+        if LOOKS.with_borrow(Vec::len) == 2 {
+            std::fs::write(&release, "").unwrap();
+        }
+        None
+    };
+    let Ok(_) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    let looks = LOOKS.with_borrow(Clone::clone);
+    let end = looks.iter().position(|(_, ended)| *ended);
+    let while_it_ran = &looks[..end.expect("no look was taken once the command had ended")];
+    assert!(while_it_ran.len() > 1, "{looks:?}");
+    for pair in while_it_ran.windows(2) {
+        assert!(
+            pair[1].0 - pair[0].0 >= LOOK_BELOW,
+            "looked again too soon: {looks:?}"
+        );
+    }
+}
+
+/// A helper that the command starts while it is being stopped does not stay (ER-51).
+#[cfg(unix)]
+#[test]
+fn a_helper_started_during_a_stop_is_gone_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut command = me("starts one late");
+    command.env(DEAF, &file);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let (mut sent, mut turns, mut released, mut helper) = (false, 0, false, None);
+    // The launcher looks below every LOOK_BELOW and sleeps a TURN at least between two questions: so many questions hold one look.
+    let holds_a_look = LOOK_BELOW.as_millis() / TURN.as_millis() + 1;
+    let mut stop = || {
+        if !sent {
+            sent = file.with_extension("ready").exists();
+            return sent.then_some(15);
+        }
+        if helper.is_none() {
+            helper = look_pid_file(&file)
+                .ok()
+                .map(|r| r.expect_running("the helper"));
+            return None;
+        }
+        turns += 1;
+        if turns <= holds_a_look {
+            return None;
+        }
+        if !std::mem::replace(&mut released, true) {
+            std::fs::write(file.with_extension("release"), "").unwrap();
+        }
+        None
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    let helper = helper.expect("the helper was started");
+    let gone = std::panic::catch_unwind(|| {
+        paddock_testkit::wait::wait_until("the late helper has ended", || helper.has_ended());
+    });
+    kill_tree(helper);
+    assert!(gone.is_ok(), "the late helper still runs");
+    assert_eq!(ended.by, By::Stop(15));
+}
+
+/// The free space of a sample is that of the disk the step works on: asked at the step's own folder, not at some other one.
+#[cfg(unix)]
+#[test]
+fn the_disk_of_a_sample_is_asked_at_the_steps_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, records) = (dir.path().join("work"), dir.path().join("records"));
+    std::fs::create_dir(&folder).unwrap();
+    let mut command = me("removes its folder");
+    command.env(DEAF, records.join("disk")).current_dir(&folder);
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let (_, mut record, _) = talking(
+        dir.path(),
+        "alone",
+        std::fs::File::create(dir.path().join("x")).unwrap(),
+    );
+    record.trace = Id::new("disk").unwrap();
+    // clock: data — how often a sample is taken; the command ends when one is there
+    record.sample = Duration::from_millis(50);
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Itself);
+    let read = read_folder(&records, &Id::new("disk").unwrap()).unwrap();
+    let last = read.parts().0[0]
+        .lines
+        .iter()
+        .rev()
+        .find_map(|l| match &l.event {
+            Event::Sample(s) => Some(s.disk_free_bytes),
+            _ => None,
+        });
+    assert_eq!(last, Some(Err(Unread::Failed)));
+}
+
+/// What the wait for room could not do is in the record, not only on the screen (ER-33): who else waits was not seen, and a late step
+/// was not given its one thread.
+#[test]
+fn what_the_wait_for_room_could_not_do_is_in_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("records");
+    let (_, mut record, _) = talking(
+        dir.path(),
+        "alone",
+        std::fs::File::create(dir.path().join("x")).unwrap(),
+    );
+    record.trace = Id::new("room").unwrap();
+    let mut step = Step::new(me("facts"), "cc", title("build"), Work::Test);
+    // clock: data — how long the record says the wait was
+    let held = Duration::from_secs(3);
+    step.facts = [
+        ("room-others", AnswerWord::Unreachable),
+        ("room-threads", AnswerWord::Unchanged),
+    ]
+    .into_iter()
+    .filter_map(|(service, word)| Service::waited_for(service, held, word))
+    .map(Fact::Service)
+    .collect();
+    let Ok(_) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let read = read_folder(&records, &Id::new("room").unwrap()).unwrap();
+    let said: Vec<(String, Answer)> = read.parts().0[0]
+        .lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::Fact(Fact::Service(s)) => Some((s.service.as_str().to_string(), s.answer)),
+            _ => None,
+        })
+        .filter(|(service, _)| service.starts_with("room-"))
+        .collect();
+    let want = [
+        ("room-others", AnswerWord::Unreachable),
+        ("room-threads", AnswerWord::Unchanged),
+    ];
+    assert_eq!(
+        said,
+        want.map(|(service, word)| (service.to_string(), Answer::Word(word)))
+    );
+}
+
+/// The step's end stands before what takes long to measure, and a file that was not measured in time says so.
+#[test]
+fn a_steps_end_is_written_before_what_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = dir.path().join("records");
+    let (_, mut record, _) = talking(
+        dir.path(),
+        "alone",
+        std::fs::File::create(dir.path().join("x")).unwrap(),
+    );
+    record.trace = Id::new("made").unwrap();
+    record.made = Some(Box::new(|_| {
+        vec![Made::File {
+            file: FileName::new("part.bin").unwrap(),
+            bytes: Err(Unread::Failed),
+            sha256: Err(Unread::Failed),
+        }]
+    }));
+    let step = Step::new(me("facts"), "cc", title("build"), Work::Test);
+    let Ok(_) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let read = read_folder(&records, &Id::new("made").unwrap()).unwrap();
+    let step = &read.parts().0[0];
+    assert!(step.whole(), "{:?}", step.why);
+    let at = |want: fn(&Event) -> bool| step.lines.iter().position(|l| want(&l.event)).unwrap();
+    let ended = at(|e| matches!(e, Event::StepEnd(_)));
+    let made = at(|e| matches!(e, Event::Fact(Fact::Output(_))));
+    assert!(ended < made, "the end at {ended}, what was made at {made}");
+}
+
+/// A target that says it made the step wait, and ends no line of it.
+struct Slow(Duration);
+
+impl Target for Slow {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn err(&self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn one_place(&self) -> bool {
+        true
+    }
+    fn held(&self) -> Duration {
+        self.0
+    }
+}
+
+/// The time in which the step's own log held it up is in its record, as the service that the step waited for, and is no time of its limit.
+#[test]
+fn the_time_a_step_was_held_by_its_log_is_a_fact_of_its_record_and_not_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    // clock: data — the time a target says it held the step up
+    let hour = Duration::from_secs(3600);
+    // A step that was not held needs a program that does not end by itself, or it can be over before its limit is looked at.
+    for (held, program, want) in [(hour, "talk alone", 1), (Duration::ZERO, "sleep", 0)] {
+        let trace = format!("held-{want}");
+        let (step, mut record, _) = talking(
+            dir.path(),
+            "alone",
+            std::fs::File::create(dir.path().join("x")).unwrap(),
+        );
+        record.trace = Id::new(&trace).unwrap();
+        // Over at once, but for the time that is not the step's.
+        let step = Step {
+            target: Arc::new(Slow(held)),
+            limit: Some(Duration::ZERO),
+            command: me(program),
+            ..step
+        };
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("it did not run")
+        };
+        assert_eq!(ended.by, [By::Limit, By::Itself][want], "{held:?}");
+        let all = steps(&dir.path().join("records"), &trace);
+        let waited: Vec<(&str, u64)> = all[0]
+            .lines
+            .iter()
+            .filter_map(|l| match &l.event {
+                Event::Fact(Fact::Service(s)) => Some((s.service.as_str(), s.duration_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(waited, [("run-log", 3_600_000)][..want]);
+    }
+}
+
+/// Without a record a step has its output, its limits and its result all the same.
+#[test]
+fn a_step_without_a_record_has_its_limits_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (said, known) = channel();
+    let step = Step {
+        // clock: expires — `me("sleep")`, which shows no sign of life
+        still: Still::Ends(Duration::from_millis(400)),
+        started: Some(Box::new(move |id| said.send(id).unwrap())),
+        ..Step::new(me("sleep"), "cc", title("a"), Work::Test)
+    };
+    let Ok(ended) = run(step, None, &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Still);
+    assert!(ended.quiet.is_some_and(|q| q >= Duration::from_millis(400)));
+    let id = known.recv().unwrap().expect("who it is");
+    assert!(id.has_ended());
+    // The control: the same limit, and a command that ends by itself.
+    let step = Step {
+        still: Still::Ends(HANG_GUARD),
+        ..Step::new(me("three"), "cc", title("a"), Work::Test)
+    };
+    let Ok(ended) = run(step, None, &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(3), By::Itself)
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// How many lines a step of the tests below prints to each stream.
+const TALK: usize = 2000;
+
+/// A step that talks into `log`, recorded below `dir`.
+fn talking(dir: &Path, what: &str, log: std::fs::File) -> (Step, Record, Arc<LogFile>) {
+    let target = Arc::new(LogFile::new(log));
+    let command = me(&format!("talk {what}"));
+    let step = Step {
+        target: Arc::clone(&target) as Arc<dyn Target>,
+        ..Step::new(command, "cc", title(what), Work::Test)
+    };
+    let record = Record {
+        folder: dir.join("records"),
+        trace: Id::new("push-1").unwrap(),
+        parent: None,
+        job: None,
+        // clock: data — how often a sample is taken; no verdict waits for one
+        sample: Duration::from_secs(5),
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    (step, record, target)
+}
+
+/// Two rows of a push check at once, one of them cancelled: each has its log with its own lines and only those, and the other is well.
+#[test]
+fn two_steps_at_once_write_two_logs_and_a_stop_of_one_leaves_the_other_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = |what: &str| dir.path().join(format!("{what}.log"));
+    let read = |what: &str| std::fs::read_to_string(log(what)).unwrap_or_default();
+    let begin = std::sync::Barrier::new(2);
+    let row = |what: &str, stop: Stop<'_>| {
+        let file = std::fs::File::create(log(what)).unwrap();
+        let (step, record, target) = talking(dir.path(), what, file);
+        begin.wait();
+        let Ok(ended) = run(step, Some(record), stop) else {
+            panic!("{what} did not run")
+        };
+        assert_eq!(target.fault(), None);
+        ended
+    };
+    let (stopped, well) = std::thread::scope(|s| {
+        // It is stopped once it has said everything, so that its log is known whole.
+        let one = s.spawn(|| {
+            let (mut told, last) = (false, format!("err {}\n", TALK - 1));
+            row("one waits", &mut || {
+                let due = !told && read("one waits").contains(&last);
+                told |= due;
+                due.then_some(15)
+            })
+        });
+        let two = s.spawn(|| row("two", &mut || None));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert_eq!(stopped.by, By::Stop(15));
+    assert_eq!(
+        (well.status.unwrap().code(), well.by),
+        (Some(0), By::Itself)
+    );
+    for (what, other) in [("one waits", "two"), ("two", "one waits")] {
+        let text = read(what);
+        assert!(!text.contains(&format!("talk {other}")), "{what}");
+        // One pipe: the lines stand in the order in which they were said.
+        let said: Vec<&str> = text.lines().filter(|l| l.contains("talk ")).collect();
+        let want: Vec<String> = (0..TALK)
+            .flat_map(|n| ["out", "err"].map(|to| format!("talk {what} {to} {n}")))
+            .collect();
+        assert_eq!(said.len(), want.len(), "{what}");
+        for (said, want) in said.iter().zip(&want) {
+            // The first one stands behind what the test program says itself.
+            assert!(said.ends_with(want.as_str()), "{said} / {want}");
+        }
+    }
+}
+
+/// A log on a disk that takes nothing: the step is well and prints to its end, and the log says why it is short.
+#[test]
+fn a_log_that_cannot_be_written_costs_the_log_and_not_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.log");
+    std::fs::write(&path, "").unwrap();
+    // Opened to read: every write is refused.
+    let file = std::fs::File::open(&path).unwrap();
+    let (step, record, target) = talking(dir.path(), "alone", file);
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(0), By::Itself)
+    );
+    assert!(target.fault().is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+}
+
+/// A record of the run `trace` that asks for nothing but itself.
+fn plain_record(folder: &Path, trace: &str) -> Record {
+    Record {
+        folder: folder.to_path_buf(),
+        trace: Id::new(trace).unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    }
+}
+
+/// What a record should have and has not is counted in it and said with its reason: the facts of the tools that cannot be opened, a key
+/// whose thread stopped, and the file of the command line.
+#[test]
+fn what_a_record_has_not_is_counted_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = |trace: &str, what: &str, change: &dyn Fn(&mut Record)| {
+        let target = Arc::new(Errors::default());
+        let mut record = plain_record(dir.path(), trace);
+        change(&mut record);
+        let step = Step {
+            target: target.clone(),
+            ..Step::new(me(what), "cc", title("build"), Work::Test)
+        };
+        assert!(run(step, Some(record), &mut || None).is_ok(), "{trace}");
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        let left = steps(dir.path(), trace)[0].clone();
+        (left.dropped, said)
+    };
+    let (none, said) = ran("whole", "nothing", &|_| ());
+    assert_eq!((none, said.as_str()), (0, ""));
+    let (one, said) = ran("facts", "facts that cannot be opened", &|_| ());
+    assert!(
+        one == 1 && said.contains("tools could not be read: "),
+        "{one}, {said}"
+    );
+    let (one, said) = ran("key", "nothing", &|r| {
+        r.key = Some(Box::new(|| panic!("a key")))
+    });
+    assert!(
+        one == 1 && said.contains("key of its result was not worked out: its thread"),
+        "{one}, {said}"
+    );
+    // The file of the command line is no part of the record, so nothing is missing in that. Where it should be made, one stands already.
+    let own = ProcessId::of(std::process::id()).unwrap();
+    let first: u32 = next_span(own)
+        .as_str()
+        .rsplit('-')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    std::fs::create_dir(dir.path().join("local")).unwrap();
+    for n in first..first + 500 {
+        let file = local_file_of(dir.path(), &Id::new("local").unwrap(), &Span::step(own, n));
+        std::fs::write(file, "").unwrap();
+    }
+    let (none, said) = ran("local", "nothing", &|r| {
+        r.local = Some(LocalCommand {
+            shown: "cc".into(),
+            repeat: crate::safe::Repeat::Masked,
+        });
+    });
+    assert!(
+        none == 0 && said.contains("no file of its command line"),
+        "{none}, {said}"
+    );
+}
+
+/// A target whose output fails with this, and whose errors come through.
+struct Fails(std::io::ErrorKind, Errors);
+
+impl Target for Fails {
+    fn out(&self, _: &[u8]) -> std::io::Result<()> {
+        Err(self.0.into())
+    }
+    fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+        self.1.err(piece)
+    }
+    fn one_place(&self) -> bool {
+        false
+    }
+}
+
+/// `run -- command > file` on a full disk: the command succeeds and a part of the file is missing. That is said. A reader that has closed
+/// wanted no more, and that is not.
+#[test]
+fn output_that_could_not_be_passed_on_is_said() {
+    use std::io::ErrorKind::{BrokenPipe, StorageFull};
+    for (kind, is_said) in [(StorageFull, true), (BrokenPipe, false)] {
+        let target = Arc::new(Fails(kind, Errors::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let step = Step {
+            target: target.clone(),
+            ..Step::new(me("facts"), "cc", title("build"), Work::Test)
+        };
+        let record = plain_record(dir.path(), "one");
+        assert!(run(step, Some(record), &mut || None).is_ok());
+        let said = String::from_utf8(target.1.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            said.contains("printed is lost"),
+            is_said,
+            "{kind:?}: {said}"
+        );
+    }
+}
+
+/// What a step made can take longer to measure than its end may take: that is no silent disk, the record is whole, and the time is not the
+/// step's.
+#[test]
+fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = plain_record(dir.path(), "one");
+    let begun = Instant::now();
+    let at = Arc::new(OnceLock::new());
+    let measures = Arc::clone(&at);
+    record.made = Some(Box::new(move |_| {
+        // clock: data — when the measuring began; the command had ended before it, however busy the machine is
+        measures.set(begun.elapsed()).unwrap();
+        let since = Instant::now();
+        paddock_testkit::wait::wait_until("the limit of the end is over", || {
+            // clock: data — the measuring has to outlast the limit of the end; a slow machine only makes it longer
+            since.elapsed() > LAST_LINES * 2
+        });
+        Vec::new()
+    }));
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
+    };
+    let Ok(ended) = run(step, Some(record), &mut || None) else {
+        panic!("it did not run")
+    };
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    assert!(!ended.silent && said.is_empty(), "{said}");
+    assert!(steps(dir.path(), "one")[0].whole());
+    assert!(ended.took < *at.get().unwrap(), "{ended:?}");
+}
+
+/// A watcher that gave no answer once is waited for again only shortly, and what is said is what was seen.
+#[test]
+fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = plain_record(dir.path(), "one");
+    let over = Arc::new(AtomicBool::new(false));
+    let lets_go = Arc::clone(&over);
+    // The key is asked for before the first look, on the way of the watcher.
+    let watcher = Arc::new(AtomicBool::new(false));
+    record.listed = Arc::new(move |_| {
+        // The name as typed is asked for by the launcher, before the step runs.
+        if watcher.swap(true, Ordering::SeqCst) {
+            paddock_testkit::wait::wait_until("the step is over", || {
+                lets_go.load(Ordering::SeqCst)
+            });
+        }
+        true
+    });
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(me("nothing"), "cc", title("build"), Work::Test)
+    };
+    let ended = run(step, Some(record), &mut || None);
+    over.store(true, Ordering::SeqCst);
+    let Ok(ended) = ended else {
+        panic!("it did not run")
+    };
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let want = "its end was not written within 2 s (a slow disk or a busy machine)";
+    assert!(ended.silent && said.contains(want), "{said}");
+}
+
+/// The launcher's own loop fails while the step runs: the step's result is still the step's.
+#[test]
+fn a_fault_of_the_launcher_does_not_change_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let step = Step::new(me("three"), "cc", title("build"), Work::Test);
+    let record = Record {
+        folder: dir.path().to_path_buf(),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        // clock: data — how often a sample is taken; no verdict waits for one
+        sample: Duration::from_secs(1),
+        judge: None,
+        // Only the name as typed is asked for before the step runs.
+        listed: Arc::new(|p| p == "cc" || panic!("a name")),
+        key: Some(Box::new(|| panic!("a key"))),
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(step, Some(record), &mut || panic!("a stop"))
+    }));
+    let Ok(Ok(ended)) = ended else {
+        panic!("the step was lost")
+    };
+    assert_eq!(
+        (ended.status.unwrap().code(), ended.by),
+        (Some(3), By::Itself)
+    );
+}
+
+#[test]
+fn a_command_that_cannot_start_and_a_record_that_cannot_be_opened_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let step = |command: Command| Step::new(command, "gone", title("build"), Work::Test);
+    let record = |folder: PathBuf| Record {
+        folder,
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        // clock: data — how often a sample is taken; no verdict waits for one
+        sample: Duration::from_secs(1),
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let gone = paddock_proc::command(dir.path().join("gone"));
+    match run(step(gone), Some(record(dir.path().join("a"))), &mut || None) {
+        Err(NotRun::NoStart(127, why)) => assert!(why.contains("`gone`"), "{why}"),
+        _ => panic!("it did not start"),
+    }
+    let left = read_folder(&dir.path().join("a"), &Id::new("one").unwrap()).unwrap();
+    assert_eq!(left, Default::default(), "nothing ran");
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    match run(
+        step(me("three")),
+        Some(record(dir.path().join("file/a"))),
+        &mut || None,
+    ) {
+        Err(NotRun::Unrecorded(step, why)) => {
+            assert!(why.contains(".clef") && step.program == "gone")
+        }
+        _ => panic!("a file is no folder"),
+    }
+}
+
+/// What the launcher does for the record once the command runs neither ends the command nor keeps its time limit from it.
+#[test]
+fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
+    // clock: absence — the limit is served although the folder never answers; load makes that later, not different
+    let limit = Duration::from_millis(200);
+    for (disk, what, limit, code, by) in [
+        (local::faults::PANICS, "three", None, Some(3), By::Itself),
+        (local::faults::STALLS, "sleep", Some(limit), None, By::Limit),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let step = Step {
+            limit,
+            target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
+            ..Step::new(me(what), "cc", title("build"), Work::Test)
+        };
+        let record = Record {
+            folder: dir.path().join(disk),
+            trace: Id::new("one").unwrap(),
+            parent: None,
+            job: None,
+            sample: HANG_GUARD,
+            judge: None,
+            listed: Arc::new(|_| true),
+            key: None,
+            local: Some(LocalCommand {
+                shown: "cc".into(),
+                repeat: crate::safe::Repeat::Masked,
+            }),
+            about: About::default(),
+            made: None,
+        };
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("{disk}: it did not run")
+        };
+        assert_eq!(ended.by, by, "{disk}");
+        // Who waits for the same disk next is told that it had its time.
+        assert_eq!(ended.silent, disk == local::faults::STALLS);
+        if code.is_some() {
+            assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
+        }
+        let said = std::fs::read_to_string(&log).unwrap();
+        let why = if disk == local::faults::STALLS {
+            "its first lines were not written within 10 s"
+        } else {
+            "the part that writes it stopped before its first line"
+        };
+        let why = format!("the record of this step is not whole: {why}");
+        assert!(said.contains(&why), "{disk}: {said}");
+    }
+    // The thread that still waits there ends.
+    local::faults::ANSWER.store(true, Ordering::SeqCst);
+}
+
+/// Each look below a stopped command reads every process of the machine: seldom, and once more when the command has ended.
+#[test]
+fn the_programs_below_are_looked_for_seldom_and_once_more_at_the_commands_end() {
+    // clock: data — rows of a table of a pure function
+    let ms = |n| Some(Duration::from_millis(n));
+    for (since, ended, looked_at_end, due) in [
+        (None, false, false, true),
+        (ms(5), false, false, false),
+        (ms(50), false, false, true),
+        (ms(5), true, false, true),
+        (ms(5), true, true, false),
+        (ms(50), true, true, true),
+    ] {
+        assert_eq!(
+            look_due(since, ended, looked_at_end),
+            due,
+            "{since:?} {ended} {looked_at_end}"
+        );
+    }
+}
+
+/// Where a still program finds its test, and what it prints first.
+const LETS_GO: &str = "LAUNCH_TEST_LETS_GO";
+const PRINTS: &str = "LAUNCH_TEST_PRINTS";
+
+/// Runs a step that prints `prints` and is still from then on, judged by `judge`, until its log holds `until` (`None`: nobody lets it go
+/// on). Its log, how it ended and the end in its record.
+fn still_step(prints: &str, judge: Option<Limits>, until: Option<&str>) -> (String, Ended, End) {
+    still_step_with(prints, judge, until, |_| {})
+}
+
+/// [`still_step`] with a step changed by `change`.
+fn still_step_with(
+    prints: &str,
+    judge: Option<Limits>,
+    until: Option<&str>,
+    change: impl FnOnce(&mut Step),
+) -> (String, Ended, End) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    test.set_nonblocking(true).unwrap();
+    let mut command = me("still");
+    command
+        .env(LETS_GO, test.local_addr().unwrap().to_string())
+        .env(PRINTS, prints);
+    let mut step = Step {
+        target: Arc::new(LogFile::new(std::fs::File::create(&log).unwrap())),
+        ..Step::new(command, "cc", title("build"), Work::Test)
+    };
+    change(&mut step);
+    let record = Record {
+        folder: dir.path().into(),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let mut its = None;
+    let mut let_go = || {
+        its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
+        let said = std::fs::read_to_string(&log).unwrap();
+        if until.is_some_and(|u| said.contains(u)) {
+            // Its end of the line is closed: the read in the program is over.
+            its = None;
+        }
+        None
+    };
+    let Ok(ended) = run(step, Some(record), &mut let_go) else {
+        panic!("it did not run")
+    };
+    let said = std::fs::read_to_string(&log).unwrap();
+    let all = steps(dir.path(), "one");
+    (said, ended, step_end(&all[0]).clone())
+}
+
+/// A step that shows no sign of life is told as stuck, once, and goes on: the judge only reports. The same silence after cargo's line is a
+/// wait, and only while that line is the last one.
+#[test]
+fn a_step_without_a_sign_of_life_is_told_as_stuck_and_goes_on() {
+    // clock: absence — the program is still until the finding is in its log; load makes that later, not different
+    let limits = Limits {
+        silence: Duration::from_secs(2),
+        spin: HANG_GUARD,
+        ends: false,
+    };
+    let lock = "    Blocking waiting for file lock on build directory\n";
+    for (prints, found, line) in [
+        ("at work\n".to_string(), Judged::Silence, "stuck? nothing"),
+        (
+            lock.to_string(),
+            Judged::Waiting,
+            "waiting for a lock of cargo",
+        ),
+        (
+            format!("{lock}   Compiling one v1.0.0\n"),
+            Judged::Silence,
+            "stuck? nothing",
+        ),
+    ] {
+        let (said, ended, end) = still_step(&prints, Some(limits), Some(line));
+        assert_eq!(ended.by, By::Itself);
+        assert_eq!(ended.status.and_then(|s| s.code()), Some(0));
+        assert_eq!(end.judge.found, Ok(found), "{prints}: {said}");
+        assert_eq!(end.outcome, Outcome::Ok);
+        assert_eq!(said.matches(line).count(), 1, "{said}");
+        assert!(end.judge.looks <= end.judge.due, "{:?}", end.judge);
+        // At least a second lies between two looks.
+        let most = end.duration_ms / 1000 + 2;
+        assert!(end.judge.looks <= most, "{:?} in {most} s", end.judge);
+    }
+    let (said, _, end) = still_step("at work\n", None, Some("at work"));
+    assert_eq!(end.judge, NO_JUDGE);
+    assert!(!said.contains("the judge only reports"), "{said}");
+}
+
+/// A finished child that its parent never asks about is no program that cannot be read; one that runs is.
+#[test]
+fn a_finished_child_that_nobody_reaps_does_not_blind_the_judge() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| None;
+    let judge = |child: ProcessId| {
+        let root = id(1, 1);
+        let mut unread = row(child, Some(root), 0, None, 0);
+        unread.sample = None;
+        let rows = [row(root, None, 10, Some(0), 5), unread];
+        let mut tree = Tree::new(root, a_step(), Program::of("sh", listed), &listed, &name)
+            .judged_by(Some(Limits::default()));
+        for _ in 0..5 {
+            tree.look(&one_look(&rows));
+        }
+        let rest = Rest {
+            left: &[],
+            still: &[],
+            outcome: Outcome::Released,
+        };
+        tree.finish(9_000_000, 0, None, &good(), &rest).0.judge
+    };
+    let mut child = me("sleep").spawn().unwrap();
+    let running = ProcessId::of(child.id()).unwrap();
+    // The first look saw the step itself use the processor, a moment ago.
+    let runs = judge(running);
+    assert_eq!((runs.found, runs.not_measured), (Ok(Judged::Alive), 4));
+    child.kill().unwrap();
+    paddock_testkit::wait::wait_until("the child has ended", || running.has_ended());
+    let over = judge(running);
+    child.wait().unwrap();
+    assert_eq!((over.found, over.not_measured), (Ok(Judged::Alive), 0));
+}
+
+/// The note is uploaded with the record, which never holds a path (ADR 0118).
+#[test]
+fn a_note_for_a_step_without_a_record_holds_no_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("secret-folder");
+    std::fs::create_dir(&taken).unwrap();
+    std::fs::write(taken.join("x.clef"), "").unwrap();
+    let why = record::make(&taken.join("x.clef")).unwrap_err();
+    assert!(
+        !why.contains("secret-folder") && why.contains("x.clef"),
+        "{why}"
+    );
+    let id = Id::new("one").unwrap();
+    // A value that only the step's own environment knows, not this process's.
+    let value = ["quiet", "Harbour", "72"].concat();
+    not_recorded(
+        dir.path(),
+        &id,
+        "Test",
+        &format!(r"C:\runner\secret-folder\y.toml: denied, see /home/r/secret-folder/z as {value}"),
+        &Secrets::of([("NAS_PASSWORD".to_string(), value.clone())]),
+    );
+    let note = read_folder(dir.path(), &id).unwrap().parts().1.join(" ");
+    assert!(
+        !note.contains("secret-folder") && note.contains("y.toml: denied"),
+        "{note}"
+    );
+    assert!(!note.contains(&value), "{note}");
+}
+
+/// A step whose record cannot be made runs without one, and where its records would be stands that it has none (ER-33).
+#[cfg(unix)]
+#[test]
+fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = Id::new("run-1").unwrap();
+    // The files of the first steps of this process are there already, so the record of this one cannot be made.
+    let own = ProcessId::of(std::process::id()).unwrap();
+    std::fs::create_dir_all(dir.path().join(trace.as_str())).unwrap();
+    for n in 1..100 {
+        std::fs::write(
+            file_of(dir.path(), &trace, &Span::step(own, n)),
+            "another's",
+        )
+        .unwrap();
+    }
+    let step = Step {
+        command: paddock_env::command::command("true"),
+        target: Arc::new(Own),
+        program: "true".into(),
+        title: title("true"),
+        work: Work::Other,
+        limit: None,
+        still: Still::NotRead,
+        low: false,
+        at_terminal: false,
+        started: None,
+        facts: Vec::new(),
+    };
+    let record = Record {
+        folder: dir.path().into(),
+        trace: trace.clone(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| false),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let said = std::cell::RefCell::new(Vec::new());
+    let tell = |why: &str| said.borrow_mut().push(why.to_string());
+    let none = Secrets::default();
+    let ran = run_or_unrecorded(step, Some(record), &mut || None, &tell, &none);
+    assert!(ran.is_ok_and(|e| e.status.is_some_and(|s| s.success())));
+    assert_eq!(said.borrow().len(), 1, "{said:?}");
+    let steps = crate::programs::read::read_folder(dir.path(), &trace).unwrap();
+    let (_, missing) = steps.parts();
+    assert!(
+        missing
+            .iter()
+            .any(|m| m.contains("step is not recorded: true: ")),
+        "{missing:?}"
+    );
+}
+
+/// The watcher of a step that is this test's own process, its lines and its output going to `target`; its folder and the ends of its output
+/// are kept by the caller.
+fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDir, Ends, Watcher) {
+    let dir = tempfile::tempdir().unwrap();
+    let (output, ends) = Output::start(target).unwrap();
+    let record = Record {
+        folder: dir.path().into(),
+        trace: Id::new("miss").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge,
+        listed: Arc::new(|_| false),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let files = files(&record, "sh").unwrap();
+    let watcher = Watcher::of(
+        Looker::of(ProcessId::of(std::process::id()).unwrap()),
+        record,
+        files,
+        title("t"),
+        Work::Other,
+        Arc::new(output),
+        dir.path().into(),
+    );
+    (dir, ends, watcher)
+}
+
+/// After the look that finds the command ended, the watcher only waits for the end: it doesn't look at the machine either. When the launcher
+/// is gone and nobody will ask for the end, it stops.
+#[test]
+fn the_watcher_waits_for_the_end_without_a_look() {
+    let target: Arc<dyn Target> = Arc::new(Errors::default());
+    let samples = |dir: &tempfile::TempDir| {
+        let lines = steps(dir.path(), "miss").into_iter().flat_map(|s| s.lines);
+        lines
+            .filter(|l| matches!(l.event, Event::Sample(_)))
+            .count()
+    };
+    for asks in [true, false] {
+        // Each writes a sample with each look. The other one is asked nothing: once it has looked twice, a look of the first has had its time.
+        let (dir, _ends, mut first) = watcher(&target, None);
+        let (other_dir, _other_ends, mut other) = watcher(&target, None);
+        (first.sample, other.sample) = (Duration::ZERO, Duration::ZERO);
+        let (ask, asked) = channel();
+        let (say, answer) = channel();
+        // Asked before it begins, so that it has not looked yet and would not wait before the next look.
+        ask.send(Ask::Last(say)).unwrap();
+        let watches = std::thread::spawn(move || first.watch(&asked));
+        paddock_testkit::wait::recv("the last look", &answer);
+        if asks {
+            let (keep, nothing) = channel();
+            let looks = std::thread::spawn(move || other.watch(&nothing));
+            let twice = || samples(&other_dir) >= 2;
+            paddock_testkit::wait::wait_until("the other one has looked twice", twice);
+            drop(keep);
+            looks.join().unwrap();
+            let end = Finish {
+                end: good(),
+                left: Vec::new(),
+                left_as: Outcome::Released,
+                still: Vec::new(),
+                totals: None,
+                facts: Vec::new(),
+            };
+            let (say, answer) = channel();
+            ask.send(Ask::Finish(Box::new(end), say)).unwrap();
+            assert_eq!(answer.recv().unwrap(), Some(Ok(())));
+            let [step] = &steps(dir.path(), "miss")[..] else {
+                panic!("one step")
+            };
+            step_end(step);
+            assert_eq!(samples(&dir), 0);
+        }
+        drop(ask);
+        paddock_testkit::wait::wait_until("the watcher ends", || watches.is_finished());
+    }
+}
+
+/// What the launcher hands to the judge, each seen at the launcher's own call: when the look before was, whether the command had ended,
+/// whether the output is held, and whether a program is paused (on Unix: on Windows nobody asks).
+#[test]
+fn the_launcher_tells_the_judge_what_it_measured() {
+    // clock: data — the looks are made at once, each with a time before it that is given by hand
+    let ten = Duration::from_secs(10);
+    let limits = |ends: bool| Limits {
+        silence: ten,
+        spin: ten,
+        ends,
+    };
+    /// Holds the output for as long as it is told to.
+    struct Slow(Errors, AtomicBool);
+    impl Target for Slow {
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            paddock_testkit::wait::wait_until("the test has looked", || {
+                !self.1.load(Ordering::SeqCst)
+            });
+            Ok(())
+        }
+        fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+            self.0.err(piece)
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+    let mut child = me("sleep").spawn().unwrap();
+    let kid = ProcessId::of(child.id()).unwrap();
+    let listed = |_: &str| false;
+    let name = |_: ProcessId| None;
+    let told = Mutex::new(String::new());
+    // A program below the command, and the looks, each with the time since the one before in seconds, its processor time and whether the
+    // command had ended.
+    let run_with = |kid: TreeRow, looks: &[(u64, u64, bool)], ends: bool, held: bool| {
+        let slow = Arc::new(Slow(Errors::default(), AtomicBool::new(held)));
+        let target: Arc<dyn Target> = slow.clone();
+        let (_dir, pipes, mut watcher) = watcher(&target, Some(limits(ends)));
+        if held {
+            // It prints as a test program does, and ends.
+            let mut prints = me("three");
+            pipes.give(&mut prints);
+            assert_eq!(prints.status().unwrap().code(), Some(3));
+            paddock_testkit::wait::wait_until("the output is held", || {
+                watcher.printed.is_writing()
+            });
+        }
+        let root = watcher.looker.root();
+        let mut tree = Tree::new(root, a_step(), Program::of("sh", listed), &listed, &name)
+            .judged_by(Some(limits(ends)));
+        for &(elapsed, cpu, over) in looks {
+            let rows = [
+                row(root, None, cpu * 1_000_000, Some(0), 5),
+                TreeRow {
+                    parent: Some(root),
+                    ..kid
+                },
+            ];
+            // clock: data — when the look before this one was
+            let before = Instant::now() - Duration::from_secs(elapsed);
+            let mut looked = before;
+            watcher.look_with(&mut tree, &mut looked, Wait::NONE, over, &|_, _| {
+                rows.to_vec()
+            });
+            assert!(looked > before || elapsed == 0, "the next gap begins now");
+        }
+        slow.1.store(false, Ordering::SeqCst);
+        *told.lock().unwrap() = String::from_utf8(slow.0.0.lock().unwrap().clone()).unwrap();
+        let rest = Rest {
+            left: &[],
+            still: &[],
+            outcome: Outcome::Released,
+        };
+        let judge = tree.finish(1, 0, None, &good(), &rest).0.judge;
+        let ended = watcher.judged.get().and_then(|f| f.what.ok());
+        (judge.found, judge.due, ended)
+    };
+    let kid = row(kid, None, 1, Some(0), 5);
+    let run = |looks: &[(u64, u64, bool)], ends, held| run_with(kid, looks, ends, held);
+    let still: Vec<_> = (0..12).map(|_| (1, 1, false)).collect();
+    let works: Vec<_> = (0..12).map(|s| (1, s, false)).collect();
+    let silence = Some(Judged::Silence);
+    assert_eq!(run(&still, true, false), (Ok(Judged::Silence), 12, silence));
+    assert_eq!(run(&still, false, false), (Ok(Judged::Silence), 12, None));
+    // A machine that slept was not quiet for that long, and the looks that were due then did not come.
+    let slept = [(0, 1, false), (60, 1, false)];
+    assert_eq!(run(&slept, true, false), (Err(Unread::Failed), 61, None));
+    let line = "not known whether it is at work: no sign of life was seen for 60 s (the judge only reports)";
+    assert_eq!(told.lock().unwrap().matches(line).count(), 1);
+    // After the end nothing is judged.
+    let over = [(0, 1, false), (1, 1, true), (1, 1, true)];
+    assert_eq!(run(&over, true, false), (Ok(Judged::Alive), 1, None));
+    assert_eq!(run(&still, true, true).0, Err(Unread::Failed), "held");
+    // On macOS a spin ends nothing.
+    let spin = (!cfg!(target_os = "macos")).then_some(Judged::Spin);
+    assert_eq!(run(&works, true, false), (Ok(Judged::Spin), 12, spin));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // A program below the command is paused: its row is the one of a real look.
+    #[cfg(unix)]
+    {
+        // It pauses itself, and its guard ends it, however this test ends.
+        let mut paused = paddock_testkit::TestCommand::new("/bin/sh");
+        let paused = paused.args(["-c", "kill -STOP $$"]).spawn().unwrap();
+        let kid = ProcessId::of(paused.id()).unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the test waits for the pause")]
+        let is_paused = || run_state(kid) == RunState::Stopped;
+        paddock_testkit::wait::wait_until("it is paused", is_paused);
+        let kid = Looker::of(kid).look(&[])[0];
+        let found = run_with(kid, &still, true, false);
+        assert_eq!(found, (Ok(Judged::Paused), 12, None));
+    }
+}
+
+/// The launcher says each miss where its own lines go, a program that comes and goes only so often, and counts the look against it.
+#[cfg(unix)]
+#[test]
+fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
+    let said = Arc::new(Errors::default());
+    let target: Arc<dyn Target> = said.clone();
+    let (_dir, _ends, mut watcher) = watcher(&target, None);
+    let root = watcher.looker.root();
+    let mut live = me("sleep").spawn().unwrap();
+    let live_id = ProcessId::of(live.id()).unwrap();
+    let listed = |_: &str| false;
+    let name = |_: ProcessId| None;
+    let mut tree = Tree::new(root, a_step(), Program::of("sh", listed), &listed, &name);
+    let both = [
+        row(root, None, 10, Some(0), 5),
+        row(live_id, Some(root), 20, Some(0), 7),
+    ];
+    let mut looked = Instant::now();
+    for _ in 0..=tree::MISSES_SAID {
+        watcher.look_with(&mut tree, &mut looked, Wait::NONE, false, &|_, _| {
+            both.to_vec()
+        });
+        watcher.look_with(&mut tree, &mut looked, Wait::NONE, false, &|_, _| {
+            both[..1].to_vec()
+        });
+    }
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    live.kill().unwrap();
+    live.wait().unwrap();
+    let lines = text
+        .matches(&format!(
+            "a look missed a program that is not confirmed gone: pid {}",
+            live_id.pid()
+        ))
+        .count();
+    assert_eq!(lines, tree::MISSES_SAID as usize, "{text}");
+    // Each line says what is known of the read of that program's start, as this system can know it.
+    let kept = cfg!(any(target_os = "linux", target_os = "macos"));
+    let read = start_read(&[], live_id.pid(), kept);
+    let told = format!("started {:?}, {read}, reads ", live_id.started());
+    assert_eq!(text.matches(&told).count(), lines, "{text}");
+    assert_eq!(tree.misses_left_out(), 1);
+}
+
+/// "No read failed" is said only where it is known: a system that keeps no failed reads, or a full list, knows nothing.
+#[test]
+fn the_line_of_a_miss_says_what_is_known_of_the_read_of_its_start() {
+    let failed = |pid| FailedStart {
+        pid,
+        errno: 3,
+        len: 0,
+    };
+    let full: Vec<FailedStart> = (0..paddock_proc::FAILED_STARTS as u32)
+        .map(failed)
+        .collect();
+    assert_eq!(start_read(&[], 7, true), "no read of its start failed");
+    assert_eq!(
+        start_read(&[failed(7)], 7, true),
+        "the read of its start failed with error 3 and length 0"
+    );
+    for unknown in [start_read(&full, 1000, true), start_read(&[], 7, false)] {
+        assert_eq!(unknown, "whether the read of its start failed is not known");
+    }
+}
+
+/// Where the settings say so, the same finding ends the step, and its record says who did. A wait for cargo's lock still ends nothing.
+#[test]
+fn a_finding_ends_the_step_only_where_the_settings_say_so() {
+    // clock: absence — as in the test above
+    let limits = Limits {
+        silence: Duration::from_secs(2),
+        spin: HANG_GUARD,
+        ends: true,
+    };
+    // It is the same end as every other: who may be left is said here too.
+    LEFTOVER.set(Some(Leftover::NotKnown("no answer".into())));
+    let (said, ended, end) = still_step("at work\n", Some(limits), None);
+    assert!(said.contains("is not known: no answer"), "{said}");
+    assert!(
+        matches!(ended.by, By::Judge(f) if f.what == Ok(Judged::Silence)),
+        "{ended:?}: {said}"
+    );
+    assert_eq!(
+        (end.outcome, end.judge.found),
+        (Outcome::EndedByJudge, Ok(Judged::Silence))
+    );
+    assert_eq!(said.matches("the step is ended").count(), 1, "{said}");
+
+    // At a terminal a person sees it, and it may wait for one.
+    let (said, ended, end) = still_step_with("at work\n", Some(limits), Some("stuck?"), |s| {
+        s.at_terminal = true
+    });
+    assert_eq!((ended.by, end.outcome), (By::Itself, Outcome::Ok), "{said}");
+    assert!(said.contains("the judge only reports"), "{said}");
+
+    let lock = "    Blocking waiting for file lock on build directory\n";
+    let line = "waiting for a lock of cargo";
+    let (said, ended, end) = still_step(lock, Some(limits), Some(line));
+    assert_eq!((ended.by, end.outcome), (By::Itself, Outcome::Ok), "{said}");
+    assert!(said.contains("the judge only reports"), "{said}");
+}

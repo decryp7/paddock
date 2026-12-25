@@ -1,0 +1,13 @@
+name: build
+on: [push]
+jobs:
+  plan:
+    runs-on: box
+    steps:
+      - run: ./plan
+  parts:
+    needs: plan
+    runs-on: box
+    steps:
+      - name: Make the parts
+        run: make parts

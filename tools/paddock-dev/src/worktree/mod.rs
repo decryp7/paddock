@@ -195,6 +195,9 @@ pub struct CleanArgs {
 pub struct BuildDirArgs {
     /// The workspace the folder is for: one plain name, for example `crates` or `debrief` (one folder per workspace, ER-51).
     workspace: String,
+    /// The folder of the Windows lint (`cargo xwin clippy`) inside it, the one the push check uses: beside other builds it waits for no lock.
+    #[arg(long)]
+    windows_lint: bool,
     #[command(flatten)]
     common: Common,
 }
@@ -311,7 +314,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
             let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });
             inventory::clean(&repo, &a.base, a.dry_run, landed.as_ref(), &caller)
         }
-        WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, &env),
+        WorktreeCommand::BuildDir(a) => build_dir::run(&repo, &a.workspace, a.windows_lint, &env),
         WorktreeCommand::Ready(a) => crate::prerequisites::command(&repo, &a.ready),
     }
 }

@@ -46,8 +46,6 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-env:
-  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 jobs:
   # Only main: a rehearsal never runs from a tag or another ref.
@@ -127,6 +125,8 @@ jobs:
     needs: [guard, tag-checks]
     if: ${{ !cancelled() && needs.guard.result == 'success' }}
     uses: ./.gitea/workflows/setup-windows-tests.yml
+    with:
+      rehearsal: true
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}

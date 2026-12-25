@@ -283,6 +283,24 @@ fn build_dir_records_the_folder_for_its_worktree_and_drop_removes_it() {
     assert!(!dir.exists(), "drop removes the recorded folder: {}", r.json);
 }
 
+/// Roadmap 1636: the folder of the Windows lint is asked for, not guessed, and a build folder that somebody named by hand goes with the
+/// worktree all the same.
+#[test]
+fn the_folder_of_the_windows_lint_is_printed_and_one_named_by_hand_goes_with_the_worktree() {
+    let fx = Fixture::new();
+    let w = fx.add("w1");
+    let dir = build_dir(&fx, &w, "crates");
+    let lint = fx.dev_in(&w, &["worktree", "build-dir", "crates", "--windows-lint"]);
+    assert_eq!(lint.json["path"], p(&dir.join("xwin")), "{} {}", lint.json, lint.err);
+    let named = dir.with_file_name("by-hand");
+    let config = format!("build.target-dir='{}'", named.display());
+    // What git makes of these words does not matter: the folder has its owner before the command starts.
+    let ran = fx.dev_in(&w, &["run", "--", "git", "--version", "--config", &config]);
+    let rec = std::fs::read_to_string(named.join(".paddock-owner.toml"));
+    let rec = rec.unwrap_or_else(|e| panic!("{e}: {}", ran.err));
+    assert!(rec.contains("kind = \"build\"") && rec.contains(p(&w)), "{rec}");
+}
+
 #[test]
 fn build_dir_refuses_the_primary_checkout_and_a_bad_workspace_name() {
     let fx = Fixture::new();

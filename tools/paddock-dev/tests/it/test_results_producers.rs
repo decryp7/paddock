@@ -28,8 +28,6 @@ fn every_nextest_ci_profile_writes_junit() {
     let mut files = tracked(".config/nextest.toml", &["apps", "tools"]);
     files.push(repo().join("crates/.config/nextest.toml"));
     files.push(repo().join("crates/.config/nextest-demos.toml"));
-    // tools/throttle's own tests are not a CI job's results (no `ci` profile there).
-    files.retain(|f| !f.starts_with(repo().join("tools/throttle")));
     assert!(files.len() >= 8, "{files:?}");
     for f in files {
         let doc: toml::Value = toml::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();

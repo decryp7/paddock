@@ -827,7 +827,7 @@ mod tests {
         }
         let sleep = sleep.expect("the test under the fake runner printed its child's pid");
         // The runner's timeout: SIGKILL to the test's group, which this test made for its own child.
-        paddock_proc::end_unreaped_group(test.id());
+        drop(paddock_proc::end_unreaped_group(test.id()));
         let _ = test.wait();
         // conformance: hang-guard — 30 s only stops a sleep that escaped the group (it ends by itself after 60 s)
         let gone =

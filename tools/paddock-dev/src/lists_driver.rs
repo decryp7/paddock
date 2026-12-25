@@ -17,7 +17,7 @@
 //!
 //! A path with no rule is refused, loud and fail-closed: a driver that does not know the file's shape must not merge it.
 
-use paddock_cli::{CliError, Report};
+use paddock_cli::{CliError, Exit, Report};
 use serde_json::Value;
 use std::path::Path;
 
@@ -197,9 +197,11 @@ pub fn merge_json(base: &str, ours: &str, theirs: &str) -> Result<String, String
 /// Runs the driver over the three files git hands it, and the path (`%P`).
 pub fn command(base: &Path, ours: &Path, theirs: &Path, path: &str) -> Result<Report, CliError> {
     let fail = |why: String| {
-        CliError::failure(format!(
-            "::error::lists-driver: {why}. Next step: merge {path} by hand, then run `./dev check lists`."
-        ))
+        // Not 1: that is a conflict it leaves.
+        CliError::new(
+            Exit::NotMeasured,
+            format!("::error::lists-driver: {why}. Next step: merge {path} by hand, then run `./dev check lists`."),
+        )
     };
     let kind = kind_for(path).ok_or_else(|| {
         fail(format!(

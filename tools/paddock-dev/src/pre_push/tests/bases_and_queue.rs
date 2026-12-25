@@ -215,10 +215,10 @@ fn queue_time_and_run_time_are_reported_apart_and_the_pass_counts_only_the_run()
 }
 
 #[test]
-fn a_step_that_never_got_a_slot_is_not_measured_with_its_queue_time_never_passed() {
+fn a_step_that_never_ran_is_not_measured_and_never_passed() {
     let planned = plan_gates(&plan(), &change(&["crates/a.rs"]), &facts());
     let fake = Fake {
-        no_slot: vec!["clippy crates".into()],
+        never_ran: vec!["clippy crates".into()],
         ..Fake::default()
     };
     let (rows, timings) = run_all_timed(
@@ -236,17 +236,17 @@ fn a_step_that_never_got_a_slot_is_not_measured_with_its_queue_time_never_passed
         panic!("{:?}", v["clippy crates"])
     };
     assert!(
-        reason.starts_with("queue stalled, held by") && reason.contains("31.0 s"),
+        reason.contains("its build folder is in use") && reason.contains("nothing was measured"),
         "{reason}"
     );
-    assert!(next.contains("throttle status") && next.contains("PADDOCK_QUEUE_STALL"), "{next}");
+    assert!(next.contains("--only clippy"), "{next}");
     let report = render_timed("h", &rows, &timings);
     assert_eq!(report.exit, Exit::NotMeasured);
     assert!(report.text.contains("NOT MEASURED  clippy crates"), "{}", report.text);
 }
 
-/// 2026-11-21 (three refused pushes): a row's wait for the heavy slot is queue time, never run time. A long wait followed by a short
-/// run passes, and the table shows both numbers. No clock: the numbers are what heavy's timing line would say.
+/// 2026-11-21 (three refused pushes): a row's wait for others is never run time. A long wait followed by a short run passes, and the table shows both
+/// numbers.
 #[test]
 fn a_long_queue_wait_followed_by_a_short_run_passes() {
     let planned = vec![heavy_gate("clippy a", 1), heavy_gate("clippy b", 2), heavy_gate("clippy c", 3)];
@@ -294,51 +294,6 @@ fn rows_that_together_run_far_longer_than_the_old_total_all_pass() {
     assert_eq!(rows.len(), 16);
     assert!(rows.iter().all(|(_, v)| passed(v)), "{rows:?}");
     assert_eq!(fake.ran.lock().unwrap().len(), 16, "every row started");
-}
-
-/// A queue that made no progress is "not measured" with the holder named and the next step, never a pass (ER-33).
-#[test]
-fn a_queue_with_no_progress_is_not_measured_and_names_the_holder() {
-    let d = tempfile::tempdir().unwrap();
-    let log = d.path().join("step.log");
-    std::fs::write(
-        &log,
-        "pre-push-7-1 queue stalled: the queue made no progress for 1800 s (queued 1801.2 s, held by agent-9 (pid 4242)), so the command never ran\n",
-    )
-    .unwrap();
-    let planned = vec![heavy_gate("clippy a", 1), heavy_gate("clippy b", 2)];
-    let fake = Fake {
-        stalled: Some((vec!["clippy a".into()], log.display().to_string())),
-        ..Fake::default()
-    };
-    let (rows, timings) = run_all_timed(
-        &planned,
-        &fake,
-        &RunOpts {
-            queue_stall: QUEUE_STALL,
-            stop: &AtomicBool::new(false),
-            subject: &test_subject(),
-            reuse: None,
-        },
-    );
-    let v = verdicts(&rows);
-    let Some((reason, next)) = nm(&v["clippy a"]) else {
-        panic!("{:?}", v["clippy a"])
-    };
-    assert!(
-        reason.starts_with("queue stalled, held by agent-9 (pid 4242)") && reason.contains("1801.2 s"),
-        "{reason}"
-    );
-    assert!(
-        next.contains("--only clippy") && next.contains("throttle status") && next.contains("30 min"),
-        "{next}"
-    );
-    assert!(
-        passed(&v["clippy b"]),
-        "the control: the other row's queue moved, it ran: {:?}",
-        v["clippy b"]
-    );
-    assert_eq!(render_timed("h", &rows, &timings).exit, Exit::NotMeasured);
 }
 
 /// A row that really runs past its own cap is not measured and is never a pass (ER-33): the cap is the guard that stays.

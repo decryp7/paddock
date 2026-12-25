@@ -1,5 +1,5 @@
 //! The event file of one `./dev land` run (`events.clef`, one CLEF line per event, [`crate::land::events`]) as spans: every step has a
-//! start and an end event that share an `EventId`. A start with no end (the landing was killed) is a span with no result.
+//! start and an end event that share a `SpanId`. A start with no end (the landing was killed) is a span with no result.
 
 use super::model::Micros;
 use serde_json::Value;
@@ -33,7 +33,8 @@ pub fn parse(text: &str) -> (Vec<LandingSpan>, Option<Micros>) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let Some(at) = v["@t"].as_str().and_then(micros) else { continue };
         last = Some(last.map_or(at, |l: Micros| l.max(at)));
-        let id = v["EventId"].as_str().unwrap_or("").to_string();
+        // `EventId` is what files from before December 2026 have; a landing's file is kept 14 days.
+        let id = ["SpanId", "EventId"].iter().find_map(|k| v[*k].as_str()).unwrap_or("").to_string();
         match v["Event"].as_str() {
             Some("start") if !id.is_empty() => open.push((
                 id,

@@ -1050,10 +1050,10 @@ status = "built"
 adr = "docs/adr/0025-ci-job-isolation.md"
 
   [[mechanism.copy]]
-  paths = ["conformance/ci/job-isolation.sh", "conformance/ci/job-tmpdir.sh", "conformance/ci/ci-home.sh"]
+  paths = ["conformance/ci/job-tmpdir.sh", "conformance/ci/ci-home.sh"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The shell kit runs one release in parallel with `dev ci isolation` (plan decision D5, `PADDOCK_CI_KIT=shell` as the fallback); `conformance/test/job-isolation.test.mjs` runs the same cases against both (ISOLATION_CMD). The retirement PR after the next app tag whose release run went through the Rust path green deletes the scripts, that switch and this entry; the date follows that point (a paddock tag, as no app tag fits `owner = paddock`)."
+  note = "The two scripts that run before the tool exists on a fresh machine (the job folder and the tool home, chosen before ./dev is built) and are read by `dev` and by the job-tmpdir action; `dev ci isolation` is the one implementation of the rest. job-tmpdir.sh stays a script because the temp folder must exist before the tool is built; the rule text it shares with ci_isolation/volume.rs is held equal by conformance/test/ci-actions.test.mjs."
 
 # =====================================================================================================================
 # Downloads: one curl run per try, our own bounded retry, success only when the file exists (docs/lessons.md, 2026-12-19)
@@ -1077,12 +1077,6 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The shell form of the loop; a step with no Rust twin, so it stays until the gitleaks step is a `dev ci` command."
-
-  [[mechanism.copy]]
-  paths = ["conformance/ci/host/host-tools.sh"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "The shell form of the loop; its Rust twin is ci_host/host_tools.rs (it calls download::fetch), the shell goes with the shell kit."
 
   [[mechanism.copy]]
   paths = ["apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh"]
@@ -1149,62 +1143,19 @@ adr = "docs/adr/0014-monorepo-under-paddock.md"
   note = "`./dev` builds paddock-dev itself, before any Rust tool exists, so its two cargo build lines pass the folder as configuration in shell. A fix to how the folder is passed (quoting, the subcommands that take it) goes in cargo_target.rs and in those two lines in the same change. The CI shell steps of setup-rust and build-folder keep their own copies, listed under ci-setup-rust and ci-host-steps, and are unchanged by this: CI keeps its per-slot caches."
 
 [[mechanism]]
-id = "ci-kit-shell"
-title = "A CI kit step in two implementations: build-jobs and job-isolation in Rust, and the shell scripts the release path keeps"
-canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/ci_build_jobs.rs", "tools/paddock-dev/src/ci_isolation/mod.rs"]
-status = "built"
-adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
-
-  [[mechanism.copy]]
-  paths = ["conformance/ci/build-jobs.sh", "conformance/ci/job-isolation.sh", "conformance/ci/kit.sh"]
-  symbols = ["text:build-jobs", "text:job-isolation"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "The scripts stay for tag, release and rule 54 runs (conformance/ci/kit.sh picks the implementation by the same rule as setup-rust's Implementation step) until the release-path lane (docs/plans/ci-in-rust.md, WP-11) deletes them and the shim; tools/paddock-dev/tests/it/build_jobs.rs and conformance/test/job-isolation.test.mjs (ISOLATION_CMD) run both on the same inputs."
-
-[[mechanism]]
 id = "ci-host-steps"
-title = "The host-runner steps of the CI kit in two implementations: stable-workspace, node-caches, host-tools, sccache-stats, build-folder, the prune steps, host-cleanup, kept-clone, guardian-as-user and boot-volume in Rust, and the shell the release path keeps"
+title = "The host-runner step that keeps a shell form: boot-volume (the others are Rust only since 670, part 11)"
 canonical = "tools/paddock-dev"
 paths = ["tools/paddock-dev/src/ci_host/mod.rs"]
 status = "built"
 adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
 
   [[mechanism.copy]]
-  paths = [
-    "conformance/ci/host/stable-workspace.sh",
-    "conformance/ci/host/node-caches.sh",
-    "conformance/ci/host/host-tools.sh",
-    "conformance/ci/host/sccache-stats.sh",
-    "conformance/ci/build-folder.sh",
-    "tools/prune-build-folders.sh",
-    "tools/prune-ci-build-folder.sh",
-    "tools/host-cleanup.sh",
-    "conformance/ci/kept-clone.sh",
-    "conformance/ci/bounded.sh",
-    "conformance/ci/guardian-as-user.sh",
-    "conformance/ci/boot-volume.sh",
-  ]
-  symbols = ["text:kit.sh", "text:prune", "text:host-cleanup", "text:kept-clone", "text:guardian-as-user", "text:boot-volume"]
+  paths = ["conformance/ci/boot-volume.sh"]
+  symbols = ["text:boot-volume"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The scripts stay for tag, release and rule 54 runs (conformance/ci/kit.sh `host <step>` picks the implementation by the rule of the other kit steps) until the release-path lane (docs/plans/ci-in-rust.md, WP-11) deletes them and the shim; tools/paddock-dev/tests/it/host_steps.rs runs both on the same inputs, and conformance/test/ci-actions.test.mjs and tools/test/prune-and-cleanup.test.mjs keep the scripts' own cases. WP-5 (docs/plans/ci-in-rust.md): kept-clone.sh (with bounded.sh, which only it sources) runs in Rust as `ci kept-clone`, held equal by host_steps.rs and by conformance/test/kept-clone.test.mjs run against the binary (KEPT_CLONE_CMD); guardian-as-user.sh runs as `ci guardian-as-user` (its parity runs where bash is 4.4 or newer: the Linux legs; the root path is a fake machine's unit tests); boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it). host-tools' pin is held equal by a unit test of ci_host/host_tools.rs. tools/prune-build-folders.ps1 was deleted with the port: a manual lister with no workflow, action, script or test caller, so no release-path run can need it; `./dev ci prune-agent-builds` replaces it on every OS."
-
-[[mechanism]]
-id = "ci-build-env"
-title = "The build's commit and date for the About page (PADDOCK_BUILD_COMMIT, PADDOCK_BUILD_DATE) in two implementations: `./dev ci build-env` in Rust, and the script the release path keeps"
-canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/ci_build_env.rs"]
-status = "built"
-adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
-
-  [[mechanism.copy]]
-  paths = ["conformance/ci/build-env.mjs"]
-  symbols = ["text:buildEnv"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "CI-in-Rust WP-3 (docs/plans/ci-in-rust.md): the script stays for tag, release and rule 54 runs (conformance/ci/kit.sh `build-env` picks the implementation by the kit's rule, as for the other kit steps) and for conformance check C56, which reads the two names from its `buildEnv` function (conformance/src/checks/C56-build-env-names.mjs), until the conformance engine (WP-10) and the release path (WP-11) are ported; tools/paddock-dev/tests/it/build_env.rs runs both on the same inputs."
+  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
 
 # =====================================================================================================================
 # Environment overrides in a shipped build
@@ -1412,31 +1363,6 @@ status = "built"
   delete_by = "v0.5.0"
   note = "The guard hooks' copy (dev_targets_of, dev_targets, main_checkout): Python, because the hooks run before any binary is built; scripts call `./dev places` instead. .claude/hooks/paddockpaths-parity.test.sh runs both on one table (named, root-level, relative, `..`, blank and whitespace values). Goes when the guards move onto `./dev hook pre-tool-use` (ADR 0083)."
 
-  [[mechanism.copy]]
-  paths = ["crates/paddock-throttle/src/capture.rs", "crates/paddock-throttle/src/boot.rs"]
-  symbols = ["text:dev_targets_of", "text:PADDOCK_DEV_TARGETS", "text:paddock.worktreeRoot"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "the throttle's copy, for where its run logs go (`<dev-targets>/runs`): throttle is its own workspace, installed for other projects too, and cannot call `./dev places`; `./dev throttle` passes PADDOCK_DEV_TARGETS from places.rs, so the copy only serves a bare `heavy run`. Its unit test uses the places.rs table's cases (named, parent of the root, root-level, relative, `..`, blank). Goes when the rule moves into a shared crate heavy can depend on."
-
-# =====================================================================================================================
-# Guarded removal under an explicit root
-# =====================================================================================================================
-
-[[mechanism]]
-id = "safe-remove-under"
-title = "Removing a path only strictly under an explicit root that is not /, a top-level or the home folder, with no `..` and no link on the way"
-canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/safe_remove/guard.rs"]
-symbols = ["item:check_root_for", "item:strictly_under", "item:remove_under", "item:split"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["conformance/ci/safe-rm.sh"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "The shell scripts' copy (safe_rm): the CI kit's shell fallback and the dev scripts run without the paddock-dev binary. Same root and path rules, read lexically; Windows paths are spelled by cygpath -m first. conformance/test/safe-rm.test.mjs tests it in bash and sh; there is no parity table with the Rust guard yet. Goes with the shell kit (docs/plans/ci-in-rust.md, WP-11) for the CI scripts; the dev scripts move to `./dev` or keep it."
-
 # =====================================================================================================================
 # The npm audit report reader (`npm audit --json` text to advisories, and "did not look" cases)
 # =====================================================================================================================
@@ -1617,12 +1543,6 @@ adr = "0112"
   delete_by = "v0.5.0"
   note = "ADR 0103's Reaper holds its Unit and implements Owned over it (ADR 0112 WP-2); what stays here is its sampler, its kill-on-close job (Windows) and its words for each reason. The job ledger (WP-3, conformance/ci/job-group.sh and tools/paddock-dev/src/ci_isolation/ledger.rs) and the slot holder (WP-7) join it as wiring when they land."
 
-  [[mechanism.copy]]
-  paths = ["tools/host-cleanup.sh"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "Ends a job's leftovers by `pkill -f` on a folder pattern (Windows: Get-CimInstance and a name match), found again by name, not held by identity. The job action's cleanup (ADR 0112 WP-4) replaces it with the ledger's members, and the pattern net stays only as the second net (WP-3)."
-
 [[mechanism]]
 id = "process-scope"
 title = "A unit of work's processes held in one value that ends them all: prepare, start, run, cancel, end with a grace (ER-51)"
@@ -1740,13 +1660,6 @@ status = "built"
 
   [[mechanism.copy]]
   paths = ["tools/paddock-dev/src/test_cost.rs"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "syn `is_test_attr`-style copy."
-
-  [[mechanism.copy]]
-  paths = ["tools/paddock-dev/tests/it/queued_wait_lint.rs"]
   kind = "copy"
   owner = "paddock"
   delete_by = "v0.5.0"

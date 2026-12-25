@@ -27,6 +27,8 @@ pub struct CpuSample {
     /// The bytes the process has read and written so far (files, and on Linux and Windows pipes and devices too), read right after
     /// the CPU time; `None` when the OS did not say. They never fall while the process lives.
     pub io: Option<IoBytes>,
+    /// Its threads, waiting ones too; `None` where another call lists them (Windows) or the OS did not say.
+    pub threads: Option<u32>,
 }
 
 /// The bytes a process moved.
@@ -348,6 +350,13 @@ pub(crate) fn waited_micros_from_stat(stat: &str, hz: u64) -> Option<u64> {
     ticks_from_stat(stat, 13, hz)
 }
 
+/// The number of threads from the same text (field 20).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn threads_from_stat(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_ascii_whitespace().nth(17)?.parse().ok()
+}
+
 /// Two tick counts next to each other, `skip` fields after the state, in microseconds.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn ticks_from_stat(stat: &str, skip: usize, hz: u64) -> Option<u64> {
@@ -657,7 +666,7 @@ pub fn tree_progress_from(source: &impl ProcessSource, root: ProcessId) -> Optio
     })
 }
 
-/// The progress of the tree at `root` on this OS: the one reading every hang detector uses (user decision 699; `throttle --stall`,
+/// The progress of the tree at `root` on this OS: the one reading every hang detector uses (user decision 699; `run --stall`,
 /// [`crate::run_bounded`] with [`crate::Limits::stall`]). Reads the pids of the tree only.
 pub fn tree_progress(root: ProcessId) -> Option<Progress> {
     tree_progress_from(&OsSource::default(), root)
@@ -787,7 +796,7 @@ mod tests {
     #[test]
     fn the_os_reads_the_cpu_time_of_a_busy_child_and_of_its_tree() {
         let mut cmd = crate::command("sh");
-        cmd.args(["-c", "while :; do :; done"]);
+        cmd.args(["-c", "n=0; while [ $n -lt 100000000 ]; do n=$((n+1)); done"]);
         let mut child = crate::Supervised::spawn(cmd).expect("a busy child");
         let id = child.process().expect("its identity");
         let os = OsSource::default();
@@ -814,7 +823,7 @@ mod tests {
             tree.as_micros() >= u128::from(later),
             "the tree includes the root"
         );
-        child.kill();
+        drop(child.kill());
         assert_eq!(os.cpu_micros(u32::MAX - 1), None, "no such process");
     }
 
@@ -906,6 +915,7 @@ mod tests {
                     read: u64::from(pid),
                     ..IoBytes::default()
                 }),
+                threads: None,
             })
         }
         fn table(&self) -> Table {

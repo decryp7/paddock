@@ -36,6 +36,7 @@ fn fake(ls: Option<&str>, ci: Result<u64, &str>) -> Fake {
 
 fn args() -> PrePushArgs {
     PrePushArgs {
+        priority: None,
         root: None,
         base: None,
         remote: Some("origin".into()),
@@ -52,7 +53,6 @@ fn args() -> PrePushArgs {
         tree_tool: None,
         set: Default::default(),
         cancel_ci_run: None,
-        priority: Default::default(),
     }
 }
 
@@ -297,7 +297,7 @@ fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
 }
 
 /// The known-commit shortcut skipped every row of a train tip that is on origin with a green CI run (the commit has a pass record, the
-/// remote lists it, CI is green): `text-audits`, `goldens`, the throttle tests and the rows CI never runs were never planned. A landable
+/// remote lists it, CI is green): `text-audits`, `goldens` and the rows CI never runs were never planned. A landable
 /// main push plans them: commit-lint ran, and `goldens`, which this fixture cannot read, is named not measured, so the push is refused.
 /// The control: the same commit pushed to a branch IS the known commit.
 #[test]
@@ -427,34 +427,6 @@ fn graph_an_explicit_base_never_uses_evidence() {
     let got = command_in(&a, &r, &push_line(&two), &l, crate::local_sccache::Lazy::off(), Some(&gates));
     assert!(got.as_ref().map_or(true, |rep| rep.data["verdict"] != "known_commit"), "{got:?}");
     assert_measured_afresh(&got, &gates);
-}
-
-/// `--priority train` reaches the run's executor setup: the run's banner says which lane its heavy steps take, and a landing's push check
-/// (`./dev land`: `--set land --priority train`) must be in the train lane, a normal run in the normal one (a landing's check took 525 s at
-/// load 228 behind builders' heavy steps, 2026-12-21). Dropping `args.priority` where the run's executor is made turns the first half red.
-#[test]
-fn the_priority_flag_reaches_the_lane_of_the_runs_heavy_steps() {
-    use crate::priority::Priority;
-    let (_d, r, _one, two) = repo();
-    let l = fake(None, Err("x"));
-    let mut banners = Vec::new();
-    for priority in [Priority::Train, Priority::Normal] {
-        let a = PrePushArgs {
-            root: Some(r.clone()),
-            base: Some("origin/main".into()),
-            priority,
-            ..args()
-        };
-        let gates = standin_dev();
-        let got = command_in(&a, &r, &push_line(&two), &l, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
-        banners.push(got.text);
-    }
-    assert!(banners[0].contains("priority lane"), "{}", banners[0]);
-    assert!(
-        banners[1].contains("normal lane") && !banners[1].contains("priority lane"),
-        "{}",
-        banners[1]
-    );
 }
 
 /// `git push origin --delete <branch>` sends no commit: the gate does not run (it took about 5 minutes), one line says so, and
@@ -913,7 +885,7 @@ fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
 }
 
 /// A push to main needs main's guard and the rows CI does not run; the rows the landing check already passed on that exact commit are
-/// not run again, the ones it did not pass (the host tests of `tests tools/throttle`) still are.
+/// not run again, the ones it did not pass (the host tests of `tests tools/x`) still are.
 #[test]
 fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
     use known::Scope;

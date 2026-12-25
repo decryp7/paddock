@@ -4,7 +4,7 @@
 //! browser has helpers.
 
 use super::*;
-use crate::{RunState, Supervised, kill_tree, run_state};
+use crate::{Leftover, RunState, Supervised, kill_tree, run_state};
 use std::io::BufReader;
 
 /// Not a test: the guardian of the owner processes below (this binary run with [`GUARDIAN_ENV`]).
@@ -806,7 +806,7 @@ fn a_root_process_registers_no_child_with_a_guardian() {
     cmd.args(["-c", "sleep 60"]);
     let mut s = Supervised::spawn(cmd).unwrap();
     let registered = s.guard.is_some();
-    s.kill();
+    drop(s.kill());
     assert_eq!(registered, crate::sys::effective_uid() != 0);
 }
 
@@ -831,7 +831,7 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
         Some(keeper.pid()),
         "the child starts in the keeper's registered group"
     );
-    s.kill();
+    drop(s.kill());
     assert!(
         crate::statewait::wait_exited(child, paddock_testkit::wait::HANG_GUARD),
         "the child is ended with the registration"
@@ -844,6 +844,128 @@ fn an_owner_that_ends_its_child_itself_keeps_the_folder_and_ends_the_keeper() {
         folder.exists(),
         "a child its owner ended keeps its folder for the owner"
     );
+}
+
+/// The number of a group that is over can be another program's by now.
+#[test]
+fn a_group_whose_number_another_process_has_is_not_signalled() {
+    let mut cmd = crate::command("/bin/sh");
+    cmd.args(["-c", "sleep 60"]);
+    let mut s = Supervised::spawn(cmd).unwrap();
+    let now = s.group_leader().unwrap();
+    let before = ProcessId::new(now.pid(), crate::StartTime::from_micros(1));
+    let over = crate::tree::end_whole_group(now.pid(), Some(before));
+    assert_eq!(over, Leftover::Nobody);
+    assert!(now.confirmed_running(), "a stranger's program was ended");
+    // Positive control: the one it belongs to is ended.
+    let over = crate::tree::end_whole_group(now.pid(), Some(now));
+    assert_eq!(over, Leftover::Nobody);
+    assert!(crate::own::has_ended(now));
+    drop(s.kill());
+}
+
+/// Rounds of the chains below: one signal to the group missed a link in about one round of three on a Mac.
+const CHAIN_ROUNDS: usize = 20;
+
+/// One link as a fork of the one before, which is faster than a program. `dash` nests no function deeper than 1000, so every 500th link is
+/// a new shell; it also looks at the clock, which costs a program.
+const LINK: &str = r#"
+end() { printf E >>"$PADDOCK_PROC_READY_FILE"; exit; }
+link() {
+    [ ! -e "$PADDOCK_PROC_STOP" ] && [ "$1" -gt 0 ] || end
+    printf . >>"$PADDOCK_PROC_READY_FILE"
+    if [ $(($1 % 500)) -ne 0 ]; then link $(($1 - 1)) &
+    elif [ "$(date +%s)" -lt "$PADDOCK_PROC_UNTIL" ]; then /bin/sh -c "$LINK" $(($1 - 1)) &
+    else end; fi
+}
+link "$0""#;
+
+fn shell_chain(chain: &crate::testchild::Chain) -> Supervised {
+    let mut cmd = crate::command("/bin/sh");
+    chain.give(&mut cmd);
+    cmd.env("LINK", LINK).args([
+        "-c",
+        r#"/bin/sh -c "$LINK" "$PADDOCK_PROC_LEFT"; exec sleep 30"#,
+    ]);
+    Supervised::spawn(cmd).unwrap()
+}
+
+/// The guarded group is ended twice, with the tree and when the child is released: the second end is the one that knows who is left.
+#[test]
+fn the_last_end_of_a_guarded_group_says_who_is_left() {
+    use crate::tree::{Os, RealOs};
+    /// Ends nothing of the group, and names its keeper.
+    struct FirstEnd;
+    impl Os for FirstEnd {
+        fn table(&self) -> crate::usage::Table {
+            RealOs.table()
+        }
+        fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
+            RealOs.start_of(pid)
+        }
+        fn end_group(&self, _: ProcessId) -> crate::Leftover {
+            crate::Leftover::Nobody
+        }
+        fn kill_pid(&self, _: u32) -> bool {
+            true
+        }
+        fn pinned_group(&self, root: ProcessId) -> Option<(u32, ProcessId)> {
+            RealOs.pinned_group(root)
+        }
+        fn end_pinned(&self, _: u32, keeper: ProcessId) -> crate::Leftover {
+            crate::Leftover::Programs(vec![keeper])
+        }
+    }
+    enable_in_test_binary(ENTRY);
+    let _acting = ActAsUser::here();
+    let mut cmd = crate::command("/bin/sh");
+    cmd.args(["-c", "exec sleep 30"]);
+    let mut step = Supervised::spawn(cmd).unwrap();
+    assert!(step.guard.is_some());
+    assert_eq!(step.kill_on(&FirstEnd), crate::Leftover::Nobody);
+}
+
+#[test]
+fn a_guarded_step_that_keeps_starting_programs_is_ended_whole() {
+    enable_in_test_binary(ENTRY);
+    let _acting = ActAsUser::here();
+    crate::testchild::chains_end_whole(CHAIN_ROUNDS, |chain| {
+        let step = shell_chain(chain);
+        assert!(step.guard.is_some());
+        step
+    });
+}
+
+#[test]
+fn an_unguarded_step_that_keeps_starting_programs_is_ended_whole() {
+    crate::testchild::chains_end_whole(CHAIN_ROUNDS, |chain| {
+        let step = shell_chain(chain);
+        assert!(step.guard.is_none());
+        step
+    });
+}
+
+/// A child whose start time couldn't be read at its start has no identity to compare. It isn't reaped, so its number is still its own, and
+/// that its start can be read by now makes it no stranger.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a held child of this test, ended below; it needs a group of its own"
+)]
+fn an_unreaped_group_without_an_identity_is_ended_and_says_so() {
+    let mut cmd = crate::command("/bin/sh");
+    cmd.args(["-c", "sleep 60 & wait"]).process_group(0);
+    let mut leader = cmd.spawn().unwrap();
+    let id = ProcessId::of(leader.id()).unwrap();
+    let helper =
+        paddock_testkit::wait_for("the helper", || crate::descendants_of(id).first().copied());
+    let left = crate::end_unreaped_group(leader.id());
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    let ended = crate::own::has_ended(helper);
+    crate::end(helper);
+    assert!(ended, "the helper goes on");
+    assert_eq!(left, Leftover::Nobody);
 }
 
 /// Tests never write into the user's folders (ER-14): a test binary's guardian has no log unless the test names one.
@@ -1064,8 +1186,8 @@ fn a_guardian_that_ended_is_started_again_for_the_next_child() {
     let again = lock().as_ref().map(|r| r.child.id());
     assert!(second.guard.is_some(), "the second child is guarded");
     assert_ne!(again, Some(guardian), "a new guardian serves it");
-    second.kill();
-    first.kill();
+    drop(second.kill());
+    drop(first.kill());
 }
 
 #[test]
@@ -1319,7 +1441,8 @@ fn kill_tree_of_a_guarded_child_ends_the_helper_it_left_in_its_group() {
         &[helper],
         "kill_tree of the guarded child left its helper running",
     );
-    s.wait();
+    // That took the group's keeper too. The owner's own end can't signal through it any more, and still finds that nobody is left.
+    assert_eq!(s.kill(), Leftover::Nobody);
 }
 
 /// The control: a child the map does not know keeps its helper through `kill_tree` (its pid names no group), and the
@@ -1353,8 +1476,9 @@ impl crate::tree::Os for Recorder {
     fn start_of(&self, pid: u32) -> Option<crate::StartTime> {
         crate::tree::RealOs.start_of(pid)
     }
-    fn end_group(&self, root: u32) {
-        self.0.lock().unwrap().push(root);
+    fn end_group(&self, root: ProcessId) -> Leftover {
+        self.0.lock().unwrap().push(root.pid());
+        Leftover::Nobody
     }
     fn kill_pid(&self, _pid: u32) -> bool {
         false

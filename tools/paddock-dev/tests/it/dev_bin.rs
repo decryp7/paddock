@@ -43,6 +43,7 @@ fn a_spawned_binary_has_the_wrapper_off() {
     let out = command()
         .args(["sccache", "env"])
         .env_remove("CI")
+        .env_remove(paddock_run::rules::AGENT_VAR)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .output()

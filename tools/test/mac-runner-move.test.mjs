@@ -303,13 +303,12 @@ test('status is read-only and names where each lane runs', { skip }, () => {
   assert.deepEqual(snapshot(m.home, m.sys), before);
 });
 
-test('the daemon names no throttle lock folder: throttle decides its own, and ./dev is not asked for one', { skip }, () => {
+test('the daemon names no state folder of a step: `./dev run` finds its own, and ./dev is not asked for one', { skip }, () => {
   const m = mac();
   const r = move(m, ['install', ...LANES]);
   assert.equal(r.status, 0, r.out);
   const env = plist(daemonPath(m, 'lane-a')).EnvironmentVariables;
-  assert.equal(env.THROTTLE_DIR, undefined);
-  assert.equal(env.HEAVY_DIR, undefined);
+  assert.deepEqual(Object.keys(env).filter((k) => /^(DEVKIT_RUN|THROTTLE|HEAVY)_/.test(k)), []);
   assert.ok(!calls(m.bin).some((c) => c.startsWith('dev ')), calls(m.bin).join('\n'));
 });
 

@@ -2,7 +2,7 @@
 
 ## Rust
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`, `cargo fmt --all --check`, `cargo deny --workspace check`.
-- Memory-light local builds (32 GB machine, parallel agents): set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, `CARGO_BUILD_JOBS=4`, and a private `CARGO_TARGET_DIR` per worktree.
+- Memory-light local builds (32 GB machine, parallel agents): set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and use a build folder of its own per worktree (`./dev worktree build-dir <workspace>`, given to cargo as `--config build.target-dir=...`).
 - Format only touched files: `rustfmt --edition 2021 <files>` (don't run `cargo fmt --all` while others edit).
 - Store crate tests: set `DUCKDB_LIB_DIR`/`DUCKDB_INCLUDE_DIR` and PATH to the fetched libduckdb folder.
 - Samples: `cargo xtask gen-samples` (uses `python`, `python3` is a Store stub on this PC).

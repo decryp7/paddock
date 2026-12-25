@@ -1,0 +1,206 @@
+# paddock-run
+
+Runs one command (a build, a test run, a typed tool) and says what became of it. The command keeps its output, its exit code and its
+signals. Beside it there are a run log, a hang detector, an optional time limit, a record of the programs it started, and a troubleshooting
+log. Nothing queues; the first compile or test step of a run waits while the machine is full ([below](#the-short-wait)).
+
+The crate knows nothing of the project around it. Its names, its look at the name it was called by and what each name does are all here; what
+a project or a machine knows comes in through `program::Around`.
+
+## One program, several names
+
+A program that calls `paddock_run::program::named` first thing in `main` answers to several names:
+
+| Called as | It is |
+| --- | --- |
+| `cargo`, `npm`, `npx`, `node`, `git`, `playwright`, `ng` | the front of that tool: it finds the real one further along `PATH` and runs it |
+| `run` | the program described here |
+| anything else | itself; a developer tool hands its subcommand `run` to `program::command_line` |
+
+This look comes before anything else the program does: no repository, no settings, no log. In Paddock the program is `./dev`; the
+smallest one is [src/bin/run.rs](src/bin/run.rs), a `main` of a few lines, which another project can use as it is:
+
+```rust
+fn main() {
+    let argv: Vec<_> = std::env::args_os().collect();
+    if let Some(code) = paddock_run::program::named(&argv) {
+        paddock_run::program::leave(code);
+    }
+    // what the program is under its own name
+}
+```
+
+`Around` says how a person calls it (`./dev run`), the state folder, the folder of the run logs, earlier state folders whose history goes on,
+and variables the command gets on top of the caller's own. Its default is a program that stands alone.
+
+## Command line
+
+```sh
+run [--name NAME] [--low] [--max-wait TIME | --no-wait] [--threads N] [--no-copy] [--run-max TIME] [--stall TIME] [--verbose] [--log-file FILE] -- <command...>
+run dir                      # the state folder
+run front install <dir> [<tool>...] [--rules <checkout>]   # links that run cargo, npm, ... through this program
+run rules status             # which command rules hold for a coding agent here, and what nobody sees
+run hook pre-tool-use        # the hook of Claude Code: judges one call from standard input
+```
+
+`TIME` is `90s`, `30m`, `2h` or `1h30m`; a plain number is seconds. The variable `DEVKIT_RUN_STALL` takes the same; the settings of
+[the short wait](#the-short-wait) are plain numbers.
+
+The two dashes are required: what stands behind them belongs to the command and is never read as an option. `--name` names the folder of the
+run log (else the command's program does); `--low` lowers the command's priority; it sets no job or thread number, so every tool uses its own
+default and a variable the caller set reaches the command as it is. The options of the former queue (`--high`, `--queue-max`, ...) are
+accepted, named as without effect, and will go.
+
+**Exit codes.** The command's own, and for `run`'s own endings: 64 usage, 77 refused by a command rule, 78 refused (a build folder inside the home folder), 80 ended at
+`--run-max`, 81 hung, 126/127 the command could not be started, 129/130/143 stopped by SIGHUP/SIGINT/SIGTERM. A command can return these too:
+the failure line on standard error and the end record tell them apart. A
+stop is passed on to the command and what it started, which have 10 s to end by themselves; then, and at any limit at once, all of it is
+ended. So is a program that hid from the step (a session of its own) and does not hear the stop, with all below it, if it ran when the stop came.
+One limit on macOS and Linux: a program first started after the stop that hides and whose parents end before it is not found, since nothing leads
+to it any more; on Windows the step's job ends it too. What a command leaves running in its group after a failure is ended too. Windows keeps the full 32 bits (an NTSTATUS crash never becomes 0);
+elsewhere it is the low byte, and a non-zero code whose low byte is 0 becomes 1. An argument that is not valid text is refused with 64, because it could not be passed on unchanged.
+
+## The run log
+
+`<runs>/<name>/<start>-<command>.log` holds the command's standard output and standard error as they came, with secrets masked. Its path is
+printed first and a summary (exit code, seconds, ran or hung) last. The last line is the end record, one JSON object that `capture::read_end`
+reads; a log without one was cut short. The command waits for the log's disk, so nothing of its output is lost. `--no-copy` keeps no
+output and still writes the end record. The logs have no size limit; once a
+day a run removes those that nobody has written to for 14 days, the troubleshooting log's days among them.
+
+**Secrets.** Everything written to disk is of the type `Safe`, which only the masker makes: values of variables whose names say secret,
+known token shapes, and passwords in addresses and options are `***`.
+
+## The hang detector
+
+A command whose whole process tree writes nothing, uses no CPU and does no I/O for the limit is ended, tree and all (exit 81). It detects a hang
+and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
+(`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
+
+**The judge** (`src/launch/judge.rs`) looks at a step that is recorded: once a second, and with slow looks less often: it waits up to 10 seconds
+between two of them, and the look itself comes on top. It calls a step stuck after 30 minutes without output, processor time, reading or
+writing, or after 15 minutes of processor time without the others. Time that nobody saw is taken back from a silence, so a machine that
+slept is no silence. Today it only reports, in one line and in the record. What it does not see:
+
+- a command without a record, which is the normal case on a developer's machine: only the limit above holds there;
+- work outside the step's own programs, such as a compile behind the cache's server: it looks like a silence;
+- a wait for another lock than cargo's: a silence too. While cargo waits for its lock, nothing else of the step is called stuck;
+- a program it cannot read, such as one of another user: while that one runs, a silence of the others is not known;
+- output that nobody takes: the step is excused, and no line can say so.
+
+The record says "alive" when less than 30 minutes have passed since the last sign of life, or since the start, and at least one look could
+read the step; how many could stands beside it. So a step that stood still for all of its 20 minutes is "alive" too. Otherwise it is not known,
+and after 33 minutes a line says so.
+
+A program that is paused anywhere in the step excuses a silence, and when that lasts for the whole limit without a break, one line says so. On
+Windows we do not ask whether a program is paused (it could be read from the wait reason "Suspended" of its threads): there it is a silence.
+
+## The front of a tool
+
+`run front install <dir>` writes the links (copies on Windows) and never replaces a file it did not write. Nothing puts `<dir>` on a `PATH`
+by itself: put it first to use the front, take it off to stop. A typed command behaves as if the front were not there, and the front says
+nothing of its own. Where this machine records commands (`record = true` in its `config.toml`), a typed command is kept with its masked line,
+its time and its exit code, never its output; of git only the subcommand. A bare word behind a script (`node app.js <word>`) is kept too: no
+program can know what it means, so give a script its secrets in variables.
+
+- **On macOS and Linux the front becomes the tool** (`exec`): the same process, so the terminal, signals, job control, an ignored signal
+  (`nohup`), a closed input, the name it was called by and the exit status are the tool's own. Stopping the front is stopping the tool.
+- **On Windows it waits for the tool** in the same console, leaves a Ctrl-C to it and ends with its exit code. A front that is killed leaves
+  its tool running there.
+- **The record can never stop or hold the command.** A small process beside it, which belongs to nobody, waits for its end and writes the
+  record; `ps` shows it as the bare name of the tool. So a search by name (`pkill node`) finds it as well as the tool, and a search by the
+  words of the command (`pkill -f server.js`) finds the tool alone. (On Windows it is a thread of the front, which gets up to 200 ms at the
+  end.) When the record fails, or the disk does not answer, the command is not on record; the troubleshooting log says so where it can, and
+  `front::coverage` counts it for a view.
+- On Linux the exit code of a command is known from kernel 6.15 on; before that its record has no end, and the view counts it
+  as one without its exit code, not as a missing one.
+- Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
+- Where nothing is recorded, the tool runs with nothing beside it.
+- `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
+  ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)). Without one nothing sees a typed
+  `git`, nor one that a script starts: `front::coverage` names every tool for which that is so.
+- Below a running step the real tool runs at once, unrecorded: it is part of that step.
+- `DEVKIT_FRONT=off`, or a file `.devkit-front-off` in the project folder or above it up to the `.git` root, turns it off.
+
+## Command rules for a coding agent
+
+A repository can say in `.agent-commands.toml` which commands a coding agent must not run, for example a force push. The file is read from the
+default branch of `origin`, never from a working tree, and its copy in the common git folder (`devkit/agent-commands.toml`) is what holds, so no
+branch can change the rules and an old worktree has the new ones. `run front install <dir> --rules <checkout>` writes that copy.
+
+- **Two places ask the same rules.** The front of a tool asks them for the command it stands before, also when a script starts it; `git` has none
+  there. The hook asks them for the text of a shell line and the path of a file that is written, before anything runs. Claude Code's
+  `Monitor` runs a shell line too: its name belongs in the hook's `matcher`. All rules hold for it but `no-unbounded-wait`, since waiting is
+  what it is for.
+- **Only an agent is judged,** known by `CLAUDE_CODE_CHILD_SESSION`. A person's terminal is never refused.
+- **A refusal** names the rule, the reason and what to do instead. The front ends with 77 and starts nothing.
+- **Not known is refused by the hook:** no copy, a damaged one, a call without its command or path, or a line that cannot be read. A line
+  counts as not read when `sudo`, `timeout`, a shell or another program that starts one has an option that `src/rules/starters.rs` does not
+  list. Without a copy the front lets a command run, because it stands before a person's tools too, and says so in the
+  troubleshooting log.
+- A rule is `built-in` (code in `src/rules`, switched on by its id), `arguments` (a tool and the words it starts with), `pipe-into` or
+  `wrapped-by`. The file gives each its `instead`.
+
+It guards against mistakes and is no wall: `run rules status` lists what nobody sees.
+
+## The short wait
+
+A run waits once, before its first command that compiles or runs tests, while the machine is full. Later steps of the run and everything
+below it do not wait again.
+
+- **Full** means: under 5 % of the processor time was idle over 3 seconds, or less memory is free than the step needs: the most it used in
+  its last three good runs here, known only where it was recorded, else 8 GB. A figure that cannot be read holds nobody up.
+- **One after the other.** Whoever looks holds a lock in the state folder, and keeps it for 5 seconds after the start, so the next one sees
+  what this one brought. Everyone with the same state folder waits in one line. A run with `DEVKIT_RUN_FIRST=1` goes first.
+- **The longest wait is 10 minutes,** the time behind others included. Then the step starts with one thread and a warning. It is never
+  refused. Cargo's own build commands, `cargo xwin`, `nextest`, `vitest` and `playwright` take the number of threads as an option; anything
+  else (`cargo fuzz build`, `cargo deny check`) starts as it is, and the warning says "threads unchanged".
+- While it waits it says once a minute what is missing and which steps run. They are shown, not counted.
+
+Options: `--max-wait <time>`, `--no-wait`, `--threads <n>`. `run --look` only answers: exit code 0 yes, 1 no, 2 not measured.
+
+| `config.toml` | Variable | Default |
+| --- | --- | --- |
+| `wait_idle` | `DEVKIT_RUN_WAIT_IDLE` | 5 (percent of the processor time) |
+| `wait_look` | `DEVKIT_RUN_WAIT_LOOK` | 3 (seconds) |
+| `wait_memory_gb` | `DEVKIT_RUN_WAIT_MEMORY_GB` | 8 |
+| `wait_apart` | `DEVKIT_RUN_WAIT_APART` | 5 (seconds) |
+| `wait_max` | `DEVKIT_RUN_WAIT_MAX` | 600 (seconds; 0: no wait) |
+
+## Where things are
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| settings, `config.toml` in | `~/Library/Application Support/devkit-run` | `$XDG_CONFIG_HOME/devkit-run`, else `~/.config/devkit-run` | `%APPDATA%\devkit-run` |
+| state folder, by default | `~/Library/Application Support/devkit-run` | `$XDG_STATE_HOME/devkit-run`, else `~/.local/state/devkit-run` | `%LOCALAPPDATA%\devkit-run` |
+
+The keys of `config.toml` stand before the first table: `dir = "/absolute/folder"` is the state folder, `record = true` keeps the record of
+this machine's own commands (off without it), and the numbers of [the short wait](#the-short-wait). A Windows path is easiest in single quotes: `dir = 'D:\state'`.
+
+The state folder is the first of `DEVKIT_RUN_DIR`, `dir` in `config.toml`, the one the program around the crate names, and the default above;
+`run dir` prints it. It holds the history of how long commands took and what memory they needed, the line of those who wait, the marks of running steps and the troubleshooting log
+(`logs/run.<day>.log`, CLEF). The run logs are in `DEVKIT_RUN_LOGS`, else where the program around it says, else in `runs` below the state
+folder. A process without `HOME` finds its home through the user database.
+
+## Variables
+
+| Variable | Meaning |
+| --- | --- |
+| `DEVKIT_RUN_DIR`, `DEVKIT_RUN_LOGS`, `DEVKIT_RUN_LOG_FILE` | the state folder, the run logs, the troubleshooting log |
+| `DEVKIT_RUN_STALL` | the hang detector's limit in seconds, 0 for none |
+| `DEVKIT_RUN_NO_COPY=1`, `DEVKIT_RUN_VERBOSE=1`, `DEVKIT_RUN_STDERR_TAIL=0` | as `--no-copy`; log events on standard error; no tail of standard error in the failure report |
+| `DEVKIT_RUN_STDIN=inherit` | the command reads the caller's standard input instead of nothing |
+| `DEVKIT_RUN_ALLOW_HOME_TARGET=1` | a build folder inside the home folder is allowed |
+| `DEVKIT_RUN_ROW` | the name under which the history keeps how long this command takes |
+| `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
+| `DEVKIT_RUN_FIRST=1` | this run waits before all others ([the short wait](#the-short-wait)) |
+| `DEVKIT_RUN_ROOM` | given to the command: its run has waited for room, so nothing below it does |
+| `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
+
+`DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,
+`PLOCK_*`) is named as without effect.
+
+## Tests
+
+`tests/it` tests the library with a clock, process table and machine of its own; `tests/program` tests the smallest program with real
+processes. `cargo nextest run -p paddock-run` in `crates/`.

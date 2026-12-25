@@ -483,12 +483,13 @@ impl<'a> Client<'a> {
         )
     }
 
-    /// Page `page` of the run list (50 a page), an empty page for a missing one.
+    /// Page `page` of the run list (50 a page). Behind the last one the server gives an empty page; a missing list is an error.
     pub fn runs_page(&mut self, page: u32) -> Result<RunsPage, String> {
         self.runs_page_where(page, "")
     }
 
-    /// Page `page` of the run list narrowed by the API's own filters (`event=workflow_dispatch`; empty: every run).
+    /// Page `page` of the run list narrowed by the API's own filters (`event=workflow_dispatch`; empty: every run); a list that
+    /// is missing is an error, as in [`Client::runs_page`].
     pub fn runs_page_where(&mut self, page: u32, query: &str) -> Result<RunsPage, String> {
         let query = if query.is_empty() { String::new() } else { format!("{query}&") };
         let url = format!("{}/runs?{query}limit=50&page={page}", self.api());

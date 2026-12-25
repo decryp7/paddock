@@ -272,27 +272,8 @@ fn images() -> Vec<String> {
     ]
 }
 
-/// A logger that accepts everything and prints nothing, so the log lines' arguments are evaluated like in production.
-struct Quiet;
-impl log::Log for Quiet {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        let _ = format!("{}", record.args());
-    }
-    fn flush(&self) {}
-}
-
-fn init_log() {
-    static Q: Quiet = Quiet;
-    if log::set_logger(&Q).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
-}
-
 fn run(f: &mut Fake) -> StopReport {
-    init_log();
+    crate::testchild::log_lines();
     let imgs = images();
     let req = Request {
         dir: Path::new(DIR),
@@ -671,7 +652,7 @@ fn a_process_gone_or_refused_at_the_second_open_is_handled() {
 }
 
 fn run_in_session(f: &mut Fake, own_session: u32) -> StopReport {
-    init_log();
+    crate::testchild::log_lines();
     let imgs = images();
     let req = Request {
         dir: Path::new(DIR),
@@ -776,7 +757,7 @@ fn the_process_that_started_the_installer_is_never_ended() {
     // apply-update (elevated, in the install folder) started the installer and may still be exiting: it is an ancestor.
     let parent = proc(500, 1, r"C:\Program Files\Dyno\paddock-setup.exe");
     let mut f = Fake::new(vec![parent, dyno(10, 1)]);
-    init_log();
+    crate::testchild::log_lines();
     let imgs = images();
     let req = Request {
         dir: Path::new(DIR),
@@ -808,7 +789,7 @@ fn the_graceful_wait_counts_toward_the_total_and_runs_without_the_privilege() {
     let mut q = dyno(11, 1);
     q.has_window = true;
     let mut f = Fake::new(vec![p, q]);
-    init_log();
+    crate::testchild::log_lines();
     let imgs = images();
     let req = Request {
         dir: Path::new(DIR),

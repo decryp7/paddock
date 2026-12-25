@@ -1,13 +1,12 @@
 //! The one reader of the machine's resources (ER-22): disk, load and CPU, memory and swap, the open-file limit, the sccache server.
 //!
 //! `./dev health`, `./dev load`, the disk self-clean and `./dev disk` all read the machine through these functions, never through a
-//! `df`, `sysctl` or `/proc` call of their own. Load, idle share and memory come from throttle's own reader
-//! ([`paddock_throttle::gate::SysLoad`]), which is also what admits a heavy step, so a number health shows is the number the queue
-//! acted on. A figure the platform cannot give is an `Err` with the cause, never a guess (ER-33).
+//! `df`, `sysctl` or `/proc` call of their own. Load, idle share and memory come from `run`'s own reader
+//! ([`paddock_run::machine::SysLoad`]). A figure the platform cannot give is an `Err` with the cause, never a guess (ER-33).
 
 use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_proc::{Limits, command, run_bounded};
-use paddock_throttle::gate::{LoadSource, MemoryTotals, SysLoad};
+use paddock_run::machine::{LoadSource, MemoryTotals, SysLoad};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -63,7 +62,7 @@ pub trait Machine {
     fn read(&self, disk_path: &Path) -> Reading;
 }
 
-/// The real machine, read through throttle's reader and the platform's own calls.
+/// The real machine, read through `run`'s reader and the platform's own calls.
 pub struct RealMachine<'a> {
     /// The process environment (the `df` program and the sccache port are read from it).
     pub env: &'a HashMap<String, String>,
@@ -120,7 +119,7 @@ pub fn df_program(env: &HashMap<String, String>) -> &str {
     env.get(PADDOCK_DF.name).filter(|v| !v.is_empty()).map_or("df", String::as_str)
 }
 
-/// The 1- and 5-minute load average (throttle's reader).
+/// The 1- and 5-minute load average (`run`'s reader).
 pub fn load_average() -> Result<(f64, f64), String> {
     SysLoad::default()
         .load()
@@ -162,7 +161,8 @@ pub fn percent_used(free: u64, total: u64) -> Result<u8, String> {
 pub fn disk_use(path: &Path, df: &str) -> Result<DiskUse, String> {
     #[cfg(windows)]
     if df == "df" {
-        let (free, total) = crate::ci_isolation::slotflow::windows_disk_space(&path.to_string_lossy())?;
+        let (free, total) =
+            paddock_run::machine::disk_bytes(path).map_err(|e| format!("the disk of {} did not say: {e}", path.display()))?;
         let percent = percent_used(free, total)?;
         return Ok(DiskUse {
             path: path.to_path_buf(),
@@ -275,7 +275,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("no-such-disk").join("wt").join("target");
         let e = disk_use(&missing, "df").unwrap_err();
-        assert!(e.contains("failed"), "{e}");
+        let says = if cfg!(windows) { "did not say" } else { "failed" };
+        assert!(e.contains(says), "{e}");
         assert!(
             disk_use(&tmp.path().join("target"), "df").is_err(),
             "not even its direct parent is tried here"

@@ -1,5 +1,4 @@
-//! The prune steps: `dev ci prune-folder`, `prune-build-folder` and `prune-agent-builds` (the ports of
-//! `tools/prune-build-folders.sh`, `tools/prune-ci-build-folder.sh` and `tools/prune-build-folders.ps1`).
+//! The prune steps: `dev ci prune-folder`, `prune-build-folder` and `prune-agent-builds`.
 //!
 //! - **`prune-folder <folder> <max-gb>`**: a persistent CI build folder (host runners) stays within a cap so nothing piles up on the
 //!   owner's machines. Over the cap the incremental-compilation caches go first (the bulk, and cheap to rebuild); still over, the
@@ -70,8 +69,8 @@ pub struct AgentArgs {
 
 /// The size of a folder: the allocated bytes and the length of the regular files, both counted once per file (a hard link is one
 /// file). Links are never followed. Folder and link lengths are not content and are not counted: GNU `du --apparent-size` counts
-/// folders as 0 and BSD `du -A` counts them rounded up per entry, so `tools/prune-build-folders.sh` sums the file lengths itself, as
-/// this does. Folders take no allocated bytes here either: ext4 gives each one 4 KiB, which made a folder of empty folders
+/// folders as 0 and BSD `du -A` counts them rounded up per entry, so this sums the file
+/// lengths itself. Folders take no allocated bytes here either: ext4 gives each one 4 KiB, which made a folder of empty folders
 /// 20 KiB (CI run 8138).
 pub fn sizes(dir: &Path) -> (u64, u64) {
     let mut seen: HashSet<(u64, u64)> = HashSet::new();

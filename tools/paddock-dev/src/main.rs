@@ -2,9 +2,19 @@
 fn main() {
     // This program run again as the guard of a step's programs: it does that and nothing else.
     paddock_proc::guardian::run_if_requested();
+    paddock_run::warnings::hear();
+    let argv: Vec<_> = std::env::args_os().collect();
+    // Called by the name of a tool it stands in front of, or as `run`: it is that and nothing of ./dev's, so no folder, setting, log or
+    // repository is looked at.
+    if let Some(code) = paddock_run::program::named(&argv) {
+        paddock_run::program::leave(code);
+    }
     // First of all, before any file, pipe or process of this one: `ci slot hold` later closes exactly the descriptors it inherited.
     paddock_proc::note_inherited();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = match paddock_run::program::words(argv.get(1..).unwrap_or_default()) {
+        Ok(args) => args,
+        Err(code) => paddock_run::program::leave(code),
+    };
     // Run from the tool cache, the tool holds its own binary until it ends, so its children start a path no prune removes. Unix
     // only: Windows cannot remove a running program's link (the hold would stay until the sweep of dead runs' holds) nor its cache entry.
     #[cfg(unix)]

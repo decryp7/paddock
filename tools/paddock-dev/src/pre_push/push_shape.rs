@@ -15,7 +15,7 @@
 //!
 //! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) is judged by the guard (`ci landing-held`: the complete green CI run
 //! on that exact commit, and rule 54 when due) and runs only the rows CI does not run for their reach and that are due (`text-audits`,
-//! `goldens`, `member-audits` when CI plans no paddock-dev, `tests tools/throttle`; [`rows::runs_at_main_push`]), measured from main's old tip.
+//! `goldens`, `member-audits` when CI plans no paddock-dev, the tests of a workspace CI does not test; [`rows::runs_at_main_push`]), measured from main's old tip.
 //! The rest ran on the branch and the train, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
 //! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
 //!
@@ -508,7 +508,7 @@ mod tests {
                 gate("member-audits"),
                 gate("goldens"),
                 gate("fmt crates"),
-                gate("tests tools/throttle"),
+                gate("tests tools/x"),
                 gate("tests crates"),
             ]
         };
@@ -517,13 +517,10 @@ mod tests {
                 .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.clone()) } else { None })
                 .collect()
         };
-        assert_eq!(
-            ran(skip_for_main(plan(), false)),
-            ["member-audits", "goldens", "tests tools/throttle"]
-        );
+        assert_eq!(ran(skip_for_main(plan(), false)), ["member-audits", "goldens", "tests tools/x"]);
         assert_eq!(
             ran(skip_for_main(plan(), true)),
-            ["goldens", "tests tools/throttle"],
+            ["goldens", "tests tools/x"],
             "CI runs the audits when it plans paddock-dev"
         );
     }
@@ -533,14 +530,14 @@ mod tests {
     fn a_push_to_main_skips_the_rows_a_landing_record_passed() {
         use crate::pre_push::gates::gate as make;
         let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
-        let plan = vec![gate("goldens"), gate("member-audits"), gate("tests tools/throttle")];
+        let plan = vec![gate("goldens"), gate("member-audits"), gate("tests tools/x")];
         let passed = ["goldens".to_string(), "member-audits".to_string()];
         let (out, n) = skip_for_landing_record(plan, &passed, "abc@1");
         assert_eq!(n, 2);
         assert!(
             matches!(&out[0], Planned::Skip { id, reason: SkipReason::NotHere(NotHere::LandingRecord(r)) } if id == "goldens" && r == "abc@1")
         );
-        assert!(matches!(&out[2], Planned::Run(g) if g.id == "tests tools/throttle"));
+        assert!(matches!(&out[2], Planned::Run(g) if g.id == "tests tools/x"));
     }
 
     #[test]

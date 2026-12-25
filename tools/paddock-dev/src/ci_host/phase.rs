@@ -1,4 +1,4 @@
-//! A bounded phase of a host step (the port of `conformance/ci/bounded.sh`'s caller side): runs a closure for at most a limit,
+//! A bounded phase of a host step: runs a closure for at most a limit,
 //! logs `<step>: <label> ...` before and `<step>: <label>: done|failed (exit 1) in N s` after, and tells a caller that a phase
 //! did not finish. The caller decides what a timeout means: a hard step ends in one `::error::` line, a soft one (a step that must
 //! never fail its job, `BOUNDED_SOFT=1` in the shell) warns and falls back.
@@ -187,7 +187,7 @@ pub fn bounded_hung<T: Send + 'static>(
 }
 
 /// A clock mark (ADR 0103, "Hang-point signal"; for tests): the phase's limit counts from the moment `file` appears, and until then the
-/// phase is bounded by `wait`. The port of `bounded.sh`'s `clock_mark` and `clock_wait`.
+/// phase is bounded by `wait`.
 #[derive(Clone, Copy)]
 pub struct ClockMark<'a> {
     /// The file the test's stand-in writes when it enters its hang (removed when the phase starts).

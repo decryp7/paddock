@@ -1,6 +1,7 @@
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
-use crate::runs::{settings::Settings, why, why_text};
+use crate::run_settings::Settings;
+use crate::runs::{why, why_text};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).

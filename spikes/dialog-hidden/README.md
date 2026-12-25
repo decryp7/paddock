@@ -15,7 +15,7 @@ Scenarios: `normal`, `font_slow` (the font arrives after 400 ms), `route_slow` (
 monitor, when there are several).
 
 ```sh
-cargo build                                    # own CARGO_TARGET_DIR, CARGO_BUILD_JOBS=2, through heavy.sh
+cargo build                                    # through `./dev run --`, with a build folder of its own
 PROBE_REPS=3 PROBE_OUT=probe.jsonl target/debug/dialog-hidden-spike   # opens and closes its own windows, then quits
 node summarize.mjs probe.jsonl                 # one row per method and scenario
 node summarize.mjs probe.jsonl --trials        # one row per trial

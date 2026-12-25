@@ -89,7 +89,7 @@ and then nobody serves it. The order of two guards is not the cause; the missing
   tested per combination.
 - `tools/paddock-dev/src/job_outcome.rs` `JobOutcome`: a job's conclusion is parsed once into an enum and every reader matches on it,
   "so the compiler makes each one decide skipped and cancelled on purpose" (docs/lessons.md, the redesign of 2026-11-25).
-- `crates/paddock-throttle/src/lock.rs` `Taker::poll` with the pure `core::admission -> Admission`: ordered on purpose and documented
+- `crates/paddock-run/src/lock.rs` `Taker::poll` with the pure `core::admission -> Admission`: ordered on purpose and documented
   (ER-43, the 2026-11-18 deadlock).
 - Also fine: the Debrief live coalescer (`apps/debrief/app/src/app/live/coalescer.ts:51`), the Debrief snapshot gate (its side-effecting
   `tryAcquire` last), Dyno `service_ops.rs` `begin`, `paddock-guard` (timeout against completion under one lock), the Dyno geo and intel

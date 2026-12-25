@@ -3440,7 +3440,7 @@ mod sync_static {
         assert!(text.contains("static rows: passed"), "{text}");
         let main = r.git(&["rev-parse", "main"]);
         assert!(
-            log.contains("--priority train --only fmt,conformance,gates-register,clippy,clippy-windows,goldens,overlap-tests")
+            log.contains("--only fmt,conformance,gates-register,clippy,clippy-windows,goldens,overlap-tests")
                 && log.contains(&format!("--base {main}")),
             "{log}"
         );

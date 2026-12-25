@@ -28,6 +28,11 @@ tracing-log = { version = "0.2", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file. `tests/installed.rs` starts the test binary again (`current_exe`).
+test-reads = []
+
 [dev-dependencies]
 # The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
 paddock-log = { path = ".", features = ["test-support"] }

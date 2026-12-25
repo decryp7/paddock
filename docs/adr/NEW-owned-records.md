@@ -151,7 +151,7 @@ package. The repro tests are cherry-picked from `test/live-loss-repros`. Days ar
 - **Size:** 1.25 to 2.25.
 
 ### P4. The status reader closes a dead child's wait (E9)
-- **Files:** `crates/paddock-throttle/src/status.rs:133-182`, `tools/paddock-dev/src/pre_push/exec.rs:1245-1262,1513-1520`.
+- **Files:** `crates/paddock-run/src/status.rs:133-182`, `tools/paddock-dev/src/pre_push/exec.rs:1245-1262,1513-1520`.
 - **Do:** `Summary::close_gone(&mut self, gone: &dyn Fn(u32) -> bool, seen: &mut BTreeMap<String, u64>, now_ms)`: for each waiting id `<pid>-<agent>` (split at the first `-`; an id that does not parse keeps
   waiting) with `gone(pid)`, remove it and add `seen.entry(id).or_insert(now_ms) - queued_at` to the closed seconds. `exec.rs` passes
   `paddock_proc::presence(pid) == Gone`, with one `seen` map per row for both call sites. Not `recorded_presence` (E17). A reused pid keeps waiting, as today.

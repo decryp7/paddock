@@ -1,10 +1,10 @@
 //! The slow rows of a developer's push, run detached on the pushed commit (user decision 323, 2026-12-08).
 //!
-//! The host tests (`tests <ws>`, `text-audits <ws>`) waited 30 to 60 minutes behind train work in throttle's queue and were the main cost
+//! The host tests (`tests <ws>`, `text-audits <ws>`) waited 30 to 60 minutes behind train work in `run`'s queue and were the main cost
 //! of every review round, so a developer's push ([`super::push_shape::Shape::Developer`]) runs the fast rows only. When they are green the
 //! hook starts [`COMMAND`] detached: the same tool, `check --pre-push --refs-from-stdin --set slow`, fed the push's own lines, so it
 //! checks the exact pushed commit in a throw-away worktree of its own (never what the working tree holds later) and goes through
-//! throttle in the normal lane. It writes the slow-row record of that commit ([`super::train_split`]), the one record `./dev ci
+//! `run` in the normal lane. It writes the slow-row record of that commit ([`super::train_split`]), the one record `./dev ci
 //! landing-held` and the member gate read (ER-22).
 //!
 //! **Hold, watch, end (ER-51).** The starter keeps the handle of the run (pid plus start time, the log) in the registry file

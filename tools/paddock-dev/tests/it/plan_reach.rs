@@ -70,7 +70,7 @@ fn graph_a_root_file_that_reaches_nothing_reaches_no_workspace() {
 }
 
 /// The files outside `tools/paddock-dev` that a test reads from the real repository through `repo_root().join("<literal>")` or the
-/// `repo().join("<literal>")` helper some test files define (`build_jobs.rs` reads `conformance/ci/build-jobs.sh` that way), derived from
+/// `repo().join("<literal>")` helper some test files define (`dev_tool_publish.rs` reads `conformance/ci/dev-tool-publish.sh` that way), derived from
 /// the test sources (a hand list would drift, ER-42).
 fn files_the_tests_read() -> Vec<String> {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
@@ -102,8 +102,8 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
         "positive control: the derivation sees the `dev` the wrapper tests copy: {files:?}"
     );
     assert!(
-        files.iter().any(|f| f == "conformance/ci/build-jobs.sh"),
-        "positive control: the derivation sees the script `build_jobs.rs` reads through its `repo()` helper: {files:?}"
+        files.iter().any(|f| f == "conformance/ci/dev-tool-publish.sh"),
+        "positive control: the derivation sees the script `dev_tool_publish.rs` reads through its `repo_root()` helper: {files:?}"
     );
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));

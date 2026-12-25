@@ -113,8 +113,8 @@ nothing yet; once measured, the detached local slow run (`detached_slow.rs`) bec
 
 - **The switch is committed config, not a Gitea variable (ER-62):** `docs/gate-rows.toml` (`remote`, `phase = 1`, `yield_poll_s`,
   `gate_ref_max_age_days`), read through one accessor. Off until the live proof through the shipped path is green and matches a local run (review of 2026-12-17), then on with the local fallback. No user chore.
-- **First week, measure:** every remote verdict is logged beside that row's earlier local timing and outcome in `row-timings.tsv`
-  (`row_timings.rs`; columns `where`, `run`). **A remote result that disagrees with a later local or CI result for the same tree is a P1 and
+- **First week, measure:** every remote verdict is logged beside that row's earlier local timing and outcome in the printed row table
+  (`row_timings.rs`; columns `where`, `run`) and in `remote-rows.tsv`. **A remote result that disagrees with a later local or CI result for the same tree is a P1 and
   the switch goes off** (`remote = false` in the same fix). The disagreement reader is `remote_rows::disagrees` (pure, tested).
 - **Phase 1 is the tests only.** `cargo-xwin` is not in `ci-image/Dockerfile`; Clippy rows are phase 2 and come with their own image
   change (ER-26: pin, verify in `ci-image/verify.sh`, one full run). So `gate_rows::ROWS` gives only the three test kinds `Remote::Split`.

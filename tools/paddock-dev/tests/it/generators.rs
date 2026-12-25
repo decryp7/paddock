@@ -16,12 +16,14 @@ fn repo_root() -> PathBuf {
 /// plain `cargo test` line, which it refuses.
 #[test]
 fn every_regenerate_command_of_the_registry_passes_the_guard_hook() {
-    use paddock_dev::hook::rules::no_plain_cargo_test::runs_plain_cargo_test;
+    let runs_plain_cargo_test = |line: &str| paddock_run::rules::no_plain_cargo_test::runs_plain_cargo_test(line).unwrap();
     let reg = Registry::parse(&fs::read_to_string(repo_root().join("docs/generators.toml")).unwrap())
         .unwrap_or_else(|e| panic!("{}", e.join("\n")));
     let blocked: Vec<String> = reg
         .generators
         .iter()
+        // `none: <why>` is a sentence, no command.
+        .filter(|g| !g.regenerate.starts_with("none"))
         .filter(|g| runs_plain_cargo_test(&g.regenerate) || runs_plain_cargo_test(&g.regenerate_line()))
         .map(|g| format!("{}: {}", g.id, g.regenerate))
         .collect();
@@ -327,7 +329,7 @@ fn a_tool_lockfile_entry_marks_the_manifest_of_every_shared_crate_the_tool_depen
         .lines()
         .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
         .unwrap();
-    for tool in ["tools/paddock-dev", "tools/throttle"] {
+    for tool in ["tools/paddock-dev"] {
         let out = TestCommand::new(env!("CARGO"))
             .args([
                 "metadata",

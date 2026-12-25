@@ -16,7 +16,7 @@
 //! (`--max-secs`, a line's whole process tree is ended at the limit through `paddock_proc`), a phase that does not exist is an error,
 //! and a Ctrl+C or SIGTERM ends the running line's tree. The conformance project's `conformance` field becomes
 //! `PADDOCK_CONFORMANCE_ARGS` (the JavaScript host's list) and `PADDOCK_CONFORMANCE_RUST_ARGS` (the Rust host's) for every line (the one copy of the check list). `E2E_INDEX` is derived from `E2E_SHARD` (`i/N`
-//! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before). `--heavy` puts each line through the machine-wide slot (ER-24), as the pre-push gate does.
+//! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before).
 
 pub mod contract;
 pub mod select;
@@ -24,9 +24,8 @@ pub mod select;
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
-use paddock_proc::{Outcome, Sink, run_waited_cancellable};
-use paddock_throttle::launch::{By, Ended, NotRun, Step, Stop};
-use paddock_throttle::programs::{Title, Work};
+use paddock_run::launch::{self, By, Ended, NotRun, Step, Stop};
+use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -54,9 +53,6 @@ pub struct RunArgs {
     /// The most seconds one line may run before its process tree is ended.
     #[arg(long, default_value_t = DEFAULT_MAX_SECS)]
     pub max_secs: u64,
-    /// Put every line through the machine-wide heavy slot (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH.
-    #[arg(long)]
-    pub heavy: bool,
     /// What the lines are for, in the record of a job that keeps one: setup, compile, test, check, installer or other.
     #[arg(long, value_parser = work, default_value = "other")]
     pub kind: Work,
@@ -267,14 +263,6 @@ pub fn run_with(
         print_lines(&lines, out);
         return 0;
     }
-    let heavy = if args.heavy { throttle_prefix(env) } else { Vec::new() };
-    if args.heavy && heavy.is_empty() {
-        return fail(
-            out,
-            "--heavy asked for the machine-wide slot, but neither PADDOCK_THROTTLE nor `throttle` is available".into(),
-            "install tools/throttle (`cargo install --path tools/throttle --locked`), or run without --heavy",
-        );
-    }
     let recorder = records(&|name| env.get(name).cloned(), &root);
     let job = Job {
         root: &root,
@@ -282,11 +270,7 @@ pub fn run_with(
         stop,
         recorder: recorder.as_deref(),
     };
-    execute(args, &job, &lines, &heavy, out)
-}
-
-fn throttle_prefix(env: &HashMap<String, String>) -> Vec<String> {
-    crate::throttle::throttle_prefix(env, &|p| crate::pathfind::on_path(env, p))
+    execute(args, &job, &lines, out)
 }
 
 /// The lines, one per line with the folder each runs in (`--list`).
@@ -301,7 +285,7 @@ pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
 
 /// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
 /// the run in its messages).
-pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], heavy: &[String], out: &mut dyn Write) -> i32 {
+pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut dyn Write) -> i32 {
     let Job { root, env, stop, recorder } = *job;
     let started = Instant::now();
     let (mut ran, mut failed, mut first_code) = (0usize, 0usize, 0i32);
@@ -347,12 +331,10 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], heavy: &[St
         let shell = Shell {
             dir: &dir,
             env,
-            heavy,
             max_secs: args.max_secs,
             stop,
         };
-        let recorded = recorder.map(|r| (r, Title::given(Some(&title)), args.kind));
-        let (code, how) = shell.run_line(&run_text, recorded, out);
+        let (code, how) = shell.run_line(&run_text, recorder, Title::given(Some(&title)), args.kind, out);
         ran += 1;
         if code != 0 {
             failed += 1;
@@ -414,15 +396,12 @@ pub fn with_build_folder(line: &str, folder: &str) -> String {
     format!("{PREFIX} --config '{value}'{rest}")
 }
 
-/// The command that runs one line: `bash -euo pipefail -c <text>` behind the heavy prefix, in `dir`, with the job's environment.
+/// The command that runs one line: `bash -euo pipefail -c <text>`, in `dir`, with the job's environment.
 /// `env` is the whole environment; the one clearing function keeps its restricting variables as the job has them (ER-47) before
 /// the rest is set.
-fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[String]) -> std::process::Command {
-    // A line that only probes for a tool is declared light (`crate::light`, decision 418): it does not queue behind a build.
-    let mut argv: Vec<String> = crate::throttle::with_light(heavy, crate::light::is_light_line(text));
-    argv.extend(["bash", "-euo", "pipefail", "-c", text].map(String::from));
-    let mut cmd = paddock_proc::command(&argv[0]);
-    cmd.args(&argv[1..]).current_dir(dir);
+fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>) -> std::process::Command {
+    let mut cmd = paddock_proc::command("bash");
+    cmd.args(["-euo", "pipefail", "-c", text]).current_dir(dir);
     paddock_env::clear_env_from(&mut cmd, &[], |k| env.get(k).map(std::ffi::OsString::from));
     cmd.envs(env);
     // The prompt policy last (ER-47, named: paddock_env::command::no_prompts): no standard input, no toolchain auto-install.
@@ -434,65 +413,58 @@ fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[
 struct Shell<'a> {
     dir: &'a Path,
     env: &'a HashMap<String, String>,
-    heavy: &'a [String],
     max_secs: u64,
     stop: &'a Arc<AtomicBool>,
 }
 
 impl Shell<'_> {
-    /// Runs one line; the exit code (124 for the time limit, 130 cancelled, 126 or 127 not started) and how it ended. `recorded`: where its
-    /// record goes, under which title and as what.
-    fn run_line(&self, text: &str, recorded: Option<(&dyn Records, Title, Work)>, out: &mut dyn Write) -> (i32, String) {
+    /// Runs one line; the exit code (124 for the time limit, 81 when the judge ended it, 130 cancelled, 126 or 127 not started) and how it ended. `recorder`: who
+    /// records it.
+    fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
         let _ = writeln!(out, "::group::{text}");
         let _ = out.flush();
-        let (heavy, limit) = crate::throttle::run_time_only(self.heavy, Duration::from_secs(self.max_secs));
-        let cmd = line_command(text, self.dir, self.env, &heavy);
+        let cmd = line_command(text, self.dir, self.env);
         let start = Instant::now();
-        let (code, how) = match recorded {
-            Some((recorder, title, work)) => {
-                let step = Step {
-                    program: cmd.get_program().to_string_lossy().into_owned(),
-                    command: cmd,
-                    title,
-                    work,
-                    limit: Some(limit),
-                };
-                self.record_line(recorder, step, text)
-            }
-            None => self.plain_line(cmd, limit),
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        let step = Step {
+            limit: Some(Duration::from_secs(self.max_secs)),
+            ..Step::new(cmd, program, title, work)
         };
+        let (code, how) = self.step(recorder, step, text);
         let secs = start.elapsed().as_secs_f64();
         let _ = writeln!(out, "ran: {text} ({how}, {secs:.1} s)");
         let _ = writeln!(out, "::endgroup::");
         (code, how)
     }
 
-    fn plain_line(&self, cmd: std::process::Command, limit: Duration) -> (i32, String) {
-        match run_waited_cancellable(cmd, limit, Sink::Inherit, self.stop) {
-            Ok((Outcome::Exited(s), _)) => ended(s),
-            Ok((_, true)) => cancelled(),
-            Ok((_, false)) => self.over_limit(),
-            Err(e) => (127, format!("not started: {e}")),
-        }
-    }
-
-    fn record_line(&self, recorder: &dyn Records, step: Step, text: &str) -> (i32, String) {
-        let limit = step.limit.unwrap_or(Duration::MAX);
+    fn step(&self, recorder: Option<&dyn Records>, step: Step, text: &str) -> (i32, String) {
         let mut told = false;
         // The flag says that a stop came, not which: the one a CI runner sends. It is handed on once.
         let mut stop = || (self.stop.load(Ordering::SeqCst) && !std::mem::replace(&mut told, true)).then_some(TERM);
-        match recorder.run(step, &[text.to_string()], self.dir, &mut stop) {
+        let plain = |step: Step, stop: Stop<'_>| {
+            #[expect(clippy::disallowed_methods, reason = "a step of a CI job, whose log is its log")]
+            launch::run(step, None, stop)
+        };
+        let ran = match recorder {
+            None => plain(step, &mut stop),
+            Some(recorder) => match recorder.run(step, &[text.to_string()], self.dir, &mut stop) {
+                Err(NotRun::Unrecorded(step, why)) => {
+                    launch::say(&format!("this step is not recorded: {why}"));
+                    plain(*step, &mut stop)
+                }
+                ran => ran,
+            },
+        };
+        match ran {
             Ok(e) => match (e.by, e.status) {
                 (By::Stop(_), _) => cancelled(),
-                (By::Limit, _) => self.over_limit(),
+                (By::Judge(found), _) => (paddock_run::exit::HUNG, format!("hung: {}", found.text(true))),
+                (By::Limit | By::Still, _) => self.over_limit(),
                 (By::Itself, Some(s)) => ended(s),
                 (By::Itself, None) => (1, "its exit status could not be read".into()),
             },
             Err(NotRun::NoStart(code, why)) => (code, format!("not started: {why}")),
-            Err(NotRun::Unrecorded(step, why)) => {
-                paddock_throttle::launch::say(&format!("this step is not recorded: {why}"));
-                self.plain_line(step.command, limit)
-            }
+            Err(NotRun::Unrecorded(_, why)) => (126, format!("not started: {why}")),
         }
     }
 
@@ -520,38 +492,13 @@ mod tests;
 mod line_command_tests {
     use super::*;
 
-    /// Decision 418: a probe line goes through the quick lane; a build line (the control) and a prefix that is not our `throttle` do not.
-    #[test]
-    fn a_probe_line_gets_the_light_flag_and_a_build_line_does_not() {
-        let env: HashMap<String, String> = HashMap::new();
-        let ours: Vec<String> = ["/t/throttle", "run", "pre-push", "--"].map(String::from).to_vec();
-        let argv = |text: &str, heavy: &[String]| -> Vec<String> {
-            let c = line_command(text, Path::new("."), &env, heavy);
-            std::iter::once(c.get_program().to_string_lossy().into_owned())
-                .chain(c.get_args().map(|a| a.to_string_lossy().into_owned()))
-                .collect()
-        };
-        assert_eq!(
-            argv("command -v cargo-about >/dev/null", &ours)[..4],
-            ["/t/throttle", "run", "--light", "pre-push"]
-        );
-        assert!(
-            !argv("cargo build", &ours).iter().any(|a| a == "--light"),
-            "control: a build line queues as before"
-        );
-        assert!(
-            !argv("command -v x", &[]).iter().any(|a| a == "--light"),
-            "no throttle prefix, no flag"
-        );
-    }
-
     #[test]
     fn a_restricting_variable_in_the_map_reaches_the_built_command() {
         let mut env: HashMap<String, String> = HashMap::new();
         env.insert("PATH".into(), "/bin".into());
         env.insert("PADDOCK_DEV_DOWNLOAD".into(), "0".into());
         env.insert("CARGO_NET_OFFLINE".into(), "true".into());
-        let cmd = line_command("echo hi", Path::new("."), &env, &[]);
+        let cmd = line_command("echo hi", Path::new("."), &env);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
@@ -568,7 +515,7 @@ mod line_command_tests {
         // The job's own environment says rustup may install: the policy still pins the ban (a caller opts in on the command).
         let mut env: HashMap<String, String> = HashMap::new();
         env.insert("RUSTUP_AUTO_INSTALL".into(), "1".into());
-        let cmd = line_command("cat; echo done", Path::new("."), &env, &[]);
+        let cmd = line_command("cat; echo done", Path::new("."), &env);
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))

@@ -81,9 +81,8 @@ const RULE: u32 = 79;
 
 /// The workflows (`file.yml`) and jobs (`file.yml:job`) that hold no S3 key. Only ever shrinks: a new entry is a decision of the
 /// user (ER-46), and the test `the_no_secret_list_only_shrinks` pins its content so a growing list shows in a diff.
-pub const NO_SECRET: [&str; 6] = [
+pub const NO_SECRET: [&str; 5] = [
     "app-release.yml",
-    "throttle-release.yml",
     "dyno-release.yml",
     "pitcrew-release.yml",
     "pitwall-release.yml",
@@ -877,7 +876,6 @@ mod tests {
             NO_SECRET,
             [
                 "app-release.yml",
-                "throttle-release.yml",
                 "dyno-release.yml",
                 "pitcrew-release.yml",
                 "pitwall-release.yml",

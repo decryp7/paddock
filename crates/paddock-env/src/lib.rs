@@ -22,6 +22,7 @@
 //! - [`winpath`]: Windows paths without the verbatim `\\?\` prefix, in one place (`plain`, `for_tools`, `real*`, `same`).
 //! - [`home_guard`]: the one "is this folder inside the home folder" check (symlinks resolved), shared by `heavy` and `paddock-dev`.
 //! - [`lifeline`]: the variable that names the test process whose life bounds a helper a tested program leaves running (ER-51).
+//! - [`parse_duration`]: `90s`, `5m`, `2h` or `1h30m` on a command line or in a variable, the one reader of the command-line tools.
 //! - [`file_time`]: `set_modified`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
 //!   open a folder on Windows); behind the test kit's `set_folder_time` and the tool caches' "used now" marks.
 //! - [`not_measured`]: the channel a test that could not look uses to tell its gate (`PADDOCK_NOT_MEASURED_FILE`), so the run never counts as
@@ -29,10 +30,12 @@
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
+//! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
 
 mod app;
+mod append;
 mod atomic;
 pub mod cachedir;
 pub mod cargo_layout;
@@ -40,6 +43,7 @@ pub mod clock;
 pub mod command;
 pub mod dev_override;
 mod dirs;
+mod duration;
 mod error;
 pub mod file_identity;
 pub mod file_time;
@@ -57,15 +61,18 @@ pub mod secret_names;
 pub mod starts;
 pub mod test_fixture;
 pub mod text_busy;
+mod there;
 mod versioned;
 pub mod winpath;
 
 pub use app::AppId;
+pub use append::append_line;
 pub use atomic::{write_atomic, write_atomic_created};
 pub use command::{
     RESTRICTING, Restriction, clear_env, clear_env_from, clear_env_pinned_from, restricting_names,
 };
 pub use dirs::{AppDirs, MapVars, Os, PORTABLE_FLAG, ProcessVars, Source, Vars};
+pub use duration::parse_duration;
 pub use error::{EnvError, Result};
 pub use folder::{
     FolderFacts, Links, Refusal, check_data_folder, check_folder, check_folder_with,
@@ -76,6 +83,7 @@ pub use private::{
     private_fallback_dir_as,
 };
 pub use process_vars::{vars, vars_skipping};
+pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,
     VersionedFile,

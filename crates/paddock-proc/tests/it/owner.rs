@@ -83,35 +83,17 @@ fn a_group_counts_while_its_leader_is_the_process_seen_or_no_process_holds_its_p
 }
 
 #[test]
-fn zombies_the_owner_and_spared_identities_are_never_members_even_with_the_marker() {
-    let u = {
-        let mut u = unit();
-        u.spare(id(8, 3_000));
-        u
-    };
+fn zombies_and_the_owner_are_never_members_even_with_the_marker() {
+    let u = unit();
     let mut zombie = row(7, 2_000);
     zombie.carries = true;
     zombie.zombie = true;
     let mut owner = row(42, 10);
     owner.carries = true;
-    let mut spared = row(8, 3_000);
-    spared.carries = true;
     let mut control = row(9, 3_100);
     control.carries = true;
-    // The positive control: the same marker on an ordinary row does choose it, so the three above were really excluded.
-    assert_eq!(
-        pids(&[zombie, owner, spared, control], &u),
-        [(9, Why::Marker)]
-    );
-}
-
-#[test]
-fn a_spared_identity_is_spared_only_while_its_pid_holds_the_same_start_time() {
-    let mut u = unit();
-    u.spare(id(8, 3_000));
-    let mut reused = row(8, 4_000);
-    reused.carries = true;
-    assert_eq!(pids(&[reused], &u), [(8, Why::Marker)]);
+    // The positive control: the same marker on an ordinary row does choose it, so the two above were really excluded.
+    assert_eq!(pids(&[zombie, owner, control], &u), [(9, Why::Marker)]);
 }
 
 #[test]

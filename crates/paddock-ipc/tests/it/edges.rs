@@ -166,7 +166,7 @@ fn a_companion_of_another_build_is_left_alone_with_replace_never() {
     retrying_with(&client, "not replaced");
     assert!(old.is_running());
     drop(client);
-    old.kill();
+    drop(old.kill());
 }
 
 struct Spawner {

@@ -1,0 +1,53 @@
+== call 1
+Seen {
+    code: 0,
+    stdout: "Compile requests 10\nsccache-stats: host at the end of the job: READING\nsccache-stats: this job's memory at its end (its own cgroup): peak 3000 MB, current 1000 MB, oom_kill 0",
+    github_env: "",
+    github_path: "",
+    calls: "sccache --show-stats token=\nsccache --stop-server token=",
+    tree: [
+        "d cgroup",
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f cgroup/memory.current \"1048576000\\n\"",
+        "f cgroup/memory.events \"oom 0\\noom_kill 0\\n\"",
+        "f cgroup/memory.peak \"3145728000\\n\"",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 2
+Seen {
+    code: 0,
+    stdout: "Compile requests 10\nsccache-stats: host at the end of the job: READING\nsccache-stats: this job's memory at its end (its own cgroup): peak 2 MB, current unknown, oom_kill 1\n::error::1 process(es) of this job were killed for lack of memory (oom_kill in memory.events, peak 2 MB): a failure above with exit 137 or \"Killed\" is this, not a failed test. Next: see what ran at once in this job, or the host's memory.",
+    github_env: "",
+    github_path: "",
+    calls: "sccache --show-stats token=\nsccache --stop-server token=",
+    tree: [
+        "d cgroup",
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f cgroup/memory.events \"oom 1\\noom_kill 1\\n\"",
+        "f cgroup/memory.peak \"2097152\\n\"",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 3
+Seen {
+    code: 0,
+    stdout: "not measured: the job's server did not start (setup-rust set no server address)\nsccache-stats: host at the end of the job: READING\nsccache-stats: not measured: memory.peak, memory.current and memory.events of this job's cgroup are not readable here",
+    github_env: "",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d cgroup",
+        "d home",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}

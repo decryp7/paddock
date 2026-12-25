@@ -29,6 +29,7 @@
 //! A row whose key (its input hash plus the tool version) matches an earlier green run of that row on this machine is not run again:
 //! the table says `reused (green at <time>)` ([`reuse`]; `--no-reuse` or `PADDOCK_NO_REUSE=1` runs everything).
 
+pub mod agent_guard;
 pub mod budget;
 pub mod history;
 pub mod progress;
@@ -60,7 +61,7 @@ pub mod train_split;
 
 use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
-use crate::throttle::ROW_CAP;
+use crate::run_step::ROW_CAP;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
@@ -127,10 +128,9 @@ pub struct PrePushArgs {
     /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
     #[arg(long)]
     pub cancel_ci_run: Option<u64>,
-    /// Who the heavy steps are for: `train` takes the priority lane of `throttle` (before normal waiters; [`crate::priority`]). A push to
-    /// a train, `main` or a release tag takes it without this flag. Pass it for an integrator's `--member-gate` and `--set slow` runs.
-    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
-    pub priority: crate::priority::Priority,
+    /// Has no effect: nothing queues. An older `./dev land` still gives it to the tool of the tree it lands.
+    #[arg(long, hide = true)]
+    pub priority: Option<String>,
     /// Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch).
     #[arg(long)]
     pub no_reuse: bool,
@@ -346,6 +346,10 @@ pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
     }
     let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
+    let agent = std::env::var_os(paddock_run::rules::AGENT_VAR).is_some_and(|v| !v.is_empty());
+    if agent && let Some((exit, line)) = agent_guard::check(&root, &stdin) {
+        return Ok(Report::new(json!({"gates": [], "changed": 0, "agent_guard": "refused"}), line).with_exit(exit));
+    }
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of
     // the push gate, must not start a server on the machine they run on (ER-45).
     let wrapper = crate::local_sccache::Lazy::on_demand(paddock_env::vars().collect());
@@ -564,9 +568,6 @@ fn command_in(
             mine
         },
         stop: Arc::clone(&stop),
-        built_throttle: Default::default(),
-        live_slot: Default::default(),
-        priority: budget::takes_priority_lane(args.priority, &pushes.iter().map(|p| p.remote_ref.as_str()).collect::<Vec<_>>()),
         wrapper,
         watchdog: Arc::new(stall::StallWatchdog::new(
             watchdog_mode,
@@ -576,12 +577,10 @@ fn command_in(
         row_cap: ROW_CAP,
         state: state.clone(),
         // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
-        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
-            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
-            None
-        }),
+        open_log: |log| std::fs::File::create(log),
+        around: crate::run_step::around(&root, &env),
     };
-    let queue_stall = crate::throttle::queue_stall(&env);
+    let queue_stall = crate::run_step::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
     // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
     let req = plan_request(&root, &base, &args.files, &pushed, &change);
@@ -609,11 +608,6 @@ fn command_in(
             "the self-check rows (gates-register, goldens) run with the tree's own tool {t} (decision 766 a)"
         ));
     }
-    facts.priority = if real.priority {
-        crate::priority::Priority::Train
-    } else {
-        crate::priority::Priority::Normal
-    };
     facts.kept_targets = kept_targets;
     // The member gate's tests narrow each workspace to the packages the change reaches, exactly as CI's member run does (one copy).
     facts.test_filters = gates::workspaces(&plan)
@@ -696,7 +690,7 @@ fn command_in(
                 ));
             }
             notes.push(
-                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev, tests tools/throttle), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
+                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
             );
         } else if matches!(shape, push_shape::Shape::Developer) {
             (planned, _) = push_shape::skip_for_developer(planned);
@@ -743,15 +737,8 @@ fn command_in(
     let load = ex.load();
     // Every row starts at once (user decisions 606, 652): the operating system shares the machine, the load is logged.
     let n = crate::fan_out::one_per_item(planned.len());
-    let mut overridden = String::new();
-    if crate::throttle::throttle_override(&env).map(|v| v.trim()) == Some("off") && !env.contains_key(crate::throttle::TEST_THROTTLE_OFF) {
-        overridden =
-            "OVERRIDE SET: PADDOCK_THROTTLE=off is not allowed outside the tests; every compile (clippy, xwin) is not measured\n".into();
-    } else if crate::throttle::throttle_prefix(&env, &|p| ex.has_tool(p)).is_empty() {
-        notes.push("no heavy on PATH: the compiles (clippy, xwin) run through the heavy built from tools/throttle (cached under ~/.paddock-dev/bin); if that build fails they are not measured (ER-24)".into());
-    }
     let head = format!(
-        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for the heavy slot is queue time, reported apart and never run time; it goes on while the queue moves and ends after {} min without progress; {}); logs in {}\n{}",
+        "pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for a build folder that another push uses is reported apart and never run time); logs in {}\n{}",
         base,
         base_why,
         commit_count(&root, &base, pushed.first().map_or("HEAD", String::as_str)),
@@ -760,12 +747,6 @@ fn command_in(
         load.map_or("unknown".to_string(), |l| format!("{l:.1}")),
         ROW_CAP.as_secs() / 60,
         real.watchdog.name(),
-        queue_stall.as_secs() / 60,
-        if real.priority {
-            "priority lane: this push lands on a train, main or a release tag, or `--priority train` was given"
-        } else {
-            "normal lane"
-        },
         real.logs.display(),
         notes.iter().map(|n| format!("pre-push: {n}")).collect::<Vec<_>>().join("\n")
     );
@@ -849,8 +830,6 @@ fn command_in(
     }
     if let Some(table) = row_timings::table(&row_lines) {
         eprint!("pre-push: {table}");
-        // The record beside the gate logs (ER-27): best effort, a failed write never changes a verdict.
-        let _ = std::fs::write(real.logs.join("row-timings.tsv"), row_timings::tsv(&row_lines));
     }
     if let Some(r) = &reuse {
         let gone = r.evict();
@@ -1061,18 +1040,8 @@ impl RemoteJob {
 
     /// Appends the verdicts to the first-week log beside the state folder's other records; a failed write is a warning, never a verdict.
     fn log(&self, state: &Path, entries: &[crate::ci_runs::remote_log::Entry]) {
-        use std::io::Write;
         let path = state.join("remote-rows.tsv");
-        let new = !path.exists();
-        let wrote = std::fs::create_dir_all(state).and_then(|()| {
-            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&path)?;
-            if new {
-                writeln!(f, "{}", crate::ci_runs::remote_log::HEADER)?;
-            }
-            entries
-                .iter()
-                .try_for_each(|e| writeln!(f, "{}", crate::ci_runs::remote_log::line(e)))
-        });
+        let wrote = std::fs::create_dir_all(state).and_then(|()| crate::ci_runs::remote_log::append(&path, entries));
         if let Err(e) = wrote {
             eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());
         }
@@ -1156,14 +1125,12 @@ fn say_growth(root: &Path, env: &dyn Fn(&str) -> Option<String>) {
     }
 }
 
-/// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the
-/// stall limit ([`QUEUE_STALL`](crate::throttle::QUEUE_STALL)) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
+/// One line per run in `queue-times.log` beside the gate logs: how long its steps waited for a build folder and ran.
 fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
-    use std::io::Write;
     let queued: f64 = timings.values().map(|t| t.queued).sum();
     let ran: f64 = timings.values().map(|t| t.ran).sum();
     let line = format!(
-        "{} sha={} base={} heavy_steps={} queued_s={queued:.1} ran_s={ran:.1}\n",
+        "{} sha={} base={} heavy_steps={} queued_s={queued:.1} ran_s={ran:.1}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
@@ -1172,11 +1139,7 @@ fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::c
         timings.len()
     );
     let _ = std::fs::create_dir_all(state);
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.join("queue-times.log"))
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+    let _ = paddock_env::append_line(&state.join("queue-times.log"), line);
 }
 
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.
@@ -1712,20 +1675,14 @@ pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state:
             continue;
         }
         let line = format!(
-            "{} user={} gate={id} reason={reason}\n",
+            "{} user={} gate={id} reason={reason}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             std::env::var("USER").unwrap_or_default()
         );
         let _ = std::fs::create_dir_all(state);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(state.join("overrides.log"))
-        {
-            let _ = std::io::Write::write_all(&mut f, line.as_bytes());
-        }
+        let _ = paddock_env::append_line(&state.join("overrides.log"), line);
         v.excused_by = Some(std::env::var("USER").unwrap_or_else(|_| "a person".into()));
     }
 }
@@ -1834,7 +1791,7 @@ pub fn render(head: &str, rows: &[(String, Row)]) -> Report {
     render_timed(head, rows, &std::collections::BTreeMap::new())
 }
 
-/// [`render`] with the queue and run time of the rows that went through `heavy`: a pass or a failure shows both, apart (ER-27).
+/// [`render`] with the waiting and run time of the rows that went through `run`: a pass or a failure shows both, apart (ER-27).
 pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collections::BTreeMap<String, budget::Timing>) -> Report {
     let both = |id: &str, secs: f64| match timings.get(id) {
         Some(t) => format!("{:.1} s run, {:.1} s queued", t.ran, t.queued),
@@ -2213,7 +2170,6 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         reached: Default::default(),
         goldens: Ok(Vec::new()),
         overlap: Default::default(),
-        priority: Default::default(),
         rule54: Default::default(),
         repo_inputs: crate::repo_inputs::load(root),
     }
@@ -2300,22 +2256,17 @@ fn node_env_problem(windows_throwaway: bool, read: &dyn Fn(&str) -> Option<Strin
 /// One line per decision about a known commit, in the state folder: the shas, the remote, how fresh the ref lookup was and which
 /// evidence decided (ER-27). A failed write is not an error of the push.
 fn log_known(state: &Path, pushed: &[String], remote: Option<&str>, trail: &[String]) {
-    use std::io::Write;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let line = format!(
-        "{now} shas={} remote={} | {}\n",
+        "{now} shas={} remote={} | {}",
         pushed.join(","),
         remote.unwrap_or("-"),
         trail.join(" | ")
     );
     let _ = std::fs::create_dir_all(state);
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.join("known-commits.log"))
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+    let _ = paddock_env::append_line(&state.join("known-commits.log"), line);
 }
 
 #[cfg(test)]

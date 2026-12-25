@@ -5,7 +5,7 @@
 //!
 //! What the step does is say what it saw, so the log shows what happened (ER-27): the 1- and 5-minute load at the start of the job. The
 //! end of the job logs the same load and the job's memory (`ci sccache-stats`). The name stays because workflows that other branches
-//! own call the action; the shell twin is `conformance/ci/build-jobs.sh`, held equal by `tests/it/build_jobs.rs`.
+//! own call the action; its shell twin is deleted (670); `tests/it/build_jobs.rs` holds the rule.
 //!
 //! ```text
 //! dev ci build-jobs [<split>]
@@ -25,11 +25,11 @@ pub struct BuildJobsArgs {
 }
 
 /// What the host looks like right now, for the log at the start and the end of a job (ER-27, ER-33): the 1- and 5-minute load and the
-/// memory available, through throttle's one reader ([`paddock_throttle::gate::SysLoad`]), the same on every OS. A figure the OS does not
+/// memory available, through `run`'s one reader ([`paddock_run::machine::SysLoad`]), the same on every OS. A figure the OS does not
 /// give (the load on Windows) says `not measured`. On Linux the memory is what the OS reports, which inside a container is the outer
 /// machine's (a container sees its host's `/proc/meminfo`); the job's own peak is logged apart by `ci sccache-stats`.
 pub fn host_reading() -> String {
-    use paddock_throttle::gate::{LoadSource, SysLoad};
+    use paddock_run::machine::{LoadSource, SysLoad};
     let src = SysLoad::default();
     let load = src.load().map_or_else(
         || "load not measured: this host did not give a load average".to_string(),
@@ -83,7 +83,7 @@ pub fn mark_job_start(runner_temp: Option<&str>) -> std::io::Result<()> {
 
 /// The command: one line on standard error, nothing written to `$GITHUB_ENV` or standard output.
 pub fn run(_args: &BuildJobsArgs, _out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    // The first step every job passes, on every OS: it also makes the job's start marker (twin: conformance/ci/build-jobs.sh).
+    // The first step every job passes, on every OS: it also makes the job's start marker.
     if let Err(e) = mark_job_start(std::env::var("RUNNER_TEMP").ok().as_deref()) {
         let _ = writeln!(
             err,

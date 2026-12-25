@@ -4,8 +4,7 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-/// The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders (the port of
-/// `conformance/ci/job-isolation.sh`). Values go to standard output, messages to standard error.
+/// The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders. Values go to standard output, messages to standard error.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[command(flatten)]

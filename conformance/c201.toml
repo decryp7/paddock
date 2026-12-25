@@ -9,6 +9,7 @@ areas = [
   "crates/paddock-testkit/tests/",
   "crates/paddock-plugin-host/tests/",
   "crates/paddock-chromium/tests/",
+  "crates/paddock-run/",
 ]
 # The words that mark a hang bound (the one value a test's wait is bounded by).
 hang_guard = ["HANG_GUARD"]

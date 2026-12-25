@@ -17,14 +17,17 @@
   - on main: the hang detector itself, `HangWatch` in `crates/paddock-proc/src/hang.rs`, and `Limits::hang_guarded`, which ends a program
     our code started after 5 quiet minutes (`paddock_proc::STALL`) or 15 minutes of spin;
   - on main with this text: `docs/runs.toml` holds the limits, and its one reader refuses a missing or unknown key;
-  - on main, older owners of the same numbers, which stay in force until the judge replaces them: `DEFAULT_SECS` in
-    `crates/paddock-throttle/src/quiet.rs` (30 minutes for each class of command, decision 411, with `classify`, its own table of what a
-    command is for) and `paddock_proc::SPIN` (15 minutes). Three callers in the developer tools still take the 5 minutes of
-    `Limits::hang_guarded`: `release_isolation/config.rs`, `repo_model/code.rs` and `worktree/procs.rs`. The branch of the judge moves all
-    of them to the settings; no check compares the numbers until then;
-  - not built yet: a step silent for the limit of `docs/runs.toml` is stopped and a busy slow one is not (positive control: a sleeping
-    child); a lock wait whose holder is alive but silent is not stopped by the watch and ends at its bound (package 3d; the judge of the
-    amendment to ADR 0118, steps 11 and 13).
+  - with `run` (branch `feat/run-land`, not on main yet): the judge of a step, `crates/paddock-run/src/launch/judge.rs`. It reads every look
+    the launcher takes for the record and reports silence, a spin, a wait for cargo's lock and a paused program; a look that could not read is `not measured`,
+    never silence. With `mode = "end"` in `docs/runs.toml` silence ends the step, and so does a spin, but not on macOS; a wait for a lock
+    or a pause never does. The one reader of that file refuses the mode while one of its four proofs, `[judge.proof.T4]` to `T7`, is
+    missing or too small;
+  - on main, older owners of the same numbers, which stay in force until the commit that sets `mode = "end"`, and go in or after it: the
+    silence limit of `./dev run` (its value is `step_silence_min` with `run`; `DEFAULT_SECS` is gone), `paddock_proc::SPIN` (15 minutes) and
+    the three callers in the developer tools that take the 5 minutes of `Limits::hang_guarded`: `release_isolation/config.rs`,
+    `repo_model/code.rs` and `worktree/procs.rs`;
+  - not built yet: a lock wait whose holder is alive but silent ends at its own bound (package 3d; the amendment to ADR 0118, steps 11 and
+    13).
 - Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
   of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (no check on main yet).
 - Related: ADR [0031](0031-patience-not-wall-clocks.md) and its amendment
