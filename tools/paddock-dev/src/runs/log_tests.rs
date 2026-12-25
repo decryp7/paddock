@@ -986,6 +986,27 @@ fn a_red_job_carries_whether_the_machine_was_at_fault() {
     );
 }
 
+/// The red job of a long run can stand on the second page of its jobs. When that page has no list, "none is red" would be a guess.
+#[test]
+fn a_run_whose_second_page_of_jobs_is_missing_is_not_called_one_without_a_red_job() {
+    let mut f = red_run();
+    let page = |n| format!("{API}/runs/{RUN}/jobs?limit=50&page={n}");
+    let green: Vec<Value> = (101..=150).map(|id| job(id, &format!("job {id}"), "success", json!([]))).collect();
+    let red = job(
+        1,
+        "crate (linux)",
+        "failure",
+        json!([step("Build", "failure", "10:00:50", "10:02:01")]),
+    );
+    f.json(&page(1), json!({"total_count": 51, "jobs": green}));
+    f.json(&page(2), json!({"total_count": 51, "jobs": [red]}));
+    let of = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap();
+    assert_eq!(of.red.len(), 1, "{of:?}");
+    f.json(&page(2), json!({"total_count": 51}));
+    let why = red_jobs(&mut client(&mut f), RUN, &[], None).unwrap_err();
+    assert!(why.ends_with("never as a whole: page 2 holds no list"), "{why}");
+}
+
 /// Twenty runs are read for one page: the caller has the list of failed jobs already, and gives the same answer without asking again.
 #[test]
 fn a_list_of_failed_jobs_that_is_there_already_is_not_asked_for_again() {

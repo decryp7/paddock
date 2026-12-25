@@ -1258,7 +1258,7 @@ mod tests {
     }
 
     /// The server's list of runs begins at the newest, so one that is made while the pages are read moves the others: page by page the last run
-    /// of one page goes onto the page that was read before.
+    /// of one page goes onto the page that was read before. Most places in the read forgive that, so each one is tried.
     #[test]
     fn a_run_made_while_the_list_is_read_hides_no_other_run() {
         /// `runs` runs, and `more` that are made after so many requests.
@@ -1284,18 +1284,25 @@ mod tests {
             }
         }
         let day = (crate::rfc3339::parse_ms("2026-12-01T00:00:00Z").unwrap() * 1000.0) as i64;
-        let ask = |more| {
+        let ask = |runs, more, after| {
             let mut http = Growing {
-                runs: 600,
+                runs,
                 more,
-                after: 9,
+                after,
                 asked: 0,
             };
-            let runs = Client::new(&mut http, "https://gitea.invalid", "o/r", "t").runs_between(day, day + 86_400_000_000);
-            runs.map(|r| r.iter().map(|r| r.id).collect::<Vec<_>>())
+            let got = Client::new(&mut http, "https://gitea.invalid", "o/r", "t").runs_between(day, day + 86_400_000_000);
+            (got.map(|r| r.iter().map(|r| r.id).collect::<Vec<_>>()), http.asked)
         };
-        assert_eq!(ask(0).unwrap(), (1..=600).collect::<Vec<_>>());
-        assert_eq!(ask(1).unwrap(), (1..=601).collect::<Vec<_>>());
-        assert!(ask(100).unwrap_err().contains("kept growing"));
+        for runs in [99_u64, 100, 101, 150, 399, 400, 401, 450, 600, 700] {
+            let (all, quiet) = ask(runs, 0, 0);
+            assert_eq!(all.unwrap(), (1..=runs).collect::<Vec<_>>());
+            for after in 0..quiet {
+                let got = ask(runs, 1, after).0.unwrap();
+                let lost: Vec<u64> = (1..=runs).filter(|id| !got.contains(id)).collect();
+                assert!(lost.is_empty(), "{runs} runs, one is made after request {after}: lost {lost:?}");
+            }
+        }
+        assert!(ask(600, 100, 9).0.unwrap_err().contains("kept growing"));
     }
 }

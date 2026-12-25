@@ -597,6 +597,25 @@ fn whether_a_run_was_complete_is_asked_only_of_the_one_that_could_settle_another
     assert_eq!(complete, [not.clone(), Err("HTTP 502".into()), not]);
 }
 
+/// The first 50 jobs of a run can't say that all of them ended.
+#[test]
+fn whether_a_run_was_complete_is_not_known_when_a_part_of_its_jobs_is_missing() {
+    let w = world();
+    let mut some = run(9005, "feat/leap", 3, "failure");
+    some["path"] = json!("run-test.yml@refs/heads/feat/leap");
+    w.runs(&[run(9006, "feat/leap", 2, "success"), some]);
+    let page = |n| format!("{API}/runs/9006/jobs?limit=50&page={n}");
+    let jobs: Vec<Value> = (1..=50)
+        .map(|id| json!({"id": id, "name": format!("job {id}"), "status": "completed", "conclusion": "success"}))
+        .collect();
+    w.server.change(|f| {
+        f.json(&page(1), json!({"total_count": 60, "jobs": jobs}));
+        f.json(&page(2), json!({"total_count": 60}));
+    });
+    let why = w.facts().runs.unwrap().remove(0).complete.unwrap_err();
+    assert!(why.as_str().ends_with("never as a whole: page 2 holds no list"), "{why}");
+}
+
 /// "No fault of the machines" is said only of a log that is there as a whole, and only when the machines could be asked for.
 #[test]
 fn a_cause_is_ruled_out_only_by_a_whole_log() {
