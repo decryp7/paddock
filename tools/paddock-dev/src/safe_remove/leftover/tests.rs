@@ -888,33 +888,36 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
         let out = paddock_proc::command(program).args(args).output().unwrap();
         assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     };
-    /// Also when an assertion fails: the test's own folder has to go.
-    struct Unlock(PathBuf);
-    impl Drop for Unlock {
-        fn drop(&mut self) {
-            let all = "chmod -R u+rwX \"$0\"; if [ \"$(uname)\" = Darwin ]; then chflags -R nouchg \"$0\"; chmod -RN \"$0\"; fi";
-            let done = paddock_proc::command("/bin/sh").args(["-c", all]).arg(&self.0).output();
-            assert!(done.is_ok_and(|o| o.status.success()) || std::thread::panicking());
-        }
-    }
     let w = world("w");
-    let _unlock = Unlock(w.root.clone());
+    let _unlock = super::super::rest::Unlock(w.root.clone());
     let t = w.at(TESTS).join(".tmpX");
-    for f in ["big/20/ro/in", "free/a", "flag/g"] {
+    for f in ["big/20/ro/in", "free/a", "flag/g", "both/in"] {
         put(&t.join(f), "x");
     }
+    // A file outside that shares its content and its rights with one that stays.
+    let outside = w.root.join("outside");
+    put(&outside, "x");
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // conformance: not-a-program — a data file the test links to see whose rights the command changes, never run
+    std::fs::hard_link(&outside, t.join("big/20/ro/shared")).unwrap();
     // A big leftover, with what cannot be deleted in its middle.
     for i in 0..2000 {
         put(&t.join(format!("big/{}/{}", i / 50, i % 50)), "x");
     }
     w.age();
-    let mut stay = vec![".tmpX/big/20/ro/in"];
+    let mut stay = vec![".tmpX/big/20/ro/in", ".tmpX/big/20/ro/shared", ".tmpX/both/in"];
     if cfg!(target_os = "macos") {
         run("/bin/chmod", &["+a", "everyone deny delete", t.join("big/20/25").to_str().unwrap()]);
         run("/usr/bin/chflags", &["uchg", t.join("flag/g").to_str().unwrap()]);
         stay.extend([".tmpX/big/20/25", ".tmpX/flag/g"]);
     }
-    std::fs::set_permissions(t.join("big/20/ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    for f in ["big/20/ro", "both"] {
+        std::fs::set_permissions(t.join(f), std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    if cfg!(target_os = "macos") {
+        // Read-only and flagged: its rights cannot be changed before the flag is off.
+        run("/usr/bin/chflags", &["uchg", t.join("both").to_str().unwrap()]);
+    }
 
     let look = Look {
         now: crate::worktree::note::now_secs() + 8 * 86_400,
@@ -962,6 +965,7 @@ fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_del
     let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
     assert!(w.moved().is_empty(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
     assert!(w.root.join("tt").exists());
+    assert_eq!(outside.metadata().unwrap().permissions().mode() & 0o777, 0o444, "{command}");
 }
 
 /// While the parts are moved all of cargo's locks are held, in every profile folder: also the ones that were missing, in a folder below

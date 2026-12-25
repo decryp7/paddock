@@ -157,16 +157,37 @@ impl Left {
     }
 }
 
-/// The command that takes everything off that forbids a delete to the files' owner, and deletes `away`.
+/// The command that takes off what forbids a delete to the files' owner, and deletes `away`.
 #[cfg(unix)]
 fn by_hand(away: &Path) -> String {
     let at = crate::ci_tool::quote(&away.display().to_string());
-    let marks = if cfg!(target_os = "macos") {
-        format!("chflags -R nouchg {at}; chmod -RN {at}; ")
+    format!("{}; rm -rf {at}", unlock(&at))
+}
+
+/// The part before the delete. `find` opens each folder before it goes into it: first the flag, which forbids to change the rights. Of files it
+/// changes no rights, because a delete doesn't ask for them and a hard link shares them with a file outside.
+#[cfg(unix)]
+fn unlock(at: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!(
+            r"find {at} -type d -exec chflags nouchg {{}} \; -exec chmod -N {{}} \; -exec chmod u+rwx {{}} \; ; chflags -R nouchg {at}; chmod -RN {at}"
+        )
     } else {
-        String::new()
-    };
-    format!("chmod -R u+rwX {at}; {marks}rm -rf {at}")
+        format!(r"find {at} -type d -exec chmod u+rwx {{}} \;")
+    }
+}
+
+/// A test's folder that can be deleted at the end, also when the test fails before the printed command ran.
+#[cfg(all(test, unix))]
+pub(super) struct Unlock(pub(super) PathBuf);
+
+#[cfg(all(test, unix))]
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        let command = unlock(&crate::ci_tool::quote(&self.0.display().to_string()));
+        let done = paddock_proc::command("/bin/sh").args(["-c", &command]).output();
+        assert!(done.is_ok_and(|o| o.status.success()) || std::thread::panicking());
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -204,6 +225,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let away = away(d.path());
         std::fs::create_dir(away.parts().join("empty")).unwrap();
+        let _unlock = Unlock(d.path().to_path_buf());
+        // A file with a flag in a folder that nobody may open: the flag is reached only after the rights are back.
+        if cfg!(target_os = "macos") {
+            let set = paddock_proc::command("/usr/bin/chflags")
+                .arg("uchg")
+                .arg(away.parts().join("a/x"))
+                .status();
+            assert!(set.unwrap().success());
+        }
         let _shut = ["empty", "a"].map(|f| paddock_testkit::shut_folder(&away.parts().join(f), 0o000));
         let why = away.go_on(&away.parts(), "").unwrap_err();
         assert!(
