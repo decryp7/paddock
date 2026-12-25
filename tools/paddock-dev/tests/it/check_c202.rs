@@ -2,9 +2,11 @@
 //! this working tree. Rust only: no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::check::{LIVE_STALL, repo_root};
+use paddock_approvals::Stage;
 use paddock_dev::check::c202::{CONVERSIONS, Form, HELPERS, scan};
+use paddock_dev::check::finding::{Finding, Severity};
 use paddock_dev::check::tree::Tree;
-use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
+use paddock_dev::check::{RunOptions, RunResult, registry, run_checks_at, run_checks_in_at};
 use std::path::Path;
 
 const HEAD: &str = "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\n";
@@ -23,16 +25,20 @@ fn options(root: &Path, app: &str) -> RunOptions {
     }
 }
 
-/// The findings of a tree that holds these files, as (file, line, message).
+/// The findings of a tree that holds these files where a change lands, as (file, line, message).
 fn found(files: &[(&str, &str)]) -> Vec<(String, usize, String)> {
+    let findings = report(files, Stage::Landing).findings;
+    findings.into_iter().map(|f| (f.file, f.line, f.message)).collect()
+}
+
+fn report(files: &[(&str, &str)], stage: Stage) -> RunResult {
     let d = tempfile::tempdir().unwrap();
     for (rel, text) in files {
         let to = d.path().join(rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::write(to, text).unwrap();
     }
-    let r = run_checks(&options(d.path(), "fixture"), &registry()).unwrap();
-    r.findings.into_iter().map(|f| (f.file, f.line, f.message)).collect()
+    run_checks_at(&options(d.path(), "fixture"), &registry(), stage).unwrap()
 }
 
 fn sites(body: &str) -> Vec<(usize, Form, Option<String>)> {
@@ -111,32 +117,92 @@ fn a_reason_beside_the_place_excuses_that_place_and_no_other() {
     assert!(left.len() == 1 && left[0].1 == 3 && left[0].2.contains("excuses no"), "{left:?}");
 }
 
+/// The findings that fail the run and those that only warn.
+fn weighed(files: &[(&str, &str)], stage: Stage) -> (Vec<String>, Vec<String>) {
+    let (red, warned): (Vec<_>, Vec<_>) = report(files, stage)
+        .findings
+        .into_iter()
+        .partition(|f| f.severity == Severity::Error);
+    let names = |of: Vec<Finding>| of.into_iter().map(|f| format!("{}:{} {}", f.file, f.line, f.message)).collect();
+    (names(red), names(warned))
+}
+
+const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::MemberGate, Stage::Landing];
+
+/// One finding with the number of its places: red where a change lands, a warning on a branch.
 #[test]
-fn every_root_of_a_crate_denies_the_lint_and_no_other_file_has_to() {
-    let bad = "fn f() {}\n";
-    let got = found(&[
-        ("crates/a/src/lib.rs", bad),
-        ("crates/a/src/main.rs", bad),
-        ("crates/a/src/bin/tool.rs", bad),
+fn a_crate_that_does_not_deny_the_lint_cannot_land() {
+    let bad = "fn f() {\n    look().ok();\n    let Ok(a) = look() else { return };\n    // conformance: dropped-error — nobody waits any more\n    tell().ok();\n}\n";
+    for files in [
+        vec![("crates/a/src/lib.rs", bad)],
+        // Named and not denied: the lint is off.
+        vec![
+            ("crates/a/src/lib.rs", "#![allow(clippy::let_underscore_must_use)]\n"),
+            ("crates/a/src/x.rs", bad),
+            ("crates/a/src/main.rs", bad),
+        ],
+    ] {
+        for stage in STAGES {
+            let (red, warned) = weighed(&files, stage);
+            let (one, none) = if stage == Stage::Landing { (red, warned) } else { (warned, red) };
+            assert!(none.is_empty(), "{stage:?}: {none:?}");
+            assert!(
+                one.len() == 1 && one[0].contains("a is not held yet") && one[0].contains(" place(s)"),
+                "{stage:?}: {one:?}"
+            );
+        }
+    }
+    let (red, _) = weighed(&[("crates/a/src/lib.rs", bad)], Stage::Landing);
+    assert!(red[0].contains("2 place(s)"), "the excused one is not counted: {red:?}");
+}
+
+/// Every root has to say it: a library, a program and each program in `bin`. An empty one has nothing that the lint could look at.
+#[test]
+fn a_crate_is_held_when_every_root_of_it_denies_the_lint() {
+    let (good, bad) = (format!("{HEAD}fn f() {{}}\n"), "fn f() {}\n");
+    let roots = ["crates/a/src/lib.rs", "crates/a/src/main.rs", "crates/a/src/bin/tool.rs"];
+    for lacking in roots {
+        let files: Vec<(&str, &str)> = roots.map(|r| (r, if r == lacking { bad } else { &good })).into();
+        let got = found(&files);
+        assert!(got.len() == 1 && got[0].0 == lacking, "{got:?}");
+    }
+    let mut files: Vec<(&str, &str)> = roots.map(|r| (r, good.as_str())).into();
+    files.extend([
         ("crates/a/src/bin/tool/part.rs", bad),
         ("crates/a/src/other.rs", bad),
-        ("crates/b/src/lib.rs", &format!("{HEAD}{bad}")),
-        // Nothing in it that the lint could look at.
-        ("crates/d/src/lib.rs", "//! Empty.\n"),
-        // Named and not denied: the lint is off.
-        ("crates/c/src/lib.rs", "#![allow(clippy::let_underscore_must_use)]\nfn f() {}\n"),
+        ("crates/b/src/lib.rs", "//! Empty.\n"),
     ]);
-    let mut files: Vec<&str> = got.iter().map(|f| f.0.as_str()).collect();
-    files.sort_unstable();
-    assert_eq!(
-        files,
-        [
-            "crates/a/src/bin/tool.rs",
-            "crates/a/src/lib.rs",
-            "crates/a/src/main.rs",
-            "crates/c/src/lib.rs"
-        ]
-    );
+    assert_eq!(found(&files), []);
+}
+
+#[test]
+fn a_dropped_error_in_a_crate_that_denies_the_lint_is_red_everywhere() {
+    for stage in STAGES {
+        let (red, warned) = weighed(
+            &[
+                ("crates/a/src/lib.rs", HEAD),
+                ("crates/a/src/x.rs", "fn f() {\n    look().ok();\n}\n"),
+            ],
+            stage,
+        );
+        assert!(
+            warned.is_empty() && red.len() == 1 && red[0].starts_with("crates/a/src/x.rs:2 "),
+            "{stage:?}: {red:?} {warned:?}"
+        );
+    }
+}
+
+/// Whether such a crate is held is not known, and that is never "held".
+#[test]
+fn a_crate_whose_root_cannot_be_read_is_red_everywhere() {
+    for stage in STAGES {
+        let (red, warned) = weighed(&[("crates/a/src/lib.rs", "fn f( {\n"), ("crates/a/src/x.rs", "fn f() {}\n")], stage);
+        assert!(warned.is_empty() && red.len() == 2, "{stage:?}: {red:?} {warned:?}");
+        assert!(
+            red.iter().any(|m| m.contains("not looked at")) && red.iter().any(|m| m.contains("is not known")),
+            "{red:?}"
+        );
+    }
 }
 
 #[test]
@@ -200,15 +266,16 @@ fn every_named_helper_is_there() {
     }
 }
 
-/// The shared crates of this working tree hold no finding.
+/// No crate of this working tree that denies the lint drops an error. Those that do not deny it yet are warnings here and red where a change
+/// lands (the conformance job of its full run).
 #[test]
-fn live_c202_the_real_tree_has_no_finding() {
+fn live_c202_the_held_crates_have_no_finding() {
     let root = repo_root();
     let r = paddock_testkit::guarded("C202 over the live tree", LIVE_STALL, {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
-            run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
+            run_checks_in_at(&tree, &options(&root, "paddock"), &registry(), Stage::BranchPush).unwrap()
         }
     });
     let record = &r.runs.iter().find(|x| x.record.check == "C202").expect("a run record").record;

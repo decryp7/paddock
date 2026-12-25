@@ -20,30 +20,28 @@
 //! `match r { Err(_) => .. }`, `.map_err(|_| ..)`, `.unwrap_or_default()`, `.is_ok()`, `.flatten()` over results, `drop(r)` and `let _r = r`;
 //! the `let` forms in a macro's arguments. A file that does not parse or can't be read is a finding: it was not looked at.
 //!
+//! It blocks, crate by crate. A crate is held when every root of it denies the lint: then each dropped error in it is an error. A crate that is
+//! not held is one finding with the number of its places, and an error wherever a change lands; so a new crate can't forget the line. Only
+//! on a branch is it a warning, while the crates are repaired (rule 118: the check lands with zero findings).
+//!
 //! One in, one out: it takes the place of the planned C93 and its register `crates/wiring.toml`, which nothing read. Rust host only.
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
 use super::record::Precondition;
-use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
+use super::{Check, CheckOutput, CheckScope, Control, Ctx};
+use paddock_approvals::Stage;
 use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use syn::visit::Visit;
 
 /// No numbered rule of docs/rules.md holds this: it is a principle of the playbook.
 const RULE: u32 = 0;
 
-/// Report-only while the shared crates are repaired on the branch that brings the check; it lands as a gate with zero findings.
-const MODE: Mode = Mode::ReportOnly;
-
-/// A finding with the weight of [`MODE`].
 fn finding(file: &str, line: usize, message: impl Into<String>, fix: &str) -> Finding {
-    match MODE {
-        Mode::Gate => Finding::error("C202", RULE, file, line, message, fix),
-        Mode::ReportOnly => Finding::warn("C202", RULE, file, line, message, fix),
-    }
+    Finding::error("C202", RULE, file, line, message, fix)
 }
 
 /// The tag of the comment that gives a reason.
@@ -94,7 +92,7 @@ const FIX: &str = "Pass the error on, or answer with something that can say \"no
 const FIX_REASON: &str = "Write after the dash why the failure does not matter at this place, not that it is ignored.";
 const FIX_UNUSED: &str =
     "Remove the comment, or put it on the line above the place it is for: left alone it would excuse the next one written under it.";
-const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at.";
+const FIX_ROOT: &str = "Write `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` at the head of the file: Clippy then refuses `let _ =` on a result that nobody looked at, and this check names every other place of the crate.";
 
 /// Which form threw the error away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -289,6 +287,13 @@ impl<'ast> Visit<'ast> for Walk {
     }
 }
 
+/// One file that was read, with what [`scan_file`] found in it.
+struct File {
+    rel: String,
+    text: std::rc::Rc<String>,
+    scanned: Scanned,
+}
+
 /// What one file holds.
 struct Scanned {
     sites: Vec<Site>,
@@ -366,6 +371,40 @@ fn root(rel: &str) -> bool {
     below == "lib.rs" || below == "main.rs" || below.strip_prefix("bin/").is_some_and(|b| !b.contains('/'))
 }
 
+/// The crate a file of `crates/` belongs to.
+fn crate_of(rel: &str) -> &str {
+    rel.split('/').nth(1).unwrap_or(rel)
+}
+
+/// Whether a crate says that it drops no error: every root of it denies [`LINT`].
+enum Held<'a> {
+    Yes,
+    /// This root doesn't say it.
+    NotYet(&'a str),
+    /// No root was read.
+    NotKnown,
+}
+
+fn held<'a>(files: &[&'a File]) -> Held<'a> {
+    let mut roots = files.iter().filter(|f| root(&f.rel)).peekable();
+    if roots.peek().is_none() {
+        return Held::NotKnown;
+    }
+    roots.find(|f| !f.scanned.denies).map_or(Held::Yes, |f| Held::NotYet(&f.rel))
+}
+
+/// The one finding of a crate that is not held yet. A warning while the crates are repaired on the branch that brings the check; an error
+/// wherever a change lands ([`Stage::Landing`]: main, and the full run of `./dev land`, which runs on the branch's own ref).
+fn not_held_yet(root: &str, name: &str, places: usize, stage: Stage) -> Finding {
+    let message = format!(
+        "{name} is not held yet: this root lets `let _ =` throw an error away without a word, and {places} place(s) of the crate drop one in another form"
+    );
+    match stage {
+        Stage::Landing => finding(root, 1, message, FIX_ROOT),
+        Stage::BranchPush | Stage::MemberGate => Finding::warn("C202", RULE, root, 1, message, FIX_ROOT),
+    }
+}
+
 /// Where the module `name` that `rel` declares lies, without the end `.rs` or `/`.
 fn module_at(rel: &str, name: &str) -> String {
     let (dir, file) = rel.rsplit_once('/').unwrap_or(("", rel));
@@ -393,10 +432,6 @@ impl Check for C202 {
 
     fn scope(&self) -> CheckScope {
         CheckScope::Root
-    }
-
-    fn mode(&self) -> Mode {
-        MODE
     }
 
     fn origin(&self) -> super::Origin {
@@ -440,7 +475,11 @@ impl Check for C202 {
             match scan_file(&text) {
                 Ok(scanned) => {
                     helpers.extend(scanned.test_modules.iter().map(|name| module_at(f, name)));
-                    files.push((f.clone(), text, scanned));
+                    files.push(File {
+                        rel: f.clone(),
+                        text,
+                        scanned,
+                    });
                 }
                 Err(why) => findings.push(not_read(f, why.span().start().line, why.to_string())),
             }
@@ -448,13 +487,25 @@ impl Check for C202 {
         let helper = |f: &str| {
             f.strip_suffix(".rs").is_some_and(|own| helpers.contains(own)) || f.match_indices('/').any(|(at, _)| helpers.contains(&f[..at]))
         };
+        let mut crates: BTreeMap<&str, Vec<&File>> = BTreeMap::new();
         let mut probes = 0;
-        for (f, text, scanned) in files.iter().filter(|(f, ..)| !helper(f)) {
+        for file in files.iter().filter(|f| !helper(&f.rel)) {
             probes += 1;
-            findings.extend(judge(f, text, &scanned.sites));
-            if root(f) && !scanned.denies {
-                let message = "the root of this crate lets `let _ =` throw an error away without a word";
-                findings.push(finding(f, 1, message, FIX_ROOT));
+            crates.entry(crate_of(&file.rel)).or_default().push(file);
+        }
+        for (name, files) in crates {
+            let found = files.iter().flat_map(|f| judge(&f.rel, &f.text, &f.scanned.sites));
+            match held(&files) {
+                Held::Yes => findings.extend(found),
+                Held::NotYet(at) => {
+                    let places = found.filter(|f| f.inline_waiver.is_none()).count();
+                    findings.push(not_held_yet(at, name, places, ctx.stage()));
+                }
+                Held::NotKnown => {
+                    let message = "whether this crate is held is not known: none of its roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`) could be read";
+                    findings.push(finding(&files[0].rel, 1, message, "Repair or add the root of the crate."));
+                    findings.extend(found);
+                }
             }
         }
         CheckOutput {
