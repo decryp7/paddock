@@ -7,6 +7,7 @@ use super::note::{Note, now_secs};
 use super::ops::{self, Agent, Caller};
 use crate::git::GitError;
 use crate::kept_folders::lanes;
+use crate::safe_remove::step;
 use paddock_proc::{Claim, InstanceLock};
 use std::path::{Path, PathBuf};
 
@@ -110,6 +111,7 @@ pub fn hold(path: &Path) -> Result<Option<InstanceLock>, String> {
 /// folder, the second for a locked one, whose lock stays. Git refuses a worktree with submodules, and so does the system another disk.
 pub(crate) fn rename(repo: &Repo, from: &Path, to: &Path) -> Result<(), String> {
     let path = |p: &Path| key(p);
+    step("git moves it");
     let done = repo.git().text(&["worktree", "move", "--force", "--force", &path(from), &path(to)]);
     let Err(e) = done else { return Ok(()) };
     let why = format!("git would not move it: {}", e.stderr.trim());
@@ -142,6 +144,7 @@ fn is_ours(reason: &str, slot: &Path) -> bool {
 pub(crate) fn let_go(repo: &Repo, path: &Path, slot: &Path, head: &str) {
     let reason = &format!("set aside: {} brings it back", way_back(slot));
     let detached = git_at(path).text(&["update-ref", "--no-deref", "HEAD", head, head]);
+    step("detached");
     for done in [detached.map(|_| ()), lock_anew(repo, path, reason)] {
         if let Err(e) = done {
             eprintln!("::warning::{} is set aside, but git said: {}", path.display(), e.stderr.trim());
@@ -153,7 +156,10 @@ fn lock_anew(repo: &Repo, path: &Path, reason: &str) -> Result<(), GitError> {
     let k = key(path);
     // Refused when it is not locked, which is fine.
     let _ = repo.git().text(&["worktree", "unlock", &k]);
-    repo.git().text(&["worktree", "lock", "--reason", reason, &k]).map(|_| ())
+    step("unlocked");
+    repo.git().text(&["worktree", "lock", "--reason", reason, &k])?;
+    step("locked");
+    Ok(())
 }
 
 /// Gives the worktree at `path`, which came back, a lock of today and its `branch` at `head`. A branch that is gone is made again; one
@@ -211,7 +217,9 @@ fn branch_back(repo: &Repo, path: &Path, branch: &str, head: &str) -> Result<(),
     } else if at.trim() != head {
         return Err(without(format!("it moved on to {}", at.trim())));
     }
-    git_at(path).text(&["symbolic-ref", "HEAD", &full]).map(|_| ()).map_err(said)
+    git_at(path).text(&["symbolic-ref", "HEAD", &full]).map_err(said)?;
+    step("on its branch");
+    Ok(())
 }
 
 /// Git's entry of the worktree that was set aside in `slot`, wherever the worktree stands now: it lies there, or its lock names it.
@@ -260,6 +268,7 @@ pub(crate) fn forget(repo: &Repo, slot: &Path, at: &Path, head: &str) -> Result<
         return Err(format!("somebody locked it: {}", entry.locked.unwrap_or_default()));
     }
     let _ = repo.git().text(&["worktree", "unlock", &entry.path]);
+    step("git ends it");
     // conformance: scoped-cleanup — git's entry of one worktree this tool set aside, whose folder has another name by now.
     match repo.git().text(&["worktree", "remove", &entry.path]) {
         Ok(_) => Ok(()),

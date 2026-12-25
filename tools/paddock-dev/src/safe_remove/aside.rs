@@ -12,7 +12,7 @@
 
 use super::made_again::made_again;
 use super::rules::NoAge;
-use super::{Did, Reason, Rest, Seen, in_use, rules};
+use super::{Did, Reason, Rest, Seen, in_use, rules, step};
 use crate::release_isolation::identity::object_of;
 use crate::worktree::expiry::says_absent;
 use crate::worktree::git::Repo;
@@ -278,13 +278,16 @@ impl Home {
             return Err("its path is no valid text, so the note of where it stood cannot be written; rename it".into());
         }
         let id = self.slot(path)?;
+        step("slot");
         let dir = self.dir.join(&id);
         let to = dir.join(name);
         let rename = |from: &Path, to: &Path| match repo {
             Some(repo) => pool::rename(repo, from, to),
             None => std::fs::rename(from, to).map_err(|e| format!("it could not be renamed ({e})")),
         };
-        let done = write_note(&dir, note).and_then(|()| rename(path, &to)).and_then(|()| {
+        let noted = write_note(&dir, note).inspect(|()| step("noted"));
+        let done = noted.and_then(|()| rename(path, &to)).and_then(|()| {
+            step("renamed");
             if object_of(&to).is_ok_and(|now| now == looked) {
                 return Ok(());
             }
@@ -316,6 +319,7 @@ fn write_note(dir: &Path, note: &Note) -> Result<(), Reason> {
 fn tidy(dir: &Path) {
     let gone = std::fs::remove_file(dir.join(NOTE))
         .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        .inspect(|()| step("note gone"))
         .and_then(|()| std::fs::remove_dir(dir));
     if let Err(e) = gone {
         eprintln!(
@@ -335,6 +339,7 @@ pub(super) fn delete_now(item: &Item) -> Result<Did, Reason> {
         weigh(item);
         return Ok(Did::SetAside(item.id.clone()));
     }
+    step("going");
     delete(&Item::read(&item.home, &item.id))
 }
 
@@ -354,9 +359,11 @@ fn delete(item: &Item) -> Result<Did, Reason> {
             Err(e) => format!("{why}; it is called {} now ({e})", going.display()),
         });
     }
+    step("forgotten");
     if let Err(why) = super::delete_in_place(&going) {
         return Ok(Did::Partly(Rest { at: going, why }));
     }
+    step("deleted");
     tidy(&item.dir());
     Ok(Did::Deleted)
 }
@@ -513,6 +520,7 @@ pub fn finish(item: &Item, seen: &Seen<'_>, apply: bool) -> Finished {
                 .map_err(|e| format!("it could not be renamed, so something may use it ({e})"))?,
             _ => {}
         }
+        step("going");
         Ok(Item::read(&item.home, &item.id))
     });
     match going {
@@ -609,10 +617,12 @@ pub fn back(item: &Item, to: Option<&Path>) -> Result<Back, Reason> {
     match (&repo, &at) {
         (None, Some(at)) => {
             std::fs::rename(at, &path).map_err(|e| format!("it could not be renamed to {} ({e})", path.display()))?;
+            step("back");
         }
         (Some(repo), at) => {
             if let Some(at) = at {
                 pool::rename(repo, at, &path)?;
+                step("back");
             }
             match pool::take_up(repo, &path, &note.branch, &note.head) {
                 Ok(()) if note.branch.is_empty() => {}
@@ -624,6 +634,7 @@ pub fn back(item: &Item, to: Option<&Path>) -> Result<Back, Reason> {
     }
     // It counts as used now, so the next clean leaves it alone.
     crate::disk::record::touch(&path);
+    step("touched");
     if path.is_dir()
         && let Err(e) = paddock_env::file_time::set_modified(&path, std::time::SystemTime::now())
     {
