@@ -166,9 +166,12 @@ fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
     let run = step.var("GITHUB_RUN_ID").unwrap_or("local").to_string();
     let cache = temp.join(format!("npm-cache-tag-{run}"));
     let home_dir = step.var("HOME").or_else(|| step.var("USERPROFILE")).map(PathBuf::from);
-    if cache.exists()
-        && let Err(e) = safe_remove::remove_under(&temp, &cache, home_dir.as_deref())
-    {
+    let cleared = match there(std::fs::symlink_metadata(&cache)) {
+        There::Yes(_) => safe_remove::remove_under(&temp, &cache, home_dir.as_deref()).map_err(|e| e.to_string()),
+        There::No => Ok(false),
+        There::NotKnown(why) => Err(why.to_string()),
+    };
+    if let Err(e) = cleared {
         return step.fail(
             format!("cannot clear {}: {e}.", cache.display()),
             "remove that folder by hand, then re-run the job.",
@@ -322,6 +325,22 @@ mod tests {
         std::fs::write(d.path().join("ws/ui/.angular/cache/stale"), "").unwrap();
         let env = env_in(d.path(), "macOS");
         (d, env)
+    }
+
+    /// A link whose target is gone is there all the same: `exists()` said no, and it stayed in the way of the new folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_run_clears_an_old_cache_whatever_it_is() {
+        let (d, mut env) = setup();
+        env.insert("GITHUB_REF".into(), "refs/tags/debrief-v1.0.0".into());
+        env.insert("RUNNER_TEMP".into(), d.path().join("tmp").display().to_string());
+        env.insert("GITHUB_RUN_ID".into(), "77".into());
+        std::fs::create_dir_all(d.path().join("tmp")).unwrap();
+        let cache = d.path().join("tmp/npm-cache-tag-77");
+        std::os::unix::fs::symlink("not-there", &cache).unwrap();
+        let (code, out) = go(&env, false, "", &RecordingLinks::default());
+        assert_eq!(code, 0, "{out}");
+        assert!(cache.symlink_metadata().unwrap().is_dir());
     }
 
     #[test]

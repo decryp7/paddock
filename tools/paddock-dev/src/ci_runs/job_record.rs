@@ -786,7 +786,7 @@ mod tests {
         assert!(many.ends_with("not measured: 7 more things that are not recorded\n"), "{many}");
         // No record is nothing to say; one that cannot be read (here a file stands in the folder's place) is.
         let folder = dir.path().join(trace.as_str());
-        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::rename(&folder, dir.path().join("away")).unwrap();
         assert_eq!(steps_for_the_log(dir.path(), &get), "");
         std::fs::write(&folder, "").unwrap();
         let said = steps_for_the_log(dir.path(), &get);
