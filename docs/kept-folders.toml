@@ -103,7 +103,7 @@ sites = ["tools/paddock-dev/src/prerequisites/mod.rs"]
 
 [[entry]]
 id = "test-tmp"
-path = "<dev-targets>/tt/<8 hex digits of the worktree key>"
+path = "<dev-targets>/tt/<8 hex digits of the worktree key>; <dev-targets>/tt/removing-<pid>-<time>, where ./dev disk clean moves a node_modules or test folder before it deletes it"
 shared_by = "one worktree: the test and build runs it starts through `./dev throttle` and the push gates (a throw-away push worktree uses the invoking worktree's folder)"
 key = "the worktree: the 8 hex digits of kept_folders::worktree_key (a hash of its resolved path), short on purpose (a socket path in $TMPDIR is capped at 104 bytes on macOS; a folder over kept_folders::TEST_TMP_MAX_LEN is refused); the owner record's link names the worktree"
 lock = "none needed: tests make their own uniquely named temp folders inside it (tempfile), and one worktree's runs share only what they themselves create"

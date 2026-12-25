@@ -121,6 +121,7 @@ impl Tally<'_> {
                 return bytes;
             }
             Err(Stays::Young) => self.young += 1,
+            Err(Stays::Empty) => {}
             // A folder without a record that is no build folder is simply somebody's.
             Err(Stays::NotOurs(_)) if !recorded => {}
             Err(Stays::NotOurs(why) | Stays::Kept(why)) => self.keep(path, &why),

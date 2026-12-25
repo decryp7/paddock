@@ -115,8 +115,11 @@ is it ours, is it old, does a process, a build, a lock, an agent's claim or a la
 An answer that cannot be had keeps the folder. In `tt` only a repository that leads outside (a server, a path, a worktree) keeps it, so files
 without a repository and a repository that never got a remote go 7 days after the last write: keep nothing there that you need.
 
-**A build that starts in the folder at that moment** waits for the clean and then builds from the start, because the clean holds cargo's own
-lock. npm and tests have no such lock: what they write stays, but an `npm` or test run started in those seconds can fail and is then run again.
+**What starts in the folder at that moment** never works with half of the files. A cargo build waits for the clean and then builds from the
+start, because the clean holds cargo's own lock; the lock files stay in the folder, a few bytes, so that two builds never run in it at once. npm
+and test runs have no such lock: their folder is moved away whole, to `<dev-targets>/tt/removing-...`, and deleted there. One that started just
+before is seen, and the folder is moved back; one that starts later makes a new folder. One started in that half second can fail and is then run
+again.
 
 **When it runs.** The first heavy `./dev` step of a process (every gate row, build and test run goes through
 `heavy_tool::throttle_command_for`) reads two stamps from the disk index (`<dev-targets>/.paddock-disk.sqlite`, table `meta`). When the last

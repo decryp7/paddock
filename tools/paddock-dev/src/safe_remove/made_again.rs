@@ -99,12 +99,11 @@ fn is_rustc_info(name: &str) -> bool {
         .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The folder of a profile, or of another system (`x86_64-pc-windows-msvc`) with nothing but profiles in it; an empty one is what a
-/// removal that stopped left.
+/// The folder of a profile, or of another system (`x86_64-pc-windows-msvc`) with nothing but profiles in it.
 fn profile_or_target(dir: &Path) -> Result<bool, Refusal> {
     let is_profile = |e: &Entries| e.iter().any(|(n, _)| PROFILE_MARKS.contains(&n.as_str()));
     let top = entries(dir)?;
-    if is_profile(&top) || top.iter().all(|(n, _)| n == "CACHEDIR.TAG" || n == ".DS_Store") {
+    if is_profile(&top) {
         return Ok(true);
     }
     let mut profiles = 0;
@@ -159,8 +158,12 @@ mod tests {
             ("dotnet-profiler-trial", &["REPORT.md", "target/CACHEDIR.TAG"], false),
             ("a-project", &["src/main.ts", "node_modules/.package-lock.json"], false),
             ("empty", &[], false),
-            // What a removal that stopped leaves: cargo's marks go last.
-            ("t", &[".rustc_info.json", "ci-test/", "x86_64-pc-windows-msvc/CACHEDIR.TAG"], true),
+            // What a removal leaves.
+            (
+                "t",
+                &["CACHEDIR.TAG", "ci-test/.cargo-lock", "x86_64-pc-windows-msvc/debug/.cargo-lock"],
+                true,
+            ),
         ];
         for (name, files, yes) in rows {
             let d = tempfile::tempdir().unwrap();

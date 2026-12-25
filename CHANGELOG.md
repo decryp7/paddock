@@ -10,8 +10,9 @@ Conventional Commits; one semver tag for the whole repo.
   `target` and `node_modules` inside worktrees that are idle for 7 days, and `tt`. It no longer removes a worktree, releases a lock or keeps
   `gen-check` under a size; it lists old worktrees with their size, and `./dev worktree drop <path>` removes one.
 - One function deletes, `safe_remove::leftover::remove`, and it asks every question itself right before: ours, old, in use, a repository. An
-  answer that cannot be had keeps the folder. It holds cargo's own lock, so a build that starts meanwhile waits and then builds from the
-  start. A clean that was stopped is finished by a later one.
+  answer that cannot be had keeps the folder. What starts meanwhile never works with half of the files: a cargo build waits, because the clean
+  holds cargo's own lock and leaves the lock files, and `node_modules` and test folders are moved away whole before they are deleted. A clean
+  that was stopped is finished by a later one.
 - The first heavy `./dev` step of the day starts it, in place of 7 days or a disk above 70 %, and only main's tool does; the prune at 85 % asks
   that too. `./dev health` says when the last clean finished. The hidden flag `--gen-check-cap` is gone.
 

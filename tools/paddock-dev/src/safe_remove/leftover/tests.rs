@@ -83,8 +83,9 @@ fn world(name: &str) -> World {
 fn cargo_output(at: &Path) {
     put(&at.join("CACHEDIR.TAG"), "Signature");
     put(&at.join("debug/.cargo-lock"), "");
+    put(&at.join("debug/.cargo-build-lock"), "");
     put(&at.join("debug/.fingerprint/a/x"), "x");
-    put(&at.join("debug/deps/lib.rlib"), &"x".repeat(9000));
+    put(&at.join("debug/out/lib.rlib"), &"x".repeat(9000));
 }
 
 fn record(dir: &Path, kind: Kind, owner: &str, link: Option<&Path>) {
@@ -147,6 +148,45 @@ impl World {
         remove(what, &self.at(kind), std::slice::from_ref(&self.root), &Look { now, open, step })
     }
 
+    /// Whether the folder went: all of it, or in one that cargo may build in all but its locks, its marks and our record.
+    fn went(&self, kind: &str) -> bool {
+        fn files(dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+                if e.file_type().unwrap().is_dir() {
+                    files(&e.path(), out);
+                } else {
+                    out.push(e.file_name().into_string().unwrap());
+                }
+            }
+        }
+        if [NPM, TESTS].contains(&kind) || !self.at(kind).exists() {
+            return !self.at(kind).exists() && self.moved().is_empty();
+        }
+        let mut left = Vec::new();
+        files(&self.at(kind), &mut left);
+        let known = [".cargo-lock", ".cargo-build-lock", "CACHEDIR.TAG", record::FILE];
+        left.contains(&known[0].to_string()) && left.iter().all(|f| known.contains(&f.as_str()))
+    }
+
+    /// The test leftovers that removals moved something to.
+    fn moved(&self) -> Vec<PathBuf> {
+        let all = std::fs::read_dir(self.root.join("tt")).unwrap().map(|e| e.unwrap().path());
+        all.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("removing-"))
+            .collect()
+    }
+
+    /// What the next clean does with what removals moved.
+    fn clear_moved(&self) {
+        let look = Look {
+            now: crate::worktree::note::now_secs(),
+            open: &|| Ok(Vec::new()),
+            step: &|_| {},
+        };
+        for p in self.moved() {
+            remove(What::TestTmp, &p, std::slice::from_ref(&self.root), &look).unwrap();
+        }
+    }
+
     fn remove(&self, kind: &str) -> Result<u64, Stays> {
         self.remove_with(kind, &|| Ok(Vec::new()), &|_| {})
     }
@@ -171,7 +211,11 @@ fn an_old_folder_of_each_kind_goes_and_its_neighbours_stay() {
         let would = check(what, &w.at(kind), roots, &look(8)).unwrap();
         assert!(w.at(kind).exists(), "{kind}: a check deletes nothing");
         assert_eq!(w.remove(kind), Ok(would), "{kind}");
-        assert!(would > 0 && !w.at(kind).exists(), "{kind}");
+        assert!(would > 0 && w.went(kind), "{kind}");
+        // There is nothing left to do: a clean of the next day says so, and a week later too.
+        if w.at(kind).exists() {
+            assert!([Err(Stays::Empty), Err(Stays::Young)].contains(&w.remove(kind)), "{kind}");
+        }
         for other in ALL.iter().filter(|o| **o != kind) {
             assert!(w.at(other).exists(), "{kind} took {other}");
         }
@@ -219,7 +263,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
         ),
         (
             "git tracks a file",
-            |w| git(&w.wt(), &["add", "-f", "crates/target/debug/deps/lib.rlib"]),
+            |w| git(&w.wt(), &["add", "-f", "crates/target/debug/out/lib.rlib"]),
             &[TARGET],
             "git tracks",
         ),
@@ -335,7 +379,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
         // A repository?
         (
             "a repository in a build folder",
-            |w| git(&w.at(ORPHAN).join("debug/deps"), &["init", "-q"]),
+            |w| git(&w.at(ORPHAN).join("debug/out"), &["init", "-q"]),
             &[ORPHAN],
             "it is a repository",
         ),
@@ -387,6 +431,7 @@ fn what_belongs_to_a_worktree_that_is_gone_goes() {
         };
         let what = if kind == TESTS { What::TestTmp } else { What::Build };
         assert!(remove(what, &w.at(kind), std::slice::from_ref(&w.root), &look).is_ok(), "{kind}");
+        assert!(!w.at(kind).exists() && w.moved().is_empty(), "{kind}: nobody builds there again");
     }
 }
 
@@ -395,10 +440,10 @@ fn what_belongs_to_a_worktree_that_is_gone_goes() {
 fn one_new_file_at_any_depth_or_a_checkout_keeps_the_folder() {
     for (kind, file) in [
         (TARGET, "wt/w/src/deep/new.rs"),
-        (NPM, "wt/w/crates/target/debug/deps/new.rlib"),
-        (ORPHAN, "no-record/debug/deps/new.rlib"),
-        (RECORDED, "recorded/debug/deps/new.rlib"),
-        (KEYED, "gen-check/keyed/crates/debug/deps/new.rlib"),
+        (NPM, "wt/w/crates/target/debug/out/new.rlib"),
+        (ORPHAN, "no-record/debug/out/new.rlib"),
+        (RECORDED, "recorded/debug/out/new.rlib"),
+        (KEYED, "gen-check/keyed/crates/debug/out/new.rlib"),
         (TESTS, "tt/keyed/.tmpA/clone/new.txt"),
         (TARGET, "../primary/.git/worktrees/w/HEAD"),
         (NPM, "../primary/.git/worktrees/w/logs/HEAD"),
@@ -419,7 +464,7 @@ fn a_folder_that_cannot_be_read_is_not_known_to_be_old() {
     }
     for (kind, shut) in [
         (TARGET, "wt/w/web"),
-        (ORPHAN, "no-record/debug/deps"),
+        (ORPHAN, "no-record/debug/out"),
         (TESTS, "tt/keyed/.tmpA/clone"),
     ] {
         let w = world("w");
@@ -544,7 +589,7 @@ fn a_test_leftover_stays_when_a_repository_in_it_leads_outside() {
     assert!(outside_of(&linked, &roots).is_err());
 }
 
-/// The process may end before any delete. What is left is known to the next clean, which finishes it seven days later.
+/// The process may end before any step. What is left is known to a later clean, which finishes it.
 #[test]
 fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
     for kind in ALL {
@@ -557,74 +602,189 @@ fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
                 })
             }));
             if ended.is_ok() {
-                assert!(stop > 2, "{kind}: {stop} steps");
+                assert!(stop > 1, "{kind}: {stop} steps");
                 break;
             }
-            if kind == NPM && stop > 0 {
-                assert!(!w.at(NPM).join(".package-lock.json").exists(), "half of it passes for a whole one");
-            }
             w.age();
-            let again = w.remove(kind);
-            // An empty folder without a record is nobody's any more.
-            let empty = || std::fs::read_dir(w.at(kind)).unwrap().next().is_none();
-            assert!(again.is_ok() || (kind == ORPHAN && empty()), "{kind}, stopped at {stop}: {again:?}");
+            if w.at(kind).exists() {
+                w.remove(kind).unwrap();
+            }
+            w.clear_moved();
+            assert!(w.went(kind), "{kind}, stopped at {stop}");
         }
     }
 }
 
-/// A build or test that starts while the folder goes: what it writes is not deleted, and the removal says that it did not finish.
+/// A build writes a new profile while its folder goes: that stays.
 #[test]
-fn what_is_written_while_the_folder_goes_stays() {
-    for (kind, new) in [
-        (TARGET, "release/deps/new.rlib"),
-        (NPM, "new-package/index.js"),
-        (ORPHAN, "release/deps/new.rlib"),
-        (RECORDED, "release/deps/new.rlib"),
-        (KEYED, "tools/debug/new.rlib"),
-        (TESTS, ".tmpB/notes"),
-    ] {
+fn what_cargo_writes_while_the_folder_goes_stays() {
+    for kind in [TARGET, ORPHAN, RECORDED, KEYED] {
         let w = world("w");
-        let new = w.at(kind).join(new);
-        let got = w.remove_with(kind, &|| Ok(Vec::new()), &|_| put(&new, "x"));
-        assert!(matches!(&got, Err(Stays::Partly(_))), "{kind}: {got:?}");
+        let new = w.at(kind).join("release/out/new.rlib");
+        assert!(w.remove_with(kind, &|| Ok(Vec::new()), &|_| put(&new, "x")).is_ok(), "{kind}");
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "x", "{kind}");
     }
 }
 
-/// Real cargo, started right before the first delete: it waits for the lock the removal holds, and then its build is whole.
+/// npm and test runs have no lock. One that starts just before the move is seen after it and gets its folder back, as it was; one that
+/// starts after the move finds nothing, makes a new folder and keeps it. Neither goes on with half of the files.
 #[test]
-fn build_that_starts_while_its_folder_goes_waits_and_succeeds() {
-    use std::io::{BufRead, BufReader, Read};
-    paddock_testkit::build_cost::charge("cargo build");
-    let w = world("w");
-    put(
-        &w.root.join("src/Cargo.toml"),
-        "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
-    );
-    put(&w.root.join("src/src/main.rs"), "fn main() {}\n");
-    let folder = w.at(ORPHAN);
-    let build = Cell::new(None);
-    let said = Cell::new(String::new());
-    let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
-        if let Some(running) = build.take() {
-            return build.set(Some(running));
-        }
+fn an_npm_or_test_run_that_starts_meanwhile_never_works_with_half_of_the_files() {
+    for (kind, file) in [(NPM, "pkg/index.js"), (TESTS, ".tmpA/notes")] {
+        let w = world("w");
+        let (old, looks) = (w.at(kind).join(file), Cell::new(0));
+        let shell = w.wt().join("web");
+        let starts_late = || {
+            Ok(if looks.replace(looks.get() + 1) == 0 {
+                Vec::new()
+            } else {
+                vec![shell.clone()]
+            })
+        };
+        let got = w.remove_with(kind, &starts_late, &|_| {});
+        assert!(
+            matches!(&got, Err(Stays::Kept(why)) if why.contains("works in its worktree")),
+            "{kind}: {got:?}"
+        );
+        assert!(old.exists() && looks.get() == 2, "{kind}");
+        // The same, and it has made a new folder already: that stays, and the old one is named.
+        let w = world("w");
+        let (new, looks) = (w.at(kind).join("new/file"), Cell::new(0));
+        let shell = w.wt().join("web");
+        let starts_late = || {
+            Ok(if looks.replace(looks.get() + 1) == 0 {
+                Vec::new()
+            } else {
+                vec![shell.clone()]
+            })
+        };
+        let got = w.remove_with(kind, &starts_late, &|p| {
+            if p.ends_with("it") {
+                put(&new, "x");
+            }
+        });
+        assert!(
+            matches!(&got, Err(Stays::Partly(why)) if why.contains("removing-")),
+            "{kind}: {got:?}"
+        );
+        assert!(new.exists() && !w.at(kind).join(file).exists(), "{kind}");
+        w.age();
+        w.clear_moved();
+        assert!(w.moved().is_empty() && new.exists(), "{kind}");
+    }
+}
+
+/// A package whose build script writes `start`, waits for the file `go` and writes `end`, so a test holds its build open.
+struct Package(PathBuf);
+
+/// What cargo says when it waits for another build in the folder.
+const WAITS: [&str; 2] = ["lock on build directory", "lock on artifact directory"];
+
+/// A running `cargo build` and what it says.
+struct Build(
+    paddock_testkit::process::TestChild,
+    std::io::BufReader<std::process::ChildStderr>,
+    String,
+);
+
+impl Package {
+    fn new(dir: PathBuf) -> Package {
+        put(
+            &dir.join("Cargo.toml"),
+            "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+        );
+        put(&dir.join("src/main.rs"), "fn main() {}\n");
+        put(&dir.join("log"), "");
+        put(
+            &dir.join("build.rs"),
+            r#"use std::{io::Write, path::Path, thread::sleep, time::Duration};
+fn say(what: &str) {
+    std::fs::File::options().append(true).open("log").unwrap().write_all(what.as_bytes()).unwrap();
+}
+fn main() {
+    println!("cargo::rerun-if-changed=again");
+    say("start ");
+    for _ in 0..6000 {
+        if Path::new("go").exists() { break; }
+        sleep(Duration::from_millis(10));
+    }
+    say("end ");
+}
+"#,
+        );
+        Package(dir)
+    }
+
+    fn start(&self, command: &str, folder: &Path) -> Build {
+        paddock_testkit::build_cost::charge("cargo build");
         let mut cmd = paddock_testkit::process::TestCommand::new("cargo");
-        cmd.args(["build", "--offline", "--color", "never", "--target-dir"]).arg(&folder);
-        cmd.current_dir(w.root.join("src")).stderr(std::process::Stdio::piped());
+        cmd.args([command, "--offline", "--color", "never", "--target-dir"]).arg(folder);
+        // A cargo home of its own: the lock of the shared one is held by other tests' builds.
+        cmd.env("CARGO_HOME", self.0.join("cargo-home"));
+        cmd.current_dir(&self.0).stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().unwrap();
-        let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        while !line.contains("Blocking") {
-            assert!(err.read_line(&mut line).unwrap() > 0, "cargo ended without waiting: {line}");
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Build(child, err, String::new())
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.0.join("log")).unwrap()
+    }
+}
+
+impl Build {
+    /// Reads what cargo says up to a line with one of `words`: that line.
+    fn until(&mut self, words: &[&str]) -> String {
+        use std::io::BufRead;
+        loop {
+            let mut line = String::new();
+            assert!(self.1.read_line(&mut line).unwrap() > 0, "cargo ended before {words:?}: {}", self.2);
+            self.2.push_str(&line);
+            if words.iter().any(|w| line.contains(w)) {
+                return line;
+            }
         }
-        said.set(line);
-        build.set(Some((child, err)));
-    });
-    let (mut child, mut err) = build.take().unwrap();
-    let mut rest = said.take();
-    err.read_to_string(&mut rest).unwrap();
-    assert!(child.wait().unwrap().success(), "{rest}");
-    assert!(done.is_ok(), "{done:?}");
-    assert!(folder.join("debug/a").is_file(), "{rest}");
+    }
+
+    fn ends_well(mut self) {
+        use std::io::Read;
+        self.1.read_to_string(&mut self.2).unwrap();
+        assert!(self.0.wait().unwrap().success(), "{}", self.2);
+    }
+}
+
+/// Real cargo, twice. One run starts right before the first delete: it waits for the lock that the removal holds. The other starts when
+/// the first one builds: it waits for that one, so the two never write into the folder at the same time. Then both are whole. `check`
+/// takes one lock and `build` two, so a removal that deletes the lock files shows with `check` only.
+#[test]
+fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
+    for command in ["check", "build"] {
+        let w = world("w");
+        let folder = w.at(ORPHAN);
+        let package = Package::new(w.root.join("package"));
+        let waiting = Cell::new(None);
+        let done = w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|_| {
+            let first = waiting.take().unwrap_or_else(|| {
+                let mut b = package.start(command, &folder);
+                b.until(&WAITS);
+                b
+            });
+            waiting.set(Some(first));
+        });
+        let mut first = waiting.take().unwrap();
+        first.until(&["Compiling"]);
+        while package.log().is_empty() {
+            std::thread::yield_now();
+        }
+        put(&package.0.join("again"), "");
+        let mut second = package.start(command, &folder);
+        let said = second.until(&[WAITS[0], WAITS[1], "Compiling"]);
+        put(&package.0.join("go"), "");
+        first.ends_well();
+        second.ends_well();
+        assert!(!said.contains("Compiling"), "{command}, two at once: {}", package.log());
+        assert_eq!(package.log(), "start end start end ", "{command}");
+        assert!(done.is_ok(), "{command}: {done:?}");
+        assert_eq!(folder.join("debug/a").is_file(), command == "build");
+    }
 }
