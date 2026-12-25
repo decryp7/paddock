@@ -275,8 +275,9 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
     })
 }
 
-/// The one delete of a whole folder in this tool: it asks [`only_a_tests_own`] itself, so no caller can forget to. The audit
-/// `tests/it/safe_remove_lint.rs` refuses a `remove_dir_all` anywhere else. What the folder is, the caller has asked before.
+/// The one `remove_dir_all` in the code of `tools/`: it asks [`only_a_tests_own`] itself, so no caller can forget to. The audit
+/// `tests/it/safe_remove_lint.rs` refuses another one, and names what it does not see (scripts, `git clean`, the shared crates). What the
+/// folder is, the caller has asked before.
 pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
     only_a_tests_own(path).map_err(std::io::Error::other)?;
     std::fs::remove_dir_all(path)

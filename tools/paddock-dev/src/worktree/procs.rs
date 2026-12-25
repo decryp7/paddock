@@ -116,6 +116,8 @@ const PEOPLE: std::ops::Range<u32> = if cfg!(target_os = "macos") { 501..65_534 
 /// Refuses when a process of another person could not be looked at: it may use any folder both can write, so "nobody uses it" is not
 /// known. A process of the system is left out, because about 300 of them always run and a normal user can never read them: that would
 /// keep every folder for ever. So this does not see a folder that only root or a service uses, such as a `sudo` build or a container.
+/// One of your own is left out too, or every folder would stay: `lsof` lists neither a process that has ended and that nobody has waited for nor
+/// one that started since (6 and about 25 on this Mac, 25 December 2026; every other was listed). So a program of yours that forbids looking at it isn't seen.
 #[cfg_attr(windows, allow(dead_code))]
 fn no_unread_person(unread: impl IntoIterator<Item = (u32, u32)>, me: u32) -> Result<(), String> {
     match unread.into_iter().find(|(_, uid)| *uid != me && PEOPLE.contains(uid)) {
