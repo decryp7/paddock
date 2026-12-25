@@ -182,6 +182,11 @@ The state folder is the first of `DEVKIT_RUN_DIR`, `dir` in `config.toml`, the o
 (`logs/run.<day>.log`, CLEF). The run logs are in `DEVKIT_RUN_LOGS`, else where the program around it says, else in `runs` below the state
 folder. A process without `HOME` finds its home through the user database.
 
+**As root there is no orphan guard,** which is so in the Linux containers of our CI: that was decided
+([ADR 0076](../../docs/adr/amendments/0076-orphan-guardian-2026-11-09.md)). When `run` or `./dev ci step` itself is killed there, the programs
+of its step go on until the container ends. Neither says so on the screen, since `ci step` passes a command's output on as it is. A run
+writes "The orphan guard is off" with the reason into its troubleshooting log; a `ci step` that has none says it nowhere but here.
+
 ## Variables
 
 | Variable | Meaning |
