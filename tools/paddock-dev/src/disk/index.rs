@@ -116,8 +116,7 @@ impl Index {
 
     /// [`Index::open`] with the busy timeout given.
     pub fn open_timeout(path: &Path, timeout: Duration) -> Result<Index, OpenError> {
-        #[cfg(test)]
-        crate::safe_remove::only_a_tests_own(path).expect("a unit test writes only below the temp folder");
+        crate::safe_remove::only_a_tests_own(path).map_err(OpenError::Other)?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|err| OpenError::Other(format!("cannot create {}: {err}", parent.display())))?;
         }

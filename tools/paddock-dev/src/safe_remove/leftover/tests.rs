@@ -143,7 +143,17 @@ impl World {
         age(&self.primary, 8);
     }
 
+    /// `step` hears of the moves and deletes only, not of the moment before the second look at the age.
     fn remove_with(&self, kind: &str, open: &dyn Fn() -> ProcessFolders, step: &dyn Fn(&Path)) -> Result<Gone, Stays> {
+        let looked = Cell::new(false);
+        self.remove_from_the_locks(kind, open, &|p| {
+            if looked.replace(true) {
+                step(p);
+            }
+        })
+    }
+
+    fn remove_from_the_locks(&self, kind: &str, open: &dyn Fn() -> ProcessFolders, step: &dyn Fn(&Path)) -> Result<Gone, Stays> {
         let wt = self.wt();
         let what = match kind {
             TARGET | NPM => What::InWorktree(&wt),
@@ -710,7 +720,7 @@ fn a_file_written_until_the_locks_are_held_keeps_the_folder() {
     let w = world("w");
     for kind in ALL {
         let asked = Cell::new(0);
-        let got = w.remove_with(kind, &|| Ok(Vec::new()), &|p| {
+        let got = w.remove_from_the_locks(kind, &|| Ok(Vec::new()), &|p| {
             assert_eq!(asked.replace(1), 0, "{kind}: {} goes", p.display());
             put(&w.at(kind).join("debug/new"), "x");
         });

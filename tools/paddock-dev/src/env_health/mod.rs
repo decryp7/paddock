@@ -341,6 +341,8 @@ fn report(o: &Outcome, status: bool, extra: &[String]) -> Report {
 /// The lock a scheduled prune holds: the disk clean's own (`self_clean::take_lock`), so a prune and a clean never run together.
 fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
     let dt = s.dev_targets.as_ref().ok_or("the dev-targets folder cannot be derived")?;
+    // Before the lock and the stamp: a test's prune would keep the real one from starting for six hours.
+    crate::safe_remove::only_a_tests_own(&dt.join(crate::disk::config::INDEX_FILE))?;
     let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
     crate::disk::self_clean::take_lock(&dir).map_err(|e| match e {
         crate::wait_lock::LockError::Held { pid, .. } => format!("another prune or clean holds the lock (pid {pid})"),

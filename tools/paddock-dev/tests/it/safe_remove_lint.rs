@@ -1,66 +1,81 @@
 //! The one deleting path (user decision 2026-11-12): code under `tools/` that deletes folders goes through
-//! `paddock_dev::safe_remove`. This test finds every other call of `remove_dir_all`, `fs::remove_dir(` and
-//! `git worktree remove` in the non-test sources of `tools/` and fails unless the file is listed below with its reason. A new
-//! deleting call elsewhere must use `safe_remove::remove`; the listed callers adopt it in follow-ups (the first two are the
-//! worktree drop of `fix/worktree-drop-after-release` and the CI slot sweep).
+//! `paddock_dev::safe_remove`. This test finds every other delete of a folder, a worktree or a git ref ([`PATTERNS`]) in the
+//! non-test sources of `tools/` and fails unless the file is listed below, for that pattern, with its reason: a guard that one way in asks
+//! and another doesn't was found three times (2026-12-24 and 25). A new call uses `safe_remove::remove`, or `delete_folder` for a folder
+//! the caller made itself: both ask whether this is a test run. Files are not in it: `remove_file` of a lock or a scratch file is everywhere.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 
-/// (file, why it may delete for now).
-const ALLOWED: &[(&str, &str)] = &[
-    ("tools/paddock-dev/src/safe_remove.rs", "the shared check itself"),
+const FOLDER: &str = "remove_dir_all";
+const EMPTY: &str = "fs::remove_dir(";
+const WORKTREE: &str = "\"worktree\", \"remove\"";
+const REF: &str = "\"update-ref\", \"-d\"";
+const PATTERNS: &[&str] = &[FOLDER, EMPTY, WORKTREE, REF];
+
+/// (file, what it may call, why).
+const ALLOWED: &[(&str, &str, &str)] = &[
     (
-        "tools/paddock-dev/src/ci_isolation/tmpdir.rs",
-        "a job's own temp and socket folders, not a dev-targets root",
-    ),
-    (
-        "tools/paddock-dev/src/ci_isolation/slotflow.rs",
-        "FOLLOW-UP: the CI slot sweep of kept folders (idle-run) adopts safe_remove",
-    ),
-    (
-        "tools/paddock-dev/src/worktree/pool.rs",
-        "the one `git worktree remove` of a linked worktree, under the lane or slot lock (`worktree drop`, `clean` and safe_remove call it); FOLLOW-UP: adopts safe_remove's proof",
-    ),
-    (
-        "tools/paddock-dev/src/release_isolation/fixture.rs",
-        "a test fixture's own temp folder",
-    ),
-    (
-        "tools/paddock-dev/src/merge_check/hakari.rs",
-        "its own scratch copy in the temp folder, made and removed by the same check (fix/merge-check-hakari)",
-    ),
-    (
-        "tools/paddock-dev/src/ci_setup_rust.rs",
-        "its own download folder in the job's temp folder, made and removed by the same step (ci setup-rust)",
-    ),
-    (
-        "tools/paddock-dev/src/pre_push/mod.rs",
-        "the push gate's own throw-away worktree of the pushed commit (git worktree remove of the path it added)",
-    ),
-    (
-        "tools/paddock-dev/src/pre_push/tests/worktrees.rs",
-        "a unit test's own temp folders",
-    ),
-    (
-        "tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs",
-        "the guard rule matches the `worktree remove` words of a command; it deletes nothing",
+        "tools/paddock-dev/src/safe_remove.rs",
+        FOLDER,
+        "`delete_folder`, the one delete of a folder",
     ),
     (
         "tools/paddock-dev/src/safe_remove/guard.rs",
-        "the shared check itself: the root-and-link guard (`remove_under`) of the CI host steps",
+        FOLDER,
+        "its text explains the call; it goes through `delete_folder`",
     ),
     (
-        "tools/paddock-dev/src/ci_host/guardian_as_user.rs",
-        "its own private scratch folder, made and removed by the same step (ci guardian-as-user)",
+        "tools/paddock-dev/src/safe_remove/guard.rs",
+        EMPTY,
+        "the removal of a link (a junction on Windows), after the test run question",
+    ),
+    (
+        "tools/paddock-dev/src/worktree/pool.rs",
+        WORKTREE,
+        "the one removal of a linked worktree, under the lane or slot lock; it asks",
+    ),
+    (
+        "tools/paddock-dev/src/pre_push/mod.rs",
+        WORKTREE,
+        "the push gate's own throw-away worktree of the pushed commit; it asks",
+    ),
+    (
+        "tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs",
+        WORKTREE,
+        "the rule matches the words of a command; it deletes nothing",
+    ),
+    (
+        "tools/paddock-dev/src/worktree/inventory.rs",
+        REF,
+        "`delete_branch`, the one delete of a local branch; it asks",
+    ),
+    (
+        "tools/paddock-dev/src/queue/real.rs",
+        REF,
+        "only our copy of a branch that the server no longer has",
     ),
     (
         "tools/paddock-dev/src/ci_host/kept_clone.rs",
-        "an empty hooks folder it made itself (remove_dir, never recursive), not a work folder",
+        EMPTY,
+        "an empty hooks folder it made itself, and a link of the job",
+    ),
+    (
+        "tools/paddock-dev/src/release_isolation/fixture.rs",
+        FOLDER,
+        "a test fixture's own temp folder",
+    ),
+    (
+        "tools/paddock-dev/src/release_isolation/fixture.rs",
+        EMPTY,
+        "a test fixture's own temp folder",
+    ),
+    (
+        "tools/paddock-dev/src/pre_push/tests/worktrees.rs",
+        FOLDER,
+        "a unit test's own temp folders",
     ),
 ];
-
-const PATTERNS: &[&str] = &["remove_dir_all", "fs::remove_dir(", "\"worktree\", \"remove\""];
 
 /// The `.rs` files under `dir`. A folder named `tests` is skipped outside a `src` folder (the integration tests); inside one it is
 /// unit-test code of the crate (`src/pre_push/tests/`) and is read like any other source.
@@ -84,7 +99,7 @@ fn rust_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn only_safe_remove_and_the_listed_callers_delete_folders_under_tools() {
+fn only_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_refs_under_tools() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     rust_files(&repo, &repo.join("tools"), &mut files);
@@ -94,20 +109,23 @@ fn only_safe_remove_and_the_listed_callers_delete_folders_under_tools() {
     for f in files {
         let rel = paddock_testkit::path::text(f.strip_prefix(&repo).unwrap());
         let text = std::fs::read_to_string(&f).unwrap();
-        if !PATTERNS.iter().any(|p| text.contains(p)) {
-            continue;
-        }
-        if ALLOWED.iter().any(|(a, _)| *a == rel) {
-            used.insert(rel);
-        } else {
-            unlisted.push(rel);
+        for p in PATTERNS.iter().filter(|p| text.contains(**p)) {
+            let entry = (rel.clone(), *p);
+            if ALLOWED.iter().any(|(f, what, _)| (*f, *what) == (rel.as_str(), *p)) {
+                used.insert(entry);
+            } else {
+                unlisted.push(entry);
+            }
         }
     }
     assert!(
         unlisted.is_empty(),
-        "these files delete folders without paddock_dev::safe_remove: {unlisted:?}. Call `safe_remove::remove` (or list the file in ALLOWED with the follow-up that adopts it)."
+        "these files delete past paddock_dev::safe_remove: {unlisted:?}. Call `safe_remove::remove`, or `safe_remove::delete_folder` for a folder the caller made."
     );
-    let stale: Vec<_> = ALLOWED.iter().filter(|(a, _)| !used.contains(*a)).map(|(a, _)| *a).collect();
+    let stale: Vec<_> = ALLOWED
+        .iter()
+        .filter(|(f, what, _)| !used.contains(&(f.to_string(), *what)))
+        .collect();
     assert!(
         stale.is_empty(),
         "listed but no longer deleting (remove them from ALLOWED): {stale:?}"

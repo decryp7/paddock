@@ -182,6 +182,9 @@ fn remove_tree(main: &Path, tree: &Path, builds: Builds) -> Vec<String> {
         .map_err(|e| e.to_string())
         .and_then(|d| (builds.folder)(&d.join(tree.file_name().unwrap_or_default())));
     let p = tree.to_string_lossy().to_string();
+    if let Err(why) = crate::safe_remove::only_a_tests_own(main) {
+        return vec![format!("{p} stays: {why}")];
+    }
     let _ = git_text(main, &["worktree", "unlock", &p]);
     let removed = crate::git::Git::new(main).text(&["worktree", "remove", "--force", &p]);
     match tree.try_exists() {
@@ -253,8 +256,9 @@ fn run_may_be_alive(pid: u32, start_micros: u64) -> bool {
 /// folder. Never `git worktree prune`: that drops the record of every unlocked worktree whose folder is missing, such as an agent's on a
 /// drive that is not mounted.
 fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u64) -> bool) -> (usize, Vec<String>) {
-    #[cfg(test)]
-    crate::safe_remove::only_a_tests_own(main).expect("a unit test writes only below the temp folder");
+    if let Err(why) = crate::safe_remove::only_a_tests_own(main) {
+        return (0, vec![why]);
+    }
     let Some(common) = git_text(main, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(|t| PathBuf::from(t.trim())) else {
         return (0, Vec::new());
     };
@@ -276,8 +280,11 @@ fn sweep_stale(main: &Path, trees: &Path, builds: Builds, alive: &dyn Fn(u32, u6
             continue;
         }
         said.extend(remove_tree(main, &wt, builds));
-        if !wt.exists() && entry.path().exists() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !wt.exists()
+            && entry.path().exists()
+            && let Err(e) = crate::safe_remove::delete_folder(&entry.path())
+        {
+            said.push(format!("git's entry {} stays: {e}", entry.path().display()));
         }
         swept += 1;
     }
@@ -342,8 +349,7 @@ fn refuse_home(path: &Path, home: Option<&str>) -> Result<(), CliError> {
 impl Detached {
     /// `git worktree add --detach --lock` of `sha` under `trees`, with the main checkout's `node_modules` linked in (conformance needs it).
     fn new(main: &Path, trees: &Path, sha: &str, builds: Builds) -> Result<Detached, CliError> {
-        #[cfg(test)]
-        crate::safe_remove::only_a_tests_own(main).expect("a unit test writes only below the temp folder");
+        crate::safe_remove::only_a_tests_own(main).map_err(|why| CliError::refused(format!("{why}.")))?;
         let pid = std::process::id();
         let start = paddock_proc::ProcessId::of(pid).map_or(0, |p| p.started().as_micros());
         let path = trees.join(tree_name(pid, start, sha));

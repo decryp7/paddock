@@ -221,7 +221,7 @@ fn remove_below(root: &Path, target: &Path) -> Result<bool, RemoveError> {
         remove_link(target)
     } else if meta.is_dir() {
         // A Windows junction is a directory to `symlink_metadata`: remove_dir_all removes the junction, not its target.
-        std::fs::remove_dir_all(target)
+        super::delete_folder(target)
     } else {
         std::fs::remove_file(target)
     };

@@ -688,7 +688,7 @@ impl Step<'_> {
             )));
         }
         let r = self.fetch_and_place(pin, &dl, dest, bin);
-        let _ = std::fs::remove_dir_all(&dl);
+        let _ = crate::safe_remove::delete_folder(&dl);
         r
     }
 

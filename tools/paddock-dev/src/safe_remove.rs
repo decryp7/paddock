@@ -267,12 +267,19 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
             eprintln!("{warning}");
         }
     } else {
-        std::fs::remove_dir_all(path).map_err(|e| format!("it could not be removed: {e}"))?; // the one deleting call
+        delete_folder(path).map_err(|e| format!("it could not be removed: {e}"))?;
     }
     Ok(Removed {
         path: path.to_path_buf(),
         proof,
     })
+}
+
+/// The one delete of a whole folder in this tool: it asks [`only_a_tests_own`] itself, so no caller can forget to. The audit
+/// `tests/it/safe_remove_lint.rs` refuses a `remove_dir_all` anywhere else. What the folder is, the caller has asked before.
+pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
+    only_a_tests_own(path).map_err(std::io::Error::other)?;
+    std::fs::remove_dir_all(path)
 }
 
 /// A test run deletes only below the temp folder, whatever it was given and whatever named it: on 24 December 2026 a test run took seven

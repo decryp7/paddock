@@ -37,6 +37,8 @@ pub fn take(
     base: &str,
     before_make: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Taken, String> {
+    // A lane or slot that is taken is reset and cleaned: a test run takes none of the machine's.
+    crate::safe_remove::only_a_tests_own(&root.join(name))?;
     let lock = match InstanceLock::claim(lock_file) {
         Ok(Claim::Acquired(l)) => l,
         Ok(Claim::Held) => return Ok(Taken::Held),

@@ -123,8 +123,9 @@ later clean removes after 7 days. The prune at 85 % goes the same way (`tools/pa
 **What starts in the folder at that moment** never works with half of the files. A cargo build waits for the clean's second look at the times
 and the move, not for the delete, and then builds from the start: under a second in a folder of 156,000 files on the CI machines, a few seconds
 more on a busy machine ([measured](benchmarks.md#what-a-build-waits-for-while-the-clean-removes-its-folder-2026-12-25-disk-daily-clean)). A
-landing asks for half a second and then takes the next slot; when no other is free it ends and says so. Only a slot nobody used for 7 days can
-be held by the clean. The lock files stay in the folder, so that two builds never write into it at once,
+landing asks for half a second and then takes the next slot; when no other is free it ends and says so. The clean holds a slot only while it
+looks at a build folder of it in which nothing was written for 7 days. The slot itself may be in daily use: a build folder of Debrief there
+gets old when no landing reaches Debrief. The lock files stay in the folder, so that two builds never write into it at once,
 and so do cargo's marks and the owner record: a few bytes. npm and test runs have no such lock: one that started just before is seen, and its
 folder is moved back; one that starts later makes a new folder. One started in that moment can fail and is then run again.
 
@@ -142,7 +143,8 @@ clean finished a day ago or more, it starts `./dev disk clean --apply --schedule
 clean and never fails the step. Only main's tool starts it; the tool of a branch says that one is due. It never runs in a CI job (`CI`,
 `GITHUB_ACTIONS` or `GITEA_ACTIONS` set) and never under a test run (`PADDOCK_TEST_RUN`, nextest, `cargo test`); a test run that starts one by
 hand is refused for every folder outside the temp folder, in the function that deletes. One lock
-(`<dev-targets>/disk-clean-lock`) is held by the clean and by the prune at 85 % (`./dev health check`); a clean that started in the last 6 hours
+(`<dev-targets>/disk-clean-lock`) is held by every clean and by the prune at 85 % that starts by itself; `./dev health check` by hand takes
+none, and each folder's own locks keep the two apart. A clean that started in the last 6 hours
 is not started again whatever its outcome. A stamp more than an hour ahead of the clock counts as none. Its log is `<dev-targets>/disk-clean-last.log`, and `./dev health` says when the last one finished.
 `./dev disk clean` shows what would go and `./dev disk clean --apply` does it now. On Windows it only shows: there it is not known what other
 processes have open. Everything is derived from `git config paddock.worktreeRoot`; a new or moved machine needs only that.

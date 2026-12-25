@@ -312,12 +312,19 @@ impl Landed {
     }
 }
 
+/// The one delete of a local branch. `sha` is the tip read before: git refuses a branch that moved since.
+fn delete_branch(repo: &Repo, branch: &str, sha: &str) -> Result<(), String> {
+    crate::safe_remove::only_a_tests_own(&repo.common_dir)?;
+    let git = repo.git();
+    git.text(&["update-ref", "-d", &format!("refs/heads/{branch}"), sha])
+        .map(|_| ())
+        .map_err(|e| e.stderr.trim().to_string())
+}
+
 /// The landing's scratch branches that no worktree has checked out (the worktrees are [`clean`]'s rows): each dropped unless its tip is
 /// on no remote branch or a stash names it, which keep it with the reason (decision 357). Two git reads for all of them and one delete
 /// each; the delete names the tip read, so git refuses a branch that moved since.
 fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, String) {
-    #[cfg(test)]
-    crate::safe_remove::only_a_tests_own(&repo.common_dir).expect("a unit test writes only below the temp folder");
     let git = repo.git();
     let (mut removed, mut kept, mut text) = (Vec::new(), Vec::new(), String::new());
     let listed = match git.text(&[
@@ -387,13 +394,13 @@ fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_
             removed.push(json!({"branch": b, "sha": sha, "dry_run": true}));
             continue;
         }
-        match git.text(&["update-ref", "-d", &format!("refs/heads/{b}"), sha]) {
-            Ok(_) => {
+        match delete_branch(repo, b, sha) {
+            Ok(()) => {
                 text.push_str(&format!("deleted branch {b}\n"));
                 removed.push(json!({"branch": b, "sha": sha}));
             }
             Err(e) => {
-                let why = format!("git would not delete it: {}", e.stderr.trim());
+                let why = format!("it could not be deleted: {e}");
                 text.push_str(&format!("keep branch {b} ({why})\n"));
                 kept.push(json!({"branch": b, "reason": why}));
             }
@@ -543,9 +550,9 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
         if let Some(b) = &r.info.branch {
             // The tip is an ancestor of the base, or (a sync scratch branch) a remote has it, so no commit is lost; naming the
             // snapshot head makes git refuse if the branch moved since (`branch -d` would compare with the primary's HEAD instead).
-            match repo.git().text(&["update-ref", "-d", &format!("refs/heads/{b}"), &r.info.head]) {
-                Ok(_) => branch_note = format!(", branch {b}"),
-                Err(e) => branch_note = format!(", branch {b} kept ({})", e.stderr.trim()),
+            match delete_branch(repo, b, &r.info.head) {
+                Ok(()) => branch_note = format!(", branch {b}"),
+                Err(e) => branch_note = format!(", branch {b} kept ({e})"),
             }
         }
         let released = match r.life {
@@ -885,18 +892,14 @@ mod tests {
     /// idle landing slot is kept by design; an idle lane whose old git lock names no session expires like any worktree (decision 380).
     /// No repository is there, so nothing could go even without the barrier.
     #[test]
-    #[should_panic(expected = "a unit test writes only below the temp folder")]
     fn a_unit_test_deletes_no_branch_of_a_real_repository() {
         let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let repo = Repo {
             common_dir: outside.join(".git"),
             primary: outside,
         };
-        let landed = Landed {
-            train: "train/x".into(),
-            members: Vec::new(),
-        };
-        clean_scratch_branches(&repo, &landed, false);
+        let said = delete_branch(&repo, "sync/a", "0").unwrap_err();
+        assert!(said.contains("is outside the temp folder"), "{said}");
     }
 
     #[test]
