@@ -126,7 +126,10 @@ impl Guard {
                     }
                     let shared = shared.clone();
                     std::thread::spawn(move || {
-                        handle(client, &shared);
+                        // The client sees its connection closed, which is what the guard is for; the log says why.
+                        if let Err(e) = handle(client, &shared) {
+                            (shared.log)(&format!("a connection was closed unserved: {e}"));
+                        }
                         shared.active.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
@@ -155,44 +158,50 @@ pub fn stop(port: u16) -> bool {
         .is_ok_and(|mut c| c.write_all(STOP_MAGIC).is_ok())
 }
 
-fn handle(client: TcpStream, shared: &Shared) {
+/// Serves one client. An error is one of its sockets or of the system: without the time limits set here a quiet connection would
+/// be kept for ever, so it is closed instead.
+fn handle(client: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let limits = shared.limits;
     // An accepted socket may inherit the listener's non-blocking mode (BSD, macOS).
-    let _ = client.set_nonblocking(false);
+    client.set_nonblocking(false)?;
     // The first bytes tell a stop request from traffic; a client sends its request at once, so a quiet connection is dropped.
-    let _ = client.set_read_timeout(Some(limits.stall));
+    client.set_read_timeout(Some(limits.stall))?;
     let mut head = [0u8; 32];
-    let Ok(n) = client.peek(&mut head) else {
-        return;
-    };
+    let n = client.peek(&mut head)?;
     if is_stop(&head[..n]) {
         shared.stop.store(true, Ordering::SeqCst);
-        return;
+        return Ok(());
     }
     let now = shared.clock.instant();
     if lock(&shared.breaker).is_open(now) {
         // Fast failure: the request errors at once and the caller goes on without the store.
-        return;
+        return Ok(());
     }
-    let Some(upstream) = connect(&shared.upstream, limits.connect) else {
-        lock(&shared.breaker).trip(now, limits.cooldown);
-        (shared.log)(&format!(
-            "the store {} did not accept a connection within {} s: refusing connections for {} s",
-            shared.upstream,
-            limits.connect.as_secs(),
-            limits.cooldown.as_secs()
-        ));
-        return;
+    let upstream = match connect(&shared.upstream, limits.connect) {
+        Ok(upstream) => upstream,
+        Err(why) => {
+            lock(&shared.breaker).trip(now, limits.cooldown);
+            (shared.log)(&format!(
+                "the store {} did not accept a connection within {} s ({why}): refusing connections for {} s",
+                shared.upstream,
+                limits.connect.as_secs(),
+                limits.cooldown.as_secs()
+            ));
+            return Ok(());
+        }
     };
     let watch = Mutex::new(Watch::new(shared.clock.instant()));
     let done = AtomicBool::new(false);
-    let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
-        return;
-    };
+    for socket in [&client, &upstream] {
+        socket.set_read_timeout(Some(TICK))?;
+        socket.set_write_timeout(Some(limits.stall))?;
+    }
+    let (client2, upstream2) = (client.try_clone()?, upstream.try_clone()?);
     std::thread::scope(|s| {
         s.spawn(|| pump(client, upstream2, &watch, &done, shared, true));
         s.spawn(|| pump(upstream, client2, &watch, &done, shared, false));
     });
+    Ok(())
 }
 
 /// Copies `from` to `to` until either ends or the watch says to cut; then closes both sockets.
@@ -205,8 +214,6 @@ fn pump(
     from_client: bool,
 ) {
     let limits = shared.limits;
-    let _ = from.set_read_timeout(Some(TICK));
-    let _ = to.set_write_timeout(Some(limits.stall));
     let mut buf = [0u8; 16 * 1024];
     while !done.load(Ordering::SeqCst) {
         match from.read(&mut buf) {
@@ -263,18 +270,29 @@ fn pump(
                     }
                 }
             }
+            // The connection broke; closing the other side is how that end hears of it.
             Err(_) => break,
         }
     }
     done.store(true, Ordering::SeqCst);
-    let _ = from.shutdown(Shutdown::Both);
-    let _ = to.shutdown(Shutdown::Both);
+    for socket in [&from, &to] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails only for a socket that is closed already, which is the goal"
+        )]
+        let _ = socket.shutdown(Shutdown::Both);
+    }
 }
 
-/// A connection to `endpoint` (`host:port`) within `limit`, trying every address the name resolves to.
-fn connect(endpoint: &str, limit: Duration) -> Option<TcpStream> {
-    let addrs: Vec<SocketAddr> = endpoint.to_socket_addrs().ok()?.collect();
-    addrs
-        .iter()
-        .find_map(|a| TcpStream::connect_timeout(a, limit).ok())
+/// A connection to `endpoint` (`host:port`) within `limit`, trying every address the name resolves to; else why the last one
+/// failed.
+fn connect(endpoint: &str, limit: Duration) -> std::io::Result<TcpStream> {
+    let mut why = std::io::Error::other("the name has no address");
+    for address in endpoint.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, limit) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
 }

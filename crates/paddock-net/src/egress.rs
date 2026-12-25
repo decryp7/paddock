@@ -460,18 +460,28 @@ pub(crate) fn shown(url: &str) -> String {
         Ok(mut u) => {
             u.set_query(None);
             u.set_fragment(None);
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.to_string()
+            // An address that can hold no login (`mailto:`, `data:`) refuses both; it is cut as one that cannot be read.
+            match (u.set_username(""), u.set_password(None)) {
+                (Ok(()), Ok(())) => u.to_string(),
+                _ => shown_unread(url),
+            }
         }
-        Err(_) => url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(120)
-            .collect(),
+        // The caller refuses the address with the reason; this is only how the message names it.
+        Err(_) => shown_unread(url),
     }
+}
+
+/// [`shown`] of a text that is no address with a host: what may be a login (up to the last `@`) is left out.
+fn shown_unread(url: &str) -> String {
+    let text = url.split(['?', '#']).next().unwrap_or("");
+    let text = match text.rsplit_once('@') {
+        Some((before, after)) => match before.split_once("://") {
+            Some((scheme, _)) => format!("{scheme}://{after}"),
+            None => after.to_string(),
+        },
+        None => text.to_string(),
+    };
+    text.chars().take(120).collect()
 }
 
 fn host_label(url: &str) -> String {
@@ -479,4 +489,24 @@ fn host_label(url: &str) -> String {
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_in_a_message_never_shows_a_login() {
+        for (url, text) in [
+            ("https://user:pw@api.test/a?key=1#x", "https://api.test/a"),
+            // Not an address: a message names it all the same.
+            ("https://user:pw@bad host/a?key=1", "https://bad host/a"),
+            ("user:pw@api.test", "api.test"),
+            // An address that can hold no login keeps what looks like one in its path.
+            ("data:user:pw@api.test", "api.test"),
+            ("no address", "no address"),
+        ] {
+            assert_eq!(shown(url), text, "{url}");
+        }
+    }
 }
