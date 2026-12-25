@@ -84,6 +84,8 @@ lists it.
 - The repository has **no branch protection** (`GET /repos/decryp7/paddock/branch_protections` returns an empty list),
   so the history of `main` is only as fixed as the agents' discipline (the force-push hook is untracked, ADR 0075 line
   23).
+  **Not so any more** (read on the server on 2026-12-26): since 12 November 2026 a rule for `main` refuses every force push. Any account
+  that may write can still push to `main` without force.
 - The claude-in-chrome tools act in the user's signed-in Chrome (from the 0093 review).
 - Repository secrets are readable by any workflow an agent pushes, `paddock-ci-writer`'s token included; a PreToolUse
   hook is bypassed by a script file or the browser.

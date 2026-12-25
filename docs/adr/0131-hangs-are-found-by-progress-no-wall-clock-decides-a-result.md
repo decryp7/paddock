@@ -3,11 +3,11 @@
 - Status: Proposed (decisions 693, 699, 700, 707, 711, 742 and 743 of 2026-12-18, and the clock split of the TOML plan review in 748;
   written for decision 760 (a)). 711 replaces 707 (a). The silence limits of decision 3 are new here (2026-12-23) and Proposed with it:
   30 minutes for a step and 15 for a test, where 699 said 5 for all.
+  Changed by decision 1744 of 25 December 2026: the watcher around each test is not built. A single test keeps the 15 minutes of time of
+  707 (a), which 711 had replaced.
 - Enforcing checks (ER-6):
-  - on main, interim: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own), landed
-    with `ci/fair-share` as `8396815f15`. That is the 15-minute wall clock of 707 (a); it is replaced when the run-level test watcher
-    (3b) lands;
-  - not built yet: Decision 4, the run-level test watcher that judges each test by progress (branch 3b);
+  - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own), landed
+    with `ci/fair-share` as `8396815f15`. That is the 15-minute wall clock of 707 (a), and it stays (decision 1744);
   - on main (3b-1, `test/one-wait-value`, landed as `d81b630e1b`; C71 runs in CI's conformance line and its errors block): the one in-test
     wait value `HANG_GUARD` (defined once in `paddock-env`) and C71's
     rule "one wait value": in `crates/` and `tools/`, any `Duration` literal given to a wait and any local timeout constant in test code is
@@ -17,7 +17,7 @@
   - on main: the hang detector itself, `HangWatch` in `crates/paddock-proc/src/hang.rs`, and `Limits::hang_guarded`, which ends a program
     our code started after 5 quiet minutes (`paddock_proc::STALL`) or 15 minutes of spin;
   - on main with this text: `docs/runs.toml` holds the limits, and its one reader refuses a missing or unknown key;
-  - with `run` (branch `feat/run-land`, not on main yet): the judge of a step, `crates/paddock-run/src/launch/judge.rs`. It reads every look
+  - on main with `run` (`d5ac22f513`): the judge of a step, `crates/paddock-run/src/launch/judge.rs`. It reads every look
     the launcher takes for the record and reports silence, a spin, a wait for cargo's lock and a paused program; a look that could not read is `not measured`,
     never silence. With `mode = "end"` in `docs/runs.toml` silence ends the step, and so does a spin, but not on macOS; a wait for a lock
     or a pause never does. The one reader of that file refuses the mode while one of its four proofs, `[judge.proof.T4]` to `T7`, is
@@ -35,8 +35,8 @@
   [0071](0071-ready-or-exit-never-a-fixed-start-budget.md), [0103](0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md);
   [amendment to 0118](amendments/0118-visibility-first-2026-12-22.md) (the launcher that measures and judges); ER-12, ER-27, ER-32, ER-33.
 - Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`, then `8396815f15` (`ci/fair-share` landed),
-  then `d81b630e1b` (`test/one-wait-value` landed); read 2026-12-23 for the limits: `fec45d056d900523b1818da597fb2b308de15456`. No claim here
-  is about released code.
+  then `d81b630e1b` (`test/one-wait-value` landed); read 2026-12-23 for the limits: `fec45d056d900523b1818da597fb2b308de15456`; read 2026-12-26 for decision 1744 and the judge: `d5ac22f513`.
+  No claim here is about released code.
 
 ## Context
 
@@ -50,15 +50,16 @@ constants (742). A clock is a guess about the slowest machine; progress is a fac
 1. **Time limits are hang detectors only** (693). A 60 s SLOW note fails nothing. Every tighter limit goes.
 2. **Progress** (699, and 839 of 2026-12-21): new output, CPU time, or any reading or writing, network and pipes included where the system
    counts them, anywhere in the process tree. One shared function on every OS. Memory is not progress.
-3. **Hang** (699, 707, 711): no progress for 30 minutes in a CI step or in a program the developer tools start, and for 15 minutes in a test.
+3. **Hang** (699, 707, 711): no progress for 30 minutes in a CI step or in a program the developer tools start.
    The values are settings (`docs/runs.toml`) and come down only with a measured longest silence beside them. **Spin:** 15 minutes of CPU,
    not of time, with no output and no reading or writing; on macOS it is only reported. A program an app starts keeps the 5 minutes of
-   `paddock_proc::STALL` until it is measured too. Our runner watches the test processes, because nextest only knows wall time.
-4. **No wall clock decides a test's result** (711). Waits inside tests (Playwright `expect` and test timeouts, our own wait helpers) can
+   `paddock_proc::STALL` until it is measured too. **A single test** is not watched for progress (1744): nextest ends it after 15 minutes of time. That is
+   there for a test that hangs, never as a speed limit: a healthy test that comes near it is made faster.
+4. **No other wall clock decides a test's result** (711). Waits inside tests (Playwright `expect` and test timeouts, our own wait helpers) can
    only measure time, so they use one wide value for all, far above the slowest run measured on the busiest machine. No test sets its own
    shorter value. One shared "settle the event queue" helper replaces waits on Tauri Rust listeners (742 (b)).
 5. **Kinds of clocks** (748, TOML review finding 14): step and outside-program clocks become the progress watch. Waits on a lock, a server,
-   the network or a process exit keep their bound, with its reason (ER-32). Input caps stay. The hang definitions of steps, tests and the
+   the network or a process exit keep their bound, with its reason (ER-32). Input caps stay. The hang definitions of steps and the
    developer tools' programs fold into the settings of `docs/runs.toml` (decision 3), read by one judge; `paddock_proc::STALL` and `SPIN` stay
    for the programs an app starts.
 6. **The job backstop stays** (707, 711): the CI job's own time limit remains the last net.
@@ -84,20 +85,20 @@ value; numbers only, no names; [benchmarks](../benchmarks.md#longest-silence-of-
 5 minutes would have ended 15 good steps in eight days, and the machine was not to blame in any of the four. **The longest silence is not
 known:** the limit was 15 minutes on that day, so 864 s is the longest that it let through, and two waits for a lock were cut at 901 s: what those needed is known only as more than 901 s. 30
 minutes is twice the old limit; it is a start, not twice a measured maximum. A proven wait for a lock is judged `waiting`, not `silence`. The limits end nothing before they are proven:
-part F adds a check that refuses `mode = "end"` in `docs/runs.toml` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. For a single test nothing is measured;
-15 minutes is what C114 gives it today, so nothing gets stricter unmeasured. The launcher records the longest silence of every step
-and test; a value comes down with that number beside it.
+part F adds a check that refuses `mode = "end"` in `docs/runs.toml` until then. In CI only silence in the output can be read so far: at most 411 s in three runs. A single test
+keeps the 15 minutes of time that C114 gives it. The launcher records the longest silence of every step; a value comes down with that
+number beside it.
 
 ## Alternatives
 
 | Option | Cost | Why not |
 |---|---|---|
-| Per-test wall clock of 15 minutes (707 (a)) | none: nextest does it | a slow machine still turns a test red; replaced by 711 |
+| A watcher around each test that judges by progress (711, 836) | 18 hours, and one more program started for every test | dropped by decision 1744. Counted on 25 December 2026 over the 1,154 CI runs since 18 December (logs of 78 long jobs read, 336,120 tests): the 15 minutes ended six tries. Two were a real hang, which a watcher with the same limit ends no sooner; four were slow healthy tests, and slow tests are made faster instead (`proposals-run-landing-scope-2026-12-25.md`, in the review folder, not in git) |
 | Raise each failing limit | small each time | ER-12: no limit raised without a measured cause; the class keeps coming back |
 | 5 minutes of silence for all (699, the first text of this ADR) | none | would have ended 15 good steps in eight days (above) |
 | 60 minutes of output silence only, as GitLab does (from knowledge) | small | the fallback if the judge does not prove itself: it cannot tell a quiet compile from a hang, so it must be long |
 | nextest `slow-timeout` alone | none | measures time only; cannot tell a busy test from a hung one |
-| Chosen: progress watch, one in-test value, bounded waits kept | packages 3b, 3c-1, 3d of the TOML plan (3d about 1.25 agent-days; 3b has its own plan) | |
+| Chosen: progress watch for steps, nextest's 15 minutes for a test, one in-test value, bounded waits kept | packages 3b, 3c-1, 3d of the TOML plan (3d about 1.25 agent-days) | |
 
 ## Common practice
 
@@ -113,8 +114,8 @@ and test; a value comes down with that number beside it.
 
 ## Consequences
 
-- A slow but working test or step is never cut. A real hang costs up to 30 minutes in a step and 15 in a test, which is later
-  than some of today's clocks. The record names it while it runs, so a person can end it sooner.
+- A slow but working step does not count as hung. A slow test does after 15 minutes, on a slow machine too. A real hang costs up to 30
+  minutes in a step and 15 in a test, which is later than some of today's clocks. The record names it while it runs, so a person can end it sooner.
 - About 127 literal waits and 68 local constants in tests become one value; 51 tool clocks become the watch; 20 bounded waits keep their
   bound with a reason (TOML plan, A.1).
 - The progress probe must work on every OS; a reading that cannot be taken is "not measured", never "idle" (ER-33).
@@ -123,5 +124,5 @@ and test; a value comes down with that number beside it.
 ## Planned branches
 
 `ci/fair-share` (branch 3: the hang guards, `hang.rs`, C114), `test/one-wait-value` (3b: the in-test wait value, the settle helper, the
-lint bans, the run-level test watcher), 3c-1 (the start check and job share), 3d (step and outside-program clocks by progress). The watcher and
-3d are built with the launcher on `feat/ci-shim` (decisions 928 and 929).
+lint bans), 3c-1 (the start check and job share), 3d (step and outside-program clocks by progress), which is built with the launcher
+(decisions 928 and 929). The test watcher that 3b also planned is not built (decision 1744).
