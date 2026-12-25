@@ -240,6 +240,59 @@ fn a_still_step_is_ended_without_a_limit_of_the_callers() {
     assert_eq!((over.end.exit, over.by), (81, Some(By::Still)));
 }
 
+/// The limits and the mode that the program around `run` hands over reach the judge, and an end by the judge is an end as hung.
+#[test]
+fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
+    let dir = tempfile::tempdir().unwrap();
+    let around = |ends: bool| Around {
+        state: Some(dir.path().join("state")),
+        runs: Some(dir.path().join("runs")),
+        judge: Some(paddock_run::launch::Limits {
+            // clock: expires — `sleep`, which neither works nor writes
+            silence: Duration::from_secs(1),
+            spin: Duration::from_secs(600),
+            ends,
+        }),
+        ..Around::default()
+    };
+    // Its record is on, and the old detector is off: only the judge can end it.
+    let env = [("DEVKIT_RECORD", "1"), ("DEVKIT_RUN_STALL", "0")];
+    let env: HashMap<String, String> = env.map(|(k, v)| (k.into(), v.into())).into();
+    let run = |ends: bool, secs: &str| {
+        let kept = dir.path().join("said");
+        let target = Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap()));
+        let given = Given {
+            argv: Argv::new(["sleep", secs]),
+            command: in_folder(dir.path()),
+            target,
+            started: None,
+        };
+        let step = Job {
+            name: "judged",
+            given,
+            opts: RunOpts::default(),
+            row: None,
+        };
+        let over = job(step, &around(ends), &env, &|| None);
+        (over, std::fs::read_to_string(kept).unwrap())
+    };
+    let (over, said) = run(true, "40");
+    assert!(
+        matches!(over.by, Some(By::Judge(_))),
+        "{:?}: {said}",
+        over.by
+    );
+    assert_eq!((over.end.exit, over.end.hung), (81, true), "{said}");
+    assert!(
+        said.contains("judged summary: exit 81") && said.contains(", hung"),
+        "{said}"
+    );
+    // The same limits, and it only reports.
+    let (over, said) = run(false, "4");
+    assert_eq!((over.end.exit, over.end.hung), (0, false), "{said}");
+    assert!(said.contains("the judge only reports"), "{said}");
+}
+
 /// The command has ended, and what it said is still being written for longer than a pipe may stay quiet: it is not lost.
 #[test]
 fn the_last_words_reach_a_slow_reader() {
