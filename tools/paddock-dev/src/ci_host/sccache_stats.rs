@@ -270,20 +270,27 @@ fn keep_metrics(step: &Step, values: &[(&str, Option<serde_json::Value>)]) {
         .and_then(|()| std::fs::write(&file, serde_json::Value::Object(kept).to_string()));
 }
 
-/// What the job's own build folder holds at its end and what it held after the job before: as a line and as numbers of the job's record.
-fn say_growth(step: &mut Step) {
-    // The job waits for it: a folder that takes longer is "over" what was seen. 3 s were too short for the kept folders of the crates on
-    // macOS and Windows (run 11831), whose line now says how long it took.
-    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
-    let Some(dir) = step.var(PADDOCK_BUILD_FOLDER.name).map(std::path::PathBuf::from) else {
-        return;
-    };
+/// How long the job's build folder is read at most. It runs beside the rest of the job's end; a folder that takes longer is not measured,
+/// for no job waits longer than this for a number that only a reader wants.
+const GROWTH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Starts to read what the job's own build folder holds, beside the rest of the job's end.
+fn start_growth(step: &Step, limit: std::time::Duration) -> Option<std::thread::JoinHandle<Option<crate::disk::grown::Grown>>> {
+    let dir = step.var(PADDOCK_BUILD_FOLDER.name).map(std::path::PathBuf::from)?;
     // A container's folder ends with it and has no owner record: nothing grows there.
-    if !matches!(crate::disk::record::read(&dir), Ok(Some(_))) {
-        return;
-    }
-    let Some(f) = crate::disk::grown::measure(&[dir], LIMIT).pop() else {
-        return;
+    matches!(crate::disk::record::read(&dir), Ok(Some(_)))
+        .then(|| std::thread::spawn(move || crate::disk::grown::measure(&[dir], limit).pop()))
+}
+
+/// What the job's own build folder holds at its end and what it held after the job before: as a line and as numbers of the job's record.
+fn say_growth(step: &mut Step, reading: std::thread::JoinHandle<Option<crate::disk::grown::Grown>>) {
+    let f = match reading.join() {
+        Ok(Some(f)) => f,
+        Ok(None) => return,
+        Err(_) => {
+            step.say("sccache-stats: the size of the build folder is not measured: its reading panicked");
+            return;
+        }
     };
     step.say(format!("sccache-stats: {}", f.text()));
     let mb = |bytes: u64| Some(serde_json::Value::from(bytes / 1_048_576));
@@ -361,7 +368,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         "sccache-stats: host at the end of the job: {}",
         crate::ci_build_jobs::host_reading()
     ));
-    say_growth(step);
+    let growth = start_growth(step, GROWTH_LIMIT);
     if cgroup.is_dir() {
         for line in memory_end_lines(&cgroup) {
             step.say(line);
@@ -432,6 +439,9 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         let mut log = Vec::new();
         let _ = stop.run(env, &mut log);
         step.out.write_all(&log).ok();
+    }
+    if let Some(reading) = growth {
+        say_growth(step, reading);
     }
 }
 
@@ -1021,5 +1031,44 @@ Multi-level cache levels              2
         );
         let kept: serde_json::Value = serde_json::from_str(&kept()).unwrap();
         assert_eq!((&kept["build_folder_mb"], &kept["build_folder_before_mb"]), (&5.into(), &2.into()));
+    }
+
+    /// Run 11838: the reading of a folder over 156 GiB held a finished job for 20 s and measured nothing.
+    #[test]
+    fn a_folder_that_cannot_be_read_in_time_is_not_measured_and_keeps_no_number() {
+        let d = crate::ci_host::canonical_tempdir();
+        let folder = d.path().join("target-crates-0");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("out"), "x").unwrap();
+        crate::disk::record::write(
+            &folder,
+            &crate::disk::record::Record::new(crate::disk::record::Kind::Slot, "ci:7/crate"),
+        )
+        .unwrap();
+        let env = HashMap::from([
+            (PADDOCK_BUILD_FOLDER.name.to_string(), folder.display().to_string()),
+            ("RUNNER_TEMP".to_string(), d.path().display().to_string()),
+        ]);
+        let said = |limit| {
+            let mut out = Vec::new();
+            let mut step = Step {
+                env: &env,
+                out: &mut out,
+                windows: cfg!(windows),
+                name: "sccache-stats",
+            };
+            let reading = start_growth(&step, limit).unwrap();
+            say_growth(&mut step, reading);
+            String::from_utf8(out).unwrap()
+        };
+        let metrics = d.path().join(METRICS_DIR).join(METRICS_FILE);
+        let text = said(std::time::Duration::ZERO);
+        assert!(text.contains("not measured to the end") && !metrics.exists(), "{text}");
+        said(GROWTH_LIMIT);
+        assert!(std::fs::read_to_string(metrics).unwrap().contains("build_folder_mb"));
+        assert!(
+            GROWTH_LIMIT.as_secs() <= 5,
+            "no job waits longer for a number that only a reader wants"
+        );
     }
 }

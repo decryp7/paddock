@@ -43,7 +43,7 @@ impl Mode {
     /// that names the variable and the choices: a typo (`enforced`) must never leave a person thinking the watchdog kills.
     pub fn from_env(value: Option<&str>) -> Result<Mode, String> {
         match value.map(str::trim) {
-            // report-only: since 2026-12-23 until 2027-01-06 -- decide by then: enforce with a limit from the measured longest quiet gap, or delete in favour of throttle's own `--stall` detector
+            // report-only: since 2026-12-23 until 2027-01-06 -- decide by then: enforce with a limit from the measured longest quiet gap, or delete in favour of `run`'s own `--stall` detector
             None | Some("") | Some("report") => Ok(Mode::ReportOnly),
             Some("enforce") => Ok(Mode::Enforce),
             Some(other) => Err(format!(
@@ -186,7 +186,7 @@ impl StepWatch for StallWatch {
             // the first look: the CPU the step had then is what the report compares with
             self.cpu_then = o.cpu;
         }
-        // A wait (for another cargo's lock, for a throttle slot) is not silence: the quiet the report names and the gap the history
+        // A wait (for another cargo's lock, for a `run` slot) is not silence: the quiet the report names and the gap the history
         // learns leave it out, so `last_change` moves on by the time the wait took.
         if o.waiting_on.is_some()
             && let (Some(look), Some(change)) = (self.last_look, self.last_change)

@@ -12,28 +12,22 @@
 use super::gates::{GateRun, run_pre_push_with};
 use super::static_rows::program_for_tip;
 use crate::gate_rows as rows;
-use crate::priority::Priority;
 use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::Exit;
 use std::path::Path;
 
 /// Starts the join rows of a checkout against a base.
 pub trait JoinRows {
-    /// Runs `check --pre-push --priority train --only <join rows> --base <base>` in `root`; an error is a failure to start.
+    /// Runs `check --pre-push --only <join rows> --base <base>` in `root`; an error is a failure to start.
     fn run(&self, root: &Path, base: &str) -> Result<GateRun, String>;
 }
 
-/// The real run: the checkout's own `./dev` (or `PADDOCK_MERGE_CHECK_GATES`, the stand-in the tests use), in the train's lane.
+/// The real run: the checkout's own `./dev` (or `PADDOCK_MERGE_CHECK_GATES`, the stand-in the tests use).
 pub struct Real;
 
-/// The arguments after `check --pre-push`: the train's lane of the queue and the join rows.
+/// The arguments after `check --pre-push`: the join rows.
 pub fn extra_args() -> Vec<String> {
-    Priority::Train
-        .args()
-        .iter()
-        .map(|a| a.to_string())
-        .chain(["--only".to_string(), rows::join_selectors().join(",")])
-        .collect()
+    vec!["--only".to_string(), rows::join_selectors().join(",")]
 }
 
 impl JoinRows for Real {
@@ -58,7 +52,7 @@ pub struct Step {
 pub fn interpret(answer: Result<GateRun, String>, member: &str, head: &str, before: &str) -> Step {
     let short = |s: &str| s.get(..9).unwrap_or(s).to_string();
     let cmd = format!(
-        "./dev check --pre-push --priority train --only {} --base {}",
+        "./dev check --pre-push --only {} --base {}",
         rows::join_selectors().join(","),
         short(before)
     );
@@ -147,8 +141,8 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_are_the_join_rows_of_the_table_in_the_trains_lane() {
-        assert_eq!(extra_args(), ["--priority", "train", "--only", "conformance"]);
+    fn the_rows_are_the_join_rows_of_the_table() {
+        assert_eq!(extra_args(), ["--only", "conformance"]);
     }
 
     #[test]

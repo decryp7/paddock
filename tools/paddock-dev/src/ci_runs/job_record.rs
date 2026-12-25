@@ -15,13 +15,15 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
+use crate::ci_host::node_caches::CACHES_FILE;
 use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
-use paddock_throttle::programs::{Event, Line, Span, read};
+use paddock_run::programs::{Event, Line, Span, read};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The artifact name's prefix.
 pub const ARTIFACT_PREFIX: &str = "job-record";
@@ -439,19 +441,26 @@ pub struct WriteArgs {
 const CANCELLED: &str = "cancelled";
 /// What stands before a line of a program record in a job's log.
 const IN_LOG: &str = "job-record: ";
+/// What stands, behind it, before something of the record that is not there.
+const NOT_IN_LOG: &str = "not measured: ";
+/// The most such lines that are taken from one log.
+const MOST_MISSING: usize = 100;
 
-/// The recorded steps of a job, their start and end only, as lines for its log: the way that is left when its record cannot be uploaded. The
+/// The recorded steps of a job, their start and end only, and what is not recorded, as lines for its log: the way that is left when its record cannot be uploaded. The
 /// server takes no artifact from a job once it is cancelled, but goes on taking its log.
 fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
     // A job without a record has nothing to say here.
     let Ok(run) = super::step::trace(get).and_then(|t| read::read_folder(dir, &t)) else {
         return String::new();
     };
-    let lines = run.steps.iter().flat_map(|s| &s.lines);
-    lines
+    let (steps, missing) = run.parts();
+    let lines = steps.iter().flat_map(|s| &s.lines);
+    let lines = lines
         .filter(|l| matches!(l.event, Event::StepStart(..) | Event::StepEnd(_)))
-        .map(|l| format!("{IN_LOG}{}\n", l.text()))
-        .collect()
+        .map(|l| l.text());
+    let missing = missing.iter().take(MOST_MISSING);
+    let missing = missing.map(|m| format!("{NOT_IN_LOG}{}", m.split_whitespace().collect::<Vec<_>>().join(" ")));
+    lines.chain(missing).map(|l| format!("{IN_LOG}{l}\n")).collect()
 }
 
 /// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
@@ -484,10 +493,16 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
     let ours = format!("ci-{run}-{of}-");
     let mut ids = std::collections::BTreeSet::new();
     let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
+    let mut missing = Vec::new();
     for l in lines {
-        let Some(line) = l.strip_prefix(IN_LOG).and_then(|t| Line::parse(t.as_bytes()).ok()) else {
+        let Some(text) = l.strip_prefix(IN_LOG) else { continue };
+        if let Some(said) = text.strip_prefix(NOT_IN_LOG) {
+            if missing.len() < MOST_MISSING {
+                missing.push(said.to_string());
+            }
             continue;
-        };
+        }
+        let Ok(line) = Line::parse(text.as_bytes()) else { continue };
         if !line.place.trace.as_str().starts_with(&ours) {
             return Err(format!(
                 "its log names steps of {}, which is not this run",
@@ -504,10 +519,7 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
         });
         step.lines.push(line);
     }
-    Ok(read::RunRecord {
-        steps: of.into_values().collect(),
-        refused: Vec::new(),
-    })
+    Ok(read::RunRecord::new(of.into_values().collect(), missing))
 }
 
 /// Whether the server lists the job's record step as one that ran.
@@ -528,11 +540,79 @@ pub(crate) fn steps_for(a: &StepsArgs, get: &dyn Fn(&str) -> Option<String>) -> 
 
 /// `dev ci job-record write`.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
-    write_for(a, &|name| std::env::var(name).ok())
+    let get = |name: &str| std::env::var(name).ok();
+    let root = || crate::ci_run::find_root(&std::env::current_dir().ok()?);
+    let tools = paddock_run::launch::is_on(get).then(|| tools_at(root().as_deref())).flatten();
+    write_for(a, tools, &get)
+}
+
+/// The versions of the tools that the settings at `root` name; null when the settings cannot be read, `None` when they name none.
+fn tools_at(root: Option<&Path>) -> Option<Value> {
+    match root.map(crate::run_settings::Settings::read) {
+        Some(Ok(settings)) => versions(&settings.tools),
+        _ => Some(Value::Null),
+    }
+}
+
+/// How long the versions of the job's tools may take together.
+const VERSIONS: Duration = Duration::from_secs(10);
+
+/// What each of `tools` answers to `--version`, all asked at once. One that is not there is left out; one that is there and gives no
+/// version is null, which the views show as not measured.
+fn versions(tools: &[String]) -> Option<Value> {
+    let asked: Vec<_> = tools
+        .iter()
+        .map(|tool| {
+            let tool = tool.clone();
+            std::thread::spawn(move || {
+                let mut c = paddock_proc::command(&tool);
+                // rustup would fetch a compiler that this job never needed.
+                c.arg("--version").env("RUSTUP_AUTO_INSTALL", "0");
+                let out = match paddock_proc::run_bounded(c, paddock_proc::Limits::new(VERSIONS).max_output(1 << 12)) {
+                    Err(paddock_proc::RunError::NotFound(_)) => return None,
+                    out => out.ok(),
+                };
+                let text = out.filter(|o| o.success()).map(|o| o.stdout_text());
+                let version = text.as_deref().and_then(|t| t.lines().next()).map(|line| {
+                    let line = line.trim();
+                    let line = line.strip_prefix(&format!("{tool} ")).unwrap_or(line);
+                    line.chars().take(80).collect::<String>()
+                });
+                Some((tool, Value::from(version)))
+            })
+        })
+        .collect();
+    let all: serde_json::Map<String, Value> = asked.into_iter().filter_map(|t| t.join().ok().flatten()).collect();
+    (!all.is_empty()).then_some(Value::Object(all))
+}
+
+/// What each cache step of the job found, by the cache's name; null for one that was not asked or whose answer is not one we know.
+fn caches(dir: &Path) -> Option<Value> {
+    let text = match std::fs::read_to_string(dir.join(CACHES_FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        // It is there and cannot be read: not the same as a job without caches.
+        Err(_) => return Some(Value::Null),
+    };
+    let word = |r: super::cache_audit::Report| match r.outcome.as_str() {
+        "exact" if r.key == "kept-folder" => Some((r.name, Some("kept on this machine"))),
+        "exact" => Some((r.name, Some("found"))),
+        "partial" => Some((r.name, Some("found in part"))),
+        "miss" => Some((r.name, Some("not found"))),
+        // The result of a save says nothing about what was found.
+        "save" => None,
+        _ => Some((r.name, None)),
+    };
+    let (reports, unread) = super::cache_audit::parse(&text);
+    let mut all: serde_json::Map<String, Value> = reports.into_iter().filter_map(word).map(|(n, w)| (n, w.into())).collect();
+    if !unread.is_empty() {
+        all.insert("a cache with a line that cannot be read".into(), Value::Null);
+    }
+    (!all.is_empty()).then_some(Value::Object(all))
 }
 
 /// [`write`] in the job that `get` describes.
-pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
+pub(crate) fn write_for(a: &WriteArgs, tools: Option<Value>, get: &dyn Fn(&str) -> Option<String>) -> Result<Report, CliError> {
     let fail = |what: String| {
         CliError::failure(format!("job-record write: {what}"))
             .with_hint("The job's result is unaffected; the readers will say not measured for this job if its report is lost.")
@@ -545,10 +625,11 @@ pub(crate) fn write_for(a: &WriteArgs, get: &dyn Fn(&str) -> Option<String>) -> 
         )));
     }
     // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
-    let metrics = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()));
+    let kept = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE)).ok();
+    let mut kept: serde_json::Map<String, Value> = kept.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    kept.extend(caches(&a.dir).map(|c| ("caches".to_string(), c)));
+    kept.extend(tools.map(|t| ("tools".to_string(), t)));
+    let metrics = (!kept.is_empty()).then_some(Value::Object(kept));
     let record = JobRecord {
         job: a.job_name.clone(),
         run: a.run,
@@ -653,6 +734,26 @@ mod tests {
 
     fn client(f: &mut Fake) -> Client<'_> {
         Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t")
+    }
+
+    /// A cancelled job sends only its log: a step it has no record of is in it too (ER-33).
+    #[test]
+    fn a_step_that_is_not_recorded_is_named_also_when_the_record_comes_through_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let get = |name: &str| match name {
+            "GITHUB_RUN_ID" => Some("77".to_string()),
+            "GITHUB_JOB" => Some("crate".to_string()),
+            _ => None,
+        };
+        let trace = super::super::step::trace(&get).unwrap();
+        paddock_run::launch::not_recorded(dir.path(), &trace, "Test B", "no thread", &Default::default());
+        let log = format!(
+            "::group::{RECORD_STEP}\n{WRITTEN}x (artifact {}; job y)\n{}",
+            artifact_name(JOB, 1),
+            steps_for_the_log(dir.path(), &get)
+        );
+        let run = steps_in_log(&log, JOB, 77, 1, true).unwrap();
+        assert_eq!(run.parts().1, ["a step is not recorded: Test B: no thread"]);
     }
 
     const PASSED_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:01:00Z Cleaning up container for job x\n";
@@ -947,7 +1048,7 @@ mod tests {
             "GITHUB_RUN_ATTEMPT" => Some("2".to_string()),
             _ => None,
         };
-        write_for(&a, &get).unwrap();
+        write_for(&a, None, &get).unwrap();
         let own = rec.join("ci-77-2-quick-checks");
         let want = format!(
             "path<<END-OF-PATHS\n{}\n{}\nEND-OF-PATHS\n",
@@ -970,7 +1071,8 @@ mod tests {
             attempt: 1,
             output: None,
         };
-        write(&args(d.path())).unwrap();
+        // Not `write`: in a recorded job that adds the versions of the tools.
+        write_for(&args(d.path()), None, &|_| None).unwrap();
         let bare: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
         assert!(bare.get("metrics").is_none(), "{bare}");
         std::fs::write(
@@ -978,12 +1080,49 @@ mod tests {
             r#"{"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12}"#,
         )
         .unwrap();
-        write(&args(d.path())).unwrap();
+        for (name, held) in [("npm", true), ("Angular", false)] {
+            crate::ci_host::node_caches::note_cache(d.path(), name, held);
+        }
+        // `note_cache` takes the job's temp folder, in which the record's own folder lies.
+        let mut said = std::fs::read_to_string(d.path().join(crate::ci_host::sccache_stats::METRICS_DIR).join(CACHES_FILE)).unwrap();
+        said += "cache-report: name=dev-tool outcome=partial saved=no key=k\ncache-report: name=dev-tool outcome=save saved=yes key=k\n";
+        said += "cache-report: name=tauri-tools outcome=skipped saved=n/a key=none\n";
+        std::fs::write(d.path().join(CACHES_FILE), said).unwrap();
+        let tools = serde_json::json!({"cargo": "1.100.0"});
+        write_for(&args(d.path()), Some(tools.clone()), &|_| None).unwrap();
         let with: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
         assert_eq!(
             with["metrics"],
-            serde_json::json!({"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12})
+            serde_json::json!({
+                "memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12, "tools": tools,
+                // What was not asked is null, which the views show as not measured.
+                "caches": {"npm": "kept on this machine", "Angular": "not found", "dev-tool": "found in part", "tauri-tools": null},
+            })
         );
+        assert_eq!(
+            versions(&["git".into(), "no-such-program-here".into()])
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        // One that is there and gives no version is named as such.
+        #[cfg(unix)]
+        assert_eq!(versions(&["false".into()]), Some(serde_json::json!({"false": null})));
+        // A list that is there and cannot be read, or a line of it that cannot, is said: it is not the same as a job without caches.
+        std::fs::write(d.path().join(CACHES_FILE), "cache-report: name=half outcome=miss\n").unwrap();
+        assert_eq!(
+            caches(d.path()),
+            Some(serde_json::json!({"a cache with a line that cannot be read": null}))
+        );
+        std::fs::remove_file(d.path().join(CACHES_FILE)).unwrap();
+        assert_eq!(caches(d.path()), None);
+        std::fs::create_dir(d.path().join(CACHES_FILE)).unwrap();
+        assert_eq!(caches(d.path()), Some(Value::Null));
+        // Settings that name the tools and cannot be read.
+        assert_eq!(tools_at(Some(d.path())), Some(Value::Null));
+        assert_eq!(tools_at(None), Some(Value::Null));
         // The reader still reads it (an unknown key is ignored).
         assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());
         // The action writes the record into the folder the metrics are kept in.

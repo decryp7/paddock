@@ -974,7 +974,7 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
         let found = problems(&yml.replacen(from, to, 1));
         assert!(found.iter().any(|(_, p)| p.contains(said)), "{file}: {to}: {found:?}");
     }
-    for file in ["publish.yml", "debrief.yml", "app-release.yml", "throttle-release.yml"] {
+    for file in ["publish.yml", "debrief.yml", "app-release.yml"] {
         // Putting the token back on disk is seen.
         let without = all[file].replace("persist-credentials: false", "persist-credentials: true");
         assert!(problems(&without).iter().any(|(_, p)| p.contains("git token")), "{file}");

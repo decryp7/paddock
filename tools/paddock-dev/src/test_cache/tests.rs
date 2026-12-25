@@ -2334,7 +2334,7 @@ fn the_test_cache_steps_have_no_continue_on_error_and_each_has_its_not_held_step
 #[test]
 fn a_decision_is_told_with_its_key_and_the_reason_it_ran() {
     use super::{Decision, Why};
-    use paddock_throttle::programs::{Fact, MissReason, ReuseAnswer};
+    use paddock_run::programs::{Fact, MissReason, ReuseAnswer};
     let class = RunnerClass("Linux-X64".into());
     let (a, b) = (cand("crates/a", "h"), cand("crates/b", "h"));
     let r = rec(&a, &class, 1);
@@ -2354,7 +2354,7 @@ fn a_decision_is_told_with_its_key_and_the_reason_it_ran() {
             .collect()
     };
     let ran = [ReuseAnswer::Miss(MissReason::NoRecord), ReuseAnswer::Miss(MissReason::TooOld)];
-    assert_eq!(answers(true)[0], ReuseAnswer::Hit(paddock_throttle::programs::Id::new(&run)));
+    assert_eq!(answers(true)[0], ReuseAnswer::Hit(paddock_run::programs::Id::new(&run)));
     // A record that matched and spared nothing is no hit.
     assert_eq!(answers(false)[0], ReuseAnswer::Miss(MissReason::SwitchedOff));
     assert_eq!(answers(true)[1..], ran);

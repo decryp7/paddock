@@ -12,8 +12,7 @@
 //!    its own (the eager prerequisites and what the generators the change makes due `need`, [`super::sync_member::prepare`], user decision
 //!    341: a scratch tree with no `ui/dist` made two branches "not measured" in train bd); a tree that cannot be made ready is
 //!    `not measured: <cause>` and its rows do not run (a row never prepares anything, ER-45); then the fast static rows `merge sync-member`
-//!    runs run on it: the one row set and the one reader of their answer, [`super::static_rows`] (ER-22), in the normal lane of the queue so
-//!    a train's steps go first; a failed row is `red: <row>: <first error>`; rows that could not look are `not measured: <why>` (ER-33).
+//!    runs run on it: the one row set and the one reader of their answer, [`super::static_rows`] (ER-22); a failed row is `red: <row>: <first error>`; rows that could not look are `not measured: <why>` (ER-33).
 //!
 //! A branch that passes its rows is then asked rule 54 (user decision 340): reaching a release app through a shared crate or an inactive
 //! app with no green apps-on trial of its head is `not measured: rule54: needed (<apps>)` and the command that makes the trial.
@@ -52,7 +51,6 @@ use super::short;
 use super::static_rows::{self, StaticGates, Step};
 use super::sync_member::{self, Readiness};
 use crate::git::Git;
-use crate::priority::Priority;
 use crate::worktree::git::Repo;
 use crate::worktree::ops;
 use paddock_cli::{CliError, Exit, Report};
@@ -238,8 +236,6 @@ pub struct Options<'a> {
     pub list: Option<&'a Path>,
     /// `--base`: what the branches are merged into (default `origin/main`).
     pub base: &'a str,
-    /// `--priority`: `train` when an integrator runs it (decision 386), so its rows go before normal waiters in the queue.
-    pub priority: Priority,
     /// `--max`: the longest a lane is waited for when every one is held by another run.
     pub max: &'a str,
     /// `--trial-max`: the longest a trial's dispatch waits for a busy runner.

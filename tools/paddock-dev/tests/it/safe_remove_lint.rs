@@ -43,10 +43,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "a unit test's own temp folders",
     ),
     (
-        "tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs",
-        "the guard rule matches the `worktree remove` words of a command; it deletes nothing",
-    ),
-    (
         "tools/paddock-dev/src/safe_remove/guard.rs",
         "the shared check itself: the root-and-link guard (`remove_under`) of the CI host steps",
     ),

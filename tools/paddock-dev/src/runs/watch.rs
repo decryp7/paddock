@@ -8,10 +8,12 @@ use crate::ci_runs::client::{Client, JobTimes, RunInfo};
 use crate::log_text::plain;
 use crate::looked::Looked;
 use paddock_proc::ProcessId;
-use paddock_throttle::capture::{Found, record_of, running};
-use paddock_throttle::launch::{LocalFacts, read_local};
-use paddock_throttle::programs::{Event, Line};
-use paddock_throttle::timefmt::parse_rfc3339_micros;
+use paddock_run::capture::{Found, record_of, running};
+use paddock_run::front::coverage::Coverage;
+use paddock_run::launch::{LocalFacts, read_local};
+use paddock_run::programs::read::{RunRecord, file_bytes};
+use paddock_run::programs::{Event, Line};
+use paddock_run::timefmt::parse_rfc3339_micros;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -38,6 +40,8 @@ pub struct Local {
     pub facts: LocalFacts,
     /// The programs below it that run now, by name with their number.
     pub programs: BTreeMap<String, usize>,
+    /// What of it is not recorded.
+    pub missing: Vec<String>,
     /// The cores it uses with everything below it; `None` before the second look and when it cannot be read.
     pub cores: Option<f64>,
     /// When something was last written into its log, and the last line there.
@@ -88,6 +92,65 @@ impl Watcher {
     }
 }
 
+/// The files of a command's record: `<log>.record/<run>/`, one record, of this command.
+fn files_of(log: &Path) -> impl Iterator<Item = PathBuf> {
+    let inside = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+    };
+    inside(record_of(log)).flat_map(inside)
+}
+
+fn is_local(file: &Path) -> bool {
+    file.file_name().is_some_and(|n| n.to_string_lossy().starts_with("local-"))
+}
+
+/// The line that does the command of the log at `log` again, in its folder; or, in words that no shell would run by mistake, why there is
+/// none. `None` when it was not recorded.
+pub fn again(log: &Path) -> Option<String> {
+    let Some(file) = files_of(log).find(|f| is_local(f)) else {
+        let none = not_recorded(files_of(log));
+        return none.first().map(|why| format!("no line to repeat it: not measured, {why}"));
+    };
+    let text = match text_of(&file) {
+        Ok(text) => text,
+        Err(why) => return Some(format!("no line to repeat it: not measured, {why}")),
+    };
+    let facts = read_local(&text);
+    let Some(folder) = facts.folder else {
+        return Some("no line to repeat it: not measured, the record does not say where it ran".to_string());
+    };
+    let folder = folder.replace('\'', r"'\''");
+    Some(match facts.again {
+        Some(Ok(line)) => format!("(cd '{folder}' && {line})"),
+        // says-none: the record itself says why it holds no line
+        Some(Err(why)) => format!("no line to repeat it: {why}"),
+        None => "no line to repeat it: not measured, the record does not hold one".to_string(),
+    })
+}
+
+/// The text of a file of a record, or why there is none to show.
+fn text_of(file: &Path) -> Result<String, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    std::fs::read_to_string(file).map_err(|e| format!("{name} cannot be read: {e}"))
+}
+
+/// What the notes among `files` say is not recorded.
+fn not_recorded(files: impl Iterator<Item = PathBuf>) -> Vec<String> {
+    let mut record = RunRecord::default();
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Only the notes: a record that is still being written is not whole, and is not to be called so.
+        if !name.ends_with(".clef") {
+            record.take(None, &name, || file_bytes(&file));
+        }
+    }
+    record.parts().1.to_vec()
+}
+
 /// A running command from its files, and its process.
 fn of(f: &Found) -> (Local, Option<ProcessId>) {
     let (said, run) = tail(&f.path);
@@ -99,22 +162,17 @@ fn of(f: &Found) -> (Local, Option<ProcessId>) {
         said,
         ..Local::default()
     };
+    out.missing = not_recorded(files_of(&f.path));
     let mut root = None;
-    // `<log>.record/<run>/`: one record, of this command.
-    let inside = |dir: PathBuf| {
-        std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-    };
-    for file in inside(record_of(&f.path)).flat_map(inside) {
+    for file in files_of(&f.path) {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let text = || std::fs::read_to_string(&file).unwrap_or_default();
-        if name.starts_with("local-") {
-            out.facts = read_local(&text());
-        } else if name.starts_with("programs-") {
-            (root, out.programs) = alive(&text());
+        if !is_local(&file) && !name.starts_with("programs-") {
+            continue;
+        }
+        match text_of(&file) {
+            Err(why) => out.missing.push(why),
+            Ok(text) if is_local(&file) => out.facts = read_local(&text),
+            Ok(text) => (root, out.programs) = alive(&text),
         }
     }
     (out, root)
@@ -126,7 +184,7 @@ fn alive(record: &str) -> (Option<ProcessId>, BTreeMap<String, usize>) {
     // The last line can be half written.
     for line in record.lines().filter_map(|l| Line::parse(l.as_bytes()).ok()) {
         match line.event {
-            Event::StepStart(s, _) => root = Some(s.process),
+            Event::StepStart(s, ..) => root = Some(s.process),
             Event::ProgramStart(s) => {
                 open.insert(line.place.span, s.program.as_str().to_string());
             }
@@ -160,9 +218,9 @@ fn tail(log: &Path) -> (Option<(Micros, String)>, String) {
     let Ok((at, head, end)) = read() else {
         return (None, String::new());
     };
-    let run = paddock_throttle::capture::run_of(&head).unwrap_or("").to_string();
+    let run = paddock_run::capture::run_of(&head).unwrap_or("").to_string();
     // The log's own first two lines are nothing the command said.
-    let own = |l: &&str| l.starts_with("throttle: run");
+    let own = |l: &&str| ["throttle: run", "run: "].iter().any(|own| l.starts_with(own));
     let last = end.lines().rev().find(|l| !l.trim().is_empty() && !own(l));
     (last.map(|l| (at, plain(l).trim().to_string())), run)
 }
@@ -243,6 +301,8 @@ pub fn ci(c: &mut Client<'_>) -> Result<Vec<CiRun>, String> {
 pub struct View {
     /// The commands on this machine.
     pub local: Result<Vec<Local>, String>,
+    /// Which typed commands are among them; `None` when nobody looked.
+    pub typed: Option<Coverage>,
     /// The landing that is under way.
     pub landing: Result<Option<Landing>, String>,
     /// The CI's runs, and when the server was asked; `None` when it was not to be.
@@ -254,6 +314,7 @@ impl Default for View {
     fn default() -> View {
         View {
             local: Ok(Vec::new()),
+            typed: None,
             landing: Ok(None),
             ci: None,
         }
@@ -281,7 +342,7 @@ impl View {
         match &self.local {
             Err(why) => out.push(format!("this machine: not measured: {why}")),
             Ok(all) if all.is_empty() => {
-                let folder = Looked::at(1, "folder of run logs", "folders");
+                let folder = Looked::at(&self.local, "folder of run logs", "folders");
                 out.push(format!("this machine: {}", folder.none("running command of ours")));
             }
             Ok(all) => {
@@ -290,6 +351,7 @@ impl View {
                     let cores = l.cores.map_or_else(|| "cores not measured".into(), |c| format!("{c:.1} cores"));
                     let what = l.facts.command.as_deref().map_or("its command is not recorded".into(), cut);
                     out.push(format!("  {}  {}  {cores}  {what}", l.agent, since(l.start)));
+                    out.extend(l.missing.iter().map(|m| format!("    not measured: {}", cut(m))));
                     if !l.programs.is_empty() {
                         let name = |(n, c): (&String, &usize)| if *c > 1 { format!("{n} x{c}") } else { n.clone() };
                         let names: Vec<String> = l.programs.iter().map(name).collect();
@@ -297,7 +359,7 @@ impl View {
                     }
                     out.push(match &l.said {
                         Some((at, line)) => format!("    said {} ago: {}", since(*at), cut(line)),
-                        // says-none: its log was read and is empty but for the two lines throttle writes
+                        // says-none: its log was read and is empty but for the two lines `run` writes
                         None => "    said nothing yet".into(),
                     });
                 }
@@ -308,6 +370,7 @@ impl View {
                 }
             }
         }
+        out.extend(self.typed.iter().flat_map(|t| t.text("./dev run front install")));
         match &self.landing {
             Ok(None) => {}
             Err(why) => out.push(format!("landing: not measured: {why}")),
@@ -322,7 +385,7 @@ impl View {
             None => {}
             Some((_, Err(why))) => out.push(format!("CI: not measured: {why}")),
             Some((_, Ok(runs))) if runs.is_empty() => {
-                let lists = Looked::at(NOT_OVER.len(), "list of the server", "lists of the server");
+                let lists = Looked::at(NOT_OVER, "list of the server", "lists of the server");
                 let states = NOT_OVER.join(", ");
                 out.push(format!("CI: {} ({states})", lists.none("run")));
             }
@@ -341,7 +404,7 @@ impl View {
         let local = |l: &Local| {
             json!({
                 "agent": l.agent, "run": l.run, "startMicros": l.start, "log": l.log, "command": l.facts.command,
-                "programs": l.programs, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
+                "programs": l.programs, "notMeasured": l.missing, "cores": l.cores, "saidMicros": l.said.as_ref().map(|s| s.0),
                 "said": l.said.as_ref().map(|s| &s.1), "otherCores": l.facts.cores, "otherBytes": l.facts.bytes,
             })
         };
@@ -361,7 +424,7 @@ impl View {
         });
         let here: Option<Vec<Value>> = self.local.as_ref().ok().map(|all| all.iter().map(local).collect());
         json!({
-            "local": here, "localNotMeasured": self.local.as_ref().err(),
+            "local": here, "localNotMeasured": self.local.as_ref().err(), "typed": self.typed.as_ref().map(Coverage::json),
             "landing": self.landing.as_ref().ok().and_then(Option::as_ref).map(|l| json!({"id": l.id, "steps": l.steps})),
             "landingNotMeasured": self.landing.as_ref().err(), "ci": ci,
         })

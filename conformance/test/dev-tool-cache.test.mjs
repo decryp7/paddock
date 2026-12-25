@@ -135,7 +135,7 @@ test('the summary prints the audit line from the restore outputs: outcome exact,
   assert.match(sum(['hit', 'false', '', 'true', 'the-key']), /cache-report: name=dev-tool outcome=exact saved=n\/a key=the-key/);
   assert.match(sum(['miss', 'true', 'true', '', '']), /cache-report: name=dev-tool outcome=miss saved=yes key=the-key/);
   assert.match(sum(['miss', 'true', 'false', '', '']), /cache-report: name=dev-tool outcome=miss saved=no key=the-key/, 'an unconfirmed save is "no"');
-  assert.doesNotMatch(sum(['not run', '', '']), /cache-report:/, 'a step that did not run reports nothing');
+  assert.match(sum(['not run', '', '']), /cache-report: name=dev-tool outcome=skipped saved=n\/a key=the-key/, 'a step that did not run is said, and is no miss');
 });
 
 test('the key reads the real wrapper contract: hash and state on standard output, the inputs line on standard error (run 8509)', () => {

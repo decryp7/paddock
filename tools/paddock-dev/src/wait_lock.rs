@@ -488,17 +488,17 @@ mod tests {
             me: me(11),
             presence: &running,
         };
-        let first = acquire(&a, "plock:x").unwrap();
+        let first = acquire(&a, "file:x").unwrap();
         assert_eq!(
-            acquire(&b, "plock:x").unwrap_err(),
+            acquire(&b, "file:x").unwrap_err(),
             LockError::Held {
                 pid: 10,
-                path: d.path().join(file_name("plock:x"))
+                path: d.path().join(file_name("file:x"))
             }
         );
-        assert!(acquire(&b, "plock:y").is_ok(), "another target is free");
+        assert!(acquire(&b, "file:y").is_ok(), "another target is free");
         drop(first);
-        assert!(acquire(&b, "plock:x").is_ok(), "released on exit");
+        assert!(acquire(&b, "file:x").is_ok(), "released on exit");
     }
 
     #[test]

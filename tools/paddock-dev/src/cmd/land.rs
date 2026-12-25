@@ -112,7 +112,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
     };
-    let stamp = paddock_throttle::timefmt::rfc3339_micros(now_us());
+    let stamp = paddock_run::timefmt::rfc3339_micros(now_us());
     let id = format!(
         "land-{}-{}",
         stamp.chars().filter(char::is_ascii_digit).take(14).collect::<String>(),
@@ -141,6 +141,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let hold = landing_hold(crate::land_hold::take_retrying(&root, &a.branches, a.dry_run), &mut |l| ev.note(l))?;
     unlisted.iter().for_each(|l| ev.note(l));
     let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
+    ports.front = std::env::home_dir().map(|home| paddock_run::front::in_home(&home));
     let ended = land::land_queue_cleared(&mut ports, &mut ev, &a.branches, &cleared, a.dry_run);
     let mut r = report(&ended, &a.branches, &id, &folder);
     // This landing is over: the roadmap's question "does a landing run?" must not see it.

@@ -1,0 +1,32 @@
+[record]
+enabled = true
+sample_ms = 1000
+session = "EDITOR_SESSION"
+tools = ["git"]
+
+[judge]
+mode = "report"
+step_silence_min = 10
+test_silence_min = 10
+spin_cpu_min = 10
+
+[kinds]
+compile = ["git"]
+setup = []
+test = ["check-it"]
+installer = []
+tool = []
+
+[why]
+workflow = "ci/build.yml"
+record_step = ""
+
+[warnings]
+helpers = ["the parts store is away"]
+
+[groups]
+parts = ["parts"]
+
+[phases]
+compile = ['^cc ']
+test = ['^checking ']

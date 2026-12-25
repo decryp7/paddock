@@ -255,11 +255,31 @@ pub struct Supervised {
     pub(crate) guard: Option<crate::guardian::Registration>,
 }
 
+/// The process group a child starts in.
+#[derive(Clone, Copy)]
+enum Group<'a> {
+    /// Its own; the orphan guardian removes this folder with it.
+    Own(Option<&'a std::path::Path>),
+    /// This process's.
+    #[cfg(not(windows))]
+    Callers,
+}
+
 impl Supervised {
     /// Starts `cmd` in a process group (Unix: the guard's, led by its keeper, when the orphan guardian is on; else its own),
     /// registered in the [`global_registry`].
     pub fn spawn(cmd: Command) -> std::io::Result<Supervised> {
         Supervised::spawn_in(global_registry(), cmd, None)
+    }
+
+    /// Like [`Supervised::spawn`], in this process's own group: a program that reads from the terminal must be in the group the terminal
+    /// talks to, and a Ctrl+C there reaches it directly. Unix: no orphan guardian, which works on a group of its own. Windows: the same as
+    /// [`Supervised::spawn`].
+    pub fn spawn_at_terminal(cmd: Command) -> std::io::Result<Supervised> {
+        #[cfg(windows)]
+        return Supervised::spawn(cmd);
+        #[cfg(not(windows))]
+        Supervised::spawn_full(global_registry(), cmd, None, ProcessId::of, Group::Callers)
     }
 
     /// Like [`Supervised::spawn`] with a memory cap.
@@ -298,7 +318,14 @@ impl Supervised {
         #[cfg(windows)] outer: Option<&crate::job::Job>,
     ) -> std::io::Result<Supervised> {
         #[cfg(windows)]
-        return Supervised::spawn_full(registry, cmd, None, ProcessId::of, folder, outer);
+        return Supervised::spawn_full(
+            registry,
+            cmd,
+            None,
+            ProcessId::of,
+            Group::Own(folder),
+            outer,
+        );
         #[cfg(not(windows))]
         Supervised::spawn_identified(registry, cmd, None, ProcessId::of, folder)
     }
@@ -312,9 +339,9 @@ impl Supervised {
         folder: Option<&std::path::Path>,
     ) -> std::io::Result<Supervised> {
         #[cfg(windows)]
-        return Supervised::spawn_full(registry, cmd, cap, identify, folder, None);
+        return Supervised::spawn_full(registry, cmd, cap, identify, Group::Own(folder), None);
         #[cfg(not(windows))]
-        Supervised::spawn_full(registry, cmd, cap, identify, folder)
+        Supervised::spawn_full(registry, cmd, cap, identify, Group::Own(folder))
     }
 
     /// The start itself; on Windows `outer` is a job the child joins before its own (see [`Supervised::spawn_scoped`]).
@@ -323,26 +350,29 @@ impl Supervised {
         mut cmd: Command,
         cap: Option<MemoryCap>,
         identify: fn(u32) -> Option<ProcessId>,
-        folder: Option<&std::path::Path>,
+        group: Group<'_>,
         #[cfg(windows)] outer: Option<&crate::job::Job>,
     ) -> std::io::Result<Supervised> {
         // Unix: the guarded group exists before the child (a keeper leads it, registered with the guardian), and the child
         // starts inside it, so an owner killed at any point of this start leaves no unguarded child (ADR 0119 WP-1, review
         // round 2). Without a guard the child leads a group of its own.
         #[cfg(unix)]
-        let mut guard = crate::guardian::prepare(folder)
-            .and_then(|g| i32::try_from(g.group()).ok().map(|pgid| (g, pgid)))
-            .map(|(g, pgid)| {
-                use std::os::unix::process::CommandExt;
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a supervised child, held and ended by its starter"
-                )]
-                cmd.process_group(pgid);
-                g
-            });
+        let mut guard = match group {
+            Group::Own(folder) => crate::guardian::prepare(folder),
+            Group::Callers => None,
+        }
+        .and_then(|g| i32::try_from(g.group()).ok().map(|pgid| (g, pgid)))
+        .map(|(g, pgid)| {
+            use std::os::unix::process::CommandExt;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a supervised child, held and ended by its starter"
+            )]
+            cmd.process_group(pgid);
+            g
+        });
         #[cfg(unix)]
-        if guard.is_none() {
+        if guard.is_none() && matches!(group, Group::Own(_)) {
             crate::sys::own_group(&mut cmd);
         }
         #[cfg(not(unix))]
@@ -360,7 +390,7 @@ impl Supervised {
         }
         // Windows: the kill-on-close job ends the tree when this process dies; the folder is the caller's to sweep.
         #[cfg(not(unix))]
-        let _: Option<&std::path::Path> = folder;
+        let Group::Own(_folder) = group;
         #[cfg(windows)]
         if let Some(outer) = outer
             && let Err(e) = outer.add(&child)
@@ -765,16 +795,45 @@ mod tests {
         crate::end(grand);
     }
 
+    /// A child that is paused has not ended: macOS answers the question for ended children with a stopped one too. The child pauses
+    /// itself, and a helper of its own lets it go on when the file is there, after 40 s at the latest.
+    #[cfg(unix)]
+    #[test]
+    fn a_paused_child_has_not_ended_and_its_own_end_is_seen_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        let mut c = crate::command("/bin/sh");
+        c.args(["-c", crate::testchild::PAUSES]).env("GO", &go);
+        let mut s = Supervised::spawn_in(&Registry::new(), c, None).unwrap();
+        let id = s.process().unwrap();
+        assert!(
+            crate::statewait::wait_state(id, paddock_testkit::HANG_GUARD, |now| now
+                == crate::RunState::Stopped),
+            "the child pauses"
+        );
+        assert_eq!(s.peek().unwrap(), None, "paused is not ended");
+        // The crate's other questions about an end say the same.
+        assert_eq!(s.exit_status(), None);
+        assert!(id.confirmed_running() && !crate::own::has_ended(id));
+        assert!(!crate::sys::root_ended(id) && !crate::ended_among(&[id]).contains(&id));
+        std::fs::write(&go, "").unwrap();
+        let status = paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
+        assert_eq!(status.code(), Some(3), "its own end");
+        assert_eq!(s.wait(), Some(status));
+    }
+
     /// The status is there before the child is reaped, with what it used; afterwards it is waited for as usual.
     #[test]
     fn a_child_that_ended_is_looked_at_before_it_is_reaped() {
-        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Exit3), None).unwrap();
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Works), None).unwrap();
         let looker = s.looker().unwrap();
         let status = paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(status.code(), Some(3));
         let used = looker.totals().expect("it can still be read");
-        // Linux counts in ticks of 10 ms: a child this short may have used none.
-        assert!(used.cpu_micros > 0 || cfg!(target_os = "linux"), "{used:?}");
+        assert!(
+            u128::from(used.cpu_micros) >= crate::testchild::WORKED.as_micros(),
+            "what the child has read of itself is in it: {used:?}"
+        );
         assert_eq!(s.wait(), Some(status));
         assert!(
             s.peek().is_err(),

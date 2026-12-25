@@ -31,10 +31,11 @@ pub const NOTES_FOLDER: &str = "notes";
 /// The biggest text that is searched, in bytes.
 const LONGEST_NOTE: u64 = 8 << 20;
 
-/// The longest one local git command may run.
-const GIT_LIMIT: Duration = Duration::from_secs(60);
-/// The longest a push may run: a server that does not answer must not hold up the work.
-const PUSH_LIMIT: Duration = Duration::from_secs(30);
+/// git's own limit for a server that has stopped talking: not one byte in 60 s. It counts bytes, so a slow push goes on. The watch over the
+/// program does not see it: git's http helper asks the silent socket again and again and uses a little processor time for that, which held a
+/// push for 901 s.
+const SILENT_SERVER: [&str; 4] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
+
 /// The longest a writer waits for another one.
 const LOCK_WAIT: Duration = Duration::from_secs(15);
 const LOCK_POLL: Duration = Duration::from_millis(20);
@@ -431,7 +432,8 @@ impl Store {
         if !matches!(waiting, Push::Behind(..)) {
             return waiting;
         }
-        let why = match self.run(&["push", "--quiet"], PUSH_LIMIT) {
+        let push = [&SILENT_SERVER[..], &["push", "--quiet"]].concat();
+        let why = match self.git(&push) {
             Ok(_) => return Push::Done,
             Err(why) => why,
         };
@@ -496,10 +498,6 @@ impl Store {
         }
     }
 
-    fn git(&self, args: &[&str]) -> Result<String, String> {
-        self.run(args, GIT_LIMIT)
-    }
-
     fn command(&self) -> Command {
         let mut command = (self.git)();
         command.arg("-C").arg(&self.folder);
@@ -508,17 +506,18 @@ impl Store {
         command
     }
 
-    /// Runs git in the folder; the error is git's own words.
-    fn run(&self, args: &[&str], limit: Duration) -> Result<String, String> {
+    /// Runs git in the folder; the error is git's own words. A slow git is waited for, one in which nothing moves any more is ended: on a
+    /// machine that is busy with something else a push to a folder beside this one took over 30 s (run 11983).
+    fn git(&self, args: &[&str]) -> Result<String, String> {
         let mut command = self.command();
         command.args(args);
-        let out =
-            paddock_proc::run_bounded(command, Limits::new(limit)).map_err(|e| e.to_string())?;
+        let out = paddock_proc::run_bounded(command, Limits::hang_guarded())
+            .map_err(|e| e.to_string())?;
         if out.success() {
             return Ok(out.stdout_text());
         }
         Err(match out.outcome {
-            Outcome::TimedOut => format!("no answer within {} s", limit.as_secs()),
+            Outcome::TimedOut => "git was ended because it did not get on".into(),
             _ => first_words(&out.stderr_text(), &out.stdout_text()),
         })
     }

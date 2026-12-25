@@ -123,7 +123,7 @@ pub use detach::{
     DetachError, DetachedEnv, close_inherited, keep_handles_from_children, note_inherited,
     spawn_detached, spawn_detached_clearing_handles,
 };
-pub use identity::{Ending, Holder, ProcessId, StartTime, holder};
+pub use identity::{Ending, Holder, ProcessId, StartTime, ended_among, holder};
 pub use instance::{
     Claim, HeldState, InstanceError, InstanceLock, ThreadPace, held_state, is_held_now,
     is_held_settled,
@@ -147,11 +147,11 @@ pub use start::{
     StartWatch, Watched, liveness_of, tail_of, tree_cpu,
 };
 pub use supervised::{MemoryCap, Registry, Sampler, Supervised, end_all, global_registry};
-pub use sys::machine_cpu;
+pub use sys::{FAILED_STARTS, FailedStart, machine_cpu, machine_programs, take_failed_starts};
 pub use tree::{
-    Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of, end, end_unreaped_group,
-    kill_tree, pass_on, presence, processes_inside, processes_mentioning,
-    processes_with_command_lines, terminate,
+    PassedOn, Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of,
+    descendants_of_all, end, end_unreaped_group, kill_tree, pass_on, presence, processes_inside,
+    processes_mentioning, processes_with_command_lines, terminate,
 };
 pub use usage::{
     CpuSample, IoBytes, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Progress, Row, Table,

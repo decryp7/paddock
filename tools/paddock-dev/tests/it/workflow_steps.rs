@@ -212,15 +212,9 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
 /// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
 /// entry and an entry that has no step. It does not see both added
 /// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
-const UNPACKING: [(&str, usize, &str); 3] = [
+const UNPACKING: [(&str, usize, &str); 2] = [
     ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
     ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    // Its files could replace `publish.mjs`, which runs with RELEASE_TOKEN: no throttle tag before that branch.
-    (
-        "throttle-release.yml",
-        1,
-        "fix/release-downloads, right after fix/ci-app-legs-token",
-    ),
 ];
 
 #[test]
@@ -373,13 +367,6 @@ fn jobs_without_a_container(file: &str, text: &str) -> Vec<String> {
     .collect()
 }
 
-/// Known, with the branch that repairs it. As with `UNPACKING`, an entry added together with its job is the review's to refuse.
-const NO_CONTAINER: [(&str, &str, &str); 1] = [(
-    "throttle-release.yml",
-    "release",
-    "fix/release-downloads; no throttle tag before it",
-)];
-
 #[test]
 fn every_linux_job_names_its_container() {
     let files = workflows();
@@ -387,8 +374,7 @@ fn every_linux_job_names_its_container() {
         .iter()
         .flat_map(|(f, t)| jobs_without_a_container(f, t).into_iter().map(move |j| (f.as_str(), j)))
         .collect();
-    let listed: Vec<(&str, String)> = NO_CONTAINER.iter().map(|(f, j, _)| (*f, j.to_string())).collect();
-    assert_eq!(found, listed, "name a container image; a repaired job leaves the list");
+    assert_eq!(found, [], "name a container image");
     // Control: the real publish job of dev-tool.yml without its container.
     let text = &files.iter().find(|(f, _)| f == "dev-tool.yml").unwrap().1.replace("\r\n", "\n");
     let at = text.find("\n  publish:\n").unwrap();

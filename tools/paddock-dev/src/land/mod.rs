@@ -131,6 +131,8 @@ pub enum Step {
     Confirm,
     /// The fix items of the counting run.
     FixItems,
+    /// The installed `run` and the command rules in force.
+    Front,
     /// `worktree clean --landed`.
     Clean,
     /// The remote refs the branch left.
@@ -166,6 +168,7 @@ impl Step {
             Step::PushMain => "push-main",
             Step::Confirm => "confirm",
             Step::FixItems => "fix-items",
+            Step::Front => "front",
             Step::Clean => "clean",
             Step::Leftovers => "leftovers",
         }
@@ -394,6 +397,12 @@ pub trait Ports {
     fn remote_main(&mut self) -> Result<String, String>;
     /// Files the fix items of the counting `run` of `head`: what was done.
     fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String>;
+    /// Renews what this machine has installed of `run`, the program and the command rules together, when they differ between `old` and `new`.
+    /// A world that has none: nothing.
+    fn renew_front(&mut self, old: &str, new: &str) -> Result<Front, String> {
+        let _ = (old, new);
+        Ok(Front::Same)
+    }
     /// Drops the landed worktrees: what was dropped and kept.
     fn clean(&mut self, branch: &str) -> Result<String, String>;
     /// The remote refs `branch` left (the branch, its trial and throwaway refs).
@@ -1054,6 +1063,12 @@ fn land_inner(
                 ));
             }
         }
+        let span = ev.start(Step::Front, branch, "the installed `run` and the command rules in force");
+        let front = ports.renew_front(&now, &head);
+        let outcome = if front.is_ok() { Outcome::Ok } else { Outcome::Failed };
+        let line = front_line(front);
+        ev.end(span, outcome, line.as_deref().unwrap_or("not changed by this landing"));
+        notes.extend(line);
         let span = ev.start(Step::Clean, branch, &format!("worktree clean --landed {branch}"));
         match ports.clean(branch) {
             Ok(t) => {
@@ -1092,6 +1107,33 @@ fn land_inner(
         format!("main moved {MAX_ROUNDS} times while {branch} was tested"),
         "land it when main is quiet, or land the other branches first",
     ))
+}
+
+/// What [`Ports::renew_front`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Front {
+    /// The landing changed neither the program nor the rules.
+    Same,
+    /// It did, and this machine has them in the usual folder: they are new now, as these lines say.
+    Renewed(String),
+    /// It did, and there is nothing in the usual folder, which is named.
+    NotThere(String),
+}
+
+/// What a landing says of the installed `run`, a copy that no landing changes by itself.
+fn front_line(front: Result<Front, String>) -> Option<String> {
+    match front {
+        Ok(Front::Same) => None,
+        Ok(Front::Renewed(said)) => Some(format!(
+            "`run` or the command rules have changed, and what is installed here is new: {said}"
+        )),
+        Ok(Front::NotThere(usual)) => Some(format!(
+            "`run` or the command rules have changed. They are not installed in {usual}, so nothing was renewed. If you have them in another folder, run `./dev run front install <folder> --rules .` in a checkout of the new main; until then the old ones hold"
+        )),
+        Err(why) => Some(format!(
+            "::warning::`run` or the command rules may have changed, and what is installed here was not renewed: {why}. The old program and the old rules go on holding, together. Next, in a checkout of the new main: `./dev run front install <folder> --rules .`"
+        )),
+    }
 }
 
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.

@@ -616,6 +616,11 @@ pub fn judge(stress: &StressLog, asked: u32, job_failed: bool, job_error: Option
     })
 }
 
+/// Whether a test was selected and each has a passed result for every iteration asked.
+fn every_one_passed(stress: &StressLog, asked: u32) -> bool {
+    !stress.tests.is_empty() && stress.tests.values().all(|t| t.passed == asked && t.failed() == 0)
+}
+
 /// The run's one test job: the job that ran (a matrix of one OS has exactly one).
 fn test_job(jobs: &[TimedJob]) -> Option<&TimedJob> {
     jobs.iter().find(|j| !matches!(j.outcome, JobOutcome::Skipped) && !j.is_caller())
@@ -689,8 +694,21 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
+        // Skipped, unfinished or a word this reader does not know: no pass, whatever the log says (ER-33).
+        (_, o) if !matches!(o, JobOutcome::Passed | JobOutcome::Failed) => {
+            Verdict::NotMeasured(format!("job {:?} ended neither as passed nor as failed ({o:?})", job.name))
+        }
         _ => match (judge(&stress, asked, job_failed, job_error.as_deref()), gap) {
             (Verdict::Green, Some(why)) => Verdict::NotMeasured(why),
+            // A log cut off before nextest's summary (a test that prints much): the job passed and the results file has every iteration.
+            (Verdict::NotMeasured(_), None)
+                if job.outcome == JobOutcome::Passed
+                    && matches!(counts, Counts::Results)
+                    && stress.summary.is_none()
+                    && every_one_passed(&stress, asked) =>
+            {
+                Verdict::Green
+            }
             (v, _) => v,
         },
     };

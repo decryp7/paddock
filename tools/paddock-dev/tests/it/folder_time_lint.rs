@@ -18,7 +18,7 @@
 //! finding is a place to read and a clean scan is not a proof: a handle passed to another function or returned, and a runtime guard
 //! (`if cfg!(windows) { return; }`).
 //!
-//! It blocks (ER-41): written 2026-12-05 as report-only (branch fix/heavy-install-windows-folder-time), it has had 0 findings on the real
+//! It blocks (ER-41): written 2026-12-05 as report-only (a branch of its own), it has had 0 findings on the real
 //! tree, and the review date 2026-12-19 passed, so it blocks from 2026-12-21. A split `File::open(..)` chain in a
 //! closure went through the push hook on feat/runs-timeline for exactly this reason: a report-only check prints a line nobody reads. The
 //! positive control below goes red when the detector goes blind (ER-33), and `member_audits` fails when this module leaves the

@@ -1,7 +1,7 @@
 // ci-runs-reader: the tests of `ci run-test`'s reader, over the fake Gitea
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
-use crate::ci_runs::testutil::Fake;
+use crate::ci_runs::testutil::{Fake, zip_of};
 use serde_json::json;
 
 fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
@@ -382,6 +382,47 @@ fn a_finished_run_is_reported_with_counts_errors_the_log_and_the_artifact() {
     let r = read(&mut client(&mut f), 7, 2).unwrap();
     assert_eq!(r.verdict, Verdict::Green);
     assert!(r.text().contains("artifact run-test-results is missing"), "{}", r.text());
+}
+
+/// A test that prints a lot fills the job log, which the server cuts off before nextest's summary (runs 11869 and 11870). The results
+/// file still has every case of every iteration.
+#[test]
+fn a_cut_log_is_green_when_the_job_passed_and_the_results_file_has_every_iteration() {
+    let cut: String = GREEN.lines().filter(|l| !l.contains("Summary")).map(|l| format!("{l}\n")).collect();
+    let case = r#"<testcase classname="stressdemo" name="tests::flips" time="0.008"/>"#;
+    let verdict = |conclusion: &str, cases: usize, artifact: bool| {
+        let mut f = served(&cut, conclusion, artifact);
+        let xml = format!(
+            r#"<testsuites><testsuite name="stressdemo">{}</testsuite></testsuites>"#,
+            case.repeat(cases)
+        );
+        f.zip(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+            zip_of("junit.xml", xml.as_bytes(), true),
+        );
+        read(&mut client(&mut f), 7, 2).unwrap().verdict
+    };
+    assert_eq!(verdict("success", 2, true), Verdict::Green);
+    // Never on less (ER-33): a failed job, an iteration without a result, or no results file at all.
+    assert!(matches!(verdict("failure", 2, true), Verdict::NotMeasured(_)));
+    assert!(matches!(verdict("success", 1, true), Verdict::NotMeasured(_)));
+    assert!(matches!(verdict("success", 2, false), Verdict::NotMeasured(_)));
+}
+
+/// A conclusion that says neither passed nor failed is no pass, however good the log looks (ER-33).
+#[test]
+fn a_job_whose_conclusion_is_neither_passed_nor_failed_is_not_measured() {
+    for conclusion in ["neutral", "skipped", ""] {
+        let mut f = served(GREEN, conclusion, false);
+        let verdict = read(&mut client(&mut f), 7, 2).unwrap().verdict;
+        assert!(matches!(verdict, Verdict::NotMeasured(_)), "{conclusion:?}: {verdict:?}");
+    }
+    let mut f = served(GREEN, "success", false);
+    assert_eq!(
+        read(&mut client(&mut f), 7, 2).unwrap().verdict,
+        Verdict::Green,
+        "the control: that log is green"
+    );
 }
 
 #[test]

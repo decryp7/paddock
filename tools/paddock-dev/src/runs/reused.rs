@@ -2,9 +2,10 @@
 //! person, and the work that was done more than once in one run with the same input. Pure. It judges nothing: that a step was repeated is
 //! named with its cost, whether it could be spared is for a person (ER-37).
 
-use super::programs::{JobPrograms, StepView, time};
+use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
-use paddock_throttle::programs::{Answer, Fact, ReuseAnswer};
+use paddock_cli::outcome::Measured;
+use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -38,7 +39,20 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 };
                 *answers.entry(answer).or_default() += 1;
             }
+            Fact::Output(Made::File { file, bytes, sha256 }) => {
+                let bytes = bytes.map_or_else(|_| "size not measured".into(), size);
+                let sha = sha256.as_ref().map_or("not measured", Key::as_str);
+                out.push(format!("made {}, {bytes}, sha256 {sha}", file.as_str()));
+            }
+            Fact::Output(Made::Missed { asked, why }) => out.push(match why {
+                Missing::NotThere => format!("made: asked for {}, not there", asked.as_str()),
+                Missing::NameRefused => format!(
+                    "made: a file of {} is not measured: its name cannot stand in a record",
+                    asked.as_str()
+                ),
+            }),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
+                // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
                 (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
                 (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
@@ -97,9 +111,10 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
             format!("compile cache: {hits} of {} compiler calls answered{more}", hits + misses)
         }
         Some(0) => {
-            let numbers = Looked::at(1, "set of the job's cache numbers", "sets");
+            let numbers = Looked::at(metrics.get("cache_requests"), "set of the job's cache numbers", "sets");
             format!("compile cache: {}", numbers.none("request"))
         }
+        // says-none: the server's own counters
         Some(n) => format!("compile cache: asked {n} times, 0 answered; {passed} could not be cached{why}"),
         None => "compile cache: 0 hits and 0 misses; how often it was asked is not measured".into(),
     })
@@ -115,10 +130,24 @@ pub fn out_of_memory(metrics: &Value) -> Option<String> {
     Some(format!("OUT OF MEMORY: the system ended {n} programs of this job{peak}"))
 }
 
+/// What the job kept in lists of names: the versions of its tools, and what each cache step found.
+pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
+    let kept = metrics.get(key)?;
+    if kept.is_null() {
+        return Some(format!("{what}: not measured"));
+    }
+    let all = kept.as_object().filter(|o| !o.is_empty())?;
+    let all: Vec<String> = all
+        .iter()
+        .map(|(n, v)| format!("{n} {}", v.as_str().unwrap_or("not measured")))
+        .collect();
+    Some(format!("{what}: {}", all.join(", ")))
+}
+
 /// What the job's build folder held at its end, from the same numbers.
 pub fn build_folder(metrics: &Value) -> Option<String> {
     let now = metrics["build_folder_mb"].as_u64()?;
-    let size = |mb: u64| super::programs::size(mb << 20);
+    let size = |mb: u64| size(mb << 20);
     let change = match metrics["build_folder_before_mb"].as_u64() {
         None => String::new(),
         Some(b) if now >= b => format!(", {} more than after the job before", size(now - b)),
@@ -135,7 +164,7 @@ pub struct Again {
     /// The jobs that did it, one that did it several times with how often.
     pub jobs: Vec<String>,
     /// What all but the longest took; `None` for a result a tool made, whose time it does not tell.
-    pub ms: Option<u64>,
+    pub ms: Option<Measured<u64>>,
 }
 
 /// The work that was done more than once in one run with the same input, the most expensive first.
@@ -156,12 +185,11 @@ pub fn again(jobs: &[(&str, &JobPrograms)]) -> Vec<Again> {
     for ((kind, _), all) in of.into_iter().filter(|(_, all)| all.len() > 1) {
         let names = all.iter().map(|(job, _)| (*job).to_string());
         if kind == WHOLE_STEP {
-            let took = |s: &StepView| s.end.as_ref().map_or(0, |e| e.duration_ms);
-            let took: Vec<u64> = all.iter().map(|(_, s)| took(s)).collect();
+            let took = Measured::all(all.iter().map(|(_, s)| s.took()));
             steps.push(Again {
                 what: all[0].1.title.clone(),
                 jobs: counted(names),
-                ms: Some(took.iter().sum::<u64>() - took.iter().max().unwrap_or(&0)),
+                ms: Some(took.map(|t| t.iter().sum::<u64>() - t.iter().max().unwrap_or(&0))),
             });
         } else {
             let (n, jobs) = results.entry(kind).or_default();
@@ -169,7 +197,12 @@ pub fn again(jobs: &[(&str, &JobPrograms)]) -> Vec<Again> {
             jobs.extend(names);
         }
     }
-    steps.sort_by(|a, b| b.ms.cmp(&a.ms).then_with(|| a.what.cmp(&b.what)));
+    // The most expensive first; one whose cost is not measured may be that.
+    let order = |a: &Again| match &a.ms {
+        Some(Measured::Value(ms)) => *ms,
+        _ => u64::MAX,
+    };
+    steps.sort_by(|a, b| order(b).cmp(&order(a)).then_with(|| a.what.cmp(&b.what)));
     steps.extend(results.into_iter().map(|(kind, (n, mut jobs))| {
         jobs.sort();
         jobs.dedup();
@@ -199,7 +232,9 @@ pub fn again_lines(all: &[Again], looked: &Looked) -> Vec<String> {
     }
     let mut out = vec![format!("Done more than once with the same input, in {}:", looked.those())];
     for a in all.iter().take(MOST) {
-        let cost = a.ms.map_or_else(String::new, |ms| format!("; again: {}", time(ms)));
+        let cost =
+            a.ms.as_ref()
+                .map_or_else(String::new, |ms| format!("; again: {}", ms.text(|ms| time(*ms))));
         out.push(format!("  {}, in {}{cost}", a.what, a.jobs.join(", ")));
     }
     if all.len() > MOST {
@@ -211,7 +246,14 @@ pub fn again_lines(all: &[Again], looked: &Looked) -> Vec<String> {
 /// The same for a program.
 pub fn json(all: &[Again]) -> Value {
     all.iter()
-        .map(|a| json!({"what": a.what, "jobs": a.jobs, "againMs": a.ms}))
+        .map(|a| {
+            let (ms, why) = match &a.ms {
+                Some(Measured::Value(ms)) => (Some(*ms), None),
+                Some(Measured::Not(why)) => (None, Some(why.as_str())),
+                None => (None, None),
+            };
+            json!({"what": a.what, "jobs": a.jobs, "againMs": ms, "notMeasured": why})
+        })
         .collect()
 }
 
@@ -219,31 +261,32 @@ pub fn json(all: &[Again]) -> Value {
 mod tests {
     use super::*;
     use crate::facts;
-    use paddock_throttle::programs::{Build, MissReason, Program, Unread};
+    use paddock_run::programs::{Build, MissReason, Program, Unread};
     use std::time::Duration;
 
     fn step(title: &str, key: &str) -> StepView {
-        StepView {
-            title: title.into(),
-            work: "compile".into(),
-            at: 0,
-            end: None,
-            groups: Vec::new(),
-            facts: vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
-            gap: None,
-            dropped: 0,
-        }
+        StepView::empty(
+            title,
+            "compile",
+            vec![facts::reuse(WHOLE_STEP, key, Err(MissReason::NoRecord)).unwrap()],
+        )
     }
 
     fn job(steps: Vec<StepView>) -> JobPrograms {
-        JobPrograms {
-            steps,
-            ..JobPrograms::default()
-        }
+        let mut job = JobPrograms::default();
+        job.steps = steps;
+        job
     }
 
     fn records(n: usize) -> Looked {
-        Looked::at(n, "job record", "job records")
+        Looked::at(0..n, "job record", "job records")
+    }
+
+    #[test]
+    fn what_the_job_could_not_read_is_said_and_what_it_did_not_have_is_not() {
+        let metrics = serde_json::json!({"caches": null});
+        assert_eq!(named(&metrics, "caches", "caches").as_deref(), Some("caches: not measured"));
+        assert_eq!(named(&metrics, "tools", "tools"), None);
     }
 
     #[test]
@@ -254,7 +297,7 @@ mod tests {
             again_lines(&found, &records(2)),
             [
                 "Done more than once with the same input, in the 2 job records that were read:",
-                "  Build, in one, two; again: 0.0s"
+                "  Build, in one, two; again: not measured: the end of Build is not in the record"
             ]
         );
         let other = job(vec![step("Build", "ab")]);

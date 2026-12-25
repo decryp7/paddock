@@ -25,19 +25,19 @@ pub(crate) struct Args {
     /// The revision the change is measured against (its merge base with HEAD, working tree included).
     #[arg(long, default_value = "origin/main")]
     base: String,
-    /// `train` for an integrator's run: its heavy builds go before normal waiters in `throttle` (`throttle run --high`).
-    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
-    priority: crate::priority::Priority,
+    /// Has no effect: nothing queues. An older `./dev land` still gives it to the tool of the tree it lands.
+    #[arg(long, hide = true)]
+    priority: Option<String>,
 }
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let a = args;
+    let _ = a.priority;
     Flow::Report(generators::command(&generators::CheckArgs {
         root: a.root,
         all: a.all,
         only: a.only,
         files: a.files,
         base: a.base,
-        priority: a.priority,
     }))
 }

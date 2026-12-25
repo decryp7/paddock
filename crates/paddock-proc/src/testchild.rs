@@ -16,6 +16,12 @@ const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
 const PREFIX: &str = "CHILD:";
 
+/// A shell that pauses itself and ends with 3 once it goes on: when the file `$GO` is there, or after 40 s.
+#[cfg(unix)]
+pub const PAUSES: &str = r#"(i=0; while [ ! -e "$GO" ] && [ $i -lt 400 ]; do sleep 0.1; i=$((i+1)); done; kill -CONT $$) &
+kill -STOP $$
+exit 3"#;
+
 /// What the re-executed binary does.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // some modes are driven by Unix- or macOS-only tests
@@ -35,6 +41,8 @@ pub enum Mode {
     PrintEnv,
     /// Print a line, then exit with code 3.
     Exit3,
+    /// Work until the system has counted [`WORKED`] of processor time for it, then exit with code 3.
+    Works,
     /// Write `CHILD:complaint` to stderr and exit with code 1 at once, reading nothing (a `git cat-file` outside a repository).
     Complain,
     /// Ignore SIGTERM, print `ready`, sleep (Unix).
@@ -57,6 +65,10 @@ pub enum Mode {
 #[cfg(target_os = "macos")]
 pub const FREED_BYTES: usize = 512 << 20;
 
+/// How much processor time the [`Mode::Works`] child has used when it ends: several of the system's ticks, 10 ms on Linux and 16 ms on Windows.
+/// A child that ends sooner than a tick may be counted with none at all.
+pub const WORKED: Duration = Duration::from_millis(60);
+
 impl Mode {
     fn name(self) -> &'static str {
         match self {
@@ -66,6 +78,7 @@ impl Mode {
             Mode::Endless => "endless",
             Mode::PrintEnv => "print_env",
             Mode::Exit3 => "exit3",
+            Mode::Works => "works",
             Mode::Complain => "complain",
             Mode::IgnoreTerm => "ignore_term",
             Mode::Polite => "polite",
@@ -183,6 +196,17 @@ fn helper_main() {
         }
         "exit3" => {
             say("bye");
+            std::process::exit(3);
+        }
+        "works" => {
+            use crate::ProcessSource;
+            let enough = u64::try_from(WORKED.as_micros()).unwrap_or(u64::MAX);
+            // One that cannot read itself ends at once, and the test says that the time is missing.
+            let system = crate::OsSource::default();
+            while system
+                .cpu_micros(std::process::id())
+                .is_some_and(|used| used < enough)
+            {}
             std::process::exit(3);
         }
         "complain" => {

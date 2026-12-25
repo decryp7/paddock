@@ -195,6 +195,7 @@ mod tests {
             stopped,
             waited_micros: None,
             io: None,
+            threads: None,
         };
         let never = || -> Option<StartTime> { panic!("the sample carried the identity") };
         assert_eq!(

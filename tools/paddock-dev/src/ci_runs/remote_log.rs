@@ -46,6 +46,14 @@ pub fn line(e: &Entry) -> String {
     )
 }
 
+/// Appends `entries` to the log at `path`, a new one behind its header. Pushes of one machine share the log.
+pub fn append(path: &std::path::Path, entries: &[Entry]) -> std::io::Result<()> {
+    if !path.exists() {
+        paddock_env::append_line(path, HEADER)?;
+    }
+    entries.iter().try_for_each(|e| paddock_env::append_line(path, line(e)))
+}
+
 /// The entries of a log; a line that is not whole is skipped (the header included).
 pub fn parse(text: &str) -> Vec<Entry> {
     text.lines()
@@ -93,6 +101,29 @@ pub fn disagreements(entries: &[Entry]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two pushes at the same moment write into one log: every line stays whole.
+    #[test]
+    fn verdicts_appended_at_the_same_time_keep_their_own_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote-rows.tsv");
+        std::fs::write(&path, format!("{HEADER}\n")).unwrap();
+        let entries: Vec<Entry> = (0..300)
+            .map(|_| e("remote", Verdict::Failed("a test of the row failed".into())))
+            .collect();
+        let go = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    go.wait();
+                    append(&path, &entries).unwrap();
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        let broken = text.lines().skip(1).filter(|l| *l != line(&entries[0])).count();
+        assert_eq!((broken, text.lines().count()), (0, 1201));
+    }
 
     fn e(place: &str, v: Verdict) -> Entry {
         Entry {

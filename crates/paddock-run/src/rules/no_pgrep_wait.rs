@@ -1,0 +1,305 @@
+//! no-pgrep-wait (ER-32): a wait loop that polls `pgrep -f`.
+//!
+//! `pgrep -f PATTERN` matches the waiting shell's own command line, so `while pgrep -f PATTERN; do sleep 5; done` never ends.
+//! Ported from `.claude/hooks/no-pgrep-wait.sh`, whose regexes are the oracle (`oracle_tests`). The shell hook matched the text
+//! `(while|until) ... pgrep -f` with no `;` in between; this rule reads the command through [`crate::rules::loops`]: a `pgrep` with
+//! `-f` or `--full` inside the condition of a loop (the commands from the keyword up to its `do`), or in its body where the result
+//! decides the loop.
+
+use crate::rules::lex::{Item, Sep, Simple, basename};
+use crate::rules::loops::{Loop, loops};
+use crate::rules::{Ask, Rule};
+
+/// Refuses a wait loop that polls `pgrep -f` (it matches the loop's own command line and never ends).
+pub struct NoPgrepWait;
+
+const SEEN: &str = "This loop waits with `pgrep -f`, which finds the command line of the loop itself, so it never ends.";
+
+impl Rule for NoPgrepWait {
+    fn check(&self, ask: &Ask) -> Option<String> {
+        let script = ask.script?;
+        let items = &script.items;
+        let cmd_at = |at: usize| match &items[at] {
+            Item::Cmd(cmd) => Some(cmd),
+            _ => None,
+        };
+        // In a condition it is the loop's test. In a body it is the test when `|| break`, `&& break` or `if ...; then break` follows it.
+        let polls_the_loop = |lp: &Loop| {
+            lp.condition
+                .iter()
+                .filter_map(|&at| cmd_at(at))
+                .any(polls_full_command_line)
+                || lp.body.iter().any(|&at| {
+                    cmd_at(at).is_some_and(|cmd| {
+                        polls_full_command_line(cmd) && decides_the_loop(items, at, cmd)
+                    })
+                })
+        };
+        loops(script)
+            .iter()
+            .any(polls_the_loop)
+            .then(|| SEEN.to_string())
+    }
+}
+
+const LEAVES: &[&str] = &["break", "exit", "return"];
+
+/// What follows the poll at its own level ends the loop on its result:
+/// - an `&&`/`||` chain with a `break`, `exit` or `return` in it (`pgrep -f x || break`, `pgrep -f x && sleep 1 || break`);
+/// - the poll is an `if` whose `then` breaks;
+/// - the next command tests `$?` and that chain or `then` breaks (`pgrep -f x; [ $? -ne 0 ] && break`).
+///
+/// Nested pieces after the poll (substitutions) and the closings of the pieces the poll sits in are skipped, so
+/// `[ -z "$(pgrep -f x)" ] || break` is seen.
+fn decides_the_loop(items: &[Item], idx: usize, cmd: &Simple) -> bool {
+    let mut following: Vec<&Item> = Vec::new();
+    let mut nested = 0usize;
+    for item in &items[idx + 1..] {
+        match item {
+            Item::Enter => nested += 1,
+            Item::Leave => nested = nested.saturating_sub(1),
+            other if nested == 0 => following.push(other),
+            _ => {}
+        }
+        if following.len() >= 12 {
+            break;
+        }
+    }
+    let separated = |at: usize, seps: &[Sep]| matches!(following.get(at), Some(Item::Sep(s)) if seps.contains(s));
+    let then_leaves = |at: usize| matches!(following.get(at), Some(Item::Cmd(c)) if c.words.first().is_some_and(|w| w.text == "then") && leaves(c));
+    // `|| break`, `&& echo up && sleep 1 || break`
+    let chain_from = |start: usize| {
+        let mut at = start;
+        while separated(at, &[Sep::And, Sep::Or]) {
+            match following.get(at + 1) {
+                Some(Item::Cmd(c)) if leaves(c) => return true,
+                Some(Item::Cmd(_)) => at += 2,
+                _ => return false,
+            }
+        }
+        false
+    };
+    if chain_from(0) {
+        return true;
+    }
+    if !separated(0, &[Sep::Semi, Sep::Newline]) {
+        return false;
+    }
+    if opens_if(cmd) && then_leaves(1) {
+        return true;
+    }
+    match following.get(1) {
+        Some(Item::Cmd(next)) if next.words.iter().any(|w| w.text.contains("$?")) => {
+            chain_from(2)
+                || (opens_if(next) && separated(2, &[Sep::Semi, Sep::Newline]) && then_leaves(3))
+        }
+        _ => false,
+    }
+}
+
+fn leaves(c: &Simple) -> bool {
+    c.command()
+        .first()
+        .is_some_and(|w| LEAVES.contains(&w.text.as_str()))
+}
+
+fn opens_if(cmd: &Simple) -> bool {
+    cmd.words
+        .iter()
+        .take_while(|w| {
+            w.assignment
+                || matches!(
+                    w.text.as_str(),
+                    "do" | "then" | "else" | "elif" | "if" | "!" | "{"
+                )
+        })
+        .any(|w| w.text == "if" || w.text == "elif")
+}
+
+/// The command runs `pgrep` or `pkill` with `--full` (or an abbreviation of at least `--fu`) or a short flag cluster that has `f`
+/// (`-f`, `-fl`, `-af`), anywhere among its options and arguments: `pgrep -u me -f x` and `pgrep x -f` poll the command line too.
+/// (The old regex stopped at the first option with a value; closed on purpose.)
+fn polls_full_command_line(cmd: &Simple) -> bool {
+    cmd.words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| matches!(basename(&w.text), "pgrep" | "pkill"))
+        .any(|(k, _)| {
+            cmd.words[k + 1..].iter().any(|w| {
+                let t = w.text.as_str();
+                match t.strip_prefix("--") {
+                    Some(long) => {
+                        let name = long.split('=').next().unwrap_or(long);
+                        name.len() >= 2 && "full".starts_with(name)
+                    }
+                    None => t.strip_prefix('-').is_some_and(|b| {
+                        b.chars()
+                            .take_while(char::is_ascii_alphanumeric)
+                            .any(|c| c == 'f')
+                    }),
+                }
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn denies(cmd: &str) -> bool {
+        crate::rules::try_out::verdict(&NoPgrepWait, cmd).is_some()
+    }
+
+    #[test]
+    fn the_flag_cluster_is_read_as_the_old_regex_read_it() {
+        for yes in [
+            "-f",
+            "-fl",
+            "-lf",
+            "-af",
+            "-x1f",
+            "-n -o -f",
+            "- -f",
+            "-f=x",
+            "-u me -f",
+            "-u me -fl",
+            "--full",
+            "--full -l",
+            "foo -f",
+            "-- -f",
+        ] {
+            assert!(
+                denies(&format!("while pgrep {yes} foo; do :; done")),
+                "{yes}"
+            );
+        }
+        for no in [
+            "foo",
+            "-x foo",
+            "-l",
+            "-F foo",
+            "-n 'a -f'",
+            "-u me foo",
+            "--fullx",
+        ] {
+            assert!(!denies(&format!("while pgrep {no}; do :; done")), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_condition_ends_at_do_and_not_at_a_semicolon() {
+        assert!(
+            denies("while a; pgrep -f x; do :; done"),
+            "two commands of one condition"
+        );
+        assert!(denies("while a\nb && pgrep -f x\ndo :\ndone"));
+        assert!(
+            !denies("while a; do pgrep -f x; done"),
+            "the body is not the condition"
+        );
+        assert!(!denies("while a; do :; done; pgrep -f x"), "after the loop");
+        assert!(
+            denies("while a; do :; done; until pgrep -f x; do :; done"),
+            "a second loop"
+        );
+    }
+
+    #[test]
+    fn a_substitution_in_a_condition_is_in_it_and_one_in_a_body_is_not() {
+        assert!(denies("while [ -n \"$(pgrep -f x)\" ]; do :; done"));
+        assert!(!denies("while a; do echo $(pgrep -f x); done"));
+        assert!(denies(
+            "while a; do :; done; while [ \"$(pgrep -f x)\" ]; do :; done"
+        ));
+    }
+
+    #[test]
+    fn nested_shells_are_read_and_their_loops_do_not_leak_out() {
+        assert!(denies("bash -c 'while pgrep -f x; do sleep 1; done'"));
+        assert!(denies(
+            "ssh h true; sh -lc \"until pgrep -f x; do sleep 1; done\""
+        ));
+        // the nested loop's `do` must not end the outer condition
+        assert!(denies(
+            "while bash -c 'for i in 1; do :; done'; pgrep -f x; do :; done"
+        ));
+        assert!(!denies("bash -c 'while a; do :; done'; pgrep -f x"));
+    }
+
+    #[test]
+    fn quoted_text_and_heredocs_are_not_commands() {
+        assert!(!denies("echo 'while pgrep -f x; do :; done'"));
+        assert!(!denies("cat <<EOF\nwhile pgrep -f x; do :; done\nEOF"));
+        assert!(denies("bash <<EOF\nwhile pgrep -f x; do :; done\nEOF"));
+    }
+
+    #[test]
+    fn a_pgrep_poll_in_a_loop_body_that_decides_the_loop_is_refused() {
+        for line in [
+            "while true; do pgrep -f x || break; sleep 5; done",
+            "for i in 1 2 3; do pgrep -f x >/dev/null || break; sleep 1; done",
+            "for i in $(seq 100); do pgrep -f x && break; sleep 1; done",
+            "until false; do if ! pgrep -f x; then break; fi; sleep 1; done",
+            "while :; do pgrep -f x || exit 0; sleep 1; done",
+            "while :; do pgrep -f x || return; sleep 1; done",
+            "while true; do [ -z \"$(pgrep -f x)\" ] || break; sleep 1; done",
+            "while true; do sleep 1; if pgrep -fl x; then break; fi; done",
+        ] {
+            assert!(denies(line), "{line}");
+        }
+        for line in [
+            "pgrep -f x || break",
+            "for i in 1 2; do pgrep -f x || echo none; done",
+            "while a; do :; done; pgrep -f x || break",
+            "while true; do pgrep x || break; done",
+            "while true; do pgrep -f x; sleep 1; done",
+            "for i in 1; do pgrep -f x; done; echo break",
+            "for i in 1; do :; done\npgrep -f x || break",
+        ] {
+            assert!(!denies(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn pkill_and_abbreviated_full_are_polls_too() {
+        for line in [
+            "while pkill -0 -f x; do sleep 1; done",
+            "while pgrep --fu x; do :; done",
+            "while pgrep --ful x; do :; done",
+            "until ! pkill -0 --full x; do :; done",
+        ] {
+            assert!(denies(line), "{line}");
+        }
+        for line in [
+            "while pkill x; do sleep 1; done",
+            "while pgrep --fullx x; do :; done",
+            "while pgrep --f x; do :; done",
+        ] {
+            assert!(!denies(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_poll_whose_exit_status_decides_the_loop_is_refused() {
+        for line in [
+            "while :; do pgrep -f x; [ $? -ne 0 ] && break; sleep 1; done",
+            "while :; do pgrep -f x\n[ $? -ne 0 ] && break\nsleep 1\ndone",
+            "while :; do pgrep -f x; if [ $? -ne 0 ]; then break; fi; sleep 1; done",
+            "while :; do pgrep -f x >/dev/null; [ \"$?\" = 1 ] && exit 0; done",
+            "while :; do pgrep -f x && sleep 1 || break; done",
+            "while :; do pgrep -f x && echo up && sleep 1 || break; done",
+            "for i in 1 2 3; do pgrep -f x || break; done",
+        ] {
+            assert!(denies(line), "{line}");
+        }
+        for line in [
+            "while :; do pgrep -f x; echo $?; sleep 1; done",
+            "while :; do pgrep -f x; [ $? -ne 0 ] && echo gone; sleep 1; done",
+            "while :; do pgrep -f x && sleep 1; done",
+            "while :; do pgrep -f x; sleep 1; done; [ $? -ne 0 ] && break",
+            "while :; do pgrep x; [ $? -ne 0 ] && break; done",
+        ] {
+            assert!(!denies(line), "{line}");
+        }
+    }
+}

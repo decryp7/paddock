@@ -91,3 +91,19 @@ fn a_name_that_is_put_in_is_seen() {
         1
     );
 }
+
+/// git runs as long as something moves in it. With a clock a machine that is busy with something else ends it (run 11983: a push to a folder
+/// on the same disk, 30 s). A test that waited for such a clock would take as long as the clock.
+#[test]
+fn no_program_that_the_crate_starts_has_a_clock() {
+    let mut all = Vec::new();
+    files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+    let text: String = all
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let runs = text.matches("run_bounded(").count();
+    assert!(runs > 0, "no program is started any more");
+    assert_eq!(text.matches("Limits::hang_guarded()").count(), runs);
+    assert!(!text.contains("Limits::new("));
+}

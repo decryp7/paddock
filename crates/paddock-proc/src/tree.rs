@@ -445,6 +445,15 @@ pub fn descendants_of(root: ProcessId) -> Vec<ProcessId> {
     usage::descendants(&usage::snapshot(), root)
 }
 
+/// Every process below any of `roots`, from one look at the process table.
+pub fn descendants_of_all(roots: &[ProcessId]) -> Vec<ProcessId> {
+    let table = usage::snapshot();
+    roots
+        .iter()
+        .flat_map(|root| usage::descendants(&table, *root))
+        .collect()
+}
+
 /// Asks one process (not its group, which may contain the caller) to stop: SIGTERM, or a close request on Windows. Only
 /// while its pid still belongs to it. Returns whether the request was delivered.
 pub fn ask(id: ProcessId) -> bool {
@@ -486,11 +495,22 @@ fn ask_checked(id: ProcessId) -> (Holder, bool) {
     (holder(id, crate::sys::start_time(id.pid())), false)
 }
 
+/// Whom a stop reached ([`pass_on`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedOn {
+    /// Whether `root` got it.
+    pub root: bool,
+    /// Every process below `root` at that moment, by identity. Once its parents have ended, nothing else leads to one that has left
+    /// `root`'s group and does not hear the signal, so the caller ends those that still run.
+    pub below: Vec<ProcessId>,
+}
+
 /// Passes `signal` on to `root` and to everything below it, as a terminal does for a whole group, each checked by identity. Windows has
-/// no signals: `root` alone gets a close request. Returns whether `root` got it.
-pub fn pass_on(root: ProcessId, signal: i32) -> bool {
+/// no signals: `root` alone gets a close request.
+pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
+    let below = descendants_of(root);
     #[cfg(unix)]
-    {
+    let sent = {
         let send = |id: ProcessId| {
             #[cfg(target_os = "linux")]
             if let Some(end) = crate::sys::signal_by_pidfd(id, signal) {
@@ -499,18 +519,18 @@ pub fn pass_on(root: ProcessId, signal: i32) -> bool {
             holder(id, crate::sys::start_time(id.pid())) == Holder::Same
                 && crate::sys::signal_pid(id.pid(), signal)
         };
-        let below = descendants_of(root);
         let sent = send(root);
-        below.into_iter().filter(|id| *id != root).for_each(|id| {
-            send(id);
+        below.iter().filter(|id| **id != root).for_each(|id| {
+            send(*id);
         });
         sent
-    }
+    };
     #[cfg(not(unix))]
-    {
+    let sent = {
         let _: i32 = signal;
         ask(root)
-    }
+    };
+    PassedOn { root: sent, below }
 }
 
 /// Ends one process now (SIGKILL, `TerminateProcess`), without touching its group or children, if its pid still belongs
@@ -573,21 +593,37 @@ pub(crate) fn table_look(
     pid: u32,
     make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
 ) -> Presence {
+    table_looks(&[pid], make)[0]
+}
+
+/// [`table_look`] for each of `pids`, in their order, after one refresh of the table for all of them.
+pub(crate) fn table_looks(
+    pids: &[u32],
+    make: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
+) -> Vec<Presence> {
     let Some(mut sys) = usage::new_system_with(make) else {
-        return Presence::Unknown;
+        return vec![Presence::Unknown; pids.len()];
     };
-    let id = Pid::from_u32(pid);
+    // conformance: pid-liveness — the table's part of ProcessId::presence: its callers compare the start time of the holder
+    let ids: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
+    // Each once: a pid that stands twice is not read at all (a handed-on pid beside its new holder).
+    let mut once = ids.clone();
+    once.sort_unstable();
+    once.dedup();
     sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[id]),
+        ProcessesToUpdate::Some(&once),
         true,
         ProcessRefreshKind::nothing(),
     );
-    let seen = sys.process(id).map(|p| (p.start_time(), p.status()));
-    classify(
-        seen,
-        || crate::sys::pid_exists(pid),
-        || crate::sys::is_zombie(pid),
-    )
+    let of = |(pid, id): (&u32, &Pid)| {
+        let seen = sys.process(*id).map(|p| (p.start_time(), p.status()));
+        classify(
+            seen,
+            || crate::sys::pid_exists(*pid),
+            || crate::sys::is_zombie(*pid),
+        )
+    };
+    pids.iter().zip(&ids).map(of).collect()
 }
 
 /// The table's look, corrected by the process object where the OS has one (Windows). The table is a snapshot and can lag the

@@ -33,6 +33,7 @@
 //! Tests use temporary folders only and never read or write the user's real folders.
 
 mod app;
+mod append;
 mod atomic;
 pub mod cachedir;
 pub mod cargo_layout;
@@ -61,6 +62,7 @@ mod versioned;
 pub mod winpath;
 
 pub use app::AppId;
+pub use append::append_line;
 pub use atomic::{write_atomic, write_atomic_created};
 pub use command::{
     RESTRICTING, Restriction, clear_env, clear_env_from, clear_env_pinned_from, restricting_names,

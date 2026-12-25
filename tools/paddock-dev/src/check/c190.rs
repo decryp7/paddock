@@ -3,7 +3,7 @@
 //! program when it starts, and when the path it scans is gone it ends a process that shares the inode with SIGKILL: a hard link of a
 //! program whose other links can be removed is that inode. Seen as two stand-ins killed at their start on 2026-12-05 (curl and
 //! sccache) and reproduced at 14 kills in 26,000 starts (docs/lessons.md, "A removed hard link of a program gets its siblings killed
-//! on macOS"); the same shape was in `./dev`'s holds, the paddock-shim install and a Debrief test's fake plug-in binary.
+//! on macOS"); the same shape was in `./dev`'s holds, the install of the tools' fronts and a Debrief test's fake plug-in binary.
 //!
 //! Read: every `.rs` file outside `target` and `node_modules` that holds `hard_link`, parsed with `syn` (ER-42). A call whose path ends
 //! in `hard_link` (`std::fs::hard_link`, `fs::hard_link`, `hard_link`) is one finding at the call, except in

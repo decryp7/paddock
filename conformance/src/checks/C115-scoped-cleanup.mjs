@@ -19,8 +19,8 @@
 // In Rust and JS only commands are read: an argument array (`["worktree", "prune"]`) or a line that runs a command (`Command::new`,
 // `.arg(`, `exec`, `spawn`, `system`, `sh -c`), never a message string that mentions one. `rm -r` is read in shell, YAML and PowerShell
 // only. Accepted gaps: `xargs rm -rf`, `find <root> -delete`, and a command assembled at run time; Rust `remove_dir_all` and JS `rmSync`.
-// The guard hook (`tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs`) refuses the worktree and container shapes at run time; both
-// answer the rows of `tools/paddock-dev/tests/fixtures/cleanup-corpus.tsv` the same way (each tests against it).
+// The guard hook (`crates/paddock-run/src/rules/no_unscoped_cleanup.rs`) refuses the worktree and container shapes at run time; both
+// answer the rows of `crates/paddock-run/tests/fixtures/cleanup-corpus.tsv` the same way (each tests against it).
 // Not read: full-line comments, the hook rule file, the guard hooks' deny-case tests (`.claude/hooks/*.test.sh`: commands fed to a
 // hook as data, never run), this check, `conformance/test` and `conformance/fixtures`, every `tests/fixtures/` folder (sample scripts, the paddock-dev oracle files), `node_modules`, build output and vendored code.
 // Known heuristic: the names that count as the script's own (mktemp, literal-part values) are collected over the whole file, not by
@@ -40,7 +40,7 @@ const BARE_WAIVER = /conformance:\s*scoped-cleanup/;
 const SOURCE = /\.(?:rs|sh|bash|ps1|psm1|js|mjs|cjs|ya?ml)$/;
 const CODE = /\.(?:rs|js|mjs|cjs)$/;
 const SKIP_PATH =
-  /^conformance\/(?:test\/|fixtures\/|src\/checks\/C115)|(?:^|\/)(?:node_modules|dist|target)\/|(?:^|\/)tests\/fixtures\/|^apps\/[^/]+\/vendor\/|^tools\/paddock-dev\/(?:tests\/fixtures\/|src\/hook\/rules\/no_unscoped_cleanup\.rs$)|^\.claude\/hooks\/[^/]+\.test\.sh$/;
+  /^conformance\/(?:test\/|fixtures\/|src\/checks\/C115)|(?:^|\/)(?:node_modules|dist|target)\/|(?:^|\/)tests\/fixtures\/|^apps\/[^/]+\/vendor\/|^crates\/paddock-run\/src\/rules\/no_unscoped_cleanup\.rs$|^\.claude\/hooks\/[^/]+\.test\.sh$/;
 const Q = '["\'`]';
 const ENGINE = '(?:docker|podman)';
 const KIND = '(?:(?:container|volume|image|network)\\s+)?';

@@ -158,7 +158,7 @@ const MAX_NEXTEST_ARGS: usize = 16;
 
 /// The contract that names the Cargo workspace `workspace` (repository-relative, `/`-separated) and its folder: the nearest
 /// `paddock.ci.json` at or above the workspace folder, when its Cargo workspace (its `cargo` field from its folder, else its folder
-/// itself) is that folder. `Ok(None)` when no contract names it (`tools/throttle`); `Err` for a path outside the repository or a contract
+/// itself) is that folder. `Ok(None)` when no contract names it; `Err` for a path outside the repository or a contract
 /// that cannot be read.
 pub fn of_workspace(root: &Path, workspace: &str) -> Result<Option<(String, Value)>, String> {
     let ws = workspace.trim_end_matches('/');

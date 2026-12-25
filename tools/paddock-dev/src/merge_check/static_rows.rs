@@ -11,7 +11,6 @@
 
 use super::gates::{GateRun, run_pre_push_with};
 use crate::gate_rows as rows;
-use crate::priority::Priority;
 use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::Exit;
 use serde_json::json;
@@ -24,17 +23,12 @@ pub fn selectors() -> Vec<&'static str> {
     rows::sync_selectors()
 }
 
-/// The arguments after `check --pre-push` for the rows: the lane of `throttle` (`merge sync-member` asks for the train's, so the rows go
-/// before normal waiters instead of waiting 50 minutes in the queue, train z; `merge ready-check` asks for the normal one), the selected
-/// rows and the member's fork point from main (`--overlap-since`, what the `overlap-tests` row measures main's side from).
-fn extra_args(since: &str, priority: Priority) -> Vec<String> {
-    priority
-        .args()
-        .iter()
-        .copied()
-        .chain(["--only", &selectors().join(","), "--overlap-since", since])
+/// The arguments after `check --pre-push` for the rows: the selected ones and the member's fork point from main (`--overlap-since`, what the
+/// `overlap-tests` row measures main's side from).
+fn extra_args(since: &str) -> Vec<String> {
+    ["--only", &selectors().join(","), "--overlap-since", since]
         .map(String::from)
-        .collect()
+        .to_vec()
 }
 
 /// Starts the static rows of a checkout against a base.
@@ -50,27 +44,16 @@ pub(super) fn program_for_tip(root: &Path, stand_in: Option<std::ffi::OsString>)
     stand_in.map_or_else(|| root.join("dev"), PathBuf::from)
 }
 
-/// The real run in the train's lane of the queue (`merge sync-member`): the sync tip's own `./dev` (or `PADDOCK_MERGE_CHECK_GATES`, the
-/// stand-in the tests use).
+/// The real run: the sync tip's own `./dev` (or `PADDOCK_MERGE_CHECK_GATES`, the stand-in the tests use).
 pub struct Real;
 
 impl StaticGates for Real {
-    fn run(&self, root: &Path, base: &str, since: &Result<String, String>) -> Result<GateRun, String> {
-        RealIn(Priority::Train).run(root, base, since)
-    }
-}
-
-/// The real run in the given lane of the queue: `merge sync-member` is [`Real`] (the train's), `merge ready-check` runs in the normal one so
-/// that its pre-checks wait behind a train's steps.
-pub struct RealIn(pub Priority);
-
-impl StaticGates for RealIn {
     fn run(&self, root: &Path, base: &str, since: &Result<String, String>) -> Result<GateRun, String> {
         let since = since
             .as_ref()
             .map_err(|why| format!("the member's fork point from main is unknown ({why}), so the overlap with main cannot be told"))?;
         let program = program_for_tip(root, std::env::var_os(PADDOCK_MERGE_CHECK_GATES.name));
-        let extra = extra_args(since, self.0);
+        let extra = extra_args(since);
         run_pre_push_with(&program, root, base, &extra.iter().map(String::as_str).collect::<Vec<_>>())
     }
 }
@@ -107,10 +90,7 @@ pub fn not_yet(train: &str) -> Step {
 
 /// The step for what `check --pre-push` answered, read per row; the exit code alone is never read as a pass.
 pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
-    let cmd = format!(
-        "./dev check --pre-push --priority train --only {} --base {base}",
-        selectors().join(",")
-    );
+    let cmd = format!("./dev check --pre-push --only {} --base {base}", selectors().join(","));
     let not_measured = |why: String, mut text: Vec<String>| {
         text.push(format!(
             "::error::merge sync-member: static rows NOT MEASURED: {why}. Next step: run `{cmd}` yourself in this worktree, fix what it prints on the member, then re-sync; a sync tip whose static rows did not run is not one that passed."
@@ -272,18 +252,13 @@ mod tests {
         assert_eq!(program_for_tip(root, Some(stand_in)), Path::new("x/rows"));
     }
 
-    /// The rows go through the train's lane of `throttle`: run outside it, they waited 50 minutes in a 20-entry queue on train z.
     #[test]
-    fn the_rows_run_in_the_trains_lane_of_the_queue() {
-        let args = extra_args("abc123", Priority::Train);
-        let at = args.iter().position(|a| a == "--priority").expect("--priority");
-        assert_eq!(args[at + 1], "train", "{args:?}");
+    fn the_rows_and_the_fork_point_are_asked_for() {
+        let args = extra_args("abc123");
         let only = args.iter().position(|a| a == "--only").expect("--only");
         assert_eq!(args[only + 1], selectors().join(","), "{args:?}");
         let since = args.iter().position(|a| a == "--overlap-since").expect("--overlap-since");
         assert_eq!(args[since + 1], "abc123", "{args:?}");
-        // `merge ready-check` asks for the normal lane: no `--priority` at all.
-        assert!(!extra_args("abc123", Priority::Normal).iter().any(|a| a == "--priority"));
     }
 
     /// The structured causes `merge ready-check` reads: the failing row, its first cause line and its log; a dropped row is `missing`.

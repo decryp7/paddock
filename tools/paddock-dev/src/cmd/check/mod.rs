@@ -18,6 +18,7 @@ mod new_id;
 mod pre_push;
 mod registrations;
 mod run;
+mod secrets;
 mod test_features;
 mod unresolved;
 // generated-mods:end

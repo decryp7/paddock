@@ -1,5 +1,5 @@
 //! Which environment variables are credentials, told by their names: the one definition for a child's environment (a detached program of
-//! `paddock_proc`, the rows and the git calls of the developer tool), and for the names in a text that `paddock_throttle` masks: a flag, a key
+//! `paddock_proc`, the rows and the git calls of the developer tool), and for the names in a text that `paddock_run` masks: a flag, a key
 //! before a colon or an equals sign ([`says_secret`]).
 
 /// The variables named as credentials, whatever their value: tokens, git's ways to sign in or to carry a header, and the Redis addresses of

@@ -1,6 +1,6 @@
 //! The events of `./dev land` (ER-27; user decisions 735 and 758): every step writes a start event and an end event that share one id,
 //! with UTC times, the outcome and the duration, so a hung or killed step stays visible. One CLEF line per event (the format of
-//! `paddock-log`, ADR 0036, as throttle writes it: `@t`, `@l` omitted for Information, `@m`, `SourceContext`, `Application`,
+//! `paddock-log`, ADR 0036, as `run` writes it: `@t`, `@l` omitted for Information, `@m`, `SourceContext`, `Application`,
 //! `SessionId`), to a kept file in the repository's state folder; a short line for each goes to standard error. No secrets and no user
 //! content: commands, refs, shas, run ids and the tools' own error lines only.
 
@@ -82,7 +82,7 @@ impl Inner {
     fn write(&mut self, id: &str, file: Option<&PathBuf>, level: Option<&str>, msg: &str, props: &[(&str, Value)]) {
         let now = (self.clock)();
         let mut m = Map::new();
-        m.insert("@t".into(), json!(paddock_throttle::timefmt::rfc3339_micros(now)));
+        m.insert("@t".into(), json!(paddock_run::timefmt::rfc3339_micros(now)));
         if let Some(l) = level {
             m.insert("@l".into(), json!(l));
         }
@@ -190,7 +190,7 @@ impl Events {
         g.seq += 1;
         let id = format!("{}.{}", self.id, g.seq);
         let start_us = (g.clock)();
-        let t = paddock_throttle::timefmt::rfc3339_micros(start_us);
+        let t = paddock_run::timefmt::rfc3339_micros(start_us);
         (g.console)(&format!("land[{id}] {branch} {step} start {t}: {what}"));
         g.write(
             &self.id,
@@ -199,7 +199,7 @@ impl Events {
             &format!("{step} start: {what}"),
             &[
                 ("Event", json!("start")),
-                ("EventId", json!(id)),
+                ("SpanId", json!(id)),
                 ("Step", json!(step.name())),
                 ("Branch", json!(branch)),
                 ("What", json!(cut(what))),
@@ -231,7 +231,7 @@ impl Events {
         };
         (g.console)(&format!(
             "land[{id}] {branch} {step} end {}: {} after {:.1} s{}{with}",
-            paddock_throttle::timefmt::rfc3339_micros(now),
+            paddock_run::timefmt::rfc3339_micros(now),
             outcome.word(),
             ms as f64 / 1000.0,
             if detail.is_empty() {
@@ -252,7 +252,7 @@ impl Events {
             &format!("{step} end: {}", outcome.word()),
             &[
                 ("Event", json!("end")),
-                ("EventId", json!(id)),
+                ("SpanId", json!(id)),
                 ("Step", json!(step.name())),
                 ("Branch", json!(branch)),
                 ("Outcome", json!(outcome.word())),

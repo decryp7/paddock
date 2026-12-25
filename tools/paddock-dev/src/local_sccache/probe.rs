@@ -120,7 +120,6 @@ fn stats_once(server: &Server<'_>, env: &HashMap<String, String>, limit: Duratio
 /// One structured event in `<run>/events.jsonl`: one JSON object a line, bounded (the file is moved aside past [`EVENTS_LIMIT`]). Never an
 /// environment or a credential.
 pub(super) fn event(run: &Path, name: &str, fields: serde_json::Value) {
-    use std::io::Write;
     let file = run.join("events.jsonl");
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > EVENTS_LIMIT) {
         let _ = std::fs::rename(&file, run.join("events.jsonl.1"));
@@ -129,9 +128,7 @@ pub(super) fn event(run: &Path, name: &str, fields: serde_json::Value) {
     if let (Some(into), Some(from)) = (line.as_object_mut(), fields.as_object()) {
         into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-        let _ = writeln!(f, "{line}");
-    }
+    let _ = paddock_env::append_line(&file, line);
 }
 
 fn bypass_file(run: &Path, port: &str) -> PathBuf {

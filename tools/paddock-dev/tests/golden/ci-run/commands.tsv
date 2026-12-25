@@ -846,8 +846,6 @@ job	ui			done < /proc/meminfo
 job	ui			echo "$DEST" >> "$GITHUB_PATH"
 job	ui			echo "$ENDPOINT"
 job	ui			echo "$kv"
-job	ui			echo "- npm and Angular caches: skipped (the Actions cache service did not answer the job's probe)"
-job	ui			echo "- npm cache: not measured (the step did not run)"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	ui			echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

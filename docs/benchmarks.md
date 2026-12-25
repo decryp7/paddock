@@ -2288,7 +2288,7 @@ binary of this second run is 7,684,640 bytes (the rule changes added 688 bytes).
 | With `hook` and `hooks install` (hand lexer, two rules, installer) | 7,683,952 (+116,416, +1.5%) |
 | `brush-parser` 0.4.0 probe alone (a hello-world that parses one command) | 871,216, with 94 new crates in its lockfile (`bon`, `darling`, `cached`, a second `syn` major) |
 
-Decision recorded with the numbers: the lexer is hand written (`tools/paddock-dev/src/hook/lex.rs`, one file, 21 tests). The
+Decision recorded with the numbers: the lexer is hand written (`crates/paddock-run/src/rules/lex.rs`, one file, 21 tests). The
 brush-parser probe's start cost is not the problem (its parse-only run costs the same as the whole hook); the 94 crates
 (proc-macro crates, a second `syn` major, licence and supply-chain review, every change to the lockfile changing the tool's input
 hash) and an AST walk for what the rules read as a flat command list are. Reverse it if a later rule needs a real grammar.
@@ -4627,7 +4627,7 @@ for 628 to 864 s and then went on; four of them passed. So these two waited for 
 not in the logs. The third, a `./dev ci` row, printed nothing: its cause is not known.
 
 What it does not say: the true longest silence, because the limit cut it at 900 s; anything about CI, where only silence in the output can be read (at most 411 s in
-three runs); or anything about a single test. To read it again: `throttle quiet-report`, and for the cut ones `"state":"hung"` in the last line of a log.
+three runs); or anything about a single test. To read it again: `quiet_max_secs` in the last line of each run log, and for the cut ones `"state":"hung"` in the last line of a log.
 
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 
@@ -5289,3 +5289,131 @@ Masking was the slow part. It now looks for all values and all token shapes in o
 | 200 MB of `y` lines | 17.6 MB, 795 | 105.6 MB, 1,202 |
 
 A command that writes more than about 100 MB in a tenth of a second still loses part of it, and the log says where and how much.
+
+**The command waits for the log's disk** (2026-12-24, feat/run; the same Mac, release build, five pairs in turn, `throttle run -- sh -c 'yes | head -c 200000000'`):
+
+| | In the run log, of 200 MB | Command ran | Held by the log |
+|---|---|---|---|
+| Before (401337b061) | 141 to 144 MB | 0.1 s | |
+| After | all, five times of five | 0.2 s | 0.07 s (the fifth run) |
+
+**A folder's size at the end of a CI job** (2026-12-24, feat/run; the same Mac, reading only): the kept folder of the crates, 64.6 GiB: 14.1 s before for the first
+reading and 3.0 s for the second; after, with the same warm cache, 3.7 s with one thread, 1.3 s with 4, 1.4 s with 8 and 1.7 s with 16. The first reading after a cold start
+is not measured for the new way. On the runners, at the end of a job that had just used the folder: Windows 27.3 GiB in 0.1 s (run 11844), macOS 12.6 GiB in 0.8 s (run
+11845). The old way on Windows read 18.1 GiB in 5.6 s and gave up on over 156 GiB after 20 s (run 11838); a folder of that size is not measured for the new way.
+
+## What the front adds to a typed command (2026-12-24, feat/run-land)
+
+Whether a typed `git` stays below 5 ms more than without the front (the design's limit). Mac mini (M4 Pro, 14 cores, macOS 27.3.1), release builds at 099a4a672a, each
+installed with `front install`; git 2.98.0 of Homebrew in the worktree of this repository; the ways in random order, in one session. The Mac was busy (1-minute load 42 for
+the first column, 27 for the second), so read the differences and not the times.
+
+| | `git --version`, median of 300 | fastest | `git status`, median of 150 | fastest |
+|---|---|---|---|---|
+| git itself | 8.1 ms | 6.0 ms | 86.4 ms | 73.1 ms |
+| through an empty C program that does nothing but `exec` | +1.4 | +1.3 | +3.1 | +0.8 |
+| the small program (2.4 MB), no record | +4.3 | +3.5 | +2.2 | +5.0 |
+| the small program, recorded | +5.6 | +4.5 | +5.7 | +5.5 |
+| `./dev`'s program (37.5 MB), no record | +5.3 | +4.2 | +8.4 | +6.0 |
+| `./dev`'s program, recorded | +6.5 | +5.5 | +7.2 | +7.1 |
+
+- **git is over the limit** with the program that is installed here, so `front install` leaves it out unless it is named. For `cargo`, `npm`, `npx` and `node`, which run
+  for seconds, this does not matter.
+- The front's own work takes 0.15 to 0.4 ms; the start of the program takes most of the rest, 1 ms of it for the system frameworks it links. The record adds 1.1 to
+  1.4 ms, nearly all of it the start of the helper; nothing is waited for at the end.
+- With two rows of plain git in the same run (200 calls each, load 24) their medians differed by 0.1 to 0.3 ms.
+- Not measured: Windows and Linux.
+
+### What could make a typed git cheaper (2026-12-25, feat/run-land)
+
+Same Mac, git and random order, release builds at ef282ba950, `git --version` 300 times each, 1-minute load 10. "Late" links two of the system's libraries, IOKit and
+CoreFoundation, so that they are set up at their first use (`-delay_framework`) and leaves out those that nothing uses (`-dead_strip_dylibs`).
+
+| | median more than git | fastest |
+|---|---|---|
+| `./dev`'s program, recorded, as it is | +5.6 ms | +4.7 |
+| `./dev`'s program, recorded, late | +4.1 | +3.5 |
+| the small program, recorded, as it is | +4.7 | +4.0 |
+| the small program, recorded, late | +3.3 | +2.9 |
+
+With other work on the Mac, and beside git's own trace (`GIT_TRACE2_EVENT` with a folder), median more than git (fastest):
+
+| | `--version`, load 20 | `rev-parse HEAD`, load 86 | `status`, load 70 |
+|---|---|---|---|
+| git a second time (the noise) | +0.2 (-0.1) | +0.3 (+0.3) | +5.0 (+3.6) |
+| git with its own trace | +0.5 (+0.3) | +1.1 (+1.2) | +3.8 (+1.0) |
+| `./dev`'s program, as it is | +8.2 (+5.0) | +11.0 (+9.2) | +13.5 (+9.8) |
+| `./dev`'s program, late | +5.6 (+3.8) | +8.1 (+5.2) | +13.3 (+11.4) |
+
+- **git stays out of the front.** Late loading saves about 1.4 ms, but a busy Mac is over the 5 ms again. It is not built in: for a `cargo` that runs for seconds it changes
+  nothing, and the linker warns at every build that our lowest macOS version (11) is too old for it. Worth another look where the program starts once per test.
+- **git's own trace is cheaper than any front** and also sees a git that a script starts or that is called by its path. It writes the whole command line, commit messages
+  included, without a mask, makes one file per git process that nobody removes, and needs a line in the user's own git settings. It can't refuse a command.
+
+### The wait for the look of the helper (2026-12-25, feat/run-land)
+
+Whether the front must wait until its helper looks at the process that becomes the tool. Mac mini (M4 Pro, 14 cores, macOS 27.3.1), debug builds of the small program at
+cf381ec8c0 without the wait, `./dev` with it; the tool is a C program that returns 1 at once; `xargs -P` starts the calls; each call's record is read afterwards. 1-minute load 5 to 9.
+
+| Calls at a time | Records without an exit code, no wait | With the wait (at most 100 ms) |
+|---|---|---|
+| 60 | 13, 4 and 5 of 3,000 | 0 of 3,000, twice |
+| 8 | 0 of 1,000 | not measured |
+| 1 | 0 of 1,000 | not measured |
+
+No call had a wrong exit code of its own. The wait stays; `a_tool_that_ends_at_once_is_on_record_with_its_exit_code` makes the late look certain (9,000 open files of
+the caller, which the helper closes first) and is red without it.
+
+## The start of `./dev`'s program by the name it is called (2026-12-24, feat/run)
+
+Whether the front of a typed tool and the watcher around a test need a small program of their own. Mac mini (14 cores, macOS 27.3), release builds at a836b07b8a and the
+changes that became 0421d4ab90; each program started with nothing to do. "By its name" is the look at the own name and nothing else.
+
+| Program | One start, median of 150 | 90 % within | 2,000 starts, 14 at once |
+|---|---|---|---|
+| `./dev`'s (36.8 MB), by its name | 3.37 ms | 3.67 ms | 1.37 s |
+| `./dev`'s, `--version` | 3.88 ms | | 1.46 s |
+| the small one, `crates/paddock-run/src/bin/run.rs` (2.2 MB) | 2.78 ms | | 1.38 s |
+| `/usr/bin/true` | 1.27 ms | | 1.20 s |
+
+The small program would save 0.6 ms per start.
+
+**On the runners** (2026-12-24, one test run of a branch that never lands, 04:30 to 04:40, before the nightly; the virus scanner as it is there). The tool is the one the
+job itself uses, the small program a release build of the same commit; 150 starts of each in turn, then 700 starts with 14 at once, three times.
+
+| | Windows, run 11844 | macOS, run 11845 |
+|---|---|---|
+| Size, `./dev`'s and the small one | 40.5 and 2.0 MB | 37.1 and 2.2 MB |
+| First start of a new copy, five copies of each, median | 99.9 and 51.3 ms | 239.0 and 51.2 ms |
+| One start, by its name, median and 90 % within | 44.6 and 51.1 ms | 5.29 and 5.56 ms |
+| One start of the small one | 42.2 and 47.8 ms | 4.30 and 4.61 ms |
+| One start of a system program (`whoami`, `true`) | 49.1 and 54.2 ms | 3.54 and 3.92 ms |
+| 700 starts, 14 at once, by its name | 6.7, 7.6, 7.6 s | 0.74, 0.82, 0.82 s |
+| the same, the small one | 6.2, 6.5, 7.0 s | 0.76, 0.79, 0.79 s |
+
+On Windows `./dev`'s program costs 2.5 ms more than the small one per start, and about 1 ms per start with 14 at once; a program that is new on the disk costs 49 ms more,
+once. Starting any program there costs over 40 ms. A start after a reboot is not measured: a job cannot empty the system's file cache. Linux is not measured: the test
+did not find the tool in the container (runs 11843, 11846, 11847).
+
+## What the command rules cost each call (2026-12-25, feat/run-land)
+
+Whether a coding agent's commands become slower when one program judges them (1554), and what the seven Python guards cost today. Every figure is a whole program start, from the
+start to its end, in milliseconds: median, and the fastest in brackets. The ways took turns in random order, about 150 calls each. The rules file is this repository's, 22 rules.
+
+| | Mac mini (M4 Pro, macOS 27.3), `run` in release | Linux runner | Windows runner |
+|---|---|---|---|
+| A stand-in tool itself | 1.8 (1.3) | 0.4 (0.3) | 42.5 (21.4) |
+| Through the front, a person | 6.3 (4.5) | 0.8 (0.6) | 69.5 (40.8) |
+| Through the front, an agent, allowed | 6.1 (4.6) | 1.0 (0.8) | 73.9 (41.9) |
+| Through the front, an agent, refused | 5.1 (3.6) | 1.3 (1.1) | 57.6 (31.3) |
+| `run --version`, a bare start | 4.3 (3.1) | 0.5 (0.4) | 54.7 (30.5) |
+| The hook, a short line | 4.5 (3.1) | 0.7 (0.5) | 54.3 (33.1) |
+| The hook, a line of 2 KB | 4.7 (3.6) | 0.9 (0.8) | 55.5 (33.3) |
+
+- **Reading and asking the rules** (the hook against a bare start) costs 0.2 to 0.5 ms on the Mac and on Linux, and 1 to 3 ms by the fastest calls on Windows, where the medians cannot tell
+  it from none. What a call costs is the start of a program.
+- On the runners `run` was a test build with `opt-level = 3`, with its debug checks on (branch `measure/run-rules-cost`, runs 12051 and 12055, the first of two rounds). So compare the rows of one column, not the columns.
+- **Before and after for one call of an agent on this Mac,** as the settings start them, 40 calls each: the seven guards in parallel 94.9 ms (91.2) and 252 ms of processor time; the new
+  hook with `./dev`'s program (37.9 MB) 7.0 ms (6.1) and 6 ms. 1-minute load 44.
+- **Judging alone:** 48,143 command lines that agents wrote took about 2 s together, 45 microseconds each, in one process.
+- Load on the Mac during the table: 20 to 25. Reproduce: the test `measure_what_the_rules_cost_a_call` on that branch.

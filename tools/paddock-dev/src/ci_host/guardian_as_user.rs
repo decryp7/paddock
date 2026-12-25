@@ -3,8 +3,8 @@
 //! root, and the guardian is off for root, so the crates job alone never runs the guardian's Linux code (`exe_of` through `/proc`,
 //! `owner_holds_pipe`) in acting mode: as root those tests assert the root behaviour instead.
 //!
-//! Run from `crates/`: archives the `paddock-proc` and `paddock-chromium` unit tests (`cargo nextest archive`, all features), then runs
-//! the guardian tests and `paddock-chromium`'s owner-killed test from the archive with `cargo nextest run --profile ci` as
+//! Run from `crates/`: archives the tests of `paddock-proc`, `paddock-chromium` and `paddock-run` (`cargo nextest archive`, all features), then
+//! runs the guardian tests, `paddock-chromium`'s owner-killed test and `paddock-run`'s killed test from the archive with `cargo nextest run --profile ci` as
 //! `PADDOCK_TEST_UID` (default 65534, nobody) through `setpriv`, with a private `TMPDIR` and `HOME`. As root it drops to that user; run
 //! by a user it runs the tests directly. nextest runs each test in a process of its own, because the tests share no guardian: the
 //! guardian is one per process, and a test that ends it (or kills an owner) must not take other tests' keepers with it (CI run 9011;
@@ -119,9 +119,10 @@ pub fn child_pass() -> Vec<&'static str> {
         .collect()
 }
 
-/// The nextest filterset of what the step runs: the guardian tests of `paddock-proc` and `paddock-chromium`'s owner-killed browser test.
-pub const FILTERSET: &str =
-    "(package(paddock-proc) & test(guardian::)) | (package(paddock-chromium) & test(launch::tests::a_browser_whose_owner_is_killed))";
+/// The nextest filterset of what the step runs: the guardian tests of `paddock-proc`, `paddock-chromium`'s owner-killed browser test and
+/// `paddock-run`'s killed test.
+pub const FILTERSET: &str = "(package(paddock-proc) & test(guardian::)) | (package(paddock-chromium) & test(launch::tests::a_browser_whose_owner_is_killed)) \
+    | (package(paddock-run) & test(leak::a_killed_test))";
 
 /// The name of that selection in the summary and in errors.
 const TESTS: &str = "guardian::";
@@ -235,7 +236,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         Vec::new()
     };
 
-    step.say("Archiving the paddock-proc and paddock-chromium unit tests");
+    step.say("Archiving the tests of paddock-proc, paddock-chromium and paddock-run");
     let Some(temp) = super::temp_folder(env) else {
         return step.fail(
             "no temp folder (TMPDIR, RUNNER_TEMP, TEMP or TMP) is set.",
@@ -265,6 +266,8 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
             "paddock-proc",
             "-p",
             "paddock-chromium",
+            "-p",
+            "paddock-run",
             "--archive-file",
         ])
         .args([archive.display().to_string()])
@@ -582,7 +585,8 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         let started = f.started.lock().unwrap().clone();
         assert!(
-            started[0].starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium --archive-file "),
+            started[0]
+                .starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium -p paddock-run --archive-file "),
             "{started:?}"
         );
         // ci.yml 8359: as uid 65534 the test kit could not compile its stand-in into root's build folder. It is built here, as
@@ -681,7 +685,7 @@ mod tests {
             "{out}"
         );
         let mut red = Fake::new(501);
-        red.fail_filter = Some("a_browser_whose_owner_is_killed))'");
+        red.fail_filter = Some("a_killed_test))'");
         let (code, out, summary) = go(&red, &[]);
         assert_eq!(code, 1);
         assert!(out.contains("The guardian wrote no log ("), "{out}");

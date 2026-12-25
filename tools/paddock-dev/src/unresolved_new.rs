@@ -108,6 +108,12 @@ pub fn side_of(errors: &[ExtractError], unresolved: Vec<Unresolved>) -> Result<V
     ))
 }
 
+/// The holes that count. Cargo's answers come from the checkout, so a workspace the range removes has none for the merge base: what it held
+/// is gone at the tip and cannot be new there. Every other hole stays, and so does one of a file `at_tip`.
+pub fn holes(errors: Vec<ExtractError>, at_tip: &dyn Fn(&str) -> bool) -> Vec<ExtractError> {
+    errors.into_iter().filter(|e| e.extractor != "cargo" || at_tip(&e.file)).collect()
+}
+
 /// The verdict over what each side's model said: `Err` of a side is its reason for not being read.
 pub fn judge(
     base: Result<Vec<Unresolved>, String>,
@@ -162,9 +168,18 @@ fn ends(range: &str) -> Result<(&str, &str), CliError> {
     Ok((a, b))
 }
 
-fn world_unresolved(root: &Path, history: &GitHistory, graph: &crate::plan::RepoGraph, rev: &str) -> Result<Vec<Unresolved>, String> {
+fn world_unresolved(
+    root: &Path,
+    history: &GitHistory,
+    graph: &crate::plan::RepoGraph,
+    rev: &str,
+    at_tip: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Unresolved>, String> {
     let world = crate::repo_model::build_world(root, history, graph, Some(rev))?;
-    side_of(&world.errors, world.model.unresolved().into_iter().cloned().collect())
+    side_of(
+        &holes(world.errors, at_tip),
+        world.model.unresolved().into_iter().cloned().collect(),
+    )
 }
 
 /// The check over the checkout at `root`: the range's merge base and tip, the files the range renamed (one `git diff -M`), and `read_side`,
@@ -218,8 +233,14 @@ pub fn command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
     };
     let history = GitHistory::new(&root, TIMEOUT);
     let graph = read_graph(&root, &history).map_err(|e| e.to_string());
+    let tip = ends(range)?.1;
+    // per-item: one question for each hole, and a range removes a workspace once in months
+    let at_tip = |file: &str| {
+        let listed = Real.run("git", &["ls-tree", "--name-only", tip, "--", file], &root, None);
+        listed.map_or(true, |out| !out.trim().is_empty())
+    };
     command_with(&root, range, &|rev| match &graph {
-        Ok(g) => world_unresolved(&root, &history, g, rev),
+        Ok(g) => world_unresolved(&root, &history, g, rev, &at_tip),
         Err(e) => Err(format!("the repository graph: {e}")),
     })
 }
@@ -386,6 +407,31 @@ mod tests {
         // Control: the same references with no failed reader are red.
         let ok = side_of(&[], found_in(COMPUTED)).unwrap();
         assert_eq!(judge(Ok(vec![]), Ok(ok), &NO_RENAMES, &no_text).err().unwrap().exit, Exit::Refused);
+    }
+
+    /// The range of feat/run removed `tools/throttle`: the merge base has its manifest and the checkout has no answer for it.
+    #[test]
+    fn a_workspace_the_range_removes_is_no_hole_in_the_merge_base() {
+        let hole = |extractor, file: &str| ExtractError {
+            extractor,
+            file: file.into(),
+            reason: "not recorded in this run".into(),
+        };
+        let all = || {
+            vec![
+                hole("cargo", "tools/gone/Cargo.toml"),
+                hole("cargo", "crates/Cargo.toml"),
+                hole("code", "tools/gone/x.ts"),
+            ]
+        };
+        let left = holes(all(), &|f| !f.starts_with("tools/gone/"));
+        let files: Vec<&str> = left.iter().map(|e| e.file.as_str()).collect();
+        assert_eq!(
+            files,
+            ["crates/Cargo.toml", "tools/gone/x.ts"],
+            "what the tip has, and what no removal explains"
+        );
+        assert_eq!(holes(all(), &|_| true).len(), 3);
     }
 
     #[test]
