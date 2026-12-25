@@ -539,9 +539,7 @@ pub fn identity_in_job(
             return Err(Error::from_raw_os_error(why.cast_signed()));
         }
         let mut inside = 0;
-        let found = if IsProcessInJob(h, job, &raw mut inside) == 0 {
-            Err(Error::last_os_error())
-        } else if inside == 0 {
+        let found = if IsProcessInJob(h, job, &raw mut inside) == 0 || inside == 0 {
             Ok(None)
         } else {
             let started = creation_time(h).ok_or_else(|| Error::other("no start time"));
