@@ -244,7 +244,7 @@ mod tests {
             let got = paths_of(lsof, &ps(&more), me);
             assert_eq!(got.is_ok(), known, "{what}: {got:?}");
         }
-        assert_eq!(paths_of(lsof, &ps(""), me).unwrap(), [PathBuf::from("/w/a")]);
+        assert_eq!(format!("{:?}", paths_of(lsof, &ps(""), me)), r#"Ok(["/w/a"])"#);
         // One that was shown is looked at like mine, and a list with nothing in it is no list.
         assert!(paths_of(&format!("{lsof}p12\nfcwd\nn/w/b\n"), &ps(&format!("12 {other}\n")), me).is_ok());
         assert!(paths_of("", &ps(""), me).is_err() && paths_of(lsof, "", me).is_err());

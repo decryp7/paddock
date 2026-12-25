@@ -105,12 +105,13 @@ pub fn landed(root: &Path) -> Result<(), String> {
     })
 }
 
-/// Keeps a checkout from before the daily clean from starting its own ([`KEY_OLD_CHECKOUTS`]). Written at most once a day.
-fn hold_old_checkouts(index: &Path, now: u64) {
+/// Keeps a checkout from before the daily clean from starting its own ([`KEY_OLD_CHECKOUTS`]). Written at most once a day, and only by
+/// main's tool (`landed`): a branch changes nothing that others use.
+fn hold_old_checkouts(index: &Path, now: u64, landed: &dyn Fn() -> Result<(), String>) {
     let held = Index::open_read_only(index)
         .ok()
         .and_then(|i| i.meta(KEY_OLD_CHECKOUTS).ok().flatten());
-    if held.is_some_and(|t| t >= now + OLD_HOLD_SECS - 86_400) {
+    if held.is_some_and(|t| t >= now + OLD_HOLD_SECS - 86_400) || landed().is_err() {
         return;
     }
     if let Err(why) = Index::open(index).and_then(|i| i.set_meta(KEY_OLD_CHECKOUTS, now + OLD_HOLD_SECS)) {
@@ -228,7 +229,7 @@ pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
 
 /// The real thing, once per process: called by every heavy step's resolver, and `None` when it was asked before. The cost on a
 /// command that starts nothing is the environment test, one `git config` (the dev-targets folder) and one read-only index query; once a
-/// day one write to the index, and while a clean is due in a checkout with another tool than main's the hash of main's sources.
+/// day one write to the index, and while either is due the hash of main's sources.
 pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
@@ -262,7 +263,7 @@ fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>
         lock_free: &free,
         spawn: &spawn,
     };
-    hold_old_checkouts(&index, d.now);
+    hold_old_checkouts(&index, d.now, d.landed);
     let outcome = trigger(&get, test_run, &d);
     match &outcome {
         Outcome::Started(pid, why) => eprintln!(
@@ -689,25 +690,26 @@ mod tests {
         assert!(!d.path().join(LOG_FILE).exists(), "nothing was started");
     }
 
-    /// A checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts
-    /// nothing while that is under six hours old, so a heavy step of this code puts it ahead of the clock.
-    #[cfg(unix)]
+    /// A checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts nothing while that is
+    /// under six hours old, so main's tool puts it ahead of the clock. A branch's tool leaves it alone, in the real wiring too.
     #[test]
-    fn a_heavy_step_keeps_an_older_checkout_from_starting_its_clean() {
+    fn main_keeps_an_older_checkout_from_starting_its_clean_and_a_branch_changes_nothing() {
         let d = tempfile::tempdir().unwrap();
-        let dt = d.path().display().to_string();
         let index = d.path().join(crate::disk::config::INDEX_FILE);
         let now = crate::worktree::note::now_secs();
         Index::open(&index).unwrap().set_meta(KEY_DONE, now).unwrap();
-        let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), dt)]);
-        assert_eq!(on_heavy_step_as(d.path(), &env, false), Outcome::NotDue);
-        // What the old code reads, by the name it has there.
-        let old = Stamps {
+        let old = || Stamps {
             done: None,
             started: Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap(),
         };
-        let later = now + 29 * DAY;
-        assert_eq!(decide(later, &old), Verdict::RecentAttempt, "{old:?}");
+        #[cfg(unix)]
+        {
+            let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
+            assert_eq!(on_heavy_step_as(d.path(), &env, false), Outcome::NotDue);
+        }
+        assert_eq!(old().started, None);
+        hold_old_checkouts(&index, now, &|| Ok(()));
+        assert_eq!(decide(now + 29 * DAY, &old()), Verdict::RecentAttempt);
         // This code does not take the hold for a start of its own.
         assert_eq!(read_stamps(&index).unwrap().started, None);
     }
