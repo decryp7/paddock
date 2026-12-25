@@ -15,13 +15,13 @@ use super::{
     Registration, StartFacts, Target, UnitFile, UnitFileState, UnitOrigin, UnregisterError,
     as_written, with_failure,
 };
-use crate::launchctl::{bootout, job_report};
+use crate::launchctl::{ask_job, bootout, job_report};
 use crate::parse::{JobReport, parse_print_disabled, plist_program};
 use crate::paths::{LAUNCHCTL, launchd_domain, launchd_target};
 use crate::port::{AppService, AppServiceStatus, RegisterError, System};
 use crate::render::{LaunchdProgram, launchd_plist};
 use crate::spec::ServiceSpec;
-use crate::stop::StopMechanism;
+use crate::stop::{StopError, StopMechanism, not_known};
 use paddock_proc::RunState;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -96,11 +96,14 @@ fn disabled(sys: &mut dyn System, domain: &str, label: &str) -> Option<bool> {
     disabled_mark(sys, domain, label).as_option()
 }
 
-/// The launchd job a stop names, while launchd holds it.
-fn stop_of(sys: &mut dyn System, target: String) -> Option<StopMechanism> {
-    job_report(sys, &target)
-        .is_some_and(|r| r.found)
-        .then_some(StopMechanism::Launchd { target })
+/// The launchd job a stop names, while launchd holds it; an error when launchd could not be asked.
+fn stop_of(sys: &mut dyn System, target: String) -> Result<Option<StopMechanism>, StopError> {
+    let asked = ask_job(sys, &target);
+    let how = StopMechanism::Launchd { target };
+    match asked {
+        Ok(report) => Ok(report.found.then_some(how)),
+        Err(why) => Err(not_known(&how, &why)),
+    }
 }
 
 /// The process launchd runs for the job (`pid =` of `launchctl print`), by identity; `None` when none runs or it cannot be read.
@@ -271,7 +274,7 @@ impl Backend for LaunchdBundled {
         held(self.sys.as_mut(), &target)
     }
 
-    fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         let target = self.target();
         stop_of(self.sys.as_mut(), target)
     }
@@ -482,7 +485,7 @@ impl Backend for LaunchdFile {
         held(self.sys.as_mut(), &target)
     }
 
-    fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         let target = self.launchd_target();
         stop_of(self.sys.as_mut(), target)
     }

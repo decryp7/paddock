@@ -19,19 +19,32 @@ pub struct BinaryStamp {
     pub modified_ms: u128,
 }
 
-/// The fingerprint of `path` (`None` while it cannot be read, e.g. while an installer replaces it).
-pub fn stamp(path: &Path) -> Option<BinaryStamp> {
-    let m = std::fs::metadata(path).ok()?;
+/// The fingerprint of `path`.
+///
+/// # Errors
+/// It cannot be read now, for example while an installer replaces it.
+pub fn stamp(path: &Path) -> std::io::Result<BinaryStamp> {
+    let m = std::fs::metadata(path)?;
     let modified_ms = m
-        .modified()
-        .ok()?
+        .modified()?
         .duration_since(UNIX_EPOCH)
-        .ok()?
+        .map_err(std::io::Error::other)?
         .as_millis();
-    Some(BinaryStamp {
+    Ok(BinaryStamp {
         len: m.len(),
         modified_ms,
     })
+}
+
+/// The fingerprint, or `None` while it cannot be read: the next look asks again, and the log says why.
+fn look(path: &Path) -> Option<BinaryStamp> {
+    match stamp(path) {
+        Ok(stamp) => Some(stamp),
+        Err(e) => {
+            log::warn!(program:% = path.display(), error:% = e; "the program file could not be looked at; it is looked at again later");
+            None
+        }
+    }
 }
 
 /// What to do about the executable.
@@ -77,8 +90,12 @@ pub struct WatchStop(Sender<()>, std::thread::JoinHandle<()>);
 impl WatchStop {
     /// Stops the watch and waits for its thread (it wakes at once).
     pub fn stop(self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the thread has ended by itself, which is what the stop wants"
+        )]
         let _ = self.0.send(());
-        let _ = self.1.join();
+        paddock_proc::cleanup::join_warn("the watch of the program file", self.1);
     }
 }
 
@@ -108,7 +125,7 @@ pub struct ExeWatch {
 impl ExeWatch {
     /// Watches `exe` (stamped now); `supervised` from [`is_supervised`].
     pub fn new(exe: PathBuf, supervised: bool) -> Self {
-        let started = stamp(&exe);
+        let started = look(&exe);
         Self {
             exe,
             started,
@@ -126,22 +143,26 @@ impl ExeWatch {
 
     /// One look.
     pub fn check(&self, busy: impl FnOnce() -> bool) -> RestartDecision {
-        decide(self.started, stamp(&self.exe), self.supervised, busy)
+        decide(self.started, look(&self.exe), self.supervised, busy)
     }
 
     /// Looks every period until the program changed while idle, then calls `on_restart` (which exits the process, after
-    /// removing its discovery file) and returns. Returns at once when not supervised or the file was unreadable at
-    /// start; returns when the ticker says stop.
+    /// removing its discovery file) and returns. Returns at once when not supervised; returns when the ticker says stop. A
+    /// file that was unreadable at start is compared with what the first look that works sees.
     pub fn run(
-        self,
+        mut self,
         ticker: &mut dyn Ticker,
         busy: &mut dyn FnMut() -> bool,
         on_restart: impl FnOnce(),
     ) {
-        if !self.supervised || self.started.is_none() {
+        if !self.supervised {
             return;
         }
         while ticker.wait(self.every) {
+            if self.started.is_none() {
+                self.started = look(&self.exe);
+                continue;
+            }
             if self.check(&mut *busy) == RestartDecision::Restart {
                 on_restart();
                 return;
@@ -248,16 +269,28 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupervised_or_unreadable_program_is_never_watched_and_a_stop_ends_the_watch() {
+    fn a_program_that_was_unreadable_at_start_is_watched_from_the_first_look_that_works() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("agent");
+        let w = ExeWatch::new(exe.clone(), true);
+        let mut ticker = Ticks(10, 0, move |tick| match tick {
+            2 => std::fs::write(&exe, b"v1").unwrap(),
+            4 => std::fs::write(&exe, b"version 2").unwrap(),
+            _ => {}
+        });
+        let mut restarted = 0;
+        w.run(&mut ticker, &mut || false, || restarted += 1);
+        assert_eq!((restarted, ticker.1), (1, 5));
+    }
+
+    #[test]
+    fn an_unsupervised_program_is_never_watched_and_a_stop_ends_the_watch() {
         let d = tempfile::tempdir().unwrap();
         let exe = d.path().join("agent");
         std::fs::write(&exe, b"v1").unwrap();
         let mut ticker = Ticks(3, 0, |_| {});
         ExeWatch::new(exe.clone(), false).run(&mut ticker, &mut || false, || panic!("no restart"));
         assert_eq!(ticker.1, 0, "returns at once");
-        ExeWatch::new(d.path().join("missing"), true)
-            .run(&mut ticker, &mut || false, || panic!("no restart"));
-        assert_eq!(ticker.1, 0);
         ExeWatch::new(exe.clone(), true).run(&mut ticker, &mut || false, || panic!("unchanged"));
         assert_eq!(ticker.1, 4, "ran until the ticker stopped");
         // The real thread: stopped before its first look, joined, no restart.

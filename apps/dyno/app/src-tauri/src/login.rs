@@ -37,8 +37,11 @@ pub trait AgentService: paddock_service::login::LoginService + Send {
     }
     /// The service job a stop can name (launchd job, systemd user unit), when the OS supervises the agent now; `None` where
     /// there is none to stop (Windows, or nothing supervises). Quit and stop measuring stops it without removing the registration.
-    fn stop_mechanism(&mut self) -> Option<paddock_service::stop::StopMechanism> {
-        None
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether it supervises the agent is not known; the text says why and what to do.
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        Ok(None)
     }
     /// Starts the service again after it was stopped on request (the next start). Returns whether it started something.
     fn resume(&mut self) -> Result<bool, String> {
@@ -511,8 +514,8 @@ impl AgentService for LinuxService {
     }
 
     /// The user unit, while systemd runs it (the registration is not touched by the stop).
-    fn stop_mechanism(&mut self) -> Option<paddock_service::stop::StopMechanism> {
-        self.quiet().ok()?.stop_mechanism()
+    fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+        self.quiet()?.stop_mechanism().map_err(|e| e.0)
     }
 
     /// After a stop on request: the shared resume starts the unit again unless the user switched it off meanwhile.
@@ -820,8 +823,8 @@ mod mac {
         /// The launchd job `gui/<uid>/net.decryptology.dyno.agent`, while launchd holds it. The `SMAppService` registration is
         /// not touched: `launchctl bootout` takes the job out of launchd (so `KeepAlive` cannot restart it) and the registration
         /// loads it again at the next login.
-        fn stop_mechanism(&mut self) -> Option<paddock_service::stop::StopMechanism> {
-            quiet_manager().ok()?.stop_mechanism()
+        fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
+            quiet_manager()?.stop_mechanism().map_err(|e| e.0)
         }
 
         /// After a stop on request launchd holds no job and `RunAtLoad` fires only when a job is loaded: the shared resume decides and
@@ -1312,9 +1315,9 @@ mod tests {
         fn quit_and_stop_names_the_unit_and_the_next_start_resumes_it_unless_the_user_disabled_it() {
             let rig = Rig::new();
             let mut s = rig.service();
-            assert!(s.stop_mechanism().is_none(), "nothing runs, nothing to stop");
+            assert_eq!(s.stop_mechanism(), Ok(None), "nothing runs, nothing to stop");
             s.install().unwrap();
-            let how = s.stop_mechanism().expect("the running unit");
+            let how = s.stop_mechanism().unwrap().expect("the running unit");
             assert_eq!(
                 how,
                 paddock_service::stop::StopMechanism::SystemdUser {

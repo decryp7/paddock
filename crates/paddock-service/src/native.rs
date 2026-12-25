@@ -39,6 +39,19 @@ pub fn current_uid() -> u32 {
     }
 }
 
+/// The path of the AppImage this app runs from, as its variable gives it. One that is no text is an error: taken for "no AppImage", the
+/// service would be registered inside the mounted image, which is gone when the app ends.
+fn appimage(var: Result<String, std::env::VarError>) -> Result<Option<String>, ServiceError> {
+    match var {
+        Ok(path) => Ok(Some(path)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(path)) => Err(ServiceError::Unavailable(format!(
+            "The path of the AppImage, {}, holds characters that cannot be used. Move the AppImage to another folder and start it again.",
+            path.display()
+        ))),
+    }
+}
+
 /// The backend for `spec` on this computer: `program` is the background program (next to the app, or this process
 /// on the program's side), `data_dir` the app's data folder (an AppImage's program is copied there first).
 pub fn host_backend(
@@ -48,7 +61,7 @@ pub fn host_backend(
     data_dir: &Path,
 ) -> Result<Box<dyn Backend>, ServiceError> {
     let vars = paddock_env::ProcessVars;
-    let appimage = std::env::var("APPIMAGE").ok();
+    let appimage = appimage(std::env::var("APPIMAGE"))?;
     let sys = || Box::new(RealSystem::new());
     match choose(
         paddock_env::Os::current(),
@@ -661,7 +674,7 @@ mod syslog {
             let wanted =
                 CString::new(ident).map_err(|e| format!("the identifier is not valid: {e}"))?;
             let kept = IDENT.get_or_init(|| wanted);
-            check_syslog_ident(kept.to_str().ok(), ident)?;
+            check_syslog_ident(Some(&kept.to_string_lossy()), ident)?;
             // SAFETY: `kept` is a static NUL-terminated string.
             unsafe { libc::openlog(kept.as_ptr(), libc::LOG_PID, libc::LOG_DAEMON) };
             Ok(SysLog)
@@ -672,6 +685,7 @@ mod syslog {
         fn write(&self, level: Level, text: &str) {
             let priority = libc::c_int::from(unified_priority(level));
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                // conformance: dropped-error — it fails only for a NUL, and those are replaced here
                 let Ok(line) = CString::new(line.replace('\0', " ")) else {
                     continue;
                 };
@@ -1060,9 +1074,14 @@ mod scm {
         }
         fn ask_stop(&mut self) -> bool {
             let args = [Verb::Stop.word().to_string()];
-            let Ok(helper) = start_in_session(self.session, &self.exe, &args, self.env.as_deref())
-            else {
-                return false;
+            let helper = match start_in_session(self.session, &self.exe, &args, self.env.as_deref())
+            {
+                Ok(helper) => helper,
+                // Not asked: the caller ends the program itself.
+                Err(e) => {
+                    log::warn!(error:% = e; "the program could not be asked to stop");
+                    return false;
+                }
             };
             let deadline = Instant::now() + STOP_VERB_TIMEOUT;
             while !exited(helper.0) {
@@ -1424,5 +1443,22 @@ mod windows_tests {
         assert_eq!(failed.exit_code, ServiceExitCode::ServiceSpecific(3));
         let clean = service_status(&report(ScmState::Stopped, 0, false, 0));
         assert_eq!(clean.exit_code, ServiceExitCode::Win32(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env::VarError;
+
+    #[test]
+    fn an_appimage_whose_path_is_no_text_is_refused_and_not_taken_for_none() {
+        assert_eq!(appimage(Err(VarError::NotPresent)).unwrap(), None);
+        assert_eq!(
+            appimage(Ok("/a/b.AppImage".into())).unwrap().as_deref(),
+            Some("/a/b.AppImage")
+        );
+        let e = appimage(Err(VarError::NotUnicode("b.AppImage".into()))).unwrap_err();
+        assert!(matches!(e, ServiceError::Unavailable(_)), "{e:?}");
     }
 }

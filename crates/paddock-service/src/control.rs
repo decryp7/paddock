@@ -232,6 +232,10 @@ impl ServiceControl {
                 log::info!(
                     "a {what:?} was refused: another registration or repair holds the service"
                 );
+                // Who started this in the background sees only the updates.
+                if let Some(status) = self.status() {
+                    self.publish(&status, Some(ServiceCommandError::busy()));
+                }
                 return Err(ServiceError::Busy);
             }
         };
@@ -258,7 +262,9 @@ impl ServiceControl {
         std::thread::Builder::new()
             .name("paddock-service".into())
             .spawn(move || {
-                let _ = me.run(what);
+                if let Err(e) = me.run(what) {
+                    log::warn!(what:? = what, error:% = e; "the service request failed; the window was told");
+                }
             })
             .map(drop)
             .map_err(|e| {
@@ -408,9 +414,13 @@ pub struct StartChecks(Sender<()>, Option<std::thread::JoinHandle<()>>);
 impl StartChecks {
     /// Stops them.
     pub fn stop(mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when the thread has ended by itself, which is what the stop wants"
+        )]
         let _ = self.0.send(());
         if let Some(t) = self.1.take() {
-            let _ = t.join();
+            paddock_proc::cleanup::join_warn("the service's start-up checks", t);
         }
     }
 }
@@ -847,10 +857,11 @@ mod tests {
     fn a_repair_pressed_while_the_start_waits_is_refused_at_once_and_says_why() {
         let d = tempfile::tempdir().unwrap();
         let sys = FakeSystem::new();
-        let (emit, _) = emitter();
+        let (emit, seen) = emitter();
         let h = health();
         let c = ServiceControl::with_health(dyno(&sys, d.path(), true), emit, h, "agent").unwrap();
         c.status().unwrap();
+        lock(&seen).clear();
         // `on_start` holds the manager through the whole wait; the health registry's Repair and `run` must not queue behind it.
         let held = lock(&c.manager);
         assert!(c.tracker.start(paddock_health::SystemClock.monotonic()));
@@ -866,6 +877,12 @@ mod tests {
         let (run, cause) = got.expect("Repair queued behind the start's wait");
         t.join().unwrap();
         assert!(matches!(run, Err(ServiceError::Busy)), "{run:?}");
+        let told = lock(&seen)
+            .last()
+            .cloned()
+            .and_then(|u| u.error)
+            .expect("the window is told that its request was refused");
+        assert_eq!(told.code, ServiceErrorCode::Busy);
         assert_eq!(cause.code.as_deref(), Some("service.busy"));
         assert!(cause.message.contains("already"), "{cause:?}");
         c.tracker.finish(

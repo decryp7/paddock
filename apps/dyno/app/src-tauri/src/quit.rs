@@ -127,19 +127,21 @@ pub trait DirectAgent {
 }
 
 /// "Quit and stop measuring": stops the service's job (when one supervises), asks any agent still answering to exit and reads the
-/// result back. `Ok` only when the OS confirms the job is gone and no agent is left.
+/// result back. `Ok` only when the OS confirms the job is gone and no agent is left. When it is not known whether a service supervises
+/// (`service` is an error), the agent is asked all the same, and the result is that error: a service would start it again.
 ///
 /// # Errors
 /// What did not work and the next step.
 pub fn stop_measuring(
     sys: &mut dyn System,
-    service: Option<&StopMechanism>,
+    service: Result<Option<StopMechanism>, String>,
     direct: &mut dyn DirectAgent,
     timings: StopTimings,
 ) -> Result<StopReport, String> {
     let service = match service {
-        Some(m) => Some(stop(sys, m, timings).map_err(|StopError(e)| e)?),
-        None => None,
+        Ok(Some(m)) => Ok(Some(stop(sys, &m, timings).map_err(|StopError(e)| e)?)),
+        Ok(None) => Ok(None),
+        Err(not_known) => Err(not_known),
     };
     let asked = direct.ask_to_exit()?;
     let mut waited = Duration::ZERO;
@@ -152,7 +154,7 @@ pub fn stop_measuring(
         sys.pause(timings.poll);
         waited += timings.poll;
     }
-    Ok(StopReport { service, asked })
+    Ok(StopReport { service: service?, asked })
 }
 
 /// The first claim wins: a second click, or the menu and the tray together, starts one stop.
@@ -361,12 +363,7 @@ pub fn quit_and_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         }
         link.quit();
         let mut sys = paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10));
-        let result = stop_measuring(
-            &mut sys,
-            mechanism.as_ref(),
-            &mut LiveAgent::new(link.dirs.clone()),
-            StopTimings::default(),
-        );
+        let result = stop_measuring(&mut sys, mechanism, &mut LiveAgent::new(link.dirs.clone()), StopTimings::default());
         let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
         match result {
             Ok(report) => {
@@ -545,7 +542,7 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let r = stop_measuring(&mut sys.clone(), Some(&m), &mut direct, FAST).unwrap();
+        let r = stop_measuring(&mut sys.clone(), Ok(Some(m)), &mut direct, FAST).unwrap();
         assert_eq!(
             r,
             StopReport {
@@ -579,7 +576,7 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let r = stop_measuring(&mut sys.clone(), Some(&m), &mut direct, FAST).unwrap();
+        let r = stop_measuring(&mut sys.clone(), Ok(Some(m)), &mut direct, FAST).unwrap();
         assert_eq!(r.service, Some(Stopped::Stopped));
         assert!(sys.commands().iter().all(|c| !c.contains("disable")));
     }
@@ -592,7 +589,7 @@ mod tests {
             asked: 0,
             polls: 0,
         };
-        let r = stop_measuring(&mut FakeSystem::new(), None, &mut direct, FAST).unwrap();
+        let r = stop_measuring(&mut FakeSystem::new(), Ok(None), &mut direct, FAST).unwrap();
         assert_eq!(
             r,
             StopReport {
@@ -604,12 +601,26 @@ mod tests {
     }
 
     #[test]
+    fn a_service_that_could_not_be_asked_about_is_never_a_finished_stop() {
+        let mut direct = Direct {
+            there: true,
+            leaves: true,
+            asked: 0,
+            polls: 0,
+        };
+        let not_known = "It could not be found out whether the agent runs (systemctl did not finish in time). Run it.";
+        let e = stop_measuring(&mut FakeSystem::new(), Err(not_known.into()), &mut direct, FAST).unwrap_err();
+        assert_eq!(e, not_known);
+        assert_eq!(direct.asked, 1, "the agent is asked to exit all the same");
+    }
+
+    #[test]
     fn a_failed_read_back_is_an_error_with_the_next_step_not_a_success() {
         // the service job stays after bootout
         let (sys, m) = launchd_that(false);
         let e = stop_measuring(
             &mut sys.clone(),
-            Some(&m),
+            Ok(Some(m)),
             &mut Direct {
                 there: false,
                 leaves: true,
@@ -623,7 +634,7 @@ mod tests {
         // the agent answers after it was asked to exit
         let e = stop_measuring(
             &mut FakeSystem::new(),
-            None,
+            Ok(None),
             &mut Direct {
                 there: true,
                 leaves: false,
@@ -640,7 +651,7 @@ mod tests {
     fn nothing_running_is_a_quiet_success_and_an_unreachable_agent_is_reported() {
         let r = stop_measuring(
             &mut FakeSystem::new(),
-            None,
+            Ok(None),
             &mut Direct {
                 there: false,
                 leaves: false,
@@ -666,7 +677,7 @@ mod tests {
                 true
             }
         }
-        assert!(stop_measuring(&mut FakeSystem::new(), None, &mut Broken, FAST).is_err());
+        assert!(stop_measuring(&mut FakeSystem::new(), Ok(None), &mut Broken, FAST).is_err());
     }
 
     /// A fake service that records what the start asks of it.

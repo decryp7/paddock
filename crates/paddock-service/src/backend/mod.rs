@@ -457,8 +457,13 @@ pub trait Backend: Send {
     }
     /// The job a stop can name while the OS holds it (launchd job, systemd user unit); `None` where there is none to stop.
     /// A stop keeps the registration ([`crate::stop`]).
-    fn stop_mechanism(&mut self) -> Option<crate::stop::StopMechanism> {
-        None
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether a job runs is not known; the text says why and what to do.
+    fn stop_mechanism(
+        &mut self,
+    ) -> Result<Option<crate::stop::StopMechanism>, crate::stop::StopError> {
+        Ok(None)
     }
 }
 

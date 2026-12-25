@@ -14,7 +14,7 @@ use crate::plan::Reason;
 use crate::plan::{ResumePath, installed, request, resume_path, supervises};
 use crate::record::Phase;
 use crate::repair::RepairOutcome;
-use crate::stop::StopMechanism;
+use crate::stop::{StopError, StopMechanism};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -56,7 +56,10 @@ impl Manager {
 
     /// The job a stop can name, while the OS holds it. The registration is not touched by the stop
     /// ([`crate::stop::stop`] judges it by reading the OS back).
-    pub fn stop_mechanism(&mut self) -> Option<StopMechanism> {
+    ///
+    /// # Errors
+    /// The OS could not be asked, so whether a job runs is not known; the text says why and what to do.
+    pub fn stop_mechanism(&mut self) -> Result<Option<StopMechanism>, StopError> {
         self.backend.stop_mechanism()
     }
 

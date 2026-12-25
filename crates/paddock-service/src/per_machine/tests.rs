@@ -161,8 +161,12 @@ fn an_adopting_app_is_found_checked_and_regenerated() {
         "; own hooks\n",
     )
     .unwrap();
-    assert!(adopting_apps(&tmp.path().join("nothing")).is_empty());
-    assert_eq!(adopting_apps(tmp.path()), vec![src.clone()]);
+    let e = adopting_apps(&tmp.path().join("nothing")).unwrap_err();
+    assert!(
+        e.contains("nothing") && e.contains("cannot be read"),
+        "a folder that is not there holds no list of apps: {e}"
+    );
+    assert_eq!(adopting_apps(tmp.path()), Ok(vec![src.clone()]));
     let stale = check_app(&src, &inc);
     assert_eq!(stale.len(), 2, "{stale:?}");
     write_app(&src, &inc).unwrap();
@@ -187,7 +191,7 @@ fn an_adopting_app_is_found_checked_and_regenerated() {
     assert!(
         check_app(&src, &inc)
             .iter()
-            .any(|m| m.contains("missing or unreadable")),
+            .any(|m| m.contains("is missing")),
         "{:?}",
         check_app(&src, &inc)
     );
@@ -214,6 +218,28 @@ fn an_adopting_app_is_found_checked_and_regenerated() {
     assert!(write_app(&src, &inc).is_err());
 }
 
+/// A folder in a file's place can be read by nobody, on every system.
+#[test]
+fn a_file_that_cannot_be_read_is_told_and_never_taken_for_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, inc) = app(tmp.path());
+    let overlay = src.join("tauri.windows.conf.json");
+    std::fs::create_dir(&overlay).unwrap();
+    let stale = check_app(&src, &inc);
+    assert!(
+        stale.len() == 1 && stale[0].contains("tauri.windows.conf.json cannot be read"),
+        "{stale:?}"
+    );
+    assert!(
+        write_app(&src, &inc).is_err(),
+        "no list is written from half of the configuration"
+    );
+    let hooks = src.join("windows/installer-hooks.nsh");
+    std::fs::remove_file(&hooks).unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    assert!(adopting_apps(tmp.path()).is_err());
+}
+
 /// Every app that includes the shared installer include has the current generated list and a current copy of the include.
 #[test]
 fn every_adopting_app_is_in_sync() {
@@ -221,7 +247,9 @@ fn every_adopting_app_is_in_sync() {
     let canonical = root.join("crates/paddock-setup/nsis/paddock-per-machine.nsh");
     let write = std::env::var("PADDOCK_WRITE_TS").is_ok_and(|v| v == "1");
     let mut stale = Vec::new();
-    for app in adopting_apps(&root) {
+    let apps = adopting_apps(&root).unwrap();
+    assert!(!apps.is_empty(), "no app was looked at");
+    for app in apps {
         if write {
             write_app(&app, &canonical).unwrap();
         }

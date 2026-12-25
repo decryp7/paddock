@@ -396,11 +396,11 @@ fn only_a_job_the_os_holds_can_be_stopped_and_a_stop_is_judged_by_reading_the_os
     let mut m = manager(&sim, &sys, dir.path(), "1.0.0");
     assert_eq!(
         m.stop_mechanism(),
-        None,
+        Ok(None),
         "nothing to stop when launchd holds no job"
     );
     sim.lock().unwrap().job = Held::Running;
-    let mechanism = m.stop_mechanism().unwrap();
+    let mechanism = m.stop_mechanism().unwrap().unwrap();
     assert_eq!(
         mechanism,
         StopMechanism::Launchd {
@@ -2007,4 +2007,25 @@ fn the_link_waits_for_a_service_that_is_coming_and_for_a_replace_that_is_about_t
     // The OS refuses the job: a replace is about to run, which is pending too.
     sim.lock().unwrap().job = Held::Refused;
     assert!(m.pending(), "the replace the start will make");
+}
+
+#[test]
+fn a_job_launchd_cannot_be_asked_about_is_never_nothing_to_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    recorded(dir.path(), "1.0.0");
+    let sim = world(
+        AppServiceStatus::Enabled,
+        DisabledMark::NotListed,
+        Held::Running,
+    );
+    let sys = FakeSystem::new();
+    let mut m = manager(&sim, &sys, dir.path(), "1.0.0");
+    sys.on("/bin/launchctl print ", |_, _| {
+        Err(RunError::TimedOut("launchctl".into()))
+    });
+    let e = m.stop_mechanism().unwrap_err();
+    assert!(
+        e.0.contains("did not finish in time") && e.0.contains(&format!("bootout {TARGET}")),
+        "why, and what to do: {e}"
+    );
 }

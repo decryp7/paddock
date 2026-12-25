@@ -87,10 +87,10 @@ impl LegacyLaunchAgent<'_> {
     }
 
     /// Deletes `<launch_agents>/<label>.plist` only when it has exactly the old route's shape ([`Self::matches`]). Any
-    /// other file, a link, a folder, a large or an unreadable file is left alone.
+    /// other file, a link, a folder, a large file or one that is no text is left alone.
     ///
     /// # Errors
-    /// The folder could not be looked into, or the file could not be deleted.
+    /// The folder could not be looked into, or the file could not be read or deleted.
     pub fn remove(&self, launch_agents: &Path) -> std::io::Result<LegacyPlist> {
         let file = launch_agents.join(format!("{}.plist", self.label));
         let meta = match std::fs::symlink_metadata(&file) {
@@ -102,8 +102,13 @@ impl LegacyLaunchAgent<'_> {
         if !meta.is_file() || meta.len() > MAX_PLIST {
             return Ok(LegacyPlist::Foreign);
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            return Ok(LegacyPlist::Foreign);
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            // No text, so not what the plugin wrote.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Ok(LegacyPlist::Foreign);
+            }
+            Err(e) => return Err(e),
         };
         if !self.matches(&text) {
             return Ok(LegacyPlist::Foreign);
@@ -250,6 +255,25 @@ mod tests {
         let third = tempfile::tempdir().unwrap();
         std::fs::write(third.path().join("Demo.plist"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(DEMO.remove(third.path()).unwrap(), LegacyPlist::Foreign);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_may_not_be_read_is_an_error_and_not_somebody_elses() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Demo.plist");
+        std::fs::write(&file, plugin_plist("Demo", &[EXE], "")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            paddock_testkit::not_measured!(
+                "this user may read every file, so none can be made unreadable",
+                "Run it as a user without administrator rights."
+            );
+        }
+        let e = DEMO.remove(dir.path()).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(file.try_exists().unwrap());
     }
 
     struct Calls(Vec<bool>, bool);

@@ -18,7 +18,7 @@
 )]
 
 use crate::error::ServiceError;
-use paddock_env::VersionedFile;
+use paddock_env::{There, VersionedFile, there};
 use paddock_proc::{Claim, InstanceLock};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -276,8 +276,10 @@ impl RecordFile {
                     }
                     Err(_) => return (Recorded::default(), true),
                 };
-                let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                    return (Recorded::default(), true);
+                let mut value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    Ok(v) => v,
+                    // The flag says that it is damaged; what is wrong with it is told by the writer's `load`.
+                    Err(_) => return (Recorded::default(), true),
                 };
                 let version = value
                     .get("version")
@@ -300,18 +302,28 @@ impl RecordFile {
         }
     }
 
-    /// Whether a write cannot succeed (a memory store that refuses writes, a file written by a newer app, which is left alone).
-    /// Reads only, so a query can ask it.
+    /// Whether a write cannot succeed (a memory store that refuses writes, a file that a newer app wrote or that cannot be
+    /// read, which are left alone). Reads only, so a query can ask it.
     pub fn unwritable(&self) -> bool {
         match &self.store {
             Store::Memory(m) => {
                 m.fail_writes.load(Ordering::SeqCst) || m.writes_left.load(Ordering::SeqCst) == 0
             }
-            Store::File { file, .. } => std::fs::read(file.path())
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                .and_then(|v| v.get("version").and_then(serde_json::Value::as_u64))
-                .is_some_and(|v| v > u64::from(FORMAT)),
+            Store::File { file, .. } => match there(std::fs::read(file.path())) {
+                There::No => false,
+                There::NotKnown(why) => {
+                    log::warn!(file:% = file.path().display(), error:% = why; "the service state file cannot be read, so nothing is saved in it");
+                    true
+                }
+                There::Yes(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    Ok(v) => v
+                        .get("version")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_some_and(|v| v > u64::from(FORMAT)),
+                    // A damaged file is kept aside by the writer's `load` and a new one is written.
+                    Err(_) => false,
+                },
+            },
         }
     }
 
@@ -685,6 +697,14 @@ mod tests {
         assert!(!r.unwritable(), "an older format");
         std::fs::write(&path, format!(r#"{{"version": {}}}"#, FORMAT + 1)).unwrap();
         assert!(r.unwritable(), "a newer app's file is left alone");
+        std::fs::write(&path, "{").unwrap();
+        assert!(!r.unwritable(), "a damaged file is kept aside and replaced");
+        // A folder in its place can be read by nobody, on every system; a write is refused after such a look.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(r.unwritable(), "a file that cannot be read");
+        r.load();
+        assert!(r.save("1.0.0", None).is_err(), "and that is so");
     }
 
     #[test]
