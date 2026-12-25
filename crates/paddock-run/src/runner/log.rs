@@ -3,7 +3,7 @@
 use crate::capture::{self, RunLog, Stream};
 use crate::exit::tail_text as tail_of;
 use crate::launch::{Record, Target};
-use crate::log::Field;
+use crate::log::{Field, Level};
 use crate::programs::Id;
 use crate::safe::{Argv, Safe};
 use crate::session::Session;
@@ -66,9 +66,15 @@ pub(crate) fn clean_run_logs(h: &Session, now_micros: u64) {
             return;
         };
         capture::clean_own_logs(&own_logs, now, &mut c);
-        log.info(
+        let (level, what) = if c.failed.is_empty() {
+            (Level::Info, "old run logs removed")
+        } else {
+            (Level::Warn, "the clean-up of the old run logs is not whole")
+        };
+        log.event(
+            level,
             "run.capture",
-            "old run logs removed",
+            what,
             &[
                 ("Removed", Field::from(c.logs)),
                 ("Folders", Field::from(c.folders)),

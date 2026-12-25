@@ -52,6 +52,32 @@ fn a_log_that_cannot_be_written_is_said_once_at_the_end() {
     assert_eq!(told(), 1, "{}", a.said());
 }
 
+/// A clean-up that could look at nothing said "old run logs removed", as one that worked.
+#[test]
+fn a_clean_up_that_fails_is_a_warning_and_no_success() {
+    let args = Argv::new(["true"]);
+    for (fails, words) in [
+        (false, "old run logs removed"),
+        (true, "the clean-up of the old run logs is not whole"),
+    ] {
+        let rig = Rig::new();
+        let a = rig.agent(11);
+        if fails {
+            // A folder stands where the clean-up keeps its time.
+            std::fs::create_dir_all(a.h.cfg.runs_dir().join(".last-clean")).unwrap();
+        }
+        assert_eq!(run(&a.h, req("A"), &args, RunOpts::default(), &|| None), 0);
+        let said = || {
+            let lines = a.h.log.lines();
+            lines.into_iter().find(|l| l.contains("\"NotRemoved\""))
+        };
+        paddock_testkit::wait::wait_until("the clean-up is over", || said().is_some());
+        let line = json(&said().unwrap());
+        assert_eq!(line["@m"], words, "{line}");
+        assert_eq!(line["@l"] == "Warning", fails, "{line}");
+    }
+}
+
 #[test]
 fn the_end_of_the_command_carries_its_duration() {
     let rig = Rig::new();
