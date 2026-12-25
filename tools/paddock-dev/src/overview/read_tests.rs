@@ -363,6 +363,15 @@ fn a_server_that_answers_half_gives_that_half() {
     assert_eq!(f.errors[&9008], Err("HTTP 502".into()));
     assert_eq!(f.lengths[&9008], Err("HTTP 502".into()));
     assert!(f.lengths[&9007].is_ok());
+    // What nobody could read shows no fault, and also not that there was none.
+    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    w.server.change(|f| {
+        f.forget_log(90070);
+        f.json(runners, json!({"runners": [{"id": 3, "name": "a", "status": "online"}]}));
+    });
+    let without = w.facts().errors[&9007].clone().unwrap().jobs.remove(0);
+    let why: Safe = "the server has no log of it".into();
+    assert_eq!((without.error, without.cause), (Err(why.clone()), Cause::NotKnown(why)));
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert!(job.error.as_ref().unwrap().as_str().contains("it broke"), "{job:?}");
     assert!(job.seen_before.as_str().ends_with("HTTP 503"), "{job:?}");

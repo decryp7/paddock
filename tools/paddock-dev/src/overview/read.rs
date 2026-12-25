@@ -16,6 +16,7 @@ use super::open::open_errors;
 use super::page::{LANDINGS, bars, shown_runs};
 use crate::ci_runs::client::{Client, JobTimes, ListedJob, RunInfo};
 use crate::ci_runs::dispatch::{DispatchTag, RunKind};
+use crate::ci_runs::infra::Fault;
 use crate::ci_runs::{fix_items, nightly_hold, role};
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
@@ -361,23 +362,26 @@ fn jobs_that_ran(p: &Place<'_>, run: u64) -> Known<usize> {
 
 fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> Known<Errors> {
     let red = p.known(p.ask(|c| log::red_jobs(c, run, &[], Some(earlier))))?;
-    let job = |j: log::RedJob| RedJob {
-        name: p.safe(&j.name),
-        step: j.step.map(|s| p.safe(&s)).ok_or_else(|| "the server lists no failed step".into()),
-        error: match j.error {
-            Ok(error) if j.nothing_found => Err(p.safe(&format!("its log names no test and no error that says why ({error})"))),
-            error => error.map(|e| p.safe(&e)).map_err(|e| p.safe(&e)),
-        },
-        failed: p.all(&j.failed),
-        flaky: p.all(&j.flaky),
-        tests_cut: j.tests_cut.map(|why| p.safe(&why)),
-        seen_before: p.safe(&j.seen_before),
-        cause: match j.fault {
-            Ok(fault) if fault.is_infra() => Cause::Machine(p.safe(&fault.to_string())),
-            Ok(crate::ci_runs::infra::Fault::Real) => Cause::NotKnown("its log shows no fault of a machine".into()),
-            Ok(fault) => Cause::NotKnown(p.safe(&fault.to_string())),
-            Err(why) => Cause::NotKnown(p.safe(&why)),
-        },
+    let job = |j: log::RedJob| {
+        let cause = match (&j.fault, &j.error) {
+            (Ok(fault), _) if fault.is_infra() => Cause::Machine(p.safe(&fault.to_string())),
+            (Err(why), _) | (Ok(Fault::Real), Err(why)) => Cause::NotKnown(p.safe(why)),
+            (Ok(Fault::Real), Ok(_)) => Cause::NotKnown("its log shows no fault of a machine".into()),
+            (Ok(fault), _) => Cause::NotKnown(p.safe(&fault.to_string())),
+        };
+        RedJob {
+            name: p.safe(&j.name),
+            step: j.step.map(|s| p.safe(&s)).ok_or_else(|| "the server lists no failed step".into()),
+            error: match j.error {
+                Ok(error) if j.nothing_found => Err(p.safe(&format!("its log names no test and no error that says why ({error})"))),
+                error => error.map(|e| p.safe(&e)).map_err(|e| p.safe(&e)),
+            },
+            failed: p.all(&j.failed),
+            flaky: p.all(&j.flaky),
+            tests_cut: j.tests_cut.map(|why| p.safe(&why)),
+            seen_before: p.safe(&j.seen_before),
+            cause,
+        }
     };
     Ok(Errors {
         jobs: red.red.into_iter().map(job).collect(),
