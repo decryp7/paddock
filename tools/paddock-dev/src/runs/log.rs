@@ -15,7 +15,7 @@ use crate::ci_runs::client::{Client, JobTimes, ListedJob, TimedJob};
 use crate::ci_runs::job_record::{ARTIFACT_PREFIX, MAX_ARTIFACT_BYTES, artifact_name, record_step_ran, slug, steps_in_log};
 use crate::ci_runs::{
     logfind,
-    step_log::{StepSpan, first_error, step_lines},
+    step_log::{StepSpan, exit_line, first_error, step_lines},
 };
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -425,11 +425,13 @@ pub fn errors(c: &mut Client<'_>, run: u64, wanted: &[String]) -> Result<(Value,
     Ok((value, text.join("\n")))
 }
 
-/// The command of a step as its job's log shows it: `::group::Run <the first line of its script>`, then the script. A comment and a `set` of
-/// the shell's options say nothing of what ran, and are passed over.
+/// The command of a step that failed as its job's log shows it: `::group::Run <the first line of its script>`, then the script. It is the last
+/// one before the runner's line about the exit code: the step's time holds lines of its neighbours too. `None` without that line. A comment
+/// and a `set` of the shell's options say nothing of what ran, and are passed over.
 fn command_of(log: &str, step: &StepSpan) -> Option<String> {
     let lines = step_lines(log, step)?;
-    let at = lines.iter().position(|l| l.trim_start().starts_with("::group::Run "))?;
+    let left = exit_line(&lines)?;
+    let at = lines[..left].iter().rposition(|l| l.trim_start().starts_with("::group::Run "))?;
     let first = lines[at].trim_start().strip_prefix("::group::Run ")?;
     // The script ends where the runner names its shell; without that line, what follows is not known to be script.
     let after = &lines[at + 1..];
