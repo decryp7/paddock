@@ -121,18 +121,21 @@ fn page(args: &Args) -> Result<Report, CliError> {
 /// The board's own file in the repository's git folder, where no commit and no clean-up sees it.
 const BOARD: &str = "roadmap-board.html";
 
-/// Writes the page `html`, whose first line is `mark`, over an older one of its kind, never over another file.
-pub(crate) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
+/// Refuses `file` when another file than a page with the first line `mark` is there.
+pub(super) fn may_write(file: &std::path::Path, mark: &str) -> Result<(), CliError> {
     match std::fs::read(file) {
         Ok(old) if !old.starts_with(mark.as_bytes()) => {
-            return Err(
-                CliError::refused(format!("{} is there already and is no such page.", file.display())).with_hint("Name another file."),
-            );
+            Err(CliError::refused(format!("{} is there already and is no such page.", file.display())).with_hint("Name another file."))
         }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(CliError::failure(format!("{} cannot be read: {e}.", file.display())).with_hint("Name another file.")),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CliError::failure(format!("{} cannot be read: {e}.", file.display())).with_hint("Name another file.")),
     }
+}
+
+/// Writes the page `html`, whose first line is `mark`, over an older one of its kind, never over another file.
+pub(super) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
+    may_write(file, mark)?;
     paddock_env::write_atomic(file, html.as_bytes(), false)
         .map_err(|e| CliError::failure(format!("The page cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
 }

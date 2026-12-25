@@ -83,7 +83,7 @@ pub(super) fn local_runs() -> std::path::PathBuf {
 }
 
 /// The settings of `run` on this machine.
-pub(super) fn config() -> paddock_run::config::Config {
+pub(in crate::cmd) fn config() -> paddock_run::config::Config {
     let env = crate::process_env::vars().collect();
     let cwd = std::env::current_dir().unwrap_or_default();
     paddock_run::boot::config(&crate::run_step::around(&cwd, &env)).0

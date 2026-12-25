@@ -53,6 +53,7 @@ mod locks;
 mod merge;
 mod mutants;
 mod new;
+mod overview;
 mod packages;
 mod places;
 mod plan;

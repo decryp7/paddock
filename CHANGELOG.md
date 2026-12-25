@@ -4,6 +4,16 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Developer tool: `./dev overview`, one page for a phone
+
+- It writes one HTML file that says what ran, which red CI runs are still open and why, what waits and how long the CI of the landings took. The file is `overview.html` in the repository's git folder, or `--out FILE`; another file is never written over.
+- It changes nothing: not the server, not the roadmap, not the logs. What can't be read stands there as "not known" with the reason, and the command prints it too. Secrets are masked.
+
+### Developer tool: what couldn't be read is said
+
+- A red job whose machine may have gone away, while the server's list of machines can't be read, is still red. New: the answer says that it isn't known whether it was the machine. Before, that was left out.
+- `runs why` and `runs log --errors` read lists of runs and jobs. A page without its list, or an entry without its time, is an error now; before, it was left out. A run that is made while the list is read no longer hides another one.
+
 ### `paddock-proc`: who runs below a program can be "not known" (breaking)
 
 - `descendants` and `descendants_of` now return `Option<Vec<ProcessId>>`, as `descendants_of_all` already did. `None` means "not known": the list of processes could not be read, or a program names the asked one's number as its parent and who has that number now can't be read. Before, such a program counted as a child, and `kill_tree` ended it, although it may be a stranger's. This matters most on Windows, where a program keeps the number of a parent that has ended.

@@ -68,7 +68,7 @@ fn copy(of: &Path) -> (tempfile::TempDir, PathBuf) {
 }
 
 /// The library: only commits on `main`.
-fn tide_tables() -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn tide_tables() -> (tempfile::TempDir, PathBuf) {
     copy(&template("roadmap-tide-tables", include_str!("roadmap_sample.rs"), |dir, _| {
         let files = [
             ("tides.py", "def high_water(port, day):\n    return TABLES[port][day]\n"),
@@ -81,13 +81,13 @@ fn tide_tables() -> (tempfile::TempDir, PathBuf) {
     }))
 }
 
-struct Said {
-    code: i32,
-    out: String,
+pub(crate) struct Said {
+    pub(crate) code: i32,
+    pub(crate) out: String,
 }
 
 /// The tool in `dir`, as a person types it.
-fn dev(dir: &Path, args: &[&str]) -> Said {
+pub(crate) fn dev(dir: &Path, args: &[&str]) -> Said {
     let out = crate::dev_bin::command()
         .args(args)
         .current_dir(dir)
@@ -100,7 +100,7 @@ fn dev(dir: &Path, args: &[&str]) -> Said {
     }
 }
 
-fn ok(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn ok(dir: &Path, args: &[&str]) -> String {
     let said = dev(dir, args);
     assert_eq!(said.code, 0, "{args:?}: {}", said.out);
     said.out

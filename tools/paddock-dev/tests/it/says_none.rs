@@ -81,8 +81,8 @@ fn beside(text: &str) -> Vec<usize> {
 #[test]
 fn a_view_says_that_nothing_was_found_only_through_looked() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![src.join("disk/grown.rs"), src.join("cmd/runs.rs")];
-    for dir in ["runs", "cmd/runs"] {
+    let mut files = vec![src.join("disk/grown.rs"), src.join("cmd/runs.rs"), src.join("cmd/overview.rs")];
+    for dir in ["runs", "cmd/runs", "overview"] {
         let of = std::fs::read_dir(src.join(dir)).unwrap().map(|e| e.unwrap().path());
         files.extend(of.filter(|p| p.extension().is_some_and(|e| e == "rs")));
     }

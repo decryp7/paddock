@@ -112,6 +112,7 @@ mod node_caches_guard;
 mod old_versions;
 mod os_scoped;
 mod os_watch_class;
+mod overview;
 mod packages;
 mod parity_corpus;
 mod plan_graph_ci;

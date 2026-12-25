@@ -13,7 +13,7 @@ use super::facts::{
     Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
 };
 use super::open::open_errors;
-use super::page::{LANDINGS, bars, shown_runs};
+use super::page::{DAYS, LANDINGS, bars, shown_runs};
 use crate::ci_runs::client::{Client, JobTimes, ListedJob, RunInfo};
 use crate::ci_runs::dispatch::{DispatchTag, RunKind};
 use crate::ci_runs::infra::Fault;
@@ -39,8 +39,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-/// How many days of runs are listed.
-pub const DAYS: i64 = 7;
 /// How many days of commits are searched for the number of a run.
 const COMMIT_DAYS: i64 = 14;
 const DAY: Micros = 86_400_000_000;
@@ -295,6 +293,7 @@ fn on_main(p: &Place<'_>) -> Known<HashSet<String>> {
 fn fetched(p: &Place<'_>) -> Known<Micros> {
     let file = p.repo.common_dir.join("FETCH_HEAD");
     let at = std::fs::metadata(&file).and_then(|m| m.modified()).map_err(|e| match e.kind() {
+        // says-none: git makes this file when it reads the server
         ErrorKind::NotFound => "git never read the server here".to_string(),
         _ => format!("{} cannot be read: {e}", file.display()),
     });
@@ -366,6 +365,7 @@ fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> 
         let cause = match (&j.fault, &j.error) {
             (Ok(fault), _) if fault.is_infra() => Cause::Machine(p.safe(&fault.to_string())),
             (Err(why), _) | (Ok(Fault::Real), Err(why)) => Cause::NotKnown(p.safe(why)),
+            // says-none: the log was read, and `Classifier` knows the faults of machines
             (Ok(Fault::Real), Ok(_)) => Cause::NotKnown("its log shows no fault of a machine".into()),
             (Ok(fault), _) => Cause::NotKnown(p.safe(&fault.to_string())),
         };
@@ -448,6 +448,7 @@ fn today(p: &Place<'_>, logs: paddock_run::capture::Logs, look: &Result<watch::H
                 Ok(_) => out.no_end += 1,
                 Err(why) => out
                     .unread
+                    // says-none: the log was read to its end
                     .push(p.safe(&format!("{} has no end, and what runs is not known: {why}", f.path.display()))),
             },
             // The clean-up took it meanwhile.
@@ -496,6 +497,7 @@ fn landings(p: &Place<'_>, now: &Result<Option<watch::Landing>, String>) -> Know
                         (Err(e), _) if e.kind() == ErrorKind::NotFound => continue,
                         (_, Ok(Some(now))) if now.id == id => continue,
                         (Err(e), _) => format!("{id}: its events cannot be read: {e}"),
+                        // says-none: its folder is there, and the record was read
                         (Ok(_), Ok(_)) => format!("{id}: no end written"),
                         (Ok(_), Err(why)) => format!("{id}: no end written, and whether it still runs is not known: {why}"),
                     };

@@ -25,6 +25,7 @@ Commands:
   conformance    The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance` (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far; `node conformance/bin/paddock-conformance.mjs` keeps the rest
   check          Repository checks of the family
   roadmap        The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
+  overview       Writes one page for a phone, in one HTML file: what ran, which errors are still open, what waits and how long the CI of the landings took
   worktree       Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
   sccache        The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
   deps           The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
@@ -2219,6 +2220,36 @@ Options:
       --by <DECISION>  The entry of the decision
       --json           Write exactly one JSON object to standard output (errors included)
   -h, --help           Print help
+
+=== overview
+Writes one page for a phone, in one HTML file: what ran, which errors are still open, what waits and how long the CI of the landings took.
+
+It reads the server, the logs and landings of this machine and the roadmap, and changes none of them. What cannot be read stands on the page as "not known" with the reason, and is printed here too.
+
+Usage: dev overview [OPTIONS]
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --out <FILE>
+          The file to write, over an older overview only. Without it the page goes into the repository's git folder
+
+      --fetch
+          Read the server with git first; without it the page says how old git's view of the server is
+
+      --repo <REPO>
+          The repository
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === worktree
 Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one

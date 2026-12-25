@@ -17,6 +17,7 @@ mod open;
 mod watch;
 mod why;
 // generated-mods:end
+pub(super) use log::config;
 include!(concat!(env!("OUT_DIR"), "/cmd_runs.rs"));
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
