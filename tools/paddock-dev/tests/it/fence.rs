@@ -434,7 +434,8 @@ fn closed(line: &str) -> bool {
     let shut = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.mode() & if m.is_dir() { 0o003 } else { 0o002 } == 0);
     match std::fs::read_dir(dir) {
         _ if std::fs::metadata(dir).is_ok_and(|m| m.mode() & 0o001 == 0) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        // Gone by now: a folder of another test at the same time, for example (run 12250).
+        Err(e) => matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound),
         Ok(all) => all.into_iter().all(|e| e.is_ok_and(|e| shut(&e.path()))),
     }
 }
