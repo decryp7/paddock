@@ -91,6 +91,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 paddock-testkit = { path = "../../crates/paddock-testkit" }
 paddock-testkit-start = { path = "../../crates/paddock-testkit-start" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# disk_guards: keeps the changed programs in their own folder (MIT/Apache-2.0; Debrief uses it too).
+landlock = "0.4"
+
 # Debug info as the cargo book's build-performance guide and crates/ have it: line tables for this workspace's code (backtraces still
 # name file and line), none for dependencies. Every agent's and gate's build of ./dev wrote full debug info before
 # (docs/research/2026-11-19-sccache.md, section 5). A debugger session with variables: CARGO_PROFILE_DEV_DEBUG=full for that build.
