@@ -15,7 +15,7 @@
 //!   with no record.
 
 #[cfg(unix)]
-mod as_left;
+pub(crate) mod as_left;
 pub mod coverage;
 #[cfg(unix)]
 mod helper;

@@ -39,6 +39,11 @@ extern "C" fn look(count: libc::c_int, words: *mut *mut libc::c_char, _: *mut *m
     CLOSED.store(closed, Ordering::Relaxed);
 }
 
+/// Whether the standard stream `fd` was closed: what is written to it now goes nowhere and is no error.
+pub fn was_closed(fd: i32) -> bool {
+    CLOSED.load(Ordering::Relaxed) & 1 << fd != 0
+}
+
 /// Lets `tool`, which takes this process's place, find the closed pipe and the closed streams as they were.
 #[expect(
     clippy::disallowed_methods,
