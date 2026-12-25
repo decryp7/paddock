@@ -931,6 +931,13 @@ mod tests {
                 &[UNKNOWN],
             ),
             (
+                "no look could read anything of it in its 10 minutes",
+                600,
+                |_| (None, false, false),
+                UNKNOWN,
+                &[],
+            ),
+            (
                 "still from the start, and 4 of 10 looks cannot read",
                 2 * HOUR,
                 |s| ((s % 10 < 6).then_some(1.0), false, false),
@@ -1046,7 +1053,8 @@ mod tests {
             let fault = |s: u64| Some(looks[s as usize]).filter(|l| *l > good).map(|l| l % 4);
             let before = std::cell::Cell::new(0);
             let (judge, _) = judged_by(limits, LAST, &|s, look| {
-                if fault(s) == Some(0) {
+                // The last one always comes, as the launcher asks for it.
+                if fault(s) == Some(0) && s < LAST {
                     return;
                 }
                 let mut rows = made_rows(&programs, s);
