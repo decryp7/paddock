@@ -1436,13 +1436,13 @@ impl Watcher {
         self.write(said);
     }
 
-    /// The facts of the step's tools, and their file away.
     /// A line that the record should have and does not: counted in it, and said why.
     fn missing(&mut self, what: &str) {
         self.writer.lost(1);
         say_to(&*self.printed.target, what);
     }
 
+    /// The facts of the step's tools, and their file away.
     fn take_facts(&mut self) {
         let mut bytes = Vec::new();
         let most = u64::try_from(MAX_BYTES)

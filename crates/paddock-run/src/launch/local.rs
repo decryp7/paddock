@@ -26,7 +26,8 @@ pub fn local_file_of(folder: &Path, trace: &Id, span: &Span) -> PathBuf {
 /// The open file and what the machine's processes had used at the last look.
 pub(super) struct Local {
     file: File,
-    system: Option<sysinfo::System>,
+    /// Every program of the machine; an empty list when they could not be read.
+    list: Box<dyn FnMut() -> Table + Send>,
     /// `None`: it could not be read, so the next one has nothing to be compared with.
     before: Option<Table>,
     at: Instant,
@@ -66,7 +67,7 @@ impl Local {
         let mut new = File::options();
         let mut local = Local {
             file: new.write(true).create_new(true).open(path)?,
-            system: sysinfo::System::new().ok(),
+            list: programs_of_the_machine(),
             before: None,
             at: Instant::now(),
             fault: None,
@@ -121,13 +122,23 @@ impl Local {
 
     /// Every program of the machine; `None` when they could not be read: this process is in every list that was.
     fn table(&mut self) -> Option<Table> {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-        let system = self.system.as_mut()?;
+        let all = (self.list)();
+        (!all.is_empty()).then_some(all)
+    }
+}
+
+/// The reader of [`Local::list`].
+fn programs_of_the_machine() -> Box<dyn FnMut() -> Table + Send> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = sysinfo::System::new().ok();
+    Box::new(move || {
+        let Some(system) = system.as_mut() else {
+            return Table::new();
+        };
         let what = ProcessRefreshKind::nothing().with_cpu().with_memory();
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
         let all = system.processes().iter();
-        let all: Table = all
-            .filter(|(_, p)| p.thread_kind().is_none())
+        all.filter(|(_, p)| p.thread_kind().is_none())
             .map(|(pid, p)| {
                 let name = p.name().to_string_lossy().into_owned();
                 (
@@ -135,9 +146,8 @@ impl Local {
                     (name, p.accumulated_cpu_time(), p.memory()),
                 )
             })
-            .collect();
-        (!all.is_empty()).then_some(all)
-    }
+            .collect()
+    })
 }
 
 /// The first line of a local file.
@@ -348,11 +358,16 @@ mod tests {
             "not before it is time again"
         );
         // A list that could not be read is said, and the next one is not compared with nothing: every program would seem to have worked since.
-        for _ in 0..2 {
-            local.before = None;
+        for read in [false, true] {
+            local.list = if read {
+                programs_of_the_machine()
+            } else {
+                Box::new(Table::new)
+            };
             local.at = Instant::now().checked_sub(EVERY).unwrap_or(local.at);
             local.look(8, &[]);
-            assert!(local.before.is_some() && local.fault().is_none());
+            assert_eq!(local.before.is_some(), read);
+            assert!(local.fault().is_none());
         }
         let all = std::fs::read_to_string(&path).unwrap();
         assert_eq!(all.matches("busiest not measured").count(), 2, "{all}");

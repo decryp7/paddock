@@ -89,6 +89,14 @@ impl Writer {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Puts the test in the place of the thread that says how the writing went.
+    #[cfg(test)]
+    pub fn answered_by_another(&mut self) -> std::sync::mpsc::SyncSender<Result<(), String>> {
+        let (say, done) = sync_channel(1);
+        self.done = done;
+        say
+    }
+
     /// The step's last line and the record's. Waits up to `most` for the disk.
     #[cfg(test)]
     pub fn end(mut self, line: Line, most: Duration) -> Result<(), String> {

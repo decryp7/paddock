@@ -2076,6 +2076,24 @@ fn a_long_measurement_is_no_silent_disk_and_no_time_of_the_step() {
     assert!(ended.took < *at.get().unwrap(), "{ended:?}");
 }
 
+/// A disk that is late and a writer that has stopped are not the same: only the first one can still write it.
+#[test]
+fn why_the_end_was_not_written_is_what_was_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let ended = |stopped: bool| {
+        let to = record::make(&dir.path().join(format!("{stopped}.clef"))).unwrap();
+        let mut writer = record::Writer::start(to).unwrap();
+        let say = writer.answered_by_another();
+        let still_there = (!stopped).then_some(say);
+        let said = writer.close(start_line("one"), Duration::ZERO);
+        drop(still_there);
+        said.unwrap_err()
+    };
+    assert_eq!(ended(true), "the thread that writes it has stopped");
+    let late = ended(false);
+    assert!(late.starts_with("it was not written within 0 s"), "{late}");
+}
+
 /// A watcher that gave no answer once is waited for again only shortly, and what is said is what was seen.
 #[test]
 fn a_watcher_that_did_not_answer_is_waited_for_a_moment_more() {
