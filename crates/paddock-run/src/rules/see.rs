@@ -44,6 +44,7 @@ impl Machine {
 
 /// The working folder of the process `id`.
 fn folder_of(id: ProcessId) -> Option<PathBuf> {
+    // conformance: pid-liveness — only the folder is read by the number, and whose number it is is asked after that, below
     let pid = sysinfo::Pid::from_u32(id.pid());
     let mut sys = sysinfo::System::new().ok()?;
     let what = sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always);
@@ -153,10 +154,10 @@ mod tests {
             cmd.args([
                 "--exact",
                 "rules::see::tests::waits_for_the_end_of_its_input",
-                "--ignored",
                 "--nocapture",
             ]);
-            cmd.current_dir(at(folder))
+            cmd.env(HELPER, "1")
+                .current_dir(at(folder))
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null());
             cmd.spawn().unwrap()
@@ -187,10 +188,14 @@ mod tests {
         }
     }
 
-    /// The program that the test above starts; it ends when the test closes its input or is gone.
+    /// Set for this program as the helper of the test above.
+    const HELPER: &str = "SEE_TEST_HELPER";
+
+    /// The program that the test above starts; it ends when the test closes its input or is gone. Alone it does nothing.
     #[test]
-    #[ignore = "a helper that another test starts"]
     fn waits_for_the_end_of_its_input() {
-        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        if std::env::var_os(HELPER).is_some() {
+            std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        }
     }
 }

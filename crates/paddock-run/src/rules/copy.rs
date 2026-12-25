@@ -246,7 +246,14 @@ mod tests {
 
     #[test]
     fn a_path_is_one_word_of_a_shell_line() {
-        assert_eq!(quoted(Path::new("/a b/it's")), r"'/a b/it'\''s'");
+        assert_eq!(
+            quoted(&Path::new("a b").join("it's")),
+            if cfg!(windows) {
+                r"'a b\it'\''s'"
+            } else {
+                r"'a b/it'\''s'"
+            }
+        );
     }
 
     #[test]

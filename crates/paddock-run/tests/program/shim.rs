@@ -746,7 +746,7 @@ fn a_step_with_a_silent_file(r: &Rig, silent: &Path, line: &str, env: &[(&str, &
     let (ended, wait) = std::sync::mpsc::channel();
     let file = silent.to_path_buf();
     let answers = std::thread::spawn(move || {
-        // clock: data — the test's own end, when the step does not end: the disk answers
+        // clock: data — conformance: expiry-under-test — the step must end in this time (it was 70 s and more); else the disk answers, so the test ends
         let by_itself = wait.recv_timeout(Duration::from_secs(50)).is_ok();
         // Whoever waits for the file goes on, and whoever comes later finds a plain one.
         let open = std::fs::File::options().read(true).write(true).open(&file);

@@ -103,14 +103,13 @@ mod tests {
         // Who waits for the writes that follow gets their answer: the disk answers then.
         let (asked, all) = channel();
         let answers = std::thread::spawn(move || {
-            // clock: data — the test's own end, when a write is waited for
+            // clock: data — conformance: expiry-under-test — no write may be waited for; else the disk answers after this time, so the test ends
             let _ = all.recv_timeout(Duration::from_secs(10));
             drop(go);
         });
         for n in 0..3 {
             let done = Arc::clone(&done);
-            // clock: absence — a second wait for a disk that is known to be silent
-            let more = disk.run_within(Duration::from_secs(20), move || {
+            let more = disk.run_within(paddock_testkit::HANG_GUARD, move || {
                 done.lock().unwrap().push(n)
             });
             assert_eq!(more, None);

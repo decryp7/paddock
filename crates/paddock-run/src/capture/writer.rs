@@ -733,6 +733,7 @@ mod tests {
             (&[(5 * stop, 0)], Some(5 * stop - 1), took_nothing()),
         ];
         for (looks, stop_at, expected) in rows {
+            // clock: data — a moment of the table, nothing waits
             let mut patience = Patience::new(0, begun, stuck);
             let mut last = None;
             for (now, written) in *looks {

@@ -217,7 +217,7 @@ fn a_push_to_a_server_that_says_nothing_ends_by_itself() {
     });
     let (came_back, wait) = mpsc::channel();
     let end = std::thread::spawn(move || {
-        // clock: data — the test's own end, when git does not give up: the server hangs up
+        // clock: data — conformance: expiry-under-test — git must give up in this time; else the server hangs up, so the test ends
         let by_itself = wait.recv_timeout(Duration::from_secs(50)).is_ok();
         for caller in held.lock().unwrap().iter() {
             let _ = caller.shutdown(Shutdown::Both);
