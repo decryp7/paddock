@@ -1329,3 +1329,34 @@ fn build_after_a_removal_that_stopped_makes_the_right_program() {
         }
     }
 }
+
+/// Measured, not to land: an attached image instead of the name.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_really_mounted_volume_keeps_the_folder() {
+    struct Detach(PathBuf);
+    impl Drop for Detach {
+        fn drop(&mut self) {
+            let got = paddock_proc::command("/usr/bin/hdiutil").arg("detach").arg(&self.0).output();
+            println!("detach: {got:?}");
+        }
+    }
+    let w = world("w");
+    let on = w.at(ORPHAN).join("debug/out/volume");
+    std::fs::create_dir_all(&on).unwrap();
+    w.age();
+    let image = w._dir.path().join("image.dmg");
+    let run = |args: &[&str]| {
+        let got = paddock_proc::command("/usr/bin/hdiutil").args(args).output().unwrap();
+        assert!(got.status.success(), "hdiutil {args:?}: {got:?}");
+    };
+    run(&["create", "-size", "10m", "-fs", "HFS+", "-volname", "leftovers1762", image.to_str().unwrap()]);
+    run(&["attach", "-nobrowse", "-noautoopen", "-mountpoint", on.to_str().unwrap(), image.to_str().unwrap()]);
+    let _detach = Detach(on.clone());
+    put(&on.join("theirs"), "theirs");
+    age(&on, 8);
+    let got = w.remove(ORPHAN);
+    println!("the clean says: {got:?}");
+    assert!(on.join("theirs").exists(), "the volume was emptied: {got:?}");
+    assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("another volume is mounted at")), "{got:?}");
+}
