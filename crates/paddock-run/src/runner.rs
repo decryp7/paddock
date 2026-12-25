@@ -770,7 +770,10 @@ mod tests {
             cfg,
             Arc::clone(&clock),
             Arc::new(crate::machine::FakeLoad::new(1.0)),
-            Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
+            Arc::new(
+                crate::log::Logger::new("r-1".into(), 1, clock, None, false)
+                    .waiting(paddock_testkit::HANG_GUARD),
+            ),
             Arc::new(|_: &str| {}),
         );
         assert_eq!(run(&h, request(), &args, RunOpts::default(), &|| None), 0);
@@ -836,7 +839,10 @@ mod tests {
             cfg,
             Arc::clone(&clock),
             Arc::new(crate::machine::FakeLoad::new(1.0)),
-            Arc::new(crate::log::Logger::new("r-1".into(), 1, clock, None, false)),
+            Arc::new(
+                crate::log::Logger::new("r-1".into(), 1, clock, None, false)
+                    .waiting(paddock_testkit::HANG_GUARD),
+            ),
             Arc::new(move |m: &str| kept.lock().unwrap().push(m.into())),
         );
         let path = dir.path().join(name).join("20261223T000000.000Z-sh.log");

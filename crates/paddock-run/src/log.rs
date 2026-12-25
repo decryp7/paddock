@@ -97,6 +97,16 @@ impl Logger {
         }
     }
 
+    /// The same log, whose small writes are waited for `most` long. For a test, which reads a file right after the write: the short wait of a
+    /// run is over first on a machine that is held up.
+    #[must_use]
+    pub fn waiting(self, most: std::time::Duration) -> Logger {
+        Logger {
+            disk: Disk::waiting(most),
+            ..self
+        }
+    }
+
     /// The correlation id of this run.
     pub fn run_id(&self) -> &str {
         &self.run_id
@@ -204,8 +214,7 @@ impl Logger {
 mod tests {
     use super::*;
 
-    /// The threads of a run write one log: each event is one line of its own. 800 events, because a silent disk keeps 1,000 waiting and what comes
-    /// on top is left out ([`crate::disk`]).
+    /// The threads of a run write one log: each event is one line of its own.
     #[test]
     fn events_of_many_threads_keep_their_own_lines() {
         let dir = tempfile::tempdir().unwrap();
@@ -216,22 +225,18 @@ mod tests {
             std::sync::Arc::new(crate::clock::SystemClock),
             Some(file.clone()),
             false,
-        );
+        )
+        .waiting(paddock_testkit::HANG_GUARD);
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
-                    for _ in 0..100 {
+                    for _ in 0..200 {
                         log.info("run.test", "an event", &[]);
                     }
                 });
             }
         });
-        let said = || std::fs::read_to_string(&file).unwrap_or_default();
-        // Nobody waited for the disk if it was silent for a moment.
-        paddock_testkit::wait::wait_until("every line is written", || {
-            said().lines().count() >= 8 * 100
-        });
-        let said = said();
+        let said = std::fs::read_to_string(&file).unwrap();
         let broken: Vec<&str> = said
             .lines()
             .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_err())
@@ -242,6 +247,6 @@ mod tests {
             broken.len(),
             broken.first()
         );
-        assert_eq!(said.lines().count(), 8 * 100);
+        assert_eq!(said.lines().count(), 8 * 200);
     }
 }

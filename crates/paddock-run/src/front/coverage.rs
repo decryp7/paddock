@@ -257,7 +257,8 @@ mod tests {
                 std::sync::Arc::new(crate::clock::SystemClock),
                 Some(cfg.log_path(day)),
                 false,
-            );
+            )
+            .waiting(paddock_testkit::HANG_GUARD);
             log.warn(
                 NOT_RECORDED,
                 "not on record",

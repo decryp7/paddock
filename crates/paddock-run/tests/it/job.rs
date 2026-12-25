@@ -104,12 +104,11 @@ fn two_steps_of_one_process_keep_their_own_log_end_and_place_and_a_stop_reaches_
         );
         assert_eq!(read_end_of(log).as_ref(), Some(&over.end));
     }
-    let running = std::fs::read_dir(dir.path().join("state/running")).unwrap();
-    assert_eq!(
-        running.count(),
-        0,
-        "neither is left among the running steps"
-    );
+    // A step does not wait for a disk that is silent at its end; its mark goes when the disk answers.
+    let running = dir.path().join("state/running");
+    paddock_testkit::wait::wait_until("neither is left among the running steps", || {
+        std::fs::read_dir(&running).unwrap().next().is_none()
+    });
 }
 
 #[test]

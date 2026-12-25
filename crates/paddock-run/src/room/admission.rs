@@ -389,7 +389,8 @@ mod tests {
             History::of_memory(&root).add("k", 1 << 40, 1).unwrap();
             calm.set_idle(Some(90.0));
         };
-        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false)
+            .waiting(paddock_testkit::HANG_GUARD);
         let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(learned));
         let asks = Asks {
             key: Some("k"),
@@ -410,7 +411,8 @@ mod tests {
         let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
         let load = Arc::new(crate::machine::FakeLoad::new(1.0));
         load.set_idle(Some(0.0));
-        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false)
+            .waiting(paddock_testkit::HANG_GUARD);
         let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(|_: &str| {}));
         let words = ["cargo", "build"].map(String::from);
         let asks = Asks {

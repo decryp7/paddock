@@ -9,7 +9,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-/// How long one write is waited for.
+/// How long one write is waited for, unless a test says otherwise.
 const MOMENT: Duration = Duration::from_secs(2);
 /// The most writes that wait for a disk that does not answer; what comes on top is left out.
 const MOST: usize = 1000;
@@ -23,16 +23,31 @@ struct State {
 }
 
 /// The way to the disk of one run. The thread starts with the first write and ends when this is dropped and everything is done.
-#[derive(Default)]
 pub(crate) struct Disk {
+    moment: Duration,
     way: Mutex<Option<Sender<Work>>>,
     state: Arc<State>,
 }
 
+impl Default for Disk {
+    fn default() -> Disk {
+        Disk::waiting(MOMENT)
+    }
+}
+
 impl Disk {
+    /// A way on which each write is waited for `moment` long.
+    pub fn waiting(moment: Duration) -> Disk {
+        Disk {
+            moment,
+            way: Mutex::default(),
+            state: Arc::default(),
+        }
+    }
+
     /// Does `work` on the disk's thread, and what it answers; `None` when that is not known: it is left out, or not done yet.
     pub fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        self.run_within(MOMENT, work)
+        self.run_within(self.moment, work)
     }
 
     fn run_within<T: Send + 'static>(
