@@ -106,8 +106,8 @@ impl Logger {
         }
     }
 
-    /// The same log, whose small writes are waited for `most` long. For a test, which reads a file right after the write: the short wait of a
-    /// run is over first on a machine that is held up.
+    /// The same log, whose small writes are waited for `most` long. A test, which reads a file right after the write, asks for a long wait:
+    /// the short one of a run is over first on a machine that is held up.
     #[must_use]
     pub fn waiting(self, most: std::time::Duration) -> Logger {
         Logger {

@@ -552,7 +552,7 @@ fn a_passing_row_is_recorded_in_the_history_and_a_failing_one_is_not() {
     let text = w.read(&hist);
     assert!(
         text.lines().count() == 1 && text.trim_end().ends_with("\tclippy apps/dyno"),
-        "{text}"
+        "{text}, and the run said: {e}"
     );
     // A failure is not the row's usual time.
     let (code, _o, _e) = run_out(

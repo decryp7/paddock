@@ -227,6 +227,7 @@ writes "The orphan guard is off" with the reason into its troubleshooting log; a
 | `DEVKIT_PURPOSE`, `DEVKIT_REPEATS` | for the record: what the run is for, in a few words, and the id of the run it repeats |
 | `DEVKIT_RUN_FIRST=1` | this run waits before all others ([the short wait](#the-short-wait)) |
 | `DEVKIT_RUN_ROOM` | given to the command: its run has waited for room, so nothing below it does |
+| `DEVKIT_RUN_DISK_WAIT` | for tests only: how long the program they start waits for its small writes; it has no effect in any other build |
 | `DEVKIT_RUN_ID`, `DEVKIT_RUN_HELD` | given to the command: the run it belongs to |
 
 `DEVKIT_FRONT_PASSED` tells a front which fronts its call came through. A variable of the tools before this one (`THROTTLE_*`, `HEAVY_*`,

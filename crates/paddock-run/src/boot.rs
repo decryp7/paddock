@@ -143,13 +143,14 @@ pub fn session_with(
 ) -> Session {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let pid = std::process::id();
-    let log = Arc::new(Logger::new(
+    let log = Logger::new(
         run_id.to_string(),
         pid,
         Arc::clone(&clock),
         Some(cfg.log_path(&crate::timefmt::day_text(clock.now_secs()))),
         cfg.verbose,
-    ));
+    );
+    let log = Arc::new(log.waiting(cfg.disk_wait));
     crate::warnings::belong_to(&log, &cfg.secrets, &say);
     for w in warnings {
         say(w);

@@ -88,6 +88,8 @@ const FIXED: &[(&str, &str)] = &[
     (TEST_RUN_VAR, "1"),
     // `paddock_run::room::PASSED_VAR`: a build that a test starts never waits for room on the machine the test runs on.
     ("DEVKIT_RUN_ROOM", "1"),
+    // `paddock_run::disk::WAIT_VAR`: what a run writes at its end is there when the test reads it, however slow the disk is.
+    ("DEVKIT_RUN_DISK_WAIT", "60s"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
     ("GIT_AUTHOR_NAME", "Paddock Test"),
     ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
