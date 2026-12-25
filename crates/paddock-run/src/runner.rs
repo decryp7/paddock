@@ -430,7 +430,7 @@ fn run_into(
     {
         h.log.warn(
             "run.history",
-            "could not record the run time; the next run has no history for it",
+            "the history of what a step takes is not whole",
             &[("Error", Field::from(h.own(&e.to_string())))],
         );
     }

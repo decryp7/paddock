@@ -110,24 +110,30 @@ impl History {
 
     /// Every line, oldest first: the file's own, and those of the earlier files that it does not have.
     fn read(&self) -> std::io::Result<Vec<Line>> {
-        Ok(self.with_earlier(Self::read_file(&self.path)?))
+        let (lines, unread) = self.with_earlier(Self::read_file(&self.path)?);
+        unread.map(|()| lines)
     }
 
-    /// `lines` of the file with those of the earlier files. One of these that cannot be read now is read with the next record.
-    fn with_earlier(&self, mut lines: Vec<Line>) -> Vec<Line> {
+    /// `lines` of the file with those of the earlier files, and the first of these that is there and cannot be read.
+    fn with_earlier(&self, mut lines: Vec<Line>) -> (Vec<Line>, std::io::Result<()>) {
+        let mut unread = Ok(());
         for file in &self.earlier {
             let mut there: std::collections::HashSet<Line> = lines.iter().cloned().collect();
-            lines.extend(
-                Self::read_file(file)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|l| there.insert(l.clone())),
-            );
+            match Self::read_file(file) {
+                Ok(more) => lines.extend(more.into_iter().filter(|l| there.insert(l.clone()))),
+                Err(why) => {
+                    let why = format!(
+                        "the earlier history {} cannot be read: {why}",
+                        file.display()
+                    );
+                    unread = unread.and(Err(std::io::Error::other(why)));
+                }
+            }
         }
         if !self.earlier.is_empty() {
             lines.sort_by_key(|l| l.0);
         }
-        lines
+        (lines, unread)
     }
 
     /// The lines of one file; none of one that is not there.
@@ -162,7 +168,7 @@ impl History {
     ///
     /// # Errors
     ///
-    /// When the file is there and cannot be read.
+    /// When the file or an earlier one is there and cannot be read.
     pub fn expected_secs(&self, key: &str) -> std::io::Result<Option<f64>> {
         Ok(self.highest(key)?.map(|ms| ms as f64 / 1000.0))
     }
@@ -171,7 +177,7 @@ impl History {
     ///
     /// # Errors
     ///
-    /// When the file is there and cannot be read.
+    /// When the file or an earlier one is there and cannot be read.
     pub fn highest(&self, key: &str) -> std::io::Result<Option<u64>> {
         let key = clean_key(key);
         if key.is_empty() {
@@ -188,7 +194,8 @@ impl History {
     }
 
     /// Adds a finished run and trims the file (oldest first). Err: the file could not be written, or is there and could not be read, and is as it
-    /// was; the run is not affected.
+    /// was; or an earlier file could not be read, then the run was added and the lines of that file come with a later record. The run is not
+    /// affected.
     pub fn record(&self, key: &Safe, secs: f64, epoch: u64) -> std::io::Result<()> {
         if !secs.is_finite() || secs < 0.0 {
             return Ok(());
@@ -202,7 +209,7 @@ impl History {
         if key.is_empty() {
             return Ok(());
         }
-        let mut lines = self.with_earlier(Self::read_file(&self.path)?);
+        let (mut lines, unread) = self.with_earlier(Self::read_file(&self.path)?);
         lines.push((epoch, value, key));
         let kept = trimmed(lines);
         let body: String = kept
@@ -212,18 +219,15 @@ impl History {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
-        Ok(paddock_env::write_atomic(
-            &self.path,
-            body.as_bytes(),
-            false,
-        )?)
+        paddock_env::write_atomic(&self.path, body.as_bytes(), false)?;
+        unread
     }
 
     /// Lines in the file now.
     ///
     /// # Errors
     ///
-    /// When the file is there and cannot be read.
+    /// When the file or an earlier one is there and cannot be read.
     pub fn len(&self) -> std::io::Result<usize> {
         Ok(self.read()?.len())
     }
@@ -232,7 +236,7 @@ impl History {
     ///
     /// # Errors
     ///
-    /// When the file is there and cannot be read.
+    /// When the file or an earlier one is there and cannot be read.
     pub fn is_empty(&self) -> std::io::Result<bool> {
         Ok(self.len()? == 0)
     }
