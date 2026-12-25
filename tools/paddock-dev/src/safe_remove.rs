@@ -277,9 +277,10 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
-    let real = |p: &Path| winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
-    let parent = path.parent().ok_or("it has no parent folder")?;
-    if real(parent).starts_with(real(&std::env::temp_dir())) {
+    let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
+    // The nearest folder that is there: a path of a test may name one that is not.
+    let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
+    if around.is_some_and(|p| p.starts_with(temp)) {
         return Ok(());
     }
     Err(format!("{} is outside the temp folder, and this is a unit test", path.display()))

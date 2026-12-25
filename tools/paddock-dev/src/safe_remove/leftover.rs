@@ -138,7 +138,12 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) ->
     };
     let builds = match what {
         What::TestTmp => Vec::new(),
-        _ => hold_locks(&real).map_err(|lock| kept(format!("a build holds {}, or it cannot be read", lock.display())))?,
+        _ => hold_locks(&real).map_err(|lock| {
+            kept(format!(
+                "a build holds {}, or it cannot be read and that is not known",
+                lock.display()
+            ))
+        })?,
     };
 
     let since = look.now.saturating_sub(IDLE_SECS) + 1;

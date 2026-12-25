@@ -329,7 +329,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
             "cargo's lock can't be opened",
             |w| {
                 for k in [TARGET, ORPHAN, RECORDED] {
-                    std::fs::set_permissions(w.at(k).join("debug/.cargo-lock"), std::fs::Permissions::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(w.at(k).join("debug/.cargo-lock"), std::fs::Permissions::from_mode(0o400)).unwrap();
                 }
             },
             &[TARGET, ORPHAN, RECORDED],
