@@ -108,7 +108,10 @@ pub fn held_reason(dir: &std::path::Path, open: &[std::path::PathBuf]) -> Option
         Ok(true) => {}
         Err(e) => return Some(format!("whether its worktree is there is not known ({e})")),
     }
-    let real = paddock_env::winpath::real(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let real = match paddock_env::winpath::real(dir) {
+        Ok(real) => real,
+        Err(e) => return Some(format!("where its worktree really is, is not known ({e})")),
+    };
     if super::procs::any_inside(open, dir) || super::procs::any_inside(open, &real) {
         return Some("a process works in its worktree".to_string());
     }

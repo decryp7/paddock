@@ -112,7 +112,10 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
         .and_then(|p| winpath::real_verbatim(p).ok())
         .ok_or_else(|| "its parent cannot be resolved".to_string())?;
     if real.parent() != Some(parent_real.as_path()) || real.file_name() != path.file_name() {
-        return Err("its path goes through a symlink".into());
+        return Err(format!(
+            "its real path is another one: {} (a symlink on the way, or another spelling)",
+            real.display()
+        ));
     }
     // The home folder in the same spelling as the roots (a link in it must not hide it).
     let home_real = home.and_then(|h| winpath::real_verbatim(h).ok());

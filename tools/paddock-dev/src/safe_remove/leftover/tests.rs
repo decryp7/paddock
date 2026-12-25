@@ -398,6 +398,8 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
             &[RECORDED, KEYED, TESTS],
             "worktree",
         ),
+        // Windows knows it: nothing is there below a file.
+        #[cfg(unix)]
         (
             "whether the worktree is there is not known",
             |w| {
@@ -487,6 +489,33 @@ fn a_build_folder_in_another_place_or_with_a_protected_name_stays() {
     record(&primary, Kind::Worktree, "x", None);
     cargo_output(&primary.join("target"));
     not_ours(What::InWorktree(&primary), &primary.join("target"));
+}
+
+/// macOS and Windows find a folder by a name in other capitals too. The clean compares the names that the disk has: the folder stays when
+/// it is asked for by another one, and a process or a worktree is seen whatever the record says.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn another_spelling_of_a_path_is_seen_through() {
+    let w = world("w");
+    let look = Look {
+        now: crate::worktree::note::now_secs(),
+        open: &|| Ok(Vec::new()),
+        step: &|_| {},
+    };
+    let got = remove(What::Build, &w.root.join("NO-RECORD"), std::slice::from_ref(&w.root), &look);
+    assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("another spelling")), "{got:?}");
+    record(&w.at(RECORDED), Kind::Build, "implementer:t", Some(&w.root.join("WT/W")));
+    w.age();
+    let shell = w.wt().join("web");
+    let got = w.remove_with(RECORDED, &|| Ok(vec![shell.clone()]), &|_| {});
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("works in its worktree")),
+        "{got:?}"
+    );
+    assert!(
+        w.remove(RECORDED).is_ok(),
+        "the control: nobody works there, and git knows the worktree"
+    );
 }
 
 /// The mover is the last to ask it. Nothing can be made below a file, so nothing is written even without the barrier.
@@ -753,9 +782,9 @@ fn every_profile_folder_has_its_locks_held_while_the_parts_move() {
         }
         w.age();
         let before = folder.join("debug").symlink_metadata().unwrap().modified().unwrap();
-        let steps = Cell::new(0);
+        let (steps, real) = (Cell::new(0), winpath::real_verbatim(&folder).unwrap());
         w.remove_with(ORPHAN, &|| Ok(Vec::new()), &|p| {
-            if p.starts_with(&folder) {
+            if p.starts_with(&real) {
                 steps.set(steps.get() + 1);
                 for (profile, lock) in ["debug", "x86_64-pc-windows-msvc/release"]
                     .iter()
@@ -812,8 +841,9 @@ fn what_turns_out_to_be_used_after_the_move_is_put_back() {
     let w = world("w");
     let mut before = w.content(TARGET);
     let last = w.at(TARGET).join("debug/out");
+    let real = winpath::real_verbatim(&last).unwrap();
     let got = w.remove_with(TARGET, &|| Ok(Vec::new()), &|p| {
-        if p == last {
+        if p == real {
             std::fs::rename(p, w.root.join("elsewhere")).unwrap();
         }
     });
