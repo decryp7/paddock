@@ -296,7 +296,9 @@ pub fn identity(table: &Table, pid: u32) -> Option<ProcessId> {
 ///   question. His child counts as `root`'s.
 /// - On Windows an orphan keeps the pid of its parent for good. So the stranger may have ended at any time since `root` did.
 ///
-/// A `root` that is held until its children have ended has neither, because its pid is not given out again.
+/// A child that this process has not collected has neither, because its pid is not given out again. On Windows an open handle does the same
+/// after that too: a [`crate::Supervised`] child has one, and the program of a [`crate::run_bounded`]. Open for whoever holds nothing, or no
+/// longer: [`crate::run_waited`] after it has read the status, and every caller of [`crate::kill_tree`] that only has the identity.
 pub fn descendants(table: &Table, root: ProcessId) -> Option<Vec<ProcessId>> {
     descendants_by(
         table,

@@ -15,6 +15,9 @@ const READY_FILE: &str = "PADDOCK_PROC_READY_FILE";
 const LEFT: &str = "PADDOCK_PROC_LEFT";
 const STOP: &str = "PADDOCK_PROC_STOP";
 const UNTIL: &str = "PADDOCK_PROC_UNTIL";
+/// How many seconds a sleeper lives instead of [`LIFETIME`].
+#[cfg(windows)]
+pub const LIVES: &str = "PADDOCK_PROC_LIVES";
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -304,7 +307,10 @@ fn say(line: &str) {
 }
 
 fn sleep_out() {
-    std::thread::sleep(LIFETIME);
+    let lives = LIFETIME;
+    #[cfg(windows)]
+    let lives = std::env::var(LIVES).map_or(lives, |s| Duration::from_secs(s.parse().unwrap()));
+    std::thread::sleep(lives);
     // Nothing ended it in time: say so, for a test that asserts its limit really ended the tree.
     if let Some(ready) = std::env::var_os(READY_FILE) {
         let _ = std::fs::write(lived_marker(std::path::Path::new(&ready)), b"lived");

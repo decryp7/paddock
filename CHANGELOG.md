@@ -11,6 +11,11 @@ Conventional Commits; one semver tag for the whole repo.
 - `own::members` asks again for the leader of a group that the list doesn't show. A group whose leader's number somebody unknown has isn't taken for the unit's.
 - The apps work as before. Only a test in Pitcrew had to take the new answer.
 
+### `paddock-proc`: on Windows a program that has ended keeps its number until its run returns
+
+- `run_bounded` and its variants keep the ended program open until they return. While a helper still held its output, Windows could give its number to another program before; the end at the time limit could then have ended that program's children. On macOS and Linux nothing changes.
+- A run whose waiting thread is lost is still an error, now with a test.
+
 ### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
 
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
