@@ -91,6 +91,11 @@ fn landing(t: &Texts, branch: &'static str, age: Micros, minutes: i64) -> Landin
 }
 
 fn red_job(t: &Texts, name: &'static str, step: Known<Safe>, error: Known<Safe>, cause: Cause) -> RedJob {
+    let seen_before = if step.is_ok() {
+        Ok(t.s("SEEN BEFORE in 890 rooms"))
+    } else {
+        Err(t.s("the list of failed jobs is gone"))
+    };
     RedJob {
         name: t.s(name),
         step,
@@ -98,7 +103,7 @@ fn red_job(t: &Texts, name: &'static str, step: Known<Safe>, error: Known<Safe>,
         failed: vec![t.s("orders::total_is_rounded")],
         flaky: vec![t.s("room::two_guests_at_once")],
         tests_cut: Some(t.s("the log ends in the middle of a line")),
-        seen_before: Ok(t.s("in run 890 of 28 Feb")),
+        seen_before,
         cause,
     }
 }
@@ -254,7 +259,7 @@ fn full(t: &Texts) -> Facts {
                             "rooms",
                             Ok(t.s("Coverage")),
                             Ok(t.s("command failed (exit 100)")),
-                            Cause::NotKnown(t.s("the log shows no fault of a machine")),
+                            Cause::NotKnown(t.s("the log is cut")),
                         ),
                         red_job(
                             t,
@@ -263,6 +268,7 @@ fn full(t: &Texts) -> Facts {
                             Err(t.s("the log is gone")),
                             Cause::Machine(t.s("the disk was full")),
                         ),
+                        red_job(t, "stairs", Ok(t.s("Tests")), Ok(t.s("a step is missing")), Cause::NoFaultFound),
                     ],
                     cancelled: 2,
                 }),
@@ -455,7 +461,7 @@ fn the_head_counts_every_value_that_is_not_known() {
         (empty(), "All 10 sources were read, and no value is missing.", 0),
         (no_night, "10 of 10 sources read, 1 value not known\n", 1),
         (no_runs, "9 of 10 sources read, 2 values not known Not read: the CI runs.", 2),
-        (plain(), "10 of 10 sources read, 28 values not known\n", 28),
+        (plain(), "10 of 10 sources read, 30 values not known\n", 30),
         (gaps(), "10 of 10 sources read, ", 0),
         (unknown(), "Nothing could be read 13 values not known.", 13),
     ];
@@ -534,6 +540,19 @@ fn a_run_says_what_it_ran_on_and_that_it_was_only_a_part() {
         "904 ci.yml, tag house-v1.2.0",
         "903 ci.yml, trial of fix/window",
         "900 ci.yml, branch not known: its title is empty",
+    ] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+}
+
+/// A log that was read and shows no fault is an answer; the sentence of the reader is not said twice.
+#[test]
+fn a_failed_job_says_what_its_log_showed() {
+    let text = read_as(&page(&plain()).html);
+    for shown in [
+        "\nSEEN BEFORE in 890 rooms\nNo fault of the machines in its log.\n",
+        "\nWhether it was seen before: not known: the list of failed jobs is gone\n",
+        "\nCause: not known: the log is cut\n",
     ] {
         assert!(text.contains(shown), "{shown}: {text}");
     }

@@ -188,6 +188,8 @@ fn all_the_jobs_of_a_name_have_to_be_green() {
         "which one it was is not known"
     );
     assert_eq!(sorted(&[red(), run(2, "bundle green, bundle green, bundle red")]).0.len(), 1);
+    let one = [run(1, "bundle red"), run(2, "bundle green, bundle red")];
+    assert_eq!(sorted(&one).1, [(1, Folded::Again(2))]);
     // The round of its own failed jobs leaves the green ones out; the round of another run may have run another one.
     let round = |of| with(2, "bundle green", |r| r.part = Part::Since(of));
     assert_eq!(sorted(&[red(), round(1)]).1, [(1, green_in(&[2]))]);
