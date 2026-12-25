@@ -20,7 +20,10 @@
 //! a git error, a repository without any remote, a walk that hit its limit. `tests/it/safe_remove_lint.rs` fails when other
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
 
+pub mod away;
 mod guard;
+pub mod leftover;
+mod made_again;
 
 use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
@@ -109,7 +112,10 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
         .and_then(|p| winpath::real_verbatim(p).ok())
         .ok_or_else(|| "its parent cannot be resolved".to_string())?;
     if real.parent() != Some(parent_real.as_path()) || real.file_name() != path.file_name() {
-        return Err("its path goes through a symlink".into());
+        return Err(format!(
+            "its real path is another one: {} (a symlink on the way, or another spelling)",
+            real.display()
+        ));
     }
     // The home folder in the same spelling as the roots (a link in it must not hide it).
     let home_real = home.and_then(|h| winpath::real_verbatim(h).ok());
@@ -251,6 +257,7 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<Removed, Refusal> {
 
 /// [`remove`] with the process list given.
 pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Removed, Refusal> {
+    only_a_tests_own(path)?;
     let proof = check_with(path, roots, processes)?;
     if proof.linked_worktree {
         let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
@@ -260,12 +267,44 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
             eprintln!("{warning}");
         }
     } else {
-        std::fs::remove_dir_all(path).map_err(|e| format!("it could not be removed: {e}"))?; // the one deleting call
+        delete_folder(path).map_err(|e| format!("it could not be removed: {e}"))?;
     }
     Ok(Removed {
         path: path.to_path_buf(),
         proof,
     })
+}
+
+/// The one `remove_dir_all` in the code of `tools/`: it asks [`only_a_tests_own`] itself, so no caller can forget to. The audit
+/// `tests/it/safe_remove_lint.rs` refuses another one, and names what it does not see (scripts, `git clean`, the shared crates). What the
+/// folder is, the caller has asked before.
+pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
+    only_a_tests_own(path).map_err(std::io::Error::other)?;
+    std::fs::remove_dir_all(path)
+}
+
+/// A test run deletes only below the temp folder, whatever it was given and whatever named it: on 24 December 2026 a test run took seven
+/// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
+/// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
+    let env = |k: &str| std::env::var(k).ok();
+    if !crate::ci_server::under_test(&env) {
+        return Ok(());
+    }
+    // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`).
+    let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
+    // The nearest folder that is there: a path of a test may name one that is not.
+    let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
+    let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
+    // Only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
+    let of_the_test = of_the_test
+        .and_then(|t| winpath::real(Path::new(&t)).ok())
+        .filter(|t| temp.starts_with(t));
+    if around.is_some_and(|p| p.starts_with(&temp) || of_the_test.is_some_and(|t| p.starts_with(t))) {
+        return Ok(());
+    }
+    Err(format!("{} is outside the temp folder, and this is a test run", path.display()))
 }
 
 /// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which
@@ -307,6 +346,36 @@ mod tests {
         let r = remove_with(&p, &roots(&d), Ok(vec![])).unwrap();
         assert!(!r.proof.linked_worktree && r.proof.repos.is_empty());
         assert!(!p.exists());
+    }
+
+    /// The path is one that is never there, so nothing could go even without the barrier.
+    #[test]
+    fn a_unit_test_deletes_nothing_outside_the_temp_folder() {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder").join("x");
+        let roots = [outside.parent().unwrap().to_path_buf()];
+        let says = |why: String| assert!(why.contains("this is a test run"), "{why}");
+        says(only_a_tests_own(&outside).unwrap_err());
+        says(remove_with(&outside, &roots, Ok(vec![])).unwrap_err());
+        says(remove_under(&roots[0], &outside, None).unwrap_err().to_string());
+        let repo = Repo {
+            common_dir: outside.join(".git"),
+            primary: outside.clone(),
+        };
+        let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), None);
+        says(worktree.err().expect("no worktree is removed").0);
+        assert_eq!(only_a_tests_own(&tempfile::tempdir().unwrap().path().join("x")), Ok(()));
+    }
+
+    /// The other places that write beside a real worktree: the owner list and the disk index. Nothing can be made below a file, so
+    /// nothing is written even without the barrier.
+    #[test]
+    fn a_unit_test_writes_no_owner_list_and_no_index_outside_the_temp_folder() {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let owners = OwnerStore::open(&outside).update(|_| ()).unwrap_err().to_string();
+        let index = format!("{:?}", crate::disk::index::Index::open(&outside.join("index")).err());
+        for (what, said) in [("owner list", owners), ("index", index)] {
+            assert!(said.contains("is outside the temp folder"), "the {what} is written: {said}");
+        }
     }
 
     #[test]

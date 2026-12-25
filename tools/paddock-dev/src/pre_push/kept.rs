@@ -76,12 +76,7 @@ pub fn prune_one(env: &HashMap<String, String>, ws: &Path, now: SystemTime, cap:
     let _held = match hold_locks(ws) {
         Ok(held) => held,
         Err(busy) => {
-            let _ = writeln!(
-                out,
-                "kept build folder {} is in use ({}); not pruned this time",
-                ws.display(),
-                busy.display()
-            );
+            let _ = writeln!(out, "kept build folder {} is in use ({}); not pruned this time", ws.display(), busy);
             return;
         }
     };

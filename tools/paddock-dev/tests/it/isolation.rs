@@ -41,11 +41,14 @@ impl Job {
     }
 
     fn exported(&self) -> HashMap<String, String> {
-        std::fs::read_to_string(&self.env_file)
+        let all: HashMap<String, String> = std::fs::read_to_string(&self.env_file)
             .unwrap()
             .lines()
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
-            .collect()
+            .collect();
+        let sockets = all.get("PADDOCK_SOCKET_BASE");
+        assert!(sockets.is_none_or(|s| Path::new(s).starts_with(&self.home)), "{sockets:?}");
+        all
     }
 
     /// Runs the script as a host job's step: the slots of a CI home of its own, the real paddock-dev, nothing inherited.
@@ -64,7 +67,9 @@ impl Job {
             // ER-14: `dev disk check` must not depend on the real disk of the machine running the tests.
             .env("PADDOCK_DISK_WARN_GIB", "0")
             .env("PADDOCK_DISK_REFUSE_GIB", "0")
-            .env("PADDOCK_DISK_INDEX", self.home.join("disk-index.sqlite"));
+            .env("PADDOCK_DISK_INDEX", self.home.join("disk-index.sqlite"))
+            // Its default is the machine's `/tmp`, where a sweep deletes the socket folders of ended jobs.
+            .env("PADDOCK_SOCKET_ROOT", &self.home);
         if later {
             cmd.envs(self.exported());
         }

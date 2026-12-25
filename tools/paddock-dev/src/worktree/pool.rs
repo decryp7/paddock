@@ -37,6 +37,8 @@ pub fn take(
     base: &str,
     before_make: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Taken, String> {
+    // A lane or slot that is taken is reset and cleaned: a test run takes none of the machine's.
+    crate::safe_remove::only_a_tests_own(&root.join(name))?;
     let lock = match InstanceLock::claim(lock_file) {
         Ok(Claim::Acquired(l)) => l,
         Ok(Claim::Held) => return Ok(Taken::Held),
@@ -103,12 +105,13 @@ pub struct Removed {
     _held: Option<paddock_proc::InstanceLock>,
 }
 
-/// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean`, `release_expired`, `disk clean` and
+/// THE removal of a linked worktree (ER-22; class fix of the removal paths: `worktree drop`, `clean` and
 /// `safe_remove` all end here, and the audit `only_the_pool_removes_a_worktree` refuses a second `git worktree remove` in the sources). It
 /// takes the lane or slot lock of the folder first and keeps it through the removal: a `merge ready-check` lane or a landing slot some run
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
 /// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree.
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
+    crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
     let _held = match lanes::hold(Path::new(path)) {
         Ok(lanes::Hold::Held) => return Err(Kept("a `merge ready-check` or `land` run holds it".to_string())),
         Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),
