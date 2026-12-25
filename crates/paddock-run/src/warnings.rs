@@ -44,13 +44,13 @@ pub(crate) fn belong_to(log: &Arc<Logger>, secrets: &Secrets, say: &Say) {
 #[derive(Default)]
 struct Beside {
     text: String,
-    /// It is about one call of a tool.
-    of_a_tool: bool,
+    /// The person knows it: how one call of a tool ended, or a state that was decided.
+    known: bool,
 }
 
 impl<'a> VisitSource<'a> for Beside {
     fn visit_pair(&mut self, key: Key<'a>, value: Value<'a>) -> Result<(), log::kv::Error> {
-        self.of_a_tool |= key.as_str() == "Tool";
+        self.known |= ["Tool", "Decided"].contains(&key.as_str());
         self.text.push_str(&format!(", {key}: {value}"));
         Ok(())
     }
@@ -79,8 +79,9 @@ impl log::Log for Warnings {
         if let Some((log, line, _)) = &run {
             log.warn("run.below", line.clone(), &[]);
         }
-        // How a tool's call ended is the answer its caller got, and many ask with one that may fail (`git merge-base --is-ancestor`).
-        if beside.of_a_tool {
+        // How a tool's call ended is the answer its caller got, and many ask with one that may fail (`git merge-base --is-ancestor`). And
+        // `ci step` promises the command's output as it is: a decided state of the machine would stand before it at every step.
+        if beside.known {
             return;
         }
         match run {
@@ -100,7 +101,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     /// What the crates below warn of reaches the person and the run's log, with its values and without a secret; how a tool's call ended
-    /// only the log; and what is no warning, nobody.
+    /// and a decided state only the log; and what is no warning, nobody.
     #[test]
     fn a_warning_from_below_reaches_the_person_and_the_log_of_the_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -118,6 +119,7 @@ mod tests {
         );
         log::warn!(Pid = 7; "the list could not be read: hush-hush-1234");
         log::warn!(Tool = "git"; "tool.run failed");
+        log::warn!(Decided = "somewhere"; "the guard is off");
         log::info!("nobody asked");
         let said = said.lock().unwrap().join("\n");
         assert!(
@@ -125,10 +127,18 @@ mod tests {
             "{said}"
         );
         assert!(
-            !said.contains("hush-hush") && !said.contains("git") && !said.contains("nobody"),
+            !said.contains("hush-hush")
+                && !said.contains("git")
+                && !said.contains("guard")
+                && !said.contains("nobody"),
             "{said}"
         );
-        for part in ["the list could not be read", "tool.run failed, Tool: git"] {
+        let kept = [
+            "the list could not be read",
+            "tool.run failed, Tool: git",
+            "the guard is off, Decided: somewhere",
+        ];
+        for part in kept {
             assert!(session.log.has(part), "{part}");
         }
         assert!(!session.log.has("hush-hush") && !session.log.has("nobody"));

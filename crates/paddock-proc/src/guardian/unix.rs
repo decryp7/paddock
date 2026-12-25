@@ -479,6 +479,19 @@ fn off_now(why: &str) -> bool {
     false
 }
 
+/// Logs once that a root process has no guard. That was decided and is no fault of this start: the key says so to a logger that shows
+/// warnings to a person.
+fn off_as_decided() -> bool {
+    static SAID: OnceLock<()> = OnceLock::new();
+    SAID.get_or_init(|| {
+        log::warn!(
+            Decided = "ADR 0076, amendment 2026-11-09";
+            "The orphan guard is off: this process runs as root, and root binaries do not use the guardian; if this process is killed, its supervised children's trees are left running"
+        );
+    });
+    false
+}
+
 fn off_for_good(why: String) -> bool {
     let first = OFF_FOR_GOOD.set(why.clone()).is_ok();
     if first {
@@ -508,9 +521,7 @@ pub(crate) fn ensure() -> bool {
         );
     };
     if runs_as_root() {
-        return off_now(
-            "this process runs as root, and root binaries do not use the guardian (ADR 0076 amendment 2026-11-09)",
-        );
+        return off_as_decided();
     }
     if cat().is_none() {
         return off_for_good("there is no /bin/cat for the keepers".into());
