@@ -321,10 +321,12 @@ pub fn command(root: Option<PathBuf>, tree: bool, range: Option<&str>, with_cont
         ));
     }
     let env: HashMap<String, String> = paddock_env::vars().collect();
-    if with_control {
-        control(&root, &env).map_err(not_measured)?;
+    let did = with_control.then(|| control(&root, &env)).transpose().map_err(not_measured)?;
+    let mut ran = report(&root, tree, range, &env)?;
+    if let Some(did) = did {
+        ran.text = format!("{did}\n{}", ran.text);
     }
-    report(&root, tree, range, &env)
+    Ok(ran)
 }
 
 fn not_measured(why: String) -> CliError {
@@ -905,7 +907,8 @@ mod tests {
         if let Some(why) = Sample::new().without_the_program() {
             paddock_testkit::not_measured!(&why);
         }
-        assert_eq!(control(&real, &paddock_env::vars().collect()), Ok(()));
+        let did = control(&real, &paddock_env::vars().collect());
+        assert!(did.is_ok(), "{did:?}");
     }
 
     /// CI's job searches with this command, and the version it fetches is the one read here.
