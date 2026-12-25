@@ -446,6 +446,10 @@ file = "tools/paddock-dev/src/cmd/runs/why.rs"
 why = "`./dev runs why` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) for the times of the landings; it writes and removes nothing"
 
 [[derivation]]
+file = "tools/paddock-dev/src/cmd/overview.rs"
+why = "`./dev overview` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) for how the landings ended; it writes only its page and removes nothing"
+
+[[derivation]]
 file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
 
