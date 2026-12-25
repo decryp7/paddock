@@ -149,7 +149,7 @@ fn acquire_records_the_slot_under_the_jobs_workflow_job_and_os() {
 fn a_test_run_deletes_no_job_folder_outside_the_temp_folder() {
     let d = tempfile::tempdir().unwrap();
     let h = Host::new(d.path(), AMENDED);
-    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let outside = tempfile::tempdir_in(std::env::var("FENCE_OUTSIDE").unwrap_or(env!("CARGO_TARGET_TMPDIR").into())).unwrap();
     let root = paddock_env::winpath::real(outside.path()).unwrap();
     let (socket, job) = (root.join("pd-1"), root.join("job-1"));
     for f in [&socket, &job] {

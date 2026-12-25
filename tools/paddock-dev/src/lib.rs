@@ -191,4 +191,10 @@ mod cli;
 #[cfg(all(test, unix))]
 mod test_sleeper;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/it/fence.rs"]
+mod fence;
+#[cfg(all(test, target_os = "linux"))]
+mod fence_suite;
+
 pub use cli::run;

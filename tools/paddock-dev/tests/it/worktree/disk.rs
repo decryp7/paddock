@@ -168,7 +168,7 @@ fn age_all(dir: &Path) {
 #[test]
 fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it() {
     let fx = Fixture::new();
-    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let outside = tempfile::tempdir_in(std::env::var("FENCE_OUTSIDE").unwrap_or(env!("CARGO_TARGET_TMPDIR").into())).unwrap();
     let targets = outside.path().join("dev-targets");
     let build = targets.join("old-build");
     std::fs::create_dir_all(build.join("debug")).unwrap();
@@ -217,7 +217,7 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
 #[test]
 fn a_program_of_a_test_deletes_no_branch_of_a_repository_outside_the_temp_folder() {
     let fx = Fixture::new();
-    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let outside = tempfile::tempdir_in(std::env::var("FENCE_OUTSIDE").unwrap_or(env!("CARGO_TARGET_TMPDIR").into())).unwrap();
     let repo = PathBuf::from(paddock_env::winpath::real_for_tools(outside.path()).unwrap());
     for args in [
         &["init", "-q", "-b", "main"][..],
