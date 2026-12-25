@@ -9,6 +9,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `descendants` and `descendants_of` now return `Option<Vec<ProcessId>>`, as `descendants_of_all` already did. `None` means "not known": the list of processes could not be read, or a program names the asked one's number as its parent and who has that number now can't be read. Before, such a program counted as a child, and `kill_tree` ended it, although it may be a stranger's. This matters most on Windows, where a program keeps the number of a parent that has ended.
 - `kill_tree` leaves such a program alone, and its answer says "not known" with the reason. A child that this process started and hasn't collected keeps its tree: nobody else can have its number.
 - `own::members` asks again for the leader of a group that the list doesn't show. A group whose leader's number somebody unknown has isn't taken for the unit's.
+- `own::members` returns `Found`: the unit's processes, and the groups of which it isn't known whether they are the unit's. The end of a `Scope` names them in `Summary::not_known` and the log. The clean-up of a test prints them, and its wait doesn't say "gone" while there is one. Before, only a log line said so, and tests have no log.
 - The apps work as before. Only a test in Pitcrew had to take the new answer.
 
 ### `paddock-proc`: on Windows a program that has ended keeps its number until its run returns

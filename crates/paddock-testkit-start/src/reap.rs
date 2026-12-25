@@ -247,19 +247,23 @@ impl Reaper {
 
     /// The processes [`Reaper::reap`] would end now, and why, without ending them.
     pub fn candidates(&self) -> Vec<Ended> {
+        self.look().0
+    }
+
+    /// [`Reaper::candidates`], and the leaders of the groups of which it isn't known whether they are still the test's.
+    fn look(&self) -> (Vec<Ended>, Vec<ProcessId>) {
         self.looks.fetch_add(1, Ordering::Relaxed);
         let unit = self
             .unit
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        members(&unit.look(), &unit)
-            .into_iter()
-            .map(|m| Ended {
-                id: m.id,
-                how: how(m.why),
-            })
-            .collect()
+        let found = members(&unit.look(), &unit);
+        let ended = found.members.into_iter().map(|m| Ended {
+            id: m.id,
+            how: how(m.why),
+        });
+        (ended.collect(), found.not_known)
     }
 
     /// Whether a process the reaper started, or saw below one, is still running: a member that needs no read of the process table.
@@ -283,7 +287,14 @@ impl Reaper {
                 self.what
             );
         }
-        let todo = self.candidates();
+        let (todo, not_known) = self.look();
+        for leader in not_known {
+            eprintln!(
+                "reaper ({}): somebody runs in the process group {} and is not ended: whose the group is now is not known",
+                self.what,
+                leader.pid()
+            );
+        }
         for e in &todo {
             if e.how == "child" {
                 // A child leads a group the reaper made: its tree ends with it.
@@ -355,8 +366,11 @@ impl Owned for Reaper {
             // A child or a descendant the reaper knows is still running is a member by itself: nothing needs the process table (one read of
             // it, with every environment, took seconds on a loaded runner), so the bound is only these cheap checks and the sleeps. The
             // table is read once nothing known runs, to find what only it shows (a token carrier, a process naming a folder).
-            if !self.known_running() && self.candidates().iter().all(|e| own::has_ended(e.id)) {
-                return Waited::Gone;
+            if !self.known_running() {
+                let (seen, not_known) = self.look();
+                if not_known.is_empty() && seen.iter().all(|e| own::has_ended(e.id)) {
+                    return Waited::Gone;
+                }
             }
             if began.elapsed() >= bound {
                 return Waited::Bound;

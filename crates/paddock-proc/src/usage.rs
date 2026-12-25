@@ -7,7 +7,8 @@
 //! The resident size is only the fallback for a process whose real memory cannot be read.
 
 use crate::identity::{ProcessId, StartTime};
-use crate::tree::{Number, whose};
+use crate::sys::Exists;
+use crate::tree::{Number, number_by, number_now};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -291,32 +292,30 @@ pub fn identity(table: &Table, pid: u32) -> Option<ProcessId> {
 /// child (rule 53). A table that doesn't say who holds the pid isn't enough for that; the system is asked then, after the table was read: if
 /// `root` still holds it, it held it all along.
 ///
-/// "Known" has two gaps, both for a `root` that has ended and whose pid nobody holds at the question. Somebody may have held it in between:
-/// - On every system: a stranger got the pid, started a child, was in the table without a start time or not at all, and ended before the
-///   question. His child counts as `root`'s.
-/// - On Windows an orphan keeps the pid of its parent for good. So the stranger may have ended at any time since `root` did.
+/// "Known" has three gaps, all for a `root` that has ended:
+/// - On every system, when nobody holds the pid at the question: a stranger got it in between, started a child, was in the table without a
+///   start time or not at all, and ended before the question. His child counts as `root`'s.
+/// - On Windows an orphan keeps the pid of its parent for good. So that stranger may have ended at any time since `root` did.
+/// - On Windows, whether or not somebody holds the pid at the question: when the pid was given out twice, the table shows only the last
+///   holder, and the children of the one between count as `root`'s.
 ///
-/// A child that this process has not collected has neither, because its pid is not given out again. On Windows an open handle does the same
-/// after that too: a [`crate::Supervised`] child has one, and the program of a [`crate::run_bounded`]. Open for whoever holds nothing, or no
-/// longer: [`crate::run_waited`] after it has read the status, and every caller of [`crate::kill_tree`] that only has the identity.
+/// The list can also be too short: nobody is found below a descendant that has ended or whose start time is unknown.
+///
+/// A child that this process has not collected has none of the three, because its pid is not given out again. On Windows an open handle does
+/// the same after that too: a [`crate::Supervised`] child has one, and the program of a [`crate::run_bounded`]. Open for whoever holds
+/// nothing, or no longer: [`crate::run_waited`] after it has read the status, and every caller of [`crate::kill_tree`] that only has the
+/// identity.
 pub fn descendants(table: &Table, root: ProcessId) -> Option<Vec<ProcessId>> {
-    descendants_by(
-        table,
-        root,
-        false,
-        &crate::sys::start_time,
-        &crate::sys::pid_exists,
-    )
+    descendants_by(table, root, false, &number_now)
 }
 
-/// [`descendants`] with `now` for when the holder of a pid started and `there` for whether it has one. `uncollected`: `root` is a child of
-/// this process that isn't reaped, so nobody else can have its pid.
+/// [`descendants`] with `ask` for whose the pid of `root` is when the table doesn't say it. `uncollected`: `root` is a child of this process
+/// that isn't reaped, so nobody else can have its pid.
 pub(crate) fn descendants_by(
     table: &Table,
     root: ProcessId,
     uncollected: bool,
-    now: &dyn Fn(u32) -> Option<StartTime>,
-    there: &dyn Fn(u32) -> crate::sys::Exists,
+    ask: &dyn Fn(ProcessId) -> (Number, Option<ProcessId>),
 ) -> Option<Vec<ProcessId>> {
     if table.is_empty() {
         return None;
@@ -334,13 +333,12 @@ pub(crate) fn descendants_by(
         .get(&pid)
         .is_some_and(|kids| kids.iter().any(|k| follows(k.started(), root.started())));
     // The root's children end where a newer holder of its pid began.
-    let root_until = if named {
-        let holder = table
-            .get(&pid)
-            .and_then(|r| r.started)
-            .or_else(|| now(pid))
-            .map(|s| ProcessId::new(pid, s));
-        match whose((!uncollected).then_some(root), holder, || there(pid)) {
+    let root_until = if named && !uncollected {
+        let (number, holder) = match table.get(&pid).and_then(|r| r.started) {
+            Some(shown) => number_by(root, &|_| Some(shown), &|_| Exists::Yes),
+            None => ask(root),
+        };
+        match number {
             Number::Its => None,
             Number::Others => holder.map(ProcessId::started),
             Number::NotKnown => return None,
@@ -844,7 +842,6 @@ pub fn read_children(proc_root: &Path, pid: u32) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::Exists;
 
     /// The real OS reader against a process started here: a busy loop's CPU time grows, an idle one's does not move much,
     /// and a gone process has none (this runs on macOS and Linux; Windows is checked by its CI run).
@@ -1213,7 +1210,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
 
     /// Who is below `root` when nobody holds a pid that the table doesn't show.
     fn known(table: &Table, root: ProcessId) -> Vec<ProcessId> {
-        descendants_by(table, root, false, &|_| None, &|_| Exists::No).unwrap()
+        descendants_by(table, root, false, &|_| (Number::Its, None)).unwrap()
     }
 
     /// Rule 53: on Windows a program keeps the pid of its parent when that has ended and the pid is another's. Whether a child is the root's
@@ -1299,7 +1296,8 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         ] {
             let table = table_from(kids.into_iter().chain(shown.map(|s| row(10, 1, s))));
             let now = |_| now.map(StartTime::from_micros);
-            let found = descendants_by(&table, root, uncollected, &now, &|_| there);
+            let ask = |root| number_by(root, &now, &|_| there);
+            let found = descendants_by(&table, root, uncollected, &ask);
             assert_eq!(found.map(pids), below, "{what}");
         }
     }
@@ -1307,19 +1305,18 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
     #[test]
     fn a_pid_nobody_was_started_from_is_not_asked_about() {
         let root = ProcessId::new(10, StartTime::from_micros(100));
-        let asked = |_: u32| -> Exists { unreachable!("nobody names it as the parent") };
+        let asked = |_: ProcessId| -> (Number, Option<ProcessId>) {
+            unreachable!("nobody names it as the parent")
+        };
         // 12 is older than the root, so it is an earlier holder's.
         let table = table_from([
             row(10, 1, None),
             row(12, 10, Some(50)),
             row(20, 1, Some(70)),
         ]);
+        assert_eq!(descendants_by(&table, root, false, &asked), Some(vec![]));
         assert_eq!(
-            descendants_by(&table, root, false, &|_| None, &asked),
-            Some(vec![])
-        );
-        assert_eq!(
-            descendants_by(&Table::new(), root, false, &|_| None, &asked),
+            descendants_by(&Table::new(), root, false, &asked),
             None,
             "no table"
         );
@@ -1334,16 +1331,21 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         assert_eq!(descendants(&table, root).map(pids), Some(vec![12]));
     }
 
-    /// The same for a holder whose start can't be read: Windows' system process, unless the test runs with an administrator's rights, and then
-    /// its start is read and is older than the child. Its child is never the root's.
+    /// The same for a holder whose start can't be read: Windows' system process. Its child is never the root's. With an administrator's rights
+    /// its start can be read, and then this test sees nothing.
     #[cfg(windows)]
     #[test]
     fn a_child_of_the_system_process_is_not_the_roots() {
         const SYSTEM: u32 = 4;
+        if crate::sys::start_time(SYSTEM).is_some() {
+            paddock_testkit::not_measured!(
+                "the start of Windows' system process can be read, so it doesn't stand for one whose start can't",
+                "run the test without an administrator's rights"
+            );
+        }
         let root = ProcessId::new(SYSTEM, StartTime::from_micros(100));
         let table = table_from([row(11, SYSTEM, Some(u64::MAX - 1))]);
-        let found = descendants(&table, root);
-        assert!(found.as_ref().is_none_or(Vec::is_empty), "{found:?}");
+        assert_eq!(descendants(&table, root), None);
     }
 
     fn row(pid: u32, parent: u32, started: Option<u64>) -> ProcEntry {

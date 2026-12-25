@@ -118,14 +118,28 @@ pub struct Capture {
     pub note: String,
 }
 
-/// `root` and its descendants, root first, at most [`MAX_PROCESSES`], each by identity (the pid is only read from an identity). `root` alone,
-/// with a line that says so, when it isn't known who runs below it.
-pub fn tree(root: ProcessId) -> Vec<ProcessId> {
-    let below = paddock_proc::descendants_of(root).unwrap_or_else(|| {
-        eprintln!("who runs below process {root} is not known; only its own stack is taken");
-        Vec::new()
-    });
-    std::iter::once(root).chain(below).take(MAX_PROCESSES).collect()
+/// The processes of a step that are looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tree {
+    /// The root first, at most [`MAX_PROCESSES`].
+    pub pids: Vec<u32>,
+    /// Whether it is known who runs below the root. If not, `pids` is the root alone, and the file and the note say so.
+    pub known: bool,
+}
+
+/// `root` and its descendants now.
+pub fn tree(root: ProcessId) -> Tree {
+    tree_of(root, paddock_proc::descendants_of(root))
+}
+
+/// [`tree`] with who is below `root`; `None`: not known.
+fn tree_of(root: ProcessId, below: Option<Vec<ProcessId>>) -> Tree {
+    let known = below.is_some();
+    let all = std::iter::once(root).chain(below.unwrap_or_default());
+    Tree {
+        pids: all.map(ProcessId::pid).take(MAX_PROCESSES).collect(),
+        known,
+    }
 }
 
 /// The tool the OS gives for stacks, for the note.
@@ -138,11 +152,11 @@ fn stack_tool(os: Os, have: &dyn Fn(&str) -> bool) -> &'static str {
     }
 }
 
-/// Writes `<dir>/<name>.stacks.txt`: why, the process list and the stacks of `pids` (read before the kill by the caller; a process that
+/// Writes `<dir>/<name>.stacks.txt`: why, the process list and the stacks of `tree` (read before the kill by the caller; a process that
 /// has gone since is written as the look's own failure). Never fails the caller: a look that fails is part of the file.
 pub fn capture(
     os: Os,
-    pids: &[u32],
+    tree: &Tree,
     why: &str,
     dir: &Path,
     name: &str,
@@ -150,7 +164,13 @@ pub fn capture(
     have: &dyn Fn(&str) -> bool,
 ) -> Capture {
     let file = dir.join(format!("{name}.stacks.txt"));
-    let mut text = format!("# {why}\n# processes: {pids:?}\n# stacks: {}\n", stack_tool(os, have));
+    let pids = &tree.pids;
+    let unknown = if tree.known {
+        ""
+    } else {
+        " (who runs below the first one is not known)"
+    };
+    let mut text = format!("# {why}\n# processes: {pids:?}{unknown}\n# stacks: {}\n", stack_tool(os, have));
     let started = std::time::Instant::now();
     for look in looks(os, pids, dir, have) {
         if started.elapsed() > STACK_CAPTURE_LIMIT {
@@ -192,7 +212,7 @@ pub fn capture(
     let _ = std::fs::create_dir_all(dir);
     let note = match std::fs::write(&file, &text) {
         Ok(()) => format!(
-            "{} process(es) looked at, stacks by {}; written to {}",
+            "{} process(es) looked at{unknown}, stacks by {}; written to {}",
             pids.len(),
             stack_tool(os, have),
             file.display()
@@ -255,7 +275,8 @@ mod tests {
         let id = ProcessId::of(child.id()).expect("the child's identity");
         let env: HashMap<String, String> = paddock_env::vars().collect();
         let on_path = |p: &str| crate::pathfind::on_path(&env, p);
-        let c = capture(this_os(), &[id.pid()], "stand-in hung", d.path(), "hangs", &env, &on_path);
+        let mut tree = tree_of(id, Some(vec![]));
+        let c = capture(this_os(), &tree, "stand-in hung", d.path(), "hangs", &env, &on_path);
         paddock_proc::kill_tree(id);
         let _ = child.wait();
         let text = std::fs::read_to_string(&c.file).unwrap();
@@ -265,11 +286,12 @@ mod tests {
             "the process list names the process:\n{text}"
         );
         assert!(c.note.contains("written to"), "{}", c.note);
-        let none = capture(Os::Other, &[id.pid()], "x", d.path(), "none", &env, &|_| false);
-        assert!(
-            std::fs::read_to_string(none.file).unwrap().contains("no stack tool installed"),
-            "{}",
-            none.note
-        );
+        let unknown = "who runs below the first one is not known";
+        assert!(!text.contains(unknown) && !c.note.contains(unknown), "{}\n{text}", c.note);
+        tree = tree_of(id, None);
+        let none = capture(Os::Other, &tree, "x", d.path(), "none", &env, &|_| false);
+        let text = std::fs::read_to_string(none.file).unwrap();
+        assert!(text.contains("no stack tool installed"), "{}", none.note);
+        assert!(text.contains(unknown) && none.note.contains(unknown), "{}\n{text}", none.note);
     }
 }

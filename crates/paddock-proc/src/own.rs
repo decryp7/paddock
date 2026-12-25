@@ -15,7 +15,7 @@
 //! Nothing here signals a process except [`KillOnClose::terminate`], which acts through a job handle the caller owns.
 
 use crate::identity::{ProcessId, StartTime};
-pub use crate::owner::{Member, Owned, Unit, Waited, Why, members};
+pub use crate::owner::{Found, Member, Owned, Unit, Waited, Why, members};
 use std::process::Command;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 

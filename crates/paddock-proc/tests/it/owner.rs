@@ -30,6 +30,7 @@ fn unit() -> Unit {
 
 fn pids(table: &[Row], unit: &Unit) -> Vec<(u32, Why)> {
     members(table, unit)
+        .members
         .into_iter()
         .map(|m| (m.id.pid(), m.why))
         .collect()
@@ -223,7 +224,11 @@ mod real_table {
         // Between fork and exec the child still holds its parent's environment: wait on the condition (bounded), never a pause.
         let began = std::time::Instant::now();
         let found = loop {
-            let found: Vec<ProcessId> = members(&u.look(), &u).iter().map(|m| m.id).collect();
+            let found: Vec<ProcessId> = members(&u.look(), &u)
+                .members
+                .iter()
+                .map(|m| m.id)
+                .collect();
             if found.contains(&mine_id) || began.elapsed() > paddock_testkit::HANG_GUARD {
                 break found;
             }

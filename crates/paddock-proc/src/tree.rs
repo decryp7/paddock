@@ -361,13 +361,9 @@ pub(crate) fn kill_tree_on(
 ) -> Signalled {
     let kids = match members {
         Some(m) => Some(m.into_iter().filter(|p| p.pid() != root.pid()).collect()),
-        None => usage::descendants_by(
-            &os.table(),
-            root,
-            root_is_ours,
-            &|pid| os.start_of(pid),
-            &|pid| os.exists(pid),
-        ),
+        None => usage::descendants_by(&os.table(), root, root_is_ours, &|root| {
+            number_by(root, &|pid| os.start_of(pid), &|pid| os.exists(pid))
+        }),
     };
     let unread = match &kids {
         Some(_) => Leftover::Nobody,
@@ -577,6 +573,23 @@ pub(crate) fn whose(
         (Some(_), None) if there() == crate::sys::Exists::No => Number::Its,
         (Some(_), None) => Number::NotKnown,
     }
+}
+
+/// Whose the number of `leader` is now, and who has it as far as that can be read. The system is asked here, for the children of a program
+/// that has ended ([`usage::descendants`]) and for the members of a group ([`crate::own::members`]).
+pub(crate) fn number_now(leader: ProcessId) -> (Number, Option<ProcessId>) {
+    number_by(leader, &crate::sys::start_time, &crate::sys::pid_exists)
+}
+
+/// [`number_now`] with `start_of` for when the holder of a number started and `there` for whether it has one.
+pub(crate) fn number_by(
+    leader: ProcessId,
+    start_of: &dyn Fn(u32) -> Option<StartTime>,
+    there: &dyn Fn(u32) -> Exists,
+) -> (Number, Option<ProcessId>) {
+    let pid = leader.pid();
+    let now = start_of(pid).map(|s| ProcessId::new(pid, s));
+    (whose(Some(leader), now, || there(pid)), now)
 }
 
 /// Ends the process group `group`, which `leader` leads or led ([`whose`]), until nobody is left, and says who is.
