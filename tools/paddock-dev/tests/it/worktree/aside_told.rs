@@ -196,3 +196,30 @@ fn the_way_back_says_what_has_to_be_made_again() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("node_modules") && text.contains("./dev worktree ready"), "{text}");
 }
+
+/// Of test temp folders only the number is shown, and it is enough: they are leftovers with a record. The list says so.
+#[test]
+fn the_number_of_the_test_temp_folders_begins_their_week_and_says_so() {
+    let fx = Fixture::new();
+    let note = waiting(&fx);
+    let text = std::fs::read_to_string(&note).unwrap();
+    std::fs::write(&note, text.replace("class = \"Worktree\"", "class = \"TestTmp\"")).unwrap();
+    let list = in_a_terminal(&fx, &["aside"], &[]);
+    assert!(
+        list.contains("1 test temp folder(s)") && list.contains("this number begins their week"),
+        "{list}"
+    );
+    assert!(begun(&note), "{list}");
+}
+
+/// An empty answer says where it looked, and a place that is not there is named.
+#[test]
+fn nothing_set_aside_says_how_many_places_were_looked_at() {
+    let fx = Fixture::new();
+    std::fs::create_dir(fx.wt.join(".paddock-set-aside")).unwrap();
+    let list = said(&fx, &["aside"]);
+    assert!(list.contains("Nothing is set aside (1 set-aside folder(s) looked at)"), "{list}");
+    let away = fx.root.join("away");
+    let list = said(&fx, &["aside", "--root", s(&away)]);
+    assert!(list.contains(&format!("{} is not there", away.display())), "{list}");
+}
