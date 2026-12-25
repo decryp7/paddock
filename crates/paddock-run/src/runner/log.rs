@@ -90,10 +90,21 @@ pub(crate) fn clean_run_logs(h: &Session, now_micros: u64) {
             ],
         );
     };
-    // No thread, no clean-up this time.
-    let _ = std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name(CLEANER.into())
         .spawn(clean);
+    has_started(h, started);
+}
+
+/// Nothing waits for the clean-up; one that did not start is a warning.
+fn has_started(h: &Session, started: std::io::Result<std::thread::JoinHandle<()>>) {
+    if let Err(why) = started {
+        h.log.warn(
+            "run.capture",
+            "the clean-up of the old run logs could not start; the next run tries again",
+            &[("Error", Field::from(h.own(&why.to_string())))],
+        );
+    }
 }
 
 /// Opens the run's log in `<runs>/<agent>/` ([`crate::capture`]) and says where it is. `None` (said, never a
@@ -208,6 +219,27 @@ pub(super) fn safe_tail(kept: &[u8], secrets: &crate::mask::Secrets) -> Safe {
 mod tests {
     use super::*;
     use crate::mask::Secrets;
+
+    /// A clean-up that never starts leaves the old logs, run after run: that stands in the log, once for each try.
+    #[test]
+    fn a_clean_up_that_gets_no_thread_is_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+        let log = crate::log::Logger::new("r-1".into(), 1, Arc::clone(&clock), None, false);
+        let load = Arc::new(crate::machine::FakeLoad::new(1.0));
+        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(|_: &str| {}));
+        has_started(&h, std::thread::Builder::new().spawn(|| ()));
+        assert!(h.log.lines().is_empty(), "the control");
+        has_started(&h, Err(std::io::ErrorKind::WouldBlock.into()));
+        let lines = h.log.lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("Warning") && lines[0].contains("could not start"),
+            "{lines:?}"
+        );
+    }
 
     /// The secret stands across the beginning of what is shown, and across the beginning of what is kept at all.
     #[test]
