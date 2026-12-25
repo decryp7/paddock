@@ -928,7 +928,7 @@ fn child() {
                     told.load(std::sync::atomic::Ordering::SeqCst)
                 });
                 paddock_testkit::wait::wait_until("the test lets the helper finish", || {
-                    marker("release").exists()
+                    marker("release").try_exists().unwrap()
                 });
                 std::fs::write(marker("cleaned"), "").unwrap();
             }
@@ -952,7 +952,7 @@ fn child() {
                 let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
                 drop(paddock_proc::spawn_detached(&mut helper, env).unwrap());
                 paddock_testkit::wait::wait_until("the test lets the command end", || {
-                    marker("release").exists()
+                    marker("release").try_exists().unwrap()
                 });
             }
             0
@@ -1486,7 +1486,7 @@ fn a_fault_after_a_stop_does_not_keep_a_deaf_command_alive() {
     let mut told = false;
     let mut stop = || {
         assert!(!told, "the test's own fault");
-        told = file.exists();
+        told = file.try_exists().unwrap();
         told.then_some(15)
     };
     let Ok(ended) = run(step, None, &mut stop) else {
@@ -1667,7 +1667,7 @@ fn a_program_below_has_time_to_clean_up_after_a_stop() {
     let mut sent = false;
     let mut stop = || {
         if !sent {
-            sent = file.with_extension("ready").exists();
+            sent = file.with_extension("ready").try_exists().unwrap();
             return sent.then_some(15);
         }
         let above = look_pid_file(&file.with_extension("command")).ok();
@@ -1681,7 +1681,7 @@ fn a_program_below_has_time_to_clean_up_after_a_stop() {
     };
     assert_eq!(ended.by, By::Stop(15));
     assert!(
-        file.with_extension("cleaned").exists(),
+        file.with_extension("cleaned").try_exists().unwrap(),
         "the clean-up of the program below was cut off"
     );
 }
@@ -1704,7 +1704,7 @@ fn a_waiting_stop_looks_below_seldom_and_once_more_at_the_end() {
     let mut sent = false;
     let mut stop = || {
         if !sent {
-            sent = ready.exists();
+            sent = ready.try_exists().unwrap();
             return sent.then_some(15);
         }
         // Two looks are all the test asks for. A number of turns can outlast the time after which everything is ended.
@@ -1742,7 +1742,7 @@ fn a_helper_started_during_a_stop_is_gone_afterwards() {
     let holds_a_look = LOOK_BELOW.as_millis() / TURN.as_millis() + 1;
     let mut stop = || {
         if !sent {
-            sent = file.with_extension("ready").exists();
+            sent = file.with_extension("ready").try_exists().unwrap();
             return sent.then_some(15);
         }
         if helper.is_none() {

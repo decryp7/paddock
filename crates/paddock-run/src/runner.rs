@@ -1289,7 +1289,7 @@ mod tests {
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
-                if path.is_dir() {
+                if paddock_testkit::path::is_dir(&path) {
                     folders.push(path);
                 } else {
                     text.push_str(&std::fs::read_to_string(path).unwrap());

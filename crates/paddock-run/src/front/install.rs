@@ -605,7 +605,7 @@ mod tests {
         f.install("one", &["cargo"]).unwrap();
         f.install("two", &["cargo"]).unwrap();
         remove(&f.dir, &["cargo"]).unwrap();
-        assert!(own.iter().all(|o| o.exists()));
+        assert!(own.iter().all(|o| o.try_exists().unwrap()));
     }
 
     #[test]

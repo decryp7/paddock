@@ -304,6 +304,6 @@ mod tests {
         }
         let cleaned = clean(d.path(), SystemTime::now());
         assert!(cleaned.failed.is_empty(), "{:?}", cleaned.failed);
-        assert!(!ours.exists() && theirs.join("a.txt").exists());
+        assert!(!ours.try_exists().unwrap() && theirs.join("a.txt").try_exists().unwrap());
     }
 }

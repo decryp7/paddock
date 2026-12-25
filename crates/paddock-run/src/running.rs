@@ -105,6 +105,9 @@ mod tests {
         drop(held);
         drop(mine);
         assert!(RunMark::running(dir.path()).unwrap().is_empty());
-        assert!(!elsewhere.exists(), "one that nobody holds is removed");
+        assert!(
+            !elsewhere.try_exists().unwrap(),
+            "one that nobody holds is removed"
+        );
     }
 }

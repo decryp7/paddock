@@ -65,7 +65,7 @@ fn git_gets_a_front_only_by_its_name() {
     let git = f
         .cargo
         .with_file_name(format!("git{}", std::env::consts::EXE_SUFFIX));
-    assert!(f.cargo.exists() && !git.exists());
+    assert!(f.cargo.try_exists().unwrap() && !git.try_exists().unwrap());
     let dir = f.w.path("shims");
     let (code, _, err) = run_out(
         &f.w,
@@ -73,7 +73,7 @@ fn git_gets_a_front_only_by_its_name() {
         &[],
     );
     assert_eq!(code, 0, "{err}");
-    assert!(git.exists());
+    assert!(git.try_exists().unwrap());
 }
 
 /// The rules of the folder a command is typed in, as a repository has them in force.
@@ -245,7 +245,7 @@ fn rules_that_cannot_be_read_leave_the_names_as_they_were_too() {
         err.contains("not installed") && err.contains("no git checkout"),
         "{err}"
     );
-    assert!(!dir.exists());
+    assert!(!dir.try_exists().unwrap());
 }
 
 /// Without names, an install renews what is there.
@@ -255,7 +255,8 @@ fn an_install_without_names_keeps_to_those_that_are_there() {
     let dir = w.path("shims");
     let there = |name: &str| {
         dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-            .exists()
+            .try_exists()
+            .unwrap()
     };
     let install = |names: &[&str]| {
         let args = [&["front", "install", dir.to_str().unwrap()], names].concat();
@@ -302,7 +303,7 @@ fn a_part_of_another_test() {
     let code = match part.as_str() {
         "waits" => {
             let go = PathBuf::from(std::env::var_os("GO").unwrap());
-            wait_until("the test lets it go", || go.exists());
+            wait_until("the test lets it go", || go.try_exists().unwrap());
             3
         }
         #[cfg(windows)]
@@ -384,7 +385,7 @@ mod windows {
             .env(PART, "hears")
             .spawn()
             .unwrap();
-        wait_until("the tool runs", || ready.exists());
+        wait_until("the tool runs", || ready.try_exists().unwrap());
         // SAFETY: takes no pointer; 0 names every program of this console, which is this test's own.
         assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
         front.wait().unwrap().code().unwrap()
