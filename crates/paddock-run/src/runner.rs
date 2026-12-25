@@ -162,10 +162,10 @@ pub fn announce(
     next: &str,
 ) {
     let line = secrets.own(&failure_line(run_id, log, code, cause, next));
-    eprintln!(
-        "{}",
-        crate::boot::lines_of("run", &failure_words(ci, line.as_str()))
-    );
+    crate::boot::to_errors(&crate::boot::lines_of(
+        "run",
+        &failure_words(ci, line.as_str()),
+    ));
 }
 
 fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
@@ -1050,7 +1050,7 @@ mod tests {
             &Admission::default(),
         );
         drop(held.go);
-        crate::launch::faults::ANSWER.store(true, Ordering::SeqCst);
+        crate::launch::faults::answer(held.dir.path());
         assert_eq!(over.end.exit, 3);
         // Which limit ended the wait for the log says it, not a clock: one that nobody cut short "took nothing for 10 s".
         let said = held.said.lock().unwrap().join("\n");

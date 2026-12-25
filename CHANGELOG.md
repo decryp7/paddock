@@ -10,6 +10,10 @@ Conventional Commits; one semver tag for the whole repo.
 - Nothing changes for a program that runs, for one that has ended and isn't collected yet (its start can still be read on both systems), or when nobody has the number any more.
 - It holds for every caller: Debrief, Dyno, Pitcrew, Spotter, `paddock-run`, the developer tool and the test kit. None of them has to change anything.
 
+### `paddock-proc`: who still runs is said together with who could not be looked at
+
+- `Leftover::Programs` has a second part: why it is not known of others, or `None`. Before, one program that surely ran hid all those of whom it is not known. Two reasons why something is not known are both kept.
+
 ### `paddock-run`: a fault in the recording never stops a typed command
 
 - On macOS and Linux the front of `cargo`, `npm`, `npx`, `node`, `git`, `playwright` and `ng` now becomes the tool: the same process, so its terminal, its signals, `nohup`, job control and its exit status are as without the front. On Windows it waits for the tool in the same console and leaves a Ctrl-C to it.
@@ -18,6 +22,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `front install` without names no longer puts `git` in the folder: its front costs each call about 7 ms, over the limit of 5. `front install <dir> git` still does.
 - A build below a typed command (`npx` that starts `cargo`) waits for room like any other first build.
 - Gone: the day log `<runs>/front/<day>.log` (the record says the same), and the front's own watch for stuck tools with `DEVKIT_FRONT_STALL` and `DEVKIT_FRONT_STALL_ACTION`.
+- `run` goes on when nobody reads its errors any more (`run … 2>&1 | head`): a line of its own ended it there with code 101.
+- After a stop, one look for the programs below the command that failed is said at the end, also when the next look worked.
+- The memory a look has read counts for the peak, also when a part of that look could not be read.
 - A step whose record stalls or fails once the command runs is no longer ended by it. After the command, all its disks together hold the end for about 20 s at most: the first silent one costs 10 s, each further one 2 s. A CI step that measures what it made can take up to 65 s more. A log on a slow disk that still takes something is waited for, as before. The troubleshooting log and the history had no limit until now, and the record 70 s.
 - When output of a stopped run is missing in its log, the screen and the troubleshooting log say that nobody could wait for the disk; on Windows they could say that the disk had taken nothing for 10 s.
 - A state folder whose disk does not answer is said on the screen, once at the end.

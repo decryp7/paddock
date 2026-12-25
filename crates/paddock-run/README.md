@@ -77,6 +77,9 @@ A command whose whole process tree writes nothing, uses no CPU and does no I/O f
 and is never a speed limit. `--stall TIME` or `DEVKIT_RUN_STALL` sets it, 0 turns it off, and without either the kind of command decides
 (`src/quiet.rs`, 30 minutes for each). A paused program is not hung.
 
+Known gap: when our own watch over a step fails (a line says so), the step goes on with its time limit, a stop and the judge. Until its end it
+has no limit for silence, and time in which its output waited for us counts for the time limit.
+
 **The judge** (`src/launch/judge.rs`) looks at a step that is recorded: once a second, and with slow looks less often: it waits up to 10 seconds
 between two of them, and the look itself comes on top. It calls a step stuck after 30 minutes without output, processor time, reading or
 writing, or after 15 minutes of processor time without the others. Time that nobody saw is taken back from a silence, so a machine that

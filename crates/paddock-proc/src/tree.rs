@@ -643,18 +643,13 @@ pub(crate) fn left_of(group: u32, members: Option<Members>) -> Leftover {
             "the system does not say who is in process group {group}"
         ));
     };
-    if !members.running.is_empty() {
-        return Leftover::Programs(members.running);
-    }
     let open = members.leaving.iter().chain(&members.unread);
     let pids: Vec<String> = open.map(u32::to_string).collect();
-    if pids.is_empty() {
-        return Leftover::Nobody;
-    }
-    Leftover::NotKnown(format!(
+    let others = format!(
         "process group {group} still has pid {}, which is on its way out or cannot be read",
         pids.join(", ")
-    ))
+    );
+    Leftover::made(members.running, (!pids.is_empty()).then_some(others))
 }
 
 /// Who is in a group.
@@ -1366,8 +1361,12 @@ mod port_tests {
             left_of(7, Some(members))
         };
         assert_eq!(left(&[], &[]), Leftover::Nobody);
-        assert_eq!(left(&[id], &[]), Leftover::Programs(vec![id]));
-        assert_eq!(left(&[id], &[25]), Leftover::Programs(vec![id]));
+        assert_eq!(left(&[id], &[]), Leftover::Programs(vec![id], None));
+        let both = left(&[id], &[25]);
+        assert!(
+            matches!(&both, Leftover::Programs(run, Some(why)) if *run == [id] && why.contains("pid 25,")),
+            "{both:?}"
+        );
         for (open, named) in [(&[25][..], "pid 25,"), (&[25, 26], "pid 25, 26,")] {
             let said = left(&[], open);
             assert!(
@@ -1398,7 +1397,7 @@ mod port_tests {
             group,
             unread: Leftover::Nobody,
         };
-        let named = || Leftover::Programs(vec![gone]);
+        let named = || Leftover::Programs(vec![gone], None);
         assert_eq!(ending(named()).left_after(None), named());
         // The group was ended once more, and that end saw it empty.
         assert_eq!(
@@ -1434,7 +1433,7 @@ mod port_tests {
         };
         assert_eq!(
             ending(Ending::Gone).left_after(None),
-            Leftover::Programs(vec![me])
+            Leftover::Programs(vec![me], None)
         );
         // The pid of another process: the one that was to be ended is gone.
         let other = Ending::NotOurs(StartTime::from_micros(1));
@@ -1775,7 +1774,7 @@ mod port_tests {
                 .collect::<Vec<_>>()
         };
         for asks in [false, true] {
-            let said = warnings(Leftover::Programs(vec![me]), asks);
+            let said = warnings(Leftover::Programs(vec![me], None), asks);
             assert_eq!(said.len(), 1, "{said:?}");
             assert!(
                 said[0].contains(&me.to_string()) && said[0].contains(&gone.to_string()),

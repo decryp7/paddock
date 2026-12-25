@@ -913,7 +913,7 @@ fn the_last_end_of_a_guarded_group_says_who_is_left() {
             RealOs.pinned_group(root)
         }
         fn end_pinned(&self, _: u32, keeper: ProcessId) -> crate::Leftover {
-            crate::Leftover::Programs(vec![keeper])
+            crate::Leftover::Programs(vec![keeper], None)
         }
     }
     enable_in_test_binary(ENTRY);

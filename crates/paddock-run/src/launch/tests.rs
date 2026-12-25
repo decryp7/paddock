@@ -238,8 +238,8 @@ fn a_look_after_the_last_one_writes_nothing_and_no_program_starts_twice() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A look in which a program that still runs could not be read whole is not a measurement: its memory would be too little, and the next run
-/// would ask for too little. One that has ended has nothing left to read.
+/// A look in which a program that still runs could not be read whole counts as not measured. The memory that was read was used, so it still
+/// counts for the peak: without it the next run would ask for too little. One that has ended has nothing left to read.
 #[test]
 fn a_look_with_an_unread_program_is_no_whole_measurement() {
     let listed = |_: &str| true;
@@ -266,7 +266,7 @@ fn a_look_with_an_unread_program_is_no_whole_measurement() {
     for (what, kid_row, runs, want) in [
         ("all read", two, true, (Some(2 * MIB), 0)),
         ("no memory", no_memory, true, (Some(MIB), 1)),
-        ("no bytes", no_bytes, true, (Some(MIB), 1)),
+        ("no bytes", no_bytes, true, (Some(2 * MIB), 1)),
         ("nothing", nothing, true, (Some(MIB), 1)),
         ("ended, not reaped", nothing, false, (Some(MIB), 0)),
     ] {
@@ -654,8 +654,16 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
     for (answer, line, fact) in [
         (Leftover::Nobody, None, None),
         (
-            Leftover::Programs(vec![id]),
+            Leftover::Programs(vec![id], None),
             Some(format!("({}). Look at the machine's list", id.pid())),
+            Some(Ok(1)),
+        ),
+        (
+            Leftover::Programs(vec![id], Some("no answer".into())),
+            Some(format!(
+                "({}). Of others it is not known: no answer. Look at the machine's list",
+                id.pid()
+            )),
             Some(Ok(1)),
         ),
         (
@@ -693,7 +701,7 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
         let still = programs_of(&r)
             .into_iter()
             .any(|(p, end)| p == id && end.outcome == Outcome::NotEnded);
-        assert_eq!(still, answer == Leftover::Programs(vec![id]));
+        assert_eq!(still, matches!(answer, Leftover::Programs(..)));
     }
     assert_eq!(helper.kill(), Leftover::Nobody);
 }
@@ -858,6 +866,8 @@ fn only_the_one_value_switches_the_record_on() {
 const CHILD: &str = "LAUNCH_TEST_CHILD";
 /// The file into which a deaf helper writes its process id once it no longer hears a SIGTERM.
 const DEAF: &str = "LAUNCH_TEST_DEAF";
+/// Set: a program that stays and the helper it hides end by themselves after a minute, not after [`SLEEPER`].
+const A_MINUTE: &str = "LAUNCH_TEST_A_MINUTE";
 
 /// Not a test: the program the tests below run, this binary once more.
 #[test]
@@ -882,7 +892,7 @@ fn child() {
             helper
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            let env = paddock_proc::DetachedEnv::Only(&[DEAF]);
+            let env = paddock_proc::DetachedEnv::Only(&[DEAF, A_MINUTE]);
             let mut deaf = paddock_proc::spawn_detached(&mut helper, env).unwrap();
             stay();
             deaf.wait().unwrap();
@@ -1030,6 +1040,21 @@ fn child() {
             }
             0
         }
+        // Each way of this crate to say something to the person while programs may be ended.
+        "speaks to nobody" => {
+            let state = std::env::var(DEAF).unwrap();
+            crate::warnings::hear();
+            log::warn!("no run yet");
+            crate::runner::announce(false, &Secrets::default(), "one", None, 1, "why", "next");
+            let get = |k: &str| (k == "DEVKIT_RUN_DIR").then(|| state.clone());
+            let host = crate::places::Host::none();
+            let (mut cfg, _) = crate::config::Config::from_env(&get, &host);
+            cfg.verbose = true;
+            let session = crate::boot::session(cfg, &[], "one", "run");
+            (session.say)("a line of the run");
+            session.log.info("test", "seen", &[]);
+            7
+        }
         "three" => 3,
         // Prints what the test wants and is then still, in one read that needs no processor, until the test lets it go on. The second one has
         // started a helper before, which is in no group of the step.
@@ -1075,8 +1100,10 @@ fn stay() {
     let test = ProcessId::of(test());
     // Rests between two looks: it stands for a program that does nothing.
     let gone = || test.is_none_or(|t| t.has_ended());
+    let short = std::env::var_os(A_MINUTE).is_some();
+    let life = if short { HANG_GUARD / 5 } else { SLEEPER };
     // One that outlives its test by so much was not ended by anybody: said by its exit code, never as a good end.
-    if !paddock_testkit::wait::retry_within(SLEEPER, SLEEPER / 120, gone) {
+    if !paddock_testkit::wait::retry_within(life, life / 120, gone) {
         std::process::exit(124);
     }
 }
@@ -1363,6 +1390,106 @@ fn stopped_with_a_hidden_helper(unread: bool) {
     kill_tree(helper);
     assert!(gone.is_ok(), "the helper still runs");
     assert_eq!(ended.by, By::Stop(15));
+}
+
+/// Runs a step whose helper hid itself and does not hear a stop, stops it, and then calls `turn` with the helper each time the launcher asks
+/// for a stop. What the launcher said is the answer. Nobody of it is left.
+#[cfg(unix)]
+fn stopped_and_watched(turn: &mut dyn FnMut(ProcessId)) -> (Ended, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut command = me("hides a deaf one");
+    command.env(DEAF, &file).env(A_MINUTE, "");
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(command, "cc", title("build"), Work::Test)
+    };
+    let mut helper = None;
+    let mut stop = || {
+        if let Some(helper) = helper {
+            turn(helper);
+            return None;
+        }
+        let said = look_pid_file(&file).ok();
+        helper = said.map(|r| r.expect_running("the helper"));
+        helper.map(|_| 15)
+    };
+    let ended = run(step, None, &mut stop);
+    kill_tree(helper.expect("it was started"));
+    UNREAD.take();
+    let Ok(ended) = ended else {
+        panic!("it did not run")
+    };
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    (ended, said)
+}
+
+/// One look below a stopped command that failed can have missed somebody whom no later look finds, so it is said although the next one works.
+#[cfg(unix)]
+#[test]
+fn a_look_below_that_failed_once_is_said_at_the_end() {
+    for blind in [false, true] {
+        LOOKS.take();
+        BLIND.set(blind);
+        let (_, said) = stopped_and_watched(&mut |helper| {
+            if LOOKS.with_borrow(Vec::len) >= 3 {
+                kill_tree(helper);
+            }
+        });
+        assert!(!BLIND.get(), "the look was taken");
+        assert_eq!(said.contains(BELOW_UNREAD), blind, "{said}");
+    }
+}
+
+/// Whether a helper that cannot be looked at has ended is not known, so the end of the command is not the end of the wait for it.
+#[cfg(unix)]
+#[test]
+fn the_wait_after_a_stop_goes_on_for_a_helper_that_cannot_be_looked_at() {
+    LOOKS.take();
+    let mut turns = 0;
+    let (ended, _) = stopped_and_watched(&mut |helper| {
+        UNREAD.with_borrow_mut(|ids| {
+            if turns == 0 {
+                ids.push(helper);
+            }
+        });
+        // The command has ended: the launcher took a look because of that.
+        if LOOKS.with_borrow(|looks| looks.iter().any(|(_, ended)| *ended)) {
+            turns += 1;
+        }
+        if turns == 3 {
+            kill_tree(helper);
+            paddock_testkit::wait::wait_until("the helper has ended", || helper.has_ended());
+            UNREAD.take();
+        }
+    });
+    assert!(turns >= 3, "it asked {turns} times after the command's end");
+    assert_eq!(ended.by, By::Stop(15));
+}
+
+/// A stop was passed on, and then the launcher's own code failed: a command that doesn't hear the stop is still ended when its time is over.
+#[cfg(unix)]
+#[test]
+fn a_fault_after_a_stop_does_not_keep_a_deaf_command_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("deaf");
+    let mut command = me("deaf");
+    command.env(DEAF, &file).env(A_MINUTE, "");
+    let step = Step::new(command, "cc", title("build"), Work::Test);
+    let mut told = false;
+    let mut stop = || {
+        assert!(!told, "the test's own fault");
+        told = file.exists();
+        told.then_some(15)
+    };
+    let Ok(ended) = run(step, None, &mut stop) else {
+        panic!("it did not run")
+    };
+    assert_eq!(ended.by, By::Stop(15));
+    // One that nobody ends gives up by itself after a minute, with a code of its own.
+    let status = ended.status.unwrap();
+    assert_eq!(status.code(), None, "{status}");
 }
 
 /// A step that ended well leaves its helpers alone. One that cannot be looked at is said to be unknown, and never left out.
@@ -2262,6 +2389,8 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
         if code.is_some() {
             assert_eq!(ended.status.and_then(|s| s.code()), code, "{disk}");
         }
+        // The thread that still waits there ends.
+        local::faults::answer(dir.path());
         let said = std::fs::read_to_string(&log).unwrap();
         let why = if disk == local::faults::STALLS {
             "its first lines were not written within 10 s"
@@ -2271,8 +2400,74 @@ fn a_record_that_panics_or_stalls_once_the_command_runs_costs_it_nothing() {
         let why = format!("the record of this step is not whole: {why}");
         assert!(said.contains(&why), "{disk}: {said}");
     }
-    // The thread that still waits there ends.
-    local::faults::ANSWER.store(true, Ordering::SeqCst);
+}
+
+/// A step that ended well names who goes on, and beside them that it is not known of others.
+#[test]
+fn a_good_step_says_who_goes_on_and_that_it_is_not_known_of_others() {
+    let mut sleeps = me("sleep");
+    sleeps.env(A_MINUTE, "");
+    let mut helper = Supervised::spawn(sleeps).unwrap();
+    let id = helper.process().unwrap();
+    BEHIND.set(Some(Leftover::Programs(vec![id], Some("no answer".into()))));
+    let target = Arc::new(Errors::default());
+    let (ended, _) = launched_to(target.clone(), "nothing", None, false);
+    let lives = !id.has_ended();
+    assert_eq!(helper.kill(), Leftover::Nobody);
+    assert!(ended.status.unwrap().success() && lives);
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let goes_on = said.contains("the step left 1 that goes on");
+    let named = said.contains(&format!("({})", id.pid()));
+    assert!(goes_on && named, "{said}");
+    assert!(said.contains("is not known: no answer"), "{said}");
+}
+
+/// The step's own file of what else was busy is not worth a step, but a line that is missing there is said.
+#[test]
+fn a_line_that_is_not_in_the_steps_own_file_is_said() {
+    for (folder, said_so) in [("log", 0), (local::faults::FULL, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Arc::new(Errors::default());
+        let step = Step {
+            target: target.clone(),
+            ..Step::new(me("three"), "cc", title("build"), Work::Test)
+        };
+        let record = Record {
+            folder: dir.path().join(folder),
+            trace: Id::new("one").unwrap(),
+            parent: None,
+            job: None,
+            sample: HANG_GUARD,
+            judge: None,
+            listed: Arc::new(|_| true),
+            key: None,
+            local: Some(LocalCommand {
+                shown: "cc".into(),
+                repeat: crate::safe::Repeat::Masked,
+            }),
+            about: About::default(),
+            made: None,
+        };
+        let Ok(ended) = run(step, Some(record), &mut || None) else {
+            panic!("{folder}: it did not run")
+        };
+        assert_eq!(ended.status.and_then(|s| s.code()), Some(3));
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        let what = "a line is not in this step's own file of what else was busy: ";
+        assert_eq!(said.matches(what).count(), said_so, "{folder}: {said}");
+    }
+}
+
+/// A person can close the reader of our lines (`run … 2>&1 | head`). Nobody is left to tell, and the step must still be seen to.
+#[test]
+fn a_line_that_nobody_reads_does_not_end_the_launcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut speaks = me("speaks to nobody");
+    speaks.env(DEAF, dir.path()).stderr(writer);
+    let ended = speaks.spawn().unwrap().wait().unwrap();
+    assert_eq!(ended.code(), Some(7), "101 is a panic");
 }
 
 /// Each look below a stopped command reads every process of the machine: seldom, and once more when the command has ended.

@@ -395,8 +395,13 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
     let mut silent = matches!(watched, Some(Err(RecvTimeoutError::Timeout)));
     let watched = watched.and_then(Result::ok);
     let peak = watched.as_ref().and_then(|w| w.peak);
-    let (mut left, group) = match child.left_behind() {
-        Leftover::Programs(ids) => (ids, Leftover::Nobody),
+    let behind = child.left_behind();
+    #[cfg(test)]
+    let behind = BEHIND.take().unwrap_or(behind);
+    let (mut left, group) = match behind {
+        Leftover::Programs(ids, others) => {
+            (ids, others.map_or(Leftover::Nobody, Leftover::NotKnown))
+        }
         other => (Vec::new(), other),
     };
     let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
@@ -542,12 +547,16 @@ fn told_of(leftover: &Leftover) -> Option<String> {
     const NEXT: &str = "Look at the machine's list of programs before you start the step again";
     match leftover {
         Leftover::Nobody => None,
-        Leftover::Programs(ids) => {
+        Leftover::Programs(ids, others) => {
             let names: Vec<String> = ids.iter().map(|id| named(*id)).collect();
+            let others = others
+                .as_ref()
+                .map(|why| format!(" Of others it is not known: {why}."));
             Some(format!(
-                "{} of the step's programs did not end and may still use its files: {}. {NEXT}",
+                "{} of the step's programs did not end and may still use its files: {}.{} {NEXT}",
                 ids.len(),
-                names.join(", ")
+                names.join(", "),
+                others.unwrap_or_default()
             ))
         }
         Leftover::NotKnown(why) => Some(format!(
@@ -560,7 +569,8 @@ fn told_of(leftover: &Leftover) -> Option<String> {
 fn recorded_of(leftover: Leftover) -> (Option<Fact>, Vec<ProcessId>) {
     match leftover {
         Leftover::Nobody => (None, Vec::new()),
-        Leftover::Programs(ids) => {
+        // At least so many: the record has no word for those of whom it is not known.
+        Leftover::Programs(ids, _) => {
             let count = u64::try_from(ids.len()).unwrap_or(u64::MAX);
             (Some(Fact::Leftover(Ok(count))), ids)
         }
@@ -596,8 +606,12 @@ fn named(id: ProcessId) -> String {
 thread_local! {
     /// What the next [`end_all`] on this thread says: no test can make a program that the system does not end.
     static LEFTOVER: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
+    /// Who is still there when the command of the next step on this thread has ended: no test can make a member of its group unreadable.
+    static BEHIND: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Programs that the launcher on this thread cannot look at.
     static UNREAD: std::cell::RefCell<Vec<ProcessId>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether the next look below the command of the launcher on this thread finds the list of processes unreadable.
+    static BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the system says nothing of the command to the launcher on this thread.
     static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each look below a stopped command that the step on this thread took: when, and whether the command had ended.
@@ -729,7 +743,7 @@ struct Turn<'a, 'b> {
     by: By,
     /// When the step's programs are ended after a stop.
     kill_at: Option<Instant>,
-    /// The programs below the command when it was stopped, and whether the last look for them failed.
+    /// The programs below the command when it was stopped, and whether a look for them failed.
     below: Vec<ProcessId>,
     below_unread: bool,
     /// Why the system did not say whether the command had ended, the first time.
@@ -920,12 +934,16 @@ impl Turn<'_, '_> {
     fn look_below(&mut self) {
         let mut above: Vec<ProcessId> = self.child.process().into_iter().collect();
         above.extend(self.below.iter().filter(|id| may_run(**id)));
-        self.take_below(paddock_proc::descendants_of_all(&above));
+        let found = paddock_proc::descendants_of_all(&above);
+        #[cfg(test)]
+        let found = found.filter(|_| !BLIND.take());
+        self.take_below(found);
     }
 
     /// Takes in who was found below the command; `None`: they could not be read.
     fn take_below(&mut self, found: Option<Vec<ProcessId>>) {
-        self.below_unread = found.is_none();
+        // Whom a failed look missed, no later one has to find.
+        self.below_unread |= found.is_none();
         for id in found.unwrap_or_default() {
             if !self.below.contains(&id) {
                 self.below.push(id);

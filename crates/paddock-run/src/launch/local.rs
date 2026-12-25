@@ -72,6 +72,8 @@ impl Local {
             at: Instant::now(),
             fault: None,
         };
+        #[cfg(test)]
+        faults::fill(&mut local.file, path);
         local.line(at, command_line(command, folder));
         local.before = local.table();
         Ok(local)
@@ -272,21 +274,35 @@ pub fn read_local(text: &str) -> LocalFacts {
 /// A disk that a test makes: files below a folder of one of these names.
 #[cfg(test)]
 pub(crate) mod faults {
-    use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::fs::File;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
 
     /// What is done there panics.
     pub const PANICS: &str = "a-folder-that-panics";
-    /// Nothing there answers until [`ANSWER`].
+    /// Nothing below such a folder answers until [`answer`].
     pub const STALLS: &str = "a-folder-that-stalls";
-    pub static ANSWER: AtomicBool = AtomicBool::new(false);
+    /// A new file there takes no line.
+    pub const FULL: &str = "a-folder-that-is-full";
+    static ANSWERS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// From now on what lies below `folder` answers: another test's folder doesn't.
+    pub fn answer(folder: &Path) {
+        ANSWERS.lock().unwrap().push(folder.into());
+    }
+
+    pub fn fill(file: &mut File, path: &Path) {
+        if path.iter().any(|part| part == FULL) {
+            *file = File::open(path).unwrap();
+        }
+    }
 
     pub fn at(path: &Path) {
         let below = |name: &str| path.iter().any(|part| part == name);
         assert!(!below(PANICS), "the test's own panic");
         if below(STALLS) {
             paddock_testkit::wait::wait_until("the test lets the folder answer", || {
-                ANSWER.load(Ordering::SeqCst)
+                ANSWERS.lock().unwrap().iter().any(|a| path.starts_with(a))
             });
         }
     }

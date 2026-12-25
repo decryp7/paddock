@@ -565,7 +565,7 @@ impl Supervised {
     pub fn left_behind(&self) -> Leftover {
         #[cfg(windows)]
         let found = match self.job.as_deref().map(crate::job::Job::programs) {
-            Some(Some(ids)) => Leftover::Programs(ids),
+            Some(Some(ids)) => Leftover::Programs(ids, None),
             Some(None) => Leftover::NotKnown("the system does not say who is in the job".into()),
             None => Leftover::NotKnown("it has no job that could be asked".into()),
         };
@@ -574,17 +574,7 @@ impl Supervised {
             || Leftover::NotKnown("the start time of its process could not be read".into()),
             group_members,
         );
-        match found {
-            Leftover::Programs(mut ids) => {
-                ids.retain(|id| Some(*id) != self.process);
-                if ids.is_empty() {
-                    Leftover::Nobody
-                } else {
-                    Leftover::Programs(ids)
-                }
-            }
-            other => other,
-        }
+        found.without(self.process)
     }
 
     /// Lets the rest of a child's tree run on: for a child that ended well and left a helper for later on purpose. Waits for the child,
@@ -845,7 +835,7 @@ mod tests {
         paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(
             s.left_behind(),
-            Leftover::Programs(vec![grand]),
+            Leftover::Programs(vec![grand], None),
             "the helper, and neither the child nor the group's keeper"
         );
         s.let_go();
@@ -1172,7 +1162,7 @@ mod tests {
                 None
             }
             fn end_group(&self, _: ProcessId) -> Leftover {
-                Leftover::Programs(vec![self.0])
+                Leftover::Programs(vec![self.0], None)
             }
             fn kill_pid(&self, _: u32) -> bool {
                 true
@@ -1188,7 +1178,11 @@ mod tests {
             crate::testchild::log_lines();
             let left = s.kill_on(&Leaves(me));
             let said = crate::testchild::log_lines();
-            assert_eq!(left, Leftover::Programs(vec![me]), "reaped: {reaped}");
+            // Its list of processes is empty, so of others it is not known.
+            assert!(
+                matches!(&left, Leftover::Programs(run, Some(_)) if *run == [me]),
+                "reaped: {reaped}, {left:?}"
+            );
             assert!(!said.iter().any(|l| l.contains("still run")), "{said:?}");
             // The control: the same look sees the line of a caller that tells it.
             left.logged("it");
@@ -1222,7 +1216,7 @@ mod tests {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Tree), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
         let grand = ProcessId::of(pid_line(&mut r)).unwrap();
-        assert_eq!(s.kill_on(&Deaf), Leftover::Programs(vec![grand]));
+        assert_eq!(s.kill_on(&Deaf), Leftover::Programs(vec![grand], None));
         // Positive control: once it is ended, nobody is left.
         assert_eq!(crate::kill_tree(grand).left(), Leftover::Nobody);
         assert_eq!(s.kill(), Leftover::Nobody);

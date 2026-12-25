@@ -86,7 +86,7 @@ impl log::Log for Warnings {
         }
         match run {
             Some((_, line, say)) => say(line.as_str()),
-            None => eprintln!("warning: {line}"),
+            None => crate::boot::to_errors(&format!("warning: {line}")),
         }
     }
 

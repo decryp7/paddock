@@ -10,13 +10,31 @@ use crate::{Presence, ProcessId};
 pub enum Leftover {
     /// Nobody: it is over.
     Nobody,
-    /// These programs, at least.
-    Programs(Vec<ProcessId>),
+    /// These programs, at least, and why it is not known of others, if there are such.
+    Programs(Vec<ProcessId>, Option<String>),
     /// It could not be found out, and why.
     NotKnown(String),
 }
 
 impl Leftover {
+    /// These run (`ids`), and of others it is not known (`others`).
+    pub(crate) fn made(ids: Vec<ProcessId>, others: Option<String>) -> Leftover {
+        match others {
+            others if !ids.is_empty() => Leftover::Programs(ids, others),
+            Some(why) => Leftover::NotKnown(why),
+            None => Leftover::Nobody,
+        }
+    }
+
+    /// The two parts of [`Leftover::made`].
+    fn parts(self) -> (Vec<ProcessId>, Option<String>) {
+        match self {
+            Leftover::Nobody => (Vec::new(), None),
+            Leftover::Programs(ids, others) => (ids, others),
+            Leftover::NotKnown(why) => (Vec::new(), Some(why)),
+        }
+    }
+
     /// Those of `ids` that still run. An ended program stays for a moment, so each look waits a little longer than the one before.
     /// One that cannot be looked at is not known, and named.
     pub fn of(ids: &[ProcessId]) -> Leftover {
@@ -43,38 +61,45 @@ impl Leftover {
             std::thread::sleep(pause_of(look));
         }
         let of = |how| still.iter().filter(move |s| s.1 == how).map(|s| s.0);
-        let running: Vec<ProcessId> = of(Presence::Running).collect();
-        if !running.is_empty() {
-            return Leftover::Programs(running);
-        }
         let ids: Vec<String> = of(Presence::Unknown).map(|id| id.to_string()).collect();
-        Leftover::NotKnown(format!("{} could not be looked at", ids.join(", ")))
+        let others = format!("{} could not be looked at", ids.join(", "));
+        Leftover::made(
+            of(Presence::Running).collect(),
+            (!ids.is_empty()).then_some(others),
+        )
     }
 
-    /// Both together: a program that is named weighs more than "not known", and that more than "nobody".
+    /// The answer about all but `one`.
+    pub(crate) fn without(self, one: Option<ProcessId>) -> Leftover {
+        let (mut ids, others) = self.parts();
+        ids.retain(|id| Some(*id) != one);
+        Leftover::made(ids, others)
+    }
+
+    /// Both together: nobody who is named in one of them is left out, and no reason why something is not known.
     pub fn and(self, other: Leftover) -> Leftover {
-        match (self, other) {
-            (Leftover::Programs(mut a), Leftover::Programs(b)) => {
-                a.extend(b);
-                a.sort_unstable();
-                a.dedup();
-                Leftover::Programs(a)
-            }
-            (some @ Leftover::Programs(_), _) | (_, some @ Leftover::Programs(_)) => some,
-            (why @ Leftover::NotKnown(_), _) | (_, why @ Leftover::NotKnown(_)) => why,
-            (Leftover::Nobody, Leftover::Nobody) => Leftover::Nobody,
-        }
+        let ((mut ids, one), (more, two)) = (self.parts(), other.parts());
+        ids.extend(more);
+        ids.sort_unstable();
+        ids.dedup();
+        let others = match (one, two) {
+            (Some(one), Some(two)) if one != two => Some(format!("{one}; {two}")),
+            (one, two) => one.or(two),
+        };
+        Leftover::made(ids, others)
     }
 
     /// Writes a warning when it is not over, or not known to be: for a caller with nobody to tell. `what` is what was ended.
     pub fn logged(self, what: &str) {
         match self {
             Leftover::Nobody => {}
-            Leftover::Programs(ids) => {
+            Leftover::Programs(ids, others) => {
                 let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                let others = others.map(|why| format!("; of others it is not known: {why}"));
                 log::warn!(
-                    "{what} was ended, and these of its programs still run: {}",
-                    ids.join(", ")
+                    "{what} was ended, and these of its programs still run: {}{}",
+                    ids.join(", "),
+                    others.unwrap_or_default()
                 );
             }
             Leftover::NotKnown(why) => {
@@ -92,20 +117,47 @@ mod tests {
     use crate::testchild::{Mode, child};
 
     #[test]
-    fn what_is_named_weighs_more_than_what_is_not_known_and_that_more_than_nobody() {
+    fn two_answers_together_leave_out_nobody_and_no_reason() {
         let id = |n| ProcessId::new(n, crate::StartTime::from_micros(1));
-        let some = |ids: &[u32]| Leftover::Programs(ids.iter().map(|n| id(*n)).collect());
+        let some = |ids: &[u32]| Leftover::Programs(ids.iter().map(|n| id(*n)).collect(), None);
         let unknown = || Leftover::NotKnown("why".into());
+        let beside = |ids: &[u32]| {
+            Leftover::Programs(ids.iter().map(|n| id(*n)).collect(), Some("why".into()))
+        };
         for (a, b, both) in [
             (Leftover::Nobody, Leftover::Nobody, Leftover::Nobody),
             (Leftover::Nobody, unknown(), unknown()),
-            (unknown(), some(&[2]), some(&[2])),
+            (unknown(), unknown(), unknown()),
+            (unknown(), some(&[2]), beside(&[2])),
+            (beside(&[2]), some(&[1]), beside(&[1, 2])),
             (Leftover::Nobody, some(&[2]), some(&[2])),
             (some(&[2, 3]), some(&[1, 2]), some(&[1, 2, 3])),
         ] {
             assert_eq!(a.clone().and(b.clone()), both, "{a:?} and {b:?}");
             assert_eq!(b.clone().and(a.clone()), both, "{b:?} and {a:?}");
         }
+        let two = unknown().and(Leftover::NotKnown("too".into()));
+        assert_eq!(two, Leftover::NotKnown("why; too".into()));
+    }
+
+    /// Whoever leaves one out, or writes the warning, keeps why it is not known of others.
+    #[test]
+    fn what_is_not_known_of_others_is_neither_dropped_nor_kept_from_the_warning() {
+        let [one, two] = [1, 2].map(|n| ProcessId::new(n, crate::StartTime::from_micros(1)));
+        let left = |ids: &[ProcessId]| Leftover::Programs(ids.into(), Some("no answer".into()));
+        assert_eq!(left(&[one, two]).without(Some(one)), left(&[two]));
+        assert_eq!(left(&[two]).without(None), left(&[two]));
+        let unknown = Leftover::NotKnown("no answer".into());
+        assert_eq!(left(&[one]).without(Some(one)), unknown);
+        let alone = Leftover::Programs(vec![one], None);
+        assert_eq!(alone.without(Some(one)), Leftover::Nobody);
+        crate::testchild::log_lines();
+        left(&[two]).logged("the step");
+        let said = crate::testchild::log_lines().join("\n");
+        assert!(
+            said.contains("pid 2") && said.contains("no answer"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -122,9 +174,10 @@ mod tests {
             matches!(&unread, Leftover::NotKnown(why) if named(why)),
             "{unread:?}"
         );
-        assert_eq!(
-            seen([Running, Unknown, Gone]),
-            Leftover::Programs(vec![ids[0]])
+        let both = seen([Running, Unknown, Gone]);
+        assert!(
+            matches!(&both, Leftover::Programs(run, Some(why)) if *run == [ids[0]] && named(why)),
+            "{both:?}"
         );
     }
 
@@ -134,7 +187,7 @@ mod tests {
         let mut ended = crate::Supervised::spawn(child(Mode::Sleep)).unwrap();
         let ids = [runs.process().unwrap(), ended.process().unwrap()];
         assert_eq!(ended.kill(), Leftover::Nobody);
-        assert_eq!(Leftover::of(&ids), Leftover::Programs(vec![ids[0]]));
+        assert_eq!(Leftover::of(&ids), Leftover::Programs(vec![ids[0]], None));
         assert_eq!(runs.kill(), Leftover::Nobody);
         assert_eq!(Leftover::of(&ids), Leftover::Nobody);
     }

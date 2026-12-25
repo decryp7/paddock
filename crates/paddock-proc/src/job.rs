@@ -235,7 +235,7 @@ impl Job {
             std::thread::sleep(crate::tree::pause_of(look));
         }
         match self.members() {
-            Some(ids) if !ids.is_empty() => crate::Leftover::Programs(ids),
+            Some(ids) if !ids.is_empty() => crate::Leftover::Programs(ids, None),
             _ => crate::Leftover::NotKnown(
                 "the system does not say which programs are left in the job".into(),
             ),
