@@ -19,8 +19,8 @@ use super::check::{Failed, Ground, Kept};
 use crate::ci_host::prune::{incremental_folders, sizes};
 use crate::disk::record::{self, Kind};
 use crate::disk::state::{self, Context, State};
-use crate::safe_remove::away::{Going, beside_locks};
-use crate::safe_remove::leftover::Stays;
+use crate::safe_remove::away::{Going, Gone, beside_locks};
+use crate::safe_remove::leftover::{Stays, bytes_in};
 use crate::safe_remove::remove_under;
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
@@ -193,19 +193,22 @@ impl Ground for RealGround<'_> {
         let going = Going {
             path: &k.path,
             root: &k.root,
+            bytes: bytes_in(&k.path),
             parts,
             locks: idle.locks,
             free: &|paths| judge(k, paths, self.now, &crate::worktree::procs::process_folders),
             step: &|_| {},
         };
-        going.remove().map(|g| g.freed).map_err(|stays| match stays {
-            Stays::Partly { freed, why, .. } => Failed {
-                freed: freed.unwrap_or(0),
-                why,
-            },
-            Stays::Kept(why) | Stays::NotOurs(why) => why.into(),
-            Stays::Young | Stays::Empty => "it changed while it was looked at".to_string().into(),
-        })
+        match going.remove() {
+            Ok(Gone { freed: Some(bytes), .. }) => Ok(bytes),
+            Ok(Gone { freed: None, .. }) => Err("it went, but how much that was is not known".to_string().into()),
+            Err(Stays::Partly {
+                freed: Some(freed), why, ..
+            }) => Err(Failed { freed, why }),
+            Err(Stays::Partly { freed: None, why, .. }) => Err(format!("{why}. How much went is not known").into()),
+            Err(Stays::Kept(why) | Stays::NotOurs(why)) => Err(why.into()),
+            Err(Stays::Young | Stays::Empty) => Err("it changed while it was looked at".to_string().into()),
+        }
     }
 }
 
@@ -261,7 +264,9 @@ impl CargoLocks {
 
     /// A cargo lock file in `ws` that was not there when these were taken: a build has started in a new profile.
     pub fn new_in(&self, ws: &Path) -> Result<Option<PathBuf>, String> {
-        if self.files.is_empty() {
+        // A folder that was moved away whole is not there, unless somebody has made a new one.
+        let gone = ws.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if self.files.is_empty() || gone {
             return Ok(None);
         }
         let now = lock_files(ws).map_err(|p| format!("{} cannot be read, so whether a build has started is not known", p.display()))?;

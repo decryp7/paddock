@@ -87,6 +87,8 @@ struct Tally<'a> {
     unrecorded: Vec<String>,
     /// The bytes that went of folders that did not go whole.
     partly: u64,
+    /// Folders of which it is not known how much went.
+    unknown: usize,
     looked: usize,
     young: usize,
     empty: usize,
@@ -112,7 +114,7 @@ impl Tally<'_> {
     }
 
     /// One folder. The bytes that went (or would).
-    fn one(&mut self, what: What<'_>, kind: &str, path: &Path, recorded: bool) -> u64 {
+    fn one(&mut self, what: What<'_>, kind: &str, path: &Path, recorded: bool) -> Option<u64> {
         self.looked += 1;
         let look = Look {
             now: now_secs(),
@@ -122,19 +124,23 @@ impl Tally<'_> {
         let done = if self.apply {
             leftover::remove(what, path, self.roots, &look)
         } else {
-            leftover::check(what, path, self.roots, &look).map(|freed| Gone { freed, left: Some(0) })
+            leftover::check(what, path, self.roots, &look).map(|b| Gone {
+                freed: Some(b),
+                left: Some(0),
+            })
         };
         match done {
             Ok(Gone { freed, left }) => {
                 let verb = if self.apply { "removed" } else { "would remove" };
-                let mut line = format!("{verb} {} ({}, {kind})", path.display(), gib(freed));
+                let mut line = format!("{verb} {} ({}, {kind})", path.display(), size(freed));
                 if left != Some(0) {
-                    line.push_str(&format!("; {} stays: cargo's locks and marks, and what a build wrote since", size(left)));
+                    line.push_str(&format!("; {} is in the folder now (cargo's lock files and marks stay, and so does what was written meanwhile)", size(left)));
                 }
                 if self.apply {
                     (self.note)(&format!("disk clean: {line}"));
                 }
                 self.text.push_str(&format!("{line}\n"));
+                self.unknown += usize::from(freed.is_none());
                 self.removed
                     .push(json!({"path": path.display().to_string(), "bytes": freed, "left": left, "kind": kind, "dry_run": !self.apply}));
                 return freed;
@@ -152,11 +158,13 @@ impl Tally<'_> {
                 (self.note)(&format!("::warning::disk clean: {line}"));
                 self.text.push_str(&format!("keep {line}\n"));
                 self.partly += freed.unwrap_or(0);
+                self.unknown += usize::from(freed.is_none());
                 self.kept
                     .push(json!({"path": path.display().to_string(), "reason": why, "freed": freed, "left": left}));
+                return freed;
             }
         }
-        0
+        Some(0)
     }
 
     /// The build output of a worktree nobody has used for 7 days; the worktree itself is only listed.
@@ -170,15 +178,15 @@ impl Tally<'_> {
             }
             Err(why) => return self.keep(path, &why),
         };
-        let mut freed = 0;
+        let mut bytes = Some(bytes);
         for output in build_outputs(path) {
-            freed += self.one(What::InWorktree(path), "build output in a worktree", &output, true);
+            let freed = self.one(What::InWorktree(path), "build output in a worktree", &output, true);
+            bytes = bytes.zip(freed).map(|(b, f)| b.saturating_sub(f));
         }
-        let bytes = bytes.saturating_sub(freed);
         self.text.push_str(&format!(
             "old worktree {} ({} without its build output)\n",
             path.display(),
-            gib(bytes)
+            size(bytes)
         ));
         self.old_worktrees.push(json!({"path": path.display().to_string(), "bytes": bytes}));
     }
@@ -202,6 +210,10 @@ impl Tally<'_> {
             self.empty,
             self.kept.len()
         ));
+        if self.unknown > 0 {
+            self.text
+                .push_str(&format!("The size of {} of them is not known and not in the sums\n", self.unknown));
+        }
         if !self.unrecorded.is_empty() {
             self.text.push_str(&format!(
                 "{} folder(s) without an owner record are no build output and stay, whatever their age: {}\n",
@@ -275,6 +287,7 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         old_worktrees: Vec::new(),
         unrecorded: Vec::new(),
         partly: 0,
+        unknown: 0,
         looked: 0,
         young: 0,
         empty: 0,
@@ -310,11 +323,18 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         ..
     } = t;
     if a.apply {
-        let (index, _) = Index::open_or_recover(&index_path, now_secs());
+        let (index, mut wrong) = Index::open_or_recover(&index_path, now_secs());
         if let Some(mut i) = index {
-            let _ = scan(&s, Sizes::Skip, Some(&mut i), &mut |_| {});
+            wrong.extend(scan(&s, Sizes::Skip, Some(&mut i), &mut |_| {}).notes);
             // A finished clean, manual or scheduled, moves the next scheduled one a day away (self_clean).
-            let _ = i.set_meta(self_clean::KEY_DONE, now_secs());
+            let done = i.set_meta(self_clean::KEY_DONE, now_secs());
+            wrong.extend(
+                done.err()
+                    .map(|e| format!("that it has finished could not be written, so the next one starts too early: {e}")),
+            );
+        }
+        for why in wrong {
+            note(&format!("::warning::disk clean: {why}"));
         }
     }
     // The temp folder's declared leftovers go with the same command (ER-51, one clean-up): only the folder the environment names, never
@@ -423,7 +443,16 @@ mod tests {
         let mut logged = Vec::new();
         let r = run(&a, &|_| None, &mut |l| logged.push(l.to_string())).unwrap();
         assert_eq!(there(&a), ["old-build", "new-build", "somebodys"]);
-        assert_eq!(r.data["bytes"], dry.data["bytes"]);
+        let left = |r: &Report| {
+            r.data["removed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["left"].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        assert!(left(&r) > 0 && left(&dry) == 0);
+        assert_eq!(r.data["bytes"].as_u64().unwrap() + left(&r), dry.data["bytes"].as_u64().unwrap());
         assert!(
             logged.iter().any(|l| l.contains("removed") && l.contains("old-build")),
             "{logged:?}"

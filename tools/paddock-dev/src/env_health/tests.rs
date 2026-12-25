@@ -701,6 +701,9 @@ mod real {
     #[test]
     fn a_removal_that_fails_half_way_reports_what_it_removed() {
         use std::os::unix::fs::PermissionsExt;
+        if paddock_proc::effective_uid() == 0 {
+            paddock_testkit::not_measured!("root may write into every folder");
+        }
         let tmp = tempfile::tempdir().unwrap();
         let dt = tmp.path().join("dev-targets");
         let dir = build_folder(&dt, "old-crates", 10 * IN_USE_SECS);
@@ -715,7 +718,7 @@ mod real {
         let r = g.remove_incremental(&k);
         std::fs::set_permissions(dir.join("release"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let Err(Failed { freed, why }) = r else {
-            return; // running as a user that ignores permissions: the failure cannot be made here
+            panic!("a cache that cannot be removed is said")
         };
         assert!(freed >= 4096, "the first folder went and is reported: {freed}");
         assert!(!why.is_empty());
@@ -733,12 +736,12 @@ mod real {
         let held = super::super::folders::hold_locks(&dir);
         std::fs::set_permissions(dir.join("debug"), std::fs::Permissions::from_mode(0o755)).unwrap();
         if readable {
-            return; // running as a user that ignores permissions: the unreadable folder cannot be made here
+            paddock_testkit::not_measured!("this user may read every folder");
         }
         let Err(p) = held else {
             panic!("a folder that cannot be read is not proved free")
         };
-        assert!(p.ends_with("debug"), "the unreadable folder is named: {p:?}");
+        assert!(p.contains("debug cannot be read") && p.contains("not known"), "{p}");
     }
 
     #[test]

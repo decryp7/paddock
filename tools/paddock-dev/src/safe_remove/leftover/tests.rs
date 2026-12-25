@@ -238,7 +238,8 @@ fn an_old_folder_of_each_kind_goes_and_its_neighbours_stay() {
         let would = check(what, &w.at(kind), roots, &look(8)).unwrap();
         assert!(w.at(kind).exists(), "{kind}: a check deletes nothing");
         let gone = w.remove(kind).unwrap();
-        assert!(would > 0 && gone.freed > 0 && w.went(kind), "{kind}: {gone:?}");
+        assert!(gone.freed > Some(0) && w.went(kind), "{kind}: {gone:?}");
+        assert_eq!(gone.freed.unwrap() + gone.left.unwrap(), would, "{kind}");
         assert_eq!(gone.left, bytes_in(&w.at(kind)), "{kind}");
         // There is nothing left to do, and a clean of the next day says so.
         if w.at(kind).exists() {
@@ -364,7 +365,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
                 }
             },
             &[TARGET, ORPHAN, RECORDED],
-            "cannot be made",
+            "whether a build runs is not known",
         ),
         (
             "a locked worktree",
@@ -682,7 +683,7 @@ fn every_profile_folder_has_its_locks_held_while_the_parts_move() {
     ] {
         let w = world("w");
         let folder = w.at(ORPHAN);
-        put(&folder.join("x86_64-pc-windows-msvc/release/build/a/x"), "x");
+        put(&folder.join("x86_64-pc-windows-msvc/release/.fingerprint/a/x"), "x");
         for lock in missing {
             std::fs::remove_file(folder.join("debug").join(lock)).unwrap();
         }
@@ -896,7 +897,7 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
             let folder = w.at(ORPHAN);
             let profile = target.map_or(folder.join("debug"), |t| folder.join(t).join("debug"));
             if target.is_some() {
-                put(&profile.join("build/a/x"), "x");
+                put(&profile.join(".fingerprint/a/x"), "x");
             }
             for lock in &LOCK_FILES[missing.clone()] {
                 std::fs::remove_file(profile.join(lock)).unwrap();
@@ -914,7 +915,7 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
                 });
                 waiting.set(Some(first));
             });
-            let mut first = waiting.take().unwrap();
+            let mut first = waiting.take().unwrap_or_else(|| panic!("{case}: {done:?}"));
             first.until(&["Compiling"]);
             while package.log().is_empty() {
                 std::thread::yield_now();
@@ -930,7 +931,7 @@ fn build_that_starts_while_its_folder_goes_waits_and_so_does_the_next_one() {
             assert!(done.is_ok(), "{case}: {done:?}");
             assert_eq!(profile.join(PROGRAM).is_file(), command == "build", "{case}");
             w.age();
-            assert!(w.remove(ORPHAN).is_ok_and(|g| g.freed > 0) && w.went(ORPHAN), "{case}");
+            assert!(w.remove(ORPHAN).is_ok_and(|g| g.freed > Some(0)) && w.went(ORPHAN), "{case}");
         }
     }
 }

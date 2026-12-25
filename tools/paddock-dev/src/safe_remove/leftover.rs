@@ -108,6 +108,7 @@ pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -
     let going = Going {
         path: &r.path,
         root: &r.root,
+        bytes: Some(r.bytes),
         parts: r.parts,
         locks: r.builds,
         free: &|paths| in_use(paths, r.worktree.as_deref(), look),

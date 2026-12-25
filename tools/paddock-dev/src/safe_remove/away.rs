@@ -24,8 +24,8 @@ const DEPTH: usize = 4;
 /// What a removal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gone {
-    /// The bytes that went.
-    pub freed: u64,
+    /// The bytes that went; `None`: not known.
+    pub freed: Option<u64>,
     /// The bytes still in the folder; `None`: not known.
     pub left: Option<u64>,
 }
@@ -36,6 +36,8 @@ pub struct Going<'a> {
     pub path: &'a Path,
     /// The allowed root it lies under; `tt` is directly below it.
     pub root: &'a Path,
+    /// The bytes in it now; `None`: not known.
+    pub bytes: Option<u64>,
     /// What goes: [`beside_locks`], or the folder itself.
     pub parts: Vec<PathBuf>,
     /// Cargo's locks in it.
@@ -99,8 +101,8 @@ impl Going<'_> {
             return Err(self.back(why, &away, &moved));
         }
         let (path, root, step) = (self.path, self.root, self.step);
+        let went = self.bytes.zip(bytes_in(path)).map(|(b, stays)| b.saturating_sub(stays));
         drop(self.locks);
-        let went = bytes_in(&away);
         let home = home_dir();
         // The owner record last: it is what the next clean knows the rest by.
         for p in [away.join("it"), away.clone()] {
@@ -115,7 +117,7 @@ impl Going<'_> {
             }
         }
         Ok(Gone {
-            freed: went.unwrap_or(0),
+            freed: went,
             left: bytes_in(path),
         })
     }
