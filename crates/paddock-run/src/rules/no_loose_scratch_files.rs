@@ -2,8 +2,8 @@
 //!
 //! Which folders these are says the project's file (`names`, each part of the path a pattern). Refused is what writes or removes a file that
 //! lies directly in one: a file tool, a redirection, and the usual programs (`tee`, `cp`, `rm`, `curl -o`). Making and removing a folder there
-//! is fine. A path that is not known before the line runs (`> "$OUT"`) passes: the rule keeps files from mixing and protects nothing that
-//! would be lost, and most such paths lie elsewhere.
+//! is fine. With a pattern for a name (`rm *.log`) the folder in front of it decides. A path that is not known before the line runs
+//! (`> "$OUT"`) passes, as most such paths lie elsewhere.
 
 use crate::rules::file::glob;
 use crate::rules::lex::Word;
@@ -40,7 +40,22 @@ impl Rule for NoLooseScratchFiles {
     fn check(&self, ask: &Ask) -> Option<String> {
         let edited = ask.edits.map(str::to_string);
         let written = ask.steps.iter().flat_map(|step| {
-            let path = |w: &Word| resolve(step.folder.as_deref(), w, &|name| ask.see.var(name));
+            let var = |name: &str| ask.see.var(name);
+            let known = |w: &Word| resolve(step.folder.as_deref(), w, &var);
+            // The folder is known also when the name behind it is a pattern.
+            let path = |w: &Word| {
+                known(w).or_else(|| {
+                    let name = w.text.rfind('/').map_or(0, |slash| slash + 1);
+                    let folder = match name {
+                        0 => step.folder.clone(),
+                        _ => known(&w.part(0..name)),
+                    };
+                    let open = w.part(name..w.text.len()).open();
+                    folder
+                        .filter(|_| !open)
+                        .map(|f| format!("{f}/{}", &w.text[name..]))
+                })
+            };
             let (files, target) = changes(step);
             // What is copied to a folder goes into it.
             let into = target.filter(|w| !w.text.ends_with('/')).and_then(path);
@@ -134,6 +149,10 @@ mod tests {
             ("make > /pad/a", true),
             ("cd /pad && make 2> a", true),
             ("cat /pad/a", false),
+            ("rm -f /pad/*.log", true),
+            ("cd /pad && rm -f a?", true),
+            ("rm -f /pad/mine/*.log", false),
+            ("rm -f *.log", false),
         ] {
             let said = crate::rules::try_out::verdict(&rule, line);
             assert_eq!(said.is_some(), refused, "{line}: {said:?}");

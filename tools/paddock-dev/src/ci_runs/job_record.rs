@@ -20,6 +20,7 @@ use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use paddock_run::programs::{Event, Line, Span, read};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -449,18 +450,32 @@ const MOST_MISSING: usize = 100;
 /// The recorded steps of a job, their start and end only, and what is not recorded, as lines for its log: the way that is left when its record cannot be uploaded. The
 /// server takes no artifact from a job once it is cancelled, but goes on taking its log.
 fn steps_for_the_log(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> String {
-    // A job without a record has nothing to say here.
-    let Ok(run) = super::step::trace(get).and_then(|t| read::read_folder(dir, &t)) else {
+    // Outside a job there is no record, and a job without one has nothing to say here. One that cannot be read has.
+    let Ok(trace) = super::step::trace(get) else {
         return String::new();
     };
+    if let There::No = there(std::fs::read_dir(dir.join(trace.as_str()))) {
+        return String::new();
+    }
+    let run = read::read_folder(dir, &trace).unwrap_or_else(|why| read::RunRecord::new(Vec::new(), vec![why]));
     let (steps, missing) = run.parts();
     let lines = steps.iter().flat_map(|s| &s.lines);
     let lines = lines
         .filter(|l| matches!(l.event, Event::StepStart(..) | Event::StepEnd(_)))
         .map(|l| l.text());
-    let missing = missing.iter().take(MOST_MISSING);
-    let missing = missing.map(|m| format!("{NOT_IN_LOG}{}", m.split_whitespace().collect::<Vec<_>>().join(" ")));
-    lines.chain(missing).map(|l| format!("{IN_LOG}{l}\n")).collect()
+    // The last of the lines says how many there are no lines for.
+    let named = if missing.len() > MOST_MISSING {
+        MOST_MISSING - 1
+    } else {
+        missing.len()
+    };
+    let rest = missing.len() - named;
+    let missing = missing[..named].iter().map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "));
+    let missing = missing.chain((rest > 0).then(|| format!("{rest} more things that are not recorded")));
+    lines
+        .chain(missing.map(|m| format!("{NOT_IN_LOG}{m}")))
+        .map(|l| format!("{IN_LOG}{l}\n"))
+        .collect()
 }
 
 /// The step of a job that writes its record, as the server lists it and as the runner heads its part of the log.
@@ -493,7 +508,7 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
     let ours = format!("ci-{run}-{of}-");
     let mut ids = std::collections::BTreeSet::new();
     let mut of: std::collections::BTreeMap<Span, read::StepRecord> = std::collections::BTreeMap::new();
-    let mut missing = Vec::new();
+    let (mut missing, mut damaged) = (Vec::new(), 0);
     for l in lines {
         let Some(text) = l.strip_prefix(IN_LOG) else { continue };
         if let Some(said) = text.strip_prefix(NOT_IN_LOG) {
@@ -502,7 +517,10 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
             }
             continue;
         }
-        let Ok(line) = Line::parse(text.as_bytes()) else { continue };
+        let Ok(line) = Line::parse(text.as_bytes()) else {
+            damaged += 1;
+            continue;
+        };
         if !line.place.trace.as_str().starts_with(&ours) {
             return Err(format!(
                 "its log names steps of {}, which is not this run",
@@ -518,6 +536,9 @@ pub fn steps_in_log(log: &str, name: &str, run: u64, attempt: u64, step_ran: boo
             ..read::StepRecord::default()
         });
         step.lines.push(line);
+    }
+    if damaged > 0 {
+        missing.push(format!("{damaged} lines of its record in its log cannot be read"));
     }
     Ok(read::RunRecord::new(of.into_values().collect(), missing))
 }
@@ -754,6 +775,25 @@ mod tests {
         );
         let run = steps_in_log(&log, JOB, 77, 1, true).unwrap();
         assert_eq!(run.parts().1, ["a step is not recorded: Test B: no thread"]);
+        // A line that is damaged on its way, and more of them than are taken.
+        let run = steps_in_log(&format!("{log}{IN_LOG}{{\"half\n"), JOB, 77, 1, true).unwrap();
+        assert_eq!(run.parts().1[1], "1 lines of its record in its log cannot be read");
+        for n in 0..MOST_MISSING + 5 {
+            paddock_run::launch::not_recorded(dir.path(), &trace, &format!("Test {n}"), "no thread", &Default::default());
+        }
+        let many = steps_for_the_log(dir.path(), &get);
+        assert_eq!(many.lines().count(), MOST_MISSING);
+        assert!(many.ends_with("not measured: 7 more things that are not recorded\n"), "{many}");
+        // No record is nothing to say; one that cannot be read (here a file stands in the folder's place) is.
+        let folder = dir.path().join(trace.as_str());
+        std::fs::rename(&folder, dir.path().join("away")).unwrap();
+        assert_eq!(steps_for_the_log(dir.path(), &get), "");
+        std::fs::write(&folder, "").unwrap();
+        let said = steps_for_the_log(dir.path(), &get);
+        assert!(
+            said.starts_with("job-record: not measured: the run ci-77-1-crate has no record: "),
+            "{said}"
+        );
     }
 
     const PASSED_LOG: &str = "2026-11-29T10:00:00Z Job: x\n2026-11-29T10:01:00Z Cleaning up container for job x\n";
@@ -1081,7 +1121,7 @@ mod tests {
         )
         .unwrap();
         for (name, held) in [("npm", true), ("Angular", false)] {
-            crate::ci_host::node_caches::note_cache(d.path(), name, held);
+            crate::ci_host::node_caches::note_cache(d.path(), name, Ok(held)).unwrap();
         }
         // `note_cache` takes the job's temp folder, in which the record's own folder lies.
         let mut said = std::fs::read_to_string(d.path().join(crate::ci_host::sccache_stats::METRICS_DIR).join(CACHES_FILE)).unwrap();

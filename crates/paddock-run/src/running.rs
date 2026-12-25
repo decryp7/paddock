@@ -2,6 +2,7 @@
 
 use crate::safe::Safe;
 use paddock_env::held_lock::{HeldLock, Mode, is_held};
+use paddock_env::{There, there};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A step that runs, written down as a file `<root>/running/<pid>.<start>.<n>` with its name, so that one that waits can say who
@@ -15,9 +16,9 @@ pub struct RunMark {
 }
 
 impl RunMark {
-    pub(crate) fn make(root: &std::path::Path, name: &Safe) -> Option<RunMark> {
+    pub(crate) fn make(root: &std::path::Path, name: &Safe) -> std::io::Result<RunMark> {
         let dir = root.join("running");
-        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::create_dir_all(&dir)?;
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
@@ -25,27 +26,29 @@ impl RunMark {
         let file = format!("{pid}.{started}.{n}");
         // Under a name that no reader takes until it is locked: an unlocked record is one that may be removed.
         let (path, new) = (dir.join(&file), dir.join(format!(".{file}")));
-        std::fs::write(&new, name.as_str()).ok()?;
+        std::fs::write(&new, name.as_str())?;
         // Shared: on Windows a reader can then still read the name.
         let held = std::fs::File::open(&new)
             .and_then(|f| HeldLock::try_lock(f, Mode::Shared))
-            .ok()
-            .flatten();
-        let made = held.filter(|_| std::fs::rename(&new, &path).is_ok());
-        if made.is_none() {
+            .and_then(|held| held.ok_or_else(|| std::io::Error::other("somebody else holds it")))
+            .and_then(|held| std::fs::rename(&new, &path).map(|()| held));
+        if held.is_err() {
             let _ = std::fs::remove_file(&new);
         }
-        Some(RunMark { path, _held: made? })
+        Ok(RunMark { path, _held: held? })
     }
 
     /// The names of the steps that run now: the files that are locked. One that nobody holds is removed; one whose lock cannot be asked for
-    /// is shown and kept, because not known is not gone.
-    pub(crate) fn running(root: &std::path::Path) -> Vec<String> {
-        let Ok(dir) = std::fs::read_dir(root.join("running")) else {
-            return Vec::new();
+    /// is shown and kept, because not known is not gone. None of a folder that is not there; an error of one that cannot be read.
+    pub(crate) fn running(root: &std::path::Path) -> std::io::Result<Vec<String>> {
+        let dir = match there(std::fs::read_dir(root.join("running"))) {
+            There::Yes(dir) => dir,
+            There::No => return Ok(Vec::new()),
+            There::NotKnown(why) => return Err(why),
         };
         let mut names = Vec::new();
-        for e in dir.filter_map(Result::ok) {
+        for e in dir {
+            let e = e?;
             if e.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
@@ -63,7 +66,7 @@ impl RunMark {
             }
         }
         names.sort();
-        names
+        Ok(names)
     }
 }
 
@@ -93,13 +96,13 @@ mod tests {
         let mine = RunMark::make(dir.path(), &Safe::from("mine")).unwrap();
         for _ in 0..2 {
             assert_eq!(
-                RunMark::running(dir.path()),
+                RunMark::running(dir.path()).unwrap(),
                 ["mine", "of another container"]
             );
         }
         drop(held);
         drop(mine);
-        assert!(RunMark::running(dir.path()).is_empty());
+        assert!(RunMark::running(dir.path()).unwrap().is_empty());
         assert!(!elsewhere.exists(), "one that nobody holds is removed");
     }
 }

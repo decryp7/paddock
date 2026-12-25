@@ -1081,17 +1081,16 @@ fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
     setup(&b);
     if std::fs::read_dir(b.p("ci/build/locked")).is_ok() {
         unlock(&b);
-        return skip_note("running as root, which reads a 000 folder: the unreadable case cannot be made here (run it as another user)");
+        paddock_testkit::not_measured!(
+            "root reads a 000 folder: the unreadable case cannot be made here",
+            "run it as another user"
+        );
     }
     let step = prune_folder("<ROOT>/ci/build", "100000");
     let rust = run_one(&b, &step, true);
     unlock(&b);
     recorded(&rust);
     assert_eq!(rust.stdout, "", "12 KB is under a cap of 100000 KB: nothing is removed");
-}
-
-fn skip_note(why: &str) {
-    eprintln!("not measured: {why}");
 }
 
 fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {

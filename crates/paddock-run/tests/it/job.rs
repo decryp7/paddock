@@ -102,7 +102,7 @@ fn two_steps_of_one_process_keep_their_own_log_end_and_place_and_a_stop_reaches_
             text.contains(&format!("run log {}", log.display())),
             "{text}"
         );
-        assert_eq!(read_end_of(log).as_ref(), Some(&over.end));
+        assert_eq!(read_end_of(log).unwrap().as_ref(), Some(&over.end));
     }
     // A step does not wait for a disk that is silent at its end; its mark goes when the disk answers.
     let running = dir.path().join("state/running");

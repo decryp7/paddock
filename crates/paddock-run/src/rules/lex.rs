@@ -212,6 +212,10 @@ fn past_wrappers(mut words: &[Word]) -> (&[Word], Option<String>) {
             words = rest;
             continue;
         };
+        let asks = |(option, _): &(&str, Option<&str>)| starter.asks.contains(option);
+        if !starter.asks.is_empty() && starter.read(rest).options.iter().any(asks) {
+            break;
+        }
         words = behind(starter, word, rest, &mut unknown);
     }
     (words, unknown)
@@ -1460,7 +1464,9 @@ mod tests {
         assert_eq!(c("env -i A=1 -u B git x"), ["git", "x"]);
         assert_eq!(c("timeout 5 git x"), ["git", "x"]);
         assert_eq!(c("nohup nice -n 5 time git x"), ["git", "x"]);
-        assert_eq!(c("command -v git"), ["git"]);
+        assert_eq!(c("command -p git x"), ["git", "x"]);
+        // It says what `git` is and starts nothing.
+        assert_eq!(c("command -v git"), ["command", "-v", "git"]);
         assert!(c("FOO=1").is_empty());
     }
 

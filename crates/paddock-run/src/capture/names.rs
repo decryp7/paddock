@@ -1,5 +1,7 @@
 //! How the files of a run log are named, and which files of a folder are such.
 
+use paddock_env::{There, there};
+use std::fs::{DirEntry, FileType};
 use std::path::{Path, PathBuf};
 
 /// A file or folder name made of `[A-Za-z0-9._-]` only (anything else becomes `-`), at most `max` characters, never empty or a dot name.
@@ -33,23 +35,38 @@ pub fn is_run_log(name: &str) -> bool {
         && b[20] == b'-'
 }
 
-pub(super) fn run_logs(dir: &Path) -> Vec<(String, PathBuf)> {
-    files(dir)
-        .into_iter()
-        .filter(|(n, _)| is_run_log(n))
-        .collect()
+pub(super) fn run_logs(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut all = files(dir)?;
+    all.retain(|(n, _)| is_run_log(n));
+    Ok(all)
 }
 
-/// The files of a folder, none when it cannot be read.
-pub(super) fn files(dir: &Path) -> Vec<(String, PathBuf)> {
-    std::fs::read_dir(dir)
-        .map(|r| {
-            r.filter_map(Result::ok)
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The files of a folder; none of one that is gone.
+pub(super) fn files(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let named = |e: DirEntry| (e.file_name().to_string_lossy().into_owned(), e.path());
+    Ok(entries(dir, FileType::is_file)?.map(named).collect())
+}
+
+/// What is `wanted` of a folder. All of it or the error: a part of a list looks like the whole one.
+fn entries(
+    dir: &Path,
+    wanted: fn(&FileType) -> bool,
+) -> std::io::Result<impl Iterator<Item = DirEntry>> {
+    let list = match there(std::fs::read_dir(dir)) {
+        There::Yes(list) => Some(list),
+        There::No => None,
+        There::NotKnown(why) => return Err(why),
+    };
+    let mut out = Vec::new();
+    for entry in list.into_iter().flatten() {
+        let entry = entry?;
+        match there(entry.file_type()) {
+            There::Yes(kind) if wanted(&kind) => out.push(entry),
+            There::Yes(_) | There::No => {}
+            There::NotKnown(why) => return Err(why),
+        }
+    }
+    Ok(out.into_iter())
 }
 
 /// The folder of the programs' record of the run whose log is `log` ([`crate::launch::Record`]): beside it, with the ending `record`.
@@ -68,15 +85,9 @@ pub(super) fn is_day_log(name: &str) -> bool {
     })
 }
 
-pub(super) fn folders_in(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .map(|r| {
-            r.filter_map(Result::ok)
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| e.path())
-                .collect()
-        })
-        .unwrap_or_default()
+/// The folders in a folder; none in one that is gone.
+pub(super) fn folders_in(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    Ok(entries(dir, FileType::is_dir)?.map(|e| e.path()).collect())
 }
 
 /// The length of the time in a log's name.

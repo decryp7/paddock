@@ -176,7 +176,14 @@ fn ci_error(h: &Session, code: i32, cause: &str, next: &str) {
 
 /// Writes a step down among the running ones, until the answer is dropped, and what the machine had at that moment into the log.
 pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
-    let mark = RunMark::make(&h.cfg.root, name);
+    let mark = RunMark::make(&h.cfg.root, name).map_err(|why| {
+        h.log.warn(
+            "run.run",
+            "this step is not among the running ones: one that waits does not name it",
+            &[("Error", Field::from(h.own(&why.to_string())))],
+        );
+    });
+    let running = RunMark::running(&h.cfg.root);
     h.log.info(
         "run.run",
         "step starts",
@@ -188,12 +195,16 @@ pub fn begin(h: &Session, name: &Safe) -> Option<RunMark> {
             ),
             (
                 "RunningSteps",
-                Field::from(RunMark::running(&h.cfg.root).len()),
+                Field::from(running.as_ref().ok().map(Vec::len)),
+            ),
+            (
+                "RunningNotMeasured",
+                Field::from(running.err().map(|why| h.own(&why.to_string()))),
             ),
             ("Load", Field::from(h.own(&load_now(h)))),
         ],
     );
-    mark
+    mark.ok()
 }
 
 /// The load averages as text.
@@ -282,11 +293,20 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
     let mark = begin(h, &name);
     (h.say)(&format!("{name} starts"));
     let over = run_into(h, req, given, opts, stop, run_log, &room);
-    h.log.on_disk(move || drop(mark));
+    // Its lock ends with this process at the latest, so a mark that stays misleads nobody.
+    let _ = h.log.on_disk(move || drop(mark));
     if h.log.is_silent() {
         let root = h.cfg.root.display();
         (h.say)(&format!(
             "the disk of {root} does not answer: what happened in this run is not in its troubleshooting log. The command itself is not affected"
+        ));
+    } else if let Some(why) = h.log.fault() {
+        let file = h
+            .log
+            .file()
+            .map_or_else(String::new, |f| f.display().to_string());
+        (h.say)(&format!(
+            "the troubleshooting log of this run is not whole: {file}: {why}. The command itself is not affected"
         ));
     }
     over
@@ -367,11 +387,22 @@ fn close(
     end
 }
 
-/// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at.
-fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) -> std::io::Result<()> {
-    room::learn(h, row.as_str(), peak)?;
+/// What the next run of `row` knows: how long it takes, and the memory it needs when that was looked at. What is missing of it is a warning.
+fn learn(h: &Session, row: &Safe, secs: f64, peak: Option<u64>) {
+    let memory = room::learn(h, row.as_str(), peak);
     let (history, row, now) = (crate::history::History::of(&h.cfg), row.clone(), h.now());
-    h.on_disk(move || history.record(&row, secs, now))
+    let time = h.on_disk(move || history.record(&row, secs, now));
+    // Each has its own file: both are written, and each says for itself what went wrong.
+    let not = |what: &str, of: std::io::Result<()>| of.err().map(|why| format!("{what}: {why}"));
+    let gaps = [not("its memory", memory), not("its time", time)];
+    let gaps: Vec<String> = gaps.into_iter().flatten().collect();
+    if !gaps.is_empty() {
+        h.log.warn(
+            "run.history",
+            "the history of what this step takes is not whole",
+            &[("Error", Field::from(h.own(&gaps.join("; "))))],
+        );
+    }
 }
 
 /// [`step`] with its log open, and its wait behind it.
@@ -399,18 +430,9 @@ fn run_into(
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
-        && let Err(e) = learn(
-            h,
-            row,
-            end.seconds - held.as_secs_f64(),
-            launched.and_then(|l| l.peak),
-        )
     {
-        h.log.warn(
-            "run.history",
-            "could not record the run time; the next run has no history for it",
-            &[("Error", Field::from(h.own(&e.to_string())))],
-        );
+        let secs = end.seconds - held.as_secs_f64();
+        learn(h, row, secs, launched.and_then(|l| l.peak));
     }
     let t3 = h.now();
     h.log.info(
@@ -791,6 +813,77 @@ mod tests {
         );
     }
 
+    /// The memory a step needs and the time it takes are two files: one that cannot be read does not cost the other its line, and the warning
+    /// names each that failed and no other.
+    #[test]
+    fn a_memory_history_that_cannot_be_read_does_not_cost_the_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+        let log = crate::log::Logger::new("r-1".into(), 1, Arc::clone(&clock), None, false);
+        let h = Session::new(
+            cfg,
+            clock,
+            Arc::new(crate::machine::FakeLoad::new(1.0)),
+            Arc::new(log.waiting(paddock_testkit::HANG_GUARD)),
+            Arc::new(|_: &str| {}),
+        );
+        let warned = || {
+            learn(&h, &"a".into(), 3.0, Some(1 << 30));
+            let last = h.log.lines().pop().unwrap_or_default();
+            let names = |what: &str| last.contains(what);
+            [
+                names("not whole"),
+                names("its memory: "),
+                names("its time: "),
+            ]
+        };
+        assert_eq!(warned(), [false; 3], "the control");
+        let file = |name: &str| dir.path().join(name);
+        std::fs::remove_file(file(crate::history::MEMORY_FILE)).unwrap();
+        std::fs::create_dir(file(crate::history::MEMORY_FILE)).unwrap();
+        assert_eq!(warned(), [true, true, false]);
+        assert_eq!(crate::history::History::of(&h.cfg).len().unwrap(), 2);
+        std::fs::remove_file(file(crate::history::FILE)).unwrap();
+        std::fs::create_dir(file(crate::history::FILE)).unwrap();
+        assert_eq!(warned(), [true; 3]);
+    }
+
+    /// Nobody waits for a line of the log that found no thread or no room, but the end of the run says that it is missing.
+    #[test]
+    fn a_line_of_the_log_that_was_left_out_is_said_at_the_end() {
+        use crate::disk::NoAnswer;
+        for (why, words) in [
+            (NoAnswer::Stopped, "a line of it: it stopped half way"),
+            (NoAnswer::Full, "a line of it: left out: 1000 writes wait"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut cfg, _) =
+                crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+            cfg.root = dir.path().to_path_buf();
+            let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::SystemClock);
+            let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let told = Arc::clone(&said);
+            let file = Some(dir.path().join("log.clef"));
+            let log = crate::log::Logger::new("r-1".into(), 1, Arc::clone(&clock), file, false);
+            let h = Session::new(
+                cfg,
+                clock,
+                Arc::new(crate::machine::FakeLoad::new(1.0)),
+                Arc::new(log.stuck(why)),
+                Arc::new(move |line: &str| told.lock().unwrap().push(line.to_string())),
+            );
+            // A program that every system has: this one, which lists a test that is not there.
+            let me = std::env::current_exe().unwrap();
+            let args = Argv::new([me.to_str().unwrap(), "--list", "no such test"]);
+            assert_eq!(run(&h, request(), &args, RunOpts::default(), &|| None), 0);
+            let said = said.lock().unwrap().join("\n");
+            assert_eq!(said.matches("is not whole: ").count(), 1, "{said}");
+            assert!(said.contains(words), "{said}");
+        }
+    }
+
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
@@ -894,7 +987,6 @@ mod tests {
         Argv::new(["sh", "-c", "yes \"$0\" | head -c 80000000", mark])
     }
 
-    #[cfg(unix)]
     fn request() -> Request {
         Request {
             name: "N".into(),
@@ -962,6 +1054,7 @@ mod tests {
         );
         let usual = crate::history::History::of(&h.cfg)
             .expected_secs("row")
+            .unwrap()
             .expect("it passed");
         assert!(
             (usual - (end.seconds - end.held_secs.unwrap())).abs() < 0.01,

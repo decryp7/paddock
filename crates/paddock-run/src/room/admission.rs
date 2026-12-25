@@ -155,17 +155,31 @@ fn memory(h: &Session) -> History {
 fn look(h: &Session, asks: &Asks<'_>, steps: &Steps<'_>, stopped: &dyn Fn() -> bool) -> Room {
     let name = asks.name;
     let memory = memory(h);
+    let told = std::cell::Cell::new(false);
     let need_of = |step: &Option<String>| {
-        let known = step.as_ref().and_then(|key| memory.highest(key));
+        let known = step.as_ref().and_then(|key| {
+            memory.highest(key).unwrap_or_else(|why| {
+                // Asked at each look, and said once.
+                if !told.replace(true) {
+                    h.log.warn(
+                        "run.room",
+                        "what a step needs of the memory is not measured: the usual is taken",
+                        &[("Error", Field::from(h.own(&why.to_string())))],
+                    );
+                }
+                None
+            })
+        });
         known.map_or(h.cfg.wait.memory_mb, |bytes| bytes.div_ceil(1 << 20))
     };
     let need = || steps.now().iter().map(need_of).max().unwrap_or_default();
     let say = |missing: &str| {
-        let who = RunMark::running(&h.cfg.root);
-        let who = if who.is_empty() {
-            "no step of this folder".into()
-        } else {
-            who.join(", ")
+        let who = match RunMark::running(&h.cfg.root) {
+            Ok(who) if who.is_empty() => "no step of this folder".into(),
+            Ok(who) => who.join(", "),
+            Err(why) => {
+                format!("not measured, the list of the running steps cannot be read: {why}")
+            }
         };
         let line = format!("{name} {missing}. Running now: {who}");
         (h.say)(&line);
@@ -400,6 +414,70 @@ mod tests {
             look(&h, &asks, steps, &|| false)
         });
         assert_eq!(room.unwrap().late, Some(Why::Memory(64 * 1024)));
+    }
+
+    /// What a step needs of the memory stands in a file. One that cannot be read is no step without a history, and is said once.
+    #[test]
+    fn a_need_of_memory_that_cannot_be_read_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        let load = Arc::new(crate::machine::FakeLoad::new(1.0));
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(|_: &str| {}));
+        let asks = Asks {
+            key: Some("k"),
+            ..Asks::default()
+        };
+        let said = || {
+            Once::new().wait(asks.key, &|| false, |steps| {
+                look(&h, &asks, steps, &|| false)
+            });
+            let lines = h.log.lines();
+            let of = |l: &&String| l.contains("needs of the memory is not measured");
+            lines.iter().filter(of).count()
+        };
+        assert_eq!(said(), 0, "no file is no history");
+        std::fs::create_dir(dir.path().join(crate::history::MEMORY_FILE)).unwrap();
+        assert_eq!(said(), 1);
+    }
+
+    /// Who waits is told who works. A list that cannot be read is not "nobody".
+    #[test]
+    fn a_step_that_waits_is_not_told_that_nobody_works_when_nobody_could_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cfg, _) = crate::config::Config::from_env(&|_| None, &crate::places::Host::none());
+        cfg.root = dir.path().to_path_buf();
+        cfg.wait.longest = Duration::from_secs(60);
+        let clock = Arc::new(crate::clock::FakeClock::at_secs(1_800_000_000));
+        let load = Arc::new(crate::machine::FakeLoad::new(1.0));
+        load.set_idle(Some(0.0));
+        let log = crate::log::Logger::new("r-1".into(), 1, clock.clone(), None, false);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&said);
+        let say = move |line: &str| heard.lock().unwrap().push(line.to_string());
+        let h = Session::new(cfg, clock, load, Arc::new(log), Arc::new(say));
+        let words = ["cargo", "build"].map(String::from);
+        let asks = Asks {
+            words: &words,
+            ..Asks::default()
+        };
+        // It is let go once it was told who works.
+        let wait = || {
+            said.lock().unwrap().clear();
+            let all = || said.lock().unwrap().join("\n");
+            Admission::of(Some(&h), &asks, &|| all().contains("Running now"));
+            all()
+        };
+        let nobody = wait();
+        assert!(
+            nobody.contains("Running now: no step of this folder"),
+            "{nobody}"
+        );
+        std::fs::write(dir.path().join("running"), "").unwrap();
+        let all = wait();
+        assert!(all.contains("Running now: not measured, the list"), "{all}");
     }
 
     /// The time of a step begins when its wait is over: a wait of 10 minutes is none of the 3 seconds that a command ran.

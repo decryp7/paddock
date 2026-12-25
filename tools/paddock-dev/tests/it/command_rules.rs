@@ -11,7 +11,7 @@ const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
 /// How many different commands the seven old guards refused: the cases of their tests, and a sample for each branch of their code.
-const REFUSED_BEFORE: usize = 936;
+const REFUSED_BEFORE: usize = 944;
 
 struct Sample {
     now: &'static str,

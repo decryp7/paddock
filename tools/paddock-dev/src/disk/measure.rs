@@ -1,6 +1,7 @@
 //! Sizes and the bounded worker pool: a folder's size on disk, measured with a time limit, and the folders measured in
 //! parallel (ER-20: a few threads for an SSD, never one thread per folder).
 
+use paddock_env::{There, there};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 pub struct Size {
     /// Bytes on disk (allocated blocks on Unix, file lengths elsewhere; a hard-linked file counts once).
     pub bytes: u64,
-    /// The time limit ended the walk: the real size is larger.
+    /// The time limit ended the walk, or a part of it could not be read: the real size is larger.
     pub partial: bool,
 }
 
@@ -58,7 +59,7 @@ pub fn folder_size_on(dir: &Path, limit: Duration, threads: usize) -> Size {
     });
     let more = Condvar::new();
     let seen: Mutex<HashSet<(u64, u64)>> = Mutex::default();
-    let (total, late) = (AtomicU64::new(0), AtomicBool::new(false));
+    let (total, late, unread) = (AtomicU64::new(0), AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| {
@@ -77,7 +78,7 @@ pub fn folder_size_on(dir: &Path, limit: Duration, threads: usize) -> Size {
                         }
                     };
                     let Some(d) = next else { break };
-                    let below = read_folder(&d, deadline, &seen, &total, &late);
+                    let below = read_folder(&d, deadline, &seen, &total, &late, &unread);
                     let mut w = walk.lock().unwrap_or_else(PoisonError::into_inner);
                     w.reading -= 1;
                     if late.load(Ordering::Relaxed) {
@@ -92,22 +93,43 @@ pub fn folder_size_on(dir: &Path, limit: Duration, threads: usize) -> Size {
     });
     Size {
         bytes: total.into_inner(),
-        partial: late.into_inner(),
+        partial: late.into_inner() || unread.into_inner(),
     }
 }
 
-/// Adds what stands directly in `dir` to `total` and returns the folders in it.
-fn read_folder(dir: &Path, deadline: Instant, seen: &Mutex<HashSet<(u64, u64)>>, total: &AtomicU64, late: &AtomicBool) -> Vec<PathBuf> {
+/// Adds what stands directly in `dir` to `total` and returns the folders in it. What is gone by then has no size; what cannot be read is told by
+/// `unread`.
+fn read_folder(
+    dir: &Path,
+    deadline: Instant,
+    seen: &Mutex<HashSet<(u64, u64)>>,
+    total: &AtomicU64,
+    late: &AtomicBool,
+    unread: &AtomicBool,
+) -> Vec<PathBuf> {
+    fn seen_there<T>(look: std::io::Result<T>, unread: &AtomicBool) -> Option<T> {
+        match there(look) {
+            There::Yes(found) => Some(found),
+            There::No => None,
+            There::NotKnown(_) => {
+                unread.store(true, Ordering::Relaxed);
+                None
+            }
+        }
+    }
     let mut below = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return below };
+    let Some(entries) = seen_there(std::fs::read_dir(dir), unread) else {
+        return below;
+    };
     let mut bytes = 0;
-    for (n, entry) in entries.flatten().enumerate() {
+    for (n, entry) in entries.enumerate() {
         if n.is_multiple_of(256) && Instant::now() >= deadline {
             late.store(true, Ordering::Relaxed);
             break;
         }
         // The entry's own answer, which follows no link: on Windows it came with the listing, where a question by path opens every file.
-        let Ok(m) = entry.metadata() else { continue };
+        let Some(entry) = seen_there(entry, unread) else { continue };
+        let Some(m) = seen_there(entry.metadata(), unread) else { continue };
         if m.is_dir() {
             below.push(entry.path());
         }
@@ -195,6 +217,17 @@ mod tests {
         std::fs::hard_link(dir.path().join("a"), dir.path().join("b")).unwrap();
         let s = folder_size(dir.path(), Duration::from_secs(30));
         assert!(s.bytes < 300_000, "{}", s.bytes);
+    }
+
+    /// Nothing is there, or nobody could look: 0 bytes is the size of the first only.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_0_bytes_large() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("in-its-place");
+        std::fs::write(&file, "").unwrap();
+        let limit = Duration::from_secs(60);
+        assert!(folder_size(&file, limit).partial);
+        assert_eq!(folder_size(&d.path().join("none"), limit), Size { bytes: 0, partial: false });
     }
 
     #[test]

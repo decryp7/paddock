@@ -80,13 +80,13 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// The write's own, and a disk that does not answer.
+    /// The write's own, and why there is no answer of it.
     pub(crate) fn on_disk(
         &self,
         write: impl FnOnce() -> std::io::Result<()> + Send + 'static,
     ) -> std::io::Result<()> {
-        let silent = || Err(std::io::Error::other("the disk does not answer"));
-        self.log.on_disk(write).unwrap_or_else(silent)
+        let why = |why: crate::disk::NoAnswer| Err(std::io::Error::other(why.to_string()));
+        self.log.on_disk(write).unwrap_or_else(why)
     }
 
     /// Now, in epoch seconds.

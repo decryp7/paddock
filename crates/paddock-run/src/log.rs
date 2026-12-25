@@ -5,11 +5,11 @@
 //! A logging framework is too large for a program that starts in milliseconds, so only the line format is shared with the apps.
 
 use crate::clock::Clock;
-use crate::disk::Disk;
+use crate::disk::{Disk, NoAnswer};
 use crate::safe::Safe;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Event severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,6 +63,12 @@ impl<T: Into<Field>> From<Vec<T>> for Field {
     }
 }
 
+/// Keeps `why` unless there is an earlier one.
+fn first_of(fault: &Mutex<Option<String>>, why: impl FnOnce() -> String) {
+    let mut first = fault.lock().unwrap_or_else(PoisonError::into_inner);
+    first.get_or_insert_with(why);
+}
+
 /// Lines kept in memory (for tests and the failure summary); older ones are dropped.
 const MEM_LINES: usize = 4000;
 
@@ -75,6 +81,8 @@ pub struct Logger {
     verbose: bool,
     mem: Mutex<Vec<String>>,
     disk: Disk,
+    /// Why the first line that is not in the file is not.
+    fault: Arc<Mutex<Option<String>>>,
 }
 
 impl Logger {
@@ -94,6 +102,7 @@ impl Logger {
             verbose,
             mem: Mutex::new(Vec::new()),
             disk: Disk::default(),
+            fault: Arc::default(),
         }
     }
 
@@ -103,6 +112,15 @@ impl Logger {
     pub fn waiting(self, most: std::time::Duration) -> Logger {
         Logger {
             disk: Disk::waiting(most),
+            ..self
+        }
+    }
+
+    /// The same log on a disk that leaves every write out, for that reason.
+    #[cfg(test)]
+    pub(crate) fn stuck(self, why: NoAnswer) -> Logger {
+        Logger {
+            disk: Disk::stuck(why),
             ..self
         }
     }
@@ -118,10 +136,10 @@ impl Logger {
     }
 
     /// Does another small write into the state folder without holding the run ([`crate::disk`]).
-    pub fn on_disk<T: Send + 'static>(
+    pub(crate) fn on_disk<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
+    ) -> Result<T, crate::disk::NoAnswer> {
         self.disk.run(work)
     }
 
@@ -130,7 +148,14 @@ impl Logger {
         self.disk.is_silent()
     }
 
-    /// Records one event. Never fails and never panics: a log that cannot be written is skipped, and one that does not answer is not waited for.
+    /// Why the first event that could not be written into the file was not.
+    pub fn fault(&self) -> Option<String> {
+        let fault = self.fault.lock();
+        fault.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Records one event. Never fails and never panics: a log that cannot be written is skipped ([`Logger::fault`]), and one that does not answer
+    /// is not waited for ([`Logger::is_silent`]).
     pub fn event(
         &self,
         level: Level,
@@ -169,13 +194,20 @@ impl Logger {
         let line = Value::Object(m).to_string();
         if let Some(path) = &self.file {
             let (path, line) = (path.clone(), line.clone());
-            self.on_disk(move || {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
+            let fault = Arc::clone(&self.fault);
+            let done = self.on_disk(move || {
+                let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
                 // The threads and the programs of a run share the file.
-                let _ = paddock_env::append_line(&path, &line);
+                let written = folder.and_then(|()| paddock_env::append_line(&path, &line));
+                if let Err(why) = written {
+                    first_of(&fault, || why.to_string());
+                }
             });
+            match done {
+                // One that comes late is written when the disk answers.
+                Ok(()) | Err(NoAnswer::Late(_) | NoAnswer::Behind) => {}
+                Err(why) => first_of(&self.fault, || format!("a line of it: {why}")),
+            }
         }
         if self.verbose {
             let extra: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.0)).collect();

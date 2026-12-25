@@ -11,7 +11,8 @@
 //!    and the `failed (exit N): <command>` wrapper that `./dev` prints after a command;
 //! 2. the last rustc `error[E....]:` line;
 //! 3. the `failed (exit N): <command>` wrapper;
-//! 4. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code;
+//! 4. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code
+//!    (of a PowerShell error its words, not the place below them);
 //! 5. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
 
 use crate::log_text::plain;
@@ -87,9 +88,23 @@ fn clip(s: &str) -> String {
         .map_or_else(|| s.into(), |(at, _)| format!("{}...", &s[..at]))
 }
 
+/// Where the runner says that a script of the step left with a code.
+pub fn exit_line(lines: &[String]) -> Option<usize> {
+    lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
+}
+
+/// The last thing a step said. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the words are taken.
+fn last_said(body: &[String]) -> Option<&String> {
+    let last = body.iter().rposition(|l| !l.trim().is_empty())?;
+    let powershell = body[last].trim_start().starts_with("+ FullyQualifiedErrorId");
+    let place = powershell.then(|| body[..last].iter().rposition(|l| l.starts_with("At ") && l.contains(" char:")));
+    let words = place.flatten().and_then(|at| at.checked_sub(1));
+    Some(&body[words.unwrap_or(last)])
+}
+
 /// The error of one step from its own lines, or `None` when they hold none.
 fn error_in(step: &str, lines: &[String]) -> Option<String> {
-    let exit = lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)));
+    let exit = exit_line(lines);
     let body = &lines[..exit.unwrap_or(lines.len())];
     let own = |wrapper: bool| {
         body.iter()
@@ -112,7 +127,7 @@ fn error_in(step: &str, lines: &[String]) -> Option<String> {
         .strip_prefix(RUNNER_EXIT)?
         .trim_end_matches('.')
         .to_string();
-    Some(match body.iter().rev().find(|l| !l.trim().is_empty()) {
+    Some(match last_said(body) {
         Some(last) => format!("{} (step {step:?} exited with code {code})", clip(last)),
         None => format!("step {step:?} exited with code {code} and printed nothing"),
     })
@@ -184,6 +199,32 @@ mod tests {
                    2026-12-09T01:00:03.0Z ::error::failed (exit 101): cargo clippy\n\
                    2026-12-09T01:00:04.0Z ##[error]Process completed with exit code 1.\n";
         assert_eq!(first_error(Some(own), Some(&s)), "icons: the pin is 1.2.3. Fix: rebuild the image");
+    }
+
+    /// Run 11862: PowerShell puts the place and its own words for it below the error, and the last of them says nothing of the cause.
+    #[test]
+    fn the_words_of_a_powershell_error_are_shown_and_not_the_place_below_them() {
+        let s = step("measure", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let error = [
+            "---- A1/A2: side by side",
+            "bash.exe : /usr/bin/bash: line 1: cygpath: command not found",
+            "At line:34 char:47",
+            "+ ... ion Ask($bash, $t, $cmd) { WithTmp $t { (& $bash -c $cmd 2>&1) -join  ...",
+            "+                                              ~~~~~~~~~~~~~~~~~~~~",
+            "    + CategoryInfo          : NotSpecified: (/usr/bin/bash: ...mmand not found:String) [], RemoteException",
+            "    + FullyQualifiedErrorId : NativeCommandError",
+            " ",
+            "##[error]Process completed with exit code 1.",
+        ];
+        let log = |lines: &[&str]| -> String { lines.iter().map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect() };
+        let shown = |lines: &[&str]| first_error(Some(&log(lines)), Some(&s));
+        assert_eq!(
+            shown(&error),
+            "bash.exe : /usr/bin/bash: line 1: cygpath: command not found (step \"measure\" exited with code 1)"
+        );
+        // Without the place nobody knows which line has the words; and a shell that prints its commands begins them with a `+` too.
+        assert!(shown(&error[4..]).starts_with("+ FullyQualifiedErrorId : NativeCommandError"));
+        assert!(shown(&["a", "+ cargo build", "##[error]Process completed with exit code 1."]).starts_with("+ cargo build"));
     }
 
     #[test]

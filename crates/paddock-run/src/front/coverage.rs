@@ -24,7 +24,18 @@ pub struct Coverage {
     pub bare: Vec<String>,
     /// What the records lack.
     pub gaps: Result<Gaps, String>,
+    /// What this system keeps from being counted as missing.
+    pub blind: Option<&'static str>,
 }
+
+/// On Linux the limit of processes counts threads too: a front that gets no helper gets no thread for its line either.
+const BLIND: Option<&str> = if cfg!(target_os = "linux") {
+    Some(
+        "whether one is missing because the system gave no more processes is not known on Linux: the line about it needs one too",
+    )
+} else {
+    None
+};
 
 /// What the records of two days lack.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -35,6 +46,8 @@ pub struct Gaps {
     pub last: Option<String>,
     /// How many are on record without their exit code.
     pub no_code: usize,
+    /// How many lines of the log are damaged: each may be about one more.
+    pub damaged: usize,
 }
 
 impl Coverage {
@@ -45,7 +58,7 @@ impl Coverage {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let days = [now_secs, now_secs.saturating_sub(24 * 60 * 60)].map(crate::timefmt::day_text);
         let here = std::env::current_dir().unwrap_or_default();
-        let off = super::shim::switched_off(&here, get, &|p| p.exists());
+        let off = super::shim::switched_off(&here, get, &|p| p.metadata().map(drop));
         Coverage::of(&path, why_off(crate::boot::records(get), off), cfg, &days)
     }
 
@@ -56,6 +69,7 @@ impl Coverage {
             fronted: Vec::new(),
             bare: Vec::new(),
             gaps: gaps(cfg, days),
+            blind: BLIND,
         };
         for tool in FRONTED.iter().filter(|t| super::shim::records(t)) {
             match has_front(path, tool) {
@@ -105,7 +119,16 @@ impl Coverage {
                         gaps.no_code
                     ));
                 }
+                if gaps.damaged > 0 {
+                    out.push(format!(
+                        "  whether more are missing: not measured: {} damaged lines in the troubleshooting log since yesterday",
+                        gaps.damaged
+                    ));
+                }
             }
+        }
+        if self.off.is_none() && !self.fronted.is_empty() {
+            out.extend(self.blind.map(|why| format!("  {why}")));
         }
         out
     }
@@ -116,7 +139,8 @@ impl Coverage {
             "records": self.off.is_none(), "whyOff": self.off, "recorded": self.fronted, "notRecorded": self.bare,
             "missing": self.gaps.as_ref().ok().map(|g| g.missing), "missingWhy": self.gaps.as_ref().ok().and_then(|g| g.last.as_ref()),
             "withoutExitCode": self.gaps.as_ref().ok().map(|g| g.no_code),
-            "missingNotMeasured": self.gaps.as_ref().err(),
+            "missingNotMeasured": self.gaps.as_ref().err(), "damagedLines": self.gaps.as_ref().ok().map(|g| g.damaged),
+            "notSeen": self.blind,
         })
     }
 }
@@ -130,7 +154,7 @@ pub(crate) fn has_front(path: &OsStr, tool: &str) -> Option<bool> {
 }
 
 /// Why nothing is recorded: the machine's setting before the switch of the front.
-fn why_off(records: Result<bool, String>, off: Option<&str>) -> Option<String> {
+fn why_off(records: Result<bool, String>, off: Option<String>) -> Option<String> {
     let records = match records {
         Ok(records) => records,
         Err(why) => return Some(why),
@@ -140,12 +164,13 @@ fn why_off(records: Result<bool, String>, off: Option<&str>) -> Option<String> {
             "recording is off on this machine. Next: `record = true` in its config.toml".into(),
         );
     }
-    off.map(|why| format!("the front is switched off here ({why}). Next: take that away"))
+    off.map(|why| format!("the front is switched off here: {why}"))
 }
 
 /// The lines [`NOT_RECORDED`] and [`NO_CODE`] of the troubleshooting log of `days`, newest first.
 fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
     let mut out = Gaps::default();
+    let missing = format!("\"SourceContext\":\"{NOT_RECORDED}\"");
     for day in days {
         let path = cfg.log_path(day);
         let text = match text_of(&path) {
@@ -154,13 +179,22 @@ fn gaps(cfg: &Config, days: &[String]) -> Result<Gaps, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        let lines = text.lines().filter(|l| l.contains(NOT_RECORDED));
         let mut last = None;
-        for line in lines {
+        for line in text.lines() {
+            // Only a line about a typed command is read as a whole. Of the others it is enough that they begin and end as one.
+            if !line.contains(NOT_RECORDED) {
+                let whole = line.starts_with('{') && line.ends_with('}');
+                out.damaged += usize::from(!whole && !line.is_empty());
+                continue;
+            }
             let Ok(line) = serde_json::from_str::<Value>(line) else {
-                // Damaged: it spoke of a typed command, and what it said is gone.
-                out.missing += 1;
-                last = Some("a line of the log about it is damaged".to_string());
+                if line.contains(&missing) {
+                    // Damaged: it spoke of a typed command, and what it said is gone.
+                    out.missing += 1;
+                    last = Some("a line of the log about it is damaged".to_string());
+                } else {
+                    out.damaged += 1;
+                }
                 continue;
             };
             if line["SourceContext"] == NOT_RECORDED {
@@ -238,16 +272,31 @@ mod tests {
             of(&["after"], None, &cfg).text("run front install")[0]
                 .contains("`run front install <folder>`")
         );
+        // What this system cannot tell is said, where something is recorded at all.
+        assert_eq!(found.blind.is_some(), cfg!(target_os = "linux"));
+        let blind = |mut of: Coverage| {
+            of.blind = Some("not known here");
+            of.text("x").contains(&"  not known here".to_string())
+        };
+        assert!(blind(found) && !blind(of(&["after"], None, &cfg)));
         // Off on this machine, by the variable, or by the file in the project: the front records nothing, and the view says that and why.
         let project = at("project");
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
         for (records, variable, file, why) in [
-            (false, None, false, "recording is off on this machine"),
-            (true, Some("off"), false, "DEVKIT_FRONT"),
-            (true, None, true, ".devkit-front-off"),
+            (
+                false,
+                None,
+                Err(NotFound),
+                "recording is off on this machine",
+            ),
+            (true, Some("off"), Err(NotFound), "DEVKIT_FRONT"),
+            (true, None, Ok(()), "a file .devkit-front-off is in"),
+            (true, None, Err(PermissionDenied), "is not known: "),
         ] {
             let off =
                 super::super::shim::switched_off(&project, &|_| variable.map(String::from), &|p| {
-                    file && p == project.join(".devkit-front-off")
+                    let asked = p == project.join(".devkit-front-off");
+                    file.map_err(|why| if asked { why } else { NotFound }.into())
                 });
             let found = of(&all, why_off(Ok(records), off), &cfg);
             assert!(found.fronted.is_empty(), "{why}");
@@ -282,6 +331,7 @@ mod tests {
             missing: 2,
             last: Some("the disk is full".into()),
             no_code: 2,
+            damaged: 0,
         };
         assert_eq!(found.gaps, Ok(two));
         assert!(
@@ -304,6 +354,16 @@ mod tests {
         let gaps = of(&all, None, &cfg).gaps.unwrap();
         assert_eq!(gaps.missing, 3);
         assert!(gaps.last.unwrap().contains("is damaged"));
+        // Of what is cut before it says its kind nobody knows whether it is one more; an empty line, as an older writer left it between two whole
+        // ones, is no damage.
+        let cut = format!("\n{{\"@t\":\"2026-1\n{{\"SourceContext\":\"{NO_CODE}\",\"Er\n");
+        let log = std::fs::read_to_string(cfg.log_path(&days[1])).unwrap();
+        std::fs::write(cfg.log_path(&days[1]), log + &cut).unwrap();
+        let found = of(&all, None, &cfg);
+        let gaps = found.gaps.as_ref().unwrap();
+        assert_eq!((gaps.missing, gaps.damaged), (3, 2));
+        let said = found.text("x").join("\n");
+        assert!(said.contains("not measured: 2 damaged lines"), "{said}");
         // A log that is there and cannot be read is no log without gaps.
         std::fs::remove_file(cfg.log_path(&days[0])).unwrap();
         std::fs::create_dir(cfg.log_path(&days[0])).unwrap();

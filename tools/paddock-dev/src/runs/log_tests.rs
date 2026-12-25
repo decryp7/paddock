@@ -226,19 +226,39 @@ fn wanted(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_string()).collect()
 }
 
-/// A script that begins with an empty line has no command to show.
+/// A script that begins with an empty line has no line to show.
 #[test]
-fn a_step_without_a_first_line_shows_no_command() {
+fn a_step_without_a_first_line_shows_no_script() {
     let mut f = red_run();
-    let shown = |f: &mut Fake| errors(&mut client(f), RUN, &[]).unwrap().1.contains("its command:");
+    let shown = |f: &mut Fake| errors(&mut client(f), RUN, &[]).unwrap().1.contains("its script begins with:");
     assert!(shown(&mut f));
     f.log(1, &RED_LOG.replace("cargo build --locked", ""));
     assert!(!shown(&mut f));
 }
 
+/// The server's times are whole seconds, so the lines of the steps before and after stand in a step's own time. The line shown is that of the
+/// script that left with a code; without the runner's line about it nobody knows which one that is.
+#[test]
+fn the_script_shown_is_the_one_that_failed_and_not_a_neighbours() {
+    let mut f = red_run();
+    let shown = |f: &mut Fake, log: &str| {
+        f.log(1, log);
+        let text = errors(&mut client(f), RUN, &[]).unwrap().1;
+        let mut lines = text.lines().filter_map(|l| l.trim().strip_prefix("its script begins with: "));
+        lines.next().map(String::from)
+    };
+    let log = format!(
+        "2026-12-23T10:00:50.0000000Z ::group::Run ./before\n{RED_LOG}\
+         2026-12-23T10:02:00.5000000Z ::group::Run ./after\n"
+    );
+    assert_eq!(shown(&mut f, &log).as_deref(), Some("cargo build --locked"));
+    let log = log.replace("##[error]Process completed with exit code 101.", "the runner was stopped");
+    assert_eq!(shown(&mut f, &log), None);
+}
+
 /// Many scripts begin with a comment or with `set`: the command is the first line that does something.
 #[test]
-fn the_command_shown_is_no_comment_and_no_setting_of_the_shell() {
+fn the_line_shown_is_no_comment_and_no_setting_of_the_shell() {
     let mut f = red_run();
     let script = [
         "::group::Run # Why this step is here.",
@@ -250,7 +270,7 @@ fn the_command_shown_is_no_comment_and_no_setting_of_the_shell() {
     .join("\n");
     f.log(1, &RED_LOG.replace("::group::Run cargo build --locked", &script));
     let text = errors(&mut client(&mut f), RUN, &[]).unwrap().1;
-    assert!(text.contains("its command: cargo build --locked"), "{text}");
+    assert!(text.contains("its script begins with: cargo build --locked"), "{text}");
 }
 
 #[test]
@@ -271,7 +291,7 @@ fn a_red_run_says_its_step_its_error_and_the_program_that_failed() {
          \n\
          crate (linux): step \"Build\" failed\n\
          \x20 error[E0425]: cannot find value `x` in this scope\n\
-         \x20 its command: cargo build --locked\n\
+         \x20 its script begins with: cargo build --locked\n\
          \x20 SEEN BEFORE in 4 crate (macos): 1 of the 2 earlier failed jobs of its name that were read\n\
          \x20 OUT OF MEMORY: the system ended 1 programs of this job\n\
          \x20 Build: failed, exit 101 after 1m11s; longest time without a sign of life 1m01s\n\
@@ -313,6 +333,78 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     assert!(text.contains(want), "{text}");
     assert_eq!(value["failed"][0]["flakyTests"], json!(["shop::it network::a_refused_connection"]));
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
+}
+
+/// Run 12029: the view said "names neither a failed test nor an error" over a log that names two failed tests (24 of the 46 newest red runs
+/// of a branch, 25 December 2026).
+#[test]
+fn the_failed_tests_of_a_recorded_stress_run_are_named_with_what_they_said() {
+    use crate::ci_runs::replay::{RUN_TEST_RED_SHAPE, dir_of};
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_RED_SHAPE), "example/paddock");
+    let (value, text) = errors(&mut client(&mut f), 12029, &[]).unwrap();
+    for test in ["a_guarded", "an_unguarded"] {
+        let want = format!(
+            "  failed test: paddock-proc guardian::unix::tests::{test}_step_that_keeps_starting_programs_is_ended_whole\n    \
+             paddock-proc/src/testchild.rs:231:9:\n    assertion `left == right` failed: round 6: over before its end, which shows nothing\n"
+        );
+        assert!(text.contains(&want), "{text}");
+    }
+    assert_eq!(value["failed"][0]["testsNotMeasured"], Value::Null);
+    // The step before it ran in the same second; the server gives no finer time.
+    assert!(!text.contains("its script begins with: ./.gitea/actions/host-tools"), "{text}");
+    assert!(
+        !text.contains("names neither") && !text.contains("not measured as a whole"),
+        "{text}"
+    );
+}
+
+/// A run that stops at its first failure is not read whole: what failed until then is named, and that it may not be all.
+#[test]
+fn a_test_run_that_was_cut_short_names_what_failed_and_says_why_it_may_not_be_all() {
+    let mut f = red_run();
+    let log = [
+        "    Starting 3 tests across 1 binary",
+        "        FAIL [   0.010s] (1/3) shop::it cart::adds",
+        "  Cancelling due to test failure",
+        "     Summary [   0.100s] 1/3 tests run: 0 passed, 1 failed, 0 skipped",
+        "warning: 2/3 tests were not run due to test failure",
+        "error: test run failed",
+        "##[error]Process completed with exit code 100.",
+    ]
+    .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
+    .concat();
+    f.log(1, &log);
+    let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    let why = "a nextest run stopped before every test ran (Cancelling due to test failure)";
+    let want = format!("  failed test: shop::it cart::adds\n  its tests are not measured as a whole, more may have failed: {why}\n");
+    assert!(text.contains(&want), "{text}");
+    assert_eq!(value["failed"][0]["testsNotMeasured"], why);
+}
+
+/// "Nothing found" is not an answer to "why is it red?": the view says so and where the log is.
+#[test]
+fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
+    let mut f = red_run();
+    let mut red = job(
+        1,
+        "crate (linux)",
+        "failure",
+        json!([step("Build", "failure", "10:00:50", "10:02:01")]),
+    );
+    red["html_url"] = json!("https://gitea.invalid/example/paddock/actions/runs/7/jobs/1");
+    serve(&mut f, "failure", &[red]);
+    let of = |f: &mut Fake, log: &str| {
+        f.log(1, log);
+        errors(&mut client(f), RUN, &[]).unwrap().1
+    };
+    let text = of(
+        &mut f,
+        "2026-12-23T10:01:00.0000000Z error: test run failed\n2026-12-23T10:02:00.0000000Z ##[error]Process completed with exit code 100.\n",
+    );
+    let want = "  why it is red is not measured: its log names neither a failed test nor an error that says why. \
+                Read it: https://gitea.invalid/example/paddock/actions/runs/7/jobs/1\n";
+    assert!(text.contains(want), "{text}");
+    assert!(!of(&mut f, RED_LOG).contains("why it is red is not measured"));
 }
 
 #[test]

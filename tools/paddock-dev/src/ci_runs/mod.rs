@@ -38,7 +38,7 @@ pub mod remote_log;
 pub mod remote_rows;
 pub mod remote_split;
 #[cfg(test)]
-mod replay;
+pub(crate) mod replay;
 pub mod report_only;
 pub mod reservation;
 pub mod results;
