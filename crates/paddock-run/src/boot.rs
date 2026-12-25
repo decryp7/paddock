@@ -119,6 +119,7 @@ pub fn session_with(
         Some(cfg.log_path(&crate::timefmt::day_text(clock.now_secs()))),
         cfg.verbose,
     ));
+    crate::warnings::belong_to(&log, &cfg.secrets, &say);
     for w in warnings {
         say(w);
         log.warn("run.config", cfg.secrets.own(w), &[]);
