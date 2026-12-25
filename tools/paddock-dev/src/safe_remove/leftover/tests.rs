@@ -422,7 +422,7 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
 #[test]
 fn what_belongs_to_a_worktree_that_is_gone_goes() {
     let w = world("w");
-    git(&w.primary, &["worktree", "remove", "--force", w.wt().to_str().unwrap()]);
+    std::fs::rename(w.wt(), w.root.join("elsewhere")).unwrap();
     for kind in [RECORDED, KEYED, TESTS] {
         let look = Look {
             now: crate::worktree::note::now_secs(),

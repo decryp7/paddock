@@ -354,7 +354,8 @@ mod tests {
         (d, a)
     }
 
-    const ALL: [&str; 4] = ["old-build", "tt/keyed", "new-build", "somebodys"];
+    /// The third is what a clean leaves of a build folder: its owner record.
+    const ALL: [&str; 5] = ["old-build/debug", "tt/keyed", "old-build", "new-build", "somebodys"];
 
     fn there(a: &CleanArgs) -> Vec<&'static str> {
         ALL.into_iter().filter(|n| a.common.roots[0].join(n).is_dir()).collect()
@@ -383,7 +384,7 @@ mod tests {
         a.apply = true;
         let mut logged = Vec::new();
         let r = run(&a, &|_| None, &mut |l| logged.push(l.to_string())).unwrap();
-        assert_eq!(there(&a), ["new-build", "somebodys"]);
+        assert_eq!(there(&a), ["old-build", "new-build", "somebodys"]);
         assert_eq!(r.data["bytes"], dry.data["bytes"]);
         assert!(
             logged.iter().any(|l| l.contains("removed") && l.contains("old-build")),

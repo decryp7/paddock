@@ -109,8 +109,8 @@ fn report_gives_each_worktree_its_state() {
     assert_eq!(state_of(&r, &fx.primary), "orphan", "the primary has no record");
 }
 
-/// The tool itself, run as the scheduler and a person run it: a merged, pushed, unlocked worktree that nobody has used for years, and one
-/// whose lock names a session that is gone. Both lose their build output and nothing else, and are listed with the command for a person.
+/// The tool itself, run as the scheduler and a person run it: a merged, pushed, unlocked worktree that nobody has used for years loses
+/// its build output and nothing else; a locked one keeps that too, whatever became of its owner. Both are listed for a person.
 #[cfg(unix)]
 #[test]
 fn a_clean_takes_the_build_output_of_old_worktrees_and_never_a_worktree() {
@@ -134,10 +134,9 @@ fn a_clean_takes_the_build_output_of_old_worktrees_and_never_a_worktree() {
             let found = r.json[list].as_array().unwrap();
             assert_eq!(found.len(), len, "{list}: {}", r.json);
         }
-        assert_eq!(merged.join("target").exists(), stays);
+        assert_eq!(merged.join("target/debug").exists(), stays);
     }
-    // A lock keeps the output too: whether its owner is gone is `worktree clean`'s question.
-    assert!(locked.join("target").exists());
+    assert!(locked.join("target/debug/lib.rlib").exists());
     for wt in [&merged, &locked] {
         assert!(wt.join("wip.txt").exists() && wt.join(".git").exists(), "{wt:?}");
     }
