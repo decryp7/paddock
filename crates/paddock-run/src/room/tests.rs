@@ -54,6 +54,9 @@ impl Line for Others {
     fn first_waits(&self) -> bool {
         down(&self.first)
     }
+    fn announce(&self) -> Announced {
+        Announced::Held(None)
+    }
 }
 
 const GB: u64 = 1024;
@@ -167,6 +170,9 @@ fn work_that_goes_first_counts_also_when_it_comes_during_a_look() {
             // It comes after the step was let through to its look, and has its room soon.
             (1..2000).contains(&self.0.passed().as_millis())
         }
+        fn announce(&self) -> Announced {
+            unreachable!("this one does not go first")
+        }
     }
     let machine = Machine(Mutex::new(vec![(Some(90.0), Some(64 * GB))]));
     let clock = FakeClock::at_secs(1);
@@ -231,6 +237,77 @@ fn a_waiter_that_is_told_to_stop_stops() {
     );
 }
 
+/// Whoever asks whether work that goes first waits holds that lock for a moment, and its first try can fall into it (CI run 12039).
+#[test]
+fn a_first_one_is_seen_also_when_somebody_looked_at_its_first_try() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = Files::of(dir.path());
+    let Front::Mine(Some(_front)) = line.front() else {
+        panic!("nobody has it");
+    };
+    let asks = HeldLock::try_lock(Files::open(&line.first).unwrap(), Mode::Exclusive).unwrap();
+    let asks = RefCell::new(Some(asks.expect("nobody has it")));
+    let (rounds, seen) = (Cell::new(0), Cell::new(false));
+    let machine = Machine(Mutex::new(vec![(Some(90.0), Some(64 * GB))]));
+    let room = Ask {
+        root: dir.path(),
+        limits: Limits::default(),
+        need: &|| 8 * GB,
+        first: true,
+        load: &machine,
+        clock: &FakeClock::at_secs(1),
+        // Asked once in each round, after the try.
+        stopped: &|| {
+            rounds.set(rounds.get() + 1);
+            if asks.take().is_none() {
+                seen.set(line.first_waits());
+            }
+            seen.get() || rounds.get() == 5
+        },
+        say: &|_| {},
+    }
+    .wait();
+    assert_eq!((seen.get(), rounds.get()), (true, 2), "{room:?}");
+    assert!(!line.first_waits(), "its wait is over");
+}
+
+/// What stands in the way of the lock can go while it waits. Until then the reason is said once, and never kept back.
+#[test]
+fn a_first_one_that_cannot_be_announced_says_so_and_tries_again() {
+    for goes in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let line = Files::of(dir.path());
+        std::fs::create_dir(&line.first).unwrap();
+        let machine = Machine(Mutex::new(vec![(Some(0.0), Some(64 * GB))]));
+        let clock = FakeClock::at_secs(1);
+        let (said, seen) = (RefCell::new(Vec::new()), Cell::new(false));
+        let room = Ask {
+            root: dir.path(),
+            limits: Limits::default(),
+            need: &|| 8 * GB,
+            first: true,
+            load: &machine,
+            clock: &clock,
+            stopped: &|| {
+                if goes && clock.passed() > Duration::from_secs(60) {
+                    let _ = std::fs::remove_dir(&line.first);
+                }
+                seen.set(seen.get() || line.first_waits());
+                false
+            },
+            say: &|l| said.borrow_mut().push(l.to_string()),
+        }
+        .wait();
+        assert_eq!(seen.get(), goes, "{room:?}");
+        let said = said.into_inner();
+        let told = said.iter().filter(|l| l.contains("goes first")).count();
+        assert_eq!(told, 1, "{said:?}");
+        let text = room.text().unwrap();
+        assert_eq!(text.contains("others never knew"), !goes, "{text}");
+        assert!(matches!(room.unheard, Some(Unheard::NoLock(_))) != goes);
+    }
+}
+
 /// The real files: one looks at a time, the right comes back when it is dropped, and work that goes first is seen while it waits.
 #[test]
 fn the_line_is_two_files_that_everyone_of_the_folder_shares() {
@@ -243,8 +320,9 @@ fn the_line_is_two_files_that_everyone_of_the_folder_shares() {
     drop(held);
     assert!(matches!(two.front(), Front::Mine(Some(_))));
     assert!(!two.first_waits());
-    let (a, b) = (one.as_first(), one.as_first());
-    assert!(a.is_some() && b.is_some() && two.first_waits());
+    let (a, b) = (one.announce(), one.announce());
+    let held = |of: &Announced| matches!(of, Announced::Held(Some(_)));
+    assert!(held(&a) && held(&b) && two.first_waits());
     drop(a);
     assert!(two.first_waits(), "the other one still waits");
     drop(b);
