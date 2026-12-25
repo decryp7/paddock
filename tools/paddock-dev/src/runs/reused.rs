@@ -51,7 +51,7 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                     asked.as_str()
                 ),
             }),
-            Fact::Leftover(Ok(n)) => out.push(format!("{n} programs did not end with the step")),
+            Fact::Leftover(Ok(n)) => out.push(format!("{n} programs ran on when the step had ended")),
             Fact::Leftover(Err(_)) => out.push("whether every program ended with the step is not known".into()),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built

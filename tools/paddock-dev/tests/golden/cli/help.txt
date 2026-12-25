@@ -2424,7 +2424,7 @@ Usage: dev sccache [OPTIONS] <COMMAND>
 
 Commands:
   env      Print `export` lines for the shell: `eval "$(./dev sccache env)"`
-  restart  Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check
+  restart  Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check. In the main checkout it also makes every worktree use this tool's wrapper and starter; in another worktree those stay as they are
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2440,7 +2440,7 @@ Options:
   -h, --help  Print help
 
 === sccache restart
-Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check
+Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check. In the main checkout it also makes every worktree use this tool's wrapper and starter; in another worktree those stay as they are
 
 Usage: dev sccache restart [OPTIONS]
 
