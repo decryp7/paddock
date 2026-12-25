@@ -109,6 +109,8 @@ pub struct Removed {
 /// holds is kept, and so is one whose state is not known (ER-33). `locked` is the git lock reason of the worktree, when it has one: the lock
 /// is lifted for the removal and put back when git refuses. No `--force`: git refuses a modified worktree.
 pub fn remove(repo: &Repo, path: &str, locked: Option<&str>) -> Result<Removed, Kept> {
+    #[cfg(test)]
+    crate::safe_remove::only_a_tests_own(Path::new(path)).map_err(Kept)?;
     let _held = match lanes::hold(Path::new(path)) {
         Ok(lanes::Hold::Held) => return Err(Kept("a `merge ready-check` or `land` run holds it".to_string())),
         Err(why) => return Err(Kept(format!("whether a run holds it is not known: {why}"))),

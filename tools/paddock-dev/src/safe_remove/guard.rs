@@ -186,6 +186,8 @@ fn remove_below(root: &Path, target: &Path) -> Result<bool, RemoveError> {
         }
         Err(e) => return Err(RemoveError::Refused(format!("{e}; it is not removed"))),
     }
+    #[cfg(test)]
+    super::only_a_tests_own(target).map_err(RemoveError::Refused)?;
     // Every folder between the root and the target, as the target spells it: none may be a link.
     let mut at = target.parent();
     let mut middle = Vec::new();

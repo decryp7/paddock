@@ -251,6 +251,8 @@ pub fn remove(path: &Path, roots: &[PathBuf]) -> Result<Removed, Refusal> {
 
 /// [`remove`] with the process list given.
 pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) -> Result<Removed, Refusal> {
+    #[cfg(test)]
+    only_a_tests_own(path)?;
     let proof = check_with(path, roots, processes)?;
     if proof.linked_worktree {
         let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
@@ -266,6 +268,18 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
         path: path.to_path_buf(),
         proof,
     })
+}
+
+/// A unit test deletes only below the temp folder, whatever it was given: on 24 December 2026 a test run took seven real worktrees for
+/// its own (all were put back). Every removal asks this in a unit test, right before it deletes.
+#[cfg(test)]
+pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
+    let real = |p: &Path| winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
+    let parent = path.parent().ok_or("it has no parent folder")?;
+    if real(parent).starts_with(real(&std::env::temp_dir())) {
+        return Ok(());
+    }
+    Err(format!("{} is outside the temp folder, and this is a unit test", path.display()))
 }
 
 /// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which
@@ -307,6 +321,18 @@ mod tests {
         let r = remove_with(&p, &roots(&d), Ok(vec![])).unwrap();
         assert!(!r.proof.linked_worktree && r.proof.repos.is_empty());
         assert!(!p.exists());
+    }
+
+    /// The path is one that is never there, so nothing could go even without the barrier.
+    #[test]
+    fn a_unit_test_deletes_nothing_outside_the_temp_folder() {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder").join("x");
+        let roots = [outside.parent().unwrap().to_path_buf()];
+        let says = |why: String| assert!(why.contains("this is a unit test"), "{why}");
+        says(only_a_tests_own(&outside).unwrap_err());
+        says(remove_with(&outside, &roots, Ok(vec![])).unwrap_err());
+        says(remove_under(&roots[0], &outside, None).unwrap_err().to_string());
+        assert_eq!(only_a_tests_own(&tempfile::tempdir().unwrap().path().join("x")), Ok(()));
     }
 
     #[test]
