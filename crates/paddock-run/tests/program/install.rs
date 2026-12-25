@@ -485,13 +485,15 @@ fn a_linked_folder_of_the_fronts_is_one_folder() {
 
 /// Which folder it is cannot be told: a link on the way leads nowhere (a disk that is away), a folder cannot be read, or `..` follows a name
 /// that is not there. Then nobody changes it, under none of its names.
-#[cfg(unix)]
 #[test]
 fn a_folder_that_cannot_be_told_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
     let p = Project::new();
     let (home, away) = (p.w.path("home"), p.w.path("away/devkit"));
-    std::os::unix::fs::symlink(&away, home.join(".devkit")).unwrap();
+    let dead = |target: &Path, link: &Path| {
+        link_folder(target, link);
+        std::fs::remove_dir(target).unwrap();
+    };
+    dead(&away, &home.join(".devkit"));
     let ask = |what: &str, folder: &Path, agent: &str| {
         let args = ["front", what, folder.to_str().unwrap()];
         let out = p.command(Path::new(BIN), &args, agent).output().unwrap();
@@ -514,18 +516,28 @@ fn a_folder_that_cannot_be_told_is_refused() {
         assert!(said.contains("leads to nothing"), "{said}");
     }
     assert!(!away.exists());
-    let said = ask("install", &home.join("none/../other"), "");
-    assert!(said.contains("`..`") && said.contains("Next: "), "{said}");
-    let shut = home.join("shut");
-    std::fs::create_dir(&shut).unwrap();
-    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
-    mode(0o000).unwrap();
-    // No right stops the user of a container.
-    if std::fs::read_dir(&shut).is_err() {
-        let said = ask("install", &shut.join("in/front"), "");
-        assert!(said.contains("shut") && said.contains("Next: "), "{said}");
+    dead(&p.w.path("away/other"), &home.join("other"));
+    for name in ["other", "other/"] {
+        let said = ask("install", &home.join(name), "");
+        assert!(said.contains("leads to nothing"), "{name}: {said}");
     }
-    mode(0o700).unwrap();
+    // Not tried on Windows: a folder that cannot be read. It resolves `..` itself, before anybody asks.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let said = ask("install", &home.join("none/../else"), "");
+        assert!(said.contains("`..`") && said.contains("Next: "), "{said}");
+        let shut = home.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        // No right stops the user of a container.
+        if std::fs::read_dir(&shut).is_err() {
+            let said = ask("install", &shut.join("in/front"), "");
+            assert!(said.contains("shut") && said.contains("Next: "), "{said}");
+        }
+        mode(0o700).unwrap();
+    }
 }
 
 /// The disk behind `~/.devkit` is away: nobody can say what is installed there, and no line is named that would be refused.

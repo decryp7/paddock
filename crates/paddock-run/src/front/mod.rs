@@ -54,6 +54,8 @@ pub(crate) fn real_name(dir: &Path) -> Result<PathBuf, String> {
         let (dir, part) = (dir.display(), part.display());
         format!("it cannot be told which folder {dir} is: {part} {why}")
     };
+    // Without a separator at the end: the system looks past a link with one.
+    let whole: PathBuf = whole.components().collect();
     for part in whole.ancestors() {
         match there(part.symlink_metadata()) {
             There::No => {}
