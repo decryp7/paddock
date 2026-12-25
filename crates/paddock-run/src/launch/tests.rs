@@ -992,7 +992,6 @@ fn a_steps_result_and_its_tools_facts_are_in_the_record() {
 /// Once, one look that the machine held up for 2.4 s was followed by four minutes without one.
 #[test]
 fn a_look_that_was_held_up_is_followed_by_the_next_one_soon() {
-    let ms = Duration::from_millis;
     for (took, waits) in [
         (0, 1000),
         (10, 1000),
@@ -1000,7 +999,8 @@ fn a_look_that_was_held_up_is_followed_by_the_next_one_soon() {
         (100, 10_000),
         (2400, 10_000),
     ] {
-        assert_eq!(pause(ms(took)), ms(waits), "a look of {took} ms");
+        let paused = pause(Duration::from_millis(took));
+        assert_eq!(paused.as_millis(), waits, "a look of {took} ms");
     }
 }
 
