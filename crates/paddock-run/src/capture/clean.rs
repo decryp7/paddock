@@ -322,6 +322,33 @@ mod tests {
         assert_eq!(left, [true, true, false]);
     }
 
+    /// The folder names what is in it and lets nobody look at it: whether the log is gone is not known, so its record is not even tried.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_whose_log_cannot_be_asked_for_is_not_touched() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("A");
+        let log = folder.join("20261101T000000.000Z-x.log");
+        std::fs::create_dir_all(record_of(&log).join("r-1")).unwrap();
+        let mode = |bits| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap()
+        };
+        mode(0o444);
+        let looks = log.symlink_metadata().unwrap_err().kind();
+        // clock: data — the time of day the sweep is told
+        let said = clean(d.path(), SystemTime::now());
+        mode(0o755);
+        if looks == std::io::ErrorKind::NotFound {
+            paddock_testkit::not_measured!(
+                "this user may look into a folder of mode 0444, as root"
+            );
+        }
+        let named: Vec<&Path> = said.failed.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(named, [log.as_path()], "the log, and not its record");
+        assert!(record_of(&log).join("r-1").exists());
+    }
+
     /// A clean-up that cannot even ask whether it is due looked like one that is not due, day after day.
     #[test]
     fn a_clean_up_that_cannot_look_says_so() {
