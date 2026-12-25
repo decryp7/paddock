@@ -88,9 +88,9 @@ impl Drop for Site {
                 .args(["/c", "rmdir", "/s", "/q"])
                 .arg(&self.0)
                 .output();
-            !self.0.exists()
+            !self.0.try_exists().unwrap()
         });
-        if self.0.exists() {
+        if self.0.try_exists().unwrap() {
             eprintln!("could not remove the test folder {}", self.0.display());
         }
     }
@@ -431,7 +431,7 @@ fn a_hostile_updates_folder_is_renamed_aside() {
     );
     assert_eq!(code, 0);
     assert!(
-        site.0.join("updates.refused-1").exists(),
+        site.0.join("updates.refused-1").try_exists().unwrap(),
         "the junction was renamed aside"
     );
     assert!(
@@ -945,7 +945,7 @@ fn apply_update_refuses_hostile_file_arguments_before_opening_anything() {
     );
     assert_eq!(c, 4);
     assert!(
-        !site.updates().exists(),
+        !site.updates().try_exists().unwrap(),
         "usage errors happen before any folder is made"
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -1060,7 +1060,7 @@ fn apply_update_outside_program_files_is_refused_before_anything_is_written() {
 fn a_hostile_programdata_paddock_folder_is_never_touched() {
     let site = Site::with_exe("programdata", "PADDOCK_SETUP_EXE");
     let pd = PathBuf::from(std::env::var("ProgramData").expect("ProgramData")).join("Paddock");
-    let existed = pd.exists();
+    let existed = pd.try_exists().unwrap();
     std::fs::create_dir_all(&pd).unwrap();
     let before: Vec<_> = std::fs::read_dir(&pd)
         .unwrap()
@@ -1183,7 +1183,7 @@ fn apply_update_starts_the_signed_installer_with_fixed_arguments_and_a_protected
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| paddock_testkit::path::is_dir(p))
         .collect();
     assert_eq!(runs.len(), 1, "one run folder: {runs:?}");
     let run_dir = &runs[0];
@@ -1325,7 +1325,7 @@ fn clean_staging_keeps_what_is_in_use_and_removes_the_rest() {
             &busy.to_string_lossy(),
         ],
     );
-    let (busy_left, idle_left) = (busy.exists(), idle.exists());
+    let (busy_left, idle_left) = (busy.try_exists().unwrap(), idle.try_exists().unwrap());
     let _ = child.kill();
     let _ = child.wait();
     assert_eq!(
@@ -1359,7 +1359,7 @@ fn check_dir_accepts_an_8_3_short_name_and_prints_the_long_one() {
     assert!(
         !short.is_empty()
             && !short.eq_ignore_ascii_case(&site.0.to_string_lossy())
-            && Path::new(&short).exists(),
+            && Path::new(&short).try_exists().unwrap(),
         "8.3 names must be on for the volume of the test folder: {short:?}"
     );
     let (code, out) = run(&exe("PADDOCK_SETUP_EXE"), &["check-dir", "--dir", &short]);
@@ -1391,7 +1391,10 @@ fn check_dir_refuses_a_folder_that_users_can_change() {
     );
     assert_eq!(code, 3, "{out}");
     assert!(out.contains("not protected"), "{out}");
-    assert!(!site.updates().exists(), "a refusal writes nothing");
+    assert!(
+        !site.updates().try_exists().unwrap(),
+        "a refusal writes nothing"
+    );
 }
 
 #[test]
