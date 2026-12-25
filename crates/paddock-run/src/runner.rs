@@ -293,7 +293,8 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
     let mark = begin(h, &name);
     (h.say)(&format!("{name} starts"));
     let over = run_into(h, req, given, opts, stop, run_log, &room);
-    h.log.on_disk(move || drop(mark));
+    // Its lock ends with this process at the latest, so a mark that stays misleads nobody.
+    let _ = h.log.on_disk(move || drop(mark));
     if h.log.is_silent() {
         let root = h.cfg.root.display();
         (h.say)(&format!(
@@ -835,13 +836,10 @@ mod tests {
     /// Nobody waits for a line of the log that found no thread or no room, but the end of the run says that it is missing.
     #[test]
     fn a_line_of_the_log_that_was_left_out_is_said_at_the_end() {
-        use crate::disk::Undone;
+        use crate::disk::NoAnswer;
         for (why, words) in [
-            (
-                Undone::NoThread,
-                "the system gives no thread to write it. The command itself is not affected",
-            ),
-            (Undone::Full, "lines were left out, too many waited"),
+            (NoAnswer::Stopped, "a line of it: it stopped half way"),
+            (NoAnswer::Full, "a line of it: left out: 1000 writes wait"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (mut cfg, _) =

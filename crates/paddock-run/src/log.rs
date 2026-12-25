@@ -5,7 +5,7 @@
 //! A logging framework is too large for a program that starts in milliseconds, so only the line format is shared with the apps.
 
 use crate::clock::Clock;
-use crate::disk::{Disk, Undone};
+use crate::disk::{Disk, NoAnswer};
 use crate::safe::Safe;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -118,7 +118,7 @@ impl Logger {
 
     /// The same log on a disk that leaves every write out, for that reason.
     #[cfg(test)]
-    pub(crate) fn stuck(self, why: Undone) -> Logger {
+    pub(crate) fn stuck(self, why: NoAnswer) -> Logger {
         Logger {
             disk: Disk::stuck(why),
             ..self
@@ -136,11 +136,11 @@ impl Logger {
     }
 
     /// Does another small write into the state folder without holding the run ([`crate::disk`]).
-    pub fn on_disk<T: Send + 'static>(
+    pub(crate) fn on_disk<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
-        self.disk.run(work).ok()
+    ) -> Result<T, crate::disk::NoAnswer> {
+        self.disk.run(work)
     }
 
     /// Whether the disk of the state folder does not answer.
@@ -195,7 +195,7 @@ impl Logger {
         if let Some(path) = &self.file {
             let (path, line) = (path.clone(), line.clone());
             let fault = Arc::clone(&self.fault);
-            let done = self.disk.run(move || {
+            let done = self.on_disk(move || {
                 let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
                 // The threads and the programs of a run share the file.
                 let written = folder.and_then(|()| paddock_env::append_line(&path, &line));
@@ -205,16 +205,8 @@ impl Logger {
             });
             match done {
                 // One that comes late is written when the disk answers.
-                Ok(()) | Err(Undone::Late) => {}
-                Err(Undone::NoThread) => first_of(&self.fault, || {
-                    "the system gives no thread to write it".into()
-                }),
-                Err(Undone::Broken) => {
-                    first_of(&self.fault, || "a write broke off with a panic".into())
-                }
-                Err(Undone::Full) => first_of(&self.fault, || {
-                    "lines were left out, too many waited for a disk that did not answer".into()
-                }),
+                Ok(()) | Err(NoAnswer::Late(_) | NoAnswer::Behind) => {}
+                Err(why) => first_of(&self.fault, || format!("a line of it: {why}")),
             }
         }
         if self.verbose {
