@@ -386,8 +386,8 @@ impl Show<'_> {
         }
         out.push(self.doubts(open));
         if place >= MOST_READ {
-            let limit = "only those of the newest 20 are read";
-            out.push(soft([Html::fixed("Its errors: "), not_known(&limit.into())]));
+            let limit = words(format!(": only those of the first {MOST_READ} in this list are read"));
+            out.push(soft([Html::fixed("Its errors: "), Html::fixed(NOT_KNOWN), limit]));
             return out;
         }
         let missing = || not_known(&NOT_READ.into());

@@ -780,7 +780,7 @@ fn every_list_keeps_its_limit() {
     assert_eq!(rows(&open), 23, "all of them, also those that were not read");
     assert_eq!(
         read_as(&open)
-            .matches("Its errors: not known: only those of the newest 20 are read")
+            .matches("Its errors: not known: only those of the first 20 in this list are read")
             .count(),
         3
     );
