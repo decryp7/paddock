@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 pub const IDLE_SECS: u64 = 7 * 24 * 3600;
 
 /// Names (and `name-...`) directly under a root that are no build output of ours whatever they hold: CI, caches, virtual machines.
-const PROTECTED: [&str; 20] = [
+const PROTECTED: [&str; 19] = [
     "ci",
     "runner",
     "runners",
@@ -47,7 +47,6 @@ const PROTECTED: [&str; 20] = [
     "runs",
     "trials",
     "throttle",
-    "run",
     "pre-push",
     "wt",
     "gen-check",
