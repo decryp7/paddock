@@ -1570,10 +1570,9 @@ impl RealExec {
     /// (rule 53); the capture is bounded ([`crate::run_step::STACK_CAPTURE_LIMIT`]) and its file named in the log (ER-27).
     fn capture_then_kill(&self, root: paddock_proc::ProcessId, why: &Stuck, log: &Path) {
         let name = log.file_stem().map_or("step".to_string(), |n| n.to_string_lossy().to_string());
-        let pids: Vec<u32> = stacks::tree(root).iter().map(|p| p.pid()).collect();
         let c = stacks::capture(
             stacks::this_os(),
-            &pids,
+            &stacks::tree(root),
             &format!("{}: {} (no progress for {} s)", why.guard, why.reason, why.quiet.as_secs()),
             &self.logs,
             &name,
