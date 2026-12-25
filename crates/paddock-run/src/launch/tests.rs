@@ -999,6 +999,7 @@ fn a_look_that_was_held_up_is_followed_by_the_next_one_soon() {
         (100, 10_000),
         (2400, 10_000),
     ] {
+        // clock: data — how long a look took; nobody waits
         let paused = pause(Duration::from_millis(took));
         assert_eq!(paused.as_millis(), waits, "a look of {took} ms");
     }
