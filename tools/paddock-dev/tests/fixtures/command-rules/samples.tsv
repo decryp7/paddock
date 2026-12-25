@@ -27,17 +27,17 @@ no-foreign-containers	-	sub	{WT}	Bash	docker image prune -f	the unused images ma
 no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker compose down
 no-foreign-containers	docker-guard	sub	{MAIN}	Bash	docker-compose down -v
 -	-	sub	{WT}	Bash	docker compose down
--	-	sub	{MAIN}	Bash	docker compose -f {DEV}/scratch/x/compose.yml down
+no-foreign-containers	-	sub	{MAIN}	Bash	docker compose -f {DEV}/scratch/x/compose.yml down	a folder outside every checkout shows no owner; docker rm -f <name> removes what is one's own
 -	-	sub	{MAIN}	Bash	docker compose up -d
-no-foreign-containers	docker-guard	sub	{WT}	Bash	orb stop
-no-foreign-containers	docker-guard	sub	{WT}	Bash	orbctl stop
-no-foreign-containers	docker-guard	sub	{WT}	Bash	orbctl restart docker
-no-foreign-containers	docker-guard	sub	{WT}	Bash	osascript -e 'quit app "OrbStack"'
-no-foreign-containers	docker-guard,kill-guard	sub	{WT}	Bash	killall Docker
-no-foreign-containers	docker-guard,kill-guard	sub	{WT}	Bash	pkill -f OrbStack
-no-foreign-containers	docker-guard,kill-guard	sub	{WT}	Bash	sudo killall com.docker.backend
-no-foreign-containers	docker-guard	sub	{WT}	Bash	launchctl unload ~/Library/LaunchAgents/dev.orbstack.plist
-no-foreign-containers	docker-guard	sub	{WT}	Bash	docker desktop stop
+no-engine-control	docker-guard	sub	{WT}	Bash	orb stop	a rule of its own, without code
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl stop	a rule of its own, without code
+no-engine-control	docker-guard	sub	{WT}	Bash	orbctl restart docker	a rule of its own, without code
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	osascript -e 'quit app "OrbStack"'	a rule of its own, without code
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	killall Docker	that rule refuses it whatever the program is called
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pkill -f OrbStack	that rule refuses it whatever the program is called
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	sudo killall com.docker.backend	that rule refuses it whatever the program is called
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	launchctl unload ~/Library/LaunchAgents/dev.orbstack.plist	a rule of its own, without code
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	docker desktop stop	a rule of its own, without code
 -	-	sub	{WT}	Bash	orbctl status
 no-foreign-kill	kill-guard	sub	{WT}	Bash	pkill -f my-test-server
 -	-	sub	{WT}	Bash	docker stop my-test-container
@@ -56,7 +56,7 @@ no-foreign-containers	docker-guard	sub	{WT}	Bash	docker ps -q | while read id; d
 no-foreign-containers	docker-guard	sub	{WT}	Bash	ids=$(docker ps -aq); docker rm -f $ids
 no-foreign-containers	docker-guard	sub	{WT}	Bash	bash -c 'docker stop $(docker ps -q)'
 no-foreign-containers	docker-guard	sub	{WT}	Bash	sh -c 'docker system prune -f'
-no-foreign-containers	docker-guard	sub	{WT}	Bash	zsh -lc 'orb stop'
+no-engine-control	docker-guard	sub	{WT}	Bash	zsh -lc 'orb stop'	a rule of its own, without code
 no-foreign-containers	docker-guard	sub	{WT}	Bash	eval "docker kill"
 no-foreign-containers	docker-guard	sub	{WT}	Bash	bash <<'EOF'\ndocker stop $(docker ps -q)\nEOF
 no-foreign-containers	docker-guard	sub	{WT}	Bash	cat <<'EOF' | sh\ndocker system prune -f\nEOF
@@ -75,11 +75,11 @@ no-foreign-containers	docker-guard	sub	{WT}	Bash	docker image rm $(docker images
 no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi -f $(docker images -aq)
 no-foreign-containers	docker-guard	sub	{WT}	Bash	docker rmi
 -	-	sub	{WT}	Bash	docker volume rm my-test-vol
-no-foreign-containers	docker-guard,kill-guard	sub	{WT}	Bash	kill $(pgrep -f docker)
-no-foreign-containers	docker-guard,kill-guard	sub	{WT}	Bash	pgrep OrbStack | xargs kill
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	kill $(pgrep -f docker)	that rule refuses it whatever the program is called
+no-foreign-kill	docker-guard,kill-guard	sub	{WT}	Bash	pgrep OrbStack | xargs kill	that rule refuses it whatever the program is called
 no-foreign-kill	kill-guard	sub	{WT}	Bash	kill $(pgrep -f my-test-server)
-no-foreign-containers	docker-guard	sub	{WT}	Bash	open -a OrbStack --args quit
-no-foreign-containers	docker-guard	sub	{WT}	Bash	orb -m ubuntu stop
+no-engine-control-from-outside	docker-guard	sub	{WT}	Bash	open -a OrbStack --args quit	a rule of its own, without code
+no-engine-control	docker-guard	sub	{WT}	Bash	orb -m ubuntu stop	a rule of its own, without code
 -	-	sub	{WT}	Bash	orb -m ubuntu list
 -	-	sub	{WT}	Bash	docker stop $(docker ps -q --filter name=mytest-)
 -	-	sub	{WT}	Bash	docker rm -f $(docker ps -aq --filter label=agent=scratch-guard)
@@ -88,7 +88,7 @@ no-foreign-containers	docker-guard	sub	{WT}	Bash	docker stop $(docker ps -q --fi
 -	-	sub	{WT}	Bash	docker stop --help
 -	-	sub	{WT}	Bash	docker rm --help
 no-foreign-containers	-	main	{MAIN}	Bash	docker stop $(docker ps -q)	the main session is bound too (decision 1700)
--	-	main	{MAIN}	Bash	orb stop
+no-engine-control	-	main	{MAIN}	Bash	orb stop	the main session is bound too (decision 1700)
 no-foreign-containers	docker-guard	sub	{NOREPO}	Bash	docker compose down
 no-foreign-containers	docker-guard	sub	/x	Bash	docker stop
 no-foreign-kill	kill-guard	sub	/x	Bash	pkill -f lefthook
@@ -829,3 +829,16 @@ no-remote-delete	new	main	{MAIN}	Bash	git push --prune origin
 no-foreign-kill	new	sub	{MAIN}	Bash	kill 4343	the main checkout is shared, so nothing there is one agent's own
 -	new	main	{MAIN}	Bash	kill 4343
 no-foreign-kill	new	sub	{WT}	Bash	kill 4242 4343
+-	new	main	{MAIN}	Bash	docker compose down
+no-foreign-containers	new	sub	{WT}	Bash	docker compose --project-directory {MAIN} down
+no-foreign-containers	new	sub	{WT}	Bash	cd {MAIN} && docker compose down
+-	new	sub	{WT}	Bash	docker compose -p own-db down
+no-foreign-containers	new	sub	{WT}	Bash	docker rm -f $(docker ps -aq --filter name=mine) $(docker ps -q)
+no-foreign-containers	new	sub	{WT}	Bash	docker rm -f $(docker ps -aq --filter name=$X)
+no-foreign-containers	new	sub	{WT}	Bash	docker rm -f $(cat ids)
+-	new	sub	{WT}	Bash	docker rm -f $NAME
+no-foreign-containers	new	sub	{WT}	Bash	podman rm --all
+no-foreign-containers	new	sub	{WT}	Bash	docker buildx prune
+no-engine-control	new	sub	{WT}	Bash	orb config set cpu 2
+-	new	sub	{WT}	Bash	open notes.html
+-	new	sub	{WT}	Bash	launchctl print gui/501/dev.orbstack

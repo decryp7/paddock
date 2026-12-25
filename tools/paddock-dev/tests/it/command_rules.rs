@@ -10,7 +10,7 @@ const TABLE: &str = include_str!("../fixtures/command-rules/samples.tsv");
 const RULES: &str = include_str!("../../../../.agent-commands.toml");
 
 /// The rules of the table that are not built yet; empty when this work is done.
-const NOT_BUILT: &[&str] = &["no-foreign-containers", "no-loose-scratch-files"];
+const NOT_BUILT: &[&str] = &["no-loose-scratch-files"];
 
 /// How many different commands the tests of the seven old guards refused.
 const REFUSED_BEFORE: usize = 308;
@@ -160,10 +160,6 @@ fn without_any_one_rule_the_table_has_a_wrong_answer() {
     let rules: Vec<&str> = rules.split("[[rule]]").skip(1).collect();
     let all = samples();
     for (n, gone) in rules.iter().enumerate() {
-        // Its rows wait for the rule that takes its place, `no-foreign-containers`.
-        if gone.contains("no-unscoped-cleanup") {
-            continue;
-        }
         let mut text = tools.to_string();
         for (_, rule) in rules.iter().enumerate().filter(|(k, _)| *k != n) {
             text += &format!("[[rule]]{rule}");

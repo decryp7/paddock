@@ -1,4 +1,4 @@
-# verdict<TAB>scope<TAB>command. Both the C115 check (conformance) and the guard hook rule no-unscoped-cleanup (paddock-dev) must agree on every row of scope `both`; rows of scope `c115` are only the check's (git clean, rm).
+# verdict<TAB>scope<TAB>command. Both the C115 check (conformance) and the guard hook rule no-foreign-containers (paddock-run) must agree on every row of scope `both`; rows of scope `c115` are only the check's (git clean, rm).
 deny	both	git worktree prune
 deny	both	git -C /repo worktree prune --expire now
 deny	both	cd /x && git worktree prune

@@ -24,6 +24,15 @@ commands = ["rustup", "*/rustup"]
 name = "playwright"
 commands = ["playwright", "*/playwright"]
 
+[[tool]]
+name = "container-app"
+commands = ["orb", "*/orb", "orbctl", "*/orbctl"]
+valued = ["-m", "--machine", "-u", "--user", "-w", "--workdir"]
+
+[[tool]]
+name = "app-control"
+commands = ["osascript", "*/osascript", "open", "*/open", "launchctl", "*/launchctl", "docker", "*/docker"]
+
 [[rule]]
 id = "no-pgrep-wait"
 kind = "built-in"
@@ -71,9 +80,29 @@ kind = "built-in"
 instead = "`./dev worktree drop <path>` removes your own; `./dev worktree clean` those that are merged."
 
 [[rule]]
-id = "no-unscoped-cleanup"
+id = "no-foreign-containers"
 kind = "built-in"
-instead = "Remove what you made, by its name: `docker rm -f <your container>`."
+instead = "Name what you made: `docker rm -f <your container>`."
+
+[[rule]]
+id = "no-engine-control"
+kind = "arguments"
+tool = "container-app"
+starts = [["stop"], ["start"], ["restart"], ["shutdown"], ["quit"], ["reset"], ["config"], ["delete"], ["update"]]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
+
+[[rule]]
+id = "no-engine-control-from-outside"
+kind = "arguments"
+tool = "app-control"
+starts = [
+  ["*OrbStack*"], ["*orbstack*"], ["*Docker*"],
+  ["unload", "*orbstack*"], ["bootout", "*orbstack*"], ["stop", "*orbstack*"], ["kill", "*orbstack*"], ["remove", "*orbstack*"], ["disable", "*orbstack*"],
+  ["desktop", "stop"], ["desktop", "start"], ["desktop", "restart"],
+]
+reason = "This controls the container program itself, which all work on this machine shares."
+instead = "Leave it running. If it is in the way, say so and stop."
 
 [[rule]]
 id = "no-foreign-kill"

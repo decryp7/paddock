@@ -26,6 +26,7 @@ pub mod hook;
 pub mod input;
 pub mod lex;
 pub mod loops;
+mod no_foreign_containers;
 mod no_foreign_kill;
 mod no_hook_bypass;
 mod no_loose_cd;
@@ -36,7 +37,6 @@ pub mod no_plain_cargo_test;
 mod no_protected_config;
 mod no_push_harm;
 mod no_unbounded_wait;
-mod no_unscoped_cleanup;
 mod no_worktree_prune;
 pub mod push;
 pub mod see;
@@ -120,6 +120,7 @@ const NAMED: &[&str] = &["no-protected-config"];
 fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
     Some(match id {
         "no-force-push" => Box::new(no_push_harm::NoPushHarm(push::Harm::Force)),
+        "no-foreign-containers" => Box::new(no_foreign_containers::NoForeignContainers),
         "no-foreign-kill" => Box::new(no_foreign_kill::NoForeignKill),
         "no-hook-bypass" => Box::new(no_hook_bypass::NoHookBypass),
         "no-loose-cd" => Box::new(no_loose_cd::NoLooseCd),
@@ -130,7 +131,6 @@ fn built_in(id: &str, names: &[String]) -> Option<Box<dyn Rule>> {
         "no-protected-config" => Box::new(no_protected_config::NoProtectedConfig::new(names)),
         "no-remote-delete" => Box::new(no_push_harm::NoPushHarm(push::Harm::Delete)),
         "no-unbounded-wait" => Box::new(no_unbounded_wait::NoUnboundedWait),
-        "no-unscoped-cleanup" => Box::new(no_unscoped_cleanup::NoUnscopedCleanup),
         "no-worktree-prune" => Box::new(no_worktree_prune::NoWorktreePrune),
         _ => return None,
     })
