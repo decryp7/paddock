@@ -441,6 +441,9 @@ fn the_status_says_what_is_older_than_the_default_branch() {
 fn settings_that_cannot_be_read_are_said_and_not_taken_for_none() {
     let p = Project::new();
     p.installed(Path::new(BIN));
+    // The name as Windows has it: a file of its own and no link to the copy.
+    std::fs::remove_file(p.run()).unwrap();
+    std::fs::copy(BIN, p.run()).unwrap();
     let left = p.front.join("devkit-front.json");
     std::fs::remove_file(&left).unwrap();
     std::fs::create_dir(&left).unwrap();
@@ -451,6 +454,8 @@ fn settings_that_cannot_be_read_are_said_and_not_taken_for_none() {
         ) && shown.contains("devkit-front.json"),
         "{shown}"
     );
+    // On Unix that file is nobody's name for the copy, and an install would leave it alone.
+    std::fs::remove_file(p.run()).unwrap();
     let (done, said) = p.install(Path::new(BIN));
     assert!(
         !done && said.contains("the last file is not") && said.contains("Next: run this again"),

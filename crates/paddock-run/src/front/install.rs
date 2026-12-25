@@ -58,10 +58,13 @@ fn copy_name(exe: &Path) -> std::io::Result<String> {
     }
 }
 
-/// Whether the file `exe` has the name of a copy.
-pub fn is_copy(exe: &Path) -> bool {
-    let name = exe.file_name().unwrap_or_default();
-    name.to_string_lossy().starts_with(COPY)
+/// Whether a copy lies in `dir`, as an install leaves it.
+///
+/// # Errors
+///
+/// When the folder cannot be looked through.
+pub fn holds_a_copy(dir: &Path) -> std::io::Result<bool> {
+    Ok(!beginning(dir, COPY)?.is_empty())
 }
 
 /// Whether the copy `name` in `dir` is the program at `exe`.

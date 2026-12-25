@@ -166,16 +166,15 @@ pub fn leave(code: i32) -> ! {
     std::process::exit(process_exit(code, cfg!(windows)))
 }
 
-/// This program's own file, and the folder of the fronts that it was installed into, if it was (by its name too: an install that was cut
-/// has not written its last file).
+/// This program's own file, and the folder of the fronts that it was installed into, if it was. By the copy that lies there: an install that
+/// was cut has not written its last file, and on Windows this file is a name with the content of the copy.
 fn own_place() -> (Result<PathBuf, String>, Option<PathBuf>) {
     let exe = std::env::current_exe()
         .map(|e| paddock_env::winpath::real_or_given(&e))
         .map_err(|e| format!("this program cannot find its own file: {e}"));
     let dir = exe.as_deref().ok().and_then(Path::parent);
-    let copy = exe.as_deref().is_ok_and(crate::front::install::is_copy);
     // A folder that cannot be looked at is not known to be one of fronts.
-    let front = dir.filter(|d| copy || crate::front::is_installed(d).unwrap_or(false));
+    let front = dir.filter(|d| crate::front::install::holds_a_copy(d).unwrap_or(false));
     let front = front.map(Path::to_path_buf);
     (exe, front)
 }
