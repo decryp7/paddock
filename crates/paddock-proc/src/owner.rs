@@ -17,7 +17,7 @@
 //! pid (a group keeps its id while it has members). "It can't be read who holds it" isn't "nobody".
 
 use crate::own::{Seen, look};
-use crate::tree::{Number, whose};
+use crate::tree::{Number, number_now};
 use crate::{ProcessId, StartTime};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -159,15 +159,10 @@ impl Unit {
 
 /// The rows of `table` that belong to `unit`, each once, with the first reason that holds. No process is signalled.
 ///
-/// A table leaves out whoever can't be read, so a leader that isn't in it is asked for again ([`whose`]). While it isn't known who has its
+/// A table leaves out whoever can't be read, so a leader that isn't in it is asked for again (`number_now`). While it isn't known who has its
 /// number, nobody is chosen for being in that group, and a warning says so (rule 53).
 pub fn members(table: &[Seen], unit: &Unit) -> Vec<Member> {
-    chosen(table, unit, |leader| {
-        let pid = leader.pid();
-        whose(Some(leader), ProcessId::of(pid), || {
-            crate::sys::pid_exists(pid)
-        })
-    })
+    chosen(table, unit, |leader| number_now(leader).0)
 }
 
 /// [`members`] with `number` for whose the number of a leader is that isn't in `table`.
@@ -263,6 +258,22 @@ mod tests {
     #[test]
     fn a_leader_that_the_table_leaves_out_is_looked_for() {
         let leader = ProcessId::new(std::process::id(), StartTime::from_micros(2_000));
+        let (unit, member) = a_group_without_its_leader(leader);
+        assert_eq!(members(&[member], &unit), []);
+    }
+
+    /// The same for somebody whose start can't be read: Windows' system process ("not known", never "nobody").
+    #[cfg(windows)]
+    #[test]
+    fn a_group_with_the_number_of_the_system_process_is_not_the_units() {
+        const SYSTEM: u32 = 4;
+        if crate::sys::start_time(SYSTEM).is_some() {
+            paddock_testkit::not_measured!(
+                "the start of Windows' system process can be read, so it doesn't stand for one whose start can't",
+                "run the test without an administrator's rights"
+            );
+        }
+        let leader = ProcessId::new(SYSTEM, StartTime::from_micros(2_000));
         let (unit, member) = a_group_without_its_leader(leader);
         assert_eq!(members(&[member], &unit), []);
     }
