@@ -2,7 +2,7 @@
 //! has no script, loads nothing and changes nothing.
 
 use crate::entry::{Entry, Kind, State};
-use crate::page::{Frame, Html};
+use crate::page::{Attribute, Frame, Html};
 use crate::roadmap::{Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::Sight;
@@ -90,7 +90,11 @@ pub fn board(
         let count = format!("{} warning{many}", seen.found.len());
         header.push([
             Html::fixed("<details><summary>"),
-            Html::element("span", &[("class", "mark you")], Html::text(&count)),
+            Html::element(
+                "span",
+                &[(Attribute::Class, "mark you")],
+                Html::text(&count),
+            ),
             Html::fixed("</summary>\n<ul tabindex=\"0\">\n"),
         ]);
         header.push(
@@ -233,17 +237,17 @@ fn card(e: &Entry, marks: &[Mark], now: &Now) -> Html {
         .iter()
         .map(|(look, says)| {
             let class = format!("mark {look}");
-            Html::element("span", &[("class", &class)], Html::text(says))
+            Html::element("span", &[(Attribute::Class, &class)], Html::text(says))
         })
         .collect();
     // In most columns the style shows the first lines of a long title; the whole of it is what the pointer shows.
-    let title = [("class", "title"), ("title", &e.title)];
+    let title = [(Attribute::Class, "title"), (Attribute::Title, &e.title)];
     row([
         Html::element("p", &title, Html::text(&e.title)),
         marks,
         Html::element(
             "p",
-            &[("class", "foot")],
+            &[(Attribute::Class, "foot")],
             Html::text(&foot.join(" \u{b7} ")),
         ),
     ])
@@ -262,9 +266,13 @@ struct Column<'a> {
 
 fn column(page: &mut Html, of: &Column<'_>, cards: &[Html]) {
     let mut head: Html = [
-        Html::element("span", &[("class", "name")], Html::text(of.name)),
+        Html::element("span", &[(Attribute::Class, "name")], Html::text(of.name)),
         Html::fixed(" "),
-        Html::element("span", &[("class", "count")], Html::text(&of.count)),
+        Html::element(
+            "span",
+            &[(Attribute::Class, "count")],
+            Html::text(&of.count),
+        ),
     ]
     .into();
     if of.over {
@@ -295,14 +303,14 @@ fn column(page: &mut Html, of: &Column<'_>, cards: &[Html]) {
             Html::fixed("<details>"),
             Html::element("summary", &[], Html::text(&format!("{} more", rest.len()))),
             Html::fixed("\n"),
-            Html::element("ol", &[("start", &start)], list),
+            Html::element("ol", &[(Attribute::Start, &start)], list),
             Html::fixed("\n</details>\n"),
         ]);
     }
     // The region takes the focus so that the keyboard can scroll it.
-    let region = [("tabindex", "0"), ("aria-label", of.name)];
-    let cut = [("class", "cut"), region[0], region[1]];
-    let attributes: &[(&str, &str)] = if of.cut { &cut } else { &region };
+    let region = [(Attribute::TabIndex, "0"), (Attribute::AriaLabel, of.name)];
+    let cut = [(Attribute::Class, "cut"), region[0], region[1]];
+    let attributes: &[(Attribute, &str)] = if of.cut { &cut } else { &region };
     page.push([
         Html::element("section", attributes, inner),
         Html::fixed("\n"),

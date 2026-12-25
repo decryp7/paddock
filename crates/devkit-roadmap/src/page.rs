@@ -6,6 +6,43 @@
 /// The colours, the texts, the marks and the folds of every page.
 const LOOK: &str = include_str!("page.css");
 
+/// An attribute that [`Html::element`] can write. An address and what runs a script are none of them: [`Html::link`] checks an address, and
+/// nothing here runs a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attribute {
+    /// The name of a part for a reader of the screen.
+    AriaLabel,
+    /// The class of the look.
+    Class,
+    /// The moment of a `time`, as a program reads it.
+    DateTime,
+    /// Where a link of the page jumps to.
+    Id,
+    /// The number of the first line of a list.
+    Start,
+    /// A look of this element alone.
+    Style,
+    /// Whether the keyboard stops there.
+    TabIndex,
+    /// What the pointer shows.
+    Title,
+}
+
+impl Attribute {
+    fn name(self) -> &'static str {
+        match self {
+            Attribute::AriaLabel => "aria-label",
+            Attribute::Class => "class",
+            Attribute::DateTime => "datetime",
+            Attribute::Id => "id",
+            Attribute::Start => "start",
+            Attribute::Style => "style",
+            Attribute::TabIndex => "tabindex",
+            Attribute::Title => "title",
+        }
+    }
+}
+
 /// A piece of a page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Html(String);
@@ -37,15 +74,16 @@ impl Html {
         Html(out)
     }
 
-    /// `<name attributes>inner</name>`. The values of the attributes are texts. An address is no attribute here: [`Html::link`] checks it.
+    /// `<name attributes>inner</name>`. The values of the attributes are texts.
     pub fn element(
         name: &'static str,
-        attributes: &[(&'static str, &str)],
+        attributes: &[(Attribute, &str)],
         inner: impl Into<Html>,
     ) -> Html {
         let mut out = format!("<{name}");
         for (attribute, value) in attributes {
-            out.push_str(&format!(" {attribute}=\"{}\"", Html::text(value).0));
+            let (name, value) = (attribute.name(), Html::text(value).0);
+            out.push_str(&format!(" {name}=\"{value}\""));
         }
         out.push_str(&format!(">{}</{name}>", inner.into().0));
         Html(out)
@@ -54,7 +92,8 @@ impl Html {
     /// `inner` as a link to `address`. Only an address of the web makes a link; with any other `inner` stands there alone.
     pub fn link(address: &str, inner: impl Into<Html>) -> Html {
         if address.starts_with("https://") || address.starts_with("http://") {
-            Html::element("a", &[("href", address)], inner)
+            let (address, inner) = (Html::text(address).0, inner.into().0);
+            Html(format!("<a href=\"{address}\">{inner}</a>"))
         } else {
             inner.into()
         }
@@ -63,6 +102,11 @@ impl Html {
     /// Puts `more` behind it.
     pub fn push(&mut self, more: impl Into<Html>) {
         self.0.push_str(&more.into().0);
+    }
+
+    /// How often `mark` stands in it, words of the code with a tag. A text from outside can't add one: its signs are escaped.
+    pub fn count(&self, mark: &'static str) -> usize {
+        self.0.matches(mark).count()
     }
 
     /// Whether nothing is in it.

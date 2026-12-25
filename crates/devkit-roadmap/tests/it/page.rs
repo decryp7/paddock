@@ -1,6 +1,6 @@
 //! The frame of every page: what it lets the browser do, that no text gets out of its place, and its two looks.
 
-use devkit_roadmap::{Frame, Html, Script};
+use devkit_roadmap::{Attribute, Frame, Html, Script};
 
 const HOSTILE: &str = "\"'></p><script>alert('x')</script><img src=x onerror=alert(1)>&amp;";
 const ESCAPED: &str = "&quot;&#39;&gt;&lt;/p&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;&amp;amp;";
@@ -24,7 +24,7 @@ fn a_text_stays_a_text_on_every_way_into_a_page() {
     assert_eq!(
         body(Html::element(
             "p",
-            &[("title", HOSTILE)],
+            &[(Attribute::Title, HOSTILE)],
             Html::text(HOSTILE)
         )),
         format!("<p title=\"{ESCAPED}\">{ESCAPED}</p>")
@@ -36,6 +36,14 @@ fn a_text_stays_a_text_on_every_way_into_a_page() {
     );
     let pieces: Html = [Html::fixed("<b>"), Html::text(HOSTILE), Html::fixed("</b>")].into();
     assert_eq!(body(pieces), format!("<b>{ESCAPED}</b>"));
+}
+
+/// A page counts its own marks. A text that looks like one is none.
+#[test]
+fn a_text_cannot_add_a_mark() {
+    let mark = "<b>not known</b>";
+    let page: Html = [Html::fixed(mark), Html::text(mark), Html::fixed(mark)].into();
+    assert_eq!(page.count(mark), 2);
 }
 
 /// An address that would run something when it is tapped makes no link.
