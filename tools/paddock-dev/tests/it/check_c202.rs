@@ -1,0 +1,288 @@
+//! C202 (the shared crates do not throw the reason of a failure away): the host over fixture trees, each form red, each way out green, and
+//! this working tree. Rust only: no JavaScript twin.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use super::check::{LIVE_STALL, repo_root};
+use paddock_approvals::Stage;
+use paddock_dev::check::c202::{CONVERSIONS, Form, HELPERS, scan};
+use paddock_dev::check::finding::{Finding, Severity};
+use paddock_dev::check::tree::Tree;
+use paddock_dev::check::{RunOptions, RunResult, registry, run_checks_at, run_checks_in_at};
+use std::path::Path;
+
+const HEAD: &str = "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\n";
+
+fn options(root: &Path, app: &str) -> RunOptions {
+    RunOptions {
+        root: root.to_path_buf(),
+        config: paddock_dev::check::config::Config::bare(app),
+        scope: None,
+        only: Some(vec!["C202".into()]),
+        files: None,
+        today: "2026-12-26".into(),
+        base_ref: Some("origin/main".into()),
+        ci: Some(false),
+        main_run: false,
+    }
+}
+
+/// The findings of a tree that holds these files where a change lands, as (file, line, message).
+fn found(files: &[(&str, &str)]) -> Vec<(String, usize, String)> {
+    let findings = report(files, Stage::Landing).findings;
+    findings.into_iter().map(|f| (f.file, f.line, f.message)).collect()
+}
+
+fn report(files: &[(&str, &str)], stage: Stage) -> RunResult {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in files {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    run_checks_at(&options(d.path(), "fixture"), &registry(), stage).unwrap()
+}
+
+fn sites(body: &str) -> Vec<(usize, Form, Option<String>)> {
+    scan(&format!("fn f() {{\n{body}\n}}\n"))
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.line, s.form, s.of))
+        .collect()
+}
+
+#[test]
+fn each_form_is_a_site_and_names_whose_result_it_was() {
+    for (body, form, of) in [
+        ("std::fs::read(p).ok()", Form::Ok, Some("read")),
+        ("Checkout::of(tree).ok()", Form::Ok, Some("of")),
+        ("child.wait().ok();", Form::Ok, Some("wait")),
+        ("a.and_then(Result::ok)", Form::Ok, None),
+        ("held.ok()", Form::Ok, None),
+        ("e.metadata().map(|m| m.len()).ok()", Form::Ok, Some("metadata")),
+        ("line!(\"{}\", look().ok());", Form::Ok, Some("look")),
+        ("json!({ \"a\": { \"b\": look().ok() } })", Form::Ok, Some("look")),
+        ("let Ok(e) = read_dir(d) else { return };", Form::LetElse, Some("read_dir")),
+        ("if let Ok(e) = read_dir(d) {}", Form::IfLet, Some("read_dir")),
+        ("if let Some(Ok(e)) = next() {} else {}", Form::IfLet, Some("next")),
+        ("if ready && let Ok(e) = read_dir(d) {}", Form::IfLet, Some("read_dir")),
+        ("while let Ok(n) = pipe.read(b) {}", Form::IfLet, Some("read")),
+        ("if let (Ok(n), Ok(m)) = (n.parse(), look()) {}", Form::IfLet, Some("look")),
+        // A cause that was only logged, or changed, is still not in the answer.
+        ("look().inspect_err(|e| log(e)).ok()", Form::Ok, Some("inspect_err")),
+        ("look().map_err(|_| ()).ok()", Form::Ok, Some("map_err")),
+    ] {
+        assert_eq!(sites(body), [(2, form, of.map(String::from))], "{body}");
+    }
+}
+
+#[test]
+fn a_conversion_a_borrow_and_the_error_itself_pass() {
+    for body in [
+        "text.trim().parse::<u32>().ok()",
+        "u32::try_from(n).ok()",
+        "let Ok(n) = u32::try_from(n) else { return };",
+        "if let Ok(n) = text.parse::<u32>() {}",
+        "line!(\"{}\", text.parse().ok());",
+        "self.gaps.as_ref().ok()",
+        "json!({ \"a\": gaps.as_ref().ok() })",
+        "if let Ok(n) = &held {}",
+        "if let Err(why) = look() {}",
+        "let Err(why) = look() else { return };",
+        "match look() { Ok(a) => a, Err(why) => say(why) }",
+        "answer.ok(3)",
+    ] {
+        assert_eq!(sites(body), [], "{body}");
+    }
+}
+
+/// The list is closed: whatever is not on it is refused, and every entry says why it is on it.
+#[test]
+fn a_call_that_is_not_on_the_list_is_refused() {
+    for (name, why) in CONVERSIONS {
+        assert_eq!(sites(&format!("x.{name}().ok()")), [], "{name}");
+        assert!(why.len() > 20, "{name}");
+    }
+    assert_eq!(sites("x.parsed().ok()").len(), 1);
+}
+
+#[test]
+fn a_reason_beside_the_place_excuses_that_place_and_no_other() {
+    let of = |body: &str| found(&[("crates/a/src/lib.rs", &format!("{HEAD}{body}"))]);
+    assert!(of("fn f() {\n    // conformance: dropped-error — nobody waits any more\n    tell().ok();\n}\n").is_empty());
+    assert!(of("fn f() {\n    tell().ok(); // conformance: dropped-error — nobody waits any more\n}\n").is_empty());
+    let bare = of("fn f() {\n    // conformance: dropped-error\n    tell().ok();\n}\n");
+    assert!(bare.len() == 1 && bare[0].2.contains("gives no reason"), "{bare:?}");
+    let next = of("fn f() {\n    // conformance: dropped-error — nobody waits any more\n    tell().ok();\n    look().ok();\n}\n");
+    assert_eq!(next.iter().map(|f| f.1).collect::<Vec<_>>(), [5], "{next:?}");
+    let left = of("fn f() {\n    // conformance: dropped-error — nobody waits any more\n    tell();\n}\n");
+    assert!(left.len() == 1 && left[0].1 == 3 && left[0].2.contains("excuses no"), "{left:?}");
+}
+
+/// The findings that fail the run and those that only warn.
+fn weighed(files: &[(&str, &str)], stage: Stage) -> (Vec<String>, Vec<String>) {
+    let (red, warned): (Vec<_>, Vec<_>) = report(files, stage)
+        .findings
+        .into_iter()
+        .partition(|f| f.severity == Severity::Error);
+    let names = |of: Vec<Finding>| of.into_iter().map(|f| format!("{}:{} {}", f.file, f.line, f.message)).collect();
+    (names(red), names(warned))
+}
+
+const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::MemberGate, Stage::Landing];
+
+/// One finding with the number of its places: red where a change lands, a warning on a branch.
+#[test]
+fn a_crate_that_does_not_deny_the_lint_cannot_land() {
+    let bad = "fn f() {\n    look().ok();\n    let Ok(a) = look() else { return };\n    // conformance: dropped-error — nobody waits any more\n    tell().ok();\n}\n";
+    for files in [
+        vec![("crates/a/src/lib.rs", bad)],
+        // Named and not denied: the lint is off.
+        vec![
+            ("crates/a/src/lib.rs", "#![allow(clippy::let_underscore_must_use)]\n"),
+            ("crates/a/src/x.rs", bad),
+            ("crates/a/src/main.rs", bad),
+        ],
+    ] {
+        for stage in STAGES {
+            let (red, warned) = weighed(&files, stage);
+            let (one, none) = if stage == Stage::Landing { (red, warned) } else { (warned, red) };
+            assert!(none.is_empty(), "{stage:?}: {none:?}");
+            assert!(
+                one.len() == 1 && one[0].contains("a is not held yet") && one[0].contains(" place(s)"),
+                "{stage:?}: {one:?}"
+            );
+        }
+    }
+    let (red, _) = weighed(&[("crates/a/src/lib.rs", bad)], Stage::Landing);
+    assert!(red[0].contains("2 place(s)"), "the excused one is not counted: {red:?}");
+}
+
+/// Every root has to say it: a library, a program and each program in `bin`. An empty one has nothing that the lint could look at.
+#[test]
+fn a_crate_is_held_when_every_root_of_it_denies_the_lint() {
+    let (good, bad) = (format!("{HEAD}fn f() {{}}\n"), "fn f() {}\n");
+    let roots = ["crates/a/src/lib.rs", "crates/a/src/main.rs", "crates/a/src/bin/tool.rs"];
+    for lacking in roots {
+        let files: Vec<(&str, &str)> = roots.map(|r| (r, if r == lacking { bad } else { &good })).into();
+        let got = found(&files);
+        assert!(got.len() == 1 && got[0].0 == lacking, "{got:?}");
+    }
+    let mut files: Vec<(&str, &str)> = roots.map(|r| (r, good.as_str())).into();
+    files.extend([
+        ("crates/a/src/bin/tool/part.rs", bad),
+        ("crates/a/src/other.rs", bad),
+        ("crates/b/src/lib.rs", "//! Empty.\n"),
+    ]);
+    assert_eq!(found(&files), []);
+}
+
+#[test]
+fn a_dropped_error_in_a_crate_that_denies_the_lint_is_red_everywhere() {
+    for stage in STAGES {
+        let (red, warned) = weighed(
+            &[
+                ("crates/a/src/lib.rs", HEAD),
+                ("crates/a/src/x.rs", "fn f() {\n    look().ok();\n}\n"),
+            ],
+            stage,
+        );
+        assert!(
+            warned.is_empty() && red.len() == 1 && red[0].starts_with("crates/a/src/x.rs:2 "),
+            "{stage:?}: {red:?} {warned:?}"
+        );
+    }
+}
+
+/// Whether such a crate is held is not known, and that is never "held".
+#[test]
+fn a_crate_whose_root_cannot_be_read_is_red_everywhere() {
+    for stage in STAGES {
+        let (red, warned) = weighed(&[("crates/a/src/lib.rs", "fn f( {\n"), ("crates/a/src/x.rs", "fn f() {}\n")], stage);
+        assert!(warned.is_empty() && red.len() == 2, "{stage:?}: {red:?} {warned:?}");
+        assert!(
+            red.iter().any(|m| m.contains("not looked at")) && red.iter().any(|m| m.contains("is not known")),
+            "{red:?}"
+        );
+    }
+}
+
+#[test]
+fn tests_and_their_helpers_are_not_read_and_everything_else_is() {
+    let bad = "fn f() {\n    look().ok();\n}\n";
+    let modules = "#[cfg(any(test, feature = \"test-support\"))]\npub mod testing;\nmod deep;\n#[cfg(feature = \"extra\")]\nmod extra;\n";
+    let mut files = vec![
+        ("crates/a/src/lib.rs".to_string(), format!("{HEAD}{modules}")),
+        ("crates/a/src/deep.rs".into(), "#[cfg(test)]\nmod cases;\nmod real;\n".into()),
+        ("crates/a/src/testing.rs".into(), bad.into()),
+        ("crates/a/src/testing/part.rs".into(), bad.into()),
+        ("crates/a/src/deep/cases.rs".into(), bad.into()),
+        ("crates/a/src/tests.rs".into(), bad.into()),
+        ("crates/a/tests/it/main.rs".into(), bad.into()),
+        ("apps/x/src/lib.rs".into(), bad.into()),
+    ];
+    files.extend(HELPERS.iter().map(|(h, why)| {
+        assert!(!why.is_empty(), "{h}");
+        let file = if h.ends_with('/') {
+            format!("{h}src/lib.rs")
+        } else {
+            h.to_string()
+        };
+        (file, bad.to_string())
+    }));
+    for read in [
+        "crates/a/src/deep/real.rs",
+        "crates/a/src/extra.rs",
+        "crates/a/src/testing_of_tyres.rs",
+    ] {
+        files.push((read.into(), bad.into()));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+    let mut got: Vec<String> = found(&files).into_iter().map(|f| f.0).collect();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            "crates/a/src/deep/real.rs",
+            "crates/a/src/extra.rs",
+            "crates/a/src/testing_of_tyres.rs"
+        ]
+    );
+}
+
+/// A file that was not looked at is named, never passed over.
+#[test]
+fn a_file_that_does_not_parse_is_a_finding() {
+    let got = found(&[("crates/a/src/lib.rs", HEAD), ("crates/a/src/x.rs", "fn f( {\n")]);
+    assert!(
+        got.len() == 1 && got[0].0 == "crates/a/src/x.rs" && got[0].2.contains("not looked at"),
+        "{got:?}"
+    );
+}
+
+/// Each helper stands in the tree: a name that is gone would leave its successor unread.
+#[test]
+fn every_named_helper_is_there() {
+    for (h, _) in HELPERS {
+        repo_root().join(h).metadata().unwrap_or_else(|e| panic!("{h}: {e}"));
+    }
+}
+
+/// No crate of this working tree that denies the lint drops an error. Those that do not deny it yet are warnings here and red where a change
+/// lands (the conformance job of its full run).
+#[test]
+fn live_c202_the_held_crates_have_no_finding() {
+    let root = repo_root();
+    let r = paddock_testkit::guarded("C202 over the live tree", LIVE_STALL, {
+        let root = root.clone();
+        move |progress| {
+            let tree = Tree::open(&root).with_progress(move || progress.tick());
+            run_checks_in_at(&tree, &options(&root, "paddock"), &registry(), Stage::BranchPush).unwrap()
+        }
+    });
+    let record = &r.runs.iter().find(|x| x.record.check == "C202").expect("a run record").record;
+    assert!(record.control, "the control found its planted places");
+    assert!(record.probes > 500, "only {} files were read", record.probes);
+    for f in &r.findings {
+        println!("C202 {}:{}: {}", f.file, f.line, f.message);
+    }
+    assert_eq!(r.errors(), 0, "{:?}", r.findings);
+}
