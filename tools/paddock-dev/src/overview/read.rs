@@ -4,20 +4,22 @@
 //!
 //! **Parallelism and cost.** The sources are independent, so each has a thread and a client of its own; then the open errors are read,
 //! [`READERS`] runs at a time (each reads its logs together already), beside the lengths, for which the server has no bulk request. What
-//! several of them need is read once: the list of failed jobs, the commits of the main branch and the notes.
+//! several of them need is read once: the lists of red and of green jobs, and the notes. The jobs of a week in one list are some 120 pages;
+//! asked for run by run they would be twice as many requests (docs/benchmarks.md, "overview").
 //!
 //! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Safe`].
 
 use super::facts::{
-    Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, JobsNow, Known, Landing, LandingCi, LandingEnd, LandingNow, Landings,
-    Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
+    self, Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Job, JobsNow, Known, Landing, LandingCi, LandingEnd,
+    LandingNow, Landings, Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
 };
-use super::open::open_errors;
+use super::open::{needs_complete, open_errors};
 use super::page::{DAYS, LANDINGS, bars, shown_runs};
 use crate::ci_runs::client::{Client, JobTimes, ListedJob, RunInfo};
-use crate::ci_runs::dispatch::{DispatchTag, RunKind};
+use crate::ci_runs::dispatch::{DISPATCH_ID, DispatchTag, RunKind};
 use crate::ci_runs::infra::Fault;
-use crate::ci_runs::{fix_items, nightly_hold, role};
+use crate::ci_runs::{fix_items, nightly_hold, role, tested};
+use crate::git::Git;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::land::records;
@@ -25,18 +27,21 @@ use crate::roadmap::{self, Machine};
 use crate::runs::model::Micros;
 use crate::runs::{landing_events, log, seen, watch};
 use crate::trailers;
+use crate::wait;
 use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
 use devkit_roadmap::{Now, Sight, State};
+use paddock_ci_config::jobs::triggers;
 use paddock_run::capture::{opened_since, read_end_of};
 use paddock_run::mask::Secrets;
 use paddock_run::safe::Safe;
 use paddock_run::timefmt::stamp_text;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 /// How many days of commits are searched for the number of a run.
@@ -49,6 +54,9 @@ const READERS: usize = 4;
 
 /// Makes the connection of one thread.
 pub type Connect<'a> = &'a (dyn Fn() -> Box<dyn Http> + Sync);
+
+/// An answer of the server, or its words why there is none.
+type Asked<T> = Result<T, String>;
 
 /// The files on this machine that are read.
 #[derive(Debug, Clone)]
@@ -78,6 +86,60 @@ pub struct Place<'a> {
     /// The moment of the page.
     pub now: Now,
     secrets: Secrets,
+    /// Why the server cannot be reached, once a request found out: the next ones do not wait for it again.
+    down: Down,
+}
+
+type Down = Arc<Mutex<Option<String>>>;
+
+/// A connection that asks no more once the server could not be reached. A request that fails so has waited for minutes already
+/// ([`crate::wait::Retrying`]), and there are hundreds.
+struct Reached {
+    http: Box<dyn Http>,
+    down: Down,
+}
+
+impl Reached {
+    fn is_down(&self) -> Option<String> {
+        self.down.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn many<T>(&mut self, n: usize, ask: impl FnOnce(&mut dyn Http) -> Vec<Asked<T>>) -> Vec<Asked<T>> {
+        if let Some(why) = self.is_down() {
+            return std::iter::repeat_with(|| Err(why.clone())).take(n).collect();
+        }
+        let answers = ask(&mut *self.http);
+        // An answer with a status came from the server. It can be about this one thing.
+        if let Some(why) = answers.iter().filter_map(|a| a.as_ref().err()).find(|e| wait::not_reached(e)) {
+            self.down
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| why.clone());
+        }
+        answers
+    }
+
+    fn one<T>(&mut self, ask: impl FnOnce(&mut dyn Http) -> Asked<T>) -> Asked<T> {
+        self.many(1, |h| vec![ask(h)]).remove(0)
+    }
+}
+
+impl Http for Reached {
+    fn get_json(&mut self, url: &str, token: &str) -> Asked<Value> {
+        self.one(|h| h.get_json(url, token))
+    }
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Asked<Value>> {
+        self.many(urls.len(), |h| h.get_json_many(urls, token))
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Asked<String> {
+        self.one(|h| h.get_text(url, token))
+    }
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Asked<String>> {
+        self.many(urls.len(), |h| h.get_text_many(urls, token))
+    }
+    fn get_bytes(&mut self, url: &str, token: &str, most: u64) -> Asked<Vec<u8>> {
+        self.one(|h| h.get_bytes(url, token, most))
+    }
 }
 
 /// What the runs' numbers are looked for in.
@@ -109,6 +171,7 @@ impl<'a> Place<'a> {
             connect,
             now,
             secrets,
+            down: Down::default(),
         }
     }
 
@@ -139,8 +202,8 @@ impl<'a> Place<'a> {
     /// Asks the server with a connection of its own.
     fn ask<T>(&self, question: impl FnOnce(&mut Client<'_>) -> Result<T, String>) -> Result<T, String> {
         let token = self.token.as_ref().map_err(Clone::clone)?;
-        let mut http = (self.connect)();
-        question(&mut Client::new(&mut *http, &self.server.0, &self.server.1, token))
+        let (http, down) = ((self.connect)(), Arc::clone(&self.down));
+        question(&mut Client::new(&mut Reached { http, down }, &self.server.0, &self.server.1, token))
     }
 }
 
@@ -171,10 +234,10 @@ pub fn facts(p: &Place<'_>) -> Facts {
     let now = p.now();
     // The clock of the server can be ahead of ours.
     let until = now + DAY;
-    let (runs, failed, main, going, nightly, (commands, today, landing, landings), flaky, (roadmap, written)) = thread::scope(|s| {
+    let (listed, failed, green, going, nightly, (commands, today, landing, landings), flaky, (roadmap, written)) = thread::scope(|s| {
         let runs = s.spawn(|| p.ask(|c| c.runs_between(now - DAYS * DAY, until)));
         let failed = s.spawn(|| p.ask(|c| c.failed_jobs_between(now - (DAYS + seen::DAYS) * DAY, until)));
-        let main = s.spawn(|| on_main(p));
+        let green = s.spawn(|| p.ask(|c| c.green_jobs_between(now - DAYS * DAY, until)));
         let going = s.spawn(|| going(p));
         let nightly = s.spawn(|| nightly(p));
         let here = s.spawn(|| here(p));
@@ -183,7 +246,7 @@ pub fn facts(p: &Place<'_>) -> Facts {
         (
             got(runs),
             got(failed),
-            got(main),
+            got(green),
             got(going),
             got(nightly),
             got(here),
@@ -191,13 +254,25 @@ pub fn facts(p: &Place<'_>) -> Facts {
             got(roadmap),
         )
     });
-    let runs = p.known(runs).map(|runs| {
-        let mut runs: Vec<Run> = runs.iter().map(|r| run_of(p, r, &main)).collect();
+    let jobs = ended_jobs(p, &green, &failed);
+    let git = p.repo.git();
+    let mut runs = p.known(listed.as_ref().map_err(Clone::clone)).map(|listed| {
+        let mut runs: Vec<Run> = listed.iter().map(|r| run_of(p, &git, r, &jobs)).collect();
         runs.sort_by_key(|r| std::cmp::Reverse((r.made, r.id)));
         runs
     });
+    if let (Ok(runs), Ok(listed)) = (&mut runs, &listed) {
+        let wanted = needs_complete(runs, &landings);
+        let asked: BTreeMap<u64, &RunInfo> = listed.iter().filter(|r| wanted.contains(&r.id)).map(|r| (r.id, r)).collect();
+        let mut whole = each(asked.keys().copied(), |run| p.known(p.ask(|c| tested::everything(c, asked[&run]))));
+        for r in runs {
+            if let Some(whole) = whole.remove(&r.id) {
+                r.complete = whole;
+            }
+        }
+    }
     let listed = runs.as_deref().unwrap_or_default();
-    let red = open_errors(listed);
+    let red = open_errors(listed, &landings);
     let to_read: Vec<u64> = red.to_read().map(|r| r.id).collect();
     let ended = landings.as_ref().map_or(&[][..], |l| &l.ended);
     let of_landings: Vec<u64> = bars(ended)
@@ -242,17 +317,12 @@ pub fn facts(p: &Place<'_>) -> Facts {
     }
 }
 
-fn run_of(p: &Place<'_>, r: &RunInfo, main: &Known<HashSet<String>>) -> Run {
+fn run_of(p: &Place<'_>, git: &Git<'_>, r: &RunInfo, jobs: &Known<HashMap<(u64, u64), Vec<Job>>>) -> Run {
     let tag = DispatchTag::of_title(&r.title);
-    let on_main = match main {
-        _ if r.head_sha.is_empty() => Err("the server does not name its commit".into()),
-        Ok(main) => Ok(main.contains(&r.head_sha)),
-        Err(why) => Err(why.clone()),
-    };
     Run {
         id: r.id,
         workflow: p.safe(r.workflow()),
-        branch: p.safe(&r.head_branch),
+        place: place_of(p, r),
         // The list leaves out no run without a time: it is an error there.
         made: crate::rfc3339::parse_ms(&r.created_at).map_or(0, |ms| (ms * 1000.0) as Micros),
         state: state_of(p, r),
@@ -265,7 +335,12 @@ fn run_of(p: &Place<'_>, r: &RunInfo, main: &Known<HashSet<String>>) -> Run {
         role: role::of_run(r),
         scheduled: r.event == "schedule",
         measurement: trailers::measurement_refusal(&r.head_branch).is_some(),
-        on_main,
+        plain: plain(p, git, r),
+        jobs: jobs
+            .as_ref()
+            .map(|of| of.get(&(r.id, r.run_attempt)).cloned().unwrap_or_default())
+            .map_err(Clone::clone),
+        complete: Err("it was not asked for".into()),
     }
 }
 
@@ -284,10 +359,76 @@ fn state_of(p: &Place<'_>, r: &RunInfo) -> RunState {
     }
 }
 
-/// Every commit of the main branch, as git last saw the server.
-fn on_main(p: &Place<'_>) -> Known<HashSet<String>> {
-    let all = p.repo.git().text(&["rev-list", REMOTE_MAIN]).map_err(|e| e.to_string());
-    p.known(all).map(|all| all.lines().map(str::to_string).collect())
+/// The inputs that a title with a token speaks of: [`RunKind::of`] reads them.
+const SHOWN: [&str; 5] = [DISPATCH_ID, "since_run", "base", "os", "app"];
+
+/// [`Run::plain`]. What the run's title does not say is asked of its workflow on the main branch: an input that it does not have was not given.
+fn plain(p: &Place<'_>, git: &Git<'_>, r: &RunInfo) -> Known<()> {
+    if r.event != "workflow_dispatch" {
+        return Ok(());
+    }
+    let tag = DispatchTag::of_title(&r.title);
+    match &tag {
+        // It names the run whose jobs it runs again; any other input can only add jobs.
+        Some(DispatchTag {
+            kind: RunKind::Since(_), ..
+        }) => return Ok(()),
+        // `./dev land` gives no other input.
+        Some(DispatchTag {
+            kind: RunKind::Full,
+            landing: true,
+            ..
+        }) => return Ok(()),
+        Some(DispatchTag { kind: RunKind::Member, .. }) => return Err("it tested only what its branch changed".into()),
+        Some(DispatchTag { kind: RunKind::Part, .. }) => return Err("somebody chose a part of it, and which is not recorded".into()),
+        Some(DispatchTag { kind: RunKind::Full, .. }) | None => {}
+    }
+    let path = format!(".gitea/workflows/{}", r.workflow());
+    let text = p.known(git.text_at(REMOTE_MAIN, &path))?;
+    let text = text.ok_or_else(|| p.safe(&format!("its inputs are not known: the main branch has no {path}")))?;
+    let known = triggers(&text).map_err(|_| p.safe(&format!("its inputs are not known: {path} on the main branch cannot be read")))?;
+    let all = known.dispatch_inputs.iter().map(String::as_str);
+    let hidden: Vec<&str> = all.filter(|i| *i != DISPATCH_ID && !(tag.is_some() && SHOWN.contains(i))).collect();
+    if hidden.is_empty() {
+        return Ok(());
+    }
+    Err(p.safe(&format!(
+        "somebody started it, and whether with one of these inputs is not recorded: {}",
+        hidden.join(", ")
+    )))
+}
+
+fn place_of(p: &Place<'_>, r: &RunInfo) -> facts::Place {
+    let (branch, tag) = (r.git_ref().strip_prefix("refs/heads/"), r.git_ref().strip_prefix("refs/tags/"));
+    match (branch.unwrap_or(&r.head_branch), tag) {
+        (_, Some(tag)) => facts::Place::Tag(p.safe(tag)),
+        ("", None) => facts::Place::NotKnown("the server names no branch and no tag of it".into()),
+        (branch, None) => match branch.strip_prefix("trial/") {
+            Some(of) => facts::Place::Trial(p.safe(of)),
+            None => facts::Place::Branch(p.safe(branch)),
+        },
+    }
+}
+
+/// The red and green jobs of every run, by the run and its attempt, or why they are not known.
+fn ended_jobs(p: &Place<'_>, green: &Asked<Vec<ListedJob>>, red: &Asked<Vec<ListedJob>>) -> Known<HashMap<(u64, u64), Vec<Job>>> {
+    let [green, red] = [green, red].map(|jobs| jobs.as_ref().map_err(|e| p.safe(e)));
+    let mut runs: HashMap<(u64, u64), BTreeMap<&str, (usize, usize)>> = HashMap::new();
+    for (jobs, is_green) in [(green?, true), (red?, false)] {
+        for j in jobs.iter().filter(|j| !j.times.is_caller()) {
+            let (green, red) = runs.entry((j.run, j.attempt)).or_default().entry(&j.times.name).or_default();
+            *(if is_green { green } else { red }) += 1;
+        }
+    }
+    let job = |(name, (green, red)): (&str, _)| Job {
+        name: p.safe(name),
+        green,
+        red,
+    };
+    Ok(runs
+        .into_iter()
+        .map(|(run, jobs)| (run, jobs.into_iter().map(job).collect()))
+        .collect())
 }
 
 fn fetched(p: &Place<'_>) -> Known<Micros> {
@@ -379,7 +520,7 @@ fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> 
             failed: p.all(&j.failed),
             flaky: p.all(&j.flaky),
             tests_cut: j.tests_cut.map(|why| p.safe(&why)),
-            seen_before: p.safe(&j.seen_before),
+            seen_before: j.seen_before.map(|line| p.safe(&line)).map_err(|e| p.safe(&e)),
             cause,
         }
     };
@@ -627,6 +768,7 @@ fn waiting(p: &Place<'_>) -> (Known<Waiting>, Written) {
                     Ok(all) => Ok(all.get(b).copied()),
                     Err(why) => Err(why.clone()),
                 },
+                elsewhere: b.contains(':'),
             })
             .collect(),
     };

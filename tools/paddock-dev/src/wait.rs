@@ -1197,6 +1197,11 @@ pub(crate) fn http_status(error: &str) -> Option<u16> {
     digits.parse().ok().filter(|s| (100..600).contains(s))
 }
 
+/// Whether a read failed because the server could not be reached at all: no status came back.
+pub(crate) fn not_reached(error: &str) -> bool {
+    is_blip(error) && http_status(error).is_none()
+}
+
 /// The exit status of a failed curl call, from the text [`CurlOnce`] makes (`curl exited with exit status: 7: ...`).
 fn curl_exit(error: &str) -> Option<u32> {
     let rest = error.split("exit status: ").nth(1)?;

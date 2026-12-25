@@ -8,7 +8,6 @@ use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 
 const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/o/r/actions";
@@ -61,7 +60,18 @@ started = 2026-12-24T10:00:00Z
 moved = 2026-12-24T10:00:00Z
 "#;
 
-/// The main branch with a roadmap, and a branch with a commit of its own that names a run.
+/// A workflow that a person can start with these inputs.
+fn by_hand(inputs: &str) -> String {
+    let inputs: String = inputs.split_whitespace().map(|i| format!("      {i}: {{}}\n")).collect();
+    let inputs = if inputs.is_empty() {
+        inputs
+    } else {
+        format!("    inputs:\n{inputs}")
+    };
+    format!("on:\n  workflow_dispatch:\n{inputs}jobs: {{}}\n")
+}
+
+/// The main branch with a roadmap and some workflows, and a branch with a commit of its own that names a run.
 fn repository(dir: &Path, _: &Path) {
     git(dir, &["init", "-q", "-b", "main"], "");
     let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
@@ -81,6 +91,10 @@ fn repository(dir: &Path, _: &Path) {
         ("roadmap/roadmap.toml", ENTRIES),
         ("roadmap/roadmap-done.toml", "format = 1\n"),
         ("roadmap/notes/2.md", "What run 9007 said.\n"),
+        (".gitea/workflows/ci.yml", &by_hand("dispatch_id base since_run os_full")),
+        (".gitea/workflows/speed.yml", &by_hand("dispatch_id base")),
+        (".gitea/workflows/night.yml", &by_hand("")),
+        (".gitea/workflows/torn.yml", "on: ["),
     ];
     let stream = [
         one(1, "refs/heads/main", "", secs - 7200, "first tables", &files),
@@ -145,10 +159,12 @@ fn world() -> World {
     std::fs::create_dir_all(&files.landings).unwrap();
     let server = Shared::default();
     server.change(|f| {
-        f.json(
-            &format!("{API}/jobs?status=failure&limit=50&page=1"),
-            json!({"total_count": 0, "jobs": []}),
-        );
+        for end in ["failure", "success"] {
+            f.json(
+                &format!("{API}/jobs?status={end}&limit=50&page=1"),
+                json!({"total_count": 0, "jobs": []}),
+            );
+        }
     });
     World {
         _dir: dir,
@@ -235,14 +251,11 @@ fn log_of(lines: &[&str]) -> String {
 #[test]
 fn everything_is_read_from_its_own_source() {
     let w = world();
-    let main = git(&w.root, &["rev-parse", "main"], "").trim().to_string();
-    let mut on_main = run(9001, "feat/old", 30, "failure");
-    on_main["head_sha"] = json!(main);
     let mut again = run(9006, "feat/leap", 2, "success");
     again["display_title"] = json!("ci [dispatch 1a2b3c4d5e6f7a8b.since-9005]");
     let mut odd = run(9003, "measure/speed", 6, "timed_out");
     odd["event"] = json!("schedule");
-    w.runs(&[run(9007, "feat/leap", 1, "failure"), again, odd, on_main]);
+    w.runs(&[run(9007, "feat/leap", 1, "failure"), again, odd]);
     w.red_job(
         9007,
         "crates",
@@ -256,30 +269,27 @@ fn everything_is_read_from_its_own_source() {
     std::fs::write(w.root.join(".git/FETCH_HEAD"), "").unwrap();
     let f = w.facts();
     let runs = f.runs.as_ref().unwrap();
-    let seen: Vec<_> = runs.iter().map(|r| (r.id, r.state.clone(), r.part, r.on_main.clone())).collect();
+    let seen: Vec<_> = runs.iter().map(|r| (r.id, r.state.clone(), r.part)).collect();
     let unknown = RunState::Unknown("timed_out".into());
     assert_eq!(
         seen,
         [
-            (9007, RunState::Red, Part::Full, Ok(false)),
-            (9006, RunState::Green, Part::Since(9005), Ok(false)),
-            (9003, unknown, Part::Full, Ok(false)),
-            (9001, RunState::Red, Part::Full, Ok(true)),
+            (9007, RunState::Red, Part::Full),
+            (9006, RunState::Green, Part::Since(9005)),
+            (9003, unknown, Part::Full),
         ]
     );
     assert!(runs[2].measurement && runs[2].scheduled && !runs[0].measurement && !runs[0].scheduled);
     assert_eq!(
-        (runs[0].workflow.as_str(), runs[0].branch.as_str(), runs[0].made),
-        ("ci.yml", "feat/leap", noon() - HOUR)
+        (runs[0].workflow.as_str(), &runs[0].place, runs[0].made),
+        ("ci.yml", &facts::Place::Branch("feat/leap".into()), noon() - HOUR)
     );
-    assert_eq!(f.lengths.len(), 4);
+    assert_eq!(f.lengths.len(), 3);
     assert_eq!(f.lengths[&9007], Ok(10 * 60_000_000));
-    // The one that is followed by nothing is read; the other is on the main branch.
-    assert_eq!(f.errors.keys().collect::<Vec<_>>(), [&9007]);
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert_eq!((job.name.as_str(), job.step.as_ref().unwrap().as_str()), ("crates", "Test"));
     assert_eq!(job.failed, ["tides it::rises".into()]);
-    assert!(job.seen_before.as_str().starts_with("seen before: "), "{job:?}");
+    assert!(job.seen_before.as_ref().unwrap().as_str().starts_with("seen before: "), "{job:?}");
     assert!(matches!(&job.cause, Cause::NotKnown(_)), "{job:?}");
     let m = &f.mentions[&9007];
     assert_eq!((m.entries.as_slice(), m.notes.as_slice()), (&[2][..], &["notes/2.md".into()][..]));
@@ -292,7 +302,9 @@ fn everything_is_read_from_its_own_source() {
     assert_eq!((building.id, building.hours), (2, Some(3.0)));
     let last: Vec<_> = building.branches.iter().map(|b| b.last.clone()).collect();
     assert_eq!(last[..2], [Ok(Some(noon() - HOUR)), Ok(None)]);
-    assert!(last[2].is_err(), "a branch of another repository");
+    assert!(last[2].is_err());
+    let elsewhere: Vec<bool> = building.branches.iter().map(|b| b.elsewhere).collect();
+    assert_eq!(elsewhere, [false, false, true]);
     assert!(f.fetched.is_ok());
     assert_eq!((f.now, f.offset, f.server.repo.as_str()), (noon(), 8 * 3600, "o/r"));
     assert_eq!((f.nightly, f.flaky, f.going), (Ok(None), Ok(None), Ok(vec![])));
@@ -335,11 +347,9 @@ fn a_source_that_fails_gives_its_reason_and_empties_no_other() {
         road.broken.is_some() && road.building.len() == 1,
         "the last committed version: {road:?}"
     );
-    // A commit nobody can judge stays open.
     git(&w.root, &["update-ref", "-d", "refs/remotes/origin/main"], "");
     std::fs::remove_dir_all(w.root.join("roadmap")).unwrap();
     let f = w.facts();
-    assert!(f.runs.unwrap()[0].on_main.is_err());
     assert!(f.fetched.is_err() && f.roadmap.is_err());
     assert_eq!(f.mentions[&9007].unread.len(), 1, "{:?}", f.mentions);
 }
@@ -374,8 +384,167 @@ fn a_server_that_answers_half_gives_that_half() {
     assert_eq!((without.error, without.cause), (Err(why.clone()), Cause::NotKnown(why)));
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert!(job.error.as_ref().unwrap().as_str().contains("it broke"), "{job:?}");
-    assert!(job.seen_before.as_str().ends_with("HTTP 503"), "{job:?}");
+    assert!(job.seen_before == Err("HTTP 503".into()), "{job:?}");
     assert_eq!(f.going, Err("HTTP 504".into()));
+}
+
+/// The first attempt was red. The list names the jobs of both, and the parts of two other workflows with one name.
+#[test]
+fn a_run_has_the_red_and_green_jobs_of_its_newest_attempt() {
+    let w = world();
+    let mut twice = run(9007, "feat/leap", 1, "success");
+    twice["run_attempt"] = json!(2);
+    w.runs(&[twice, run(9006, "feat/b", 2, "failure"), run(9005, "feat/c", 3, "cancelled")]);
+    let made = at(noon() - HOUR);
+    let job = |id: u64, run: u64, attempt: u64, name: &str, end: &str| {
+        json!({"id": id, "run_id": run, "run_attempt": attempt, "name": name, "runner_name": "a", "status": "completed", "conclusion": end, "created_at": made,
+            "started_at": made, "completed_at": at(noon()), "steps": [{"name": "Test"}]})
+    };
+    let mut caller = job(7, 9006, 1, "installers", "success");
+    caller["runner_name"] = json!("");
+    caller["steps"] = json!([]);
+    let list = |end: &str, jobs: Vec<Value>| {
+        let url = format!("{API}/jobs?status={end}&limit=50&page=1");
+        w.server.change(|f| f.json(&url, json!({"total_count": jobs.len(), "jobs": jobs})));
+    };
+    list(
+        "failure",
+        vec![job(1, 9007, 1, "crates", "failure"), job(2, 9006, 1, "bundle", "failure")],
+    );
+    let green = [
+        (3, 9007, 2, "crates"),
+        (4, 9006, 1, "bundle"),
+        (5, 9006, 1, "bundle"),
+        (6, 9006, 1, "crates"),
+    ];
+    let green = green.map(|(id, run, attempt, name)| job(id, run, attempt, name, "success"));
+    list("success", green.into_iter().chain([caller]).collect());
+    let of = |name: &'static str, green, red| Job {
+        name: name.into(),
+        green,
+        red,
+    };
+    let jobs = |f: &Facts| f.runs.as_ref().unwrap().iter().map(|r| r.jobs.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        jobs(&w.facts()),
+        [
+            Ok(vec![of("crates", 1, 0)]),
+            Ok(vec![of("bundle", 2, 1), of("crates", 1, 0)]),
+            Ok(vec![])
+        ]
+    );
+    // Without one of the lists nobody knows them, and "none" would settle or open a run.
+    w.server
+        .change(|f| f.error(&format!("{API}/jobs?status=success&limit=50&page=1"), "HTTP 502"));
+    assert_eq!(
+        jobs(&w.facts()),
+        [Err("HTTP 502".into()), Err("HTTP 502".into()), Err("HTTP 502".into())]
+    );
+}
+
+#[test]
+fn a_run_says_where_it_was_made_and_whether_it_had_other_inputs() {
+    use facts::Place::{Branch, NotKnown, Tag, Trial};
+    let w = world();
+    let git = Repo::discover(&w.root).unwrap().git();
+    let connect = || Box::new(Shared::default()) as Box<dyn Http>;
+    let place = Place::new(
+        Repo::discover(&w.root).unwrap(),
+        w.files.clone(),
+        (SERVER.into(), "o/r".into()),
+        Ok(TOKEN.into()),
+        &connect,
+        Now::read(&paddock_env::clock::SystemClock).unwrap(),
+        [],
+    );
+    let info = |path: &str, event: &str, title: &str| RunInfo {
+        path: path.into(),
+        event: event.into(),
+        title: title.into(),
+        ..RunInfo::default()
+    };
+    for (path, want) in [
+        ("ci.yml@refs/heads/feat/x", Branch("feat/x".into())),
+        ("ci.yml@refs/heads/trial/feat/x", Trial("feat/x".into())),
+        ("ci.yml@refs/tags/dyno-v1.2.0", Tag("dyno-v1.2.0".into())),
+        ("ci.yml", NotKnown("the server names no branch and no tag of it".into())),
+    ] {
+        assert_eq!(place_of(&place, &info(path, "push", "")), want, "{path}");
+    }
+    let tag = |kind: &str| format!("ci [dispatch 1a2b3c4d5e6f7a8b.{kind}]");
+    for (workflow, event, title, hidden) in [
+        ("ci.yml", "push", String::new(), None),
+        ("ci.yml", "schedule", String::new(), None),
+        ("ci.yml", "workflow_dispatch", tag("full.landing"), None),
+        ("ci.yml", "workflow_dispatch", tag("since-9005"), None),
+        ("ci.yml", "workflow_dispatch", tag("full"), Some("not recorded: os_full")),
+        (
+            "ci.yml",
+            "workflow_dispatch",
+            String::new(),
+            Some("not recorded: base, since_run, os_full"),
+        ),
+        (
+            "ci.yml",
+            "workflow_dispatch",
+            tag("member.landing"),
+            Some("what its branch changed"),
+        ),
+        ("ci.yml", "workflow_dispatch", tag("part"), Some("chose a part")),
+        ("speed.yml", "workflow_dispatch", tag("full"), None),
+        ("speed.yml", "workflow_dispatch", String::new(), Some("not recorded: base")),
+        ("night.yml", "workflow_dispatch", String::new(), None),
+        ("torn.yml", "workflow_dispatch", tag("full"), Some("cannot be read")),
+        (
+            "gone.yml",
+            "workflow_dispatch",
+            tag("full"),
+            Some("the main branch has no .gitea/workflows/gone.yml"),
+        ),
+    ] {
+        let got = plain(&place, &git, &info(&format!("{workflow}@refs/heads/x"), event, &title));
+        match hidden {
+            None => assert_eq!(got, Ok(()), "{workflow} {event} {title}"),
+            Some(why) => assert!(
+                got.as_ref().is_err_and(|e| e.as_str().contains(why)),
+                "{workflow} {event} {title}: {got:?}"
+            ),
+        }
+    }
+}
+
+/// What [`SHOWN`] says of a title: an input that is not in the list leaves the kind as it is.
+#[test]
+fn every_input_that_a_title_shows_changes_its_kind() {
+    for input in SHOWN.iter().filter(|i| **i != DISPATCH_ID) {
+        assert_ne!(RunKind::of(&[(input.to_string(), "1".into())]), RunKind::Full, "{input}");
+    }
+}
+
+/// A connection that is refused has waited for minutes already. Only the requests that were on their way wait.
+#[test]
+fn a_server_that_is_gone_is_not_waited_for_again() {
+    let gone = "curl exited with exit status: 7: Failed to connect";
+    let w = world();
+    let down = Down::default();
+    let connection = || Reached {
+        http: Box::new(w.server.clone()),
+        down: down.clone(),
+    };
+    w.server.change(|f| {
+        f.error("https://gitea.invalid/a", "curl: (22) The requested URL returned error: 502");
+        f.error("https://gitea.invalid/b", gone);
+    });
+    assert!(connection().get_json("https://gitea.invalid/a", TOKEN).is_err());
+    assert_eq!(*down.lock().unwrap(), None, "a status came from the server");
+    let both = ["a", "b"].map(|p| format!("https://gitea.invalid/{p}"));
+    assert_eq!(connection().get_json_many(&both, TOKEN)[1], Err(gone.into()));
+    let asked = w.server.0.lock().unwrap().requested().len();
+    assert_eq!(connection().get_json_many(&both, TOKEN), [Err(gone.into()), Err(gone.into())]);
+    assert_eq!(connection().get_json("https://gitea.invalid/a", TOKEN), Err(gone.into()));
+    assert_eq!(connection().get_text("https://gitea.invalid/a", TOKEN), Err(gone.into()));
+    assert_eq!(connection().get_bytes("https://gitea.invalid/a", TOKEN, 9), Err(gone.into()));
+    assert_eq!(w.server.0.lock().unwrap().requested().len(), asked);
 }
 
 /// The token in every place that a text comes from, also with a colour in its middle, which would hide it from a mask that looked first.
@@ -438,7 +607,8 @@ fn a_text_is_one_line_masked_and_then_cut() {
     let long = format!("{} {TOKEN}", "x".repeat(WIDE - 11));
     let cut = place.safe(&long);
     assert!(cut.as_str().ends_with(" ***"), "{cut}");
-    assert_eq!(place.safe(&"y".repeat(1000)).as_str().len(), WIDE);
+    let cut = place.safe(&"y".repeat(1000));
+    assert!(cut.as_str().ends_with("y…") && cut.as_str().chars().count() == WIDE, "{cut}");
 }
 
 /// Every file with its content, and what git says: the read leaves the repository as it was.
@@ -488,8 +658,8 @@ fn the_requests_grow_with_what_is_shown_and_not_with_the_runs() {
     let asked = w.server.0.lock().unwrap().requested().to_vec();
     let of = |part: &str| asked.iter().filter(|u| u.contains(part)).count();
     assert_eq!(of("/jobs?status=failure"), 1, "the list of failed jobs is shared");
-    // 6 pages of runs, 3 lists of what is not over, the nightly's, 10 lengths, 20 lists of jobs and the failed jobs.
-    assert!(asked.len() <= 45, "{}: {asked:#?}", asked.len());
+    // 6 pages of runs, 3 lists of what is not over, the nightly's, 10 lengths, 20 lists of jobs, the red jobs and the green ones.
+    assert!(asked.len() <= 46, "{}: {asked:#?}", asked.len());
 }
 
 #[test]

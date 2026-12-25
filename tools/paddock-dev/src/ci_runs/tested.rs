@@ -62,6 +62,12 @@ pub(super) fn of_run(client: &mut Client, info: &RunInfo, jobs: &[TimedJob]) -> 
     Ok(Tested::Read(gaps))
 }
 
+/// Whether the finished run `info` tested all that it planned.
+pub fn everything(client: &mut Client, info: &RunInfo) -> Result<bool, String> {
+    let jobs = client.timed_jobs(info.id)?.ok_or("the server has no jobs of it")?;
+    Ok(matches!(of_run(client, info, &jobs)?, Tested::Read(gaps) if gaps.is_empty()))
+}
+
 /// Whether the plan switched no project and no app on.
 fn selects_nothing(d: &Declared) -> bool {
     d.ran.jobs.is_empty() && d.ran.apps.is_empty()

@@ -302,6 +302,11 @@ pub struct JobTimes {
 }
 
 impl JobTimes {
+    /// [`TimedJob::is_caller`], from the times.
+    pub fn is_caller(&self) -> bool {
+        self.runner.is_none() && self.steps.is_empty() && self.started.zip(self.completed).is_some_and(|(s, e)| s < e)
+    }
+
     pub(super) fn from_json(j: &Value) -> JobTimes {
         JobTimes {
             id: j["id"].as_u64().unwrap_or(0),
@@ -526,6 +531,11 @@ impl<'a> Client<'a> {
     /// The failed ones of them. The server itself leaves the others out, so weeks cost a few pages.
     pub fn failed_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
         self.listed("status=failure&", from, to)
+    }
+
+    /// The green ones of them.
+    pub fn green_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        self.listed("status=success&", from, to)
     }
 
     fn listed(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
