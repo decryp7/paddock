@@ -5418,3 +5418,19 @@ start to its end, in milliseconds: median, and the fastest in brackets. The ways
   hook with `./dev`'s program (37.9 MB) 7.0 ms (6.1) and 6 ms. 1-minute load 44.
 - **Judging alone:** 48,143 command lines that agents wrote took about 2 s together, 45 microseconds each, in one process.
 - Load on the Mac during the table: 20 to 25. Reproduce: the test `measure_what_the_rules_cost_a_call` on that branch.
+
+## The search for secrets with fixed options of git (2026-12-25, feat/run-land)
+
+Whether a push gets slower when git shows gitleaks everything (`--text`, no renames, no colours: `SHOWN` in `tools/paddock-dev/src/secrets.rs`). Mac mini (M4 Pro, macOS 27.3), gitleaks
+8.30.1, git 2.98, real repository, 1-minute load 18 to 50.
+
+| Search | Before | Now |
+|---|---|---|
+| gitleaks alone, a push of 3 commits, 3 rounds | 0.32, 0.26, 0.24 s | 0.29, 0.24, 0.24 s |
+| gitleaks alone, the whole history (14,374 commits, 3,806 merges), once | 58.4 s | 51.3 s |
+| `./dev check secrets`, a push of 3 commits, 3 rounds | not measured | 0.53, 0.45, 0.56 s |
+| the same, a branch of 232 commits | not measured | 1.7 s |
+| the same, 3 commits with `--control`, 2 rounds | not measured | 2.8, 2.3 s |
+
+- The whole history was searched in a clone without a checkout, so without merge drivers. The command itself ends such a range after 120 s as not measured; no push and no job asks for it.
+- **Found in the history:** 18 places before, 24 now, none lost. The new ones are made-up values in tests whose files were moved, and one more line of a place that was known.
