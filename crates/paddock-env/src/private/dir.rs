@@ -1256,8 +1256,9 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(made.open_file("g").is_ok());
+        // Too early: the entry is still there. Afterwards it goes, so the job can remove the folder.
+        drop(t);
         drop(back);
-        std::fs::remove_file(&g).unwrap();
     }
 }
 

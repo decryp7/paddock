@@ -449,7 +449,7 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     // The job's temp and socket folders go whether or not this job got a slot (acquire made them). The slot is given back also when one stays.
     let folders = tmpdir::remove(ctx, io).inspect_err(|e| io.say(&e.text));
     release_slot(ctx, io)?;
-    folders.map_err(|_| Stop::silent(1))
+    folders.or(Ok(()))
 }
 
 fn release_slot(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {

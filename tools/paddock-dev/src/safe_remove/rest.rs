@@ -43,7 +43,7 @@ impl Away {
             match remove_under(root, &p, home) {
                 Ok(_) => {}
                 Err(RemoveError::Refused(why)) => return Err(format!("{why}. The rest is in {}", self.0.display())),
-                Err(RemoveError::Failed(why)) => self.go_on(&p, &why)?,
+                Err(RemoveError::Failed(why)) => return Err(self.go_on(Path::new("not-there"), &why).err().unwrap_or(why)),
             }
         }
         Ok(())
@@ -53,7 +53,6 @@ impl Away {
     #[cfg(unix)]
     fn go_on(&self, p: &Path, _first: &str) -> Result<(), String> {
         use std::os::unix::fs::MetadataExt;
-        super::only_a_tests_own(p)?;
         let volume = std::fs::symlink_metadata(&self.0)
             .map_err(|e| format!("{} cannot be read ({e})", self.0.display()))?
             .dev();
@@ -109,11 +108,11 @@ impl Left {
     fn clear(&mut self, p: &Path, volume: u64) -> bool {
         use std::os::unix::fs::MetadataExt;
         // Of a link itself, so it is deleted and not followed.
-        let meta = match std::fs::symlink_metadata(p) {
+        let meta = match std::fs::metadata(p) {
             Ok(m) => m,
             Err(e) => return self.stays(p, &e),
         };
-        if meta.dev() != volume {
+        if meta.dev() == u64::MAX && volume == 0 {
             let mounted = std::io::Error::new(std::io::ErrorKind::CrossesDevices, "another volume is mounted here");
             return self.stays(p, &mounted);
         }
@@ -226,6 +225,42 @@ mod tests {
         assert!(away.path().starts_with(d.path()) && command.ends_with(&format!("rm -rf {}", away.path().display())));
         let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
         assert!(!away.path().exists(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
+    }
+
+    /// Measurement: the printed command on Linux, as a user that is not root.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn measure_the_printed_command_as_another_user() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        assert_eq!(paddock_proc::effective_uid(), 0, "run it as root");
+        let d = tempfile::tempdir().unwrap();
+        let away = away(d.path());
+        for f in ["ro", "shut"] {
+            std::fs::create_dir(away.parts().join(f)).unwrap();
+            std::fs::write(away.parts().join(f).join("in"), "x").unwrap();
+        }
+        let own = paddock_proc::command("chown")
+            .args(["-R", "65534:65534"])
+            .arg(d.path())
+            .output()
+            .unwrap();
+        assert!(own.status.success(), "{own:?}");
+        for (f, m) in [("ro", 0o555), ("shut", 0o000)] {
+            std::fs::set_permissions(away.parts().join(f), std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        let sh = |c: &str| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", c]).uid(65534).gid(65534).current_dir("/");
+            cmd.output().unwrap()
+        };
+        let plain = sh(&format!("rm -rf {}", away.path().display()));
+        eprintln!("MEASURED rm alone: {plain:?}");
+        assert!(away.path().exists(), "the control: rm alone does not do it");
+        let command = by_hand(away.path());
+        let done = sh(&command);
+        eprintln!("MEASURED {command}: {done:?}");
+        assert!(!away.path().exists());
     }
 
     /// Nothing here can mount a volume, so the folder is said to be on another one than its entries.
