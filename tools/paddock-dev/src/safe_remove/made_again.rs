@@ -61,7 +61,8 @@ pub fn made_again(dir: &Path, ours: bool) -> Result<bool, Refusal> {
         }
         folders += 1;
     }
-    Ok(folders > 0)
+    // One of ours with only empty folders in it holds nothing of anybody.
+    Ok(ours || folders > 0)
 }
 
 type Entries = Vec<(String, bool)>;
@@ -188,6 +189,9 @@ mod tests {
     fn a_recorded_folder_needs_no_mark_of_cargo_but_holds_nothing_foreign() {
         for (files, yes) in [
             (&["debug/a"][..], true),
+            // What a push that generated nothing leaves in `gen-check`.
+            (&["root/", "crates/"], true),
+            (&["root/", "notes.md"], false),
             (&[], true),
             (&["debug/a", "REPORT.md"], false),
             (&["crates/debug/a", "crates/CACHEDIR.TAG"], true),
@@ -195,6 +199,10 @@ mod tests {
         ] {
             let d = tempfile::tempdir().unwrap();
             for f in files.iter().chain(&[record::FILE]) {
+                if let Some(folder) = f.strip_suffix('/') {
+                    std::fs::create_dir_all(d.path().join(folder)).unwrap();
+                    continue;
+                }
                 std::fs::create_dir_all(d.path().join(f).parent().unwrap()).unwrap();
                 std::fs::write(d.path().join(f), "x").unwrap();
             }
