@@ -5394,3 +5394,26 @@ job itself uses, the small program a release build of the same commit; 150 start
 On Windows `./dev`'s program costs 2.5 ms more than the small one per start, and about 1 ms per start with 14 at once; a program that is new on the disk costs 49 ms more,
 once. Starting any program there costs over 40 ms. A start after a reboot is not measured: a job cannot empty the system's file cache. Linux is not measured: the test
 did not find the tool in the container (runs 11843, 11846, 11847).
+
+## What the command rules cost each call (2026-12-25, feat/run-land)
+
+Whether a coding agent's commands become slower when one program judges them (1554), and what the seven Python guards cost today. Every figure is a whole program start, from the
+start to its end, in milliseconds: median, and the fastest in brackets. The ways took turns in random order, about 150 calls each. The rules file is this repository's, 22 rules.
+
+| | Mac mini (M4 Pro, macOS 27.3), `run` in release | Linux runner | Windows runner |
+|---|---|---|---|
+| A stand-in tool itself | 1.8 (1.3) | 0.4 (0.3) | 42.5 (21.4) |
+| Through the front, a person | 6.3 (4.5) | 0.8 (0.6) | 69.5 (40.8) |
+| Through the front, an agent, allowed | 6.1 (4.6) | 1.0 (0.8) | 73.9 (41.9) |
+| Through the front, an agent, refused | 5.1 (3.6) | 1.3 (1.1) | 57.6 (31.3) |
+| `run --version`, a bare start | 4.3 (3.1) | 0.5 (0.4) | 54.7 (30.5) |
+| The hook, a short line | 4.5 (3.1) | 0.7 (0.5) | 54.3 (33.1) |
+| The hook, a line of 2 KB | 4.7 (3.6) | 0.9 (0.8) | 55.5 (33.3) |
+
+- **Reading and asking the rules** (the hook against a bare start) costs 0.2 to 0.5 ms on the Mac and on Linux, and 1 to 3 ms by the fastest calls on Windows, where the medians cannot tell
+  it from none. What a call costs is the start of a program.
+- On the runners `run` was a test build with `opt-level = 3`, with its debug checks on (branch `measure/run-rules-cost`, runs 12051 and 12055, the first of two rounds). So compare the rows of one column, not the columns.
+- **Before and after for one call of an agent on this Mac,** as the settings start them, 40 calls each: the seven guards in parallel 94.9 ms (91.2) and 252 ms of processor time; the new
+  hook with `./dev`'s program (37.9 MB) 7.0 ms (6.1) and 6 ms. 1-minute load 44.
+- **Judging alone:** 48,143 command lines that agents wrote took about 2 s together, 45 microseconds each, in one process.
+- Load on the Mac during the table: 20 to 25. Reproduce: the test `measure_what_the_rules_cost_a_call` on that branch.
