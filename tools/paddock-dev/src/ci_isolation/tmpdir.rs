@@ -19,15 +19,18 @@ fn die(msg: impl AsRef<str>) -> Stop {
     Stop::die_as("job-tmpdir", msg)
 }
 
+/// Where nothing else is named. A unit test that names no folder reaches none: a sweep deletes what it finds there (ER-14).
+const FALLBACK: &str = if cfg!(test) { "/nonexistent" } else { "/tmp" };
+
 fn socket_root(ctx: &Ctx) -> String {
-    let r = ctx.get(PADDOCK_SOCKET_ROOT.name).unwrap_or("/tmp");
+    let r = ctx.get(PADDOCK_SOCKET_ROOT.name).unwrap_or(FALLBACK);
     r.strip_suffix('/').unwrap_or(r).to_string()
 }
 
 fn internal_root(ctx: &Ctx) -> String {
     let r = match ctx.get(PADDOCK_INTERNAL_TMP_ROOT.name) {
         Some(r) => r.to_string(),
-        None => format!("{}/gitea-runner/tmp", ctx.get("HOME").unwrap_or("/tmp")),
+        None => format!("{}/gitea-runner/tmp", ctx.get("HOME").unwrap_or(FALLBACK)),
     };
     r.trim_end_matches('/').to_string()
 }
