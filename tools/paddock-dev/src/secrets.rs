@@ -94,6 +94,20 @@ pub fn judge(ran: &Result<Ran, String>, report: Option<&str>) -> Result<Vec<Foun
     }
 }
 
+/// Whether the `git log` that gitleaks read from came to its own good end, by the events that git writes about itself (`GIT_TRACE2_EVENT`,
+/// <https://git-scm.com/docs/api-trace2>). gitleaks says nothing about a git that died, and an empty answer looks clean. Its count of commits
+/// does not tell either: it leaves out those without a change of text.
+fn git_ended(events: &str) -> Result<(), String> {
+    let events: Vec<Value> = events.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let is_log = |e: &&Value| e["event"] == "start" && e["argv"].as_array().is_some_and(|words| words.iter().any(|w| w == "log"));
+    let log = events.iter().find(is_log).ok_or("gitleaks started no git that reads the commits")?;
+    match events.iter().find(|e| e["event"] == "exit" && e["sid"] == log["sid"]) {
+        Some(end) if end["code"] == 0 => Ok(()),
+        Some(end) => Err(format!("the git that gitleaks read from ended with exit {}", end["code"])),
+        None => Err("the git that gitleaks read from died before its end, so not all commits were read".into()),
+    }
+}
+
 /// The gitleaks of `version`: the one on the search path, or the one kept beside the build folders ([`crate::places::local_tool`]).
 fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut Vec<u8>) -> Result<String, String> {
     let get = |k: &str| env.get(k).cloned();
@@ -131,7 +145,8 @@ fn search_with(root: &Path, part: Part<'_>, env: &HashMap<String, String>, drive
         // `remerge`: what a merge commit holds beyond git's own merge of its parents, which a plain log never shows.
         Part::Commits(range) => ("git", Some(format!("--log-opts=--diff-merges=remerge {range}"))),
     };
-    let mut call = ToolCall::new(tool);
+    let events = dir.path().join("git-events.json");
+    let mut call = ToolCall::new(tool).env("GIT_TRACE2_EVENT", events.to_string_lossy());
     for (key, value) in drivers.map(driver_env).unwrap_or_default() {
         call = call.env(key, value);
     }
@@ -142,7 +157,19 @@ fn search_with(root: &Path, part: Part<'_>, env: &HashMap<String, String>, drive
         .args(commits)
         .cwd(root)
         .run(env, &mut log);
-    judge(&ran, std::fs::read_to_string(&report).ok().as_deref())
+    let found = judge(&ran, std::fs::read_to_string(&report).ok().as_deref())?;
+    if found.is_empty() && matches!(part, Part::Commits(_)) {
+        git_ended(&std::fs::read_to_string(&events).unwrap_or_default())?;
+    }
+    Ok(found)
+}
+
+/// How many commits `range` has.
+fn commits(root: &Path, range: &str) -> Result<String, String> {
+    let count = crate::worktree::git::git_at(root).text(&["rev-list", "--count", range]);
+    count
+        .map(|n| n.trim().to_string())
+        .map_err(|e| format!("the commits {range} could not be counted: {e}"))
 }
 
 /// The merge drivers of the program `exe`, for the git that gitleaks starts, each without its error output: a driver that leaves a conflict
@@ -264,14 +291,14 @@ fn report(root: &Path, tree: bool, range: Option<&str>, env: &HashMap<String, St
         .collect();
     let json = json!({ "tree": tree, "range": range, "found": rows });
     if found.is_empty() {
-        let what = tree
-            .then_some("the tree".to_string())
-            .into_iter()
-            .chain(range.map(|r| format!("the commits {r}")));
-        return Ok(Report::new(
-            json,
-            format!("gitleaks: nothing in {}", what.collect::<Vec<_>>().join(" and ")),
-        ));
+        let mut what: Vec<String> = tree.then(|| "the tree".into()).into_iter().collect();
+        if let Some(range) = range {
+            what.push(format!(
+                "the commits {range} ({} commits)",
+                commits(root, range).map_err(not_measured)?
+            ));
+        }
+        return Ok(Report::new(json, format!("gitleaks: nothing in {}", what.join(" and "))));
     }
     let lines: Vec<String> = found
         .iter()
@@ -558,6 +585,73 @@ mod tests {
         std::fs::remove_file(s.root().join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
         let looked = search_with(s.root(), Part::Commits(&range), &s.env, Some(&exe));
         assert!(looked.as_ref().is_err_and(|why| why.contains(&blob)), "{looked:?}");
+    }
+
+    /// gitleaks calls it clean when its git dies without a word, before the first commit or behind some of them.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_dies_without_a_word_has_not_looked() {
+        let mut s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let tip = s.commit("a.txt", "nothing here\n");
+        let range = format!("{}..{tip}", s.start);
+        let bin = s.root().join(".git/bin");
+        std::fs::create_dir(&bin).unwrap();
+        let path = s.env["PATH"].clone();
+        s.env.insert("PATH".into(), format!("{}:{path}", bin.display()));
+        for (what, end, clean) in [
+            ("the control: it goes on", "", true),
+            ("before the first commit", "kill -9 $$", false),
+            (
+                "behind some of them",
+                "GIT_TRACE2_EVENT=0 git \"$@\" | head -c 60; kill -9 $$",
+                false,
+            ),
+        ] {
+            // The real one stands behind this folder on the path.
+            let lines = format!("#!/bin/sh\nPATH=${{PATH#*:}}\ncase \" $* \" in *' log '*) {end}\n;; esac\nexec git \"$@\"\n");
+            paddock_testkit::exe::write_program(bin.join("git"), lines).unwrap();
+            let looked = search(s.root(), Part::Commits(&range), &s.env);
+            assert_eq!(looked.is_ok(), clean, "{what}: {looked:?}");
+        }
+    }
+
+    #[test]
+    fn git_has_read_a_range_when_it_wrote_its_own_good_end() {
+        let start = |sid: &str, argv: &str| format!(r#"{{"event":"start","sid":"{sid}","argv":["git","-C",".",{argv}]}}"#);
+        let exit = |sid: &str, code: i32| format!(r#"{{"event":"exit","sid":"{sid}","code":{code}}}"#);
+        let (log, other) = (start("a", r#""log","-p""#), start("b", r#""ls-remote""#));
+        for (lines, read) in [
+            (vec![log.clone(), exit("a", 0), other.clone(), exit("b", 128)], true),
+            (vec![log.clone(), other.clone(), exit("b", 0)], false),
+            (vec![log.clone(), exit("a", 128)], false),
+            (vec![other, exit("b", 0)], false),
+            (vec![log, "no json".into()], false),
+            (vec![], false),
+        ] {
+            let judged = git_ended(&lines.join("\n"));
+            assert_eq!(judged.is_ok(), read, "{lines:?}: {judged:?}");
+        }
+    }
+
+    /// Nothing found among some commits and no commits at all are two answers.
+    #[test]
+    fn a_clean_answer_says_how_many_commits_it_looked_at() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let one = s.commit("a.txt", "nothing here\n");
+        s.git(&["commit", "-q", "--allow-empty", "-m", "no change"]);
+        for (range, said) in [
+            (format!("{}..HEAD", s.start), "(2 commits)"),
+            (format!("{one}..{one}"), "(0 commits)"),
+        ] {
+            let text = report(s.root(), false, Some(&range), &s.env).unwrap().text;
+            assert!(text.contains(said), "{text}");
+        }
     }
 
     /// Another version than CI's is not the check: the machine has not looked, and says where the right one belongs.
