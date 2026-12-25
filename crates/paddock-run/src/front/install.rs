@@ -58,13 +58,28 @@ fn copy_name(exe: &Path) -> std::io::Result<String> {
     }
 }
 
+/// Whether `name` is one that [`copy_name`] gives. Anything else is somebody's own file.
+fn is_copy(name: &str) -> bool {
+    let hash = name
+        .strip_prefix(COPY)
+        .and_then(|rest| rest.strip_suffix(std::env::consts::EXE_SUFFIX));
+    hash.is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The copies in `dir`.
+fn copies(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = beginning(dir, COPY)?;
+    found.retain(|file| is_copy(&file.file_name().unwrap_or_default().to_string_lossy()));
+    Ok(found)
+}
+
 /// Whether a copy lies in `dir`, as an install leaves it.
 ///
 /// # Errors
 ///
 /// When the folder cannot be looked through.
 pub fn holds_a_copy(dir: &Path) -> std::io::Result<bool> {
-    Ok(!beginning(dir, COPY)?.is_empty())
+    Ok(!copies(dir)?.is_empty())
 }
 
 /// Whether the copy `name` in `dir` is the program at `exe`.
@@ -124,7 +139,7 @@ fn ours(dir: &Path, link: &Path, exe: &Path) -> std::io::Result<bool> {
         let _ = dir;
         Ok(leads_to(link)?.is_some_and(|to| {
             let beside = to.parent().is_some_and(|p| p.as_os_str().is_empty());
-            (beside && to.to_string_lossy().starts_with(COPY)) || to == exe
+            (beside && is_copy(&to.to_string_lossy())) || to == exe
         }))
     }
     #[cfg(not(unix))]
@@ -154,7 +169,7 @@ fn target(dir: &Path, link: &Path) -> std::io::Result<Option<PathBuf>> {
     }
     #[cfg(not(unix))]
     {
-        for copy in beginning(dir, COPY)? {
+        for copy in copies(dir)? {
             if same_content(&copy, link)? {
                 return Ok(Some(copy));
             }
@@ -383,7 +398,7 @@ type Asks<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<bool>;
 
 /// Whether a name in `dir` runs `copy`.
 fn used(dir: &Path, copy: &Path, runs: Asks<'_>) -> std::io::Result<bool> {
-    let copies = beginning(dir, COPY)?;
+    let copies = copies(dir)?;
     for name in beginning(dir, "")? {
         if !copies.contains(&name) && runs(&name, copy)? {
             return Ok(true);
@@ -397,7 +412,7 @@ fn used(dir: &Path, copy: &Path, runs: Asks<'_>) -> std::io::Result<bool> {
 fn prune(dir: &Path, runs: Asks<'_>) -> Vec<String> {
     let unused = || {
         let mut free = Vec::new();
-        for copy in beginning(dir, COPY)? {
+        for copy in copies(dir)? {
             if !used(dir, &copy, runs)? {
                 free.push(copy);
             }
@@ -434,7 +449,7 @@ pub fn remove(dir: &Path, names: &[&str]) -> Result<Vec<PathBuf>, String> {
                 found.push(link);
             }
         }
-        found.extend(beginning(dir, COPY)?);
+        found.extend(copies(dir)?);
         found.push(dir.join(super::settings::FILE));
         std::io::Result::Ok(found)
     };
@@ -499,7 +514,7 @@ mod tests {
         }
         /// The contents of the programs that lie there.
         fn copies(&self) -> Vec<String> {
-            let copies = beginning(&self.dir, COPY).unwrap();
+            let copies = copies(&self.dir).unwrap();
             let read = |c: &PathBuf| std::fs::read_to_string(c).unwrap();
             let mut all: Vec<String> = copies.iter().map(read).collect();
             all.sort();
@@ -557,12 +572,26 @@ mod tests {
             ("three".into(), vec!["three".into()])
         );
         // One that cannot be deleted (here: a folder) is named, and stops nothing.
-        std::fs::create_dir_all(f.dir.join("front-0/x")).unwrap();
+        std::fs::create_dir_all(f.dir.join(file_name("front-0000000000000000")).join("x")).unwrap();
         let done = f.install("four", &["cargo", "run"]).unwrap();
         let [stays] = &done.stay[..] else {
             panic!("{done:?}")
         };
-        assert!(stays.contains("front-0"), "{stays}");
+        assert!(stays.contains("front-0000000000000000"), "{stays}");
+    }
+
+    /// Somebody's own file whose name only begins like a copy's.
+    #[test]
+    fn a_file_that_is_named_like_a_copy_stays_and_makes_no_front() {
+        let f = Folder::new();
+        std::fs::create_dir_all(&f.dir).unwrap();
+        let own = ["front-end.sh", "front-0123456789abcdeg"].map(|n| f.dir.join(n));
+        own.iter().for_each(|o| std::fs::write(o, "mine").unwrap());
+        assert!(!holds_a_copy(&f.dir).unwrap());
+        f.install("one", &["cargo"]).unwrap();
+        f.install("two", &["cargo"]).unwrap();
+        remove(&f.dir, &["cargo"]).unwrap();
+        assert!(own.iter().all(|o| o.exists()));
     }
 
     #[test]
@@ -644,7 +673,7 @@ mod tests {
     fn a_name_that_cannot_be_looked_at_keeps_every_program() {
         let f = Folder::new();
         f.install("one", &["cargo"]).unwrap();
-        std::fs::write(f.dir.join("front-old"), "old").unwrap();
+        std::fs::write(f.dir.join(file_name("front-0000000000000001")), "old").unwrap();
         let fails = |link: &Path, copy: &Path| match link.ends_with(file_name("cargo")) {
             true => Err(std::io::Error::other("the disk does not answer")),
             false => runs(link, copy),

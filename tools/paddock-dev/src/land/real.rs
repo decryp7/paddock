@@ -1375,9 +1375,9 @@ impl Ports for Real {
             Ok(ran) => ran.why("run front install"),
             Err(why) => why,
         };
-        let line = paddock_run::program::repair_line("./dev run", Some(&root), &folder, &root);
         Err(format!(
-            "{failed}. Next: bring {checkout} to the new main (`git fetch origin`, then `git checkout --detach origin/main`) and type in a normal terminal: `{line}`"
+            "{failed}. {}",
+            paddock_run::program::renew_step("./dev run", &root, &folder, &root)
         ))
     }
 
@@ -2581,8 +2581,9 @@ a7\trefs/heads/main
         assert_eq!(std::fs::read_to_string(&calls).unwrap(), all);
         answers(77);
         let why = r.renew_front(&rules, &program).unwrap_err();
-        let line = paddock_run::program::repair_line("./dev run", Some(dir), &front, dir);
-        assert!(why.contains("ended exit 77") && why.contains(&line), "{why}");
+        let step = paddock_run::program::renew_step("./dev run", dir, &front, dir);
+        assert!(why.contains("ended exit 77") && why.contains(&step), "{why}");
+        assert!(step.contains("is the main checkout") && !step.contains("git checkout"), "{step}");
     }
 
     /// The merge check reads git alone: the generators of the merged tree are judged by its own tool (the `goldens` row), never by

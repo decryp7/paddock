@@ -214,12 +214,17 @@ pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) 
 /// The next steps with the installed program, or with this one. A checkout that builds the program is the first choice for the
 /// [`repair_line`], because that works without anything in the folder of the fronts.
 fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
+    let dir = own_place().1.or_else(usual_front).unwrap_or_default();
+    ways_of(around, &dir, rules)
+}
+
+/// [`ways`] for the folder of the fronts `dir`.
+fn ways_of(around: &Around, dir: &Path, rules: &Path) -> crate::rules::status::Ways {
     use crate::rules::{copy::quoted, status::Ways};
     let (exe, installed) = own_place();
     // Where that cannot be read, the line does without it: this is the way back from such a folder too.
-    let left = installed
-        .as_deref()
-        .and_then(|dir| crate::front::settings::left(dir).ok().flatten());
+    // It comes first, whoever asks: the folder that somebody stands in need not be the checkout that the program is from.
+    let left = crate::front::settings::left(dir).ok().flatten();
     let (called, tree) = match left {
         Some(left) => (left.called, left.tree),
         None => (around.called.clone(), called_in(&around.called)),
@@ -229,18 +234,35 @@ fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
         let name = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
         dir.join(name)
     });
-    let dir = installed.or_else(usual_front).unwrap_or_default();
     let Some(tree) = tree.filter(|t| t.is_dir()) else {
         let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
         return Ways {
-            repair: repair_line(&quoted(&program), None, &dir, rules),
+            repair: repair_line(&quoted(&program), None, dir, rules),
             renew: "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing there \
                     does that too"
                 .into(),
         };
     };
+    Ways {
+        repair: repair_line(&called, Some(&tree), dir, rules),
+        renew: renew_step(&called, &tree, dir, rules),
+    }
+}
+
+/// How the newest program and rules get into `dir`, from the checkout `tree`: a sentence with the line to type. The main checkout stays as it
+/// is, so for that one, or where nobody can tell, it asks for a worktree. Every text that brings a checkout to a newer commit takes it from here.
+pub fn renew_step(called: &str, tree: &Path, dir: &Path, rules: &Path) -> String {
+    use crate::rules::copy::{Checkout, quoted};
+    let line = repair_line(called, None, dir, rules);
+    if !Checkout::of(tree).is_ok_and(|c| c.is_some_and(|c| !c.main)) {
+        return format!(
+            "Next: {} is the main checkout, which stays as it is. Make a worktree of the newest commit (there `git fetch origin`, then \
+             `git worktree add --detach <new folder> origin/HEAD`) and type in that folder, in a normal terminal: `{line}`",
+            tree.display()
+        );
+    }
     // What git would carry over into the newest commit.
-    let first = if is_clean(&tree) == Some(false) {
+    let first = if is_clean(tree) == Some(false) {
         format!(
             "Next: {} has changes that are not committed (`git status` shows them there). Commit them or take them back, then type in a normal terminal",
             tree.display()
@@ -248,14 +270,10 @@ fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
     } else {
         "Next, in a normal terminal".into()
     };
-    let line = repair_line(&called, None, &dir, rules);
-    Ways {
-        repair: repair_line(&called, Some(&tree), &dir, rules),
-        renew: format!(
-            "{first}: `cd {} && git fetch origin && git remote set-head origin -a && git checkout --detach origin/HEAD && {line}`",
-            quoted(&tree)
-        ),
-    }
+    format!(
+        "{first}: `cd {} && git fetch origin && git remote set-head origin -a && git checkout --detach origin/HEAD && {line}`",
+        quoted(tree)
+    )
 }
 
 /// Why an agent may not change the folder of the fronts `dir`, if that is the one that everybody uses. This stands against a mistake, such as
@@ -328,9 +346,10 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
     let rules = match from.as_deref().map(crate::rules::copy::next).transpose() {
         Ok(rules) => rules,
         Err(why) => {
+            let renew = from.map(|from| ways_of(around, &dir, &from).renew);
             return refused(format!(
-                "{why}. If the rules are newer than this program: bring the checkout to origin's default branch (`git fetch origin`, then \
-                 `git checkout --detach origin/HEAD`) and run this again there"
+                "{why}. If the rules are newer than this program, it must be the newest too. {}",
+                renew.unwrap_or_default()
             ));
         }
     };
@@ -426,7 +445,7 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
             format!("the program from commit {c}")
         });
         let age = crate::rules::status::age_of(left.commit.as_deref(), &from);
-        println!("{}", age.line(&what, &ways(around, &from)).0);
+        println!("{}", age.line(&what, &ways_of(around, &dir, &from)).0);
     }
     println!(
         "Put {} first on PATH. Not seen: a tool called by its full path, one a tool manager puts before that folder, and npm on Windows (a .cmd file).",

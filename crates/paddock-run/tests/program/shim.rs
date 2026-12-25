@@ -1044,6 +1044,22 @@ fn settings_that_cannot_be_read_are_said_once_by_the_outermost_command() {
     }
 }
 
+/// The same with a tool that starts others, each behind a front of its own: one line for all of them.
+#[test]
+fn settings_that_cannot_be_read_are_said_once_for_a_tool_that_starts_others() {
+    let r = rig();
+    for place in ["Library/Application Support", ".config"] {
+        let file = r.w.path("home").join(place).join("devkit-run/config.toml");
+        std::fs::create_dir_all(file).unwrap();
+    }
+    let real = r.w.path("real");
+    exe(&real.join("cargo"), "#!/bin/sh\nnode a && node b\n");
+    exe(&real.join("node"), "#!/bin/sh\necho \"real-node $1\"\n");
+    let (code, out, err) = r.run(&["build"], &[]);
+    assert_eq!((code, &*out), (0, "real-node a\nreal-node b\n"), "{err}");
+    assert_eq!(err.matches("is not recorded").count(), 1, "{err}");
+}
+
 /// Nothing but what the install wrote was in the folder, so the folder goes too.
 #[test]
 fn a_remove_takes_the_front_out_again() {

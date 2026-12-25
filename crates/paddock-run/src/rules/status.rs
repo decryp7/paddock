@@ -27,6 +27,9 @@ const GAPS: &[&str] = &[
     "the shell and file tools of an MCP server",
 ];
 
+/// What all is compared with. Nothing is fetched for it, so the text says so.
+const MAIN: &str = "origin's default branch (as fetched last)";
+
 /// The next step for each kind of fault, so that none leads in a circle.
 pub struct Ways {
     /// The line that puts back what is missing or damaged, also without a network. It installs what its checkout holds, which can be old.
@@ -53,21 +56,14 @@ impl Age {
     pub fn line(&self, what: &str, ways: &Ways) -> (String, bool) {
         let Ways { repair, renew } = ways;
         match self {
-            Age::Newest => (format!("{what}: as on origin's default branch"), true),
-            Age::Other(is) => (
-                format!("{what}: NOT as on origin's default branch: {is}. {renew}"),
-                false,
-            ),
+            Age::Newest => (format!("{what}: as on {MAIN}"), true),
+            Age::Other(is) => (format!("{what}: NOT as on {MAIN}: {is}. {renew}"), false),
             Age::Broken(why) => (
-                format!(
-                    "{what}: NOT as on origin's default branch: {why}. Next, in a normal terminal: `{repair}`"
-                ),
+                format!("{what}: NOT as on {MAIN}: {why}. Next, in a normal terminal: `{repair}`"),
                 false,
             ),
             Age::Unknown(why) => (
-                format!(
-                    "{what}: whether it is as on origin's default branch is not known: {why}. {renew}"
-                ),
+                format!("{what}: whether it is as on {MAIN} is not known: {why}. {renew}"),
                 false,
             ),
         }
@@ -403,7 +399,7 @@ mod tests {
                     rules: Age::Other("others now".into()),
                     ..status()
                 },
-                "the rules: NOT as on origin's default branch: others now. Next: fetch.",
+                "the rules: NOT as on origin's default branch (as fetched last): others now. Next: fetch.",
             ),
             (
                 Status {
@@ -417,14 +413,14 @@ mod tests {
                     program: (Some("def".into()), Age::Other("3 more".into())),
                     ..status()
                 },
-                "the installed program from commit def: NOT as on origin's default branch: 3 more. Next: fetch.",
+                "the installed program from commit def: NOT as on origin's default branch (as fetched last): 3 more. Next: fetch.",
             ),
             (
                 Status {
                     program: (None, Age::Broken("cut".into())),
                     ..status()
                 },
-                "the installed program: NOT as on origin's default branch: cut. Next, in a normal terminal: `run front install x`",
+                "the installed program: NOT as on origin's default branch (as fetched last): cut. Next, in a normal terminal: `run front install x`",
             ),
             (
                 Status {
