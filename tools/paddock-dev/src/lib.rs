@@ -117,6 +117,7 @@ pub mod merge_drivers;
 pub mod nextest_log;
 pub mod npm_allow;
 pub mod os_placement;
+pub mod overview;
 pub mod packages;
 pub mod pathfind;
 pub mod places;
