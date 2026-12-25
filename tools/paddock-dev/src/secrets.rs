@@ -40,11 +40,18 @@ pub const OPTIONS: &[&str] = &[
 /// - `--no-color`: with colours gitleaks understands no line and calls every commit clean.
 /// - `--no-textconv`: the file itself, not what another program makes of it.
 /// - `--no-renames`: gitleaks leaves out some kinds of files, and a rename shows no lines.
+/// - `--root`: the lines of a commit without a parent.
+/// - `--format`, `--date`: gitleaks reads the commit's lines in git's own form only; in another one a finding loses its commit.
 /// - `--default-prefix`: without `a/` and `b/` gitleaks takes the first folder off the path, and an allow entry names the whole path.
 ///
 /// Known gap: for a file that had a conflict gitleaks names `b/<path>`, so no entry of `.gitleaks.toml` allows a test value there. The way
 /// out is `^(b/)?` in that entry, which is the user's to decide. `--no-prefix` is none: it spoils the paths of all other files.
-const SHOWN: &str = "--diff-merges=remerge --text --no-color --no-textconv --no-renames --default-prefix";
+const SHOWN: &str =
+    "--diff-merges=remerge --text --no-color --no-textconv --no-renames --root --format=medium --date=default --default-prefix";
+
+/// The objects that a push sends, not what `git replace` shows in their place: an option of git, and the same for the git of gitleaks.
+const REAL: &str = "--no-replace-objects";
+const REAL_ENV: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
 /// One finding: where, and by which rule. The value is never read (`--redact=100`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,7 +165,7 @@ fn shown_whole(root: &Path, range: &str) -> Result<(), String> {
     if shallow.trim() != "false" {
         return Err("this clone is shallow, so commits are missing in it: get them with `git fetch --unshallow`".into());
     }
-    match ask(&["rev-list", "--min-parents=3", range])?.lines().next() {
+    match ask(&[REAL, "rev-list", "--min-parents=3", range])?.lines().next() {
         Some(merge) => Err(format!(
             "git does not show what the merge {merge:.10} adds itself, because it has more than two parents: merge two branches at a time"
         )),
@@ -192,7 +199,9 @@ fn search(
         Part::Commits(range) => ("git", Some(format!("--log-opts={SHOWN} {range}"))),
     };
     let events = dir.path().join("git-events.json");
-    let mut call = ToolCall::new(tool).env("GIT_TRACE2_EVENT", events.to_string_lossy());
+    let mut call = ToolCall::new(tool)
+        .env("GIT_TRACE2_EVENT", events.to_string_lossy())
+        .env(REAL_ENV.0, REAL_ENV.1);
     let driver_log = dir.path().join("drivers.log");
     std::fs::write(&driver_log, "").map_err(|e| format!("no file for what the merge drivers say: {e}"))?;
     for (key, value) in drivers.map(|exe| driver_env(exe, &driver_log)).unwrap_or_default() {
@@ -226,7 +235,7 @@ fn search(
 
 /// How many commits `range` has.
 fn commits(root: &Path, range: &str) -> Result<String, String> {
-    let count = crate::worktree::git::git_at(root).text(&["rev-list", "--count", range]);
+    let count = crate::worktree::git::git_at(root).text(&[REAL, "rev-list", "--count", range]);
     count
         .map(|n| n.trim().to_string())
         .map_err(|e| format!("the commits {range} could not be counted: {e}"))
@@ -846,6 +855,8 @@ mod tests {
         }
         let one = s.commit("a.txt", "nothing here\n");
         s.git(&["commit", "-q", "--allow-empty", "-m", "no change"]);
+        // What `git replace` shows has one commit less; the push sends both.
+        s.git(&["replace", "HEAD", &one]);
         for (range, said) in [
             (format!("{}..HEAD", s.start), "(2 commits)"),
             (format!("{one}..{one}"), "(0 commits)"),

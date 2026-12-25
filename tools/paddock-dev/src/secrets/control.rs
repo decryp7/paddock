@@ -57,8 +57,8 @@ impl Own<'_> {
 }
 
 /// The files in which `ran` names a finding, when it failed as it should and shows no value. Before a file that had a conflict gitleaks
-/// leaves git's `b/`.
-fn found(ran: &Report) -> Result<BTreeSet<String>, String> {
+/// leaves git's `b/`. In a search of commits (`commits`) each finding has to name its commit.
+fn found(ran: &Report, commits: bool) -> Result<BTreeSet<String>, String> {
     if ran.exit != Exit::Findings || ran.text.contains(planted_value().as_str()) {
         return Err(format!(
             "the control's planted value did not fail the search, unshown: exit {}",
@@ -68,6 +68,14 @@ fn found(ran: &Report) -> Result<BTreeSet<String>, String> {
     let rows = ran.data["found"]
         .as_array()
         .ok_or("the control: the answer has no list of findings")?;
+    let named = |r: &serde_json::Value| {
+        r["commit"]
+            .as_str()
+            .is_some_and(|c| c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if commits && !rows.iter().all(named) {
+        return Err("the control: a finding does not name its commit".into());
+    }
     let file = |r: &serde_json::Value| r["file"].as_str().map(|f| f.strip_prefix("b/").unwrap_or(f).to_string());
     Ok(rows.iter().filter_map(file).collect())
 }
@@ -79,7 +87,11 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String>
     let own = Own(dir.path());
     own.git(&["init", "-q", "-b", "main"])?;
     std::fs::create_dir_all(own.0.join(ACTION).parent().unwrap_or(own.0)).map_err(|e| e.to_string())?;
+    let value = planted();
+    let value = value.as_str();
+    // The first commit, which has no parent, holds a value too.
     own.commit(&[
+        ("plain.txt", value),
         (ACTION, action.as_str()),
         (".gitleaks.toml", "[extend]\nuseDefault = true\n"),
         (".gitattributes", "*.dat binary\n*.conv diff=hide\nnotes.md merge=append\n"),
@@ -90,20 +102,25 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String>
     if let Ok(kept) = crate::places::dev_targets(root, &get) {
         env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
     }
-    let value = planted();
-    let value = value.as_str();
     // To the exit code, on the path of the command: a search that finds and a command that ends well would be a green job with a secret.
-    own.commit(&[("plain.txt", value)])?;
-    let in_the_tree = found(&own.search(true, None, &env)?)?;
+    let in_the_tree = found(&own.search(true, None, &env)?, false)?;
     if in_the_tree != BTreeSet::from(["plain.txt".to_string()]) {
         return Err(format!(
             "the control's planted value is not found in the tree, but in {in_the_tree:?}"
         ));
     }
     // Settings of a user or a clone that change what git shows, and files that git or gitleaks takes for something else than text.
-    own.git(&["config", "color.ui", "always"])?;
-    own.git(&["config", "diff.noprefix", "true"])?;
-    own.git(&["config", "diff.hide.textconv", "echo hidden #"])?;
+    for (name, value) in [
+        ("color.ui", "always"),
+        ("diff.noprefix", "true"),
+        ("diff.hide.textconv", "echo hidden #"),
+        ("log.showRoot", "false"),
+        ("log.date", "relative"),
+        ("format.pretty", "format:%B"),
+    ] {
+        // per-item: six settings of the control's own repository.
+        own.git(&["config", name, value])?;
+    }
     std::fs::create_dir(own.0.join("folder")).map_err(|e| e.to_string())?;
     let behind_a_zero = format!("a\0b\n{value}");
     own.commit(&[
@@ -134,21 +151,37 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String>
         "renamed.txt",
         "seen.conv",
     ];
-    let first = own.git(&["rev-list", "--max-parents=0", "HEAD"])?;
-    let range = format!("{}..HEAD", first.trim());
-    let in_commits = found(&own.search(false, Some(&range), &env)?)?;
+    // `git replace` shows another text in the place of the real one, and the push still sends the real one: here the value's own text, and
+    // further below the merge of three.
+    let replace = |real: &str, shown: &str| {
+        let id = |name: &str| own.git(&["rev-parse", name]).map(|id| id.trim().to_string());
+        own.git(&["replace", &id(real)?, &id(shown)?])
+    };
+    let three = [
+        // tool-merge: a made-up commit in the control's own temporary repository; nothing is merged and no branch gets it.
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-p",
+        "HEAD~1",
+        "-p",
+        "HEAD~2",
+        "-m",
+        "three",
+    ];
+    let three = own.git(&three)?.trim().to_string();
+    replace("HEAD:plain.txt", "HEAD:.gitattributes")?;
+    replace(&three, "HEAD~1")?;
+    let in_commits = found(&own.search(false, Some("HEAD"), &env)?, true)?;
     if in_commits != planted.map(str::to_string).into() {
         return Err(format!(
             "the control planted a value in the commits of {planted:?}, and the search found the ones in {in_commits:?}"
         ));
     }
     // What git does not show, and what is not there.
-    for name in ["one", "two", "three"] {
-        // per-item: three branches of one commit each.
-        own.branch(name, &[(name, "nothing here\n")])?;
-    }
-    own.git(&["merge", "-q", "--no-ff", "--no-edit", "one", "two", "three"])?;
-    for range in ["HEAD^1..HEAD", "no-such-branch..HEAD"] {
+    let of_three = format!("{three}^1..{three}");
+    for range in [of_three.as_str(), "no-such-branch..HEAD"] {
         // per-item: two ranges that cannot be read whole.
         match report(own.0, false, Some(range), &env) {
             Err(e) if e.exit == Exit::NotMeasured => {}
