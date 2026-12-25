@@ -1,3 +1,4 @@
+// ci-runs-reader: writes the address of a run's web page into a link; it asks no server
 //! The page of `./dev overview`, pure: from [`Facts`] alone to one HTML file for a phone.
 //!
 //! - What is not known stands in its own place with its reason; nothing else on the page gets shorter by it.

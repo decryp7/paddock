@@ -1,3 +1,4 @@
+// ci-runs-reader: looks for the links to runs in a page of invented facts; it asks no server
 //! The page on invented facts: whole, with each source taken away, with hostile texts in every place, and with more than a list shows.
 
 use super::*;
