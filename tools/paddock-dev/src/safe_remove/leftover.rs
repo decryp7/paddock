@@ -111,7 +111,8 @@ pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -
         bytes: Some(r.bytes),
         parts: r.parts,
         locks: r.builds,
-        free: &|paths| in_use(paths, r.worktree.as_deref(), look),
+        // Also by the name the caller has: a process may know it by that.
+        free: &|paths| in_use(&[paths, &[path]].concat(), r.worktree.as_deref(), look),
         step: look.step,
     };
     going.remove()
@@ -157,7 +158,10 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
 
     let since = look.now.saturating_sub(IDLE_SECS) + 1;
     let seen = match what {
-        What::InWorktree(w) => idle_worktree(w, &real, look.now),
+        // One form of the path for both, or nothing in the worktree would be in the folder.
+        What::InWorktree(w) => winpath::real_verbatim(w)
+            .map_err(|e| format!("its worktree cannot be resolved ({e})"))
+            .and_then(|w| idle_worktree(&w, &real, look.now)),
         _ => walk(&real, &real, since, WALK_LIMIT, WALK_ENTRIES),
     };
     let seen = seen.map_err(kept)?.ok_or(Stays::Young)?;

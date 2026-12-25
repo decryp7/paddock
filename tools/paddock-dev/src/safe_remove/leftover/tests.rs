@@ -411,8 +411,12 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
         // A repository?
         (
             "a repository in a build folder",
-            |w| git(&w.at(ORPHAN).join("debug/out"), &["init", "-q"]),
-            &[ORPHAN],
+            |w| {
+                for k in [TARGET, NPM, ORPHAN] {
+                    git(&w.at(k), &["init", "-q", "debug/out"]);
+                }
+            },
+            &[TARGET, NPM, ORPHAN],
             "it is a repository",
         ),
         (
@@ -447,6 +451,64 @@ fn each_question_keeps_the_folder_also_when_it_has_no_answer() {
     }
 }
 
+/// The place and the name decide too: each folder holds old build output, and is somebody's or a machine's.
+#[test]
+fn a_build_folder_in_another_place_or_with_a_protected_name_stays() {
+    let w = world("w");
+    let look = Look {
+        now: crate::worktree::note::now_secs(),
+        open: &|| Ok(Vec::new()),
+        step: &|p| panic!("{} goes", p.display()),
+    };
+    let not_ours = |what: What<'_>, at: &Path| {
+        let got = remove(what, at, std::slice::from_ref(&w.root), &look);
+        assert!(matches!(&got, Err(Stays::NotOurs(_))), "{}: {got:?}", at.display());
+    };
+    for name in PROTECTED
+        .map(String::from)
+        .into_iter()
+        .chain(["runner-1", "Sccache", ".hidden", "a/b"].map(String::from))
+    {
+        let at = w.root.join(&name);
+        // `wt`, `tt` and `gen-check` are there and hold no output of cargo at their top; one below each is no direct child.
+        cargo_output(&at);
+        age(&at, 8);
+        not_ours(What::Build, &at);
+    }
+    // A record makes a folder ours only where our tools make them.
+    let elsewhere = w.root.join("a/b");
+    record(&elsewhere, Kind::Build, TEST_TMP_OWNER, None);
+    age(&elsewhere, 8);
+    not_ours(What::Build, &elsewhere);
+    not_ours(What::TestTmp, &elsewhere);
+    // The primary checkout is no linked worktree.
+    let primary = w.root.join("primary");
+    std::fs::rename(&w.primary, &primary).unwrap();
+    record(&primary, Kind::Worktree, "x", None);
+    cargo_output(&primary.join("target"));
+    not_ours(What::InWorktree(&primary), &primary.join("target"));
+}
+
+/// The mover is the last to ask it. Nothing can be made below a file, so nothing is written even without the barrier.
+#[test]
+fn a_unit_test_moves_nothing_outside_the_temp_folder() {
+    let outside = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let going = Going {
+        path: &outside.join("x"),
+        root: &outside,
+        bytes: None,
+        parts: Vec::new(),
+        locks: CargoLocks::default(),
+        free: &|_| Ok(()),
+        step: &|_| {},
+    };
+    let got = going.remove();
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("this is a unit test")),
+        "{got:?}"
+    );
+}
+
 /// A worktree that is gone holds nothing: what was made for it goes.
 #[test]
 fn what_belongs_to_a_worktree_that_is_gone_goes() {
@@ -459,6 +521,7 @@ fn what_belongs_to_a_worktree_that_is_gone_goes() {
             step: &|_| {},
         };
         let what = if kind == TESTS { What::TestTmp } else { What::Build };
+        let before = w.content(kind);
         let got = remove(what, &w.at(kind), std::slice::from_ref(&w.root), &look);
         // Windows moves no folder with an open file in it, and cargo's locks are open: such a build folder stays, and says so.
         if cfg!(windows) && kind != TESTS {
@@ -466,7 +529,7 @@ fn what_belongs_to_a_worktree_that_is_gone_goes() {
                 matches!(&got, Err(Stays::Kept(why)) if why.contains("cannot be moved away")),
                 "{kind}: {got:?}"
             );
-            assert!(w.at(kind).join("debug/out/lib.rlib").exists() && w.moved().is_empty(), "{kind}");
+            assert!(w.content(kind) == before && w.moved().is_empty(), "{kind}");
             continue;
         }
         assert!(got.is_ok(), "{kind}: {got:?}");
@@ -546,7 +609,8 @@ fn a_process_in_the_folder_or_its_worktree_and_an_unread_process_list_keep_it() 
     let w = world("w");
     for kind in ALL {
         let inside = [w.at(kind).join("x/y")];
-        let got = w.remove_with(kind, &|| Ok(inside.to_vec()), &|_| {});
+        let nothing = |p: &Path| panic!("{} is moved from under it", p.display());
+        let got = w.remove_with(kind, &|| Ok(inside.to_vec()), &nothing);
         assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("open")), "{kind}: {got:?}");
         let got = w.remove_with(kind, &|| Err("no lsof".into()), &|_| {});
         assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("no lsof")), "{kind}: {got:?}");
@@ -756,6 +820,37 @@ fn what_turns_out_to_be_used_after_the_move_is_put_back() {
     assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("cannot be moved")), "{got:?}");
     before.remove(&last.join("lib.rlib")).unwrap();
     assert_eq!(w.content(TARGET), before);
+}
+
+/// A file that somebody made again while the old one was away is newer: it stays, and the report says where the old one is.
+#[test]
+fn a_new_file_is_not_written_over_when_the_old_one_is_put_back() {
+    let w = world("w");
+    let file = w.at(ORPHAN).join("debug/a.d");
+    put(&file, "old");
+    w.age();
+    let looks = Cell::new(0);
+    let late = || {
+        let first = looks.replace(looks.get() + 1) == 0;
+        Ok(if first { Vec::new() } else { vec![w.at(ORPHAN).join("x")] })
+    };
+    let got = w.remove_with(ORPHAN, &late, &|p| {
+        if p.ends_with("it") {
+            put(&file, "new");
+        }
+    });
+    let Err(Stays::Partly { freed, left, why }) = got else {
+        panic!("{got:?}")
+    };
+    let moved = w.moved();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(moved[0].join("it/debug/a.d")).unwrap(), "old");
+    assert!(
+        why.contains("a.d (there is a new one)") && why.contains(&moved[0].display().to_string()),
+        "{why}"
+    );
+    assert!(freed == Some(0) && left > Some(0));
+    assert!(w.at(ORPHAN).join("debug/out/lib.rlib").exists(), "the others are back");
 }
 
 /// Something without a lock writes into the folder while it goes: what is new stays.
