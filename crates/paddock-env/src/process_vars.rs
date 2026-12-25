@@ -13,7 +13,11 @@ use std::io::Write;
 /// standard error that names the variable.
 pub fn vars() -> impl Iterator<Item = (String, String)> {
     vars_skipping(std::env::vars_os(), |name| {
-        // Not `eprintln!`, which ends the program when nobody reads its errors any more: then nobody is left to tell.
+        // Not `eprintln!`, which ends the program when nobody reads its errors any more.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "standard error is the last place to tell; when it is closed, nobody is left to hear of this warning"
+        )]
         let _ = writeln!(
             std::io::stderr().lock(),
             "warning: the environment variable {name:?} is not valid Unicode and is skipped"

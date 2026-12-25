@@ -46,6 +46,7 @@ impl Record {
     /// The record a line holds, or `None` for a line of no known shape.
     #[must_use]
     pub fn parse(line: &str) -> Option<Record> {
+        // conformance: dropped-error — `Read::of` counts such a line as unreadable, and the run then never counts as measured
         let v: Value = serde_json::from_str(line).ok()?;
         Some(Record {
             test: v["test"].as_str()?.to_string(),

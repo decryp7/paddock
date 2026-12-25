@@ -2,6 +2,7 @@
 //! nothing run). The folder comes from `CARGO_TARGET_DIR`, `--target-dir <d>`, `--target-dir=<d>` and
 //! `--config build.target-dir=<d>`. Relative paths resolve against the current folder; symlinks of existing folders are followed.
 
+use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
 /// The build folders named by the environment value and the arguments.
@@ -35,19 +36,38 @@ pub fn build_dirs(
 }
 
 /// The first build folder inside `home`, if any.
-pub fn violation(dirs: &[String], home: Option<&Path>, cwd: &Path) -> Option<String> {
-    let home = home?;
-    dirs.iter().find_map(|v| {
+///
+/// # Errors
+/// Where a build folder lies can't be told, and why.
+pub fn violation(
+    dirs: &[String],
+    home: Option<&Path>,
+    cwd: &Path,
+) -> Result<Option<String>, String> {
+    let Some(home) = home else { return Ok(None) };
+    for v in dirs {
         let v = v.strip_prefix(['"', '\'']).unwrap_or(v);
         let v = v.strip_suffix(['"', '\'']).unwrap_or(v);
-        paddock_env::home_guard::inside_home(v, home, cwd).then(|| v.to_string())
-    })
+        match paddock_env::home_guard::inside_home(v, home, cwd) {
+            Ok(true) => return Ok(Some(v.to_string())),
+            Ok(false) => {}
+            Err(why) => {
+                return Err(format!(
+                    "whether the build folder {v} is inside your home folder is not known: {why}"
+                ));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The `build.target-dir` values of `.cargo/config.toml` (or `.cargo/config`) files in `cwd` and its parents and in `cargo_home`,
 /// as cargo reads them; a relative value is relative to the folder that holds `.cargo`. A minimal reader, not a TOML parser:
 /// it understands `[build]` with `target-dir = "x"` and a top-level `build.target-dir = "x"`.
-pub fn config_target_dirs(cwd: &Path, cargo_home: Option<&Path>) -> Vec<String> {
+///
+/// # Errors
+/// A file is there and can't be read: it may name a build folder.
+pub fn config_target_dirs(cwd: &Path, cargo_home: Option<&Path>) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut dirs: Vec<PathBuf> = cwd.ancestors().map(|a| a.join(".cargo")).collect();
     if let Some(h) = cargo_home {
@@ -56,8 +76,18 @@ pub fn config_target_dirs(cwd: &Path, cargo_home: Option<&Path>) -> Vec<String> 
     for d in dirs {
         let base = d.parent().unwrap_or(&d).to_path_buf();
         for name in ["config.toml", "config"] {
-            let Ok(text) = std::fs::read_to_string(d.join(name)) else {
-                continue;
+            let file = d.join(name);
+            let text = match there(std::fs::read_to_string(&file)) {
+                There::Yes(text) => text,
+                There::No => continue,
+                // `.cargo` is itself a file.
+                There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => continue,
+                There::NotKnown(why) => {
+                    return Err(format!(
+                        "whether a cargo configuration names a build folder is not known, {} can't be read: {why}",
+                        file.display()
+                    ));
+                }
             };
             if let Some(v) = target_dir_in(&text) {
                 let p = Path::new(&v);
@@ -69,7 +99,7 @@ pub fn config_target_dirs(cwd: &Path, cargo_home: Option<&Path>) -> Vec<String> 
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The value of `build.target-dir` in one config file's text.

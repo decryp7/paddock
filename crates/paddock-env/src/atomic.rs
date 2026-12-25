@@ -59,9 +59,20 @@ pub(crate) fn write_hooked(
     let tmp = temp_name(dir, path);
     let result = write_and_rename(&tmp, path, bytes, create, hook);
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        remove_left(&tmp);
     }
     result
+}
+
+/// Removes a file of ours that nobody needs any more. One that stays is said in the log and in nothing else: it is never read, and the
+/// caller's own answer is the one that counts.
+pub(crate) fn remove_left(path: &Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!("{} is left behind: {e}", path.display());
+        }
+        _ => {}
+    }
 }
 
 fn temp_name(dir: &Path, path: &Path) -> PathBuf {
@@ -110,11 +121,12 @@ fn create(path: &Path, private: bool) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-/// Makes the rename durable where the platform needs it (best effort: the data itself is already flushed).
+/// Makes the rename durable where the platform needs it. A folder that can't be flushed (some network file systems refuse it) is no failed
+/// write: the new file is complete and in place, and only a power loss right now would bring the old one back, which is complete too.
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
+    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        log::debug!("the folder {} could not be flushed: {e}", dir.display());
     }
     #[cfg(not(unix))]
     let _ = dir;
@@ -181,7 +193,7 @@ mod tests {
             Err(std::io::Error::other("full"))
         });
         assert!(r.is_err());
-        assert!(!f.exists());
+        assert!(!f.try_exists().unwrap());
     }
 
     #[test]

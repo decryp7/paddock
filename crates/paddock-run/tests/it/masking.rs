@@ -82,6 +82,36 @@ fn masking_free_text() {
     );
 }
 
+/// A configuration that can't be read may name a folder in the home folder.
+#[test]
+fn a_cargo_configuration_that_cannot_be_read_is_not_known() {
+    let rig = Rig::new();
+    let file = rig.root().join(".cargo/config.toml");
+    fs::create_dir_all(&file).unwrap();
+    let why = paddock_run::testing::config_target_dirs(rig.root(), None).unwrap_err();
+    assert!(why.contains(&*file.to_string_lossy()), "{why}");
+    // `.cargo` is itself a file: then there is no configuration in it.
+    fs::remove_dir_all(rig.root().join(".cargo")).unwrap();
+    fs::write(rig.root().join(".cargo"), "").unwrap();
+    assert!(paddock_run::testing::config_target_dirs(rig.root(), None).is_ok());
+}
+
+/// Where the folder lies can't be told, for one of several folders: that is never "none of them".
+#[test]
+fn a_build_folder_that_cannot_be_looked_at_is_not_known() {
+    let rig = Rig::new();
+    let home = rig.root().join("home");
+    fs::create_dir(&home).unwrap();
+    let of = |dirs: &[&str]| {
+        let dirs: Vec<String> = dirs.iter().map(|d| (*d).to_string()).collect();
+        paddock_run::testing::violation(&dirs, Some(&home), rig.root())
+    };
+    assert_eq!(of(&["beside"]), Ok(None));
+    assert_eq!(of(&["beside", "home/x"]), Ok(Some("home/x".into())));
+    let why = of(&["beside", "a\0b"]).unwrap_err();
+    assert!(why.contains("is not known"), "{why}");
+}
+
 #[test]
 fn guard_config_reader() {
     use paddock_run::testing::{config_target_dirs, target_dir_in};
@@ -107,7 +137,7 @@ fn guard_config_reader() {
         "[build]\ntarget-dir = \"out\"\n",
     )
     .unwrap();
-    let found = config_target_dirs(&proj, None);
+    let found = config_target_dirs(&proj, None).unwrap();
     assert_eq!(
         found,
         vec![

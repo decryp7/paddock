@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::atomic::write_atomic;
+use crate::atomic::{remove_left, write_atomic};
 use crate::error::{EnvError, Result};
 
 /// One step of a migration chain: turns the file's JSON object at version `n` into the object for version `n + 1`
@@ -111,6 +111,16 @@ enum Fail {
     Damaged(String),
     Newer(u32),
     MissingMigration(u32),
+}
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Damaged(why) => f.write_str(why),
+            Self::Newer(found) => write!(f, "a newer version of the app wrote it (format {found})"),
+            Self::MissingMigration(from) => write!(f, "no step converts format {from}"),
+        }
+    }
 }
 
 /// A JSON state file with a `version`: one object, `version` at the top level and the value's fields beside it.
@@ -224,7 +234,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             }
             Ok(Some(bytes)) => bytes,
             Err(Read::Large) => {
-                return self.damaged(format!("larger than {} KB", self.max_bytes / 1024));
+                return self.damaged(self.too_large());
             }
             Err(Read::Io(reason)) => {
                 *self.lock() = Some(ReadOnly::Other(format!("it could not be read ({reason})")));
@@ -278,10 +288,18 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
         }
         let bytes = self.encode(value)?;
         // Keep the previous file as the backup only when it is itself good, so a damaged file never replaces a good one.
-        if let Ok(Some(old)) = self.read(&self.path)
-            && self.parse(&old).is_ok()
-        {
-            write_atomic(&self.backup_path(), &old, self.private)?;
+        match self.read(&self.path) {
+            Ok(Some(old)) if self.parse(&old).is_ok() => {
+                write_atomic(&self.backup_path(), &old, self.private)?;
+            }
+            Ok(_) | Err(Read::Large) => {}
+            // Nobody knows what would be written over.
+            Err(Read::Io(reason)) => {
+                return Err(EnvError::ReadOnly {
+                    path: self.path.clone(),
+                    reason: format!("it could not be read ({reason})"),
+                });
+            }
         }
         write_atomic(&self.path, &bytes, self.private)
     }
@@ -322,11 +340,13 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             // Windows refuses to open a folder as a file ("access denied"); say what is wrong instead.
             Err(e) => {
-                return Err(Read::Io(if path.is_dir() {
-                    "it is not a file".into()
-                } else {
-                    e.to_string()
-                }));
+                return Err(Read::Io(
+                    if path.metadata().is_ok_and(|found| found.is_dir()) {
+                        "it is not a file".into()
+                    } else {
+                        e.to_string()
+                    },
+                ));
             }
         };
         if file.metadata().is_ok_and(|m| !m.is_file()) {
@@ -394,11 +414,34 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
         }
     }
 
+    /// The backup's value; `None` when there is none or this file never uses it.
+    fn read_backup(&self) -> std::result::Result<Option<T>, String> {
+        if !self.restore {
+            return Ok(None);
+        }
+        match self.read(&self.backup_path()) {
+            Ok(None) => Ok(None),
+            Ok(Some(bytes)) => match self.parse(&bytes) {
+                Ok((value, _)) => Ok(Some(value)),
+                Err(why) => Err(why.to_string()),
+            },
+            Err(Read::Large) => Err(self.too_large()),
+            Err(Read::Io(why)) => Err(why),
+        }
+    }
+
+    fn too_large(&self) -> String {
+        format!("larger than {} KB", self.max_bytes / 1024)
+    }
+
     fn damaged(&self, reason: String) -> Loaded<T> {
         let kept_as = self.keep_aside();
-        let backup = match self.read(&self.backup_path()) {
-            Ok(Some(bytes)) if self.restore => self.parse(&bytes).ok(),
-            _ => None,
+        let (backup, reason) = match self.read_backup() {
+            Ok(backup) => (backup, reason),
+            Err(why) => (
+                None,
+                format!("{reason}; its backup could not be used: {why}"),
+            ),
         };
         let problem = |recovered_from_backup| Problem::Damaged {
             reason,
@@ -406,12 +449,11 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             recovered_from_backup,
         };
         match backup {
-            Some((value, _)) => {
-                if let Err(e) = write_atomic(
-                    &self.path,
-                    &self.encode(&value).unwrap_or_default(),
-                    self.private,
-                ) {
+            Some(value) => {
+                let written = self
+                    .encode(&value)
+                    .and_then(|bytes| write_atomic(&self.path, &bytes, self.private));
+                if let Err(e) = written {
                     log::warn!(
                         "could not restore {} from its backup: {e}",
                         self.path.display()
@@ -435,12 +477,21 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
     fn keep_aside(&self) -> Option<PathBuf> {
         let stamp = (self.clock)();
         // The next free number for this stamp is above every existing one, so a pruned slot is never reused.
-        let n = self
-            .corrupt_copies()
-            .iter()
-            .filter(|((s, _), _)| *s == stamp)
-            .map(|((_, n), _)| n + 1)
-            .max();
+        let n = match self.corrupt_copies() {
+            Ok(copies) => copies
+                .iter()
+                .filter(|((s, _), _)| *s == stamp)
+                .map(|((_, n), _)| n + 1)
+                .max(),
+            Err(e) => {
+                // Which names are taken is not known, and a rename would replace a copy: this number is this program's own.
+                log::warn!(
+                    "the kept copies of {} can't be listed: {e}",
+                    self.path.display()
+                );
+                Some(std::process::id())
+            }
+        };
         let suffix = n.map_or_else(
             || format!(".corrupt-{stamp}"),
             |n| format!(".corrupt-{stamp}-{}", n.max(1)),
@@ -453,25 +504,30 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             );
             return None;
         }
-        let copies = self.corrupt_copies();
-        let excess = copies.len().saturating_sub(self.keep_corrupt);
-        for (_, path) in copies.into_iter().take(excess) {
-            let _ = std::fs::remove_file(path);
+        match self.corrupt_copies() {
+            Ok(copies) => {
+                let excess = copies.len().saturating_sub(self.keep_corrupt);
+                for (_, path) in copies.into_iter().take(excess) {
+                    remove_left(&path);
+                }
+            }
+            Err(e) => log::warn!(
+                "old damaged copies of {} are not pruned, they can't be listed: {e}",
+                self.path.display()
+            ),
         }
         Some(target)
     }
 
     /// The kept damaged copies, oldest first (by stamp, then by the collision number).
-    fn corrupt_copies(&self) -> Vec<((u64, u32), PathBuf)> {
+    fn corrupt_copies(&self) -> std::io::Result<Vec<((u64, u32), PathBuf)>> {
         let (Some(dir), Some(name)) = (self.path.parent(), self.path.file_name()) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let prefix = format!("{}.corrupt-", name.to_string_lossy());
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
+        let entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
         let mut copies: Vec<_> = entries
-            .filter_map(|e| e.ok())
+            .into_iter()
             .filter_map(|e| {
                 let file = e.file_name().to_string_lossy().into_owned();
                 let rest = file.strip_prefix(&prefix)?;
@@ -480,7 +536,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             })
             .collect();
         copies.sort();
-        copies
+        Ok(copies)
     }
 }
 

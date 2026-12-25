@@ -33,6 +33,7 @@
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod app;
 mod append;

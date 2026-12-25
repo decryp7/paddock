@@ -484,6 +484,35 @@ fn the_home_guard_also_reads_cargo_build_target_dir_and_cargo_config() {
     assert_eq!(code, 0, "{e}");
 }
 
+/// Whether a build folder is configured can't be read: the command is not started, and the way out is named.
+#[test]
+fn the_home_guard_refuses_when_it_cannot_tell() {
+    let w = World::new();
+    let proj = w.path("proj");
+    fs::create_dir_all(proj.join(".cargo/config.toml")).unwrap();
+    let ask = |env: &[(&str, &str)]| {
+        let out = w.path("out");
+        let args = [
+            "G",
+            "--",
+            "sh",
+            "-c",
+            "echo ran >> \"$0\"",
+            out.to_str().unwrap(),
+        ];
+        run_out_in(&w, Some(proj.as_path()), &args, env)
+    };
+    let (code, _, e) = ask(&[]);
+    assert_eq!(code, 78, "{e}");
+    assert!(
+        e.contains("is not known") && e.contains("DEVKIT_RUN_ALLOW_HOME_TARGET=1"),
+        "{e}"
+    );
+    assert!(w.out().is_empty());
+    let (code, _, e) = ask(&[("DEVKIT_RUN_ALLOW_HOME_TARGET", "1")]);
+    assert_eq!(code, 0, "{e}");
+}
+
 /// `run` of `cat; echo eof-seen` with the caller's standard input an open pipe nobody writes to or closes.
 fn run_with_open_stdin(
     w: &World,

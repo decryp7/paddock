@@ -22,7 +22,8 @@ pub fn parse(value: &str) -> Option<u32> {
 /// The lifeline of this process, from its environment.
 #[must_use]
 pub fn from_env() -> Option<u32> {
-    std::env::var(VAR).ok().as_deref().and_then(parse)
+    // Text that is no Unicode is malformed, as any other that is no pid.
+    std::env::var_os(VAR)?.to_str().and_then(parse)
 }
 
 #[cfg(test)]

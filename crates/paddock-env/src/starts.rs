@@ -46,7 +46,10 @@ thread_local! {
 
 /// Notes one start for every counter of this thread. Called by [`crate::command::command`].
 pub(crate) fn note() {
-    // `try_with`: a command made while the thread is being torn down is not counted, and never panics.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it fails only while the thread is torn down: its counters are gone then, and `with` would panic"
+    )]
     let _ = ACTIVE.try_with(|active| {
         for (count, _) in active.borrow().iter() {
             count.fetch_add(1, Ordering::Relaxed);
@@ -65,6 +68,10 @@ fn push(count: &Arc<AtomicUsize>) {
 }
 
 fn remove(count: &Arc<AtomicUsize>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it fails only while the thread is torn down: the list this would remove the counter from is gone already"
+    )]
     let _ = ACTIVE.try_with(|active| {
         let mut active = active.borrow_mut();
         if let Some(i) = active.iter().position(|(c, _)| Arc::ptr_eq(c, count)) {
