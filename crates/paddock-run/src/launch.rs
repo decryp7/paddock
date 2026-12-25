@@ -637,7 +637,6 @@ fn one_look(rows: &[TreeRow]) -> Look<'_> {
         output: 0,
         waits: false,
         held: false,
-        paused: &|_| false,
         gone: &paddock_proc::ended_among,
     }
 }
@@ -1185,12 +1184,6 @@ impl Watcher {
             output: self.printed.bytes(),
             waits: self.printed.builds.waits(),
             held: self.printed.is_writing(),
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "asked when the step was silent for its whole limit; a pause lasts until the program is resumed, and it only excuses the step"
-            )]
-            // per-item: one read of each program of the step, once in a whole limit of silence
-            paused: &|ids| ids.iter().any(|id| run_state(*id) == RunState::Stopped),
             ..one_look(&rows)
         });
         if let Some(finding) = tree.take_finding() {

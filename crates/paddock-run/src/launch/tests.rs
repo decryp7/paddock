@@ -98,7 +98,6 @@ fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<
         over: false,
         waits: false,
         held: false,
-        paused: &|_| false,
         rows,
         output,
         // The made-up processes a look does not hold are over.
@@ -170,7 +169,6 @@ fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
         over: false,
         waits: false,
         held: false,
-        paused: &|_| false,
         rows: &both[..1],
         output: 0,
         // It runs, or that cannot be told: not confirmed gone either way.
@@ -205,7 +203,6 @@ fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read
         over: false,
         waits: false,
         held: false,
-        paused: &|_| false,
         rows: &both[..1],
         output: 0,
         gone: &|_| Vec::new(),
@@ -2043,7 +2040,7 @@ fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDi
 }
 
 /// What the launcher hands to the judge, each seen at the launcher's own call: when the look before was, whether the command had ended,
-/// whether the output is held, and whether a program is paused (on Unix: Windows does not say so).
+/// whether the output is held, and whether a program is paused (on Unix: on Windows nobody asks).
 #[test]
 fn the_launcher_tells_the_judge_what_it_measured() {
     // clock: data — the looks are made at once, each with a time before it that is given by hand
@@ -2075,7 +2072,7 @@ fn the_launcher_tells_the_judge_what_it_measured() {
     let name = |_: ProcessId| None;
     // A program below the command, and the looks, each with the time since the one before in seconds, its processor time and whether the
     // command had ended.
-    let run_with = |kid: ProcessId, looks: &[(u64, u64, bool)], ends: bool, held: bool| {
+    let run_with = |kid: TreeRow, looks: &[(u64, u64, bool)], ends: bool, held: bool| {
         let slow = Arc::new(Slow(Errors::default(), AtomicBool::new(held)));
         let target: Arc<dyn Target> = slow.clone();
         let (_dir, pipes, mut watcher) = watcher(&target, Some(limits(ends)));
@@ -2094,7 +2091,10 @@ fn the_launcher_tells_the_judge_what_it_measured() {
         for &(elapsed, cpu, over) in looks {
             let rows = [
                 row(root, None, cpu * 1_000_000, Some(0), 5),
-                row(kid, Some(root), 1, Some(0), 5),
+                TreeRow {
+                    parent: Some(root),
+                    ..kid
+                },
             ];
             // clock: data — when the look before this one was
             let before = Instant::now() - Duration::from_secs(elapsed);
@@ -2114,6 +2114,7 @@ fn the_launcher_tells_the_judge_what_it_measured() {
         let ended = watcher.judged.get().map(|f| f.what);
         (judge.found, judge.due, ended)
     };
+    let kid = row(kid, None, 1, Some(0), 5);
     let run = |looks: &[(u64, u64, bool)], ends, held| run_with(kid, looks, ends, held);
     let still: Vec<_> = (0..12).map(|_| (1, 1, false)).collect();
     let works: Vec<_> = (0..12).map(|s| (1, s, false)).collect();
@@ -2132,7 +2133,7 @@ fn the_launcher_tells_the_judge_what_it_measured() {
     assert_eq!(run(&works, true, false), (Ok(Judged::Spin), 12, spin));
     child.kill().unwrap();
     child.wait().unwrap();
-    // A program below the command is paused. The made-up rows don't say so: it is the system that is asked.
+    // A program below the command is paused: its row is the one of a real look.
     #[cfg(unix)]
     {
         // It pauses itself, and its guard ends it, however this test ends.
@@ -2142,6 +2143,7 @@ fn the_launcher_tells_the_judge_what_it_measured() {
         #[expect(clippy::disallowed_methods, reason = "the test waits for the pause")]
         let is_paused = || run_state(kid) == RunState::Stopped;
         paddock_testkit::wait::wait_until("it is paused", is_paused);
+        let kid = Looker::of(kid).look(&[])[0];
         let found = run_with(kid, &still, true, false);
         assert_eq!(found, (Ok(Judged::Paused), 12, None));
     }

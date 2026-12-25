@@ -128,7 +128,7 @@ impl Since {
 }
 
 /// What one look at a step brought. The launcher only measures; what it means is said by [`Judging::look`] alone.
-pub(super) struct Facts<'a> {
+pub(super) struct Facts {
     pub since: Since,
     /// The step's command had ended.
     pub over: bool,
@@ -140,10 +140,8 @@ pub(super) struct Facts<'a> {
     pub waits: bool,
     /// Its output cannot go on at the moment, because of us.
     pub held: bool,
-    /// A program of it is paused, as the look shows it.
+    /// A program of it is paused.
     pub paused: bool,
-    /// Whether the system calls one of them paused; asked only when that would explain a silence.
-    pub ask_paused: &'a dyn Fn() -> bool,
 }
 
 /// The judge of one step.
@@ -179,7 +177,7 @@ impl Judging {
 
     /// Takes one look. A finding comes back once, when it is new. What was found stays, also when the step goes on: ending it would have
     /// been wrong then.
-    pub fn look(&mut self, facts: &Facts<'_>) -> Option<Finding> {
+    pub fn look(&mut self, facts: &Facts) -> Option<Finding> {
         self.due = self.due.saturating_add(facts.since.due());
         if facts.over {
             // It says nothing of the step. Those that were due before it and did not come still did not.
@@ -203,7 +201,7 @@ impl Judging {
                 self.watch.excuse();
                 return None;
             }
-            verdict => self.judged(verdict, facts)?,
+            verdict => self.judged(verdict, facts.paused)?,
         };
         // A wait and a pause are no fault of the step, and a spin may only be reported; what comes after them can be more.
         let weight = |found| match found {
@@ -220,12 +218,9 @@ impl Judging {
     }
 
     /// What `verdict` is called, and after which time.
-    fn judged(&mut self, verdict: Verdict, facts: &Facts<'_>) -> Option<(Judged, Duration)> {
+    fn judged(&mut self, verdict: Verdict, paused: bool) -> Option<(Judged, Duration)> {
         let quiet = self.watch.quiet();
-        let hung = matches!(verdict, Verdict::Hung(_));
-        // Asked again at every look of a silence that is known already, it could change nothing.
-        let ask = || hung && !self.waits && self.found != Judged::Silence && (facts.ask_paused)();
-        if !quiet.is_zero() && (facts.paused || ask()) {
+        if paused && !quiet.is_zero() {
             self.paused = self.paused.saturating_add(quiet);
             self.watch.excuse();
             return (self.paused >= self.silence).then_some((Judged::Paused, self.paused));
@@ -383,7 +378,6 @@ mod tests {
             output,
             waits,
             held: false,
-            paused: &|_| false,
             gone: &<[ProcessId]>::to_vec,
         }
     }
@@ -643,11 +637,10 @@ mod tests {
         };
         let root = row(1, None, Some(1.0), 7);
         let child = row(2, Some(root.id), Some(1.0), 7);
-        let found = |rows: &[TreeRow], held: bool, asked: Option<ProcessId>| {
+        let found = |rows: &[TreeRow], held: bool| {
             let (judge, said) = judged(1900, &|s, look| {
                 look(Look {
                     held,
-                    paused: &|ids| asked.is_some_and(|id| ids.contains(&id)),
                     ..at(s, rows, 0, false)
                 })
             });
@@ -655,14 +648,10 @@ mod tests {
             judge.found
         };
         let both = [root, child];
-        assert_eq!(found(&both, false, None), Ok(Judged::Silence));
-        assert_eq!(found(&both, true, None), Ok(Judged::Alive), "held");
+        assert_eq!(found(&both, false), Ok(Judged::Silence));
+        assert_eq!(found(&both, true), Ok(Judged::Alive), "held");
         for rows in [[paused(root), child], [root, paused(child)]] {
-            assert_eq!(found(&rows, false, None), Ok(Judged::Paused));
-        }
-        for id in [root.id, child.id] {
-            let asked = found(&both, false, Some(id));
-            assert_eq!(asked, Ok(Judged::Paused), "asked, on Windows");
+            assert_eq!(found(&rows, false), Ok(Judged::Paused));
         }
         // It is paused for 29 minutes and then has its whole limit again.
         let (judge, _) = judged(3000, &|s, look| {
@@ -865,7 +854,6 @@ mod tests {
                     waits: false,
                     held: false,
                     paused: false,
-                    ask_paused: &|| false,
                 });
             }
             u64::from(judge.end().found != Ok(Judged::Alive))

@@ -36,8 +36,6 @@ pub(super) struct Look<'a> {
     pub waits: bool,
     /// Its output cannot go on at the moment, because of us.
     pub held: bool,
-    /// Whether the system calls one of these paused; asked only when that would explain a silence.
-    pub paused: &'a dyn Fn(&[ProcessId]) -> bool,
     /// Of the known processes the look does not hold: those confirmed gone. A look can miss one that has not ended.
     pub gone: &'a dyn Fn(&[ProcessId]) -> Vec<ProcessId>,
 }
@@ -435,7 +433,6 @@ impl<'a> Tree<'a> {
         let Some(judge) = &mut self.judge else {
             return;
         };
-        let known = &self.known;
         let found = judge.look(&Facts {
             since: look.since,
             over: look.over,
@@ -447,7 +444,6 @@ impl<'a> Tree<'a> {
                 .rows
                 .iter()
                 .any(|r| r.sample.and_then(|s| s.stopped) == Some(true)),
-            ask_paused: &|| (look.paused)(&known.keys().copied().collect::<Vec<_>>()),
         });
         self.finding = found.or(self.finding);
     }
