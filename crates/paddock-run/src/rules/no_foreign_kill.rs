@@ -424,7 +424,11 @@ mod tests {
         fn checkout(&self, folder: &str) -> Result<Option<crate::rules::Place>, String> {
             let main = folder == "/m";
             let root = folder.to_string();
-            Ok((folder != "/none").then_some(crate::rules::Place { root, main }))
+            Ok((folder != "/none").then_some(crate::rules::Place {
+                root,
+                main,
+                ours: true,
+            }))
         }
 
         fn is_folder(&self, _: &str) -> bool {

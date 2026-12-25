@@ -1,7 +1,8 @@
 //! no-protected-config: `git config` writes a setting that every worktree of the repository shares and depends on.
 //!
 //! `core.hooksPath` always, since it switches the hooks off; and the keys the project names (`names = ["myproject.*"]`). Looking is free:
-//! what is refused is a call with a value, a writing option or `--edit`.
+//! what is refused is a call with a value, a writing option or `--edit`. In another repository, a test's own for example, the settings are not
+//! these.
 
 use crate::rules::file::glob;
 use crate::rules::{Ask, Rule};
@@ -73,7 +74,12 @@ impl Rule for NoProtectedConfig {
     fn check(&self, ask: &Ask) -> Option<String> {
         let writes = ask.gits().any(|(_, git)| {
             let args: Vec<&str> = git.texts().collect();
-            git.command == "config" && self.written(&args)
+            let elsewhere = || {
+                let everywhere = args.iter().any(|a| matches!(*a, "--global" | "--system"));
+                let place = git.folder.as_deref().map(|f| ask.see.checkout(f));
+                !everywhere && matches!(place, Some(Ok(Some(place))) if !place.ours)
+            };
+            git.command == "config" && self.written(&args) && !elsewhere()
         });
         writes.then(|| "This changes a git setting that all worktrees of the repository share and that decides which hooks or folders are used.".into())
     }

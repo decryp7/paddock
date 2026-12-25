@@ -55,6 +55,7 @@ impl See for Machine {
         Ok(root.map(|root| Place {
             root: root.to_string(),
             main: *root == roots[0],
+            ours: *root != "/else",
         }))
     }
 

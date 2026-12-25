@@ -14,7 +14,12 @@ impl Rule for NoMainCheckoutWrites {
         ask.gits()
             .filter(|(_, git)| writes(git) && (ask.sub || !keeps_current(git)))
             .find_map(|(_, git)| {
-                let folder = git.folder.as_deref()?;
+                let Some(folder) = git.folder.as_deref() else {
+                    return Some(format!(
+                        "The line does not show in which folder `git {}` runs, so it may change the main checkout, which all agents share.",
+                        git.command
+                    ));
+                };
                 match ask.see.checkout(folder) {
                     Ok(Some(place)) if place.main => Some(format!(
                         "`git {}` would change the main checkout ({}), which all agents share.",

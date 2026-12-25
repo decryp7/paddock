@@ -20,7 +20,7 @@
 //! instead = "Stop and say what is missing."
 //! ```
 //!
-//! The other kinds: `pipe-into` (the tool's output goes through one of `into`), `wrapped-by` (one of `wrappers` stands before the tool) and
+//! The other kinds: `pipe-into` (the output of the tool, called with one of `starts`, goes through one of `into`), `wrapped-by` (one of `wrappers` stands before the tool) and
 //! `built-in`: a rule of this crate, by its id. That one says itself what it saw; `instead` is the project's next step and `reason`, when
 //! given, why it matters there. Some take `names`: what they protect in this project.
 
@@ -57,7 +57,7 @@ impl Tool {
 
 /// When a rule refuses.
 enum When {
-    PipeInto(Tool, Vec<String>),
+    PipeInto(Tool, Vec<Vec<String>>, Vec<String>),
     WrappedBy(Tool, Vec<String>),
     Arguments(Tool, Vec<Vec<String>>),
     BuiltIn(Box<dyn Rule>),
@@ -132,13 +132,21 @@ fn begins(call: &[&str], start: &[String]) -> bool {
     call.next().is_some_and(|w| glob(first, w)) && others.iter().all(|o| call.any(|w| glob(o, w)))
 }
 
-/// Whether a pipeline of `script` runs `tool` and one of `into` behind it.
-fn piped_into(script: &Script, tool: &Tool, into: &[String]) -> bool {
+/// Whether `words` call `tool` with one of `starts`.
+fn calls(words: &[Word], tool: &Tool, starts: &[Vec<String>]) -> bool {
+    words.split_first().is_some_and(|(program, args)| {
+        let call = plain(args, &tool.valued);
+        tool.is(program) && starts.iter().any(|s| begins(&call, s))
+    })
+}
+
+/// Whether a pipeline of `script` runs `tool` with one of `starts`, and one of `into` behind it.
+fn piped_into(script: &Script, tool: &Tool, starts: &[Vec<String>], into: &[String]) -> bool {
     let mut behind_it = false;
     script.items.iter().any(|item| match item {
         Item::Cmd(cmd) => {
             let hit = behind_it && any(cmd.command(), into);
-            behind_it |= cmd.command().first().is_some_and(|w| tool.is(w));
+            behind_it |= calls(cmd.command(), tool, starts);
             hit
         }
         Item::Sep(Sep::Pipe) | Item::Enter | Item::Leave => false,
@@ -163,15 +171,13 @@ impl Rules {
             let hit = |found: bool| found.then(String::new);
             let seen = match &r.when {
                 When::BuiltIn(rule) => rule.check(ask),
-                When::PipeInto(tool, into) => hit(piped_into(script?, tool, into)),
+                When::PipeInto(tool, starts, into) => hit(piped_into(script?, tool, starts, into)),
                 When::WrappedBy(tool, wrappers) => {
                     hit(script?.commands().any(|c| wrapped(c, tool, wrappers)))
                 }
-                When::Arguments(tool, starts) => hit(ask.steps.iter().any(|step| {
-                    let call = plain(step.args(), &tool.valued);
-                    step.words.first().is_some_and(|w| tool.is(w))
-                        && starts.iter().any(|s| begins(&call, s))
-                })),
+                When::Arguments(tool, starts) => {
+                    hit(ask.steps.iter().any(|s| calls(&s.words, tool, starts)))
+                }
             }?;
             let space = if seen.is_empty() { "" } else { " " };
             Some((r.id.clone(), format!("{seen}{space}{}", r.words)))
@@ -245,7 +251,7 @@ impl Rules {
             let text = |key| t.get(key).and_then(toml::Value::as_str).unwrap_or("");
             let (id, kind) = (text("id"), text("kind"));
             let keys: &[&str] = match kind {
-                "pipe-into" => &["tool", "into"],
+                "pipe-into" => &["tool", "starts", "into"],
                 "wrapped-by" => &["tool", "wrappers"],
                 "arguments" => &["tool", "starts"],
                 "built-in" if NAMED.contains(&id) => &["names"],
@@ -271,7 +277,7 @@ impl Rules {
                 false => Vec::new(),
             };
             let when = match kind {
-                "pipe-into" => When::PipeInto(tool()?, f.strings("into")?),
+                "pipe-into" => When::PipeInto(tool()?, f.lists("starts")?, f.strings("into")?),
                 "wrapped-by" => When::WrappedBy(tool()?, f.strings("wrappers")?),
                 "arguments" => When::Arguments(tool()?, f.lists("starts")?),
                 _ => match built_in(&f.name, &names) {

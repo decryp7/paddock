@@ -86,6 +86,8 @@ pub struct Place {
     pub root: String,
     /// It is the main checkout of the repository whose rules hold, not a linked worktree and not another repository.
     pub main: bool,
+    /// It belongs to that repository: the main checkout or a worktree of it.
+    pub ours: bool,
 }
 
 /// What a rule may ask the machine. The real one is the shell's; a test has its own.

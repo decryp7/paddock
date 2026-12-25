@@ -163,8 +163,9 @@ instead = "If one is missing, say which and stop; the user installs it."
 id = "no-dev-pipe"
 kind = "pipe-into"
 tool = "dev"
+starts = [["run", "*"], ["throttle", "*"], ["heavy", "*"], ["check"], ["land"]]
 into = ["tail", "head", "less"]
-reason = "The pipe throws away the output you will need."
+reason = "The pipe hides the exit code and throws away the output you will need."
 instead = "Run the command alone: `run` prints the path of its run log first and a summary last; then read that file."
 
 [[rule]]

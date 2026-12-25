@@ -66,9 +66,10 @@ impl See for Machine {
             let said = |e| format!("{} cannot be read: {e}", path.display());
             path.canonicalize().map_err(said)
         };
-        let main = found.main && real(&found.common)? == real(&self.common)?;
+        let ours = real(&found.common)? == real(&self.common)?;
+        let main = found.main && ours;
         let root = found.root.display().to_string();
-        Ok(Some(Place { root, main }))
+        Ok(Some(Place { root, main, ours }))
     }
 
     fn is_folder(&self, path: &str) -> bool {
@@ -129,12 +130,12 @@ mod tests {
                 session: None,
             }
             .checkout(at(folder).to_str().unwrap());
-            place.map(|p| p.map(|p| p.main))
+            place.map(|p| p.map(|p| (p.main, p.ours)))
         };
-        assert_eq!(main("main/a"), Ok(Some(true)));
-        assert_eq!(main("main/not/there"), Ok(Some(true)));
-        assert_eq!(main("w"), Ok(Some(false)));
-        assert_eq!(main("clone"), Ok(Some(false)));
+        assert_eq!(main("main/a"), Ok(Some((true, true))));
+        assert_eq!(main("main/not/there"), Ok(Some((true, true))));
+        assert_eq!(main("w"), Ok(Some((false, true))));
+        assert_eq!(main("clone"), Ok(Some((false, false))));
         assert_eq!(main("none"), Ok(None));
         std::fs::write(at("w/.git"), "damaged").unwrap();
         assert!(main("w").is_err());

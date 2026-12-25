@@ -416,7 +416,7 @@ no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	git branch --force main H
 no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	( git -C {MAIN} checkout x )
 -	-	sub	{MAIN}	Bash	cd {WT} && git commit -m x && git status
 -	-	sub	{MAIN}	Bash	git log --oneline -5
--	-	sub	{WT}	Bash	cd $WT && git merge x
+no-main-checkout-writes	-	sub	{WT}	Bash	cd $WT && git merge x	the line does not show the folder, so it may be the main checkout
 no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	sudo git reset --hard
 no-main-checkout-writes	worktree-guard	sub	{MAIN}	Bash	echo a | xargs git checkout
 unreadable-command	-	main	{MAIN}	Bash	echo 'abc; cd /x; ls	what cannot be read is refused
@@ -779,13 +779,13 @@ no-foreign-kill	new	sub	/x	Bash	busybox pkill x
 no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push | tail -20
 no-dev-pipe	new	sub	/x	Bash	./dev check --pre-push 2>&1 | tail -20
 no-dev-pipe	new	sub	/x	Bash	./dev run -- cargo nextest run | head -50
-no-dev-pipe	new	sub	/x	Bash	./dev plan origin/main --explain | less
-no-dev-pipe	new	sub	/x	Bash	./dev plan | grep x | tail -5
-no-dev-pipe	new	sub	/x	Bash	cd /x && ./dev gates check | tail
+-	new	sub	/x	Bash	./dev plan origin/main --explain | less
+-	new	sub	/x	Bash	./dev plan | grep x | tail -5
+-	new	sub	/x	Bash	cd /x && ./dev gates check | tail
 no-dev-pipe	new	sub	/x	Bash	/work/checkout/dev check | tail -3
 no-dev-pipe	new	sub	/x	Bash	~/.paddock-dev/bin/abc123/paddock-dev-aarch64 check | tail
-no-dev-pipe	new	sub	/x	Bash	/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 plan |& head
-no-dev-pipe	new	sub	/x	Bash	x=$(./dev plan | tail -1)
+-	new	sub	/x	Bash	/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 plan |& head
+-	new	sub	/x	Bash	x=$(./dev plan | tail -1)
 no-dev-timeout	new	sub	/x	Bash	timeout 600 ./dev check --pre-push
 no-dev-timeout	new	sub	/x	Bash	gtimeout -k 5 600 ./dev run -- cargo build
 no-dev-timeout	new	sub	/x	Bash	timeout 60 ~/.paddock-dev/bin/h/paddock-dev-aarch64 plan
@@ -845,3 +845,12 @@ no-engine-control	new	sub	{WT}	Bash	orb config set cpu 2
 -	new	main	/x	Bash	cp a.txt {SCRATCH}/mine
 no-loose-scratch-files	new	sub	/x	Bash	curl -sS -o {SCRATCH}/page.html https://x.example
 -	new	main	/x	Read	{SCRATCH}/notes.md
+-	new	sub	{ELSE}/repo	Bash	git config devkit.roadmap /x
+no-protected-config	new	sub	{ELSE}/repo	Bash	git config --global core.hooksPath /x
+no-protected-config	new	sub	{WT}	Bash	git -C "$X" config devkit.roadmap /x
+no-main-checkout-writes	new	sub	{WT}	Bash	git -C "$(cat where)" commit -m x	the folder is not known
+-	new	sub	{WT}	Bash	git -C "$(cat where)" log
+no-dev-pipe	new	sub	{WT}	Bash	./dev throttle -- cargo build | grep x | tail -5
+no-dev-pipe	new	sub	{WT}	Bash	/home/u/.paddock-dev/bin/h/paddock-dev-x86_64 check --pre-push |& head
+no-dev-pipe	new	sub	{WT}	Bash	x=$(./dev run -- make | tail -1)
+-	new	sub	{WT}	Bash	./dev throttle --help | head
