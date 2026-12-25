@@ -28,6 +28,7 @@ pub use facts::RealDirs;
 use logfs::{FileLog, SystemClock};
 use registry::{Root, View};
 use std::path::PathBuf;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
 type FileSetupLog = SetupLog<Option<FileLog>, SystemClock>;
 
@@ -123,14 +124,17 @@ fn run(command: Command) -> Exit {
             Exit::Ok
         }
         Command::SameFolder { a, b } => {
-            let name = |p: &str| {
-                let h = handle::open_for_query(p)
-                    .map_err(|e| format!("a folder could not be opened (error {e})"))?;
-                handle::final_path(&h).ok_or("the name of a folder could not be read".to_string())
+            // `Ok(None)`: there is no such folder, so it is not the same as the other one.
+            let name = |p: &str| match handle::open_for_query(p) {
+                Ok(h) => handle::final_path(&h)
+                    .map(Some)
+                    .ok_or_else(|| "the name of a folder could not be read".to_string()),
+                Err(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => Ok(None),
+                Err(e) => Err(format!("a folder could not be opened (error {e})")),
             };
             let equal = |x: &str, y: &str| wide::compare_ordinal_ignore_case(x, y);
             let (exit, said) = match (name(&a), name(&b)) {
-                (Ok(a), Ok(b)) if samefolder::same_with(Some(&a), Some(&b), &equal) => (
+                (Ok(a), Ok(b)) if samefolder::same_with(a.as_deref(), b.as_deref(), &equal) => (
                     Exit::Ok,
                     "the installer runs from the install folder: a reinstall".to_string(),
                 ),
