@@ -704,6 +704,14 @@ const FIRST_ERROR_SHAPES: &[FirstErrorShape] = &[
         trap: None,
         why: "pitcrew-release on train bb's throwaway ref (2026-12-06): a Windows compile error, the first shape of the class (the first error was the script's own `echo \"::error::rustup ...\"` source line; the recorder keeps no such line, a_script_line_that_mentions_an_error_annotation_is_not_the_first_error holds it); the step's own compiler line wins over the `failed (exit 101)` wrapper",
     },
+    FirstErrorShape {
+        name: "first-error-passed-test",
+        run: 12214,
+        job: "run-test (windows-latest)",
+        error: "error: test run failed (step \"Tests (stress)\" exited with code 100)",
+        trap: Some("libduckdb are not ready"),
+        why: "one of 4364 tests failed, and a passed test had printed an `::error::` (2026-12-25): nextest shows the output of passed tests in this workflow, and the runner writes such a line without its indent, so it looked like the step's own",
+    },
 ];
 
 pub(crate) fn dir_of(name: &str) -> PathBuf {

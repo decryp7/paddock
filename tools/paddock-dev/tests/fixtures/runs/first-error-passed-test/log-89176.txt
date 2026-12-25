@@ -1,0 +1,264 @@
+2026-12-25T10:12:45.2865679Z Job: run-test
+2026-12-25T10:12:45.5483522Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-25T10:12:59.5761597Z ::group::Run ./.gitea/actions/git-private
+2026-12-25T10:12:59.5781202Z ::group::Run powershell -NoProfile -Command "Invoke-Expression ([IO.File]::ReadAllText($env:GIT_PRIVATE_PS))"
+2026-12-25T10:13:00.2561262Z ::group::Run case "$WORKSPACE" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) echo "::error::workspace '$WORKSPACE' is not a relative folder of plain names. Next: pass e.g. crates or apps/dyno"; exit 1;; esac
+2026-12-25T10:13:00.3204459Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-25T10:13:00.3223715Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-25T10:13:00.3237236Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-25T10:13:00.6570845Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-25T10:13:00.8291698Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-25T10:16:49.0507490Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-25T10:16:49.0545429Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-25T10:16:52.3058784Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-25T10:16:52.3075632Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-25T10:16:58.7631693Z ::group::Run ./.gitea/actions/build-folder
+2026-12-25T10:16:58.9040278Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-25T10:16:59.3137071Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host health || echo "::warning::health did not run (exit $?); it never fails a job."
+2026-12-25T10:17:06.6520865Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-25T10:17:06.6541517Z ::group::Run set -euo pipefail
+2026-12-25T10:17:09.0964180Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-25T10:17:09.1045668Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs
+2026-12-25T10:17:10.8229627Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-25T10:17:11.2196669Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-25T10:17:11.2785407Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-25T10:17:15.1267648Z ::group::Run ./.gitea/actions/host-tools
+2026-12-25T10:17:15.1346957Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/host-tools/../../../conformance/ci/kit.sh" host host-tools
+2026-12-25T10:17:15.6473659Z ::group::Run ./.gitea/actions/fetch-tool-deps
+2026-12-25T10:17:15.6497180Z ::group::Run for t in throttle; do
+2026-12-25T10:17:16.8652209Z ::group::Run [ -f Cargo.toml ] || { echo "::error::$WORKSPACE has no Cargo.toml at this commit. Next: name a Cargo workspace folder"; exit 1; }
+2026-12-25T10:18:22.2221646Z [32;1m    Starting[0m [1m4364[0m tests across [1m3[0m binaries ([1m116[0m tests [33;1mskipped[0m, including [1m114[0m tests via [1mprofile.ci.default-filter[0m)
+2026-12-25T10:18:22.2852028Z [32;1m        PASS[0m [   0.054s] [[1m1[0m/[1m1[0m] (   1/4364) [35;1mpaddock-dev[0m [36maudit::tests[0m[36m::[0m[34;1ma_clean_change_never_audits_the_merge_base[0m
+2026-12-25T10:18:24.7103018Z [32;1m        PASS[0m [   0.078s] [[1m1[0m/[1m1[0m] ( 257/4364) [35;1mpaddock-dev[0m [36mcheck::jsre::tests[0m[36m::[0m[34;1md_is_ascii_and_w_b_are_refused[0m
+2026-12-25T10:18:24.7103018Z     thread 'check::jsre::tests::d_is_ascii_and_w_b_are_refused' (7292) panicked at src\check\jsre.rs:38:17:
+2026-12-25T10:18:24.7103018Z     the pattern "\\W" uses \W, which has no JavaScript-exact form here; write the class out
+2026-12-25T10:18:24.7103018Z     thread 'check::jsre::tests::d_is_ascii_and_w_b_are_refused' (7292) panicked at src\check\jsre.rs:38:17:
+2026-12-25T10:18:24.7103018Z     the pattern "\\B" uses \B, which has no JavaScript-exact form here; write the class out[0m
+2026-12-25T10:18:24.7103018Z [32;1m        PASS[0m [   0.065s] [[1m1[0m/[1m1[0m] ( 258/4364) [35;1mpaddock-dev[0m [36mcheck::jsre::tests[0m[36m::[0m[34;1mthe_line_index_equals_line_at_at_every_byte[0m
+2026-12-25T10:18:28.1551794Z [32;1m        PASS[0m [   5.615s] [[1m1[0m/[1m1[0m] ( 490/4364) [35;1mpaddock-dev[0m [36mbase_ref::tests[0m[36m::[0m[34;1ma_test_that_resolves_against_a_service_fails_before_any_network[0m
+2026-12-25T10:18:28.1551794Z     thread 'base_ref::tests::a_test_that_resolves_against_a_service_fails_before_any_network' (14792) panicked at src\base_ref.rs:122:5:
+2026-12-25T10:18:28.1551794Z     a test resolved a base against the remote origin at https://git.example.invalid/owner/repo.git, which is not on this machine: tests never reach a real service (ER-14); resolve against a fixture remote (a local bare repository from paddock_testkit::git_fixture) or pass the base as a commit id
+2026-12-25T10:18:28.2149554Z [32;1m        PASS[0m [   0.223s] [[1m1[0m/[1m1[0m] ( 491/4364) [35;1mpaddock-dev[0m [36mci_run::tests[0m[36m::[0m[34;1man_export_does_not_carry_to_the_next_line[0m
+2026-12-25T10:19:27.5675968Z [32;1m        PASS[0m [   0.063s] [[1m1[0m/[1m1[0m] (1907/4364) [35;1mpaddock-dev[0m [36mland::tests[0m[36m::[0m[34;1ma_panic_in_the_preparation_thread_is_logged_and_the_branch_is_merged_in_its_turn[0m
+2026-12-25T10:19:27.5675968Z     thread 'land-overlap-b' (16208) panicked at src\land\tests.rs:231:13:
+2026-12-25T10:19:27.5675968Z     the preparation's merge panicked (a test)
+2026-12-25T10:19:27.5849934Z [32;1m        PASS[0m [   0.044s] [[1m1[0m/[1m1[0m] (1908/4364) [35;1mpaddock-dev[0m [36mland::tests[0m[36m::[0m[34;1ma_preflight_that_cannot_run_is_one_note_and_the_queue_goes_on[0m
+2026-12-25T10:19:30.0215931Z [32;1m        PASS[0m [   0.062s] [[1m1[0m/[1m1[0m] (2095/4364) [35;1mpaddock-dev[0m [36mmerge_check::merge_tests[0m[36m::[0m[34;1ma_panic_in_the_second_closure_reaches_the_caller[0m
+2026-12-25T10:19:30.0215931Z     thread '<unnamed>' (6276) panicked at src\merge_check\mod.rs:467:39:
+2026-12-25T10:19:30.0215931Z     the gates step broke
+2026-12-25T10:19:30.0215931Z [32;1m        PASS[0m [   0.076s] [[1m1[0m/[1m1[0m] (2096/4364) [35;1mpaddock-dev[0m [36mmerge_check::merge_tests[0m[36m::[0m[34;1ma_new_merge_names_its_parents_by_short_id_and_has_no_message_or_commit[0m
+2026-12-25T10:19:55.7431917Z [32;1m        PASS[0m [  20.733s] [[1m1[0m/[1m1[0m] (2205/4364) [35;1mpaddock-dev[0m [36mmerge_check::ready_check::tests::lanes[0m[36m::[0m[34;1mlanes_are_the_only_folders_no_ref_moves_and_every_lock_is_free_after_every_path[0m
+2026-12-25T10:19:55.7433617Z     thread '<unnamed>' (3700) panicked at src\merge_check\ready_check\tests\lanes.rs:16:59:
+2026-12-25T10:19:55.7433617Z     a bug in the rows
+2026-12-25T10:19:55.7433617Z     thread '<unnamed>' (14808) panicked at src\merge_check\ready_check\tests\lanes.rs:35:55:
+2026-12-25T10:19:55.7433617Z     a bug in the rows
+2026-12-25T10:19:55.7433617Z     thread '<unnamed>' (14808) panicked at src\merge_check\ready_check\tests\lanes.rs:35:55:
+2026-12-25T10:19:55.7434597Z     a bug in the rows[0m
+2026-12-25T10:19:55.7615894Z [32;1m        PASS[0m [   2.575s] [[1m1[0m/[1m1[0m] (2206/4364) [35;1mpaddock-dev[0m [36mmerge_check::ready_check::tests::trials_and_waits[0m[36m::[0m[34;1mpositive_control_without_a_starter_the_branch_only_names_the_command[0m
+2026-12-25T10:19:57.4056480Z [32;1m        PASS[0m [   0.070s] [[1m1[0m/[1m1[0m] (2299/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1ma_plan_with_nothing_to_plan_or_a_bad_command_line_is_refused_with_the_usage[0m
+2026-12-25T10:19:57.4056480Z ::error::dev plan: no base, --files or --all given. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-25T10:19:57.4056480Z ::error::dev plan: --files needs a value. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-25T10:19:57.4056480Z ::error::dev plan: --ci takes no commits, --files or --all. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.[0m
+2026-12-25T10:19:57.4056480Z [32;1m        PASS[0m [   1.254s] [[1m1[0m/[1m1[0m] (2300/4364) [35;1mpaddock-dev[0m [36mplaces::tests[0m[36m::[0m[34;1mfrom_a_linked_worktree_the_main_checkout_is_the_primary_and_the_root_is_shared[0m
+2026-12-25T10:19:57.4056480Z [32;1m        PASS[0m [   0.064s] [[1m1[0m/[1m1[0m] (2302/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1man_app_that_is_a_leg_of_ci_yml_is_told_to_rerun_ci_yml[0m
+2026-12-25T10:19:57.4056480Z ::error::dev plan: dyno is a leg of ci.yml, not its own workflow: rerun ci.yml with since_run. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-25T10:19:57.4056480Z ::error::dev plan: PLAN_SINCE_RUN must be a run number, not "x". Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.[0m
+2026-12-25T10:19:57.4056480Z [32;1m        PASS[0m [   0.060s] [[1m1[0m/[1m1[0m] (2303/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1man_app_workflow_rerun_refuses_another_workflows_run_and_a_full_runs_failure_in_a_run_that_is_not_full[0m
+2026-12-25T10:19:57.4056480Z ::error::dev plan: run 7 is a run of ci.yml; debrief.yml reruns only its own runs (ci.yml takes its own since_run). Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-25T10:19:57.4056480Z ::error::dev plan: run 7 was a full run and a job only a full run has, or one it changes, failed; dispatch the rerun with bundles: true as well. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-25T10:19:57.4056480Z ::error::dev plan: dyno.yml (dyno) has no rerun of failures yet (plan_since::APP_WORKFLOWS). Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.
+2026-12-25T10:19:57.4056480Z ::error::dev plan: the rerun of run 7 cannot be planned: run 7 is running. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.[0m
+2026-12-25T10:19:57.4128737Z [32;1m        PASS[0m [   6.434s] [[1m1[0m/[1m1[0m] (2304/4364) [35;1mpaddock-dev[0m [36mmerge_check::ready_check::tests::trials_and_waits[0m[36m::[0m[34;1ma_running_red_or_unreadable_trial_starts_no_second_one[0m
+2026-12-25T10:19:57.4284834Z [32;1m        PASS[0m [   0.045s] [[1m1[0m/[1m1[0m] (2306/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1man_unreadable_or_unfinished_run_stops_the_rerun_plan_with_an_error[0m
+2026-12-25T10:19:57.4284834Z ::error::dev plan: the rerun of run 7 cannot be planned: run 7 is running: wait until it finishes. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below.[0m
+2026-12-25T10:19:57.4447751Z [32;1m        PASS[0m [   0.055s] [[1m1[0m/[1m1[0m] (2307/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1monly_a_landing_run_with_a_landing_base_switches_on_the_apps_its_plan_reaches[0m
+2026-12-25T10:20:14.0819772Z [32;1m        PASS[0m [  16.773s] [[1m1[0m/[1m1[0m] (2531/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1ma_failed_leg_of_an_inactive_app_reruns_that_leg[0m
+2026-12-25T10:20:14.0837205Z     plan scope: {"v":3,"workflow":"ci.yml","rerun":true,"ran":{"jobs":[],"engines":[],"apps":[],"whole":false,"os_full":false,"smoke":[],"affected":[]},"need":{"jobs":["c99","conformance","crate@macos-latest","crate@ubuntu-latest","crate@windows-latest","crates","icons","paddock-dev@macos-latest","paddock-dev@ubuntu-latest","paddock-dev@windows-latest","paddockDev","tools","ui"],"engines":[],"apps":["shell-demo@ubuntu-latest"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{},"inactive":["debrief","dyno","pacenotes","pitcrew","pitwall","sighter","spotter","workbench-demo"]}
+2026-12-25T10:20:14.0837205Z [32;1m        PASS[0m [   0.062s] [[1m1[0m/[1m1[0m] (2532/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::bases_and_queue[0m[36m::[0m[34;1ma_long_queue_wait_followed_by_a_short_run_passes[0m
+2026-12-25T10:20:15.3226417Z [32;1m        PASS[0m [   0.159s] [[1m1[0m/[1m1[0m] (2548/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::execution[0m[36m::[0m[34;1ma_crashed_runner_and_a_row_that_never_ran_are_not_measured[0m
+2026-12-25T10:20:15.3226417Z     thread '<unnamed>' (15676) panicked at src\pre_push\tests\mod.rs:277:9:
+2026-12-25T10:20:15.3240926Z     a runner bug
+2026-12-25T10:20:15.3835102Z [32;1m        PASS[0m [   0.072s] [[1m1[0m/[1m1[0m] (2549/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::execution[0m[36m::[0m[34;1ma_failed_row_names_its_cause_and_its_log_in_the_json[0m
+2026-12-25T10:20:21.2287496Z [32;1m        PASS[0m [  23.831s] [[1m1[0m/[1m1[0m] (2587/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1mthe_rerun_everything_plan_writes_the_legs_of_every_job_it_switches_on[0m
+2026-12-25T10:20:21.2295856Z     plan scope: {"v":3,"workflow":"ci.yml","rerun":true,"ran":{"jobs":[],"engines":[],"apps":[],"whole":false,"os_full":false,"smoke":[],"affected":[]},"need":{"jobs":["c99","conformance","crate@macos-latest","crate@ubuntu-latest","crate@windows-latest","crates","icons","paddock-dev@macos-latest","paddock-dev@ubuntu-latest","paddock-dev@windows-latest","paddockDev","tools","ui"],"engines":[],"apps":[],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{},"inactive":["debrief","dyno","pacenotes","pitcrew","pitwall","shell-demo","sighter","spotter","workbench-demo"]}
+2026-12-25T10:20:21.3001198Z [32;1m        PASS[0m [   0.078s] [[1m1[0m/[1m1[0m] (2588/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::known_commit[0m[36m::[0m[34;1mthe_node_install_is_stale_when_a_version_differs_missing_or_unreadable_and_ready_when_equal[0m
+2026-12-25T10:20:29.3661612Z [32;1m        PASS[0m [   3.647s] [[1m1[0m/[1m1[0m] (2718/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::worktrees[0m[36m::[0m[34;1ma_push_takes_its_own_build_folder_with_it_and_no_other_runs[0m
+2026-12-25T10:20:29.3661612Z     thread 'pre_push::tests::worktrees::a_push_takes_its_own_build_folder_with_it_and_no_other_runs' (17208) panicked at src\pre_push\tests\worktrees.rs:364:13:
+2026-12-25T10:20:29.3674940Z     a gate panics
+2026-12-25T10:20:29.3809871Z [32;1m        PASS[0m [   0.049s] [[1m1[0m/[1m1[0m] (2719/4364) [35;1mpaddock-dev[0m [36mprerequisites::tests[0m[36m::[0m[34;1mno_worktree_entry_runs_a_bare_npm_install[0m
+2026-12-25T10:20:29.4986847Z [32;1m        PASS[0m [   7.714s] [[1m1[0m/[1m1[0m] (2722/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::known_commit[0m[36m::[0m[34;1mthe_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id[0m
+2026-12-25T10:20:29.4986847Z ::error::libduckdb: not ready
+2026-12-25T10:20:29.4986847Z ::error::pre-push: the prerequisite(s) libduckdb are not ready, so no row ran. Next step: run `./dev worktree ready --needs libduckdb` in this worktree, then run this again.
+2026-12-25T10:20:29.5464581Z [32;1m        PASS[0m [   0.156s] [[1m1[0m/[1m1[0m] (2723/4364) [35;1mpaddock-dev[0m [36mprerequisites::tests[0m[36m::[0m[34;1mthe_real_register_parses_and_its_eager_entries_are_the_cheap_worktree_ones[0m
+2026-12-25T10:20:30.4387104Z [32;1m        PASS[0m [  33.132s] [[1m1[0m/[1m1[0m] (2762/4364) [35;1mpaddock-dev[0m [36mplan_cmd::tests[0m[36m::[0m[34;1ma_live_rerun_of_everything_plans_no_inactive_product[0m
+2026-12-25T10:20:30.4408732Z     plan scope: {"v":3,"workflow":"ci.yml","rerun":true,"ran":{"jobs":[],"engines":[],"apps":[],"whole":false,"os_full":false,"smoke":[],"affected":[]},"need":{"jobs":["c99","conformance","crate@macos-latest","crate@ubuntu-latest","crate@windows-latest","crates","icons","paddock-dev@macos-latest","paddock-dev@ubuntu-latest","paddock-dev@windows-latest","paddockDev","tools","ui"],"engines":[],"apps":[],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{},"inactive":["debrief","dyno","pacenotes","pitcrew","pitwall","shell-demo","sighter","spotter","workbench-demo"]}
+2026-12-25T10:20:30.4421807Z     plan scope: {"v":3,"workflow":"ci.yml","rerun":true,"ran":{"jobs":[],"engines":[],"apps":[],"whole":false,"os_full":false,"smoke":[],"affected":[]},"need":{"jobs":["c99","conformance","crate@macos-latest","crate@ubuntu-latest","crate@windows-latest","crates","icons","paddock-dev@macos-latest","paddock-dev@ubuntu-latest","paddock-dev@windows-latest","paddockDev","tools","ui"],"engines":[],"apps":[],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{},"inactive":["debrief","dyno","pacenotes","pitcrew","pitwall","shell-demo","sighter","spotter","workbench-demo"]}
+2026-12-25T10:20:30.5321591Z [32;1m        PASS[0m [   7.227s] [[1m1[0m/[1m1[0m] (2763/4364) [35;1mpaddock-dev[0m [36mpre_push::tests::shape_and_rows[0m[36m::[0m[34;1ma_push_says_whether_it_renames_or_deletes_a_file[0m
+2026-12-25T10:21:03.8466145Z [32;1m        PASS[0m [   0.064s] [[1m1[0m/[1m1[0m] (3395/4364) [35;1mpaddock-dev[0m [36mworktree::owners::tests[0m[36m::[0m[34;1mno_holder_file_is_left_after_an_update_also_when_the_closure_panics[0m
+2026-12-25T10:21:03.8466145Z     thread 'worktree::owners::tests::no_holder_file_is_left_after_an_update_also_when_the_closure_panics' (16428) panicked at src\worktree\owners.rs:505:61:
+2026-12-25T10:21:03.8466145Z     the closure fails
+2026-12-25T10:21:03.8466145Z [32;1m        PASS[0m [   0.063s] [[1m1[0m/[1m1[0m] (3396/4364) [35;1mpaddock-dev[0m [36mworktree::owners::tests[0m[36m::[0m[34;1mthe_holder_file_names_the_holder_while_an_update_runs[0m
+2026-12-25T10:21:04.8866421Z [32;1m        PASS[0m [   0.178s] [[1m1[0m/[1m1[0m] (3419/4364) [35;1mpaddock-dev::it[0m [36mcheck[0m[36m::[0m[34;1ma_panicking_check_is_not_waivable_even_by_a_star_waiver[0m
+2026-12-25T10:21:04.8866421Z     thread 'check::a_panicking_check_is_not_waivable_even_by_a_star_waiver' (18868) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:04.8866421Z     boom
+2026-12-25T10:21:05.0085947Z [32;1m        PASS[0m [   0.123s] [[1m1[0m/[1m1[0m] (3420/4364) [35;1mpaddock-dev::it[0m [36mcheck[0m[36m::[0m[34;1ma_run_that_looks_fine_and_whose_findings_are_all_waived_passes[0m
+2026-12-25T10:21:06.3470859Z [32;1m        PASS[0m [   0.753s] [[1m1[0m/[1m1[0m] (3432/4364) [35;1mpaddock-dev::it[0m [36mcheck[0m[36m::[0m[34;1mevery_way_of_not_looking_is_an_unwaivable_error_next_to_waived_findings[0m
+2026-12-25T10:21:06.3475743Z     thread 'check::every_way_of_not_looking_is_an_unwaivable_error_next_to_waived_findings' (17144) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:06.3475743Z     boom
+2026-12-25T10:21:06.5050324Z [32;1m        PASS[0m [   2.449s] [[1m1[0m/[1m1[0m] (3433/4364) [35;1mpaddock-dev::it[0m [36mbuild_env[0m[36m::[0m[34;1mthe_rust_command_and_the_script_append_and_print_the_same[0m
+2026-12-25T10:21:09.5166714Z [32;1m        PASS[0m [   2.905s] [[1m1[0m/[1m1[0m] (3453/4364) [35;1mpaddock-dev::it[0m [36mcheck[0m[36m::[0m[34;1mstatus_and_error_agree_for_every_scope_and_way_through_the_host[0m
+2026-12-25T10:21:09.5166714Z     thread 'check::status_and_error_agree_for_every_scope_and_way_through_the_host' (4532) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:09.5166714Z     boom
+2026-12-25T10:21:09.5166714Z     thread 'check::status_and_error_agree_for_every_scope_and_way_through_the_host' (4532) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:09.5166714Z     boom
+2026-12-25T10:21:09.5166714Z     thread 'check::status_and_error_agree_for_every_scope_and_way_through_the_host' (4532) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:09.5166714Z     boom
+2026-12-25T10:21:09.5170053Z     thread 'check::status_and_error_agree_for_every_scope_and_way_through_the_host' (4532) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:09.5170648Z     boom
+2026-12-25T10:21:09.5170648Z     thread 'check::status_and_error_agree_for_every_scope_and_way_through_the_host' (4532) panicked at tests\it\check.rs:591:13:
+2026-12-25T10:21:09.5170648Z     boom[0m
+2026-12-25T10:21:09.5481428Z [32;1m        PASS[0m [   0.225s] [[1m1[0m/[1m1[0m] (3454/4364) [35;1mpaddock-dev::it[0m [36mcheck_c06[0m[36m::[0m[34;1mc06_fails_closed_without_workflows_and_a_step_without_keys_is_fine[0m
+2026-12-25T10:22:04.2822236Z [32;1m        PASS[0m [  83.998s] [[1m1[0m/[1m1[0m] (3779/4364) [35;1mpaddock-dev[0m [36msafe_remove::leftover::tests[0m[36m::[0m[34;1ma_removal_that_stops_after_any_step_is_finished_by_a_later_one[0m
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2839746Z     the process ends here
+2026-12-25T10:22:04.2839746Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here
+2026-12-25T10:22:04.2845763Z     thread 'safe_remove::leftover::tests::a_removal_that_stops_after_any_step_is_finished_by_a_later_one' (13864) panicked at src\safe_remove\leftover\tests.rs:809:21:
+2026-12-25T10:22:04.2845763Z     the process ends here[0m
+2026-12-25T10:22:04.6269523Z [32;1m        PASS[0m [   0.931s] [[1m1[0m/[1m1[0m] (3780/4364) [35;1mpaddock-dev::it[0m [36mci_step[0m[36m::[0m[34;1ma_windows_crash_code_is_kept_whole[0m
+2026-12-25T10:22:07.4748457Z [32;1m        PASS[0m [   0.048s] [[1m1[0m/[1m1[0m] (3873/4364) [35;1mpaddock-dev::it[0m [36mgate_rows_in_ci[0m[36m::[0m[34;1ma_line_for_a_step_that_is_not_in_the_job_is_refused[0m
+2026-12-25T10:22:07.4766314Z     thread 'gate_rows_in_ci::a_line_for_a_step_that_is_not_in_the_job_is_refused' (15512) panicked at tests\it\gate_rows_in_ci.rs:160:5:
+2026-12-25T10:22:07.4766314Z     assertion `left == right` failed: job "conformance" has 0 steps named "Tests (renamed)"
+2026-12-25T10:22:07.5702280Z [32;1m        PASS[0m [   0.091s] [[1m1[0m/[1m1[0m] (3874/4364) [35;1mpaddock-dev::it[0m [36mgate_rows_in_ci[0m[36m::[0m[34;1ma_row_is_slow_only_where_ci_runs_the_same_thing[0m
+2026-12-25T10:22:15.8722652Z [32;1m        PASS[0m [   0.051s] [[1m1[0m/[1m1[0m] (3896/4364) [35;1mpaddock-dev::it[0m [36mgolden[0m[36m::[0m[34;1mblessing_is_refused_in_ci_and_off_unless_asked_for[0m
+2026-12-25T10:22:15.8731262Z     thread 'golden::blessing_is_refused_in_ci_and_off_unless_asked_for' (3476) panicked at tests\it\golden.rs:48:5:
+2026-12-25T10:22:15.8731262Z     PADDOCK_GOLDEN_BLESS=1 is refused in CI: bless on a workstation, review the diff and commit it
+2026-12-25T10:22:16.0141854Z [32;1m        PASS[0m [   8.369s] [[1m1[0m/[1m1[0m] (3897/4364) [35;1mpaddock-dev::it[0m [36mgates_planner[0m[36m::[0m[34;1mgraph_a_script_that_answers_differently_does_not_decide_what_c100_reads[0m
+2026-12-25T10:22:33.3548225Z [32;1m        PASS[0m [ 108.851s] [[1m1[0m/[1m1[0m] (3965/4364) [35;1mpaddock-dev[0m [36msafe_remove::leftover::tests[0m[36m::[0m[34;1mbuild_after_a_removal_that_stopped_makes_the_right_program[0m
+2026-12-25T10:22:33.3548225Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3548225Z     the process ends here
+2026-12-25T10:22:33.3548225Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3548225Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here
+2026-12-25T10:22:33.3549437Z     thread 'safe_remove::leftover::tests::build_after_a_removal_that_stopped_makes_the_right_program' (18004) panicked at src\safe_remove\leftover\tests.rs:1172:32:
+2026-12-25T10:22:33.3549437Z     the process ends here[0m
+2026-12-25T10:22:33.3549437Z [32;1m        PASS[0m [   0.278s] [[1m1[0m/[1m1[0m] (3966/4364) [35;1mpaddock-dev::it[0m [36mlean_checkout[0m[36m::[0m[34;1mpositive_control_an_exclusion_that_takes_a_workspace_member_is_found[0m
+2026-12-25T10:23:43.6047124Z [32;1m        PASS[0m [   1.081s] [[1m1[0m/[1m1[0m] (4081/4364) [35;1mpaddock-dev::it[0m [36mmerge_check[0m[36m::[0m[34;1mthe_note_names_the_folder_that_is_gone_when_git_fails_or_cannot_start[0m
+2026-12-25T10:23:43.6065338Z     thread 'merge_check::the_note_names_the_folder_that_is_gone_when_git_fails_or_cannot_start' (12208) panicked at tests\it\merge_check.rs:137:9:
+2026-12-25T10:23:43.6065338Z     git ["add", "--all"]: fatal: not a git repository (or any of the parent directories): .git
+2026-12-25T10:23:43.6065338Z     thread 'merge_check::the_note_names_the_folder_that_is_gone_when_git_fails_or_cannot_start' (12208) panicked at tests\it\merge_check.rs:136:33:
+2026-12-25T10:23:43.6065338Z     git ["add", "--all"] did not start: The directory name is invalid. (os error 267)
+2026-12-25T10:23:44.6239120Z [32;1m        PASS[0m [  10.886s] [[1m1[0m/[1m1[0m] (4082/4364) [35;1mpaddock-dev::it[0m [36mmerge_check[0m[36m::[0m[34;1mseveral_reverted_merges_of_one_branch_are_one_line[0m
+2026-12-25T10:24:14.0704482Z [32;1m        PASS[0m [   0.468s] [[1m1[0m/[1m1[0m] (4215/4364) [35;1mpaddock-dev::it[0m [36mrun_test_workflow[0m[36m::[0m[34;1mthe_workflow_takes_and_wires_exactly_the_inputs_the_tool_sends[0m
+2026-12-25T10:24:14.4152830Z [31;1m        FAIL[0m [   0.356s] [[1m1[0m/[1m1[0m] (4216/4364) [35;1mpaddock-dev::it[0m [36msafe_remove_lint[0m[36m::[0m[34;1monly_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_refs_under_tools[0m
+2026-12-25T10:24:14.4161010Z     [0m[31;1mthread 'safe_remove_lint::only_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_refs_under_tools' (13436) panicked at tests\it\safe_remove_lint.rs:121:5:[0m
+2026-12-25T10:24:14.4161010Z     [31;1mthese files delete past paddock_dev::safe_remove: [("tools/paddock-dev/src/merge_check/branches_open/tests.rs", "\"update-ref\", \"-d\""), ("tools/paddock-dev/src/pre_push/tests/base_choice.rs", "\"update-ref\", \"-d\"")]. Call `safe_remove::remove`, or `safe_remove::delete_folder` for a folder the caller made.[0m
+2026-12-25T10:24:14.4468536Z [32;1m        PASS[0m [   0.030s] [[1m1[0m/[1m1[0m] (4217/4364) [35;1mpaddock-dev::it[0m [36msafe_remove_lint[0m[36m::[0m[34;1mthe_kept_folder_lint_sees_a_remover_and_ignores_the_rest[0m
+2026-12-25T10:28:05.9473207Z [32;1m        PASS[0m [  52.949s] [[1m1[0m/[1m1[0m] (4364/4364) [35;1mpaddock-dev::it[0m [36mtree[0m[36m::[0m[34;1mgraph_the_checks_the_rust_host_runs_in_ci_are_in_the_plan_for_every_input_they_read[0m
+2026-12-25T10:28:05.9477009Z [31;1m Stress test[0m [ 583.730s] iteration [1m1[0m/[1m1[0m: [1m4364[0m tests run: [1m4363[0m [32;1mpassed[0m ([1m3[0m [33;1mslow[0m, [1m1[0m [33;1mleaky[0m), [1m1[0m [31;1mfailed[0m, [1m116[0m [33;1mskipped[0m
+2026-12-25T10:28:05.9477009Z [31;1m     Summary[0m [ 583.730s] [1m1[0m/[1m1[0m stress run iteration: [1m0[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m
+2026-12-25T10:28:05.9477009Z [31;1m        FAIL[0m [   0.356s] [[1m1[0m/[1m1[0m] (4216/4364) [35;1mpaddock-dev::it[0m [36msafe_remove_lint[0m[36m::[0m[34;1monly_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_refs_under_tools[0m
+2026-12-25T10:28:05.9482839Z     [0m[31;1mthread 'safe_remove_lint::only_safe_remove_and_the_listed_callers_delete_folders_worktrees_and_refs_under_tools' (13436) panicked at tests\it\safe_remove_lint.rs:121:5:[0m
+2026-12-25T10:28:05.9482839Z     [31;1mthese files delete past paddock_dev::safe_remove: [("tools/paddock-dev/src/merge_check/branches_open/tests.rs", "\"update-ref\", \"-d\""), ("tools/paddock-dev/src/pre_push/tests/base_choice.rs", "\"update-ref\", \"-d\"")]. Call `safe_remove::remove`, or `safe_remove::delete_folder` for a folder the caller made.[0m
+2026-12-25T10:28:06.0269090Z [31;1merror[0m: test run failed
+2026-12-25T10:28:06.0697162Z ##[error]Process completed with exit code 100.
+2026-12-25T10:28:06.0738296Z ::group::Run mkdir -p "$RUNNER_TEMP/run-test-results"
+2026-12-25T10:28:08.2851526Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-25T10:28:09.2944531Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-25T10:28:09.2979792Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-25T10:28:19.5763817Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-25T10:28:19.5789782Z ::group::Run bash "C:\gitea-runner\work\77b7ea359f07b346\hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-25T10:28:27.9315466Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-25T10:28:27.9321556Z Cleaning up container for job run-test (windows-latest)
+2026-12-25T10:28:32.1461038Z Job failed

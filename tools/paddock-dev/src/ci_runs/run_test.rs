@@ -465,25 +465,6 @@ fn first_failure(stress: &StressLog) -> Option<String> {
     ))
 }
 
-/// `log` without what passing tests printed: nextest indents a test's output by four spaces below its status line.
-fn without_passing_output(log: &str) -> String {
-    let mut passed = false;
-    let mut out = String::new();
-    for raw in log.lines() {
-        let line = plain(raw);
-        if let Some(c) = STATUS.captures(&line) {
-            passed = crate::nextest_log::passed(&c[1]);
-        } else if BOUNDARY.is_match(&line) {
-            passed = false;
-        } else if passed && line.starts_with("    ") {
-            continue;
-        }
-        out.push_str(raw);
-        out.push('\n');
-    }
-    out
-}
-
 // ---- the report ----
 
 /// The verdict of one run.
@@ -738,13 +719,9 @@ pub fn read(client: &mut Client, run: u64, asked: u32) -> Result<RunReport, Stri
         Err(why) => (Counts::Log(why.clone()), Vec::new(), counts_gap(&stress, asked, &[], "the job log")),
     };
     let ran = results.map(|r| ran_names(&r));
-    // A test's failure is the error; a step that failed for another reason is read without what passing tests printed.
-    let job_error = job_failed.then(|| {
-        first_failure(&stress).unwrap_or_else(|| {
-            let log = log.as_deref().map(without_passing_output);
-            super::step_log::first_error(log.as_deref(), job.failed_spans.first())
-        })
-    });
+    // A test's failure is the error, else what the step said.
+    let job_error = job_failed
+        .then(|| first_failure(&stress).unwrap_or_else(|| super::step_log::first_error(log.as_deref(), job.failed_spans.first())));
     let verdict = match (&log, &job.outcome) {
         (None, _) => Verdict::NotMeasured(format!("the log of job {} could not be read", job.id)),
         (_, JobOutcome::Cancelled) => Verdict::NotMeasured(format!("job {:?} was cancelled", job.name)),
