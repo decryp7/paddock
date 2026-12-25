@@ -137,7 +137,7 @@ pub fn standings(steps: &Steps, recorded: &[(&str, &str)], runs: Result<bool, &s
         (None, Ok(true)) => Standing::Runs,
         (None, _) if steps.damaged > 0 => Standing::NotKnown(format!("{} lines of its events cannot be read", steps.damaged)),
         (None, Ok(false)) => Standing::NoEnd,
-        (None, Err(why)) => Standing::NotKnown(format!("no end is written, and whether it still runs is not known: {why}")),
+        (None, Err(why)) => Standing::NotKnown(format!("whether it still runs is not known: {why}")),
     };
     branches.into_iter().map(|b| (b.to_string(), standing(b))).collect()
 }

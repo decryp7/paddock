@@ -306,7 +306,7 @@ fn each_branch_of_a_landing_has_one_answer() {
     let over = |how: &str| Standing::Over(how.into());
     let unknown = |why: &str| Standing::NotKnown(why.into());
     let gone = "2 lines of its events cannot be read";
-    let nobody = "no end is written, and whether it still runs is not known: ps";
+    let nobody = "whether it still runs is not known: ps";
     // What the events say is over, what the record has, how many lines are damaged, whether the landing runs, and the answers for a and b.
     type Case<'a> = (
         &'a [(&'a str, &'a str)],

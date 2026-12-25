@@ -62,16 +62,19 @@ impl RunnerClass {
 }
 
 /// The first runner class of `wanted` whose runners the server lists and none of them is online, with their names (user decision 393).
-/// A runner list that cannot be read, or a class no runner serves, is "not known": nothing stops (ER-33 reads it the other way for a pass).
-fn offline_class(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Option<(RunnerClass, String)> {
+/// `Err` says why the list of the runners cannot be read: then, and for a class that no runner serves, nothing stops (ER-33 reads it the
+/// other way for a pass).
+fn offline_class(
+    http: &mut dyn Http,
+    target: &Target<'_>,
+    wanted: &BTreeSet<RunnerClass>,
+) -> Result<Option<(RunnerClass, String)>, String> {
     if wanted.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let runners = Client::new(http, target.server, target.repo, target.token)
-        .runners()
-        .ok()
-        .flatten()?;
-    wanted.iter().find_map(|class| {
+    let runners = Client::new(http, target.server, target.repo, target.token).runners()?;
+    let runners = runners.ok_or("the server does not list its runners")?;
+    Ok(wanted.iter().find_map(|class| {
         let key = match class {
             RunnerClass::Macos => "macos",
             RunnerClass::Windows => "windows",
@@ -82,7 +85,7 @@ fn offline_class(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<Run
             .collect();
         (!of.is_empty() && of.iter().all(|r| r.offline()))
             .then(|| (*class, of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))
-    })
+    }))
 }
 
 /// Reads a workflow file of the repository by its file name (`dyno.yml`); `None` when it is not there.
@@ -438,7 +441,15 @@ pub fn run(
             _ => {}
         }
     }
-    if let Some((class, runners)) = offline_class(http, target, &wanted) {
+    let offline = offline_class(http, target, &wanted).unwrap_or_else(|why| {
+        let _ = writeln!(
+            log,
+            "::warning::dispatch: whether a runner for {} is offline is not known: {why}. The dispatch goes on.",
+            req.workflow
+        );
+        None
+    });
+    if let Some((class, runners)) = offline {
         let _ = writeln!(
             log,
             "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
@@ -1172,10 +1183,17 @@ mod tests {
         online.runners = Some(runners_listing("online"));
         assert!(matches!(go(&mut online, "matrix.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
         let mut unreadable = Script::new(vec![runs(&[]), runs(&[])]);
-        assert!(matches!(
-            go(&mut unreadable, "matrix.yml", "10m").0.unwrap(),
-            Dispatched::Yes { .. }
-        ));
+        let (sent, log, _) = go(&mut unreadable, "matrix.yml", "10m");
+        assert!(matches!(sent.unwrap(), Dispatched::Yes { .. }));
+        assert!(
+            log.contains("matrix.yml is offline is not known: the server does not list its runners"),
+            "{log}"
+        );
+        let mut half = Script::new(vec![runs(&[]), runs(&[])]);
+        half.runners = Some(json!({"total_count": 2}));
+        let (sent, log, _) = go(&mut half, "matrix.yml", "10m");
+        assert!(matches!(sent.unwrap(), Dispatched::Yes { .. }));
+        assert!(log.contains("is not known: the server's list of runners was read 3 times"), "{log}");
         let mut no_windows = Script::new(vec![runs(&[]), runs(&[])]);
         no_windows.runners = Some(
             json!({"total_count": 1, "runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}),

@@ -122,12 +122,16 @@ pub fn note_path(root: &Path) -> std::path::PathBuf {
     crate::git::state_dir(root).join("fix-notes").join("fix-items.md")
 }
 
+/// The first line of a note file that was cut: what is missing is said where it is missing.
+const CUT: &str = "Older entries were left out here: the note keeps its newest 256 KiB.\n\n";
+
 /// The flaky tests of the note file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Noted {
     /// Each test with the run it was seen in.
     pub tests: Vec<(String, u64)>,
-    /// The lines that are not as [`lessons_entry`] writes them, by number: a test may be missing with each.
+    /// The lines that are not as [`lessons_entry`] writes them, by number, and whether the oldest entries were left out: a test may be missing
+    /// with each.
     pub unread: Vec<String>,
 }
 
@@ -137,6 +141,10 @@ pub fn noted(text: &str) -> Noted {
     let mut run = None;
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with("  Next: ") {
+            continue;
+        }
+        if line == CUT.trim_end() {
+            out.unread.push("older entries were left out of the note".into());
             continue;
         }
         if let Some(head) = line.strip_prefix("- **From the full ") {
@@ -156,17 +164,22 @@ pub fn noted(text: &str) -> Noted {
     out
 }
 
-/// `text` (the note file) with `entry` added, then cut to [`NOTE_CAP_BYTES`] by dropping whole bullets from the start.
+/// `text` (the note file) with `entry` added, then cut to [`NOTE_CAP_BYTES`] by dropping whole bullets from the start, which its first
+/// line then says.
 fn append_note(text: &str, entry: &str, cap: usize) -> String {
+    let (mut text, mut cut) = (text, false);
+    if let Some(rest) = text.strip_prefix(CUT) {
+        (text, cut) = (rest, true);
+    }
     let mut out = crate::registers::append_entry(text, entry);
     while out.len() > cap {
         // The first bullet goes: the next one starts at the first line that begins with `- `. The last (just added) is never dropped.
         match out.match_indices("\n- ").next().map(|(i, _)| i + 1) {
-            Some(next) => out = out[next..].to_string(),
+            Some(next) => (out, cut) = (out[next..].to_string(), true),
             None => break,
         }
     }
-    out
+    if cut { format!("{CUT}{out}") } else { out }
 }
 
 /// Notes the fix items in the file at `file` instead of the lessons file (a landing must leave its worktree clean): the same bullet
@@ -333,6 +346,16 @@ mod tests {
         let two = lessons_entry("ci.yml", 2, SHA, &items);
         let both = append_note(&one, &two, one.len() + two.len() - 1);
         assert!(!both.contains("run 1 ") && both.contains("run 2 "), "{both}");
+        // The note says so, once however often it is cut, and so does its reader.
+        let three = append_note(&both, &lessons_entry("ci.yml", 3, SHA, &items), one.len() + two.len() - 1);
+        assert!(
+            three.starts_with(CUT) && three.matches(CUT).count() == 1 && !three.contains("run 2 "),
+            "{three}"
+        );
+        let read = noted(&three);
+        assert_eq!(read.tests, [("t::a".to_string(), 3)]);
+        assert_eq!(read.unread, ["older entries were left out of the note"]);
+        assert!(CUT.contains(&format!("{} KiB", NOTE_CAP_BYTES >> 10)));
         assert_eq!(append_note(&one, &two, usize::MAX), crate::registers::append_entry(&one, &two));
     }
 
