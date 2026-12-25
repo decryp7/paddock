@@ -656,7 +656,10 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
         (
             Leftover::Programs(vec![id], None),
             Some(format!("({}). Look at the machine's list", id.pid())),
-            Some(Ok(1)),
+            Some(Ok(StillRuns {
+                programs: 1,
+                others_unknown: false,
+            })),
         ),
         (
             Leftover::Programs(vec![id], Some("no answer".into())),
@@ -664,7 +667,10 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
                 "({}). Of others it is not known: no answer. Look at the machine's list",
                 id.pid()
             )),
-            Some(Ok(1)),
+            Some(Ok(StillRuns {
+                programs: 1,
+                others_unknown: true,
+            })),
         ),
         (
             Leftover::NotKnown("no answer".into()),

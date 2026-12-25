@@ -926,9 +926,18 @@ pub enum Fact {
     Build(Build),
     /// `output`.
     Output(Made),
-    /// `leftover`: how many programs of a step that was ended still run, at least. `Err` when it could not be found out; nothing is written
-    /// when nobody is left. Each program that could be named has its own end too ([`Outcome::NotEnded`]).
-    Leftover(Reading<u64>),
+    /// `leftover`: who still runs of a step that was ended. `Err` when it could not be found out; nothing is written when nobody is left.
+    /// Each program that could be named has its own end too ([`Outcome::NotEnded`]).
+    Leftover(Reading<StillRuns>),
+}
+
+/// The programs of a step that was ended and that still run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StillRuns {
+    /// How many are known, never 0.
+    pub programs: u64,
+    /// Whether it is not known of others: then there may be more.
+    pub others_unknown: bool,
 }
 
 /// A file the step made for others (an installer, a package), or one it was asked for and that the record cannot hold (ER-33).
@@ -1328,7 +1337,12 @@ impl Fact {
                 o.text("Asked", asked.as_str());
                 o.text("Missing", why.word());
             }
-            Fact::Leftover(programs) => o.reading("Programs", *programs),
+            Fact::Leftover(still) => {
+                o.reading("Programs", still.map(|s| s.programs));
+                if let Ok(still) = still {
+                    o.flag("OthersUnknown", still.others_unknown);
+                }
+            }
         }
     }
 
@@ -1379,7 +1393,11 @@ impl Fact {
             })),
             "leftover" => match k.reading("Programs")? {
                 Ok(0) => Err(Refusal::Value("Programs")),
-                programs => Ok(Fact::Leftover(programs)),
+                Ok(programs) => Ok(Fact::Leftover(Ok(StillRuns {
+                    programs,
+                    others_unknown: k.flag("OthersUnknown")?,
+                }))),
+                Err(why) => Ok(Fact::Leftover(Err(why))),
             },
             other => Err(Refusal::Event(keys::shown(other))),
         }

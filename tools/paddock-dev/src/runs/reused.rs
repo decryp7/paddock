@@ -51,7 +51,10 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                     asked.as_str()
                 ),
             }),
-            Fact::Leftover(Ok(n)) => out.push(format!("{n} programs ran on when the step had ended")),
+            Fact::Leftover(Ok(still)) => {
+                let others = if still.others_unknown { "; of others it is not known" } else { "" };
+                out.push(format!("{} programs ran on when the step had ended{others}", still.programs));
+            }
             Fact::Leftover(Err(_)) => out.push("whether every program ended with the step is not known".into()),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built
@@ -263,7 +266,7 @@ pub fn json(all: &[Again]) -> Value {
 mod tests {
     use super::*;
     use crate::facts;
-    use paddock_run::programs::{Build, MissReason, Program, Unread};
+    use paddock_run::programs::{Build, MissReason, Program, StillRuns, Unread};
     use std::time::Duration;
 
     fn step(title: &str, key: &str) -> StepView {
@@ -350,6 +353,18 @@ mod tests {
                 "store asked, 2 tries, 1.5s in all: unreachable 1"
             ]
         );
+    }
+
+    #[test]
+    fn who_ran_on_after_a_step_is_said_with_what_is_not_known() {
+        let line = |others_unknown| {
+            lines(&[Fact::Leftover(Ok(StillRuns {
+                programs: 2,
+                others_unknown,
+            }))])
+        };
+        assert_eq!(line(false), ["2 programs ran on when the step had ended"]);
+        assert_eq!(line(true), ["2 programs ran on when the step had ended; of others it is not known"]);
     }
 
     #[test]

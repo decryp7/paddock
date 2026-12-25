@@ -20,6 +20,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 - Who is left of a step on Windows is asked of its job. A program of the job that the system lets nobody look at was left out, as if it had ended. Now the answer names its number and says that it is not known of it. One that has left the job by the second look is not counted.
 
+### `paddock-run`: the record says that it is not known of others too
+
+- The `leftover` line of a step that was ended says how many of its programs surely run. New: `OthersUnknown` is true when it isn't known of others, so the number is "at least". Before, only the person at the screen was told that.
+
 ### `paddock-proc`: no signal to a process group whose number somebody unknown has (macOS and Linux)
 
 - `kill_tree` ends the process group of a program that has ended, as before. New: when a process has that program's number and its start can't be read, it may be a stranger's by now. Its group gets no signal then, and what is left is "not known", with the number in the warning.
