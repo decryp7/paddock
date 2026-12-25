@@ -148,12 +148,13 @@ mod tests {
 
     #[test]
     fn a_shell_that_cannot_be_looked_at_is_not_asked_and_named() {
+        let t = tempfile::tempdir().unwrap();
         crate::testchild::log_lines();
         assert!(is_shell(&std::env::current_exe().unwrap()));
-        assert!(!is_shell(&std::env::temp_dir()));
-        assert!(!is_shell(&std::env::temp_dir().join("no such shell")));
+        assert!(!is_shell(t.path()));
+        assert!(!is_shell(&t.path().join("no such shell")));
         assert_eq!(crate::testchild::log_lines(), Vec::<String>::new());
-        assert!(!is_shell(&std::env::temp_dir().join("z\0sh")));
+        assert!(!is_shell(&t.path().join("z\0sh")));
         let said = crate::testchild::log_lines().join("\n");
         assert!(said.contains("cannot be looked at"), "{said}");
     }
