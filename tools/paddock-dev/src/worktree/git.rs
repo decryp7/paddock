@@ -1,7 +1,9 @@
 //! The git side of `./dev worktree`: running git, finding the repository and reading `git worktree list --porcelain`.
 
 use crate::git::{Git, GitError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// The longest one git call may run, in seconds.
 pub const GIT_TIMEOUT_SECS: u64 = crate::git::TIMEOUT_SECS;
@@ -47,6 +49,39 @@ impl Repo {
                 stderr: format!("it named no two folders: {out:?}"),
             }),
         }
+    }
+
+    /// When git last read all branches of the server, in whatever worktree: so old is what it says of them. `Err` says why it is not known.
+    ///
+    /// Each worktree has a `FETCH_HEAD` of its own. Git empties it when it begins, so after a fetch that failed it is empty and new. A
+    /// fetch of all branches marks those that it does not merge; one that was given the names of branches marks none and read no other.
+    pub fn last_read(&self) -> Result<SystemTime, String> {
+        let unread = |path: &Path, e: std::io::Error| format!("{} cannot be read: {e}", path.display());
+        let mut folders = vec![self.common_dir.clone()];
+        let worktrees = self.common_dir.join("worktrees");
+        match std::fs::read_dir(&worktrees).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(unread(&worktrees, e)),
+            Ok(own) => folders.extend(own.iter().map(std::fs::DirEntry::path)),
+        }
+        let mut files = Vec::new();
+        for file in folders.iter().map(|f| f.join("FETCH_HEAD")) {
+            match std::fs::metadata(&file).and_then(|m| m.modified()) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(unread(&file, e)),
+                Ok(at) => files.push((at, file)),
+            }
+        }
+        files.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        for (at, file) in files {
+            match std::fs::read(&file) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(unread(&file, e)),
+                Ok(text) if String::from_utf8_lossy(&text).contains("\tnot-for-merge\tbranch ") => return Ok(at),
+                Ok(_) => {}
+            }
+        }
+        Err("no fetch of all branches is noted in this repository".into())
     }
 
     /// Git in the primary checkout.

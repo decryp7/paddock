@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 /// The most event lines read from one file (a file is a few hundred lines; a bigger one is not a landing's).
 const MAX_LINES: usize = 100_000;
 
+/// The event that says a landing was done with a branch.
+pub const BRANCH_OVER: &str = "branch-over";
+/// The outcome of a branch that ended the queue.
+pub const STOPPED: &str = "stopped";
+
 /// One step of a landing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandingSpan {
@@ -25,15 +30,35 @@ pub struct LandingSpan {
     pub detail: Option<String>,
 }
 
-/// The spans of an event file's text and the time of its last event (where a span without an end is cut). Lines that are not events
-/// are skipped.
-pub fn parse(text: &str) -> (Vec<LandingSpan>, Option<Micros>) {
+/// What an event file says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Steps {
+    /// The steps, by their start.
+    pub spans: Vec<LandingSpan>,
+    /// The time of the last event, where a step without an end is cut.
+    pub last: Option<Micros>,
+    /// Each branch that the landing was done with, and how it ended. Files from before 26 December 2026 do not say it.
+    pub over: Vec<(String, String)>,
+    /// How many lines are no event and could not be read, a torn last one for example. What they said is missing above.
+    pub damaged: usize,
+}
+
+/// Reads an event file's text.
+pub fn parse(text: &str) -> Steps {
     let mut open: Vec<(String, LandingSpan)> = Vec::new();
     let mut done: Vec<LandingSpan> = Vec::new();
     let mut last = None;
-    for line in text.lines().take(MAX_LINES) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        let Some(at) = v["@t"].as_str().and_then(micros) else { continue };
+    let mut over = Vec::new();
+    let mut damaged = text.lines().skip(MAX_LINES).count();
+    for line in text.lines().take(MAX_LINES).filter(|l| !l.trim().is_empty()) {
+        let event = serde_json::from_str::<Value>(line).ok();
+        let Some((v, at)) = event
+            .and_then(|v| Some((v["@t"].as_str().and_then(micros)?, v)))
+            .map(|(at, v)| (v, at))
+        else {
+            damaged += 1;
+            continue;
+        };
         last = Some(last.map_or(at, |l: Micros| l.max(at)));
         // `EventId` is what files from before December 2026 have; a landing's file is kept 14 days.
         let id = ["SpanId", "EventId"].iter().find_map(|k| v[*k].as_str()).unwrap_or("").to_string();
@@ -58,12 +83,63 @@ pub fn parse(text: &str) -> (Vec<LandingSpan>, Option<Micros>) {
                     done.push(s);
                 }
             }
+            Some(BRANCH_OVER) => {
+                let word = |key: &str| v[key].as_str().unwrap_or("").to_string();
+                over.push((word("Branch"), word("Outcome")));
+            }
             _ => {}
         }
     }
     done.extend(open.into_iter().map(|(_, s)| s));
     done.sort_by_key(|s| (s.start, s.step.clone()));
-    (done, last)
+    Steps {
+        spans: done,
+        last,
+        over,
+        damaged,
+    }
+}
+
+/// How it stands with one branch of a landing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The landing was done with it, with this word for how.
+    Over(String),
+    /// The queue stopped at a branch before it. Some of its steps may have been made ready.
+    NotStarted,
+    /// The landing works on it now, or on one before it.
+    Runs,
+    /// The landing is gone and never came to an end with it.
+    NoEnd,
+    /// Why nobody knows.
+    NotKnown(String),
+}
+
+/// How it stands with each branch that a landing began, in the order in which it began them. `recorded` is what the record of the landings
+/// has for this landing: branch and outcome. `runs` is whether the landing runs now, or why that is not known.
+pub fn standings(steps: &Steps, recorded: &[(&str, &str)], runs: Result<bool, &str>) -> Vec<(String, Standing)> {
+    let over = |branch: &str| {
+        let said = steps.over.iter().map(|(b, how)| (b.as_str(), how.as_str()));
+        said.chain(recorded.iter().copied()).find(|(b, _)| *b == branch).map(|(_, how)| how)
+    };
+    let mut branches: Vec<&str> = Vec::new();
+    // The step that tries the whole queue has all its names in one, with spaces between them, which no branch's name can have.
+    for s in steps.spans.iter().filter(|s| !s.branch.is_empty() && !s.branch.contains(' ')) {
+        if !branches.contains(&s.branch.as_str()) {
+            branches.push(&s.branch);
+        }
+    }
+    // A branch that is stopped ends the queue.
+    let stopped = steps.over.iter().any(|(_, how)| how == STOPPED) || recorded.iter().any(|(_, how)| *how == STOPPED);
+    let standing = |branch: &str| match (over(branch), runs) {
+        (Some(how), _) => Standing::Over(how.to_string()),
+        (None, _) if stopped => Standing::NotStarted,
+        (None, Ok(true)) => Standing::Runs,
+        (None, _) if steps.damaged > 0 => Standing::NotKnown(format!("{} lines of its events cannot be read", steps.damaged)),
+        (None, Ok(false)) => Standing::NoEnd,
+        (None, Err(why)) => Standing::NotKnown(format!("no end is written, and whether it still runs is not known: {why}")),
+    };
+    branches.into_iter().map(|b| (b.to_string(), standing(b))).collect()
 }
 
 fn micros(t: &str) -> Option<Micros> {
@@ -125,7 +201,7 @@ pub fn names_run(text: &str, run: u64) -> bool {
 /// The steps of the file's landing that belong to run `run`: only those of the branch that waited on it (a file can hold several
 /// branches), and the time of the file's last event.
 pub fn for_run(text: &str, run: u64) -> (Vec<LandingSpan>, Option<Micros>) {
-    let (spans, last) = parse(text);
+    let Steps { spans, last, .. } = parse(text);
     match branch_of_run(text, run) {
         Some(branch) => (
             spans.into_iter().filter(|s| s.branch == branch || s.branch.is_empty()).collect(),

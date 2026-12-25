@@ -734,6 +734,9 @@ fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_i
         "{out:?}"
     );
     assert!(matches!(&out[1], Ended::Landed { branch, .. } if branch == "new"), "{out:?}");
+    let over = crate::runs::landing_events::parse(&ev.lines().join("\n")).over;
+    let want = [("old", "already landed"), ("new", "landed")].map(|(b, how)| (b.to_string(), how.to_string()));
+    assert_eq!(over, want, "each branch has an end");
     assert!(!has(&f, "prepare old a"), "nothing is made for a landed branch: {:?}", f.calls);
 }
 

@@ -136,7 +136,7 @@ impl Sight for Machine {
         args.extend(words.iter().flat_map(|w| ["-e", w.as_str()]));
         args.extend([main, "--", "."]);
         // The entries have their own dates; the roadmap reads them itself.
-        let own = super::place(&self.repo).0;
+        let own = super::place(&self.repo).map_err(|e| e.text())?.0;
         let own = own
             .strip_prefix(&self.repo.primary)
             .ok()
@@ -222,13 +222,16 @@ impl Sight for Machine {
         if let Ok(main) = self.git.text(&["rev-parse", "--short=10", "--verify", "--quiet", REMOTE_MAIN]) {
             facts.push(format!("main {}", main.trim()));
         }
-        let read = std::fs::metadata(self.repo.common_dir.join("FETCH_HEAD")).and_then(|m| m.modified());
         let clock = paddock_env::clock::SystemClock;
         facts.push(
-            match read.map(|at| clock.system_time().duration_since(at).unwrap_or_default().as_secs() / 60) {
+            match self
+                .repo
+                .last_read()
+                .map(|at| clock.system_time().duration_since(at).unwrap_or_default().as_secs() / 60)
+            {
                 Ok(minutes @ 0..=119) => format!("server last read {minutes} min ago"),
                 Ok(minutes) => format!("server last read {} h ago", minutes / 60),
-                Err(_) => "server never read".into(),
+                Err(why) => format!("when the server was last read is not known: {why}"),
             },
         );
         facts

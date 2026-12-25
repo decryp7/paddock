@@ -148,7 +148,7 @@ fn in_order(mut lines: Vec<(Micros, String)>) -> Vec<String> {
 
 /// What a landing did, its local commands included. A CI run it waited for has its own view.
 pub fn landing(l: &Landing<'_>) -> Vec<String> {
-    let mut out = l.lines(&landing_events::parse(l.events).0);
+    let mut out = l.lines(&landing_events::parse(l.events).spans);
     for (run, _, at) in landing_events::runs(l.events) {
         out.push((at, format!("landing | waits for CI run {run}: ./dev runs log {run}")));
     }

@@ -20,10 +20,9 @@ pub fn hours_between(first: &str, end: &str) -> Option<f64> {
 
 /// The record of one branch that ended: `None` for the ends that are no landing event (a dry run's plan, one already landed).
 pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<&str>, ended: &Ended) -> Option<Value> {
-    let (outcome, run, head) = match ended {
-        Ended::Landed { sha, run, .. } => ("landed", Some(*run), sha.as_str()),
-        Ended::Skipped { .. } => ("skipped", None, head),
-        Ended::Stopped { .. } => ("stopped", None, head),
+    let (run, head) = match ended {
+        Ended::Landed { sha, run, .. } => (Some(*run), sha.as_str()),
+        Ended::Skipped { .. } | Ended::Stopped { .. } => (None, head),
         Ended::AlreadyLanded { .. } | Ended::Planned { .. } => return None,
     };
     let ended_at = paddock_run::timefmt::rfc3339_micros(ev.now_us());
@@ -32,7 +31,7 @@ pub fn record_of(ev: &Events, branch: &str, head: &str, first_commit_at: Option<
     Some(json!({
         "branch": branch,
         "head": head,
-        "outcome": outcome,
+        "outcome": ended.word(),
         "run": run,
         "first_commit_at": first_commit_at,
         "ended_at": ended_at,

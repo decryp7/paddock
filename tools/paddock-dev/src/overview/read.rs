@@ -24,6 +24,7 @@ use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::land::records;
 use crate::roadmap::{self, Machine};
+use crate::runs::landing_events::{Standing, Steps};
 use crate::runs::model::Micros;
 use crate::runs::{landing_events, log, seen, watch};
 use crate::trailers;
@@ -435,14 +436,9 @@ fn ended_jobs(p: &Place<'_>, green: &Asked<Vec<ListedJob>>, red: &Asked<Vec<List
 }
 
 fn fetched(p: &Place<'_>) -> Known<Micros> {
-    let file = p.repo.common_dir.join("FETCH_HEAD");
-    let at = std::fs::metadata(&file).and_then(|m| m.modified()).map_err(|e| match e.kind() {
-        // says-none: git makes this file when it reads the server
-        ErrorKind::NotFound => "git never read the server here".to_string(),
-        _ => format!("{} cannot be read: {e}", file.display()),
-    });
     let since = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros();
-    p.known(at).map(|at| Micros::try_from(since(at)).unwrap_or(Micros::MAX))
+    p.known(p.repo.last_read())
+        .map(|at| Micros::try_from(since(at)).unwrap_or(Micros::MAX))
 }
 
 fn going(p: &Place<'_>) -> Known<Vec<Going>> {
@@ -609,10 +605,10 @@ fn today(p: &Place<'_>, logs: paddock_run::capture::Logs, look: &Result<watch::H
 fn landings(p: &Place<'_>, now: &Result<Option<watch::Landing>, String>) -> Known<Landings> {
     let read = p.known(records::ended(&p.files.ended))?;
     let folder = &p.files.landings;
-    let events = |id: &str| std::fs::read_to_string(folder.join(id).join("events.clef"));
-    let mut known: HashMap<&str, std::io::Result<String>> = HashMap::new();
-    for id in read.ends.iter().filter_map(|e| e.land_run.as_deref()) {
-        known.entry(id).or_insert_with(|| events(id));
+    let events = |id: &str| std::fs::read_to_string(folder.join(id).join("events.clef")).map(|text| landing_events::parse(&text));
+    let mut known: BTreeMap<String, std::io::Result<Steps>> = BTreeMap::new();
+    for id in read.ends.iter().filter_map(|e| e.land_run.clone()) {
+        known.entry(id).or_insert_with_key(|id| events(id));
     }
     let mut ended: Vec<Landing> = read
         .ends
@@ -621,51 +617,61 @@ fn landings(p: &Place<'_>, now: &Result<Option<watch::Landing>, String>) -> Know
         .collect();
     ended.sort_by_key(|l| std::cmp::Reverse(l.at));
     let mut unread = p.all(&read.unread);
-    // One that was killed leaves its folder and no record. Before the first record that is no sign: it may have been cut away.
+    // One that was killed has no record. In a folder from before the first record that is no sign: it may have been cut away.
     if let Some(first) = read.ends.iter().map(|e| e.ended).min() {
         let stamp = stamp_text(u64::try_from(first).unwrap_or(0) * 1_000_000);
         let first: String = stamp.chars().filter(char::is_ascii_digit).take(14).collect();
+        let later = |id: &str| {
+            id.strip_prefix("land-")
+                .and_then(|t| t.get(..14))
+                .is_some_and(|t| t > first.as_str())
+        };
         match std::fs::read_dir(folder).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => unread.push(p.safe(&format!("{} cannot be read: {e}", folder.display()))),
             Ok(folders) => {
                 let names = folders.iter().map(|f| f.file_name().to_string_lossy().into_owned());
-                let mut ids: Vec<String> = names
-                    .filter(|id| !known.contains_key(id.as_str()))
-                    .filter(|id| {
-                        id.strip_prefix("land-")
-                            .is_some_and(|t| t.get(..14).is_some_and(|t| t > first.as_str()))
-                    })
-                    .collect();
-                ids.sort();
-                for id in ids {
-                    let lost = match (events(&id), now) {
-                        // A dry run writes no events: it was no landing.
-                        (Err(e), _) if e.kind() == ErrorKind::NotFound => continue,
-                        (_, Ok(Some(now))) if now.id == id => continue,
-                        (Err(e), _) => format!("{id}: its events cannot be read: {e}"),
-                        // says-none: its folder is there, and the record was read
-                        (Ok(_), Ok(_)) => format!("{id}: no end written"),
-                        (Ok(_), Err(why)) => format!("{id}: no end written, and whether it still runs is not known: {why}"),
-                    };
-                    unread.push(p.safe(&lost));
+                for id in names.filter(|id| later(id)) {
+                    known.entry(id).or_insert_with_key(|id| events(id));
                 }
+            }
+        }
+    }
+    for (id, steps) in &known {
+        let steps = match steps {
+            Ok(steps) => steps,
+            // A dry run writes no events, and an old landing's are gone.
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                unread.push(p.safe(&format!("{id}: its events cannot be read: {e}")));
+                continue;
+            }
+        };
+        let recorded = read.ends.iter().filter(|e| e.land_run.as_ref() == Some(id));
+        let recorded: Vec<(&str, &str)> = recorded.map(|e| (e.branch.as_str(), e.outcome.as_str())).collect();
+        let runs = now
+            .as_ref()
+            .map(|now| now.as_ref().is_some_and(|l| l.id == *id))
+            .map_err(String::as_str);
+        for (branch, standing) in landing_events::standings(steps, &recorded, runs) {
+            match standing {
+                Standing::Over(_) | Standing::NotStarted | Standing::Runs => {}
+                // says-none: every line of its events was read, and the record
+                Standing::NoEnd => unread.push(p.safe(&format!("{id}: {branch}: no end written"))),
+                Standing::NotKnown(why) => unread.push(p.safe(&format!("{id}: {branch}: how it ended is not known: {why}"))),
             }
         }
     }
     Ok(Landings { ended, unread })
 }
 
-fn landing_of(p: &Place<'_>, e: &records::End, events: Option<&std::io::Result<String>>) -> Landing {
+fn landing_of(p: &Place<'_>, e: &records::End, events: Option<&std::io::Result<Steps>>) -> Landing {
     let steps: Known<Vec<landing_events::LandingSpan>> = match events {
         None => Err("its record does not name its events".into()),
         Some(Err(e)) if e.kind() == ErrorKind::NotFound => Err("its events are gone, they are kept for 14 days".into()),
         Some(Err(e)) => Err(p.safe(&format!("its events cannot be read: {e}"))),
-        Some(Ok(text)) => {
-            let mut steps = landing_events::parse(text).0;
-            steps.retain(|s| s.branch == e.branch);
-            Ok(steps)
-        }
+        Some(Ok(steps)) if steps.damaged > 0 => Err(p.safe(&format!("{} lines of its events cannot be read", steps.damaged))),
+        Some(Ok(steps)) => Ok(steps.spans.iter().filter(|s| s.branch == e.branch).cloned().collect()),
     };
     let whole = steps.clone().and_then(|steps| {
         let from = steps.iter().map(|s| s.start).min();

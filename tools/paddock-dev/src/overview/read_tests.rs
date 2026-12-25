@@ -272,7 +272,6 @@ fn everything_is_read_from_its_own_source() {
             "##[error]Process completed with exit code 100.",
         ]),
     );
-    std::fs::write(w.root.join(".git/FETCH_HEAD"), "").unwrap();
     let f = w.facts();
     let runs = f.runs.as_ref().unwrap();
     let seen: Vec<_> = runs.iter().map(|r| (r.id, r.state.clone(), r.part)).collect();
@@ -315,7 +314,6 @@ fn everything_is_read_from_its_own_source() {
     assert!(last[2].is_err());
     let elsewhere: Vec<bool> = building.branches.iter().map(|b| b.elsewhere).collect();
     assert_eq!(elsewhere, [false, false, true]);
-    assert!(f.fetched.is_ok());
     assert_eq!((f.now, f.offset, f.server.repo.as_str()), (noon(), 8 * 3600, "o/r"));
     assert_eq!((f.nightly, f.flaky, f.going), (Ok(None), Ok(None), Ok(vec![])));
 }
@@ -841,7 +839,126 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
     assert_eq!(unread.len(), 2, "{unread:?}");
     assert!(unread[0].starts_with("line 2 of land-records.jsonl"), "{unread:?}");
-    assert_eq!(unread[1], "land-20261225110000-4: no end written");
+    assert_eq!(unread[1], "land-20261225110000-4: feat/c: no end written");
+}
+
+/// One landing takes several branches. Each has its own answer, also the one it was killed at after another had landed.
+#[test]
+fn a_landing_that_was_killed_is_named_with_its_branch_and_one_that_ended_is_not() {
+    let w = world();
+    let me = std::process::id();
+    let record = |branch: &str, outcome: &str, id: &str| {
+        json!({"branch": branch, "head": "h", "outcome": outcome, "run": null, "ended_at": at(noon() - HOUR), "land_run": id}).to_string()
+    };
+    let killed = "land-20261225100000-1";
+    let other = "land-20261225110000-2";
+    let stops = "land-20261225112000-3";
+    let torn = "land-20261225113000-4";
+    // The process that asks is one that runs, so its landing does too.
+    let runs = &format!("land-20261225114000-{me}");
+    let lines = [
+        record("feat/a", "landed", killed),
+        record("feat/s", "stopped", stops),
+        record("feat/t", "stopped", torn),
+        record("feat/u", "landed", runs),
+    ];
+    std::fs::write(&w.files.ended, lines.join("\n")).unwrap();
+    // As `./dev land` writes them: whether a step has an end, and whether the landing was done with the branch.
+    let write = |id: &str, now: Micros, steps: &[(&str, bool, Option<&str>)]| {
+        let file = w.files.landings.join(id).join("events.clef");
+        let clock = move || u64::try_from(now).unwrap();
+        let mut ev = crate::land::events::Events::new(id.into(), Box::new(clock), Some(file.clone()), Box::new(|_| ()));
+        for (branch, ends, over) in steps {
+            let step = ev.start(crate::land::Step::Wait, branch, "");
+            if *ends {
+                ev.end(step, crate::land::events::Outcome::Ok, "it said so");
+            }
+            if let Some(how) = over {
+                ev.branch_over(branch, how);
+            }
+        }
+        file
+    };
+    let then = noon() - 2 * HOUR;
+    // The queue's own step names all of it.
+    write(
+        killed,
+        then,
+        &[("feat/a feat/b", true, None), ("feat/a", true, None), ("feat/b", false, None)],
+    );
+    write(other, then, &[("feat/old", true, Some("already landed"))]);
+    write(stops, then, &[("feat/next", true, None), ("feat/s", true, None)]);
+    let file = write(torn, then, &[("feat/t", true, None)]);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.trim_end().trim_end_matches('}')).unwrap();
+    // Its first step is not older than the program with its number.
+    let soon = Micros::try_from(paddock_env::clock::Clock::unix_secs(&paddock_env::clock::SystemClock)).unwrap() * 1_000_000 + DAY;
+    write(runs, soon, &[("feat/u", true, None), ("feat/v", false, None)]);
+    let f = w.facts();
+    let l = f.landings.unwrap();
+    let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
+    assert_eq!(unread, [format!("{killed}: feat/b: no end written")]);
+    assert_eq!(f.landing.unwrap().unwrap().id.as_str(), runs);
+    let torn = l.ended.iter().find(|l| l.branch.as_str() == "feat/t").unwrap();
+    let why = "1 lines of its events cannot be read";
+    assert_eq!(torn.whole, Err(why.into()));
+    assert!(
+        matches!(&torn.end, LandingEnd::NotLanded { why: Err(e), .. } if e.as_str() == why),
+        "{torn:?}"
+    );
+}
+
+/// Git itself, with a server of two branches: what it leaves behind after each kind of fetch.
+#[test]
+fn the_view_of_the_server_is_as_old_as_the_last_fetch_of_all_branches_anywhere() {
+    let w = world();
+    let server = w.root.with_file_name("server");
+    std::fs::create_dir(&server).unwrap();
+    copy_tree(&w.root, &server);
+    let own = w.root.with_file_name("own");
+    let (own_path, server_path) = (own.to_str().unwrap(), server.to_str().unwrap());
+    git(&w.root, &["remote", "add", "origin", server_path], "");
+    git(&w.root, &["worktree", "add", "-q", "--detach", own_path], "");
+    let fetched = || w.facts().fetched;
+    assert!(fetched().unwrap_err().as_str().starts_with("no fetch"));
+    let of_own = PathBuf::from(git(&own, &["rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"], "").trim());
+    let of_main = w.root.join(".git/FETCH_HEAD");
+    let set = |file: &Path, hours: i64| {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_micros(u64::try_from(noon() - hours * HOUR).unwrap());
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+    };
+    git(&own, &["fetch", "-q", "origin"], "");
+    set(&of_own, 3);
+    assert_eq!(fetched(), Ok(noon() - 3 * HOUR), "another worktree read it for all");
+    git(&w.root, &["fetch", "-q", "origin", "main"], "");
+    assert_eq!(fetched(), Ok(noon() - 3 * HOUR), "one branch is not all");
+    git(&w.root, &["fetch", "-q", "origin"], "");
+    set(&of_main, 2);
+    assert_eq!(fetched(), Ok(noon() - 2 * HOUR));
+    git(&w.root, &["remote", "set-url", "origin", &format!("{server_path} gone")], "");
+    let failed = crate::git_env::git()
+        .arg("-C")
+        .arg(&w.root)
+        .args(["fetch", "-q", "origin"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success() && of_main.metadata().unwrap().len() == 0);
+    assert_eq!(fetched(), Ok(noon() - 3 * HOUR), "a fetch that failed read nothing");
+}
+
+/// Git says 1 for a setting that is not there, and something else when it cannot say what it is.
+#[test]
+fn a_folder_of_notes_that_git_cannot_name_is_a_place_that_was_not_searched() {
+    let w = world();
+    w.runs(&[run(9007, "feat/leap", 1, "failure")]);
+    assert_eq!(w.facts().mentions[&9007].unread, []);
+    git(&w.root, &["config", roadmap::NOTES, "~nobody-has-this-name/notes"], "");
+    let unread = &w.facts().mentions[&9007].unread;
+    assert!(unread.len() == 1 && unread[0].as_str().contains(roadmap::NOTES), "{unread:?}");
+    git(&w.root, &["config", "--unset", roadmap::NOTES], "");
+    git(&w.root, &["config", roadmap::SETTING, "~nobody-has-this-name/roadmap"], "");
+    let why = w.facts().roadmap.unwrap_err();
+    assert!(why.as_str().contains(roadmap::SETTING), "{why}");
 }
 
 #[test]

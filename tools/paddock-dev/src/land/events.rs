@@ -5,6 +5,7 @@
 //! content: commands, refs, shas, run ids and the tools' own error lines only.
 
 use super::Step;
+use crate::runs::landing_events::BRANCH_OVER;
 use serde_json::{Map, Value, json};
 use std::io::Write;
 use std::path::PathBuf;
@@ -316,6 +317,13 @@ impl Events {
             &msg,
             &[("Event", json!("run")), ("Branch", json!(branch)), ("Run", json!(run))],
         );
+    }
+
+    /// The landing is done with `branch`, whatever came of it. A branch without this event and without a record was cut short.
+    pub fn branch_over(&mut self, branch: &str, how: &str) {
+        let g = &mut *self.lock();
+        let props = [("Event", json!(BRANCH_OVER)), ("Branch", json!(branch)), ("Outcome", json!(how))];
+        g.write(&self.id, self.file.as_ref(), None, &format!("{branch} is over: {how}"), &props);
     }
 
     /// A decision or a fact between steps: an Information event and a console line.

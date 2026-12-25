@@ -495,6 +495,19 @@ pub enum Ended {
     },
 }
 
+impl Ended {
+    /// The word for it in the record and the events.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Ended::Landed { .. } => "landed",
+            Ended::Stopped { .. } => crate::runs::landing_events::STOPPED,
+            Ended::Skipped { .. } => "skipped",
+            Ended::AlreadyLanded { .. } => "already landed",
+            Ended::Planned { .. } => "planned",
+        }
+    }
+}
+
 /// Why a landing stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopKind {
@@ -657,6 +670,7 @@ pub fn land_queue_cleared(
                 }
             }
         };
+        ev.branch_over(branch, ended.word());
         let stopped = matches!(ended, Ended::Stopped { .. });
         if let Ended::Skipped { why, .. } = &ended {
             ev.note(&format!("{branch} is skipped ({why}); the queue goes on"));

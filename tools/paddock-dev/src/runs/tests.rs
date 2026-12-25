@@ -271,7 +271,8 @@ fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
         "not json",
     ]
     .join("\n");
-    let (spans, last) = landing_events::parse(&text);
+    let landing_events::Steps { spans, last, damaged, .. } = landing_events::parse(&text);
+    assert_eq!(damaged, 1);
     assert_eq!(spans.len(), 2);
     assert_eq!(spans[0].end.unwrap() - spans[0].start, 2_000_000);
     assert_eq!(spans[0].detail.as_deref(), Some("Red { run: 7 }"));
@@ -283,6 +284,75 @@ fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
     std::fs::write(dir.path().join("land-1").join("events.clef"), &text).unwrap();
     assert!(landing_events::find(dir.path(), 11206).is_some());
     assert!(landing_events::find(dir.path(), 5).is_none());
+}
+
+#[test]
+fn each_branch_of_a_landing_has_one_answer() {
+    use landing_events::{STOPPED, Standing, Steps, standings};
+    let span = |branch: &str| LandingSpan {
+        step: "wait".into(),
+        branch: branch.into(),
+        start: 0,
+        end: Some(1),
+        outcome: Some("ok".into()),
+        detail: None,
+    };
+    let steps = |over: &[(&str, &str)], damaged| Steps {
+        spans: ["a b", "a", "b", "a", ""].map(span).to_vec(),
+        last: Some(1),
+        over: over.iter().map(|(b, how)| (b.to_string(), how.to_string())).collect(),
+        damaged,
+    };
+    let over = |how: &str| Standing::Over(how.into());
+    let unknown = |why: &str| Standing::NotKnown(why.into());
+    let gone = "2 lines of its events cannot be read";
+    let nobody = "no end is written, and whether it still runs is not known: ps";
+    // What the events say is over, what the record has, how many lines are damaged, whether the landing runs, and the answers for a and b.
+    type Case<'a> = (
+        &'a [(&'a str, &'a str)],
+        &'a [(&'a str, &'a str)],
+        usize,
+        Result<bool, &'a str>,
+        [Standing; 2],
+    );
+    let cases: [Case<'_>; 13] = [
+        (&[], &[], 0, Ok(false), [Standing::NoEnd, Standing::NoEnd]),
+        (&[], &[], 0, Ok(true), [Standing::Runs, Standing::Runs]),
+        (&[], &[], 0, Err("ps"), [unknown(nobody), unknown(nobody)]),
+        (&[], &[], 2, Ok(false), [unknown(gone), unknown(gone)]),
+        (&[], &[], 2, Ok(true), [Standing::Runs, Standing::Runs]),
+        (&[], &[("a", "landed")], 0, Ok(false), [over("landed"), Standing::NoEnd]),
+        (&[], &[("a", "landed")], 0, Ok(true), [over("landed"), Standing::Runs]),
+        (&[], &[("a", "landed")], 2, Ok(false), [over("landed"), unknown(gone)]),
+        (
+            &[],
+            &[("a", "skipped"), ("b", STOPPED)],
+            0,
+            Ok(false),
+            [over("skipped"), over(STOPPED)],
+        ),
+        (&[], &[("a", STOPPED)], 0, Ok(false), [over(STOPPED), Standing::NotStarted]),
+        (&[("a", STOPPED)], &[], 2, Err("ps"), [over(STOPPED), Standing::NotStarted]),
+        (
+            &[("a", "already landed")],
+            &[],
+            0,
+            Ok(false),
+            [over("already landed"), Standing::NoEnd],
+        ),
+        (
+            &[("a", "already landed")],
+            &[("b", "landed")],
+            0,
+            Ok(true),
+            [over("already landed"), over("landed")],
+        ),
+    ];
+    for (said, recorded, damaged, runs, want) in cases {
+        let got = standings(&steps(said, damaged), recorded, runs);
+        let want: Vec<_> = ["a", "b"].map(String::from).into_iter().zip(want).collect();
+        assert_eq!(got, want, "{said:?} {recorded:?} {damaged} {runs:?}");
+    }
 }
 
 /// A recorded run through the real reader (`Client` over recorded replies, no network) to the trace file.

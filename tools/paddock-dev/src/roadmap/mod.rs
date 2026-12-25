@@ -27,12 +27,20 @@ pub const NOTES: &str = "devkit.notes";
 pub const FOLDER: &str = "roadmap";
 
 /// Where the folder is, and whether the machine's setting names it.
-pub fn place(repo: &Repo) -> (PathBuf, bool) {
-    let set = repo.git().text(&["config", "--type=path", "--get", SETTING]).unwrap_or_default();
-    match set.trim() {
-        "" => (repo.primary.join(FOLDER), false),
-        folder => (repo.primary.join(folder), true),
-    }
+pub fn place(repo: &Repo) -> Result<(PathBuf, bool), CliError> {
+    let set = folders(repo, "--get", SETTING).map_err(CliError::failure)?;
+    Ok(match set.first() {
+        None => (repo.primary.join(FOLDER), false),
+        Some(folder) => (repo.primary.join(folder), true),
+    })
+}
+
+/// The folders that a git setting of this machine names: none when it is not set, which is another answer than one git cannot give.
+fn folders(repo: &Repo, how: &str, setting: &str) -> Result<Vec<PathBuf>, String> {
+    let set = repo.git().bytes_or_none(&["config", "--type=path", how, setting]);
+    let set = set.map_err(|e| format!("the git setting {setting} cannot be read: {e}"))?;
+    let set = String::from_utf8_lossy(&set);
+    Ok(set.lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect())
 }
 
 /// The store of the folder, made or not.
@@ -42,7 +50,7 @@ pub fn store(folder: &Path) -> Result<Store, CliError> {
 
 /// The roadmap of `repo`; `None` when it has none. A folder that the setting names must be there.
 pub fn find(repo: &Repo) -> Result<Option<Store>, CliError> {
-    let (folder, set) = place(repo);
+    let (folder, set) = place(repo)?;
     if !set && !folder.join(OPEN_FILE).is_file() {
         return Ok(None);
     }
@@ -52,10 +60,14 @@ pub fn find(repo: &Repo) -> Result<Option<Store>, CliError> {
 /// The notes of the roadmap: beside its entries, in the folders its settings name and in those of this machine ([`NOTES`]). Second, what was
 /// not read.
 pub fn notes(repo: &Repo, store: &Store, settings: &Settings) -> (Vec<Text>, Vec<String>) {
-    let set = repo.git().text(&["config", "--type=path", "--get-all", NOTES]);
-    let own = set.as_deref().unwrap_or_default().lines();
-    let more: Vec<PathBuf> = settings.notes.iter().map(String::as_str).chain(own).map(PathBuf::from).collect();
-    store.notes(&more)
+    let (own, why) = match folders(repo, "--get-all", NOTES) {
+        Ok(own) => (own, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
+    let more: Vec<PathBuf> = settings.notes.iter().map(PathBuf::from).chain(own).collect();
+    let (texts, mut unread) = store.notes(&more);
+    unread.extend(why);
+    (texts, unread)
 }
 
 /// The moment of this command.

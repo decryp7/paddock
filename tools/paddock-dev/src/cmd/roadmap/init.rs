@@ -13,7 +13,7 @@ pub(crate) struct Args {}
 
 pub(crate) fn run(_args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report((|| {
-        let (folder, set) = own::place(&repo()?);
+        let (folder, set) = own::place(&repo()?)?;
         if !set {
             std::fs::create_dir_all(&folder)
                 .map_err(|e| paddock_cli::CliError::failure(format!("{} cannot be made: {e}.", folder.display())))?;

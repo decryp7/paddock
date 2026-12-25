@@ -61,7 +61,7 @@ impl Landing {
 pub fn landings(texts: &[String]) -> (Vec<Landing>, Vec<Landing>) {
     let mut starts: Vec<Landing> = Vec::new();
     for text in texts {
-        let (spans, _) = landing_events::parse(text);
+        let spans = landing_events::parse(text).spans;
         let runs = landing_events::runs(text);
         let branches: BTreeSet<&str> = spans.iter().map(|s| s.branch.as_str()).filter(|b| !b.is_empty()).collect();
         for branch in branches {
