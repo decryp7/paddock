@@ -262,7 +262,7 @@ mod tests {
             std::fs::write(away.parts().join(f).join("in"), "x").unwrap();
         }
         std::fs::create_dir(away.parts().join("shut/deep")).unwrap();
-        let outside = d.path().join("outside");
+        let outside = d.path().join("mate");
         std::fs::write(&outside, "x").unwrap();
         // conformance: not-a-program — a data file the test links, never run
         std::fs::hard_link(&outside, away.parts().join("shut/shared")).unwrap();
