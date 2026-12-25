@@ -2,7 +2,7 @@
 //! `measure/` branch, which nothing can land, and runs only in the Linux CI container, started with `./dev ci run-test`:
 //!
 //! - The changed copies exist only in [`SCRATCH`], in the container's own file system, which goes with the job.
-//! - The changed programs run as a user of their own ([`UID`] and up) who can write only in `run/` of their copy. Before the first guard
+//! - The changed programs run as a user of their own ([`UID`] and up) who can write only in `run-<n>/` beside their copy. Before the first guard
 //!   goes, [`fence`] looks for anything that user could write in every mounted folder, the checkout and cargo's folders: one find ends
 //!   it all as not measured. So the system keeps what jobs share safe, not the code under test.
 //! - The copies are built without sccache, into a folder of their own.
@@ -11,15 +11,12 @@
 //! One start of this test works for [`SLICE`] and writes down what it has; `--stress-count` starts it again until the list is done.
 
 #![cfg(target_os = "linux")]
-#![allow(
-    clippy::disallowed_methods,
-    reason = "a measurement that starts cargo, git and the built tests, and waits for each"
-)]
 
+use paddock_testkit::TestCommand;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -33,13 +30,14 @@ const AREAS: [&str; 6] = ["disk::", "safe_remove", "worktree::", "kept_folders",
 struct Worker {
     dir: PathBuf,
     uid: usize,
+    turn: usize,
 }
 
 fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
-fn must(what: &str, cmd: &mut Command) -> String {
+fn must(what: &str, cmd: &mut TestCommand) -> String {
     let o = cmd.output().unwrap_or_else(|e| panic!("NOT MEASURED: {what}: {e}"));
     assert!(o.status.success(), "NOT MEASURED: {what}: {}", text(&o));
     text(&o)
@@ -55,13 +53,13 @@ impl Worker {
     }
 
     fn run(&self) -> PathBuf {
-        self.dir.join("run")
+        self.dir.join(format!("run-{}", self.turn))
     }
 
     /// `program` as this worker's user, with nothing of the job's environment but where the tools are.
-    fn as_user(&self, program: &str) -> Command {
+    fn as_user(&self, program: &str) -> TestCommand {
         let id = self.uid.to_string();
-        let mut c = Command::new("setpriv");
+        let mut c = TestCommand::new("setpriv");
         c.args(["--reuid", &id, "--regid", &id, "--clear-groups", "--no-new-privs", program]);
         c.env_clear().current_dir(self.repo().join("tools/paddock-dev"));
         for name in ["PATH", "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"] {
@@ -75,23 +73,24 @@ impl Worker {
             .env("PADDOCK_DEV_TARGETS", run.join("dev-targets"))
             .env("PADDOCK_WORKTREE_ROOT", run.join("dev-targets/wt"))
             .env("CI", "true")
+            // As nextest starts them: a process for each test.
+            .env("NEXTEST", "1")
+            .env("NEXTEST_EXECUTION_MODE", "process-per-test")
             .env("LANG", "C.UTF-8");
         c
     }
 
-    /// A new, empty `run/`, the only place its user can write; its processes of before are ended.
-    fn fresh(&self) {
-        let _ = Command::new("pkill").args(["-KILL", "-u", &self.uid.to_string()]).status();
-        let run = self.run();
-        assert!(run.starts_with(SCRATCH));
-        if run.exists() {
-            std::fs::remove_dir_all(&run).unwrap();
-        }
+    /// The next `run-<n>/`, the only place its user can write. An old one stays: what a stopped test left running has nothing else.
+    fn fresh(&mut self) {
+        self.turn = (self.turn..).find(|n| !self.dir.join(format!("run-{n}")).exists()).unwrap();
         for d in ["home", "tmp", "dev-targets/wt"] {
-            std::fs::create_dir_all(run.join(d)).unwrap();
+            std::fs::create_dir_all(self.run().join(d)).unwrap();
         }
         let id = self.uid.to_string();
-        must("chown of run/", Command::new("chown").args(["-R", &format!("{id}:{id}")]).arg(&run));
+        must(
+            "chown of run/",
+            TestCommand::new("chown").args(["-R", &format!("{id}:{id}")]).arg(self.run()),
+        );
     }
 
     /// The copy of the checked-out files: owned by root, so the changed programs can only read it.
@@ -101,7 +100,7 @@ impl Worker {
         let sh = "git ls-files -z | tar --null -T - -cf - | tar -xf - -C \"$1\"";
         must(
             "the copy",
-            Command::new("bash")
+            TestCommand::new("bash")
                 .args(["-euo", "pipefail", "-c", sh, "copy"])
                 .arg(&repo)
                 .current_dir(checkout),
@@ -111,14 +110,14 @@ impl Worker {
             &["add", "-A"],
             &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "copy"],
         ] {
-            must("git in the copy", Command::new("git").args(args).current_dir(&repo));
+            must("git in the copy", TestCommand::new("git").args(args).current_dir(&repo));
         }
     }
 
     /// Builds the two test programs and gives their paths; `Err` is the compiler's first error.
     fn build(&self) -> Result<Vec<PathBuf>, String> {
         let target = format!("build.target-dir='{}'", self.dir.join("target").display());
-        let o = Command::new("cargo")
+        let o = TestCommand::new("cargo")
             .args(["test", "--no-run", "--offline", "--locked", "--lib", "--test", "it"])
             .args(["--message-format", "json", "--config", &target, "--config", "profile.dev.debug=0"])
             .env("RUSTC_WRAPPER", "")
@@ -297,7 +296,10 @@ fn wanted(rule: &str) -> Vec<String> {
 
 #[test]
 fn each_guard_taken_out_turns_a_test_red() {
-    if env("CI").is_none() || !Path::new("/etc/paddock-ci-release").exists() || !Path::new("/.dockerenv").exists() {
+    if ["/etc/paddock-ci-release", "/.dockerenv"]
+        .iter()
+        .any(|p| !std::fs::exists(p).unwrap_or(false))
+    {
         paddock_testkit::not_measured!("this runs only in the Linux CI container; next step: ./dev ci run-test --os linux");
     }
     let started = Instant::now();
@@ -315,9 +317,10 @@ fn each_guard_taken_out_turns_a_test_red() {
         for k in 0..WORKERS {
             let (queue, guards, results, checkout) = (&queue, &guards, &results, &checkout);
             s.spawn(move || {
-                let w = Worker {
+                let mut w = Worker {
                     dir: Path::new(SCRATCH).join(format!("w{k}")),
                     uid: UID + k,
+                    turn: 0,
                 };
                 let ready = w.dir.join("ready.json");
                 if !ready.exists() {
@@ -355,7 +358,7 @@ fn each_guard_taken_out_turns_a_test_red() {
                 // A start that was stopped may have left a guard out of the copy.
                 must(
                     "the copy as it was",
-                    Command::new("git").args(["checkout", "-q", "--", "."]).current_dir(w.repo()),
+                    TestCommand::new("git").args(["checkout", "-q", "--", "."]).current_dir(w.repo()),
                 );
                 let left_out: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&ready).unwrap()).unwrap();
                 while started.elapsed() < SLICE {
