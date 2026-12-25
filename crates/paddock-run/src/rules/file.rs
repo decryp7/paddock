@@ -26,7 +26,7 @@
 //! `built-in`: a rule of this crate, by its id. That one says itself what it saw; `instead` is the project's next step and `reason`, when
 //! given, why it matters there. Some take `names`: what they protect in this project.
 
-use super::lex::{Item, Script, Sep, Simple, Word, basename};
+use super::lex::{Item, Script, Sep, Simple, Word, basename, without_ending};
 use super::{Ask, NAMED, Rule, built_in};
 use std::collections::HashSet;
 
@@ -53,7 +53,9 @@ struct Tool {
 
 impl Tool {
     fn is(&self, word: &Word) -> bool {
-        self.commands.iter().any(|p| glob(p, &word.text))
+        self.commands
+            .iter()
+            .any(|p| glob(p, without_ending(&word.text)))
     }
 }
 

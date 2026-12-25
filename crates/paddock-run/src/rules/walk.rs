@@ -49,10 +49,9 @@ pub struct Step {
 }
 
 impl Step {
-    /// The program's name without its folder and `.exe`.
+    /// The program's name without its folder and its ending on Windows.
     pub fn program(&self) -> &str {
-        let name = self.words.first().map_or("", |w| basename(&w.text));
-        name.strip_suffix(".exe").unwrap_or(name)
+        self.words.first().map_or("", |w| basename(&w.text))
     }
 
     /// The words behind the program.

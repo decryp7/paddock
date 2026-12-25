@@ -232,6 +232,7 @@ no-local-coverage	no-local-installs	sub	/x	Bash	./dev run --name x --stall 60 --
 no-local-coverage	new	sub	/x	Bash	./dev run -- cargo llvm-cov
 -	new	sub	/x	Bash	./dev run --stall 5 cargo llvm-cov
 no-local-coverage	new	sub	/x	Bash	./dev --json run --name a -- cargo llvm-cov
+no-local-coverage	new	sub	/x	Bash	bash ./dev run -- cargo llvm-cov
 -	-	sub	/x	Bash	npm run install-something
 -	-	sub	/x	Bash	npm run install -- cargo-llvm-cov
 -	-	sub	/x	Bash	cargo run -- install
@@ -1678,3 +1679,19 @@ no-toolchain-installs	new	sub	{WT}	Bash	./dev throttle --name a -- rustup update
 no-toolchain-installs	new	sub	{WT}	Bash	./dev throttle bash -c 'rustup update'
 -	new	sub	{WT}	Bash	./dev throttle cargo build -- rustup update
 -	new	sub	{WT}	Bash	./dev throttle --stall 60 cargo build
+# A shell that reads the tool's own script, and the names with an ending of Windows
+no-toolchain-installs	new	sub	{WT}	Bash	bash ./dev run -- rustup update
+no-foreign-kill	new	sub	{WT}	Bash	sh ./dev throttle pkill node
+no-toolchain-installs	new	sub	{WT}	Bash	bash -x ./dev run -- rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	cargo run -p paddock-dev -- run -- rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	cargo run -q -p paddock-dev -- throttle rustup update
+-	new	sub	{WT}	Bash	bash ./dev run -- git status
+-	new	sub	{WT}	Bash	bash ./x.sh run -- rustup update
+-	new	sub	{WT}	Bash	cargo run -p paddock-dev -- plan origin/main
+no-toolchain-installs	new	sub	{WT}	Bash	./dev.cmd run -- rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	paddock-dev.exe run -- rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	run.exe -- rustup update
+no-toolchain-installs	new	sub	{WT}	Bash	rustup.exe update
+no-local-coverage	new	sub	{WT}	Bash	cargo.exe llvm-cov
+no-plain-cargo-test	new	sub	{WT}	Bash	cargo.exe test
+-	new	sub	{WT}	Bash	cargo.exe build

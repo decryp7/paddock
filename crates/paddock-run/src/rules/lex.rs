@@ -174,9 +174,16 @@ const PREFIX: &[&str] = &[
     "!", "{", "then", "do", "else", "elif", "if", "while", "until",
 ];
 
-/// The last path component.
+/// The name of a program: the last path component, without the ending it has on Windows.
 pub fn basename(word: &str) -> &str {
+    let word = without_ending(word);
     word.rsplit('/').next().unwrap_or(word)
+}
+
+/// `word` without `.exe` or `.cmd`: `./dev.cmd` is `./dev`.
+pub(super) fn without_ending(word: &str) -> &str {
+    let bare = |ending| word.strip_suffix(ending);
+    bare(".exe").or_else(|| bare(".cmd")).unwrap_or(word)
 }
 
 /// `words` from the command itself on ([`Simple::command`]), and the first option before it that is not known.
@@ -246,17 +253,26 @@ impl Simple {
 
     fn program_or_unknown(&self, starters: &[String]) -> (&[Word], Option<String>) {
         let (mut words, mut unknown) = past_wrappers(&self.words);
+        let tool = |w: &Word| {
+            starters
+                .iter()
+                .any(|s| super::file::glob(s, without_ending(&w.text)))
+        };
         while let Some((first, rest)) = words.split_first() {
             let starter = Starter::of(first);
             let command = match starter.map(|s| (s, s.kind)) {
                 Some((starter, Kind::Fed)) => behind(starter, first, rest, &mut unknown),
                 Some((starter, Kind::Shell | Kind::Text)) => {
-                    behind(starter, first, rest, &mut unknown);
-                    break;
+                    let script = behind(starter, first, rest, &mut unknown);
+                    if !script.first().is_some_and(tool) {
+                        break;
+                    }
+                    // `bash ./dev run -- x`: the shell reads the tool's own script.
+                    script
                 }
                 _ => {
                     let is = |w: &Word, text: &str| w.text == text;
-                    let ours = starters.iter().any(|s| super::file::glob(s, &first.text));
+                    let ours = tool(first);
                     let earlier = matches!(basename(&first.text), "throttle" | "heavy");
                     let called = rest.iter().position(|w| !w.text.starts_with('-'));
                     let of_ours = called.filter(|at| ours && is(&rest[*at], "throttle"));
@@ -272,7 +288,10 @@ impl Simple {
                             && !typed[..at].last().is_some_and(|w| is(w, "--"));
                         &typed[at + if named { 2 } else { 0 }..]
                     } else {
-                        let starts = ours || basename(&first.text) == "run";
+                        // `cargo run -p paddock-dev -- run -- x`: what stands behind its `--` is what the built program is told.
+                        let built = basename(&first.text) == "cargo"
+                            && called.is_some_and(|at| is(&rest[at], "run"));
+                        let starts = ours || built || basename(&first.text) == "run";
                         match rest.iter().position(|w| is(w, "--")).filter(|_| starts) {
                             Some(at) => &rest[at + 1..],
                             None => break,
