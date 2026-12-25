@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+mod control;
+pub use control::control;
+
 /// The action that names the version.
 pub const ACTION: &str = ".gitea/actions/gitleaks/action.yml";
 /// The options of each search. With `-l error` the program writes to its error output only what went wrong.
@@ -29,6 +32,19 @@ pub const OPTIONS: &[&str] = &[
     "-f",
     "json",
 ];
+
+/// How git shows the commits to gitleaks, whatever the settings of the user and of the clone say.
+///
+/// - `remerge`: what a merge commit holds beyond git's own merge of its parents, which a plain log never shows.
+/// - `--text`: what git takes for binary (a zero byte, `.gitattributes`, a large file) is shown too.
+/// - `--no-color`: with colours gitleaks understands no line and calls every commit clean.
+/// - `--no-textconv`: the file itself, not what another program makes of it.
+/// - `--no-renames`: gitleaks leaves out some kinds of files, and a rename shows no lines.
+/// - `--default-prefix`: without `a/` and `b/` gitleaks takes the first folder off the path, and an allow entry names the whole path.
+///
+/// Known gap: for a file that had a conflict gitleaks names `b/<path>`, so no entry of `.gitleaks.toml` allows a test value there. The way
+/// out is `^(b/)?` in that entry, which is the user's to decide. `--no-prefix` is none: it spoils the paths of all other files.
+const SHOWN: &str = "--diff-merges=remerge --text --no-color --no-textconv --no-renames --default-prefix";
 
 /// One finding: where, and by which rule. The value is never read (`--redact=100`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +150,22 @@ fn program(root: &Path, version: &str, env: &HashMap<String, String>, log: &mut 
     ))
 }
 
+/// Whether git can show all of `range`. In two cases it leaves something out and still ends well.
+fn shown_whole(root: &Path, range: &str) -> Result<(), String> {
+    let git = crate::worktree::git::git_at(root);
+    let ask = |args: &[&str]| git.text(args).map_err(|e| format!("the commits {range} could not be read: {e}"));
+    let shallow = ask(&["rev-parse", "--is-shallow-repository"])?;
+    if shallow.trim() != "false" {
+        return Err("this clone is shallow, so commits are missing in it: get them with `git fetch --unshallow`".into());
+    }
+    match ask(&["rev-list", "--min-parents=3", range])?.lines().next() {
+        Some(merge) => Err(format!(
+            "git does not show what the merge {merge:.10} adds itself, because it has more than two parents: merge two branches at a time"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Searches `part` of the repository at `root`. `words` gets what the merge drivers said, also where the search did not look.
 ///
 /// `drivers` is the program of the merge drivers. git makes each merge again to show what the merge commit adds, and starts
@@ -146,6 +178,9 @@ fn search(
     drivers: Option<&str>,
     words: &mut Vec<String>,
 ) -> Result<Vec<Found>, String> {
+    if let Part::Commits(range) = part {
+        shown_whole(root, range)?;
+    }
     let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
     let version = pinned(&action).ok_or_else(|| format!("{ACTION} names no VERSION="))?;
     let mut log = Vec::new();
@@ -154,8 +189,7 @@ fn search(
     let report = dir.path().join("report.json");
     let (mode, commits) = match part {
         Part::Tree => ("dir", None),
-        // `remerge`: what a merge commit holds beyond git's own merge of its parents, which a plain log never shows.
-        Part::Commits(range) => ("git", Some(format!("--log-opts=--diff-merges=remerge {range}"))),
+        Part::Commits(range) => ("git", Some(format!("--log-opts={SHOWN} {range}"))),
     };
     let events = dir.path().join("git-events.json");
     let mut call = ToolCall::new(tool).env("GIT_TRACE2_EVENT", events.to_string_lossy());
@@ -268,69 +302,6 @@ fn driver_words(log: &str, secrets: &Secrets) -> (Vec<String>, Result<(), String
     (out, whole)
 }
 
-/// A value that looks like a token, built from parts so that no file of this repository holds one.
-fn planted_value() -> String {
-    ["glpat", "-abcdefghijklmnopqrst"].concat()
-}
-
-/// A line that holds it.
-fn planted() -> String {
-    format!("token = \"{}\"\n", planted_value())
-}
-
-/// The positive control (ER-33): in a repository of its own, a planted value is found in the tree and in a commit, and a range that is not
-/// there is not called clean. Run by CI's job before its search.
-pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<(), String> {
-    let action = std::fs::read_to_string(root.join(ACTION)).map_err(|e| format!("{ACTION} could not be read: {e}"))?;
-    let dir = tempfile::tempdir().map_err(|e| format!("no folder for the control: {e}"))?;
-    let there = dir.path();
-    let git = |args: &[&str]| {
-        let settings = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "core.hooksPath=no-hooks",
-        ];
-        let all: Vec<&str> = settings.iter().chain(args).copied().collect();
-        crate::worktree::git::git_at(there)
-            .text(&all)
-            .map_err(|e| format!("the control's repository: {e}"))
-    };
-    let write = |file: &str, text: &str| std::fs::write(there.join(file), text).map_err(|e| format!("the control's file {file}: {e}"));
-    git(&["init", "-q"])?;
-    std::fs::create_dir_all(there.join(ACTION).parent().unwrap_or(there)).map_err(|e| e.to_string())?;
-    write(ACTION, &action)?;
-    write(".gitleaks.toml", "[extend]\nuseDefault = true\n")?;
-    git(&["add", "-A"])?;
-    git(&["commit", "-q", "-m", "start"])?;
-    write("planted.txt", &planted())?;
-    git(&["add", "-A"])?;
-    git(&["commit", "-q", "-m", "planted"])?;
-    // The kept program belongs to this repository; the control's own has no folder for it.
-    let mut env = env.clone();
-    let get = |k: &str| env.get(k).cloned();
-    if let Ok(kept) = crate::places::dev_targets(root, &get) {
-        env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
-    }
-    // To the exit code, on the path of the command: a search that finds and a command that ends well would be a green job with a secret.
-    for (tree, range) in [(true, None), (false, Some("HEAD~1..HEAD"))] {
-        // per-item: the two ways of searching.
-        let ran = report(there, tree, range, &env).map_err(|e| format!("the control: {}", e.message))?;
-        if ran.exit != Exit::Findings || ran.text.lines().count() != 1 || ran.text.contains(planted_value().as_str()) {
-            return Err(format!(
-                "the control's planted value did not fail the search once, unshown (tree: {tree}, range: {range:?}): exit {}",
-                ran.exit.code()
-            ));
-        }
-    }
-    match report(there, false, Some("no-such-branch..HEAD"), &env) {
-        Err(e) if e.exit == Exit::NotMeasured => Ok(()),
-        _ => Err("the control's missing range was not said to be unsearched".into()),
-    }
-}
-
 /// `./dev check secrets [--control] [--tree] [--range <base>..<tip>]`.
 pub fn command(root: Option<PathBuf>, tree: bool, range: Option<&str>, with_control: bool) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
@@ -369,18 +340,23 @@ fn report_with(
     drivers: Option<&str>,
 ) -> Result<Report, CliError> {
     let parts: Vec<Part<'_>> = tree.then_some(Part::Tree).into_iter().chain(range.map(Part::Commits)).collect();
-    let (mut found, mut words) = (Vec::new(), Vec::new());
+    let (mut found, mut words, mut unread) = (Vec::new(), Vec::new(), Vec::new());
     for part in parts {
         // per-item: at most the tree and one range.
-        let looked = search(root, part, env, drivers, &mut words);
-        found.extend(looked.map_err(|why| not_measured([vec![why], words.clone()].concat().join("; ")))?);
+        match search(root, part, env, drivers, &mut words) {
+            Ok(there) => found.extend(there),
+            Err(why) => unread.push(why),
+        }
+    }
+    if found.is_empty() && !unread.is_empty() {
+        return Err(not_measured([unread, words].concat().join("; ")));
     }
     let with_words = |last: String| words.iter().cloned().chain([last]).collect::<Vec<_>>().join("\n");
     let rows: Vec<Value> = found
         .iter()
         .map(|f| json!({ "file": f.file, "line": f.line, "rule": f.rule, "commit": f.commit }))
         .collect();
-    let json = json!({ "tree": tree, "range": range, "found": rows });
+    let json = json!({ "tree": tree, "range": range, "found": rows, "notMeasured": unread });
     if found.is_empty() {
         let mut what: Vec<String> = tree.then(|| "the tree".into()).into_iter().collect();
         if let Some(range) = range {
@@ -402,12 +378,15 @@ fn report_with(
                 f.file, f.line, f.rule, f.commit
             )
         })
+        // What was found is said at once, also where the other half of the search did not look.
+        .chain(unread.iter().map(|why| format!("::error::check secrets: not measured: {why}")))
         .collect();
     Ok(Report::new(json, with_words(lines.join("\n"))).with_exit(Exit::Findings))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::control::{planted, planted_value};
     use super::*;
 
     fn ran(success: bool, how: &str) -> Result<Ran, String> {
@@ -553,6 +532,31 @@ mod tests {
         }
         let looked = look(&s, "no-such-branch..HEAD");
         assert!(looked.is_err(), "{looked:?}");
+    }
+
+    /// git shows neither the commits that a clone does not have nor what a merge of more than two parents adds itself, and ends well. Asked
+    /// of git before a gitleaks is looked for, so every system runs this.
+    #[test]
+    fn a_range_that_git_does_not_show_whole_has_not_looked() {
+        let s = Sample::new();
+        let tip = s.commit("a.txt", "nothing here\n");
+        let range = format!("{}..HEAD", s.start);
+        let whole = |range: &str| look(&s, range).err().unwrap_or_default();
+        assert!(!whole(&range).contains("shallow"), "the control: {}", whole(&range));
+        let shallow = s.root().join(".git/shallow");
+        std::fs::write(&shallow, format!("{tip}\n")).unwrap();
+        assert!(whole(&range).contains("git fetch --unshallow"), "{}", whole(&range));
+        std::fs::remove_file(shallow).unwrap();
+        for side in ["one", "two", "three"] {
+            s.git(&["checkout", "-q", "-b", side, "main"]);
+            s.commit(side, "nothing here\n");
+        }
+        s.git(&["checkout", "-q", "main"]);
+        s.git(&["merge", "-q", "--no-ff", "--no-edit", "one", "two", "three"]);
+        let merge = s.git(&["rev-parse", "HEAD"]);
+        let why = whole(&range);
+        assert!(why.contains(&merge[..10]) && why.contains("two branches at a time"), "{why}");
+        assert!(!whole(&format!("{}..{tip}", s.start)).contains("two branches"), "the control");
     }
 
     /// What is typed while a conflict is resolved stands in no commit of either side.
