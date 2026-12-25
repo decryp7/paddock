@@ -196,6 +196,23 @@ fn all_the_jobs_of_a_name_have_to_be_green() {
     assert_eq!(sorted(&[red(), round(7)]).0, open(&[(1, "bundle")]));
 }
 
+/// The weekly run of `debrief.yml` tests with settings that a push does not have, under the same job names.
+#[test]
+fn only_the_schedule_settles_a_run_of_the_schedule() {
+    let by = |scheduled| {
+        move |id, of| {
+            with(id, of, |r| {
+                (r.workflow, r.place) = ("debrief.yml".into(), Place::Branch("main".into()));
+                (r.scheduled, r.role) = (scheduled, Role::Main);
+            })
+        }
+    };
+    let (weekly, push) = (by(true), by(false));
+    assert_eq!(sorted(&[weekly(1, "tests red"), push(2, "tests green")]).0, open(&[(1, "tests")]));
+    assert_eq!(sorted(&[weekly(1, "tests red"), weekly(2, "tests green")]).1, [(1, green_in(&[2]))]);
+    assert_eq!(sorted(&[push(1, "tests red"), weekly(2, "tests green")]).1, [(1, green_in(&[2]))]);
+}
+
 // Several red runs of one thing.
 
 #[test]
@@ -287,23 +304,74 @@ fn some_tests_settle_nothing_for_another_run() {
 
 #[test]
 fn a_complete_green_run_or_the_landing_settles_a_run_of_some_tests() {
-    let part = |r: &mut Run| r.part = Part::Some;
-    for change in [some_tests, trial, part] {
-        let red = || with(1, "one red", change);
-        assert_eq!(sorted(&[red(), complete(2, |_| {})]).1, [(1, Folded::Complete(2))]);
-        assert_eq!(sorted_with(&[red()], &landed(&[1])).1, [(1, Folded::Landed(HOUR + 1))]);
-        // Not a complete one, not known to be one, of another branch, only a part, another workflow.
-        let not: [fn(&mut Run); 5] = [
-            |r| r.complete = Ok(false),
-            |r| r.complete = Err("its plan is gone".into()),
-            |r| r.place = Place::Branch("feat/b".into()),
-            |r| r.part = Part::Some,
-            |r| r.workflow = "debrief.yml".into(),
-        ];
-        for change in not {
-            assert_eq!(sorted(&[red(), complete(2, change)]).0, open(&[(1, "one")]));
-        }
+    let red = || with(1, "one red", some_tests);
+    assert_eq!(sorted(&[red(), complete(2, |_| {})]).1, [(1, Folded::Complete(2))]);
+    assert_eq!(sorted_with(&[red()], &landed(&[1])).1, [(1, Folded::Landed(HOUR + 1))]);
+    // Not a complete one, not known to be one, of another branch, only a part, only since a commit, another workflow.
+    let not: [fn(&mut Run); 6] = [
+        |r| r.complete = Ok(false),
+        |r| r.complete = Err("its plan is gone".into()),
+        |r| r.place = Place::Branch("feat/b".into()),
+        |r| r.part = Part::Some,
+        |r| r.part = Part::Narrowed,
+        |r| r.workflow = "debrief.yml".into(),
+    ];
+    for change in not {
+        assert_eq!(sorted(&[red(), complete(2, change)]).0, open(&[(1, "one")]));
     }
+}
+
+/// Only what changed since a commit, as `./dev ci dispatch --trial` starts it.
+fn narrowed(r: &mut Run) {
+    (r.part, r.plain) = (Part::Narrowed, Err("it tested only what its branch changed".into()));
+}
+
+/// The landing's run leaves out the apps that it doesn't switch on, so neither the landing nor a complete green run says anything of them.
+#[test]
+fn a_red_job_of_ci_needs_the_same_job_green() {
+    let tried = |id, of| {
+        with(id, of, |r| {
+            trial(r);
+            narrowed(r);
+        })
+    };
+    let red = || tried(1, "app pitwall (windows) red, crates green");
+    let green = "app pitwall (windows) green";
+    let still = open(&[(1, "app pitwall (windows)")]);
+    assert_eq!(sorted_with(&[red()], &landed(&[1])).0, still);
+    assert_eq!(sorted_with(&[red(), complete(2, |_| {})], &landed(&[3])).0, still);
+    let part = with(1, "one red", |r| (r.part, r.plain) = (Part::Some, Err("a part".into())));
+    assert_eq!(sorted_with(&[part, complete(2, |_| {})], &landed(&[3])).0, open(&[(1, "one")]));
+    // Its branch or a later trial of it, with that job.
+    assert_eq!(sorted(&[red(), run(2, green)]).1, [(1, green_in(&[2]))]);
+    assert_eq!(sorted(&[red(), tried(2, green)]).1, [(1, green_in(&[2]))]);
+    // The trial of another branch, a trial that may have been narrowed, and runs of the branch that were or may have been.
+    let unknown = |r: &mut Run| r.plain = Err("not in its title".into());
+    let not: [&dyn Fn(&mut Run); 4] = [
+        &|r| {
+            narrowed(r);
+            r.place = Place::Trial("feat/b".into());
+        },
+        &|r| {
+            trial(r);
+            unknown(r);
+        },
+        &narrowed,
+        &unknown,
+    ];
+    for change in not {
+        assert_eq!(sorted(&[red(), with(2, green, change)]).0, still);
+    }
+    // As many of the name as there were.
+    let two = tried(1, "bundle red, bundle green");
+    assert_eq!(sorted(&[two, tried(2, "bundle green")]).0, open(&[(1, "bundle")]));
+    // The branch of a release workflow is not its trial.
+    let release = |r: &mut Run| r.workflow = "dyno-release.yml".into();
+    let installer = with(1, "bundle red", |r| {
+        trial(r);
+        release(r);
+    });
+    assert_eq!(sorted(&[installer, with(2, "bundle green", release)]).0, open(&[(1, "bundle")]));
 }
 
 /// A name can be used again: the earlier landing says nothing about the new branch.
@@ -388,7 +456,7 @@ fn what_is_not_known_leaves_it_open_with_the_reason() {
     assert_eq!(doubts(&both("crates red", "docs green", asked), &none), []);
     let later = with(2, "crates green", |r| r.complete = Err("its plan is gone".into()));
     assert_eq!(
-        doubts(&[with(1, "one red", trial), later], &unread()),
+        doubts(&[with(1, "one red", some_tests), later], &unread()),
         [
             (About::TheLanding, "the record is gone".to_string()),
             (About::Later(2), "its plan is gone".to_string())

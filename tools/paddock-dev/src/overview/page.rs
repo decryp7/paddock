@@ -194,12 +194,7 @@ impl Show<'_> {
 
     fn going(&self, going: &[Going]) -> Html {
         let rows = going.iter().map(|g| {
-            let of = if g.branch.as_str().is_empty() {
-                Html::fixed("a tag")
-            } else {
-                said(&g.branch)
-            };
-            let mut out = paragraph(self.run_name(g.id, &g.workflow, of));
+            let mut out = paragraph(self.run_name(g.id, &g.workflow, &g.place));
             let jobs = known(&g.jobs, |j| {
                 let running = j.running.iter().map(|(name, start)| {
                     let since = known(start, |s| words(self.when(*s)));
@@ -369,9 +364,8 @@ impl Show<'_> {
         }
         out.push(self.doubts(open));
         if place >= MOST_READ {
-            out.push(soft(words(format!(
-                "Its errors were not read: only those of the newest {MOST_READ} are."
-            ))));
+            let limit = "only those of the newest 20 are read";
+            out.push(soft([Html::fixed("Its errors: "), not_known(&limit.into())]));
             return out;
         }
         let missing = || not_known(&NOT_READ.into());
@@ -445,6 +439,11 @@ impl Show<'_> {
         }
         let kinds: Vec<String> = kinds.iter().map(|(kind, n)| format!("{} {kind}", number(*n))).collect();
         let lines = folded.iter().map(|(r, why)| {
+            // The inputs of a red run are not asked where the same job settles it: who reads it sees what that rests on.
+            let inputs = match (why, &r.plain) {
+                (Folded::Green(_) | Folded::Again(_), Err(_)) => "; the inputs of the red run are not recorded",
+                _ => "",
+            };
             let why = match why {
                 Folded::Green(by) => [
                     Html::fixed("its red jobs were green in "),
@@ -460,7 +459,8 @@ impl Show<'_> {
                 Folded::Again(by) => [Html::fixed("the same jobs are red in "), self.run_link(*by)].into(),
                 Folded::Measurement => Html::fixed("its branch is only for a measurement"),
             };
-            soft([self.name_of(r), words(format!(" {}: ", self.when(r.made))), why])
+            let made = words(format!(" {}: ", self.when(r.made)));
+            soft([self.name_of(r), made, why, Html::fixed(inputs)])
         });
         if folded.is_empty() {
             return paragraph(Html::fixed("Red, but not in this list: 0."));
@@ -556,8 +556,7 @@ impl Show<'_> {
             Err(why) => not_known(why),
             Ok(runs) => match runs.iter().find(|r| branch(&r.place) == Some(&b.name)) {
                 Some(r) => [self.run_link(r.id), Html::fixed(" "), self.how(r)].into(),
-                // says-none: every run of these days was read.
-                None => words(format!("none in {DAYS} days")),
+                None => self.no_run(runs),
             },
         };
         soft([
@@ -567,6 +566,22 @@ impl Show<'_> {
             Html::fixed(", last CI run: "),
             run,
         ])
+    }
+
+    /// What is said of a branch that no run names: a run without a known branch may be one of it.
+    fn no_run(&self, runs: &[Run]) -> Html {
+        let unknown = runs.iter().filter(|r| matches!(r.place, Place::NotKnown(_)));
+        let unknown = listed(unknown.map(|r| self.run_link(r.id)));
+        if unknown.is_empty() {
+            // says-none: every run of these days was read, and each names its branch.
+            return words(format!("none in {DAYS} days"));
+        }
+        [
+            not_known(&"it may be one whose branch is not known".into()),
+            Html::fixed(": "),
+            unknown,
+        ]
+        .into()
     }
 
     fn ci_time(&self, landings: &Known<Landings>) -> Html {
@@ -611,19 +626,19 @@ impl Show<'_> {
     }
 
     /// A run by its number, its workflow and what it ran on. All of it is the link, so that a thumb hits it.
-    fn run_name(&self, id: u64, workflow: &Safe, of: Html) -> Html {
-        let name = [words(format!("{id} ")), said(workflow), Html::fixed(", "), of];
-        Html::link(&self.run_address(id), Html::element("span", &[], name))
-    }
-
-    fn name_of(&self, r: &Run) -> Html {
-        let of = match &r.place {
+    fn run_name(&self, id: u64, workflow: &Safe, place: &Place) -> Html {
+        let of = match place {
             Place::Branch(b) => said(b),
             Place::Trial(b) => [Html::fixed("trial of "), said(b)].into(),
             Place::Tag(t) => [Html::fixed("tag "), said(t)].into(),
             Place::NotKnown(why) => [Html::fixed("branch "), not_known(why)].into(),
         };
-        self.run_name(r.id, &r.workflow, of)
+        let name = [words(format!("{id} ")), said(workflow), Html::fixed(", "), of];
+        Html::link(&self.run_address(id), Html::element("span", &[], name))
+    }
+
+    fn name_of(&self, r: &Run) -> Html {
+        self.run_name(r.id, &r.workflow, &r.place)
     }
 
     /// How a run ended, and that it ran only a part when it did.
@@ -631,6 +646,7 @@ impl Show<'_> {
         let mut out = state(&r.state);
         match r.part {
             Part::Full => {}
+            Part::Narrowed => out.push(Html::fixed(" only what its branch changed")),
             Part::Since(of) => out.push(words(format!(" only the failed jobs of {of}"))),
             Part::Some => out.push(Html::fixed(" only some tests")),
         }
