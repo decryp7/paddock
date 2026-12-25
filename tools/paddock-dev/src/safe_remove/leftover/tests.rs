@@ -823,6 +823,80 @@ fn a_removal_that_stops_after_any_step_is_finished_by_a_later_one() {
     }
 }
 
+/// What a test forgot to unlock keeps only itself. The message names it, a later clean meets the same, and the printed command deletes it.
+#[cfg(unix)]
+#[test]
+fn an_entry_that_cannot_be_deleted_keeps_only_itself_and_the_printed_command_deletes_it() {
+    if paddock_proc::effective_uid() == 0 {
+        paddock_testkit::not_measured!("root may delete it all", "run it as another user");
+    }
+    let run = |program: &str, args: &[&str]| {
+        let out = paddock_proc::command(program).args(args).output().unwrap();
+        assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    /// Also when an assertion fails: the test's own folder has to go.
+    struct Unlock(PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            let all = "chmod -R u+rwX \"$0\"; if [ \"$(uname)\" = Darwin ]; then chflags -R nouchg \"$0\"; chmod -RN \"$0\"; fi";
+            let done = paddock_proc::command("/bin/sh").args(["-c", all]).arg(&self.0).output();
+            assert!(done.is_ok_and(|o| o.status.success()) || std::thread::panicking());
+        }
+    }
+    let w = world("w");
+    let _unlock = Unlock(w.root.clone());
+    let t = w.at(TESTS).join(".tmpX");
+    for f in ["ro/in", "shut/in", "free/a", "free/b", "acl/g", "flag/g"] {
+        put(&t.join(f), "x");
+    }
+    std::fs::create_dir_all(t.join("empty")).unwrap();
+    w.age();
+    let mode = |f: &str, m| std::fs::set_permissions(t.join(f), std::fs::Permissions::from_mode(m)).unwrap();
+    let mut stay = vec![".tmpX/ro/in", ".tmpX/shut"];
+    if cfg!(target_os = "macos") {
+        run("/bin/chmod", &["+a", "everyone deny delete", t.join("acl/g").to_str().unwrap()]);
+        run("/usr/bin/chflags", &["uchg", t.join("flag/g").to_str().unwrap()]);
+        stay.extend([".tmpX/acl/g", ".tmpX/flag/g"]);
+    }
+    mode("ro", 0o555);
+    mode("shut", 0o000);
+    mode("empty", 0o000);
+
+    let look = Look {
+        now: crate::worktree::note::now_secs() + 8 * 86_400,
+        open: &|| Ok(Vec::new()),
+        step: &|_| {},
+    };
+    let mut got = w.remove(TESTS);
+    for round in ["now", "a week later"] {
+        let Err(Stays::Partly { why, .. }) = &got else {
+            panic!("{round}: {got:?}");
+        };
+        for f in &stay {
+            assert!(why.contains(&format!("{f} (")), "{round}: {f}: {why}");
+        }
+        assert_eq!(why.matches(" (os error").count(), 0, "{why}");
+        assert_eq!(why.matches("(os error").count(), stay.len(), "{round}: only these: {why}");
+        assert!(why.contains("a later clean cannot delete them either"), "{round}: {why}");
+        if round == "now" {
+            let [at] = &w.moved()[..] else { panic!("{:?}", w.moved()) };
+            got = remove(What::TestTmp, at, std::slice::from_ref(&w.root), &look);
+        }
+    }
+    let Err(Stays::Partly { why, .. }) = got else { unreachable!() };
+    let [at] = &w.moved()[..] else { panic!("{:?}", w.moved()) };
+    let command = why.split('`').nth(1).unwrap();
+    assert!(
+        command.ends_with(&format!("rm -rf {}", crate::ci_tool::quote(at.to_str().unwrap()))),
+        "{command}"
+    );
+    // It deletes, so it runs only where the folder is this test's own.
+    assert!(at.starts_with(&w.root), "{}", at.display());
+    let said = paddock_proc::command("/bin/sh").args(["-c", command]).output().unwrap();
+    assert!(w.moved().is_empty(), "{command}: {}", String::from_utf8_lossy(&said.stderr));
+    assert!(w.root.join("tt").exists());
+}
+
 /// While the parts are moved all of cargo's locks are held, in every profile folder: also the ones that were missing, in a folder below
 /// another system's name too. They stay, with the time the folder had.
 #[test]
