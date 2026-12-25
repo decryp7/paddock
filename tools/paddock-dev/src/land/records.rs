@@ -117,27 +117,85 @@ pub struct Landed {
     pub ended: i64,
 }
 
-/// The landings recorded in the file at `path`, the oldest first; none when there is no file yet. A line that cannot be read is left
-/// out: the file is written by several versions of this tool and cut at a size.
-pub fn landed(path: &Path) -> Result<Vec<Landed>, String> {
+/// One recorded end of a landing, whatever it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct End {
+    /// The branch.
+    pub branch: String,
+    /// Its commit: the one on main when it landed.
+    pub head: String,
+    /// `landed`, `skipped` or `stopped`.
+    pub outcome: String,
+    /// The run that proved it; a landing that did not get there has none.
+    pub run: Option<u64>,
+    /// When it ended, in seconds since the Unix epoch.
+    pub ended: i64,
+    /// The id of its `./dev land`, by which its events are found.
+    pub land_run: Option<String>,
+}
+
+/// The recorded ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ends {
+    /// The oldest first.
+    pub ends: Vec<End>,
+    /// The lines that could not be read, by number, and why; a landing is missing with each.
+    pub unread: Vec<String>,
+}
+
+/// Every end recorded in the file at `path`; none when there is no file yet.
+pub fn ended(path: &Path) -> Result<Ends, String> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ends::default()),
         Err(e) => return Err(format!("{} cannot be read: {e}", path.display())),
     };
-    Ok(String::from_utf8_lossy(&bytes)
-        .lines()
-        .filter_map(|line| {
-            let r: Value = serde_json::from_str(line).ok()?;
-            let ended: jiff::Timestamp = r["ended_at"].as_str()?.parse().ok()?;
-            (r["outcome"] == "landed").then_some(Landed {
-                branch: r["branch"].as_str()?.to_string(),
-                head: r["head"].as_str()?.to_string(),
-                run: r["run"].as_u64(),
-                ended: ended.as_second(),
-            })
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut out = Ends::default();
+    for (n, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match end_of(line) {
+            Ok(end) => out.ends.push(end),
+            Err(why) => out.unread.push(format!("line {} of {name}: {why}", n + 1)),
+        }
+    }
+    Ok(out)
+}
+
+fn end_of(line: &str) -> Result<End, String> {
+    let r: Value = serde_json::from_str(line).map_err(|e| format!("it is damaged: {e}"))?;
+    let word = |key: &str| {
+        let word = r[key].as_str().map(str::to_string);
+        word.ok_or_else(|| format!("it does not say `{key}`"))
+    };
+    let at = word("ended_at")?;
+    Ok(End {
+        branch: word("branch")?,
+        head: word("head")?,
+        outcome: word("outcome")?,
+        run: r["run"].as_u64(),
+        ended: at
+            .parse::<jiff::Timestamp>()
+            .map_err(|e| format!("its time {at:?} is none: {e}"))?
+            .as_second(),
+        land_run: r["land_run"].as_str().map(str::to_string),
+    })
+}
+
+/// The landings recorded in the file at `path`, the oldest first; none when there is no file yet. A line that cannot be read is left
+/// out: the file is written by several versions of this tool and cut at a size. [`ended`] names such a line.
+pub fn landed(path: &Path) -> Result<Vec<Landed>, String> {
+    let landed = |e: End| {
+        (e.outcome == "landed").then_some(Landed {
+            branch: e.branch,
+            head: e.head,
+            run: e.run,
+            ended: e.ended,
         })
-        .collect())
+    };
+    Ok(ended(path)?.ends.into_iter().filter_map(landed).collect())
 }
 
 #[cfg(test)]
@@ -250,6 +308,46 @@ mod tests {
         };
         assert_eq!(landed(&path), Ok(vec![want]));
         assert!(landed(dir.path()).is_err(), "a folder is no file: said, never \"no landings\"");
+    }
+
+    #[test]
+    fn every_end_is_read_back_and_a_damaged_line_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("land-records.jsonl");
+        assert_eq!(ended(&path), Ok(Ends::default()), "no file yet");
+        let whole = json!({"branch": "fix/y", "outcome": "stopped", "head": "h", "run": null, "ended_at": "2026-12-22T00:00:00Z", "land_run": "land-1"});
+        append(&path, &whole).unwrap();
+        append(&path, &json!({"branch": "fix/z", "outcome": "landed"})).unwrap();
+        let mut text = std::fs::read(&path).unwrap();
+        text.extend(b"\n{\"branch\": \"fix/cu\n");
+        std::fs::write(&path, &text).unwrap();
+        append(
+            &path,
+            &json!({"branch": "fix/x", "outcome": "landed", "head": "abc", "run": 42, "ended_at": "2026-12-22T00:00:01Z"}),
+        )
+        .unwrap();
+        let read = ended(&path).unwrap();
+        let of = |branch: &str, head: &str, outcome: &str, run, land_run: Option<&str>, ended| End {
+            branch: branch.into(),
+            head: head.into(),
+            outcome: outcome.into(),
+            run,
+            ended,
+            land_run: land_run.map(str::to_string),
+        };
+        let want = [
+            of("fix/y", "h", "stopped", None, Some("land-1"), 1_797_897_600),
+            of("fix/x", "abc", "landed", Some(42), None, 1_797_897_601),
+        ];
+        assert_eq!(read.ends, want);
+        assert_eq!(read.unread.len(), 2, "an empty line is none: {:?}", read.unread);
+        assert!(
+            read.unread[0].starts_with("line 2 of land-records.jsonl: ") && read.unread[0].contains("ended_at"),
+            "{:?}",
+            read.unread
+        );
+        assert!(read.unread[1].starts_with("line 4 of land-records.jsonl: "), "{:?}", read.unread);
+        assert!(ended(dir.path()).is_err());
     }
 
     #[test]
