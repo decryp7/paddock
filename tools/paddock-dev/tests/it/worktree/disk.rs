@@ -171,9 +171,9 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
     let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let targets = outside.path().join("dev-targets");
     let build = targets.join("old-build");
-    std::fs::create_dir_all(build.join("debug/deps")).unwrap();
+    std::fs::create_dir_all(build.join("debug")).unwrap();
     std::fs::write(build.join("CACHEDIR.TAG"), "Signature").unwrap();
-    std::fs::write(build.join("debug/deps/lib.rlib"), "x").unwrap();
+    std::fs::write(build.join("debug/data"), "x").unwrap();
     let mut record = paddock_dev::disk::record::Record::new(paddock_dev::disk::record::Kind::Build, "implementer:t");
     record.last_used = 1;
     paddock_dev::disk::record::write(&build, &record).unwrap();
@@ -193,7 +193,7 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
         cmd.env("PADDOCK_DEV_TARGETS", &targets)
             .env("PADDOCK_DF", outside.path().join("df"));
         let r = super::run_of(cmd.output().unwrap());
-        assert!(build.join("debug/deps/lib.rlib").exists(), "{args:?}: {} {}", r.json, r.err);
+        assert!(build.join("debug/data").exists(), "{args:?}: {} {}", r.json, r.err);
         assert!(!index.exists() && !targets.join("tt").exists(), "{args:?}: {} {}", r.json, r.err);
         assert!(
             format!("{} {}", r.json, r.err).contains("is outside the temp folder, and this is a test run"),
