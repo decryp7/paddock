@@ -139,11 +139,15 @@ fn a_trial_with_bad_arguments_is_refused_before_anything_is_cloned_or_pushed() {
         assert!(err.contains(word), "{extra:?}: {err}");
     }
     let mut cmd = crate::dev_bin::command();
-    cmd.args(["ci", "dispatch", "ci.yml", "--trial", "bad branch;x", "--max", "30m"])
+    // A folder of its own as the root: with another order of the checks it would go on in this checkout.
+    cmd.args(["ci", "dispatch", "ci.yml", "--trial", "bad branch;x", "--max", "30m", "--root"])
+        .arg(scratch.path())
         .env("GITEA_TOKEN", "not-a-real-token")
-        .env("PADDOCK_TRIAL_DIR", scratch.path());
+        .env("PADDOCK_TRIAL_DIR", scratch.path())
+        .current_dir(scratch.path());
     let out = cmd.output().unwrap();
-    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(2) && err.contains("is not a branch name"), "{err}");
     assert_eq!(
         std::fs::read_dir(scratch.path()).unwrap().count(),
         0,

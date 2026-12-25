@@ -114,7 +114,8 @@ pub fn command(mut c: DiskCommand, reader: bool) -> Result<Report, CliError> {
     let told = reader && a_person_reads(&env);
     match &mut c {
         DiskCommand::Clean(clean::CleanArgs { common, .. }) | DiskCommand::Aside(aside::AsideArgs { common, .. }) => {
-            // Told where to look, it looks nowhere else.
+            // Told where to look (`--root`, not PADDOCK_DISK_ROOTS), it leaves out the repository it is started in. The temp folder and
+            // the repositories of the records it finds are looked at all the same.
             common.started_in = common.roots.is_empty().then(|| std::env::current_dir().ok()).flatten();
             common.told = told;
         }
@@ -135,7 +136,8 @@ pub fn command(mut c: DiskCommand, reader: bool) -> Result<Report, CliError> {
     }
 }
 
-/// Whether a person reads the terminal: no CI job and no agent.
+/// Whether a person reads the terminal: no CI job and no agent. An agent is known by `PADDOCK_AGENT_ID` alone, so one that runs without
+/// it in a terminal of its own counts as a person; what its commands print goes through a pipe, and that is what keeps it out.
 fn a_person_reads(env: &dyn Fn(&str) -> Option<String>) -> bool {
     !self_clean::in_ci(env) && env(PADDOCK_AGENT_ID.name).is_none_or(|id| id.is_empty())
 }
