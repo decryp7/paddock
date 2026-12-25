@@ -379,17 +379,24 @@ fn start_prune(_: &Setup, _: &Path) -> Result<u32, String> {
 pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
+    let test_run = crate::ci_server::under_test(&|k: &str| env.get(k).cloned());
+    let (o, said) = on_heavy_step_as(root, env, test_run)?;
+    for l in said {
+        eprintln!("{l}");
+    }
+    Some(o)
+}
+
+/// [`on_heavy_step`] with "is this a test run" given; the lines it says.
+fn on_heavy_step_as(root: &Path, env: &HashMap<String, String>, test_run: bool) -> Option<(Outcome, Vec<String>)> {
     let get = |k: &str| env.get(k).cloned();
-    let test_run = crate::ci_server::under_test(&get);
     if crate::disk::self_clean::skip_reason(&get, test_run).is_some() {
         return None;
     }
     let s = setup(env.clone(), root, None);
     // Sizes nothing: the detached prune does the measuring, and this step goes on at once.
     let o = check_here(&s, false, false, None);
-    for l in lines(&o, false) {
-        eprintln!("{l}");
-    }
+    let mut said = lines(&o, false);
     let emergency = o
         .findings
         .iter()
@@ -403,19 +410,23 @@ pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outco
         let index = s.dev_targets.as_ref().map(|dt| schedule::index_of(dt));
         let skip = index.as_ref().and_then(|i| schedule::due(now, i).err());
         if let Some(why) = skip {
-            eprintln!("health: the disk is at the emergency level; no new prune is started ({why}).");
+            said.push(format!(
+                "health: the disk is at the emergency level; no new prune is started ({why})."
+            ));
         } else if !dir.is_some_and(|d| crate::disk::self_clean::lock_is_free(&d)) {
-            eprintln!("health: the disk is at the emergency level; a prune or clean is already running.");
+            said.push("health: the disk is at the emergency level; a prune or clean is already running.".into());
         } else if let Err(not) = crate::disk::self_clean::landed(root) {
-            eprintln!("::warning::health: the disk is at the emergency level; the prune is not started: {not}.");
+            said.push(format!(
+                "::warning::health: the disk is at the emergency level; the prune is not started: {not}."
+            ));
         } else {
-            match start_prune(&s, root) {
-                Ok(pid) => eprintln!(
+            said.push(match start_prune(&s, root) {
+                Ok(pid) => format!(
                     "health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10)."
                 ),
-                Err(e) => eprintln!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
-            }
+                Err(e) => format!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
+            });
         }
     }
-    Some(o)
+    Some((o, said))
 }

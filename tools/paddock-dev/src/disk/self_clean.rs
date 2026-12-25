@@ -246,8 +246,10 @@ pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
 }
 
 /// The real thing, once per process: called by every heavy step's resolver, and `None` when it was asked before. The cost on a
-/// command that starts nothing is the environment test, one `git config` (the dev-targets folder), one read-only index query and,
-/// only when the week did not decide, one `df` (measured: docs/benchmarks.md).
+/// command that starts nothing is the environment test, one `git config` (the dev-targets folder), one read-only index query, one `df`
+/// when the week did not decide, one list of git's worktrees and the notes of what is set aside; once a day one write to the index, and
+/// while a clean is due in a checkout with another tool than main's the hash of main's sources. docs/benchmarks.md measured the first
+/// form (29 November 2026): without the list, the notes, the write and the hash.
 pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
@@ -797,6 +799,26 @@ mod tests {
         let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
         assert!(matches!(on_heavy_step(d.path(), &env), Some(Outcome::Skipped(_))));
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "nothing was created");
+    }
+
+    /// The real wiring asks whose tool this is: in a folder without `origin/main` that is not known, so a clean that is due does not start.
+    #[cfg(unix)]
+    #[test]
+    fn a_heavy_step_starts_no_due_clean_when_the_tool_is_not_shown_to_be_mains() {
+        let d = tempfile::tempdir().unwrap();
+        let index = d.path().join(crate::disk::config::INDEX_FILE);
+        let now = crate::worktree::note::now_secs();
+        Index::open(&index).unwrap().set_meta(KEY_DONE, now - 8 * DAY).unwrap();
+        let env = std::collections::HashMap::from([
+            ("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string()),
+            (PADDOCK_DF.name.to_string(), d.path().join("no-df").display().to_string()),
+        ]);
+        let got = on_heavy_step_as(d.path(), &env, false);
+        let Outcome::NotLanded(why, Why::Weekly(Some(8))) = &got else {
+            panic!("{got:?}")
+        };
+        assert!(why.contains("only main's tool starts it"), "{why}");
+        assert!(!d.path().join(LOG_FILE).exists(), "nothing was started");
     }
 
     /// Review P2-6: a checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts
