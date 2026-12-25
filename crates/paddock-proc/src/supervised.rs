@@ -950,7 +950,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_end_that_the_system_does_not_tell_is_named_in_the_log() {
-        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Leave), None).unwrap();
+        let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Complain), None).unwrap();
         paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         let pid = i32::try_from(s.pid).unwrap();
         // SAFETY: the pid of this test's own child, which has ended and is not collected; no status is asked for.
