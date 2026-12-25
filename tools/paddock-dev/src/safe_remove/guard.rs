@@ -186,6 +186,7 @@ fn remove_below(root: &Path, target: &Path) -> Result<bool, RemoveError> {
         }
         Err(e) => return Err(RemoveError::Refused(format!("{e}; it is not removed"))),
     }
+    super::only_a_tests_own(target).map_err(RemoveError::Refused)?;
     // Every folder between the root and the target, as the target spells it: none may be a link.
     let mut at = target.parent();
     let mut middle = Vec::new();
@@ -220,7 +221,7 @@ fn remove_below(root: &Path, target: &Path) -> Result<bool, RemoveError> {
         remove_link(target)
     } else if meta.is_dir() {
         // A Windows junction is a directory to `symlink_metadata`: remove_dir_all removes the junction, not its target.
-        std::fs::remove_dir_all(target)
+        super::delete_folder(target)
     } else {
         std::fs::remove_file(target)
     };

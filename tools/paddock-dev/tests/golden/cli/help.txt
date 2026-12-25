@@ -2541,7 +2541,7 @@ Commands:
   check   Free space at job start or before a heavy build: one warning under 200 GiB (with the ten largest folders), one error and exit 1 under 50 GiB. Thresholds: --warn-gib / --refuse-gib or PADDOCK_DISK_WARN_GIB / PADDOCK_DISK_REFUSE_GIB
   report  Every tracked folder per disk with size, owner, branch, last use and state, the reclaimable totals and what grew most in the last 7 days. Reads the usage index (rebuilt from the owner records when it is missing or corrupt)
   scan    Refresh the usage index: the folders, their states and their sizes (parallel, bounded, a time limit per folder)
-  clean   Remove folders that are merged or stale-pushed and not live. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
+  clean   Remove build output (our build folders, and target and node_modules inside worktrees) and old test leftovers with nothing written for 7 days and nobody using them. A dry run unless --apply; starts by itself once a day. It never removes a worktree, a branch or a source: it lists old worktrees, and `./dev worktree drop` removes one. A repository in a test leftover keeps it when it has a server, a path or a worktree outside; files without a repository and a repository without a remote go with it
   adopt   Write owner records for the existing worktrees and the build folders named after them
   record  Write (or, when there is one, touch) the owner record of a folder a tool made, for example a CARGO_TARGET_DIR
   temp    The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply
@@ -2601,7 +2601,7 @@ Options:
   -h, --help                     Print help
 
 === disk clean
-Remove folders that are merged or stale-pushed and not live. A dry run unless --apply; never touches unsaved or orphan folders, CI slots, runners, sccache, VMs or Docker
+Remove build output (our build folders, and target and node_modules inside worktrees) and old test leftovers with nothing written for 7 days and nobody using them. A dry run unless --apply; starts by itself once a day. It never removes a worktree, a branch or a source: it lists old worktrees, and `./dev worktree drop` removes one. A repository in a test leftover keeps it when it has a server, a path or a worktree outside; files without a repository and a repository without a remote go with it
 
 Usage: dev disk clean [OPTIONS]
 
@@ -2613,7 +2613,7 @@ Options:
       --refuse-gib <REFUSE_GIB>  Refuse below this many GiB free (default PADDOCK_DISK_REFUSE_GIB, else 50)
       --live-hours <LIVE_HOURS>  A folder used in the last N hours is live (default PADDOCK_DISK_LIVE_HOURS, else 48)
       --jobs <JOBS>              Threads for sizes and git questions (default PADDOCK_DISK_JOBS, else Auto: up to 4, an SSD's worth)
-      --apply                    Remove what is reclaimable. Without it nothing is removed
+      --apply                    Remove what may go. Without it nothing is removed
       --dry-run                  Say what would be removed and remove nothing (the default)
   -h, --help                     Print help
 

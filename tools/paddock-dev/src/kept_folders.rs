@@ -18,7 +18,6 @@
 //! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
 //! through the project's own lexer).
 
-pub mod gen_check;
 pub mod lanes;
 
 use crate::disk::measure::folder_size;
@@ -27,6 +26,9 @@ use crate::worktree::git::key;
 use paddock_ci_config::settings::PADDOCK_JOB_TEMP;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// The container under the dev-targets folder that holds each worktree's build folders of the generators.
+pub const GEN_CHECK_CONTAINER: &str = "gen-check";
 
 /// How long the size of a folder is measured for the report of an eviction.
 const MEASURE_LIMIT: Duration = Duration::from_secs(120);
@@ -97,8 +99,8 @@ fn in_ci(env: &dyn Fn(&str) -> Option<String>) -> bool {
     set(PADDOCK_JOB_TEMP.name) || set("GITEA_ACTIONS") || set("CI")
 }
 
-/// The folder a test run started by `./dev run` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI (it keeps
-/// its own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
+/// The folder a test run started by `./dev run` or the push gates gets as `TMPDIR`, for `worktree`: `Ok(None)` in CI and for a worktree
+/// that is itself inside such a folder (both keep their own), else the worktree's folder under the dev-targets folder, made with its owner record so `./dev worktree drop` removes it
 /// with the worktree (docs/kept-folders.toml entry `test-tmp`; research note fseventsd-growth-2026-11-30, WP-1: fixtures in the
 /// per-user temp folder were about a fifth of fseventsd's events, on the volume Time Machine backs up).
 pub fn test_tmp(worktree: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, String> {
@@ -111,6 +113,12 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
         return Ok(None);
     }
     let targets = crate::places::dev_targets(worktree, env).map_err(|e| format!("no dev-targets folder for the test temp folder: {e}"))?;
+    // A worktree that a test made below such a folder is that test's: it keeps the folder it was given. 1,275 of the 1,286 folders in `tt`
+    // were made by such worktrees (23 December 2026).
+    let real = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
+    if real(worktree).starts_with(real(&targets.join(TEST_TMP_CONTAINER))) {
+        return Ok(None);
+    }
     let dir = test_tmp_folder(&targets, worktree);
     if dir.as_os_str().len() > max_len {
         return Err(format!(

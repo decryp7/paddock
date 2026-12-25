@@ -37,7 +37,7 @@ key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
-eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force"
+eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` never removes one, it lists those that are 7 days old; never --force"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
@@ -48,8 +48,8 @@ shared_by = "one worktree (its `./dev gen check` and generator checks)"
 key = "the worktree: its folder name and a hash of its resolved path (kept_folders::worktree_key), so a tree of another age never meets this tree's build.rs outputs (cargo's mtime check, train ai)"
 lock = "cargo's own build lock for one build; one worktree runs its generators one at a time"
 owner = "dev:gen-check (owner record kind build, link = the worktree)"
-cap = "200 GiB for the whole container (kept_folders::gen_check::CAP_BYTES; user decision 380, 2026-12-11: 654 GiB in 59 folders, median 5.5 GiB, largest 51 GiB; docs/benchmarks.md, \"gen-check cap\")"
-eviction = "./dev worktree drop and clean remove it through the owner record; ./dev disk clean finds it once the worktree is gone (container gen-check) and, above the cap, removes the least recently used folder (the record's last_used) first, never one whose worktree is locked by a live owner or has a process inside (gen_check::enforce)"
+cap = "none per folder; it goes 7 days after the last build (roadmap 1116), and ./dev health prunes the oldest build output at 85% (decision 805)"
+eviction = "./dev worktree drop and clean remove it through the owner record; a push removes the one of its own throw-away worktree when it ends, and those of runs that crashed (pre_push/mod.rs, remove_tree); ./dev disk clean removes it after 7 days without a write, never while its worktree is locked, claimed or in use (safe_remove/leftover.rs)"
 per_worktree = true
 sites = ["tools/paddock-dev/src/generators/run.rs"]
 
@@ -61,7 +61,7 @@ key = "the worktree (kept_folders::worktree_key: its folder name and a hash of i
 lock = "cargo's own build lock for one build; one agent builds in its worktree"
 owner = "./dev worktree build-dir, or ./dev run for a folder named by hand that has no record yet (owner record kind build, link = the worktree)"
 cap = "none per folder; ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
-eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone"
+eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean removes it after 7 days without a write (safe_remove/leftover.rs)"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
 
@@ -73,7 +73,7 @@ key = "the lane and the workspace; never shared by the lanes, because cargo judg
 lock = "the lane's lock (`<git common dir>/paddock/ready-check/lane-<k>.lock`, paddock_proc::InstanceLock), held by the run for the lane's whole use: the reset, the merge, every row's build and use, and the cap; cargo's own lock beneath it"
 owner = "./dev merge ready-check (merge_check/ready_check/scratch.rs)"
 cap = "20 GiB per workspace (scratch::CAP_BYTES, the push gates' kept-folder cap; measured 2026-12-12: crates 9.3 to 20 GiB, tools/paddock-dev 11 to 15 GiB, apps/dyno 7.3 GiB; docs/benchmarks.md, \"ready-check lane build folders\"), applied by Lane::cap_builds when the lane is done, still under its lock: the incremental caches first, then the folder"
-eviction = "`./dev worktree drop` removes the lane with all of them (the in-tree ones inside it, the others through their owner records); the gen-check cap (gen_check::enforce) takes a lane as one unit, its gen-check folder, its in-tree build folders and its other recorded folders together, only under the lane's lock, never while a run holds it; worktree::expiry::held_reason counts a held lane as held for every eviction"
+eviction = "`./dev worktree drop` removes the lane with all of them (the in-tree ones inside it, the others through their owner records); `./dev disk clean` removes each after 7 days without a write, only under the lane's lock, never while a run holds it (safe_remove/leftover.rs)"
 per_worktree = false
 sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
@@ -85,7 +85,7 @@ key = "the slot; never shared by the slots, for the reason of ready-check-lane-b
 lock = "the slot's lock (`<git common dir>/paddock/land/slot-<k>.lock`, paddock_proc::InstanceLock), held by the landing for the whole use, the switch, the merge, every row, the push and the cap; the kernel drops it with the process, so a killed landing frees it"
 owner = "./dev land (land/slot.rs); the record `slot-<k>.record` beside the lock says what a landing did there, and the owner record of each folder links it to the slot's worktree"
 cap = "20 GiB per build folder of a slot (each gen-check workspace folder and each `worktree build-dir` folder is cut to it on its own, not their sum; slot::BUILD_CAP_BYTES, applied by Slot::finish, or its drop, when a landing ends, green or red, and printed line by line; measured 2026-12-20: one landing's gen-check folder 22.6 GiB and 13.2 GiB, its build folder 2 to 3 GiB, its checkout 12.4 GiB; the disk is at 71%)"
-eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, scratch::cap_builds_of); the gen-check cap (gen_check::enforce) takes a slot as one unit and never one a landing holds; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
+eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, scratch::cap_builds_of); `./dev disk clean` removes each after 7 days without a write, only under the slot's lock; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
 per_worktree = false
 sites = []
 
@@ -103,13 +103,13 @@ sites = ["tools/paddock-dev/src/prerequisites/mod.rs"]
 
 [[entry]]
 id = "test-tmp"
-path = "<dev-targets>/tt/<8 hex digits of the worktree key>"
+path = "<dev-targets>/tt/<8 hex digits of the worktree key>; <dev-targets>/tt/removing-<pid>-<time>, where ./dev disk clean and the prune at 85% move what they delete"
 shared_by = "one worktree: the test and build runs it starts through `./dev run` and the push gates (a throw-away push worktree uses the invoking worktree's folder)"
 key = "the worktree: the 8 hex digits of kept_folders::worktree_key (a hash of its resolved path), short on purpose (a socket path in $TMPDIR is capped at 104 bytes on macOS; a folder over kept_folders::TEST_TMP_MAX_LEN is refused); the owner record's link names the worktree"
 lock = "none needed: tests make their own uniquely named temp folders inside it (tempfile), and one worktree's runs share only what they themselves create"
 owner = "dev:test-tmp (owner record kind build, link = the worktree)"
 cap = "none per folder: tests remove their own temp folders; a leftover is bounded by the worktree's life and the disk thresholds of ./dev disk check (warns under 200 GiB free, refuses a heavy step under 50 GiB)"
-eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone (container tt)"
+eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean removes it after 7 days without a write, unless a repository in it leads outside (a server, a path, a worktree) or cannot be read (safe_remove/leftover.rs)"
 per_worktree = true
 sites = ["tools/paddock-dev/src/kept_folders.rs"]
 
@@ -293,13 +293,13 @@ sites = []
 
 [[entry]]
 id = "disk-clean-schedule"
-path = "<dev-targets>/disk-clean-lock/ (the one lock), <dev-targets>/disk-clean-last.log (the last scheduled clean's log), and the `meta` table of <dev-targets>/.paddock-disk.sqlite (last_clean_done, last_clean_started)"
+path = "<dev-targets>/disk-clean-lock/ (the one lock), <dev-targets>/disk-clean-last.log (the last scheduled clean's log), and the `meta` table of <dev-targets>/.paddock-disk.sqlite (last_clean_done, scheduled_clean_started; last_clean_started is held ahead of the clock so that a checkout from before December 2026 does not start its own clean)"
 shared_by = "every `./dev` process on the machine (each may start the clean; one holds the lock)"
 key = "none needed: one clean per machine; the folder is derived from the worktree configuration (`git config paddock.worktreeRoot`), never named (ER-62)"
 lock = "a pid-and-start-time lock file (wait_lock) taken by the clean itself for its whole run; a second clean exits at once; a lock of a dead process is taken over"
 owner = "./dev disk clean --scheduled (disk/self_clean.rs)"
 cap = "the log is one file, overwritten by the next clean; the lock is one small file; the stamps are two rows"
-eviction = "the log is overwritten, the lock file is removed when the clean ends; the stamps are rows of the index, which `disk scan` rebuilds when it is damaged (a missing stamp reads as never cleaned, so a clean is then due)"
+eviction = "the log is overwritten, the lock file is removed when the clean ends; the stamps are rows of the index, which `disk scan` rebuilds when it is damaged (a missing stamp reads as never cleaned, so a clean is then due; one is due a day after the last)"
 sites = ["tools/paddock-dev/src/disk/self_clean.rs"]
 
 [[entry]]
@@ -318,10 +318,10 @@ id = "orphan-build-outputs"
 path = "<dev-targets>/<folder with no owner record> (cargo or node build outputs of a worktree or job that is gone)"
 shared_by = "nobody known: no owner record says whose it is"
 key = "none (that is why it is an orphan)"
-lock = "none: removed only after a fresh read of the processes' open files (lsof, /proc) finds nothing of it open, and `safe_remove`'s proof (no git work, no process inside) passes right before"
-owner = "./dev disk clean (user decision 168, 2026-11-29), started by the machine itself: the first heavy `./dev` step of a process starts it detached when the last clean is 7+ days old or the dev disk is above 70% (disk/self_clean.rs; user decision 2026-11-29, ER-62: no CI job and no machine path in CI)"
-cap = "the disk stays under 70% used (ER-24); `disk clean --apply` says so and names the next step when it does not"
-eviction = "an unrecorded direct child of a root with cargo or node markers (.rustc_info.json, CACHEDIR.TAG, node_modules), nothing written in it for 7 days and not open in any process; never git repositories or worktrees, CI slots, runners, sccache, VMs, Docker or the caches in this register (disk/orphan.rs PROTECTED); not measured (lsof unreadable) keeps it"
+lock = "cargo's own lock files in it, held from the first question until everything is moved to tt; the processes' open files (lsof, /proc) are read right before the move and again before the delete"
+owner = "./dev disk clean, started by the first heavy `./dev` step of the day (disk/self_clean.rs; roadmap 1116 and 1734; no CI job and no machine path in CI, ER-62)"
+cap = "none: it goes 7 days after the last write, however full the disk is"
+eviction = "an unrecorded direct child of a root that holds nothing but cargo's output and has cargo's mark (safe_remove/made_again.rs), with nothing written in it for 7 days, not open in any process and no repository in it; never CI slots, runners, sccache, VMs, Docker or the caches in this register (PROTECTED in safe_remove/leftover.rs); what cannot be read keeps it"
 sites = []
 
 [[entry]]

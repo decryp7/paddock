@@ -399,8 +399,14 @@ pub fn claim(repo: &Repo, root: &Path, branch: &str, target: &str, run: &str, en
         };
         let (lock, path, made) = match taken {
             Taken::Held => {
-                let by = read_record(&record_path).map_or_else(String::new, |r| format!(" (landing {})", r.branch));
-                why.push(format!("{name} is held by another landing{by}"));
+                why.push(match read_record(&record_path) {
+                    Some(r) if r.state == State::Ended => format!(
+                        "{name} is held, though its last landing ({}) has ended: the disk clean looks at a build folder of it, or a landing just begins",
+                        r.branch
+                    ),
+                    Some(r) => format!("{name} is held by another landing (landing {})", r.branch),
+                    None => format!("{name} is held by another landing"),
+                });
                 continue;
             }
             Taken::Foreign(w) => {

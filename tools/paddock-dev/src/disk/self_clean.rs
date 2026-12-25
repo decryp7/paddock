@@ -1,39 +1,41 @@
-//! The self-scheduled weekly `disk clean` (user decision, 2026-11-29: the clean must not depend on a machine path in CI, ER-62).
+//! The daily `disk clean`, started by the machine's own work: no CI job and no path in a setting (ER-62).
 //!
 //! The first heavy `./dev` step of a process ([`on_heavy_step`], called from the one resolver every heavy step goes through,
-//! [`crate::run_step::run`]) reads two numbers from the disk tool's own index (`last_clean_done` and
-//! `last_clean_started`, table `meta`) and, when a clean is due, starts `./dev disk clean --apply --scheduled` DETACHED, at nice 10
-//! (bulk work, rule 52), and goes on: it never waits for the clean and never fails the command. Due means: no clean ever finished or
-//! the last one is 7+ days old, or the dev disk is above 70% used (ER-24). A clean that started within the last 6 hours is not started
-//! again whatever its outcome (a clean that cannot get the disk under 70% would otherwise start with every command). One lock
-//! ([`crate::wait_lock`]) keeps one clean per machine: the child takes it, a second child exits at once. Every place comes from the
-//! worktree configuration ([`crate::places::dev_targets`]), never a named path (ER-62). It never runs in CI or under a test run.
+//! [`crate::run_step::run`]) reads two times from the disk tool's own index (table `meta`) and, when the last clean
+//! finished a day ago or more, starts `./dev disk clean --apply --scheduled` DETACHED, at nice 10 (bulk work, rule 52), and goes on: it
+//! never waits for the clean and never fails the command. How full the disk is does not matter. A clean that started within the last 6
+//! hours is not started again whatever its outcome. One lock ([`crate::wait_lock`]) keeps one clean per machine. Every place comes from
+//! the worktree configuration ([`crate::places::dev_targets`]), never a named path (ER-62). It never runs in CI or under a test run.
+//!
+//! It takes folders of every worktree of the machine, so only landed code starts it ([`landed`], ER-51): the tool of a branch says that
+//! a clean is due and leaves it to main's.
 
-use super::check::TARGET_USED_PERCENT;
 use super::config::{CommonArgs, Settings};
 use super::index::Index;
-use paddock_ci_config::settings::PADDOCK_DF;
 use std::path::{Path, PathBuf};
 
-/// A clean is due when the last finished one is this old: seven days.
-pub const DUE_AFTER_SECS: u64 = 7 * 86_400;
+/// A clean is due when the last finished one is this old: a day.
+pub const DUE_AFTER_SECS: u64 = 86_400;
 /// A clean that started this recently is not started again, whatever its outcome: six hours.
 pub const RETRY_AFTER_SECS: u64 = 6 * 3_600;
 /// The `meta` key of the time the last clean finished (written by every `disk clean --apply`).
 pub const KEY_DONE: &str = "last_clean_done";
 /// The `meta` key of the time the last scheduled clean started.
-pub const KEY_STARTED: &str = "last_clean_started";
+pub const KEY_STARTED: &str = "scheduled_clean_started";
+/// The name [`KEY_STARTED`] had until December 2026. A checkout from then still starts its own clean, which removes worktrees, but not
+/// within six hours of this time, and a time ahead of the clock is within them.
+const KEY_OLD_CHECKOUTS: &str = "last_clean_started";
+/// How far ahead of the clock a heavy step puts that time, so that no old checkout cleans for as long after the last heavy step.
+const OLD_HOLD_SECS: u64 = 30 * 86_400;
 
-/// Why a clean is due.
+/// A stamp this far ahead of now is no fault of the clock worth a clean.
+pub const AHEAD_SECS: u64 = 3_600;
+
+/// Why a clean is due: none finished yet (`None`), or the last one finished this many whole hours ago.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Why {
-    /// None finished yet (`None`) or the last one finished this many whole days ago.
-    Weekly(Option<u64>),
-    /// The dev disk is this many percent used.
-    DiskFull(u8),
-}
+pub struct Why(pub Option<u64>);
 
-/// What the stamps and the disk say.
+/// What the stamps say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Nothing to do.
@@ -53,29 +55,29 @@ pub struct Stamps {
     pub started: Option<u64>,
 }
 
-/// The verdict. `used_percent` is asked only when the weekly rule did not already decide (it runs `df`); a disk whose fullness is not
-/// measured never makes a clean due (ER-33: not measured, not guessed).
-pub fn decide(now: u64, stamps: &Stamps, used_percent: &dyn Fn() -> Result<u8, String>) -> Verdict {
+/// The verdict. A stamp more than an hour ahead counts as none: the clock was wrong when it was written, and nothing would start until
+/// that day.
+pub fn decide(now: u64, stamps: &Stamps) -> Verdict {
+    let of = |t: Option<u64>| t.filter(|t| *t <= now + AHEAD_SECS);
+    let stamps = Stamps {
+        done: of(stamps.done),
+        started: of(stamps.started),
+    };
     if stamps.started.is_some_and(|t| now.saturating_sub(t) < RETRY_AFTER_SECS) {
         return Verdict::RecentAttempt;
     }
-    match stamps.done {
-        None => return Verdict::Due(Why::Weekly(None)),
-        Some(t) if now.saturating_sub(t) >= DUE_AFTER_SECS => return Verdict::Due(Why::Weekly(Some(now.saturating_sub(t) / 86_400))),
-        Some(_) => {}
-    }
-    match used_percent() {
-        Ok(p) if p > TARGET_USED_PERCENT => Verdict::Due(Why::DiskFull(p)),
-        _ => Verdict::NotDue,
+    match stamps.done.map(|t| now.saturating_sub(t)) {
+        None => Verdict::Due(Why(None)),
+        Some(ago) if ago >= DUE_AFTER_SECS => Verdict::Due(Why(Some(ago / 3_600))),
+        Some(_) => Verdict::NotDue,
     }
 }
 
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Why::Weekly(None) => f.write_str("no clean has finished yet"),
-            Why::Weekly(Some(d)) => write!(f, "the last clean finished {d} days ago"),
-            Why::DiskFull(p) => write!(f, "the disk is {p}% used, above the {TARGET_USED_PERCENT}% target (ER-24)"),
+            Why(None) => f.write_str("no clean has finished yet"),
+            Why(Some(h)) => write!(f, "the last clean finished {h} hours ago"),
         }
     }
 }
@@ -100,14 +102,40 @@ pub fn skip_reason(env: &dyn Fn(&str) -> Option<String>, test_run: bool) -> Opti
     None
 }
 
-/// What [`trigger`] reaches through: the clock, the stamps, the disk, the lock and the start (each a seam a test replaces).
+/// Whether the running tool is main's, so that it may start something that takes other people's folders. `Err` is the sentence for the
+/// person: why not, and who does it.
+pub fn landed(root: &Path) -> Result<(), String> {
+    crate::hook::install::is_from(root, "origin/main").map_err(|why| {
+        format!(
+            "only main's tool starts it, and this is not shown to be main's: {} It starts with the next heavy step of a checkout that has \
+             main's tool, for example `./dev land`",
+            why.trim()
+        )
+    })
+}
+
+/// Keeps a checkout from before the daily clean from starting its own ([`KEY_OLD_CHECKOUTS`]). Written at most once a day, and only by
+/// main's tool (`landed`): a branch changes nothing that others use.
+fn hold_old_checkouts(index: &Path, now: u64, landed: &dyn Fn() -> Result<(), String>) {
+    let held = Index::open_read_only(index)
+        .ok()
+        .and_then(|i| i.meta(KEY_OLD_CHECKOUTS).ok().flatten());
+    if held.is_some_and(|t| t >= now + OLD_HOLD_SECS - 86_400) || landed().is_err() {
+        return;
+    }
+    if let Err(why) = Index::open(index).and_then(|i| i.set_meta(KEY_OLD_CHECKOUTS, now + OLD_HOLD_SECS)) {
+        eprintln!("::warning::disk clean (scheduled): an older checkout may still start its own clean: {why}.");
+    }
+}
+
+/// What [`trigger`] reaches through: the clock, the stamps, whose tool this is, the lock and the start (each a seam a test replaces).
 pub struct Deps<'a> {
     /// Seconds since the epoch.
     pub now: u64,
     /// The stamps of the index (`Err`: it exists and cannot be read).
     pub stamps: &'a dyn Fn() -> Result<Stamps, String>,
-    /// How full the dev disk is.
-    pub used_percent: &'a dyn Fn() -> Result<u8, String>,
+    /// Whether the running tool is main's: `Err` says why not, or why that is not known.
+    pub landed: &'a dyn Fn() -> Result<(), String>,
     /// Whether no clean holds the lock now.
     pub lock_free: &'a dyn Fn() -> bool,
     /// Starts the detached clean and gives its pid.
@@ -119,12 +147,14 @@ pub struct Deps<'a> {
 pub enum Outcome {
     /// Not here: CI, a test run, or a platform without the clean.
     Skipped(&'static str),
-    /// Neither the week nor the disk asks for it.
+    /// The last one finished less than a day ago.
     NotDue,
     /// A clean started within the last six hours.
     RecentAttempt,
     /// Another clean holds the lock.
     Busy,
+    /// One is due, and the running tool is not main's: why, and who starts it.
+    NotLanded(String, Why),
     /// A clean was started (pid).
     Started(u32, Why),
     /// The state could not be read or the clean not started: warned once, the command goes on.
@@ -144,11 +174,14 @@ pub fn trigger(env: &dyn Fn(&str) -> Option<String>, test_run: bool, d: &Deps<'_
             ));
         }
     };
-    let why = match decide(d.now, &stamps, d.used_percent) {
+    let why = match decide(d.now, &stamps) {
         Verdict::NotDue => return Outcome::NotDue,
         Verdict::RecentAttempt => return Outcome::RecentAttempt,
         Verdict::Due(why) => why,
     };
+    if let Err(not) = (d.landed)() {
+        return Outcome::NotLanded(not, why);
+    }
     if !(d.lock_free)() {
         return Outcome::Busy;
     }
@@ -204,58 +237,53 @@ pub fn read_stamps(index: &Path) -> Result<Stamps, String> {
 }
 
 /// The real thing, once per process: called by every heavy step's resolver, and `None` when it was asked before. The cost on a
-/// command that starts nothing is the environment test, one `git config` (the dev-targets folder), one read-only index query and,
-/// only when the week did not decide, one `df` (measured: docs/benchmarks.md).
+/// command that starts nothing is the environment test, one `git config` (the dev-targets folder) and one read-only index query; once a
+/// day one write to the index, and while either is due the hash of main's sources.
 pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     ASKED.set(()).ok()?;
+    let test_run = crate::ci_server::under_test(&|k: &str| env.get(k).cloned());
+    Some(on_heavy_step_as(root, env, test_run))
+}
+
+/// [`on_heavy_step`] with "is this a test run" given.
+fn on_heavy_step_as(root: &Path, env: &std::collections::HashMap<String, String>, test_run: bool) -> Outcome {
     let get = |k: &str| env.get(k).cloned();
-    let test_run = crate::ci_server::under_test(&get);
     // The cheap refusals first: nothing is derived or read for a CI job or a test.
     if let Some(why) = skip_reason(&get, test_run) {
-        return Some(Outcome::Skipped(why));
+        return Outcome::Skipped(why);
     }
     let s = Settings::resolve_with(&CommonArgs::default(), &get, &|| {
         crate::places::dev_targets(root, &get).map_err(|e| e.message.clone())
     });
     let Ok(index) = s.index_file().map(Path::to_path_buf) else {
         let why = s.unlocated.unwrap_or_default();
-        return Some(warn_once(Outcome::Failed(format!(
-            "the dev-targets folder cannot be derived ({why})"
-        ))));
+        return warn_once(Outcome::Failed(format!("the dev-targets folder cannot be derived ({why})")));
     };
-    let df = get(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
-    let disk_path = s
-        .roots
-        .iter()
-        .find(|r| r.is_dir())
-        .cloned()
-        .unwrap_or_else(|| index.parent().map(Path::to_path_buf).unwrap_or_default());
     let lock_dir = lock_dir_of(&index);
     let log = index.parent().map(|p| p.join(LOG_FILE)).unwrap_or_else(|| PathBuf::from(LOG_FILE));
     let stamps = || read_stamps(&index);
-    let used = || crate::env_health::read::used_percent(&disk_path, &df);
     let free = || lock_is_free(&lock_dir);
     let spawn = |why: &Why| spawn_clean(root, &log, why);
     let d = Deps {
         now: crate::worktree::note::now_secs(),
         stamps: &stamps,
-        used_percent: &used,
+        landed: &|| landed(root),
         lock_free: &free,
         spawn: &spawn,
     };
+    hold_old_checkouts(&index, d.now, d.landed);
     let outcome = trigger(&get, test_run, &d);
     match &outcome {
         Outcome::Started(pid, why) => eprintln!(
             "disk clean: started in the background (pid {pid}, nice 10): {why}. It never blocks this command; its log is {}.",
             log.display()
         ),
-        Outcome::Failed(_) => {
-            return Some(warn_once(outcome));
-        }
+        Outcome::NotLanded(not, why) => eprintln!("disk clean: due ({why}), not started: {not}."),
+        Outcome::Failed(_) => return warn_once(outcome),
         _ => {}
     }
-    Some(outcome)
+    outcome
 }
 
 /// The file the scheduled clean writes its log to (overwritten by the next one), in the folder the index lives in.
@@ -304,6 +332,7 @@ pub fn run_scheduled(
     use crate::wait_lock::LockError;
     use paddock_cli::{CliError, Report};
     let s = Settings::resolve(&a.common, env);
+    super::clean::only_a_tests_folders(&s)?;
     let index = s.index_file()?.to_path_buf();
     let _lock = match take_lock(&lock_dir_of(&index)) {
         Ok(l) => l,
@@ -320,8 +349,8 @@ pub fn run_scheduled(
     for n in &notes {
         note(&format!("disk clean (scheduled): {n}"));
     }
-    // The start is stamped before the clean runs: a clean that fails, or one that cannot bring the disk under 70%, is not started
-    // again by the next command for six hours. Without the stamp nothing runs: the next command would start it again.
+    // The start is stamped before the clean runs: a clean that fails is not started again by the next command for six hours. Without the
+    // stamp nothing runs: the next command would start it again.
     let stamped = opened
         .as_ref()
         .ok_or("the usage index cannot be used")
@@ -336,7 +365,7 @@ pub fn run_scheduled(
         std::process::id(),
         index.display()
     ));
-    let result = super::clean::run(a, env, note);
+    let result = super::clean::run_locked(a, env, note);
     let secs = began.elapsed().as_secs_f64();
     match &result {
         Ok(r) => note(&format!(
@@ -354,96 +383,41 @@ pub fn run_scheduled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
     #[cfg(unix)]
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     const NOW: u64 = 10_000_000;
     const DAY: u64 = 86_400;
 
-    fn used(p: u8) -> impl Fn() -> Result<u8, String> {
-        move || Ok(p)
-    }
     fn no_env(_: &str) -> Option<String> {
         None
     }
 
+    /// Once a day, and not again within six hours of a start; how full the disk is plays no part (it is not among the facts).
     #[test]
-    fn due_when_no_clean_ever_finished_or_the_last_is_seven_days_old() {
-        let never = Stamps::default();
-        assert_eq!(decide(NOW, &never, &used(10)), Verdict::Due(Why::Weekly(None)));
-        let week = Stamps {
-            done: Some(NOW - 7 * DAY),
-            started: None,
-        };
-        assert_eq!(decide(NOW, &week, &used(10)), Verdict::Due(Why::Weekly(Some(7))));
-        let nearly = Stamps {
-            done: Some(NOW - 7 * DAY + 1),
-            started: None,
-        };
-        assert_eq!(decide(NOW, &nearly, &used(10)), Verdict::NotDue);
-    }
-
-    #[test]
-    fn not_due_when_recent_and_under_seventy_percent() {
-        let s = Stamps {
-            done: Some(NOW - DAY),
-            started: Some(NOW - DAY),
-        };
-        assert_eq!(decide(NOW, &s, &used(50)), Verdict::NotDue);
-        assert_eq!(decide(NOW, &s, &used(70)), Verdict::NotDue, "70% is the target, not above it");
-    }
-
-    #[test]
-    fn due_when_the_disk_is_above_seventy_percent_even_after_a_recent_clean() {
-        let s = Stamps {
-            done: Some(NOW - DAY),
-            started: Some(NOW - 2 * DAY),
-        };
-        assert_eq!(decide(NOW, &s, &used(71)), Verdict::Due(Why::DiskFull(71)));
-    }
-
-    #[test]
-    fn a_disk_that_cannot_be_measured_never_makes_a_clean_due() {
-        let s = Stamps {
-            done: Some(NOW - DAY),
-            started: None,
-        };
-        assert_eq!(decide(NOW, &s, &|| Err("df failed".into())), Verdict::NotDue);
-    }
-
-    #[test]
-    fn a_clean_that_started_in_the_last_six_hours_is_not_started_again_whatever_the_disk_says() {
-        let s = Stamps {
-            done: None,
-            started: Some(NOW - 3_600),
-        };
-        assert_eq!(decide(NOW, &s, &used(95)), Verdict::RecentAttempt);
-        let later = Stamps {
-            done: None,
-            started: Some(NOW - RETRY_AFTER_SECS),
-        };
-        assert_eq!(decide(NOW, &later, &used(95)), Verdict::Due(Why::Weekly(None)));
-    }
-
-    #[test]
-    fn the_disk_is_asked_only_when_the_week_did_not_decide() {
-        let asked = Cell::new(0);
-        let probe = || {
-            asked.set(asked.get() + 1);
-            Ok(10)
-        };
-        decide(NOW, &Stamps::default(), &probe);
-        assert_eq!(asked.get(), 0, "never cleaned: due without running df");
-        decide(
-            NOW,
-            &Stamps {
-                done: Some(NOW - DAY),
-                started: None,
-            },
-            &probe,
-        );
-        assert_eq!(asked.get(), 1);
+    fn a_clean_is_due_a_day_after_the_last_finished_and_not_right_after_a_start() {
+        for (done, started, want) in [
+            (None, None, Verdict::Due(Why(None))),
+            (Some(DAY), None, Verdict::Due(Why(Some(24)))),
+            (Some(DAY - 1), None, Verdict::NotDue),
+            (None, Some(RETRY_AFTER_SECS - 1), Verdict::RecentAttempt),
+            (None, Some(RETRY_AFTER_SECS), Verdict::Due(Why(None))),
+        ] {
+            let ago = |t: Option<u64>| t.map(|t| NOW - t);
+            let s = Stamps {
+                done: ago(done),
+                started: ago(started),
+            };
+            assert_eq!(decide(NOW, &s), want, "{done:?} {started:?}");
+        }
+        // A stamp from the future: the clock was ahead then. An hour is no fault of a clock worth a clean.
+        for (ahead, want) in [(3_600, Verdict::RecentAttempt), (3_601, Verdict::Due(Why(None)))] {
+            let s = Stamps {
+                done: Some(NOW + ahead),
+                started: Some(NOW + ahead),
+            };
+            assert_eq!(decide(NOW, &s), want, "{ahead}");
+        }
     }
 
     #[cfg(unix)]
@@ -468,7 +442,7 @@ mod tests {
             &Deps {
                 now: NOW,
                 stamps: &stamps,
-                used_percent: &used(99),
+                landed: &|| Ok(()),
                 lock_free: &free,
                 spawn: &spawn,
             },
@@ -499,10 +473,9 @@ mod tests {
 
     /// Runs one trigger the way a heavy step does; the spawned "child" takes the real lock like `run_scheduled` does.
     #[cfg(unix)]
-    fn fire(w: &World, env: &dyn Fn(&str) -> Option<String>, test_run: bool, stamps: Stamps, pct: u8) -> Outcome {
+    fn fire(w: &World, env: &dyn Fn(&str) -> Option<String>, test_run: bool, stamps: Stamps) -> Outcome {
         let dir = w.lock.path().to_path_buf();
         let stamps_f = move || Ok(stamps);
-        let used_f = used(pct);
         let free = || lock_is_free(&dir);
         let spawn = |why: &Why| {
             w.spawned.borrow_mut().push(*why);
@@ -516,7 +489,7 @@ mod tests {
             &Deps {
                 now: NOW,
                 stamps: &stamps_f,
-                used_percent: &used_f,
+                landed: &|| Ok(()),
                 lock_free: &free,
                 spawn: &spawn,
             },
@@ -540,13 +513,58 @@ mod tests {
             done: Some(NOW - 8 * DAY),
             started: None,
         };
-        assert_eq!(fire(&w, &no_env, false, due, 10), Outcome::Started(4242, Why::Weekly(Some(8))));
-        assert_eq!(fire(&w, &no_env, false, due, 10), Outcome::Busy);
+        assert_eq!(fire(&w, &no_env, false, due), Outcome::Started(4242, Why(Some(8 * 24))));
+        assert_eq!(fire(&w, &no_env, false, due), Outcome::Busy);
         assert_eq!(w.spawned.borrow().len(), 1);
         w.held.borrow_mut().clear();
         assert!(
-            matches!(fire(&w, &no_env, false, due, 10), Outcome::Started(..)),
+            matches!(fire(&w, &no_env, false, due), Outcome::Started(..)),
             "the lock is free again when the clean ended"
+        );
+    }
+
+    /// Only landed code cleans the whole machine (ER-51). The start is recorded, never done.
+    #[cfg(unix)]
+    #[test]
+    fn only_mains_tool_starts_a_due_clean() {
+        for (landed, starts) in [
+            (Ok(()), true),
+            (Err("this binary was built from other sources than origin/main"), false),
+            (Err("whether this is main's tool is not known: no git"), false),
+        ] {
+            let started = Cell::new(0);
+            let spawn = |_: &Why| -> Result<u32, String> {
+                started.set(started.get() + 1);
+                Ok(1)
+            };
+            let o = trigger(
+                &no_env,
+                false,
+                &Deps {
+                    now: NOW,
+                    stamps: &|| Ok(Stamps::default()),
+                    lock_free: &|| true,
+                    landed: &|| landed.map_err(str::to_string),
+                    spawn: &spawn,
+                },
+            );
+            assert_eq!(started.get() == 1, starts, "{landed:?}: {o:?}");
+            assert_eq!(
+                matches!(&o, Outcome::NotLanded(why, Why(None)) if Err(why.as_str()) == landed),
+                !starts,
+                "{o:?}"
+            );
+        }
+    }
+
+    /// Where main cannot be read, whether this is its tool is not known: that is a no, and it says who starts the clean.
+    #[test]
+    fn a_tool_that_cannot_be_compared_with_mains_is_not_mains() {
+        let d = tempfile::tempdir().unwrap();
+        let why = landed(d.path()).unwrap_err();
+        assert!(
+            why.contains("only main's tool") && why.contains("origin/main") && why.contains("./dev land"),
+            "{why}"
         );
     }
 
@@ -566,38 +584,14 @@ mod tests {
     fn positive_control_the_facts_that_start_a_clean_start_none_in_ci_or_under_a_test_run() {
         let due = Stamps { done: None, started: None };
         let w = world();
-        assert!(matches!(fire(&w, &no_env, false, due, 10), Outcome::Started(..)), "control");
+        assert!(matches!(fire(&w, &no_env, false, due), Outcome::Started(..)), "control");
         let w = world();
-        assert!(matches!(fire(&w, &ci, false, due, 10), Outcome::Skipped(_)));
-        assert!(matches!(fire(&w, &no_env, true, due, 10), Outcome::Skipped(_)));
+        assert!(matches!(fire(&w, &ci, false, due), Outcome::Skipped(_)));
+        assert!(matches!(fire(&w, &no_env, true, due), Outcome::Skipped(_)));
         assert!(w.spawned.borrow().is_empty());
         let w = world();
-        assert_eq!(
-            fire(
-                &w,
-                &no_env,
-                false,
-                Stamps {
-                    done: Some(NOW - DAY),
-                    started: None
-                },
-                40
-            ),
-            Outcome::NotDue
-        );
-        assert_eq!(
-            fire(
-                &w,
-                &no_env,
-                false,
-                Stamps {
-                    done: Some(NOW - DAY),
-                    started: None
-                },
-                71
-            ),
-            Outcome::Started(4242, Why::DiskFull(71))
-        );
+        let done = Some(NOW - DAY / 2);
+        assert_eq!(fire(&w, &no_env, false, Stamps { done, started: None }), Outcome::NotDue);
     }
 
     #[cfg(unix)]
@@ -613,7 +607,7 @@ mod tests {
             &Deps {
                 now: NOW,
                 stamps: &bad,
-                used_percent: &used(10),
+                landed: &|| Ok(()),
                 lock_free: &free,
                 spawn: &spawn,
             },
@@ -628,7 +622,7 @@ mod tests {
             &Deps {
                 now: NOW,
                 stamps: &never,
-                used_percent: &used(10),
+                landed: &|| Ok(()),
                 lock_free: &free,
                 spawn: &start_fails,
             },
@@ -696,6 +690,62 @@ mod tests {
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "nothing was created");
     }
 
+    /// The real wiring asks whose tool this is: in a folder without `origin/main` that is not known, so a clean that is due does not start.
+    #[cfg(unix)]
+    #[test]
+    fn a_heavy_step_starts_no_due_clean_when_the_tool_is_not_shown_to_be_mains() {
+        let d = tempfile::tempdir().unwrap();
+        let index = d.path().join(crate::disk::config::INDEX_FILE);
+        let now = crate::worktree::note::now_secs();
+        Index::open(&index).unwrap().set_meta(KEY_DONE, now - 8 * DAY).unwrap();
+        let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
+        let got = on_heavy_step_as(d.path(), &env, false);
+        let Outcome::NotLanded(why, Why(Some(192))) = &got else {
+            panic!("{got:?}")
+        };
+        assert!(why.contains("only main's tool starts it"), "{why}");
+        assert!(!d.path().join(LOG_FILE).exists(), "nothing was started");
+    }
+
+    /// A checkout with the old code runs the old removal rules. Its trigger reads `last_clean_started` and starts nothing while that is
+    /// under six hours old, so main's tool puts it ahead of the clock. A branch's tool leaves it alone, in the real wiring too.
+    #[test]
+    fn main_keeps_an_older_checkout_from_starting_its_clean_and_a_branch_changes_nothing() {
+        // The old code's rule, copied from 788b3199d9 and the same in every checkout that has one. Never today's [`decide`], which is free
+        // to read a time ahead of the clock another way.
+        let old_starts = |now: u64, started: Option<u64>| !started.is_some_and(|t| now.saturating_sub(t) < 21_600);
+        for (started, starts) in [
+            (None, true),
+            (Some(NOW - 21_600), true),
+            (Some(NOW - 21_599), false),
+            (Some(NOW + 1), false),
+        ] {
+            assert_eq!(old_starts(NOW, started), starts, "{started:?}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let index = d.path().join(crate::disk::config::INDEX_FILE);
+        let now = crate::worktree::note::now_secs();
+        Index::open(&index).unwrap().set_meta(KEY_DONE, now).unwrap();
+        let hold = || Index::open_read_only(&index).unwrap().meta("last_clean_started").unwrap();
+        #[cfg(unix)]
+        let new_tool = || {
+            let env = std::collections::HashMap::from([("PADDOCK_DEV_TARGETS".to_string(), d.path().display().to_string())]);
+            on_heavy_step_as(d.path(), &env, false)
+        };
+        #[cfg(unix)]
+        assert_eq!(new_tool(), Outcome::NotDue);
+        assert_eq!(hold(), None);
+        hold_old_checkouts(&index, now, &|| Ok(()));
+        let held = hold();
+        assert!(!old_starts(now, held) && !old_starts(now + 29 * DAY, held));
+        // The new code reads another name: the hold is neither a start of its own nor a reason to clean, and it stays as it is.
+        assert_eq!(read_stamps(&index).unwrap().started, None);
+        #[cfg(unix)]
+        assert_eq!(new_tool(), Outcome::NotDue);
+        hold_old_checkouts(&index, now + 1, &|| Ok(()));
+        assert_eq!(hold(), held);
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_scheduled_run_stamps_its_start_logs_and_a_second_one_exits_at_once() {
@@ -712,7 +762,6 @@ mod tests {
             apply: true,
             dry_run: false,
             scheduled: true,
-            gen_check_cap: None,
         };
         let mut lines = Vec::new();
         run_scheduled(&args, &|_| None, &mut |l| lines.push(l.to_string())).unwrap();

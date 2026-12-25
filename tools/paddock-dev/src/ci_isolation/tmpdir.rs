@@ -19,15 +19,18 @@ fn die(msg: impl AsRef<str>) -> Stop {
     Stop::die_as("job-tmpdir", msg)
 }
 
+/// Where nothing else is named. A unit test that names no folder reaches none: a sweep deletes what it finds there (ER-14).
+const FALLBACK: &str = if cfg!(test) { "/nonexistent" } else { "/tmp" };
+
 fn socket_root(ctx: &Ctx) -> String {
-    let r = ctx.get(PADDOCK_SOCKET_ROOT.name).unwrap_or("/tmp");
+    let r = ctx.get(PADDOCK_SOCKET_ROOT.name).unwrap_or(FALLBACK);
     r.strip_suffix('/').unwrap_or(r).to_string()
 }
 
 fn internal_root(ctx: &Ctx) -> String {
     let r = match ctx.get(PADDOCK_INTERNAL_TMP_ROOT.name) {
         Some(r) => r.to_string(),
-        None => format!("{}/gitea-runner/tmp", ctx.get("HOME").unwrap_or("/tmp")),
+        None => format!("{}/gitea-runner/tmp", ctx.get("HOME").unwrap_or(FALLBACK)),
     };
     r.trim_end_matches('/').to_string()
 }
@@ -254,7 +257,8 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 /// tool cache first, else the one on `PATH`. A folder without that file has nothing to stop.
 fn stop_sccache_in(ctx: &Ctx, folder: &str) {
     let socket = Path::new(folder).join(crate::sccache_endpoint::SOCKET_FILE);
-    if !socket.exists() {
+    // A folder that a test run may not delete keeps its server too; the delete that follows says why.
+    if !socket.exists() || crate::safe_remove::only_a_tests_own(Path::new(folder)).is_err() {
         return;
     }
     // The first pinned copy in the tool cache, whatever its version (the shell twin does the same), else the one on `PATH`.
@@ -273,6 +277,23 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) {
     let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(10)));
 }
 
+/// Deletes an internal job folder and then its owner file, which a folder that stays keeps: by it the next sweep finds the folder.
+fn remove_internal(dir: &Path, why: &str, io: &mut Sinks<'_>) {
+    let gone = match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => crate::safe_remove::delete_folder(dir),
+    };
+    match gone.and_then(|()| std::fs::remove_file(dir.with_extension("owner"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            io.say(format!(
+                "::warning::job-tmpdir: cannot remove the internal job folder {}: {e}",
+                dir.display()
+            ));
+        }
+        _ => io.say(format!("job-tmpdir: removed the internal job folder {}{why}", dir.display())),
+    }
+}
+
 /// `remove`: the socket folder (after the folder check) and the internal job folder.
 pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
@@ -287,10 +308,7 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         && Path::new(j).parent().is_some_and(|p| p.to_string_lossy() == iroot)
         && Some(j) != ctx.get("RUNNER_TEMP");
     if is_internal {
-        let _ = std::fs::remove_dir_all(j);
-        let owner = format!("{iroot}/{}.owner", Path::new(j).file_name().and_then(|n| n.to_str()).unwrap_or(""));
-        let _ = std::fs::remove_file(owner);
-        io.say(format!("job-tmpdir: removed the internal job folder {j}"));
+        remove_internal(Path::new(j), "", io);
     }
     if base.is_empty() {
         return Ok(());
@@ -305,7 +323,7 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         )));
     }
     stop_sccache_in(ctx, base);
-    std::fs::remove_dir_all(base).map_err(|e| die(format!("cannot remove {base}: {e}")))
+    crate::safe_remove::delete_folder(Path::new(base)).map_err(|e| die(format!("cannot remove {base}: {e}")))
 }
 
 fn first_line(path: &Path) -> String {
@@ -332,14 +350,7 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             let owner = first_line(&f);
             let d = f.with_extension("");
             if !owner.is_empty() && !Path::new(&owner).exists() {
-                if std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
-                    let _ = std::fs::remove_dir_all(&d);
-                }
-                let _ = std::fs::remove_file(&f);
-                io.say(format!(
-                    "job-tmpdir: removed the internal job folder {} (the runner folder {owner} is gone)",
-                    d.display()
-                ));
+                remove_internal(&d, &format!(" (the runner folder {owner} is gone)"), io);
             }
         }
     }
@@ -363,8 +374,10 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             let owner = first_line(&owner_file);
             if !owner.is_empty() && !Path::new(&owner).exists() {
                 stop_sccache_in(ctx, &b);
-                let _ = std::fs::remove_dir_all(&b);
-                io.say(format!("job-tmpdir: removed {b} (the job folder {owner} is gone)"));
+                match crate::safe_remove::delete_folder(Path::new(&b)) {
+                    Ok(()) => io.say(format!("job-tmpdir: removed {b} (the job folder {owner} is gone)")),
+                    Err(e) => io.say(format!("::warning::job-tmpdir: cannot remove {b}: {e}")),
+                }
             }
         }
     }

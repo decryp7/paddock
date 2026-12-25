@@ -176,14 +176,19 @@ impl Real {
         }
     }
 
+    /// The folder that holds the build folders of this checkout and of no other: `<root>/gen-check/<worktree>`.
+    pub fn kept_folder(&self) -> Result<PathBuf, String> {
+        let key = crate::kept_folders::worktree_key(&self.root);
+        Ok(self.build_root()?.join(crate::kept_folders::GEN_CHECK_CONTAINER).join(key))
+    }
+
     /// The kept build folder of a workspace: `<root>/gen-check/<worktree>/<workspace>`, one per worktree (ER-51, AGENTS.md "Build
     /// folders": a folder shared by trees of different ages lets cargo's mtime check skip a build.rs, train ai), where the root is `PADDOCK_DEV_TARGET_DIR`, else the
     /// first of `./dev disk`'s configured roots that exists. Never inside the checkout and never under `$HOME` (ER-14: the
     /// internal disk), and never on a disk that is not configured.
     pub fn target_dir(&self, workspace: &str) -> Result<PathBuf, String> {
-        let base = self.build_root()?;
         let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let key_dir = base.join("gen-check").join(crate::kept_folders::worktree_key(&self.root));
+        let key_dir = self.kept_folder()?;
         let dir = key_dir.join(if slug == "-" { "root".to_string() } else { slug });
         if dir.starts_with(&self.root) {
             return Err(format!(

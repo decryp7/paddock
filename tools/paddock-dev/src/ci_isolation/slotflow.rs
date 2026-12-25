@@ -132,7 +132,7 @@ pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
     let kept = ctx.kept()?;
     for (f, why) in due(ctx, &kept, Path::new(&home), slot_number(s), mode == Some("all"), SystemTime::now())? {
         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        match std::fs::remove_dir_all(&f) {
+        match crate::safe_remove::delete_folder(&f) {
             Ok(()) => io.say(format!("job-isolation: removed {name} ({why})")),
             Err(e) => io.say(format!("::warning::job-isolation: could not remove {} ({why}): {e}", f.display())),
         }

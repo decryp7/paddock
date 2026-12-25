@@ -17,25 +17,27 @@ pub struct Size {
     pub partial: bool,
 }
 
+/// The bytes a file takes on the disk.
 #[cfg(unix)]
-fn disk_bytes(m: &std::fs::Metadata) -> u64 {
+pub(crate) fn disk_bytes(m: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
     m.blocks() * 512
 }
 
 #[cfg(not(unix))]
-fn disk_bytes(m: &std::fs::Metadata) -> u64 {
+pub(crate) fn disk_bytes(m: &std::fs::Metadata) -> u64 {
     m.len()
 }
 
+/// What tells the names of one file apart from another file, for a file with several names.
 #[cfg(unix)]
-fn link_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+pub(crate) fn link_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     (m.nlink() > 1).then(|| (m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-fn link_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+pub(crate) fn link_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 

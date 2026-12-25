@@ -281,6 +281,13 @@ fn a_held_slot_is_skipped_for_the_next_one_and_all_held_stops_before_anything_el
     let why = busy_of(f.claim("three", &f.b));
     assert_eq!(why.len(), 2);
     assert!(why.iter().all(|w| w.contains("is held by another landing")), "{why:?}");
+    // The record says that its landing has ended, and still somebody holds the slot: no landing is named that isn't there.
+    f.write_record(1, State::Ended, "e", &f.a, &[]);
+    let why = busy_of(f.claim("three", &f.b));
+    assert!(
+        why[0].contains("the disk clean") && !why[0].contains("held by another landing"),
+        "{why:?}"
+    );
     drop(first);
     assert_eq!(slot_of(f.claim("three", &f.b)).index(), 1, "a released slot is the first free one");
 }

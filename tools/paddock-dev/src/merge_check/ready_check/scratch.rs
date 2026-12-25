@@ -19,8 +19,7 @@
 //!   per lane and workspace, never one shared by the lanes: cargo judges a path crate fresh by mtimes, and `reset --hard` keeps the mtime of
 //!   a file it does not rewrite, so a folder another lane built could pass for this lane's tree (the gen-check defect, train ai). They are
 //!   used only under the lane's lock; when the lane is done, still under it, each is cut to [`CAP_BYTES`] ([`Lane::cap_builds`]). A lane's
-//!   lock that is held keeps its folders from every eviction ([`hold`], read by `worktree::expiry::held_reason`), and an eviction takes a
-//!   lane's folders as one unit, under its lock (`kept_folders::gen_check::enforce`).
+//!   lock that is held keeps its folders from every clean ([`hold`], taken by `safe_remove::leftover`).
 
 use crate::ci_host::prune;
 use crate::git::Git;
