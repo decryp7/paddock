@@ -185,10 +185,7 @@ impl Ground for RealGround<'_> {
             return Err("the job's own folder is never removed whole".to_string().into());
         }
         let mut idle = in_use(k, self.now)?;
-        if idle.locks.make_missing(&k.path)? {
-            // A build that ran before they were held is seen now.
-            judge(k, &[&k.path], self.now, &crate::worktree::procs::process_folders)?;
-        }
+        idle.locks.make_missing(&k.path)?;
         let parts = beside_locks(&k.path).map_err(|e| format!("it cannot be listed ({e})"))?;
         if parts.is_empty() {
             return Ok(0);
@@ -245,8 +242,8 @@ impl CargoLocks {
     }
 
     /// Makes and takes the lock files that a profile folder in `ws` lacks: without them a build could start in it unseen. They and their
-    /// folder keep the folder's time. Whether there were any.
-    pub fn make_missing(&mut self, ws: &Path) -> Result<bool, String> {
+    /// folder keep the folder's time.
+    pub fn make_missing(&mut self, ws: &Path) -> Result<(), String> {
         let not = |p: &Path, e: &dyn std::fmt::Display| format!("cargo's lock in {} cannot be made ({e})", p.display());
         let mut profiles = Vec::new();
         profile_folders(ws, &mut |dir, _| profiles.push(dir.to_path_buf())).map_err(|p| not(&p, &"it cannot be read"))?;
@@ -259,7 +256,7 @@ impl CargoLocks {
             crate::safe_remove::away::same_time(file, || self.take(file.clone(), true))?;
             paddock_env::file_time::set_modified(file, time).map_err(|e| not(file, &e))?;
         }
-        Ok(!missing.is_empty())
+        Ok(())
     }
 
     /// A cargo lock file in `ws` that was not there when these were taken: a build has started in a new profile.

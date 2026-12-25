@@ -682,7 +682,7 @@ fn every_profile_folder_has_its_locks_held_while_the_parts_move() {
     ] {
         let w = world("w");
         let folder = w.at(ORPHAN);
-        put(&folder.join("x86_64-pc-windows-msvc/release/deps/x"), "x");
+        put(&folder.join("x86_64-pc-windows-msvc/release/build/a/x"), "x");
         for lock in missing {
             std::fs::remove_file(folder.join("debug").join(lock)).unwrap();
         }

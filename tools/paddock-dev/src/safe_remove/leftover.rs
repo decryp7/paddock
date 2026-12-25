@@ -129,7 +129,7 @@ struct Ready {
     _lane: Option<paddock_proc::InstanceLock>,
 }
 
-/// `real_run`: the removal follows, so cargo's missing lock files are made.
+/// `real_run`: the removal follows, so the lock files that cargo's folders lack are made.
 fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, real_run: bool) -> Result<Ready, Stays> {
     let kept = Stays::Kept;
     let real = under_root(path, roots, home_dir().as_deref()).map_err(kept)?;
@@ -144,24 +144,22 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
         Some(Ok(lanes::Hold::Taken(l))) => Some(l),
         Some(Ok(lanes::Hold::NotALane)) | None => None,
     };
-    let mut builds = match what {
-        What::TestTmp => CargoLocks::default(),
-        _ => hold_locks(&real).map_err(kept)?,
-    };
+    let npm = real.file_name().is_some_and(|n| n == "node_modules");
+    let mut builds = CargoLocks::default();
+    if what != What::TestTmp && !npm {
+        builds = hold_locks(&real).map_err(kept)?;
+        // Before the next question, which then sees a build that ran until they were held.
+        if real_run {
+            builds.make_missing(&real).map_err(kept)?;
+        }
+    }
 
     let since = look.now.saturating_sub(IDLE_SECS) + 1;
-    let old = || {
-        let seen = match what {
-            What::InWorktree(w) => idle_worktree(w, &real, look.now),
-            _ => walk(&real, &real, since, WALK_LIMIT, WALK_ENTRIES),
-        };
-        seen.map_err(kept)?.ok_or(Stays::Young)
+    let seen = match what {
+        What::InWorktree(w) => idle_worktree(w, &real, look.now),
+        _ => walk(&real, &real, since, WALK_LIMIT, WALK_ENTRIES),
     };
-    let mut seen = old()?;
-    // A build that ran before the missing locks were made and held is seen now.
-    if real_run && what != What::TestTmp && builds.make_missing(&real).map_err(kept)? {
-        seen = old()?;
-    }
+    let seen = seen.map_err(kept)?.ok_or(Stays::Young)?;
     for repo in seen.repos.iter().filter(|r| r.starts_with(&real)) {
         let why = match what {
             What::TestTmp => outside_of(repo, &roots).map_err(|e| kept(format!("{}: {e}", repo.display())))?,
@@ -174,7 +172,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
 
     // Nobody builds for a worktree that is gone. A folder without a record may be anybody's.
     let gone = worktree.as_deref().is_some_and(|w| matches!(w.try_exists(), Ok(false)));
-    let whole = what == What::TestTmp || gone || real.file_name().is_some_and(|n| n == "node_modules");
+    let whole = what == What::TestTmp || gone || npm;
     // What is there now; a file that comes later is not in it.
     let parts = if whole {
         vec![real.clone()]
