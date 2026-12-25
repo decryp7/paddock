@@ -83,6 +83,7 @@ fn world(name: &str) -> World {
 fn cargo_output(at: &Path) {
     put(&at.join("CACHEDIR.TAG"), "Signature");
     put(&at.join("debug/.cargo-lock"), "");
+    put(&at.join("debug/.cargo-build-lock"), "");
     put(&at.join("debug/.fingerprint/a/x"), "x");
     put(&at.join("debug/out/lib.rlib"), &"x".repeat(9000));
 }
