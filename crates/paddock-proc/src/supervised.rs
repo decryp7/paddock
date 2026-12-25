@@ -560,16 +560,31 @@ impl Supervised {
     }
 
     /// What still runs of the child's tree after the child itself has ended: its process group (Unix, without the group's keeper), its
-    /// job (Windows, without the console hosts of the system). A helper that left the group on purpose (`setsid`) is not found here.
-    pub fn left_behind(&self) -> Vec<ProcessId> {
-        let own = |id: &ProcessId| Some(*id) == self.process;
+    /// job (Windows, without the console hosts of the system). A helper that left the group on purpose (`setsid`) is not found here, and one
+    /// that is on its way out is not left.
+    pub fn left_behind(&self) -> Leftover {
         #[cfg(windows)]
-        let found = self.job.as_ref().and_then(|j| j.programs());
+        let found = match self.job.as_ref().map(crate::job::Job::programs) {
+            Some(Some(ids)) => Leftover::Programs(ids),
+            Some(None) => Leftover::NotKnown("the system does not say who is in the job".into()),
+            None => Leftover::NotKnown("it has no job that could be asked".into()),
+        };
         #[cfg(not(windows))]
-        let found = self.group_leader().map(group_members);
-        let mut found = found.unwrap_or_default();
-        found.retain(|id| !own(id));
-        found
+        let found = self.group_leader().map_or_else(
+            || Leftover::NotKnown("the start time of its process could not be read".into()),
+            group_members,
+        );
+        match found {
+            Leftover::Programs(mut ids) => {
+                ids.retain(|id| Some(*id) != self.process);
+                if ids.is_empty() {
+                    Leftover::Nobody
+                } else {
+                    Leftover::Programs(ids)
+                }
+            }
+            other => other,
+        }
     }
 
     /// Lets the rest of a child's tree run on: for a child that ended well and left a helper for later on purpose. Waits for the child,
@@ -747,14 +762,24 @@ impl Supervised {
 /// The processes of the group `leader` leads or led, without the leader. The group is judged only while its number is still the
 /// leader's: POSIX hands no pid on while a group with that number exists.
 #[cfg(not(windows))]
-fn group_members(leader: ProcessId) -> Vec<ProcessId> {
+fn group_members(leader: ProcessId) -> Leftover {
     // Not a look at the whole machine: the launcher asks after every step (22 ms against 0.1 on a Mac).
-    let mut members = tree::members_of(leader.pid()).unwrap_or_default().running;
+    let members = tree::members_of(leader.pid());
     if ProcessId::of(leader.pid()).is_some_and(|now| now != leader) {
-        return Vec::new();
+        return Leftover::Nobody;
     }
-    members.retain(|id| *id != leader);
-    members
+    left_in_group(leader, members)
+}
+
+/// [`group_members`] over who was found.
+#[cfg(not(windows))]
+fn left_in_group(leader: ProcessId, members: Option<tree::Members>) -> Leftover {
+    let left = members.map(|mut m| {
+        m.running.retain(|id| *id != leader);
+        m.leaving.clear();
+        m
+    });
+    tree::left_of(leader.pid(), left)
 }
 
 impl Drop for Supervised {
@@ -791,6 +816,25 @@ mod tests {
         }
     }
 
+    /// A group that nobody could list is not an empty one. One on its way out is nobody that a step left.
+    #[cfg(unix)]
+    #[test]
+    fn who_is_left_of_a_group_that_cannot_be_read_is_not_known() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        let left = |leaving: &[u32], unread: &[u32]| {
+            let members = tree::Members {
+                running: vec![me],
+                leaving: leaving.to_vec(),
+                unread: unread.to_vec(),
+            };
+            left_in_group(me, Some(members))
+        };
+        assert_eq!(left(&[], &[]), Leftover::Nobody, "its keeper is nobody");
+        assert_eq!(left(&[7], &[]), Leftover::Nobody);
+        assert!(matches!(left(&[], &[7]), Leftover::NotKnown(why) if why.contains("pid 7,")));
+        assert!(matches!(left_in_group(me, None), Leftover::NotKnown(_)));
+    }
+
     /// A child that ended well and left a helper: the helper is named and lives on. The control is the next test: `kill` ends it.
     #[test]
     fn a_tree_that_is_let_go_is_named_and_lives_on() {
@@ -801,7 +845,7 @@ mod tests {
         paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(
             s.left_behind(),
-            [grand],
+            Leftover::Programs(vec![grand]),
             "the helper, and neither the child nor the group's keeper"
         );
         s.let_go();

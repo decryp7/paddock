@@ -306,6 +306,8 @@ pub(crate) struct Signalled {
     pub(crate) programs: Vec<(ProcessId, Ending)>,
     /// Who was left of the root's process group.
     group: Leftover,
+    /// Not known when nobody could say who was below the root: no end of a group answers for one that had left it.
+    unread: Leftover,
 }
 
 impl Signalled {
@@ -314,10 +316,11 @@ impl Signalled {
     ///
     /// The end of a group has the last word on it. Those it names may have ended since, and may have started others first.
     pub(crate) fn left_after(self, held: Option<Leftover>) -> Leftover {
-        let sent = |e: &Ending| matches!(e, Ending::Ended | Ending::Refused);
-        let ids = self.programs.iter().filter(|(_, e)| sent(e));
+        // A gone one too: that is also the answer for a start time that could not be read.
+        let ours = |e: &Ending| !matches!(e, Ending::NotOurs(_));
+        let ids = self.programs.iter().filter(|(_, e)| ours(e));
         let left = Leftover::of(&ids.map(|(id, _)| *id).collect::<Vec<_>>());
-        left.and(held.unwrap_or(self.group))
+        left.and(held.unwrap_or(self.group)).and(self.unread)
     }
 }
 
@@ -345,9 +348,14 @@ pub(crate) fn kill_tree_on(
     members: Option<Vec<ProcessId>>,
 ) -> Signalled {
     let kids = match members {
-        Some(m) => m.into_iter().filter(|p| p.pid() != root.pid()).collect(),
-        None => usage::descendants(&os.table(), root),
+        Some(m) => Some(m.into_iter().filter(|p| p.pid() != root.pid()).collect()),
+        None => below_in(&os.table(), &[root]),
     };
+    let unread = match &kids {
+        Some(_) => Leftover::Nobody,
+        None => Leftover::NotKnown(NO_TABLE.into()),
+    };
+    let kids: Vec<ProcessId> = kids.unwrap_or_default();
     // Read before anything is ended, while the processes still run.
     let names = os.names();
     let mut out = Vec::with_capacity(kids.len() + 1);
@@ -386,7 +394,17 @@ pub(crate) fn kill_tree_on(
     Signalled {
         programs: out,
         group,
+        unread,
     }
+}
+
+/// Why it is not known who is below a process.
+const NO_TABLE: &str = "the list of processes could not be read";
+
+/// Every process below any of `roots`; `None` when `table` was not read. This process is in each one that was.
+fn below_in(table: &Table, roots: &[ProcessId]) -> Option<Vec<ProcessId>> {
+    let below = |root: &ProcessId| usage::descendants(table, *root);
+    (!table.is_empty()).then(|| roots.iter().flat_map(below).collect())
 }
 
 /// The most looks at what is ended while nothing changes: the pauses add up to 0.9 s. A program that got its signal needs processor time to
@@ -574,7 +592,7 @@ pub(crate) fn left_in(group: u32, leader: Option<ProcessId>) -> Leftover {
 
 /// [`left_in`] for the members that were found.
 #[cfg(unix)]
-fn left_of(group: u32, members: Option<Members>) -> Leftover {
+pub(crate) fn left_of(group: u32, members: Option<Members>) -> Leftover {
     let Some(members) = members else {
         return Leftover::NotKnown(format!(
             "the system does not say who is in process group {group}"
@@ -583,10 +601,11 @@ fn left_of(group: u32, members: Option<Members>) -> Leftover {
     if !members.running.is_empty() {
         return Leftover::Programs(members.running);
     }
-    if members.open.is_empty() {
+    let open = members.leaving.iter().chain(&members.unread);
+    let pids: Vec<String> = open.map(u32::to_string).collect();
+    if pids.is_empty() {
         return Leftover::Nobody;
     }
-    let pids: Vec<String> = members.open.iter().map(u32::to_string).collect();
     Leftover::NotKnown(format!(
         "process group {group} still has pid {}, which is on its way out or cannot be read",
         pids.join(", ")
@@ -599,8 +618,10 @@ fn left_of(group: u32, members: Option<Members>) -> Leftover {
 pub(crate) struct Members {
     /// Those that run.
     pub(crate) running: Vec<ProcessId>,
-    /// The pids of those that are on their way out or cannot be read: not known to run, and not gone.
-    pub(crate) open: Vec<u32>,
+    /// The pids of those that are on their way out: they start nobody, and may still hold their files.
+    pub(crate) leaving: Vec<u32>,
+    /// The pids of those that cannot be read: not known to run, and not gone.
+    pub(crate) unread: Vec<u32>,
 }
 
 /// The processes that run in the group `group`, its leader among them, each by identity; `None` when the system failed to answer.
@@ -616,7 +637,8 @@ fn members_read(group: u32, read: impl Fn(u32) -> Option<ProcessId>) -> Option<M
     for pid in crate::sys::group_pids(group)? {
         match Listed::of(pid, group, &read) {
             Listed::Runs(id) => members.running.push(id),
-            Listed::Leaving(_) | Listed::Unread(_) => members.open.push(pid),
+            Listed::Leaving(_) => members.leaving.push(pid),
+            Listed::Unread(_) => members.unread.push(pid),
             Listed::Ended(_) | Listed::Gone => {}
         }
     }
@@ -736,13 +758,9 @@ pub fn descendants_of(root: ProcessId) -> Vec<ProcessId> {
     usage::descendants(&usage::snapshot(), root)
 }
 
-/// Every process below any of `roots`, from one look at the process table.
-pub fn descendants_of_all(roots: &[ProcessId]) -> Vec<ProcessId> {
-    let table = usage::snapshot();
-    roots
-        .iter()
-        .flat_map(|root| usage::descendants(&table, *root))
-        .collect()
+/// Every process below any of `roots`, from one look at the process table; `None` when that could not be read.
+pub fn descendants_of_all(roots: &[ProcessId]) -> Option<Vec<ProcessId>> {
+    below_in(&usage::snapshot(), roots)
 }
 
 /// Asks one process (not its group, which may contain the caller) to stop: SIGTERM, or a close request on Windows. Only
@@ -792,14 +810,15 @@ pub struct PassedOn {
     /// Whether `root` got it.
     pub root: bool,
     /// Every process below `root` at that moment, by identity. Once its parents have ended, nothing else leads to one that has left
-    /// `root`'s group and does not hear the signal, so the caller ends those that still run.
-    pub below: Vec<ProcessId>,
+    /// `root`'s group and does not hear the signal, so the caller ends those that still run. `None`: they could not be read, and only
+    /// `root` got the signal.
+    pub below: Option<Vec<ProcessId>>,
 }
 
 /// Passes `signal` on to `root` and to everything below it, as a terminal does for a whole group, each checked by identity. Windows has
 /// no signals: `root` alone gets a close request.
 pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
-    let below = descendants_of(root);
+    let below = descendants_of_all(&[root]);
     #[cfg(unix)]
     let sent = {
         let send = |id: ProcessId| {
@@ -811,7 +830,8 @@ pub fn pass_on(root: ProcessId, signal: i32) -> PassedOn {
                 && crate::sys::signal_pid(id.pid(), signal)
         };
         let sent = send(root);
-        below.iter().filter(|id| **id != root).for_each(|id| {
+        let others = below.iter().flatten().filter(|id| **id != root);
+        others.for_each(|id| {
             send(*id);
         });
         sent
@@ -1272,7 +1292,13 @@ mod port_tests {
         let id = ProcessId::new(21, StartTime::from_micros(1));
         let left = |running: &[ProcessId], open: &[u32]| {
             let (running, open) = (running.to_vec(), open.to_vec());
-            left_of(7, Some(Members { running, open }))
+            let (leaving, unread) = open.split_at(open.len() / 2);
+            let members = Members {
+                running,
+                leaving: leaving.to_vec(),
+                unread: unread.to_vec(),
+            };
+            left_of(7, Some(members))
         };
         assert_eq!(left(&[], &[]), Leftover::Nobody);
         assert_eq!(left(&[id], &[]), Leftover::Programs(vec![id]));
@@ -1289,10 +1315,10 @@ mod port_tests {
         let me = std::process::id();
         let group = crate::own::group_of(me).unwrap();
         let blind = members_read(group, |_| None).unwrap();
-        assert!(blind.running.is_empty() && blind.open.contains(&me));
+        assert!(blind.running.is_empty() && blind.unread.contains(&me));
         assert!(matches!(left_of(group, Some(blind)), Leftover::NotKnown(_)));
         let seen = members_of(group).unwrap();
-        assert!(seen.running.contains(&ProcessId::of(me).unwrap()) && !seen.open.contains(&me));
+        assert!(seen.running.contains(&ProcessId::of(me).unwrap()) && !seen.unread.contains(&me));
         // A pid that is in another group by now is nobody of this one.
         assert_eq!(Listed::of(me, group + 1, |_| None), Listed::Gone);
     }
@@ -1305,6 +1331,7 @@ mod port_tests {
         let ending = |group| Signalled {
             programs: Vec::new(),
             group,
+            unread: Leftover::Nobody,
         };
         let named = || Leftover::Programs(vec![gone]);
         assert_eq!(ending(named()).left_after(None), named());
@@ -1314,6 +1341,39 @@ mod port_tests {
             Leftover::Nobody
         );
         assert_eq!(ending(Leftover::Nobody).left_after(Some(named())), named());
+    }
+
+    /// A table with nobody in it was not read: this process is always there.
+    #[test]
+    fn the_end_of_a_tree_whose_table_could_not_be_read_is_not_known() {
+        let os = FakeOs::new(&[], |_| {});
+        let ending = kill_tree_on(&os, ProcessId::new(10, at(100)), true, None);
+        let left = ending.left_after(None);
+        assert!(
+            matches!(&left, Leftover::NotKnown(why) if why.contains("list of processes")),
+            "{left:?}"
+        );
+        // With a job's members nobody asks the table.
+        let ending = kill_tree_on(&os, ProcessId::new(10, at(100)), true, Some(Vec::new()));
+        assert_eq!(ending.left_after(None), Leftover::Nobody);
+    }
+
+    /// A start time that could not be read says "gone" of a program that runs, so it is asked about once more.
+    #[test]
+    fn a_program_that_was_taken_for_gone_and_still_runs_is_named() {
+        let me = ProcessId::of(std::process::id()).unwrap();
+        let ending = |how| Signalled {
+            programs: vec![(me, how)],
+            group: Leftover::Nobody,
+            unread: Leftover::Nobody,
+        };
+        assert_eq!(
+            ending(Ending::Gone).left_after(None),
+            Leftover::Programs(vec![me])
+        );
+        // The pid of another process: the one that was to be ended is gone.
+        let other = Ending::NotOurs(StartTime::from_micros(1));
+        assert_eq!(ending(other).left_after(None), Leftover::Nobody);
     }
 
     impl Os for FakeOs {
@@ -1617,7 +1677,12 @@ mod port_tests {
         struct Leaves(Leftover);
         impl Os for Leaves {
             fn table(&self) -> Table {
-                Table::new()
+                let me = Row {
+                    parent: None,
+                    rss: 1,
+                    started: Some(at(1)),
+                };
+                Table::from([(std::process::id(), me)])
             }
             fn start_of(&self, _: u32) -> Option<StartTime> {
                 None

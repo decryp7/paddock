@@ -1,8 +1,8 @@
 //! Who still runs of something that was ended. An end that sent its signals has not proven that it worked, so the answer is looked for
 //! afterwards and handed to whoever asked for the end.
 
-use crate::ProcessId;
 use crate::tree::{LOOKS, pause_of};
+use crate::{Presence, ProcessId};
 
 /// Who still runs of what was ended.
 #[must_use = "whoever ended something has to know whether it is over"]
@@ -18,18 +18,37 @@ pub enum Leftover {
 
 impl Leftover {
     /// Those of `ids` that still run. An ended program stays for a moment, so each look waits a little longer than the one before.
+    /// One that cannot be looked at is not known, and named.
     pub fn of(ids: &[ProcessId]) -> Leftover {
-        let mut still = ids.to_vec();
+        // A zombie has ended, whatever the table says of it.
+        Leftover::of_looked(ids, |id| match id.presence() {
+            Presence::Running if crate::own::has_ended(id) => Presence::Gone,
+            seen => seen,
+        })
+    }
+
+    /// [`Leftover::of`] over what looks at one.
+    fn of_looked(ids: &[ProcessId], look_at: impl Fn(ProcessId) -> Presence) -> Leftover {
+        let mut still: Vec<_> = ids.iter().map(|id| (*id, Presence::Unknown)).collect();
         for look in 0..LOOKS {
             // per-item: the programs of one ended step, and only those that have not ended yet
-            still.retain(|id| !crate::own::has_ended(*id));
+            still.retain_mut(|(id, seen)| {
+                *seen = look_at(*id);
+                *seen != Presence::Gone
+            });
             if still.is_empty() {
                 return Leftover::Nobody;
             }
             // pace: an ended process leaves within a moment; LOOKS bounds the wait
             std::thread::sleep(pause_of(look));
         }
-        Leftover::Programs(still)
+        let of = |how| still.iter().filter(move |s| s.1 == how).map(|s| s.0);
+        let running: Vec<ProcessId> = of(Presence::Running).collect();
+        if !running.is_empty() {
+            return Leftover::Programs(running);
+        }
+        let ids: Vec<String> = of(Presence::Unknown).map(|id| id.to_string()).collect();
+        Leftover::NotKnown(format!("{} could not be looked at", ids.join(", ")))
     }
 
     /// Both together: a program that is named weighs more than "not known", and that more than "nobody".
@@ -87,6 +106,26 @@ mod tests {
             assert_eq!(a.clone().and(b.clone()), both, "{a:?} and {b:?}");
             assert_eq!(b.clone().and(a.clone()), both, "{b:?} and {a:?}");
         }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_looked_at_is_not_known_and_named() {
+        let ids = [1, 2, 3].map(|n| ProcessId::new(n, crate::StartTime::from_micros(1)));
+        let seen = |how: [Presence; 3]| {
+            Leftover::of_looked(&ids, |id| how[usize::try_from(id.pid()).unwrap() - 1])
+        };
+        use Presence::{Gone, Running, Unknown};
+        assert_eq!(seen([Gone, Gone, Gone]), Leftover::Nobody);
+        let unread = seen([Gone, Unknown, Gone]);
+        let named = |why: &String| why.contains("pid 2 ") && !why.contains("pid 1 ");
+        assert!(
+            matches!(&unread, Leftover::NotKnown(why) if named(why)),
+            "{unread:?}"
+        );
+        assert_eq!(
+            seen([Running, Unknown, Gone]),
+            Leftover::Programs(vec![ids[0]])
+        );
     }
 
     #[test]

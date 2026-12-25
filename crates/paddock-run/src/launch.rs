@@ -51,8 +51,8 @@ use machine::Machine;
 use output::{Ends, Output, say_to};
 pub use output::{LogFile, Own, Target, say};
 use paddock_proc::{
-    FailedStart, Leftover, Looker, ProcessId, RunState, Supervised, TreeRow, TreeTotals, kill_tree,
-    pass_on, program_name, run_state, tree_progress,
+    FailedStart, Leftover, Looker, Presence, ProcessId, RunState, Supervised, TreeRow, TreeTotals,
+    kill_tree, pass_on, program_name, run_state, tree_progress,
 };
 use record::Writer;
 use std::io::Read;
@@ -369,44 +369,53 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
         by: By::Itself,
         kill_at: None,
         below: Vec::new(),
+        below_unread: false,
+        unread: None,
+        killed: false,
         stopped_at: None,
         said_waiting: false,
         looked: None,
         looked_at_end: false,
     };
     let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| turn.wait()));
+    // The launcher's own part failed; the step did not.
+    let fault = looped.is_err();
+    let status = looped.unwrap_or_else(|_| turn.wait_plainly());
     let mut by = turn.by;
+    let (unread, below_unread) = (turn.unread.take(), turn.below_unread);
     let below = std::mem::take(&mut turn.below);
     let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
-    let peeked = looped.ok().flatten();
     let took = begun.elapsed();
-    let well = peeked.is_some_and(|s| s.success()) && by == By::Itself;
+    let well = status.is_some_and(|s| s.success()) && by == By::Itself;
     let watched = eyes.as_ref().map(Watch::last_look);
     let mut silent = matches!(watched, Some(Err(RecvTimeoutError::Timeout)));
     let watched = watched.and_then(Result::ok);
     let peak = watched.as_ref().and_then(|w| w.peak);
-    let mut left: Vec<ProcessId> = Vec::new();
-    let mut names = None;
-    let mut leftover = Leftover::Nobody;
-    let status = if peeked.is_none() {
-        // The launcher's own part failed; the step did not. Wait for it as a shell would.
-        child.wait()
-    } else {
-        left = child.left_behind();
-        let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
-        let root = child.process();
-        for id in seen.iter().chain(&below) {
-            if Some(*id) != root && !left.contains(id) && id.confirmed_running() {
-                left.push(*id);
+    let (mut left, group) = match child.left_behind() {
+        Leftover::Programs(ids) => (ids, Leftover::Nobody),
+        other => (Vec::new(), other),
+    };
+    let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
+    let root = child.process();
+    let mut blind: Vec<ProcessId> = Vec::new();
+    for id in seen.iter().chain(&below) {
+        if Some(*id) != root && !left.contains(id) && !blind.contains(id) {
+            match presence_of(*id) {
+                Presence::Gone => {}
+                Presence::Running => left.push(*id),
+                Presence::Unknown => blind.push(*id),
             }
         }
-        names = names_of(&left, well);
-        if well {
-            child.let_go();
-        } else {
-            leftover = end_all(&mut child, &left);
-        }
-        peeked
+    }
+    let names = names_of(&left, well);
+    let leftover = if well {
+        child.let_go();
+        group.and(unseen(&blind))
+    } else {
+        // The end of the group is a newer answer than the look at it.
+        blind.extend(&left);
+        let table = below_unread.then(|| Leftover::NotKnown(BELOW_UNREAD.into()));
+        end_all(&mut child, &blind).and(table.unwrap_or(Leftover::Nobody))
     };
     // Whatever fails here, the output still has to come through.
     let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -419,6 +428,16 @@ pub fn run(step: Step, record: Option<Record>, stop: Stop<'_>) -> Result<Ended, 
             say_to(&*target, what);
         }
     };
+    if fault {
+        tell(
+            "the launcher's own watch over this step failed (its message is above); until the step's end only its limit, a stop and the judge were still seen to",
+        );
+    }
+    if let Some(why) = unread {
+        tell(&format!(
+            "the system did not say whether the command had ended: {why}"
+        ));
+    }
     if let Some(names) = names {
         tell(&names);
     }
@@ -471,7 +490,7 @@ const LOG: &str = "run-log";
 fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
     let mut leftover = child.kill();
     // One that left the step's group is ended by itself.
-    for id in left.iter().filter(|id| id.confirmed_running()) {
+    for id in left.iter().filter(|id| may_run(**id)) {
         leftover = leftover.and(kill_tree(*id).left());
     }
     #[cfg(test)]
@@ -479,6 +498,33 @@ fn end_all(child: &mut Supervised, left: &[ProcessId]) -> Leftover {
         return told;
     }
     leftover
+}
+
+/// Why it is not known who ran below a command that was stopped.
+const BELOW_UNREAD: &str =
+    "who ran below the command when it was stopped could not be read from the list of processes";
+
+/// What is known of `id`: the one question of this file about a program that may have ended.
+fn presence_of(id: ProcessId) -> Presence {
+    #[cfg(test)]
+    if UNREAD.with_borrow(|ids| ids.contains(&id)) {
+        return Presence::Unknown;
+    }
+    id.presence()
+}
+
+/// Whether `id` may still run: one that cannot be looked at has not ended.
+fn may_run(id: ProcessId) -> bool {
+    presence_of(id) != Presence::Gone
+}
+
+/// Those that could not be looked at.
+fn unseen(blind: &[ProcessId]) -> Leftover {
+    if blind.is_empty() {
+        return Leftover::Nobody;
+    }
+    let names: Vec<String> = blind.iter().map(|id| named(*id)).collect();
+    Leftover::NotKnown(format!("{} could not be looked at", names.join(", ")))
 }
 
 /// The line for the person when a step's end did not end everybody, or may not have.
@@ -540,6 +586,10 @@ fn named(id: ProcessId) -> String {
 thread_local! {
     /// What the next [`end_all`] on this thread says: no test can make a program that the system does not end.
     static LEFTOVER: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
+    /// Programs that the launcher on this thread cannot look at.
+    static UNREAD: std::cell::RefCell<Vec<ProcessId>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether the system says nothing of the command to the launcher on this thread.
+    static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each look below a stopped command that the step on this thread took: when, and whether the command had ended.
     static LOOKS: std::cell::RefCell<Vec<(Instant, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -669,8 +719,13 @@ struct Turn<'a, 'b> {
     by: By,
     /// When the step's programs are ended after a stop.
     kill_at: Option<Instant>,
-    /// The programs below the command when it was stopped.
+    /// The programs below the command when it was stopped, and whether the last look for them failed.
     below: Vec<ProcessId>,
+    below_unread: bool,
+    /// Why the system did not say whether the command had ended, the first time.
+    unread: Option<String>,
+    /// It was told to end.
+    killed: bool,
     /// When it was told to stop, and whether it has been said since what that waits for.
     stopped_at: Option<Instant>,
     said_waiting: bool,
@@ -680,12 +735,12 @@ struct Turn<'a, 'b> {
 }
 
 impl Turn<'_, '_> {
-    /// The command's status once it has ended, before it is reaped; `None` when the system does not say.
+    /// The command's status once it has ended, before it is reaped; `None` when the system does not say which.
     fn wait(&mut self) -> Option<ExitStatus> {
         loop {
-            let ended = self.child.peek().ok()?;
-            if ended.is_some() && !self.stop_waits() {
-                return ended;
+            let ended = self.ended();
+            if let Some(status) = ended.filter(|_| !self.stop_waits()) {
+                return status;
             }
             // A further signal is a second stop only once it has been said how to ask for one: before that it is the first one again,
             // sent by a parent that passes on what the terminal or another parent has sent as well.
@@ -702,7 +757,7 @@ impl Turn<'_, '_> {
                 let told = self.child.process().filter(|_| first);
                 let passed = told.is_some_and(|id| {
                     let told = pass_on(id, signal);
-                    self.below = told.below;
+                    self.take_below(told.below);
                     told.root
                 });
                 self.kill_at = Some(Instant::now() + if passed { GRACE } else { Duration::ZERO });
@@ -735,15 +790,79 @@ impl Turn<'_, '_> {
                 self.say_what_it_waits_for(ended.is_none());
             }
             // The command has ended, and no program below it runs any more.
-            if ended.is_some() && !self.below.iter().any(|id| id.confirmed_running()) {
-                return ended;
+            if let Some(status) = ended.filter(|_| !self.below.iter().any(|id| may_run(*id))) {
+                return status;
             }
             if self.kill_at.is_some_and(|k| now >= k) {
-                self.kill_at = None;
-                kill_tree(self.child.process()?);
+                self.end();
             }
             std::thread::sleep(TURN);
         }
+    }
+
+    /// The wait after a fault of this launcher's own: the command still runs, and what ends a step still ends it. A stop that fails again
+    /// is not asked for any more.
+    fn wait_plainly(&mut self) -> Option<ExitStatus> {
+        let mut hears = true;
+        loop {
+            if let Some(status) = self.ended() {
+                return status;
+            }
+            let stop = std::panic::AssertUnwindSafe(|| (self.stop)());
+            let stop = if hears {
+                std::panic::catch_unwind(stop)
+            } else {
+                Ok(None)
+            };
+            hears &= stop.is_ok();
+            let due = match stop {
+                Ok(Some(signal)) => Some(By::Stop(signal)),
+                _ if self.limit.is_some_and(|l| self.begun.elapsed() >= l) => Some(By::Limit),
+                _ => self.judged.get().map(|found| By::Judge(*found)),
+            };
+            let waited = self.kill_at.is_some_and(|k| Instant::now() >= k);
+            if !self.killed && (due.is_some() || waited) {
+                if let Some(by) = due.filter(|_| self.by == By::Itself) {
+                    self.by = by;
+                }
+                self.end();
+            }
+            std::thread::sleep(TURN);
+        }
+    }
+
+    /// Whether the command has ended, and its status when that can be read. When the system does not say, it is asked in other ways, and the
+    /// step stays watched: one that is not known to have ended still has its limit.
+    fn ended(&mut self) -> Option<Option<ExitStatus>> {
+        let why = match self.peek() {
+            Ok(status) => return status.map(Some),
+            Err(why) => why,
+        };
+        self.unread.get_or_insert_with(|| why.to_string());
+        // Told to end, and nobody can be asked: the end of the step waits for it. Asked before the status, which is there once it has ended.
+        let gone = |id| presence_of(id) == Presence::Gone;
+        let gone = self.child.process().map_or(self.killed, gone);
+        let status = self.child.exit_status();
+        (gone || status.is_some()).then_some(status)
+    }
+
+    fn peek(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        #[cfg(test)]
+        if SILENT.get() {
+            return Err(std::io::Error::other("no word"));
+        }
+        self.child.peek()
+    }
+
+    /// Ends the command and what is below it now.
+    fn end(&mut self) {
+        self.kill_at = None;
+        self.killed = true;
+        // Who is left is asked at the end of the step.
+        let _ = match self.child.process() {
+            Some(id) => kill_tree(id).left(),
+            None => self.child.kill(),
+        };
     }
 }
 
@@ -763,7 +882,7 @@ impl Turn<'_, '_> {
         let below = self
             .below
             .iter()
-            .filter(|id| Some(**id) != root && id.confirmed_running());
+            .filter(|id| Some(**id) != root && may_run(**id));
         let names: Vec<String> = root.iter().chain(below).map(|id| named(*id)).collect();
         if names.is_empty() {
             return;
@@ -790,8 +909,14 @@ impl Turn<'_, '_> {
     /// look of having started it may be in none of these trees any more, and is not found.
     fn look_below(&mut self) {
         let mut above: Vec<ProcessId> = self.child.process().into_iter().collect();
-        above.extend(self.below.iter().filter(|id| id.confirmed_running()));
-        for id in paddock_proc::descendants_of_all(&above) {
+        above.extend(self.below.iter().filter(|id| may_run(**id)));
+        self.take_below(paddock_proc::descendants_of_all(&above));
+    }
+
+    /// Takes in who was found below the command; `None`: they could not be read.
+    fn take_below(&mut self, found: Option<Vec<ProcessId>>) {
+        self.below_unread = found.is_none();
+        for id in found.unwrap_or_default() {
             if !self.below.contains(&id) {
                 self.below.push(id);
             }

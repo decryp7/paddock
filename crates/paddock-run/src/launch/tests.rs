@@ -963,8 +963,17 @@ fn child() {
             0
         }
         "three" => 3,
-        // Prints what the test wants and is then still, in one read that needs no processor, until the test lets it go on.
-        "still" => {
+        // Prints what the test wants and is then still, in one read that needs no processor, until the test lets it go on. The second one has
+        // started a helper before, which is in no group of the step.
+        "still" | "hides one and is still" => {
+            if what != "still" {
+                let mut helper = me("sleep");
+                helper
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let env = paddock_proc::DetachedEnv::Only(&[]);
+                drop(paddock_proc::spawn_detached(&mut helper, env).unwrap());
+            }
             let at = std::env::var(LETS_GO).unwrap();
             let mut test = std::net::TcpStream::connect(at).unwrap();
             print!("{}", std::env::var(PRINTS).unwrap());
@@ -1249,6 +1258,16 @@ fn a_step_over_its_limit_and_one_that_is_stopped_are_cancelled() {
 /// signal, whose parent does.
 #[test]
 fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
+    stopped_with_a_hidden_helper(false);
+}
+
+/// Of a helper that cannot be looked at nobody knows that it has ended: the end of the step deals with it too.
+#[test]
+fn a_helper_that_cannot_be_looked_at_is_not_taken_for_ended() {
+    stopped_with_a_hidden_helper(true);
+}
+
+fn stopped_with_a_hidden_helper(unread: bool) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("deaf");
     let mut command = me("hides a deaf one");
@@ -1260,6 +1279,7 @@ fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
         if helper.is_none() {
             let said = look_pid_file(&file).ok();
             helper = said.map(|r| r.expect_running("the helper"));
+            UNREAD.with_borrow_mut(|ids| ids.extend(helper.filter(|_| unread)));
             return helper.map(|_| 15);
         }
         None
@@ -1275,6 +1295,149 @@ fn a_stop_leaves_no_helper_that_hid_itself_and_does_not_hear_it() {
     kill_tree(helper);
     assert!(gone.is_ok(), "the helper still runs");
     assert_eq!(ended.by, By::Stop(15));
+}
+
+/// A step that ended well leaves its helpers alone. One that cannot be looked at is said to be unknown, and never left out.
+#[test]
+fn a_good_step_says_which_helper_it_could_not_look_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let test = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    test.set_nonblocking(true).unwrap();
+    let mut command = me("hides one and is still");
+    command
+        .env(LETS_GO, test.local_addr().unwrap().to_string())
+        .env(PRINTS, "");
+    let target = Arc::new(Errors::default());
+    let step = Step {
+        target: target.clone(),
+        ..Step::new(command, "cc", title("build"), Work::Test)
+    };
+    let record = Record {
+        folder: dir.path().into(),
+        trace: Id::new("one").unwrap(),
+        parent: None,
+        job: None,
+        sample: HANG_GUARD,
+        judge: None,
+        listed: Arc::new(|_| true),
+        key: None,
+        local: None,
+        about: About::default(),
+        made: None,
+    };
+    let (mut its, mut helper) = (None, None);
+    let mut let_go = || {
+        its = its.take().or_else(|| test.accept().ok().map(|(s, _)| s));
+        // The watcher has written it down: from here on it is known without its parent.
+        let run = read_folder(dir.path(), &Id::new("one").unwrap()).ok();
+        let seen = run
+            .as_ref()
+            .and_then(|run| run.parts().0.first())
+            .and_then(|s| {
+                // The command itself has such a line too, once it is another program than the one that was typed.
+                let command = step_pid(s);
+                let program = |l: &Line| match &l.event {
+                    Event::ProgramStart(s) if s.process.pid() != command => Some(s.process),
+                    _ => None,
+                };
+                s.lines.iter().find_map(program)
+            });
+        if helper.is_none() && its.is_some() && seen.is_some() {
+            helper = seen;
+            UNREAD.with_borrow_mut(|ids| ids.extend(seen));
+            its = None;
+        }
+        None
+    };
+    let ended = run(step, Some(record), &mut let_go);
+    let helper = helper.expect("the helper was seen");
+    let lives = !helper.has_ended();
+    kill_tree(helper);
+    let Ok(ended) = ended else {
+        panic!("it did not run")
+    };
+    assert!(ended.status.unwrap().success() && lives, "{ended:?}");
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let named = format!("({}) could not be looked at", helper.pid());
+    assert!(
+        said.contains("is not known: ") && said.contains(&named),
+        "{said}"
+    );
+    let all = steps(dir.path(), "one");
+    let left = |l: &Line| matches!(l.event, Event::Fact(Fact::Leftover(Err(Unread::Failed))));
+    assert!(all[0].lines.iter().any(left), "{:?}", all[0]);
+}
+
+/// After a fault of the launcher's own the step still has its limit, and its programs are still looked at: here only a look ends it.
+#[test]
+fn a_fault_of_the_launcher_takes_neither_the_limit_nor_the_looks_away() {
+    // clock: data — how long a step may take that never ends by itself
+    let limit = Duration::from_secs(1);
+    let judge = Limits {
+        silence: limit,
+        spin: HANG_GUARD,
+        ends: true,
+    };
+    for (limit, judge) in [(Some(limit), None), (None, Some(judge))] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = Arc::new(Errors::default());
+        let step = Step {
+            target: target.clone(),
+            limit,
+            ..Step::new(me("sleep"), "cc", title("build"), Work::Test)
+        };
+        let record = Record {
+            folder: dir.path().into(),
+            trace: Id::new("one").unwrap(),
+            parent: None,
+            job: None,
+            sample: HANG_GUARD,
+            judge,
+            listed: Arc::new(|_| true),
+            key: None,
+            local: None,
+            about: About::default(),
+            made: None,
+        };
+        let Ok(ended) = run(step, Some(record), &mut || panic!("a stop")) else {
+            panic!("it did not run")
+        };
+        let by = ended.by;
+        assert!(
+            if limit.is_some() {
+                by == By::Limit
+            } else {
+                matches!(by, By::Judge(_))
+            },
+            "{ended:?}"
+        );
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("own watch over this step failed"), "{said}");
+    }
+}
+
+/// The system does not say whether the command has ended: the step has its limit all the same, and one that ends keeps its result.
+#[test]
+fn a_command_that_the_system_says_nothing_of_is_still_watched() {
+    // clock: data — how long a step may take that never ends by itself
+    let limit = Some(Duration::from_secs(1));
+    for (what, limit) in [("sleep", limit), ("three", None)] {
+        SILENT.set(true);
+        let target = Arc::new(Errors::default());
+        let (ended, _) = launched_to(target.clone(), what, limit, false);
+        SILENT.set(false);
+        if limit.is_some() {
+            assert_eq!(ended.by, By::Limit);
+        } else {
+            let code = ended.status.unwrap().code();
+            assert_eq!((code, ended.by), (Some(3), By::Itself));
+        }
+        let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            said.contains("whether the command had ended: no word"),
+            "{said}"
+        );
+    }
 }
 
 /// A file of a test's child, beside the file named by [`DEAF`].
