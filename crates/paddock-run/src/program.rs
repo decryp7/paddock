@@ -211,10 +211,10 @@ pub fn repair_line(called: &str, tree: Option<&Path>, dir: &Path, rules: &Path) 
     )
 }
 
-/// [`repair_line`] for the installed program, or for this one. A checkout that builds the program is the first choice, because that works
-/// without anything in the folder of the fronts.
-fn repair(around: &Around, rules: &Path) -> String {
-    use crate::rules::copy::quoted;
+/// The next steps with the installed program, or with this one. A checkout that builds the program is the first choice for the
+/// [`repair_line`], because that works without anything in the folder of the fronts.
+fn ways(around: &Around, rules: &Path) -> crate::rules::status::Ways {
+    use crate::rules::{copy::quoted, status::Ways};
     let (exe, installed) = own_place();
     // Where that cannot be read, the line does without it: this is the way back from such a folder too.
     let left = installed
@@ -230,12 +230,31 @@ fn repair(around: &Around, rules: &Path) -> String {
         dir.join(name)
     });
     let dir = installed.or_else(usual_front).unwrap_or_default();
-    match tree.filter(|t| t.is_dir()) {
-        Some(tree) => repair_line(&called, Some(&tree), &dir, rules),
-        None => {
-            let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
-            repair_line(&quoted(&program), None, &dir, rules)
-        }
+    let Some(tree) = tree.filter(|t| t.is_dir()) else {
+        let program = own.or(exe.ok()).unwrap_or_else(|| NAME.into());
+        return Ways {
+            repair: repair_line(&quoted(&program), None, &dir, rules),
+            renew: "Next: install it once more from a checkout of the project that it is built from, as the first time. The next landing there \
+                    does that too"
+                .into(),
+        };
+    };
+    // What git would carry over into the newest commit.
+    let first = if is_clean(&tree) == Some(false) {
+        format!(
+            "Next: {} has changes that are not committed (`git status` shows them there). Commit them or take them back, then type in a normal terminal",
+            tree.display()
+        )
+    } else {
+        "Next, in a normal terminal".into()
+    };
+    let line = repair_line(&called, None, &dir, rules);
+    Ways {
+        repair: repair_line(&called, Some(&tree), &dir, rules),
+        renew: format!(
+            "{first}: `cd {} && git fetch origin && git remote set-head origin -a && git checkout --detach origin/HEAD && {line}`",
+            quoted(&tree)
+        ),
     }
 }
 
@@ -259,16 +278,24 @@ fn not_for_agents(dir: &Path) -> Option<String> {
     ))
 }
 
+/// What git says in the checkout `tree`; `None` where it does not answer.
+fn git(tree: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = paddock_proc::command("git");
+    cmd.arg("-C").arg(tree).args(args);
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()).ok()?;
+    out.success().then(|| out.stdout_text().trim().to_string())
+}
+
+/// Whether the files of the checkout `tree` are as they were committed.
+fn is_clean(tree: &Path) -> Option<bool> {
+    Some(git(tree, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
+}
+
 /// The commit that the checkout `tree` stands on, when its files are as they were committed.
 fn commit_of(tree: &Path) -> Option<String> {
-    let git = |args: &[&str]| {
-        let mut cmd = paddock_proc::command("git");
-        cmd.arg("-C").arg(tree).args(args);
-        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()).ok()?;
-        out.success().then(|| out.stdout_text().trim().to_string())
-    };
-    let clean = git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
-    clean.then(|| git(&["rev-parse", "HEAD"])).flatten()
+    is_clean(tree)?
+        .then(|| git(tree, &["rev-parse", "HEAD"]))
+        .flatten()
 }
 
 /// `front install <dir> [names] [--rules <checkout>] [--landed <commit>]`: all of it or nothing, and a non-zero exit then. The program lies
@@ -393,6 +420,14 @@ fn front_install(ask: &cli::Install, around: &Around) -> i32 {
             copy.display()
         );
     }
+    // At once, because a checkout holds what somebody left in it: an old commit, or a branch.
+    if let Some(from) = from {
+        let what = left.commit.as_ref().map_or("the program".into(), |c| {
+            format!("the program from commit {c}")
+        });
+        let age = crate::rules::status::age_of(left.commit.as_deref(), &from);
+        println!("{}", age.line(&what, &ways(around, &from)).0);
+    }
     println!(
         "Put {} first on PATH. Not seen: a tool called by its full path, one a tool manager puts before that folder, and npm on Windows (a .cmd file).",
         dir.display()
@@ -409,7 +444,7 @@ fn hook(around: &Around) -> i32 {
         &mut std::io::stdin(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
-        &|call| of_the_session(project.as_deref(), call, &|root| repair(around, root)),
+        &|call| of_the_session(project.as_deref(), call, &|root| ways(around, root).repair),
     )
 }
 
@@ -478,7 +513,7 @@ pub fn command_line(args: &[String], around: &Around) -> i32 {
             let usual = usual_front().filter(|d| crate::front::is_installed(d).unwrap_or(true));
             let front = own_place().1.or(usual);
             let (lines, whole) =
-                crate::rules::status::here(front.as_deref(), &|root| repair(around, root));
+                crate::rules::status::here(front.as_deref(), &|root| ways(around, root));
             for line in lines {
                 println!("{line}");
             }

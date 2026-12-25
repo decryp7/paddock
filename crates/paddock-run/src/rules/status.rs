@@ -10,8 +10,9 @@ use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// The first Claude Code that takes a hook which fails for a refusal (`onFailure`, <https://code.claude.com/docs/en/hooks>).
-const HOOKS_BLOCK: [u32; 3] = [2, 1, 295];
+/// The first Claude Code whose hooks refuse all that they must: 2.1.295 takes a hook that fails for a refusal (`onFailure`,
+/// <https://code.claude.com/docs/en/hooks>), 2.1.314 asks them about its `Monitor` tool too. The README names it, and a test compares.
+const HOOKS_BLOCK: [u32; 3] = [2, 1, 314];
 
 /// The tools whose front judges a command. Not git: its front costs too much, so its rules hold in the hook and at the push. Not ng: it has
 /// no front unless somebody names it, and what it starts goes through `node`.
@@ -26,30 +27,46 @@ const GAPS: &[&str] = &[
     "the shell and file tools of an MCP server",
 ];
 
+/// The next step for each kind of fault, so that none leads in a circle.
+pub struct Ways {
+    /// The line that puts back what is missing or damaged, also without a network. It installs what its checkout holds, which can be old.
+    pub repair: String,
+    /// How the newest of the default branch gets there, where all works and is old: a sentence, for something may have to be done before.
+    pub renew: String,
+}
+
 /// How something that is installed stands to the default branch of `origin`, as it was fetched last.
 #[derive(Debug, PartialEq, Eq)]
-enum Age {
+pub enum Age {
     /// It is what stands there.
     Newest,
-    /// It is not, and what it is.
+    /// It works and is not that, and how they differ.
     Other(String),
+    /// It is missing, damaged or half put in place.
+    Broken(String),
     /// Why nobody can say.
     Unknown(String),
 }
 
 impl Age {
     /// One line about `what`; and whether it is as it should be.
-    fn line(&self, what: &str, repair: &str) -> (String, bool) {
-        let next = format!("Next, in a normal terminal: `{repair}`");
+    pub fn line(&self, what: &str, ways: &Ways) -> (String, bool) {
+        let Ways { repair, renew } = ways;
         match self {
             Age::Newest => (format!("{what}: as on origin's default branch"), true),
             Age::Other(is) => (
-                format!("{what}: NOT as on origin's default branch: {is}. {next}"),
+                format!("{what}: NOT as on origin's default branch: {is}. {renew}"),
+                false,
+            ),
+            Age::Broken(why) => (
+                format!(
+                    "{what}: NOT as on origin's default branch: {why}. Next, in a normal terminal: `{repair}`"
+                ),
                 false,
             ),
             Age::Unknown(why) => (
                 format!(
-                    "{what}: whether it is as on origin's default branch is not known: {why}. {next}"
+                    "{what}: whether it is as on origin's default branch is not known: {why}. {renew}"
                 ),
                 false,
             ),
@@ -67,8 +84,8 @@ struct Status {
     copy: Result<InForce, String>,
     /// Whether they are the newest.
     rules: Age,
-    /// Whether the installed program is.
-    program: Age,
+    /// The commit that the installed program is from, where that is known, and whether it is the newest.
+    program: (Option<String>, Age),
     /// The settings file that calls the hook, or why none does.
     hook: Result<PathBuf, String>,
     /// The version of Claude Code, or why it is not known.
@@ -77,7 +94,8 @@ struct Status {
 
 impl Status {
     /// For a person; and whether everything is in place.
-    fn text(&self, repair: &str) -> (Vec<String>, bool) {
+    fn text(&self, ways: &Ways) -> (Vec<String>, bool) {
+        let repair = &ways.repair;
         let mut out = vec![if self.agent {
             format!(
                 "this shell: started by a coding agent ({AGENT_VAR} is set), so the rules hold in it"
@@ -106,9 +124,12 @@ impl Status {
                 "rules in force: NONE: {why}. The hook refuses every call, the fronts let every command run. Next, in a normal terminal: `{repair}`"
             ),
         });
-        let (program, newest) = self.program.line("the installed program", repair);
+        let (from, age) = &self.program;
+        let from = from.as_ref().map(|c| format!(" from commit {c}"));
+        let what = format!("the installed program{}", from.unwrap_or_default());
+        let (program, newest) = age.line(&what, ways);
         out.push(program);
-        let (rules, new) = self.rules.line("the rules", repair);
+        let (rules, new) = self.rules.line("the rules", ways);
         out.extend(self.copy.is_ok().then_some(rules));
         out.push(match &self.hook {
             Ok(file) => format!("the hook is called by {}", file.display()),
@@ -120,19 +141,19 @@ impl Status {
         let claude = match &self.claude {
             Ok(v @ [x, y, z]) if *v >= HOOKS_BLOCK => {
                 out.push(format!(
-                    "Claude Code {x}.{y}.{z} refuses a call when the hook fails"
+                    "Claude Code {x}.{y}.{z} asks the hook about every shell line and refuses a call when it fails"
                 ));
                 true
             }
             Ok([x, y, z]) => {
                 out.push(format!(
-                    "Claude Code {x}.{y}.{z} lets a call run when the hook fails. Next: update it to {a}.{b}.{c} or later"
+                    "Claude Code {x}.{y}.{z} is too old: some calls get past the hook. Next: update it to {a}.{b}.{c} or later"
                 ));
                 false
             }
             Err(why) => {
                 out.push(format!(
-                    "whether Claude Code is {a}.{b}.{c} or later is not known: {}. An older one lets a call run when the hook fails",
+                    "whether Claude Code is {a}.{b}.{c} or later is not known: {}. With an older one some calls get past the hook",
                     why.trim_end_matches('.')
                 ));
                 false
@@ -196,10 +217,11 @@ fn age_of_rules(dir: &Path) -> Age {
     }
 }
 
-/// How the program installed in `front` stands to the default branch of the repository of `dir`.
-fn age_of_program(front: Option<&Path>, dir: &Path) -> Age {
+/// The commit of the program installed in `front`, and how that stands to the default branch of the repository of `dir`.
+fn age_of_program(front: Option<&Path>, dir: &Path) -> (Option<String>, Age) {
+    let broken = |why: String| (None, Age::Broken(why));
     let Some(front) = front else {
-        return Age::Other("none is installed".into());
+        return broken("none is installed".into());
     };
     let run = front.join(format!("run{}", std::env::consts::EXE_SUFFIX));
     let run = paddock_env::winpath::real_or_given(&run);
@@ -207,16 +229,22 @@ fn age_of_program(front: Option<&Path>, dir: &Path) -> Age {
         "the last install did not come to its end, so program and rules may not belong together";
     let left = match settings::left(front) {
         Ok(Some(left)) => left,
-        Ok(None) => return Age::Other(cut.into()),
-        Err(why) => return Age::Unknown(why),
+        Ok(None) => return broken(cut.into()),
+        Err(why) => return (None, Age::Unknown(why)),
     };
     match install::is_the_copy(front, &left.program, &run) {
         Ok(true) => {}
-        Ok(false) => return Age::Other(cut.into()),
-        Err(e) => return Age::Unknown(format!("{}: {e}", run.display())),
+        Ok(false) => return broken(cut.into()),
+        Err(e) => return (None, Age::Unknown(format!("{}: {e}", run.display()))),
     }
-    let Some(from) = left.commit else {
-        return Age::Unknown("the commit that it was built from was not written down".into());
+    let age = age_of(left.commit.as_deref(), dir);
+    (left.commit, age)
+}
+
+/// How a program built from the commit `from` stands to the default branch of the repository of `dir`.
+pub fn age_of(from: Option<&str>, dir: &Path) -> Age {
+    let Some(from) = from else {
+        return Age::Unknown("no commit was written down that it was built from".into());
     };
     let main = "refs/remotes/origin/HEAD";
     let count = |range: String| git(dir, &["rev-list", "--count", &range]);
@@ -226,12 +254,8 @@ fn age_of_program(front: Option<&Path>, dir: &Path) -> Age {
     );
     match (behind.as_deref(), ahead.as_deref()) {
         (Ok("0"), Ok("0")) => Age::Newest,
-        (Ok(n), Ok("0")) => {
-            Age::Other(format!("it is from commit {from}; commits since then: {n}"))
-        }
-        (Ok(_), Ok(_)) => Age::Other(format!(
-            "it is from commit {from}, which is not on that branch"
-        )),
+        (Ok(n), Ok("0")) => Age::Other(format!("commits since then: {n}")),
+        (Ok(_), Ok(_)) => Age::Other("that commit is not on it".into()),
         (Err(why), _) | (_, Err(why)) => Age::Unknown(why.clone()),
     }
 }
@@ -282,9 +306,9 @@ fn hook_of(files: &[PathBuf]) -> Result<PathBuf, String> {
     Err(said.join(", "))
 }
 
-/// What holds in the folder and shell of this process. `front` is the folder that the program is installed in, `repair` the line that puts
-/// program and rules of a checkout back. And whether all of it is in place.
-pub fn here(front: Option<&Path>, repair: &dyn Fn(&Path) -> String) -> (Vec<String>, bool) {
+/// What holds in the folder and shell of this process. `front` is the folder that the program is installed in, `ways` the next steps for the
+/// repository of a checkout. And whether all of it is in place.
+pub fn here(front: Option<&Path>, ways: &dyn Fn(&Path) -> Ways) -> (Vec<String>, bool) {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let get = crate::boot::env_get;
     let dir = std::env::current_dir().unwrap_or_default();
@@ -307,7 +331,7 @@ pub fn here(front: Option<&Path>, repair: &dyn Fn(&Path) -> String) -> (Vec<Stri
         hook: hook_of(&files),
         claude: claude(),
     };
-    status.text(&repair(&root))
+    status.text(&ways(&root))
 }
 
 fn fronts(path: &OsStr) -> Vec<(&'static str, bool)> {
@@ -333,16 +357,21 @@ mod tests {
                 commit: "abc".into(),
             }),
             rules: Age::Newest,
-            program: Age::Newest,
+            program: (Some("def".into()), Age::Newest),
             hook: Ok("s.json".into()),
             claude: Ok(HOOKS_BLOCK),
         }
     }
 
+    fn ways() -> Ways {
+        let (repair, renew) = ("run front install x".into(), "Next: fetch.".into());
+        Ways { repair, renew }
+    }
+
     /// Each fault alone: it is said with its next step, and all is not in place.
     #[test]
     fn whatever_is_missing_is_said_and_makes_it_not_whole() {
-        let (said, whole) = status().text("run front install x");
+        let (said, whole) = status().text(&ways());
         let said = said.join("\n");
         assert!(whole, "{said}");
         for part in [
@@ -354,7 +383,7 @@ mod tests {
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
-        let faults: [(Status, &str); 9] = [
+        let faults: [(Status, &str); 10] = [
             (
                 Status {
                     fronts: vec![("cargo", true), ("npm", false)],
@@ -374,25 +403,32 @@ mod tests {
                     rules: Age::Other("others now".into()),
                     ..status()
                 },
-                "the rules: NOT as on origin's default branch: others now. Next, in a normal terminal: `run front install x`",
+                "the rules: NOT as on origin's default branch: others now. Next: fetch.",
             ),
             (
                 Status {
                     rules: Age::Unknown("no git".into()),
                     ..status()
                 },
-                "is not known: no git. Next",
+                "is not known: no git. Next: fetch.",
             ),
             (
                 Status {
-                    program: Age::Other("3 commits before".into()),
+                    program: (Some("def".into()), Age::Other("3 more".into())),
                     ..status()
                 },
-                "the installed program: NOT as on origin's default branch: 3 commits before",
+                "the installed program from commit def: NOT as on origin's default branch: 3 more. Next: fetch.",
             ),
             (
                 Status {
-                    program: Age::Unknown("no commit".into()),
+                    program: (None, Age::Broken("cut".into())),
+                    ..status()
+                },
+                "the installed program: NOT as on origin's default branch: cut. Next, in a normal terminal: `run front install x`",
+            ),
+            (
+                Status {
+                    program: (None, Age::Unknown("no commit".into())),
                     ..status()
                 },
                 "is not known: no commit",
@@ -406,21 +442,21 @@ mod tests {
             ),
             (
                 Status {
-                    claude: Ok([2, 1, 294]),
+                    claude: Ok([2, 1, 313]),
                     ..status()
                 },
-                "Claude Code 2.1.294 lets a call run",
+                "Claude Code 2.1.313 is too old",
             ),
             (
                 Status {
                     claude: Err("`claude`: not found. Check the PATH.".into()),
                     ..status()
                 },
-                "is not known: `claude`: not found. Check the PATH. An older one",
+                "is not known: `claude`: not found. Check the PATH. With an older one",
             ),
         ];
         for (status, part) in faults {
-            let (said, whole) = status.text("run front install x");
+            let (said, whole) = status.text(&ways());
             assert!(!whole && said.join("\n").contains(part), "{part}: {said:?}");
         }
     }
@@ -481,7 +517,9 @@ mod tests {
 
     #[test]
     fn a_version_is_compared_by_its_numbers() {
-        assert_eq!(version("2.1.295 (Claude Code)\n"), Some(HOOKS_BLOCK));
+        assert_eq!(version("2.1.314 (Claude Code)\n"), Some(HOOKS_BLOCK));
+        let named = "This entry in the settings of Claude Code (2.1.314 or newer)";
+        assert!(include_str!("../../README.md").contains(named));
         assert!(version("2.1.1000 (Claude Code)").unwrap() > HOOKS_BLOCK);
         assert!(version("2.1.99").unwrap() < HOOKS_BLOCK);
         for bad in ["", "2.1", "2.1.x", "no version"] {

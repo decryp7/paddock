@@ -110,6 +110,8 @@ program can know what it means, so give a script its secrets in variables.
   last; one that Windows still runs is named and goes with the next install.
 - **An install that is killed half way** can leave the new program beside the old rules. That never allows more than before: it judges by
   them, and refuses everything when it does not understand them. `run rules status` names it, and the repair line or the next `--landed` install ends it.
+- **A checkout installs what it holds,** so the install says which commit the program is from and whether the default branch has gone on
+  since. `run rules status` compares again and names the next step: one line for what is damaged, another one, with the git steps, for what is old.
 - **An agent's shell cannot install or remove** in `~/.devkit/front`, the folder that every session uses. This is against mistakes and no
   wall. `--landed <commit>` is for the program that lands a change on the default branch; it also writes down which commit the program is from.
 

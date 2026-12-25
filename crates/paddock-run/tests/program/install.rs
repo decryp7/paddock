@@ -399,6 +399,36 @@ fn an_agents_shell_leaves_the_usual_folder_alone() {
     assert!(person.output().unwrap().status.success() && !p.front.exists());
 }
 
+/// The checkout may be named from where one stands, and the install says at once which commit the program is from and whether it is old.
+#[test]
+fn the_checkout_may_be_a_dot_and_the_age_is_said_at_once() {
+    let p = Project::new();
+    let first = git(&p.server, &["rev-parse", "HEAD"]);
+    let front = p.front.to_str().unwrap();
+    let from = |commit: &str| {
+        let args = [
+            "front", "install", front, "--rules", ".", "--landed", commit,
+        ];
+        let out = p.command(Path::new(BIN), &args, "").output().unwrap();
+        assert!(out.status.success(), "{}", all(&out));
+        all(&out)
+    };
+    let said = from(&first);
+    assert!(
+        said.contains(&format!(
+            "the program from commit {first}: as on origin's default branch"
+        )),
+        "{said}"
+    );
+    p.lands(RULE);
+    let said = from(&first);
+    assert!(
+        said.contains(&format!("the program from commit {first}: NOT as on"))
+            && said.contains("commits since then: 1. Next: "),
+        "{said}"
+    );
+}
+
 /// How old both are, against the default branch as it was fetched last.
 #[test]
 fn the_status_says_what_is_older_than_the_default_branch() {
@@ -407,7 +437,7 @@ fn the_status_says_what_is_older_than_the_default_branch() {
     p.installed(Path::new(BIN));
     let shown = p.status();
     assert!(
-        shown.contains("the commit that it was built from was not written down"),
+        shown.contains("no commit was written down that it was built from"),
         "{shown}"
     );
     let landing = [&p.install_args()[..], &["--landed", &commit]].concat();
@@ -415,7 +445,7 @@ fn the_status_says_what_is_older_than_the_default_branch() {
     assert!(out.status.success(), "{}", all(&out));
     let shown = p.status();
     for line in [
-        "the installed program: as on origin's default branch",
+        &format!("the installed program from commit {commit}: as on origin's default branch"),
         "the rules: as on origin's default branch",
     ] {
         assert!(shown.contains(line), "{shown}");
@@ -423,7 +453,9 @@ fn the_status_says_what_is_older_than_the_default_branch() {
     p.lands(RULE);
     let shown = p.status();
     assert!(
-        shown.contains(&format!("from commit {commit}; commits since then: 1")),
+        shown.contains(&format!(
+            "from commit {commit}: NOT as on origin's default branch: commits since then: 1. Next"
+        )),
         "{shown}"
     );
     assert!(

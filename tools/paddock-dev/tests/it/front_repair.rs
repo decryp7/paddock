@@ -181,6 +181,116 @@ fn the_line_that_is_named_repairs_what_is_damaged() {
     }
 }
 
+impl Machine {
+    /// The server of the project, with all that the checkout holds on its default branch.
+    fn with_a_server(&self) {
+        let origin = self.home.path().join("origin.git");
+        git(self.home.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        git(&self.project, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git(&self.tree, &["commit", "-qam", "the tool"]);
+        git(&self.tree, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        git(&self.project, &["fetch", "-q", "origin"]);
+        git(&self.project, &["merge", "-q", "--ff-only", "origin/main"]);
+        // Again an input for which `./dev` builds. Git does not know it, so the checkout has no changes.
+        std::fs::write(self.tree.join("tools/paddock-dev/src/other.rs"), "").unwrap();
+    }
+
+    /// One more landing: what the server's default branch holds, and this machine has heard of it.
+    fn main_goes_on(&self) {
+        git(&self.project, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&self.project, &["push", "-q", "origin", "main"]);
+    }
+
+    /// The first step that the status names for the program or the rules, as it stands there.
+    fn step(&self) -> Option<String> {
+        let shown = self.types(&format!(
+            "cd '{}' && '{}/run' rules status",
+            self.project.display(),
+            self.front.display()
+        ));
+        let ours = ["rules in force: ", "the installed program", "the rules"];
+        let mut lines = shown.text.lines().filter(|l| ours.iter().any(|o| l.starts_with(o)));
+        assert!(lines.clone().count() > 1, "{}", shown.text);
+        lines.find_map(|l| l.split_once(" Next").map(|(_, step)| step.to_string()))
+    }
+}
+
+/// Every state that needs a person: the lines are typed as they are printed, one after the other, and none is named twice. At the end program
+/// and rules are the newest, or nothing but words is left.
+#[test]
+fn no_step_leads_in_a_circle() {
+    let m = Machine::new();
+    m.with_a_server();
+    let first = format!("cd '{}' && ./dev run front install ~/.devkit/front --rules .", m.tree.display());
+    let left = m.front.join("devkit-front.json");
+    let (tree, gone) = (m.tree.clone(), m.home.path().join("gone"));
+    let source = tree.join("tools/paddock-dev/src/main.rs");
+    let no_rules = || std::fs::remove_file(m.rules()).unwrap();
+    let states: [(&str, &dyn Fn()); 12] = [
+        ("all is well", &|| ()),
+        ("no rules", &no_rules),
+        ("damaged rules", &|| std::fs::write(m.rules(), "x").unwrap()),
+        ("main went on", &|| m.main_goes_on()),
+        ("main went on, and no rules", &|| {
+            m.main_goes_on();
+            no_rules();
+        }),
+        ("the checkout is on a branch", &|| {
+            git(&tree, &["commit", "-q", "--allow-empty", "-m", "of a branch"]);
+            assert!(m.types(&first).ok);
+        }),
+        ("the checkout has changes", &|| {
+            std::fs::write(&source, "fn main() { () }\n").unwrap();
+            assert!(m.types(&first).ok);
+        }),
+        ("the default branch is not known", &|| {
+            git(&m.project, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+        }),
+        ("an install that was cut", &|| {
+            let text = std::fs::read_to_string(&left).unwrap();
+            std::fs::write(&left, text.replace("front-", "front-0")).unwrap();
+        }),
+        ("the last file is gone", &|| std::fs::remove_file(&left).unwrap()),
+        ("the last file is damaged", &|| std::fs::write(&left, "x").unwrap()),
+        ("the checkout is gone, and main went on", &|| {
+            std::fs::rename(&tree, &gone).unwrap();
+            m.main_goes_on();
+        }),
+    ];
+    for (state, comes_about) in states {
+        let said = m.types(&first);
+        assert!(said.ok, "{state}: {}", said.text);
+        comes_about();
+        let mut steps: Vec<String> = Vec::new();
+        while let Some(step) = m.step() {
+            assert!(!steps.contains(&step), "{state}: named again after it was done: {steps:#?}");
+            // What only a person can decide comes before the line, in words.
+            if step.contains("Commit them or take them back") {
+                git(&tree, &["checkout", "-q", "--", "."]);
+            }
+            let line = step
+                .contains(" front install ")
+                .then(|| step.rsplit('`').nth(1).unwrap().to_string());
+            steps.push(step);
+            let Some(line) = line else { break };
+            let said = m.types(&line);
+            assert!(said.ok, "{state}: {line}\n{}", said.text);
+        }
+        m.whole(state);
+        let words = steps.last().is_some_and(|s| !s.contains(" front install "));
+        assert_eq!(
+            words,
+            state.contains("the last file") || state.contains("is gone, and"),
+            "{state}: {steps:#?}"
+        );
+        assert_eq!(steps.is_empty(), state == "all is well", "{state}");
+        if gone.exists() {
+            std::fs::rename(&gone, &tree).unwrap();
+        }
+        git(&tree, &["checkout", "-q", "--detach", "origin/main"]);
+    }
+}
+
 /// The checkout that it was installed from is gone: the installed program puts the rules back itself, under its own name.
 #[test]
 fn without_the_checkout_the_installed_program_repairs_the_rules() {
