@@ -201,6 +201,8 @@ words! {
         /// waiting for file lock on ...". Silence, no processor time or a lock file on the disk prove nothing. It is no reason to end the
         /// program: the job's own limit ends a wait that never does.
         Waiting = "waiting",
+        /// Silent for longer than the limit, and a program of the step is paused (`kill -STOP`, App Tamer): it may go on when that one does.
+        Paused = "paused",
     }
 }
 
@@ -780,7 +782,8 @@ pub struct Looks {
 }
 
 /// The judge's own proof that it looked. All counts are 0 where nobody judges, and `Judged` says so: `run`'s judge looks at a step as a
-/// whole, not at each program below it. `Judged` is no answer (`failed`) when half of the looks that were due, or more, saw nothing.
+/// whole, not at each program below it. Without a finding `Judged` is no answer (`failed`) when half of the looks that were due, or more, saw
+/// nothing; a finding stays, because it was made from what was seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Judge {
     /// What it found.

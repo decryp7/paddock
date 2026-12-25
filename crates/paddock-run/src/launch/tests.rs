@@ -85,14 +85,20 @@ fn ended(said: &[Said]) -> Vec<(String, &End)> {
         .collect()
 }
 
+/// A look that comes when it is due.
+const SECOND: Since = Since {
+    elapsed: Duration::from_secs(1),
+    wait: Wait::NONE,
+};
+
 fn look(tree: &mut Tree<'_>, second: u64, rows: &[TreeRow], output: u64) -> Vec<Said> {
     tree.look(&Look {
         at: second * 1_000_000,
-        passed_ms: 1000,
-        due: 1,
+        since: SECOND,
+        over: false,
         waits: false,
         held: false,
-        paused: &|| false,
+        paused: &|_| false,
         rows,
         output,
         // The made-up processes a look does not hold are over.
@@ -160,11 +166,11 @@ fn a_program_that_one_look_misses_is_neither_ended_nor_started_again() {
     assert_eq!(started(&look(&mut tree, 2, &both, 0)).len(), 1);
     let missed = tree.look(&Look {
         at: 3_000_000,
-        passed_ms: 1000,
-        due: 1,
+        since: SECOND,
+        over: false,
         waits: false,
         held: false,
-        paused: &|| false,
+        paused: &|_| false,
         rows: &both[..1],
         output: 0,
         // It runs, or that cannot be told: not confirmed gone either way.
@@ -195,11 +201,11 @@ fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read
     look(&mut tree, 2, &both, 0);
     tree.look(&Look {
         at: 3_000_000,
-        passed_ms: 1000,
-        due: 1,
+        since: SECOND,
+        over: false,
         waits: false,
         held: false,
-        paused: &|| false,
+        paused: &|_| false,
         rows: &both[..1],
         output: 0,
         gone: &|_| Vec::new(),
@@ -2005,21 +2011,18 @@ fn a_step_that_runs_without_its_record_leaves_a_note_in_its_place() {
     );
 }
 
-/// The launcher says each miss where its own lines go, a program that comes and goes only so often, and counts the look against it.
-#[cfg(unix)]
-#[test]
-fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
+/// The watcher of a step that is this test's own process, its lines and its output going to `target`; its folder and the ends of its output
+/// are kept by the caller.
+fn watcher(target: &Arc<dyn Target>, judge: Option<Limits>) -> (tempfile::TempDir, Ends, Watcher) {
     let dir = tempfile::tempdir().unwrap();
-    let said = Arc::new(Errors::default());
-    let target: Arc<dyn Target> = said.clone();
-    let (output, _ends) = Output::start(&target).unwrap();
+    let (output, ends) = Output::start(target).unwrap();
     let record = Record {
         folder: dir.path().into(),
         trace: Id::new("miss").unwrap(),
         parent: None,
         job: None,
         sample: HANG_GUARD,
-        judge: None,
+        judge,
         listed: Arc::new(|_| false),
         key: None,
         local: None,
@@ -2027,9 +2030,8 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
         made: None,
     };
     let files = files(&record, "sh").unwrap();
-    let root = ProcessId::of(std::process::id()).unwrap();
-    let mut watcher = Watcher::of(
-        Looker::of(root),
+    let watcher = Watcher::of(
+        Looker::of(ProcessId::of(std::process::id()).unwrap()),
         record,
         files,
         title("t"),
@@ -2037,6 +2039,117 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
         Arc::new(output),
         dir.path().into(),
     );
+    (dir, ends, watcher)
+}
+
+/// What the launcher hands to the judge, each seen at the launcher's own call: when the look before was, whether the command had ended,
+/// whether the output is held, and whether a program is paused.
+#[cfg(unix)]
+#[test]
+fn the_launcher_tells_the_judge_what_it_measured() {
+    // clock: data — the looks are made at once, each with a time before it that is given by hand
+    let hour = Duration::from_secs(3600);
+    let limits = |ends: bool| Limits {
+        silence: Duration::from_secs(10),
+        spin: Duration::from_secs(10),
+        ends,
+    };
+    /// Holds the output for as long as it is told to.
+    struct Slow(Errors, AtomicBool);
+    impl Target for Slow {
+        fn out(&self, _: &[u8]) -> std::io::Result<()> {
+            paddock_testkit::wait::wait_until("the test has looked", || {
+                !self.1.load(Ordering::SeqCst)
+            });
+            Ok(())
+        }
+        fn err(&self, piece: &[u8]) -> std::io::Result<()> {
+            self.0.err(piece)
+        }
+        fn one_place(&self) -> bool {
+            false
+        }
+    }
+    let mut child = me("sleep").spawn().unwrap();
+    let kid = ProcessId::of(child.id()).unwrap();
+    let listed = |_: &str| false;
+    let name = |_: ProcessId| None;
+    // The looks, each with the time since the one before in seconds, its processor time and whether the command had ended.
+    let run = |looks: &[(u64, u64, bool)], ends: bool, held: bool| {
+        let slow = Arc::new(Slow(Errors::default(), AtomicBool::new(held)));
+        let target: Arc<dyn Target> = slow.clone();
+        let (_dir, pipes, mut watcher) = watcher(&target, Some(limits(ends)));
+        if held {
+            let mut echo = paddock_proc::command("/bin/echo");
+            pipes.give(&mut echo);
+            assert!(echo.status().unwrap().success());
+            paddock_testkit::wait::wait_until("the output is held", || {
+                watcher.printed.is_writing()
+            });
+        }
+        let root = watcher.looker.root();
+        let mut tree = Tree::new(root, a_step(), Program::of("sh", listed), &listed, &name)
+            .judged_by(Some(limits(ends)));
+        for &(elapsed, cpu, over) in looks {
+            let rows = [
+                row(root, None, cpu * 1_000_000, Some(0), 5),
+                row(kid, Some(root), 1, Some(0), 5),
+            ];
+            let mut looked = Instant::now()
+                .checked_sub(Duration::from_secs(elapsed))
+                .unwrap();
+            watcher.look_with(&mut tree, &mut looked, Wait::NONE, over, &|_, _| {
+                rows.to_vec()
+            });
+            assert!(looked.elapsed() < hour, "the next gap begins now");
+        }
+        slow.1.store(false, Ordering::SeqCst);
+        let rest = Rest {
+            left: &[],
+            still: &[],
+            outcome: Outcome::Released,
+        };
+        let judge = tree.finish(1, 0, None, &good(), &rest).0.judge;
+        let ended = watcher.judged.get().map(|f| f.what);
+        (judge.found, judge.due, ended)
+    };
+    let still: Vec<_> = (0..12).map(|_| (1, 1, false)).collect();
+    let works: Vec<_> = (0..12).map(|s| (1, s, false)).collect();
+    let silence = Some(Judged::Silence);
+    assert_eq!(run(&still, true, false), (Ok(Judged::Silence), 12, silence));
+    assert_eq!(run(&still, false, false), (Ok(Judged::Silence), 12, None));
+    // A machine that slept was not quiet for that long, and the looks that were due then did not come.
+    let slept = [(0, 1, false), (3600, 1, false)];
+    assert_eq!(run(&slept, true, false), (Err(Unread::Failed), 3601, None));
+    // After the end nothing is judged.
+    let over = [(0, 1, false), (1, 1, true), (1, 1, true)];
+    assert_eq!(run(&over, true, false), (Ok(Judged::Alive), 1, None));
+    assert_eq!(run(&still, true, true).0, Ok(Judged::Alive), "held");
+    // On macOS a spin ends nothing.
+    let spin = (!cfg!(target_os = "macos")).then_some(Judged::Spin);
+    assert_eq!(run(&works, true, false), (Ok(Judged::Spin), 12, spin));
+    // A program below the command is paused. The made-up rows don't say so: it is the system that is asked.
+    // Our own child, which nobody has reaped: its number is no other's.
+    let mut pause = paddock_proc::command("/bin/kill");
+    pause.args(["-STOP", &kid.pid().to_string()]);
+    assert!(pause.status().unwrap().success());
+    #[expect(clippy::disallowed_methods, reason = "the test waits for the pause")]
+    let is_paused = || run_state(kid) == RunState::Stopped;
+    paddock_testkit::wait::wait_until("it is paused", is_paused);
+    let paused = run(&still, true, false);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(paused, (Ok(Judged::Paused), 12, None));
+}
+
+/// The launcher says each miss where its own lines go, a program that comes and goes only so often, and counts the look against it.
+#[cfg(unix)]
+#[test]
+fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
+    let said = Arc::new(Errors::default());
+    let target: Arc<dyn Target> = said.clone();
+    let (_dir, _ends, mut watcher) = watcher(&target, None);
+    let root = watcher.looker.root();
     let mut live = me("sleep").spawn().unwrap();
     let live_id = ProcessId::of(live.id()).unwrap();
     let listed = |_: &str| false;
@@ -2048,10 +2161,10 @@ fn a_miss_is_said_by_the_launcher_so_often_and_no_oftener() {
     ];
     let mut looked = Instant::now();
     for _ in 0..=tree::MISSES_SAID {
-        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, false, &|_, _| {
+        watcher.look_with(&mut tree, &mut looked, Wait::NONE, false, &|_, _| {
             both.to_vec()
         });
-        watcher.look_with(&mut tree, &mut looked, Duration::ZERO, false, &|_, _| {
+        watcher.look_with(&mut tree, &mut looked, Wait::NONE, false, &|_, _| {
             both[..1].to_vec()
         });
     }

@@ -1,6 +1,6 @@
 //! The launcher: it runs one step and writes down what the step and every program below it did ([`crate::programs`]).
 //!
-//! **It never decides about the step.** The step's exit code, its signal, its output and its time are those it has without the launcher.
+//! **It never decides about the step,** with one exception: where the settings let the judge end a stuck one ([`Limits::ends`]). The step's exit code, its signal, its output and its time are those it has without the launcher.
 //! Whatever the launcher itself cannot do costs the record and nothing else:
 //!
 //! | what goes wrong | what happens |
@@ -21,8 +21,8 @@
 //! step it is ended. Both are written down. One that is let go and still holds the step's output has no reader there any more: on Unix it
 //! ends by its next line (`SIGPIPE`) unless it handles that, so what is meant to stay writes to a file or to nothing.
 //!
-//! **Its own cost.** One look at the step's processes a second, and never more than a hundredth of the time; a look is as long as the
-//! tree is large. The record is written on a thread of its own.
+//! **Its own cost.** One look at the step's processes a second, and no more than a hundredth of the time as long as a look takes less than
+//! 0.1 s; a slower one comes every ten seconds. A look is as long as the tree is large. The record is written on a thread of its own.
 
 mod builds;
 mod judge;
@@ -42,6 +42,7 @@ use crate::programs::{
     Start, Title, Unread, Used, Work, file_of, read,
 };
 pub use judge::{Finding, Limits};
+use judge::{Since, Wait};
 use local::Local;
 pub use local::{LocalCommand, LocalFacts, local_file_of, read_local, write_command};
 use machine::Machine;
@@ -61,10 +62,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tree::{Look, Rest, Said, Tree};
 
-/// Between two looks, unless a look takes so long that it needs more time between.
-const LOOK: Duration = Duration::from_secs(1);
-/// A look takes at most this part of the time.
-const LOOK_PART: u32 = 100;
 /// How often the end of the command is looked for.
 pub const TURN: Duration = Duration::from_millis(5);
 /// The time a command has after a stop before its programs are ended.
@@ -631,22 +628,18 @@ fn start_read(failed: &[FailedStart], pid: u32, kept: bool) -> String {
 fn one_look(rows: &[TreeRow]) -> Look<'_> {
     Look {
         at: SystemClock.now_micros(),
-        passed_ms: 0,
-        due: 1,
+        since: Since {
+            elapsed: Duration::ZERO,
+            wait: Wait::NONE,
+        },
+        over: false,
         rows,
         output: 0,
         waits: false,
         held: false,
-        paused: &|| false,
+        paused: &|_| false,
         gone: &paddock_proc::ended_among,
     }
-}
-
-/// How many looks were planned in the time since the last one, `planned` between two.
-fn looks_due(elapsed: Duration, planned: Duration) -> u64 {
-    let n =
-        elapsed.as_millis().saturating_add(planned.as_millis() / 2) / planned.as_millis().max(1);
-    u64::try_from(n).unwrap_or(u64::MAX).max(1)
 }
 
 /// The wait for the command.
@@ -1086,9 +1079,9 @@ impl Watcher {
         let mut machine = Machine::new(self.folder.clone());
         let mut sampled = Instant::now();
         let mut looked = Instant::now();
-        let mut wait = Duration::ZERO;
+        let mut wait = Wait::NONE;
         let finish = loop {
-            match asked.recv_timeout(wait) {
+            match asked.recv_timeout(wait.time()) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Ask::Last(say)) => {
                     self.look(&mut tree, &mut looked, wait, true);
@@ -1113,7 +1106,7 @@ impl Watcher {
             if let Some(local) = &mut self.local {
                 local.look(SystemClock.now_micros(), &tree.known());
             }
-            wait = LOOK.max(begun.elapsed() * LOOK_PART);
+            wait = Wait::after(begun.elapsed());
         };
         let (end, say) = finish;
         if let Some(key) = key.and_then(|k| k.recv_timeout(LAST_LINES / 2).ok().flatten()) {
@@ -1167,7 +1160,7 @@ impl Watcher {
     }
 
     /// One look; `ended`: the command runs no more.
-    fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Duration, ended: bool) {
+    fn look(&mut self, tree: &mut Tree<'_>, looked: &mut Instant, wait: Wait, ended: bool) {
         self.look_with(tree, looked, wait, ended, &Looker::look);
     }
 
@@ -1176,7 +1169,7 @@ impl Watcher {
         &mut self,
         tree: &mut Tree<'_>,
         looked: &mut Instant,
-        wait: Duration,
+        wait: Wait,
         ended: bool,
         rows: &dyn Fn(&Looker, &[ProcessId]) -> Vec<TreeRow>,
     ) {
@@ -1184,22 +1177,20 @@ impl Watcher {
         let _ = paddock_proc::take_failed_starts();
         let rows = rows(&self.looker, &tree.known());
         let failed = paddock_proc::take_failed_starts();
-        // A machine that slept, or was too busy to look, was not quiet for that long.
-        let (elapsed, planned) = (looked.elapsed(), wait.max(LOOK));
-        let passed = elapsed.min(planned * 2);
+        let elapsed = looked.elapsed();
         *looked = Instant::now();
-        let root = self.looker.root();
         let said = tree.look(&Look {
-            passed_ms: ms(passed),
-            due: if ended { 0 } else { looks_due(elapsed, planned) },
+            since: Since { elapsed, wait },
+            over: ended,
             output: self.printed.bytes(),
             waits: self.printed.builds.waits(),
             held: self.printed.is_writing(),
             #[expect(
                 clippy::disallowed_methods,
-                reason = "asked when the step was silent for its whole limit; a pause lasts until the command is resumed, and it only excuses the step"
+                reason = "asked when the step was silent for its whole limit; a pause lasts until the program is resumed, and it only excuses the step"
             )]
-            paused: &|| run_state(root) == RunState::Stopped,
+            // per-item: one read of each program of the step, once in a whole limit of silence
+            paused: &|ids| ids.iter().any(|id| run_state(*id) == RunState::Stopped),
             ..one_look(&rows)
         });
         if let Some(finding) = tree.take_finding() {

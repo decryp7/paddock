@@ -132,6 +132,18 @@ impl HangWatch {
         (self.quiet_us, self.spun_us) = (0, 0);
     }
 
+    /// Nobody saw the command for `time`: as much is taken back from what was counted, so a silence or a spin is only what was seen of it,
+    /// and more unseen than seen time is none at all.
+    pub fn unseen(&mut self, time: Duration) {
+        self.quiet_us = self.quiet_us.saturating_sub(micros(time));
+        self.spun_us = self.spun_us.saturating_sub(micros(time));
+    }
+
+    /// How long it has been quiet up to the last look.
+    pub fn quiet(&self) -> Duration {
+        Duration::from_micros(self.quiet_us)
+    }
+
     /// The longest quiet stretch of the looks so far, the one still running included.
     pub fn longest(&self) -> Duration {
         Duration::from_micros(self.longest_us)

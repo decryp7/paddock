@@ -1,7 +1,13 @@
-//! What the looks at a step say of it: at work, silent, spinning, waiting for a lock, or not known. Pure: the looks come in, a finding and
-//! the counts for the record go out. It ends nothing itself: the launcher does, and only where [`Limits::ends`] says so.
+//! What the looks at a step say of it: at work, silent, spinning, waiting for a lock, paused, or not known. Pure: what each look measured
+//! comes in ([`Facts`]), a finding and the counts for the record go out. It ends nothing itself: the launcher does, and only where
+//! [`Limits::ends`] says so.
+//!
+//! **Time that nobody saw is taken back from a silence.** A look that did not come, one that saw only a part, a machine that slept, a
+//! launcher that was paused: all of them are one rule, [`HangWatch::unseen`]. So a silence is more seen than unseen, and a long pause does
+//! not blind the judge for as long as it lasted.
 
 use crate::programs::{Judge, Judged, Unread};
+use paddock_proc::Progress;
 use paddock_proc::hang::{HangWatch, Verdict};
 use std::time::Duration;
 
@@ -38,13 +44,13 @@ pub struct Finding {
 }
 
 impl Finding {
-    /// Whether it can end a step, on macOS or elsewhere. A wait for a lock is no fault of the one that waits, and ending it helps nobody. On
+    /// Whether it can end a step, on macOS or elsewhere. A wait for a lock and a pause are no fault of the step, and ending it helps nobody. On
     /// macOS a spin is only reported (ADR 0131).
     pub(super) fn can_end(&self, macos: bool) -> bool {
         match self.what {
             Judged::Silence => true,
             Judged::Spin => !macos,
-            Judged::Waiting | Judged::Alive => false,
+            Judged::Waiting | Judged::Paused | Judged::Alive => false,
         }
     }
 
@@ -53,6 +59,9 @@ impl Finding {
         let s = self.after.as_secs_f64();
         let what = match self.what {
             Judged::Waiting => format!("silent for {s:.0} s, waiting for a lock of cargo"),
+            Judged::Paused => format!(
+                "silent for {s:.0} s, and a program of it is paused (`kill -STOP`, App Tamer, a read from a terminal it doesn't have); resume or end it"
+            ),
             Judged::Spin => {
                 format!("stuck? {s:.0} s of processor time and nothing printed, read or written")
             }
@@ -68,9 +77,85 @@ impl Finding {
     }
 }
 
+/// Between two looks, unless a look takes so long that it needs more time between.
+const LOOK: Duration = Duration::from_secs(1);
+/// A look takes at most this part of the time, as long as [`MOST_WAIT`] allows it.
+const LOOK_PART: u32 = 100;
+/// The longest wait between two looks, however slow a look was: with a slow one the step must still be seen.
+const MOST_WAIT: Duration = Duration::from_secs(10);
+
+/// The planned wait before a look. It is made here alone, so none is longer than [`MOST_WAIT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Wait(Duration);
+
+impl Wait {
+    /// Before the first look.
+    pub const NONE: Wait = Wait(Duration::ZERO);
+
+    /// After a look that took `took`.
+    pub fn after(took: Duration) -> Wait {
+        Wait(took.saturating_mul(LOOK_PART).clamp(LOOK, MOST_WAIT))
+    }
+
+    pub fn time(self) -> Duration {
+        self.0
+    }
+}
+
+/// The time since the look before.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Since {
+    pub elapsed: Duration,
+    pub wait: Wait,
+}
+
+impl Since {
+    /// How many looks were due in it, this one with them.
+    fn due(self) -> u64 {
+        let planned = self.planned().as_millis();
+        let n = self.elapsed.as_millis().saturating_add(planned / 2) / planned;
+        u64::try_from(n).unwrap_or(u64::MAX).max(1)
+    }
+
+    fn planned(self) -> Duration {
+        self.wait.time().max(LOOK)
+    }
+
+    /// As much of it as counts: twice the planned time. A machine that slept, or was too busy to look, was not quiet for that long.
+    pub fn seen(self) -> Duration {
+        self.elapsed.min(self.planned() * 2)
+    }
+}
+
+/// What one look at a step brought. The launcher only measures; what it means is said by [`Judging::look`] alone.
+pub(super) struct Facts<'a> {
+    pub since: Since,
+    /// The step's command had ended.
+    pub over: bool,
+    /// What the step's programs have used. `None`: the look saw only a part, and nothing of that part moved.
+    pub used: Option<Progress>,
+    /// The bytes the step has printed so far.
+    pub output: u64,
+    /// The last thing the step printed says that it waits for a lock.
+    pub waits: bool,
+    /// Its output cannot go on at the moment, because of us.
+    pub held: bool,
+    /// A program of it is paused, as the look shows it.
+    pub paused: bool,
+    /// Whether the system calls one of them paused; asked only when that would explain a silence.
+    pub ask_paused: &'a dyn Fn() -> bool,
+}
+
 /// The judge of one step.
 #[derive(Debug, Clone)]
 pub(super) struct Judging {
+    silence: Duration,
+    watch: HangWatch,
+    /// The output at the last look, and whether it ended with the proof of a wait.
+    output: u64,
+    waits: bool,
+    /// For how long nothing has moved while a program was paused.
+    paused: Duration,
     due: u64,
     looks: u64,
     not_measured: u64,
@@ -78,8 +163,13 @@ pub(super) struct Judging {
 }
 
 impl Judging {
-    pub fn new() -> Judging {
+    pub fn new(limits: Limits) -> Judging {
         Judging {
+            silence: limits.silence,
+            watch: HangWatch::new(limits.silence, 0).spinning_processor(limits.spin),
+            output: 0,
+            waits: false,
+            paused: Duration::ZERO,
             due: 0,
             looks: 0,
             not_measured: 0,
@@ -87,41 +177,74 @@ impl Judging {
         }
     }
 
-    /// The detector whose verdicts this judge takes.
-    pub fn watch(limits: Limits) -> HangWatch {
-        HangWatch::new(limits.silence, 0).spinning_processor(limits.spin)
-    }
-
-    /// Takes the verdict of one look; `due` were planned since the one before, `waits` is the proof that the step waits for a lock.
-    /// A finding comes back once, when it is new. What was found stays, also when the step goes on: ending it would have been wrong then.
-    pub fn take(&mut self, verdict: Verdict, due: u64, waits: bool) -> Option<Finding> {
-        self.due = self.due.saturating_add(due);
+    /// Takes one look. A finding comes back once, when it is new. What was found stays, also when the step goes on: ending it would have
+    /// been wrong then.
+    pub fn look(&mut self, facts: &Facts<'_>) -> Option<Finding> {
+        self.due = self.due.saturating_add(facts.since.due());
+        if facts.over {
+            // It says nothing of the step. Those that were due before it and did not come still did not.
+            self.due -= 1;
+            return None;
+        }
         self.looks += 1;
-        let (what, after) = match verdict {
+        let seen = facts.since.seen();
+        self.watch.unseen(facts.since.elapsed.saturating_sub(seen));
+        // The launcher reads the output and what it says one after the other. As long as no more is printed, a proof stays one.
+        self.waits = facts.waits || (self.waits && facts.output == self.output);
+        self.output = facts.output;
+        let (what, after) = match self.watch.look(seen, facts.output, facts.used) {
             Verdict::NotMeasured => {
                 self.not_measured += 1;
+                self.watch.unseen(seen);
                 return None;
             }
-            Verdict::Alive => return None,
-            Verdict::Hung(quiet) if waits => (Judged::Waiting, quiet),
-            Verdict::Hung(quiet) => (Judged::Silence, quiet),
-            Verdict::Spinning(spun) => (Judged::Spin, spun),
+            // It cannot print, so its silence is ours.
+            _ if facts.held => {
+                self.watch.excuse();
+                return None;
+            }
+            verdict => self.judged(verdict, facts)?,
         };
-        // A wait is no fault of the step, and a spin may only be reported; what comes after them can be more.
+        // A wait and a pause are no fault of the step, and a spin may only be reported; what comes after them can be more.
         let weight = |found| match found {
             Judged::Alive => 0,
-            Judged::Waiting => 1,
+            Judged::Waiting | Judged::Paused => 1,
             Judged::Spin => 2,
             Judged::Silence => 3,
         };
-        if weight(what) <= weight(self.found) || !self.is_measured() {
+        if weight(what) <= weight(self.found) {
             return None;
         }
         self.found = what;
         Some(Finding { what, after })
     }
 
-    /// Whether more than half of the looks that were due could see the step. With fewer, neither "at work" nor "stuck" is known.
+    /// What `verdict` is called, and after which time.
+    fn judged(&mut self, verdict: Verdict, facts: &Facts<'_>) -> Option<(Judged, Duration)> {
+        let quiet = self.watch.quiet();
+        let hung = matches!(verdict, Verdict::Hung(_));
+        // Asked again at every look of a silence that is known already, it could change nothing.
+        let ask = || hung && !self.waits && self.found != Judged::Silence && (facts.ask_paused)();
+        if !quiet.is_zero() && (facts.paused || ask()) {
+            self.paused = self.paused.saturating_add(quiet);
+            self.watch.excuse();
+            return (self.paused >= self.silence).then_some((Judged::Paused, self.paused));
+        }
+        self.paused = Duration::ZERO;
+        match verdict {
+            Verdict::Alive | Verdict::NotMeasured => None,
+            Verdict::Hung(quiet) if self.waits => Some((Judged::Waiting, quiet)),
+            Verdict::Hung(quiet) => Some((Judged::Silence, quiet)),
+            Verdict::Spinning(spun) => Some((Judged::Spin, spun)),
+        }
+    }
+
+    /// The longest silence that was seen; what excuses the step is none.
+    pub fn longest(&self) -> Duration {
+        self.watch.longest()
+    }
+
+    /// Whether more than half of the looks that were due could see the step. With fewer, "at work" is not known.
     fn is_measured(&self) -> bool {
         let seen = self.looks - self.not_measured;
         seen.saturating_mul(2) > self.due.max(self.looks)
@@ -130,12 +253,11 @@ impl Judging {
     /// For the record.
     pub fn end(&self) -> Judge {
         Judge {
-            found: if self.looks == 0 {
+            found: if self.found != Judged::Alive || self.is_measured() {
+                Ok(self.found)
+            } else if self.due == 0 {
                 // It had ended before the first look.
                 Err(Unread::Gone)
-            } else if self.found != Judged::Alive || self.is_measured() {
-                // A finding was made while enough looks could see; it stays.
-                Ok(self.found)
             } else {
                 Err(Unread::Failed)
             },
@@ -201,6 +323,12 @@ mod tests {
         }
     }
 
+    /// It comes when it is due.
+    const ON_TIME: Since = Since {
+        elapsed: Duration::from_secs(1),
+        wait: Wait(LOOK),
+    };
+
     const LIMITS: Limits = Limits {
         silence: Duration::from_secs(1800),
         spin: Duration::from_secs(900),
@@ -212,12 +340,22 @@ mod tests {
 
     /// What the judge says of the looks `each` gives for the seconds up to `secs`, and the findings it said.
     fn judged(secs: u64, each: &Second<'_>) -> (Judge, Vec<Finding>) {
+        judged_by(LIMITS, secs, each)
+    }
+
+    fn judged_by(limits: Limits, secs: u64, each: &Second<'_>) -> (Judge, Vec<Finding>) {
+        let (end, said) = ended(limits, secs, each);
+        (end.judge, said)
+    }
+
+    /// The step's whole end.
+    fn ended(limits: Limits, secs: u64, each: &Second<'_>) -> (End, Vec<Finding>) {
         let name = |_: ProcessId| Some("cc".to_string());
         let listed = |_: &str| true;
         let root = row(1, None, None, 0).id;
         let step = Span::step(root, 1);
         let mut tree = Tree::new(root, step, Program::of("cc", listed), &listed, &name)
-            .judged_by(Some(LIMITS));
+            .judged_by(Some(limits));
         let mut said = Vec::new();
         for s in 0..=secs {
             each(s, &mut |look| {
@@ -232,20 +370,20 @@ mod tests {
         };
         let end: End = super::super::end_of(None, super::super::By::Itself, Duration::ZERO);
         let (end, _) = tree.finish(secs * SECOND, 0, None, &end, &rest);
-        (end.judge, said)
+        (end, said)
     }
 
     /// One look of second `s` over `rows`.
     fn at<'a>(s: u64, rows: &'a [TreeRow], output: u64, waits: bool) -> Look<'a> {
         Look {
             at: s * SECOND,
-            passed_ms: 1000,
-            due: 1,
+            since: ON_TIME,
+            over: false,
             rows,
             output,
             waits,
             held: false,
-            paused: &|| false,
+            paused: &|_| false,
             gone: &<[ProcessId]>::to_vec,
         }
     }
@@ -256,6 +394,7 @@ mod tests {
             (Judged::Silence, true, true),
             (Judged::Spin, true, false),
             (Judged::Waiting, false, false),
+            (Judged::Paused, false, false),
             (Judged::Alive, false, false),
         ] {
             let found = Finding {
@@ -354,6 +493,13 @@ mod tests {
                 ..IDLE
             },
             Case {
+                what: "it does not begin to work for 50 minutes: what nobody saw before does not hide it",
+                secs: 5000,
+                cpu: |s| (s >= 3000).then_some(1.0),
+                found: Ok(Judged::Silence),
+                ..IDLE
+            },
+            Case {
                 what: "no look could read",
                 cpu: |_| None,
                 secs: 4000,
@@ -375,15 +521,22 @@ mod tests {
                 ..IDLE
             },
             Case {
-                what: "a few looks could not read: they make the silence longer, not known",
+                what: "most looks could not read, the others show that it only computes",
+                cpu: |s| (s % 3 == 0).then_some(s as f64),
+                secs: 4000,
+                found: Err(Unread::Failed),
+                ..IDLE
+            },
+            Case {
+                what: "a few looks could not read: the silence is known later",
                 cpu: |s| (s % 10 != 0).then_some(1.0),
-                secs: 1900,
+                secs: 2200,
                 ..IDLE
             },
             Case {
                 what: "a few looks could not read, and the others show the whole limit",
                 cpu: |s| (s % 10 != 0).then_some(1.0),
-                secs: 2100,
+                secs: 2300,
                 found: Ok(Judged::Silence),
                 ..IDLE
             },
@@ -438,76 +591,250 @@ mod tests {
         assert_eq!((judge.found, judge.not_measured), (Ok(Judged::Alive), 0));
     }
 
-    /// Nothing of this is the step's fault: it is paused, or its output cannot go on because of us.
+    /// A look can miss a program that runs: then nobody knows whether that one worked.
+    #[test]
+    fn a_silence_with_a_program_that_was_missed_is_not_known() {
+        let root = row(1, None, Some(1.0), 7);
+        let both = [root, row(2, Some(root.id), Some(1.0), 7)];
+        let with = |gone: bool| {
+            let gone = move |ids: &[ProcessId]| if gone { ids.to_vec() } else { Vec::new() };
+            let (judge, _) = judged(1900, &|s, look| {
+                look(Look {
+                    gone: &gone,
+                    ..at(s, &both[..if s == 0 { 2 } else { 1 }], 0, false)
+                })
+            });
+            (judge.found, judge.not_measured)
+        };
+        assert_eq!(with(false), (Err(Unread::Failed), 1900));
+        assert_eq!(with(true), (Ok(Judged::Silence), 0));
+    }
+
+    /// The work of a step is seen also after a program has ended whose time nobody takes over: a cache's server that detached, `cmd &` in a
+    /// shell that has ended. The most the step ever used would hide it until the step has used as much again.
+    #[test]
+    fn a_step_is_at_work_also_after_a_helper_without_a_parent_has_ended() {
+        let helper = row(2, None, Some(7200.0), 9);
+        let limits = Limits {
+            silence: Duration::from_secs(300),
+            ..LIMITS
+        };
+        let after = |works: f64| {
+            let (end, _) = ended(limits, 850, &|s, look| {
+                let rows = [row(1, None, Some(1.0 + s as f64 * works), 7), helper];
+                look(at(s, &rows[..if s < 10 { 2 } else { 1 }], 0, false));
+            });
+            (end.judge.found, end.used.idle_ms, end.used.longest_quiet_ms)
+        };
+        assert_eq!(after(1.0), (Ok(Judged::Alive), Ok(0), Ok(0)));
+        // The control: it is still, but for the look that sees the helper gone.
+        let still = (Ok(Judged::Silence), Ok(849_000), Ok(840_000));
+        assert_eq!(after(0.0), still);
+    }
+
+    /// Nothing of this is the step's fault: a program of it is paused, or its output cannot go on because of us.
     #[test]
     fn a_paused_step_and_one_whose_output_we_hold_are_not_stuck() {
-        let mut paused = row(1, None, Some(1.0), 7);
-        if let Some(sample) = &mut paused.sample {
-            sample.stopped = Some(true);
-        }
-        let still = row(1, None, Some(1.0), 7);
-        let found = |rows: &[TreeRow], held: bool, asked: bool| {
-            let (judge, _) = judged(4000, &|s, look| {
+        let paused = |mut row: TreeRow| {
+            if let Some(sample) = &mut row.sample {
+                sample.stopped = Some(true);
+            }
+            row
+        };
+        let root = row(1, None, Some(1.0), 7);
+        let child = row(2, Some(root.id), Some(1.0), 7);
+        let found = |rows: &[TreeRow], held: bool, asked: Option<ProcessId>| {
+            let (judge, said) = judged(1900, &|s, look| {
                 look(Look {
                     held,
-                    paused: &|| asked,
+                    paused: &|ids| asked.is_some_and(|id| ids.contains(&id)),
                     ..at(s, rows, 0, false)
                 })
             });
+            assert_eq!(said.len(), usize::from(judge.found != Ok(Judged::Alive)));
             judge.found
         };
-        assert_eq!(found(&[still], false, false), Ok(Judged::Silence));
-        assert_eq!(found(&[still], true, false), Ok(Judged::Alive), "held");
-        assert_eq!(found(&[paused], false, false), Ok(Judged::Alive), "paused");
-        assert_eq!(
-            found(&[still], false, true),
-            Ok(Judged::Alive),
-            "paused, on Windows"
-        );
+        let both = [root, child];
+        assert_eq!(found(&both, false, None), Ok(Judged::Silence));
+        assert_eq!(found(&both, true, None), Ok(Judged::Alive), "held");
+        for rows in [[paused(root), child], [root, paused(child)]] {
+            assert_eq!(found(&rows, false, None), Ok(Judged::Paused));
+        }
+        for id in [root.id, child.id] {
+            let asked = found(&both, false, Some(id));
+            assert_eq!(asked, Ok(Judged::Paused), "asked, on Windows");
+        }
         // It is paused for 29 minutes and then has its whole limit again.
         let (judge, _) = judged(3000, &|s, look| {
-            look(at(s, &[if s < 1740 { paused } else { still }], 0, false))
+            look(at(
+                s,
+                &[if s < 1740 { paused(root) } else { root }],
+                0,
+                false,
+            ))
         });
         assert_eq!(judge.found, Ok(Judged::Alive));
+        // Twice for 20 minutes, with work between them: neither is a pause of 30.
+        let (judge, _) = judged(2400, &|s, look| {
+            let works = row(1, None, Some(if s < 1200 { 1.0 } else { 2.0 }), 7);
+            look(at(s, &[paused(works)], 0, false))
+        });
+        assert_eq!(judge.found, Ok(Judged::Alive));
+        // One that is paused excuses a silence, and not a spin of the others.
+        let (judge, _) = judged(1000, &|s, look| {
+            let works = row(1, None, Some(s as f64), 7);
+            look(at(s, &[works, paused(child)], 0, false))
+        });
+        assert_eq!(judge.found, Ok(Judged::Spin));
     }
 
-    /// The looks that did not come count too: a launcher that got a turn once in a minute has not seen the step.
+    /// Cargo's line is the last one until more is printed, whatever the launcher read first.
     #[test]
-    fn looks_that_did_not_come_are_not_measured_either() {
+    fn a_proof_of_a_wait_holds_until_the_next_output_is_seen() {
         let rows = [row(1, None, Some(1.0), 7)];
-        let with = |due: u64, passed_ms: u64| {
-            judged(1900, &|s, look| {
+        let run = |more: u64| {
+            let (judge, _) = judged(1900, &|s, look| {
+                // It got the lock after 1700 s, and its next line is not counted yet.
+                look(at(s, &rows, u64::from(s >= more), s < 1700))
+            });
+            judge.found
+        };
+        assert_eq!(run(u64::MAX), Ok(Judged::Waiting));
+        assert_eq!(run(1701), Ok(Judged::Alive));
+    }
+
+    /// What the time since the look before is worth: (elapsed, planned) in milliseconds; how many looks were due, and what counts.
+    #[test]
+    fn the_time_between_two_looks_counts_as_far_as_it_was_planned() {
+        for (elapsed, wait, due, counts, what) in [
+            (0, 0, 1, 0, "the first look"),
+            (1000, 1000, 1, 1000, "on time"),
+            (1400, 1000, 1, 1400, "a little late"),
+            (2600, 1000, 3, 2000, "one didn't come"),
+            (60_000, 1000, 60, 2000, "once in a minute"),
+            (10_000, 10_000, 1, 10_000, "slow looks, far apart"),
+            (600_000, 10_000, 60, 20_000, "a sleep after a slow look"),
+            (u64::MAX, 1000, u64::MAX / 1000 + 1, 2000, "the clock jumps"),
+        ] {
+            let since = Since {
+                elapsed: Duration::from_millis(elapsed),
+                wait: Wait(Duration::from_millis(wait)),
+            };
+            assert_eq!(
+                (since.due(), since.seen()),
+                (due, Duration::from_millis(counts)),
+                "{what}"
+            );
+        }
+        for (took, wait) in [
+            (0, 1000),
+            (10, 1000),
+            (45, 4500),
+            (300, 10_000),
+            (u64::MAX, 10_000),
+        ] {
+            let wait = Duration::from_millis(wait);
+            let took = Duration::from_millis(took);
+            assert_eq!(Wait::after(took).time(), wait, "after {took:?}");
+        }
+    }
+
+    /// A step that is idle from the start, looked at with these gaps in seconds: what is found, and whether the record knows it.
+    #[test]
+    fn a_silence_is_what_was_seen_of_it() {
+        let rows = [row(1, None, Some(1.0), 7)];
+        let secs = Duration::from_secs;
+        // A gap of `long` seconds at each look for which `is` holds, else one that comes on time.
+        let run = |looks: u64, wait: u64, long: u64, is: fn(u64) -> bool| {
+            let (judge, said) = judged(looks, &|s, look| {
+                let elapsed = secs(if is(s) { long } else { wait });
                 look(Look {
-                    due,
-                    passed_ms,
+                    since: Since {
+                        elapsed,
+                        wait: Wait(secs(wait)),
+                    },
                     ..at(s, &rows, 0, false)
                 })
-            })
+            });
+            (judge.found, said.first().map(|f| f.after))
         };
-        let (judge, said) = with(60, 2000);
-        assert_eq!((judge.found, said.len()), (Err(Unread::Failed), 0));
-        assert_eq!((judge.due, judge.looks), (60 * 1901, 1901));
-        assert_eq!(with(1, 2000).0.found, Ok(Judged::Silence));
+        let silent = |after: u64| (Ok(Judged::Silence), Some(secs(after)));
+        for (got, want, what) in [
+            (run(1800, 1, 1, |_| false), silent(1800), "on time"),
+            (
+                run(1799, 1, 1, |_| false),
+                (Ok(Judged::Alive), None),
+                "a second less",
+            ),
+            (
+                run(180, 10, 10, |_| false),
+                silent(1800),
+                "each look is slow",
+            ),
+            (
+                run(1000, 1, 2, |_| true),
+                silent(1800),
+                "each a second late",
+            ),
+            (
+                run(9000, 1, 60, |_| true),
+                (Err(Unread::Failed), None),
+                "once in a minute",
+            ),
+            // Two hours asleep after 1700 s: it has its whole limit again, and not two hours of blindness.
+            (
+                run(3000, 1, 7200, |s| s == 1700),
+                (Err(Unread::Failed), None),
+                "slept",
+            ),
+            (
+                run(3700, 1, 7200, |s| s == 1700),
+                silent(1800),
+                "slept, then its whole limit",
+            ),
+            (
+                run(3000, 1, 60, |s| s == 1700),
+                silent(1800),
+                "a minute away",
+            ),
+            // One gap after a slow look is no silence of its own.
+            (
+                run(20, 10, 7200, |s| s == 5),
+                (Err(Unread::Failed), None),
+                "slept after a slow look",
+            ),
+        ] {
+            assert_eq!(got, want, "{what}");
+        }
     }
 
-    /// The look at a step that has ended says nothing of it.
+    /// The look at a step that has ended says nothing of it, and those that did not come before it still did not.
     #[test]
     fn the_look_after_the_end_is_not_judged() {
         let blind = [row(1, None, None, 0)];
-        let last = |s: u64| Look {
-            due: 0,
+        let last = |s: u64, elapsed: u64| Look {
+            over: true,
+            since: Since {
+                elapsed: Duration::from_secs(elapsed),
+                ..ON_TIME
+            },
             ..at(s, &blind, 0, false)
         };
-        let (judge, _) = judged(0, &|s, look| look(last(s)));
+        let (judge, _) = judged(0, &|s, look| look(last(s, 0)));
         assert_eq!((judge.found, judge.looks), (Err(Unread::Gone), 0));
-        let (judge, _) = judged(1, &|s, look| {
-            if s == 0 {
-                look(at(s, &[row(1, None, Some(0.1), 1)], 0, false));
-            } else {
-                look(last(s));
-            }
-        });
-        assert_eq!((judge.found, judge.looks), (Ok(Judged::Alive), 1));
+        let after = |elapsed: u64| {
+            let (judge, _) = judged(1, &|s, look| {
+                if s == 0 {
+                    look(at(s, &[row(1, None, Some(0.1), 1)], 0, false));
+                } else {
+                    look(last(s, elapsed));
+                }
+            });
+            (judge.found, judge.due, judge.looks)
+        };
+        assert_eq!(after(1), (Ok(Judged::Alive), 1, 1));
+        // The launcher looked once and never again.
+        assert_eq!(after(600), (Err(Unread::Failed), 600, 1));
     }
 
     /// The longest silence of each of the 10,099 heavy steps that this machine's run logs hold from 15 to 24 December 2026 and that no
@@ -527,15 +854,20 @@ mod tests {
             silence: Duration::from_secs(minutes * 60),
             ..LIMITS
         };
-        let second = Duration::from_secs(1);
-        let read = Some(paddock_proc::Progress::default());
         let of = |silence: u64| {
-            let (mut watch, mut judge) = (Judging::watch(limits), Judging::new());
-            watch.look(second, 1, read);
-            for _ in 0..silence {
-                judge.take(watch.look(second, 1, read), 1, false);
+            let mut judge = Judging::new(limits);
+            for look in 0..=silence + 1 {
+                judge.look(&Facts {
+                    since: ON_TIME,
+                    over: false,
+                    used: Some(Progress::default()),
+                    output: 1 + u64::from(look > silence),
+                    waits: false,
+                    held: false,
+                    paused: false,
+                    ask_paused: &|| false,
+                });
             }
-            judge.take(watch.look(second, 2, read), 1, false);
             u64::from(judge.end().found != Ok(Judged::Alive))
         };
         RECORDED
