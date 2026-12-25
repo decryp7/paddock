@@ -315,6 +315,76 @@ fn a_test_that_passed_at_its_second_try_is_named_with_what_it_said() {
     assert_eq!(value["failed"][0]["failedTests"], json!([]));
 }
 
+/// Run 12029: the view said "names neither a failed test nor an error" over a log that names two failed tests (24 of the 46 newest red runs
+/// of a branch, 25 December 2026).
+#[test]
+fn the_failed_tests_of_a_recorded_stress_run_are_named_with_what_they_said() {
+    use crate::ci_runs::replay::{RUN_TEST_RED_SHAPE, dir_of};
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_RED_SHAPE), "example/paddock");
+    let (value, text) = errors(&mut client(&mut f), 12029, &[]).unwrap();
+    for test in ["a_guarded", "an_unguarded"] {
+        let want = format!(
+            "  failed test: paddock-proc guardian::unix::tests::{test}_step_that_keeps_starting_programs_is_ended_whole\n    \
+             paddock-proc/src/testchild.rs:231:9:\n    assertion `left == right` failed: round 6: over before its end, which shows nothing\n"
+        );
+        assert!(text.contains(&want), "{text}");
+    }
+    assert_eq!(value["failed"][0]["testsNotMeasured"], Value::Null);
+    assert!(
+        !text.contains("names neither") && !text.contains("not measured as a whole"),
+        "{text}"
+    );
+}
+
+/// A run that stops at its first failure is not read whole: what failed until then is named, and that it may not be all.
+#[test]
+fn a_test_run_that_was_cut_short_names_what_failed_and_says_why_it_may_not_be_all() {
+    let mut f = red_run();
+    let log = [
+        "    Starting 3 tests across 1 binary",
+        "        FAIL [   0.010s] (1/3) shop::it cart::adds",
+        "  Cancelling due to test failure",
+        "     Summary [   0.100s] 1/3 tests run: 0 passed, 1 failed, 0 skipped",
+        "warning: 2/3 tests were not run due to test failure",
+        "error: test run failed",
+        "##[error]Process completed with exit code 100.",
+    ]
+    .map(|l| format!("2026-12-23T10:01:00.0000000Z {l}\n"))
+    .concat();
+    f.log(1, &log);
+    let (value, text) = errors(&mut client(&mut f), RUN, &[]).unwrap();
+    let why = "a nextest run stopped before every test ran (Cancelling due to test failure)";
+    let want = format!("  failed test: shop::it cart::adds\n  its tests are not measured as a whole, more may have failed: {why}\n");
+    assert!(text.contains(&want), "{text}");
+    assert_eq!(value["failed"][0]["testsNotMeasured"], why);
+}
+
+/// "Nothing found" is not an answer to "why is it red?": the view says so and where the log is.
+#[test]
+fn a_red_job_whose_log_names_no_cause_says_that_and_where_its_log_is() {
+    let mut f = red_run();
+    let mut red = job(
+        1,
+        "crate (linux)",
+        "failure",
+        json!([step("Build", "failure", "10:00:50", "10:02:01")]),
+    );
+    red["html_url"] = json!("https://gitea.invalid/example/paddock/actions/runs/7/jobs/1");
+    serve(&mut f, "failure", &[red]);
+    let of = |f: &mut Fake, log: &str| {
+        f.log(1, log);
+        errors(&mut client(f), RUN, &[]).unwrap().1
+    };
+    let text = of(
+        &mut f,
+        "2026-12-23T10:01:00.0000000Z error: test run failed\n2026-12-23T10:02:00.0000000Z ##[error]Process completed with exit code 100.\n",
+    );
+    let want = "  why it is red is not measured: its log names neither a failed test nor an error that says why. \
+                Read it: https://gitea.invalid/example/paddock/actions/runs/7/jobs/1\n";
+    assert!(text.contains(want), "{text}");
+    assert!(!of(&mut f, RED_LOG).contains("why it is red is not measured"));
+}
+
 #[test]
 fn what_cannot_be_read_of_a_red_job_is_not_measured_and_never_left_out() {
     let mut f = red_run();

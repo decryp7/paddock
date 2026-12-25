@@ -76,6 +76,16 @@ pub fn read(log: &str) -> Findings {
     f
 }
 
+/// [`read`] for a person, never for a decision: a nextest run that cannot be read whole still names the tests that failed so far, and
+/// [`Findings::broken`] says why there may be more.
+pub fn read_so_far(log: &str) -> Findings {
+    let mut f = read(log);
+    if f.broken.is_some() {
+        f.failed.extend(nextest_log::seen(log).into_iter().flat_map(|s| s.failed));
+    }
+    f
+}
+
 /// The nextest part of a log (the tool's own results file is [`super::results`]).
 pub fn read_nextest(log: &str, f: &mut Findings) {
     match nextest_log::read(log) {
