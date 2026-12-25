@@ -642,6 +642,51 @@ fn clean_run_removes_machine_values_that_point_into_the_folder_only() {
     );
 }
 
+/// Something in the place of `updates\` that the program can neither use nor move away: a file that this test holds open.
+fn updates_that_cannot_be_made_safe(site: &Site) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(site.updates())
+        .expect("hold the name")
+}
+
+#[test]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
+fn an_updates_folder_that_cannot_be_made_safe_stops_the_install_with_a_way_out() {
+    let site = Site::new("unsafe-check");
+    let held = updates_that_cannot_be_made_safe(&site);
+    let dir = site.0.to_string_lossy().into_owned();
+    let program = exe("PADDOCK_SETUP_EXE");
+    let (code, out) = run(&program, &["check-dir", "--dir", &dir]);
+    assert_eq!(code, 6, "{out}");
+    assert!(out.contains("could not be made safe"), "{out}");
+    assert!(out.contains("Restart Windows"), "the way out: {out}");
+    // Nothing is cleaned in it either. What does not need the folder still works, so that an uninstall can finish.
+    assert_eq!(run(&program, &["clean-staging", "--dir", &dir]).0, 6);
+    let clean_run = ["clean-run", "--dir", &dir, "--scope", "machine"];
+    assert_eq!(run(&program, &clean_run).0, 0);
+    // With the cause gone the same call passes.
+    drop(held);
+    let (code, out) = run(&program, &["check-dir", "--dir", &dir]);
+    assert_eq!(code, 0, "{out}");
+    assert!(site.log().contains("folder accepted"), "{}", site.log());
+}
+
+#[test]
+#[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
+fn an_updates_folder_that_cannot_be_made_safe_refuses_the_update() {
+    let site = Site::with_exe("unsafe-update", "PADDOCK_SETUP_EXE");
+    let _held = updates_that_cannot_be_made_safe(&site);
+    let (dir, file) = write_download("unsafe-update-download");
+    let (code, out) = apply(&site, &file, &sig_text(UPDATE_SIG), "9.9.9");
+    assert_eq!(code, 32, "{out}");
+    assert!(out.contains("Restart the PC"), "the way out: {out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 #[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn clean_staging_keeps_only_the_log() {
