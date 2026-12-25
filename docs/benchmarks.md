@@ -5484,9 +5484,14 @@ agents (1-minute load 11 to 27), so the times are an indication; the numbers of 
 | Every job of 7 days in one list (11,284 jobs), read at 8 pages at a time | 232 | 44 s |
 | Only the green ones (5,962 jobs), in the same way | 120 | 12 s |
 | The jobs asked for run by run: only the runs that could settle a red one | at least 241 | not measured |
-| A server that cannot be reached | 5 | 300 s |
+| The whole page, every list read to its end, 2 runs (4 runs of the CI are read at a time) | 605 | 50, 53 s |
+| The same with 8 runs at a time, 2 runs | not counted | 50, 53 s |
+| A server that cannot be reached, before there was one limit | 5 | 300 s |
 
 - The page takes the green jobs in one list; the red ones it has already from the list that says whether a failure was seen before.
 - About 210 of the requests are logs of failed jobs, of the 20 newest open runs and of the earlier failures they are compared with.
-- The 300 s are the time for which every read of the tool holds on to a server that is gone. Before `Reached`, each source waited so on its own, one after
-  the other: a run was stopped after 25 minutes.
+- Of the last 605: 22 s are the lists of runs and jobs (208 pages, about 0.7 s each), 1 s the workflows of the runs that could settle another, 28 s
+  the logs and lengths. The slowest request took 4.4 s, a log. 252 requests are logs (237 MiB), but of 130 jobs only,
+  because several failures are compared with the same earlier one. Reading each once is the next gain; more readers bring none.
+- A read of the tool holds on to a server that is gone for 300 s. The overview gives one request 120 s and all of them 300 s; no request begins after
+  that. Before `Reached`, each source waited on its own, one after the other: a run was stopped after 25 minutes.
