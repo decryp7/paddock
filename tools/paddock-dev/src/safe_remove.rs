@@ -21,6 +21,11 @@
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
 
 pub mod away;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/it/fence.rs"]
+mod fence;
+#[cfg(all(test, target_os = "linux"))]
+mod fence_suite;
 mod guard;
 pub mod leftover;
 mod made_again;

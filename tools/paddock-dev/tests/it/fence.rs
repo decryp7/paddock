@@ -140,15 +140,8 @@ impl Place {
             "NOT MEASURED: not started: {cmd:?}\n{}",
             text(&o)
         );
-        let end = Instant::now() + Duration::from_secs(30);
-        while !programs_of(self.uid).is_empty() {
-            assert!(
-                Instant::now() < end,
-                "NOT MEASURED: still running after 30 s: {:?}",
-                programs_of(self.uid)
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let ended = paddock_testkit::wait::poll_until_within(Duration::from_secs(30), || programs_of(self.uid).is_empty());
+        assert!(ended, "NOT MEASURED: still running after 30 s: {:?}", programs_of(self.uid));
         o
     }
 
@@ -268,6 +261,11 @@ pub fn own_test(name: &str) -> (Place, Output) {
     (place, o)
 }
 
+/// Whether a test said that it could not look: it then counts as passed, but shows nothing.
+fn skipped(said: &str) -> bool {
+    said.contains("NOT MEASURED")
+}
+
 /// The tests of this test program that `wanted` picks, each run as the account with nothing taken out: all must be green, or a red one
 /// later on would prove nothing.
 pub fn all_green(wanted: &dyn Fn(&str) -> bool) {
@@ -290,7 +288,7 @@ pub fn all_green(wanted: &dyn Fn(&str) -> bool) {
                     let started = Instant::now();
                     let (_place, o) = own_test(name);
                     let said = text(&o);
-                    let green = o.status.success() && said.contains("test result: ok. 1 passed") && !said.contains("NOT MEASURED");
+                    let green = o.status.success() && said.contains("test result: ok. 1 passed") && !skipped(&said);
                     let word = if green { "green" } else { "NOT GREEN" };
                     println!("FENCE as the account {word}, {:.1} s: {name}", started.elapsed().as_secs_f32());
                     if !green {
