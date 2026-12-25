@@ -216,23 +216,18 @@ fn made(root: &Path, patterns: &[String], until: Instant) -> Vec<Made> {
         let Some(asked) = Asked::new(pattern).or_else(|| Asked::new(&format!("pattern {}", n + 1))) else {
             continue;
         };
-        let found = match crate::ci_host::kept_clone::glob_expand(root, pattern) {
-            Ok(found) if !found.is_empty() => found,
-            none => {
-                let why = match none {
-                    Ok(_) => {
-                        launch::say(&format!("this step made no file {pattern}"));
-                        Missing::NotThere
-                    }
-                    Err(why) => {
-                        launch::say(&format!("whether this step made {pattern} is not measured: {why}"));
-                        Missing::Unread
-                    }
-                };
-                out.push(Made::Missed { asked, why });
-                continue;
-            }
+        let (found, unread) = crate::ci_host::kept_clone::glob_look(root, pattern);
+        let why = if !unread.is_empty() {
+            let unread = unread.join("; ");
+            launch::say(&format!("whether this step made more of {pattern} is not measured: {unread}"));
+            Some(Missing::Unread)
+        } else if found.is_empty() {
+            launch::say(&format!("this step made no file {pattern}"));
+            Some(Missing::NotThere)
+        } else {
+            None
         };
+        out.extend(why.map(|why| Made::Missed { asked: asked.clone(), why }));
         files.extend(found.into_iter().map(|file| (asked.clone(), file)));
     }
     let sum = |file: &Path| -> Sum {
@@ -572,6 +567,26 @@ mod tests {
                 missed("out/*.bin", Missing::NameRefused)
             ]
         );
+    }
+
+    /// One folder that cannot be read costs what is in it, and not the files that were found beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_costs_no_file_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/x.bin"), "x").unwrap();
+        // A link to itself: nobody can look below it, root neither.
+        std::os::unix::fs::symlink("b", dir.path().join("b")).unwrap();
+        let until = Instant::now() + paddock_testkit::HANG_GUARD;
+        for pattern in ["*/*.bin", "*/x.bin"] {
+            let got = made(dir.path(), &[pattern.to_string()], until);
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert!(matches!(&got[0], Made::Missed { why: Missing::Unread, .. }), "{got:?}");
+            assert!(!matches!(&got[1], Made::Missed { .. }), "{got:?}");
+            let why = crate::ci_host::kept_clone::glob_expand(dir.path(), pattern).unwrap_err();
+            assert!(why.contains(&dir.path().join("b").display().to_string()), "{why}");
+        }
     }
 
     /// A run that goes before others holds its runners already, and full processors are usual there.

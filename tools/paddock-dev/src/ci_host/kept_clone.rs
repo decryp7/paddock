@@ -342,38 +342,43 @@ fn segment_matches(pattern: &str, name: &str) -> bool {
 ///
 /// When a place on the way cannot be read: a path that is not found then may be there.
 pub fn glob_expand(base: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
-    /// What stands at `path`; nothing below a file.
-    fn found<T>(path: &Path, look: std::io::Result<T>) -> Result<Option<T>, String> {
-        match there(look) {
-            There::Yes(found) => Ok(Some(found)),
-            There::No => Ok(None),
-            There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => Ok(None),
-            There::NotKnown(why) => Err(format!("{} cannot be read: {why}", path.display())),
-        }
-    }
+    let (paths, unread) = glob_look(base, pattern);
+    if unread.is_empty() { Ok(paths) } else { Err(unread.join("; ")) }
+}
+
+/// As [`glob_expand`], for who can use a part of it: what was found, and each place on the way that cannot be read.
+pub fn glob_look(base: &Path, pattern: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let mut unread = Vec::new();
+    let mut told = |path: &Path, why: std::io::Error| unread.push(format!("{} cannot be read: {why}", path.display()));
     let mut paths = vec![base.to_path_buf()];
     for seg in pattern.split('/').filter(|s| !s.is_empty()) {
         let mut next = Vec::new();
-        for dir in &paths {
-            if seg.contains('*') {
-                let Some(list) = found(dir, std::fs::read_dir(dir))? else {
-                    continue;
-                };
-                let names: std::io::Result<Vec<_>> = list.map(|e| Ok(e?.file_name())).collect();
-                let mut names = names.map_err(|why| format!("{} cannot be read: {why}", dir.display()))?;
-                names.retain(|n| segment_matches(seg, &n.to_string_lossy()));
-                names.sort();
-                next.extend(names.into_iter().map(|n| dir.join(n)));
+        for dir in paths {
+            let (path, look) = if seg.contains('*') {
+                let look = std::fs::read_dir(&dir).map(|list| {
+                    let read = list.filter_map(|e| e.map_err(|why| told(&dir, why)).ok());
+                    let mut names: Vec<_> = read.map(|e| e.file_name()).collect();
+                    names.retain(|n| segment_matches(seg, &n.to_string_lossy()));
+                    names.sort();
+                    names.into_iter().map(|n| dir.join(n)).collect()
+                });
+                (dir, look)
             } else {
-                let p = dir.join(seg);
-                if found(&p, std::fs::symlink_metadata(&p))?.is_some() {
-                    next.push(p);
-                }
+                let path = dir.join(seg);
+                let look = std::fs::symlink_metadata(&path).map(|_| vec![path.clone()]);
+                (path, look)
+            };
+            match there(look) {
+                There::Yes(found) => next.extend(found),
+                There::No => {}
+                // Nothing stands below a file.
+                There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {}
+                There::NotKnown(why) => told(&path, why),
             }
         }
         paths = next;
     }
-    Ok(paths)
+    (paths, unread)
 }
 
 /// The keys of `git config --local --list` output that this step did not write: the first one, lower-cased (empty when there is none).
