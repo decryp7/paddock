@@ -88,7 +88,7 @@ impl Fake {
             } else if n == "runners.json" {
                 // The server's runners (`GET /api/v1/admin/actions/runners`), for a shape that has a runner go away.
                 f.json(
-                    "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+                    "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1",
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
                 );
             } else if let Some(id) = n.strip_prefix("log-").and_then(|r| r.strip_suffix(".txt")) {

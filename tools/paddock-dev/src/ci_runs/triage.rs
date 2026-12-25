@@ -1430,7 +1430,7 @@ mod tests {
     #[test]
     fn a_job_whose_runner_cannot_be_looked_up_is_no_infra_row_and_says_why() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
-        let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+        let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1";
         let mut f = Fake::from_dir(&dir, "example/paddock");
         f.error(runners, "HTTP 403: no right to read the runners");
         let r = triage_with(f, 10237, None);

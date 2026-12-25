@@ -3015,7 +3015,7 @@ fn a_run_whose_lost_runner_cannot_be_looked_up_is_never_green_and_says_why() {
         let result = read_failures(&mut c, &run, &jobs, &ExpectedMap::new(), &mut |_| None);
         (result, take_notices().join("\n"))
     };
-    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1";
     let (known, said) = graded(&|_| {});
     assert!(
         matches!(&known, GradedResult::Red(why) if why.contains("runner runner-3 lost")),

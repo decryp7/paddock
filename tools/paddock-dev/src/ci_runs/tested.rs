@@ -64,7 +64,7 @@ pub(super) fn of_run(client: &mut Client, info: &RunInfo, jobs: &[TimedJob]) -> 
 
 /// Whether the finished run `info` tested all that it planned.
 pub fn everything(client: &mut Client, info: &RunInfo) -> Result<bool, String> {
-    let jobs = client.timed_jobs(info.id)?.ok_or("the server has no jobs of it")?;
+    let jobs = client.all_jobs(info.id)?.ok_or("the server has no jobs of it")?;
     Ok(matches!(of_run(client, info, &jobs)?, Tested::Read(gaps) if gaps.is_empty()))
 }
 

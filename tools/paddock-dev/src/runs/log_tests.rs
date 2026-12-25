@@ -965,12 +965,12 @@ fn the_arguments_of_every_recorded_tool_but_a_shell_may_be_kept() {
 fn a_red_job_carries_whether_the_machine_was_at_fault() {
     use crate::ci_runs::infra::Fault;
     use crate::ci_runs::replay::dir_of;
-    const RUNNERS: &str = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    const RUNNERS: &str = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1";
     let faults = |f: &mut Fake, run| -> Vec<_> {
         let run = red_jobs(&mut client(f), run, &[], None).unwrap();
         run.red.into_iter().map(|j| j.fault).collect()
     };
-    let mut own = red_run().with(RUNNERS, json!({"runners": []}));
+    let mut own = red_run().with(RUNNERS, json!({"total_count": 0, "runners": []}));
     assert_eq!(faults(&mut own, RUN), [Ok(Fault::Real)]);
     let mut f = Fake::from_dir(&dir_of("runner-lost"), "example/paddock");
     let lost = faults(&mut f, 10237);

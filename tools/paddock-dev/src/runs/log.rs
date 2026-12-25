@@ -78,7 +78,7 @@ fn chosen<'a, J>(all: &'a [J], name: impl Fn(&J) -> &str, wanted: &[String]) -> 
 }
 
 fn jobs(c: &mut Client<'_>, run: u64) -> Result<Vec<TimedJob>, String> {
-    c.timed_jobs(run)?.ok_or_else(|| "the server has no such run".into())
+    c.all_jobs(run)?.ok_or_else(|| "the server has no such run".into())
 }
 
 /// A landing on this machine.

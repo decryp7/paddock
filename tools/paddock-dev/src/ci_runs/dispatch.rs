@@ -1177,8 +1177,9 @@ mod tests {
             Dispatched::Yes { .. }
         ));
         let mut no_windows = Script::new(vec![runs(&[]), runs(&[])]);
-        no_windows.runners =
-            Some(json!({"runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}));
+        no_windows.runners = Some(
+            json!({"total_count": 1, "runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}),
+        );
         assert!(matches!(
             go(&mut no_windows, "matrix.yml", "10m").0.unwrap(),
             Dispatched::Yes { .. }

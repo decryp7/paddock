@@ -8,6 +8,7 @@ use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::GiteaRuns;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// One run of the list (`GET .../actions/runs`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -353,8 +354,100 @@ pub struct ListedJob {
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
-/// How often a list that grows while it is read is read: a run is made every few minutes, a read takes seconds.
+/// How often a list that changes while it is read is read: a run is made every few minutes, a read takes seconds.
 const READS: usize = 3;
+/// The most items the server puts on a page.
+const PAGE: u64 = 50;
+
+/// A list of the server.
+struct List<'l> {
+    /// Its address up to its own filters, with the `?` or `&` that the page's number comes after.
+    url: String,
+    /// The field of the answer that holds the items.
+    key: &'l str,
+    /// Whether it begins with the newest item. Otherwise it goes by the items' numbers, the oldest first.
+    newest_first: bool,
+    /// Only the items created between these two times, in microseconds; else all.
+    window: Option<(i64, i64)>,
+}
+
+impl List<'_> {
+    fn page(&self, number: u64) -> String {
+        format!("{}limit={PAGE}&page={number}", self.url)
+    }
+
+    /// When `item` was created. Only a list with a window has to know it.
+    fn created(&self, item: &Value) -> Result<i64, String> {
+        match (micros(item, "created_at"), self.window) {
+            (Some(at), _) => Ok(at),
+            (None, None) => Ok(0),
+            (None, Some(_)) => Err(format!(
+                "{} in the server's list of {} has no time: whether it belongs here is not known",
+                item["id"], self.key
+            )),
+        }
+    }
+
+    /// Why an item can be missing from `pages`, which were asked for when the list had `total` items.
+    fn gap(&self, pages: &[Page], total: u64) -> Option<String> {
+        pages.iter().find_map(|p| match &p.gap {
+            Some(gap) => Some(gap.clone()),
+            None if p.total < total => Some("it got shorter".into()),
+            None if self.newest_first && p.total > total => Some("it kept growing".into()),
+            None => None,
+        })
+    }
+}
+
+/// What one read of a list gave: the items, and why they are not all of it when they are not.
+struct Read {
+    items: Vec<Value>,
+    gap: Option<String>,
+}
+
+/// One page of a list, checked against the number of items that the server says the list has.
+struct Page {
+    items: Vec<Value>,
+    total: u64,
+    gap: Option<String>,
+}
+
+impl Page {
+    fn of(list: &List<'_>, number: u64, body: Result<Value, String>) -> Result<Page, String> {
+        let gone = |gap| Page {
+            items: Vec::new(),
+            total: 0,
+            gap: Some(gap),
+        };
+        let mut body = match body {
+            Err(e) if is_not_found(&e) => return Ok(gone(format!("page {number} is gone"))),
+            body => body?,
+        };
+        let items = match body.get_mut(list.key).map(Value::take) {
+            Some(Value::Array(items)) => Some(items),
+            _ => None,
+        };
+        let gap = match (body["total_count"].as_u64(), &items) {
+            (None, _) => Some("it has no `total_count`".to_string()),
+            (Some(0), None) => None,
+            (Some(_), None) => Some(format!("page {number} holds no list")),
+            (Some(total), Some(items)) => {
+                let due = total.saturating_sub(PAGE * (number - 1)).min(PAGE);
+                (items.len() as u64 != due).then(|| {
+                    format!(
+                        "page {number} holds {}, and with `total_count` {total} it should hold {due}",
+                        items.len()
+                    )
+                })
+            }
+        };
+        Ok(Page {
+            items: items.unwrap_or_default(),
+            total: body["total_count"].as_u64().unwrap_or(0),
+            gap,
+        })
+    }
+}
 
 /// A time field of `v` in microseconds; `None` when it is missing, empty or not a time (Gitea writes `0001-01-01` for "never").
 fn micros(v: &Value, key: &str) -> Option<i64> {
@@ -445,10 +538,11 @@ impl<'a> Client<'a> {
         Ok(self.retry(|c| c.http.get_json(&url, &c.token))?.map(|v| RunTimes::from_json(&v)))
     }
 
-    /// The jobs of a run's last attempt with their times, for the timeline (up to four pages of 50); `Ok(None)` when the server has no
+    /// The jobs of a run's last attempt with their times, for the timeline: all of them or an error; `Ok(None)` when the server has no
     /// job list (404).
     pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
-        Ok(self.raw_jobs(run, None)?.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
+        let raw = self.whole(&self.jobs_of(run, None))?;
+        Ok(raw.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -556,88 +650,158 @@ impl<'a> Client<'a> {
         Ok(raw.iter().map(RunInfo::from_json).collect())
     }
 
-    /// The items of `list` (the path with its `?` and its own filters) created from `from` to `to`, oldest first. The server sorts its lists by id, which is the order of creation:
-    /// `newest_first` says from which end. From that end a new item moves all others, so one may have gone onto a page that was read before: then
-    /// the list is read again. What the server's answer does not tell (a page without its list, an item without its time) is an error.
-    fn window(&mut self, list: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<Vec<Value>, String> {
+    /// Every run whose state is `status` (`in_progress`, `queued`...), the newest first.
+    pub fn runs_in(&mut self, status: &str) -> Result<Vec<RunInfo>, String> {
+        let raw = self.whole(&List {
+            url: format!("{}/runs?status={status}&", self.api()),
+            key: "workflow_runs",
+            newest_first: true,
+            window: None,
+        })?;
+        let raw = raw.ok_or("the server shows no list of runs here: a wrong repository name, or a token without access to it")?;
+        Ok(raw.iter().map(RunInfo::from_json).collect())
+    }
+
+    /// The items of the list at `path` that were created from `from` to `to`, the oldest first.
+    fn window(&mut self, path: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<Vec<Value>, String> {
+        let list = List {
+            url: format!("{}/{path}", self.api()),
+            key,
+            newest_first,
+            window: Some((from, to)),
+        };
+        self.whole(&list)?.ok_or_else(|| format!("the server shows no list of {key} here"))
+    }
+
+    /// Every item of `list`, or an error: a list is never shorter than the server says it is. One that changed under the read, or does not fit
+    /// its own `total_count`, is read again, [`READS`] times in all. `Ok(None)` when the server has no such list (404).
+    fn whole(&mut self, list: &List<'_>) -> Result<Option<Vec<Value>>, String> {
+        let mut why = String::new();
         for _ in 0..READS {
-            let (items, moved) = self.window_once(list, key, newest_first, from, to)?;
-            if !(newest_first && moved) {
-                return Ok(items);
+            match self.read_once(list)? {
+                None => return Ok(None),
+                Some(Read { items, gap: None }) => return Ok(Some(items)),
+                Some(Read { gap: Some(gap), .. }) => why = gap,
             }
         }
         Err(format!(
-            "the server's list of {key} kept growing while it was read {READS} times: try again"
+            "the server's list of {} was read {READS} times and never as a whole: {why}",
+            list.key
         ))
     }
 
-    /// The items, and whether the list changed its length meanwhile.
-    fn window_once(&mut self, list: &str, key: &str, newest_first: bool, from: i64, to: i64) -> Result<(Vec<Value>, bool), String> {
-        let base = format!("{}/{list}limit=50&page=", self.api());
-        let first = self.http.get_json(&format!("{base}1"), &self.token)?;
-        let total = first["total_count"]
-            .as_u64()
-            .ok_or_else(|| format!("the server's list of {key} has no `total_count`"))?;
-        let pages = total.div_ceil(50);
-        let mut moved = false;
-        // Places count from the oldest page, whatever end the server begins at.
-        let page = |place: u64| if newest_first { pages + 1 - place } else { place };
-        let mut read = |places: &[u64]| -> Result<Vec<Vec<(i64, Value)>>, String> {
-            let urls: Vec<String> = places.iter().map(|p| format!("{base}{}", page(*p))).collect();
-            let bodies = self.http.get_json_many(&urls, &self.token);
-            std::iter::zip(places, bodies)
-                .map(|(place, body)| {
-                    let mut body = body?;
-                    moved |= body["total_count"].as_u64() != Some(total);
-                    let Value::Array(items) = body[key].take() else {
-                        return Err(format!("page {} of the server's list of {key} holds no list", page(*place)));
-                    };
-                    let timed = |i: Value| match micros(&i, "created_at") {
-                        Some(at) => Ok((at, i)),
-                        None => Err(format!(
-                            "{} in the server's list of {key} has no time: whether it belongs here is not known",
-                            i["id"]
-                        )),
-                    };
-                    let mut items = items.into_iter().map(timed).collect::<Result<Vec<_>, String>>()?;
-                    items.sort_by_key(|(_, i)| i["id"].as_u64());
-                    Ok(items)
-                })
-                .collect()
+    /// One read of `list`: the only place that goes through its pages.
+    ///
+    /// The server counts pages from the list's beginning, so an item that comes in moves all behind it. In a list that goes by number they
+    /// move towards the pages that are read later, where they are found again. Only pages that were asked for together can miss one:
+    /// they are asked for again until they agree on the length. In a list that begins with the newest, or that got shorter, an item can
+    /// have gone onto a page that was read before: that is a gap.
+    fn read_once(&mut self, list: &List<'_>) -> Result<Option<Read>, String> {
+        let Some(first) = self.retry(|c| c.http.get_json(&list.page(1), &c.token))? else {
+            return Ok(None);
         };
-        let starts = |items: &[(i64, Value)]| items.first().map(|(at, _)| *at);
-        // The last page that begins before the window: eight looks at a time.
-        let (mut low, mut high) = (1, pages.max(1));
-        while high - low > TOGETHER {
-            let step = (high - low).div_ceil(TOGETHER);
-            let looks: Vec<u64> = (1..=TOGETHER).map(|n| low + n * step).filter(|p| *p <= high).collect();
-            let before = read(&looks)?
-                .iter()
-                .take_while(|items| starts(items).is_some_and(|t| t < from))
-                .count();
-            high = looks.get(before).map_or(high, |p| p - 1);
-            low = if before == 0 { low } else { looks[before - 1] };
+        let first = Page::of(list, 1, Ok(first))?;
+        if first.gap.is_some() {
+            let Page { items, gap, .. } = first;
+            return Ok(Some(Read { items, gap }));
         }
-        let mut out: Vec<(i64, Value)> = Vec::new();
-        for place in (low..=pages).step_by(usize::try_from(TOGETHER).unwrap_or(1)) {
+        let mut total = first.total;
+        let mut first = Some(first);
+        let starts = |page: &Page| -> Result<Option<i64>, String> {
+            let times: Result<Vec<i64>, String> = page.items.iter().map(|i| list.created(i)).collect();
+            Ok(times?.into_iter().min())
+        };
+        let mut low = 1;
+        if let Some((from, _)) = list.window {
+            // The last page that begins before the window: eight looks at a time.
+            let mut high = total.div_ceil(PAGE).max(1);
+            while high - low > TOGETHER {
+                let step = (high - low).div_ceil(TOGETHER);
+                let looks: Vec<u64> = (1..=TOGETHER).map(|n| low + n * step).filter(|p| *p <= high).collect();
+                let seen = self.pages(list, total, &looks, &mut first)?;
+                if let Some(gap) = list.gap(&seen, total) {
+                    return Ok(Some(Read {
+                        items: Vec::new(),
+                        gap: Some(gap),
+                    }));
+                }
+                let starts = seen.iter().map(starts).collect::<Result<Vec<_>, _>>()?;
+                let before = starts.iter().take_while(|at| at.is_some_and(|at| at < from)).count();
+                high = looks.get(before).map_or(high, |p| p - 1);
+                low = if before == 0 { low } else { looks[before - 1] };
+            }
+        }
+        let mut items: Vec<Value> = Vec::new();
+        let mut place = low;
+        while place <= total.div_ceil(PAGE) {
             if place - low > MAX_PAGES {
                 return Err(format!(
-                    "the window holds more than {} {key}: ask for fewer landings",
-                    MAX_PAGES * 50
+                    "the window holds more than {} {}: ask for fewer landings",
+                    MAX_PAGES * PAGE,
+                    list.key
                 ));
             }
-            let places: Vec<u64> = (place..(place + TOGETHER).min(pages + 1)).collect();
-            let batch = read(&places)?;
-            let over = batch.iter().any(|items| starts(items).is_some_and(|t| t > to));
-            out.extend(batch.into_iter().flatten());
+            let places: Vec<u64> = (place..(place + TOGETHER).min(total.div_ceil(PAGE) + 1)).collect();
+            let mut pages = self.pages(list, total, &places, &mut first)?;
+            let agree = |pages: &[Page]| pages.iter().all(|p| p.total == pages[0].total);
+            for _ in 1..READS {
+                if agree(&pages) || list.gap(&pages, total).is_some() {
+                    break;
+                }
+                pages = self.pages(list, total, &places, &mut first)?;
+            }
+            let gap = list
+                .gap(&pages, total)
+                .or_else(|| (!agree(&pages)).then(|| "it kept growing".to_string()));
+            total = pages[0].total;
+            let mut over = false;
+            for page in &pages {
+                over |= list.window.zip(starts(page)?).is_some_and(|((_, to), at)| at > to);
+            }
+            items.extend(pages.into_iter().flat_map(|p| p.items));
+            if gap.is_some() {
+                return Ok(Some(Read { items, gap }));
+            }
             if over {
                 break;
             }
+            place += places.len() as u64;
         }
-        out.retain(|(at, _)| (from..=to).contains(at));
-        out.sort_by_key(|(_, i)| i["id"].as_u64());
-        out.dedup_by_key(|(_, i)| i["id"].as_u64());
-        Ok((out.into_iter().map(|(_, i)| i).collect(), moved))
+        let gap = match list.window {
+            Some((from, to)) => {
+                items.retain(|i| list.created(i).is_ok_and(|at| (from..=to).contains(&at)));
+                items.sort_by_key(|i| i["id"].as_u64());
+                items.dedup_by_key(|i| i["id"].as_u64());
+                None
+            }
+            None => {
+                let different = items.iter().map(|i| i["id"].as_u64()).collect::<HashSet<_>>().len() as u64;
+                (different != total).then(|| format!("it holds {different} different ones, and its `total_count` is {total}"))
+            }
+        };
+        Ok(Some(Read { items, gap }))
+    }
+
+    /// The pages at `places` of a list with `total` items, asked for together. Places count from the oldest page, whatever end the list
+    /// begins at. `first` is page 1 when somebody asked for it before.
+    fn pages(&mut self, list: &List<'_>, total: u64, places: &[u64], first: &mut Option<Page>) -> Result<Vec<Page>, String> {
+        let number = |place: &u64| {
+            if list.newest_first {
+                total.div_ceil(PAGE) + 1 - place
+            } else {
+                *place
+            }
+        };
+        let numbers: Vec<u64> = places.iter().map(number).collect();
+        let mut had = if numbers.contains(&1) { first.take() } else { None };
+        let asked = numbers.iter().filter(|n| **n != 1 || had.is_none());
+        let urls: Vec<String> = asked.map(|n| list.page(*n)).collect();
+        let mut bodies = self.http.get_json_many(&urls, &self.token).into_iter();
+        let page = |n: u64| match had.take_if(|_| n == 1) {
+            Some(page) => Ok(page),
+            None => Page::of(list, n, bodies.next().unwrap_or_else(|| Err(format!("page {n} was not answered")))),
+        };
+        numbers.into_iter().map(page).collect()
     }
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
@@ -678,65 +842,54 @@ impl<'a> Client<'a> {
         self.retry(|c| c.http.get_bytes(&url, &c.token, max_bytes))
     }
 
-    /// The jobs of a run's last attempt with their times (up to four pages of 50); `None` when the server has no job list (404).
+    /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404).
+    pub fn all_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
+        let raw = self.whole(&self.jobs_of(run, None))?;
+        Ok(raw.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+    }
+
+    /// [`Client::attempt_jobs`] of the last attempt.
     pub fn timed_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
         self.attempt_jobs(run, None)
     }
 
-    /// The jobs of one earlier attempt of a run (`None`: the last attempt, which `/jobs` lists). `Ok(None)` is a 404 on the
-    /// first page: the server has no such list, which is not the same as a run with no jobs.
+    /// The jobs of one attempt of a run (`None`: the last one, which `/jobs` lists). `Ok(None)` is a 404: the server has no such list,
+    /// which is not the same as a run with no jobs. **A list that does not fit its `total_count` comes as it is:** the readers of a landing's
+    /// verdict ask here, and what they do then is theirs to settle. Any other caller asks [`Client::all_jobs`].
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
-        Ok(self
-            .raw_jobs(run, attempt)?
-            .map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+        let read = self.read_once(&self.jobs_of(run, attempt))?;
+        Ok(read.map(|r| r.items.iter().map(TimedJob::from_json).collect()))
     }
 
-    /// The raw job list of a run's attempt (`None`: the last attempt, which `/jobs` lists): up to four pages of 50, the one place that
-    /// reads it (ER-22). `Ok(None)` is a 404 on the first page.
-    fn raw_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<Value>>, String> {
-        let mut jobs = Vec::new();
-        for page in 1..=4 {
-            let url = match attempt {
-                None => format!("{}/runs/{run}/jobs?limit=50&page={page}", self.api()),
-                Some(n) => format!("{}/runs/{run}/attempts/{n}/jobs?limit=50&page={page}", self.api()),
-            };
-            let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
-                if page == 1 {
-                    return Ok(None);
-                }
-                break;
-            };
-            let batch: Vec<Value> = body["jobs"].as_array().cloned().unwrap_or_default();
-            let n = batch.len();
-            jobs.extend(batch);
-            if n < 50 {
-                break;
-            }
+    fn jobs_of(&self, run: u64, attempt: Option<u64>) -> List<'static> {
+        let attempt = attempt.map_or_else(String::new, |n| format!("/attempts/{n}"));
+        List {
+            url: format!("{}/runs/{run}{attempt}/jobs?", self.api()),
+            key: "jobs",
+            newest_first: false,
+            window: None,
         }
-        Ok(Some(jobs))
     }
 
     /// The server's runners, read-only (user decision 393). `Ok(None)` when the server does not list them (404); an `Err` (no right to read
-    /// them, an answer without the list) is the caller's "not known": a runner that cannot be looked up is never taken as offline.
+    /// them, an answer without the whole list) is the caller's "not known": a runner that cannot be looked up is never taken as offline.
     pub fn runners(&mut self) -> Result<Option<Vec<RunnerInfo>>, String> {
-        let url = format!("{}/api/v1/admin/actions/runners?limit=50", self.server.trim_end_matches('/'));
-        let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
-            return Ok(None);
+        let list = self.whole(&List {
+            url: format!("{}/api/v1/admin/actions/runners?", self.server.trim_end_matches('/')),
+            key: "runners",
+            newest_first: false,
+            window: None,
+        })?;
+        let runner = |r: &Value| RunnerInfo {
+            id: r["id"].as_u64().unwrap_or(0),
+            name: r["name"].as_str().unwrap_or("").to_string(),
+            status: r["status"].as_str().unwrap_or("").to_string(),
+            labels: r["labels"]
+                .as_array()
+                .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
+                .unwrap_or_default(),
         };
-        let list = body["runners"].as_array().ok_or("the server's answer holds no list of runners")?;
-        Ok(Some(
-            list.iter()
-                .map(|r| RunnerInfo {
-                    id: r["id"].as_u64().unwrap_or(0),
-                    name: r["name"].as_str().unwrap_or("").to_string(),
-                    status: r["status"].as_str().unwrap_or("").to_string(),
-                    labels: r["labels"]
-                        .as_array()
-                        .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
-                        .unwrap_or_default(),
-                })
-                .collect(),
-        ))
+        Ok(list.map(|list| list.iter().map(runner).collect()))
     }
 
     /// The file `path` at each commit of `shas`, asked eight at a time; `Ok(None)` where the server has none (404).
@@ -831,7 +984,7 @@ mod tests {
     fn the_runners_list_names_each_runner_and_whether_it_is_offline() {
         let mut f = Fake::default();
         f.json(
-            "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+            "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1",
             serde_json::json!({"runners": [
                 {"id": 31, "name": "linux", "status": "online", "labels": [{"name": "ubuntu-latest"}]},
                 {"id": 33, "name": "win", "status": "offline", "labels": [{"name": "windows-latest"}]},
@@ -854,12 +1007,22 @@ mod tests {
     fn an_answer_without_the_list_of_runners_is_an_error() {
         let ask = |body: Value| {
             let mut f = Fake::default();
-            f.json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50", body);
+            f.json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1", body);
             Client::new(&mut f, "https://gitea.invalid", "o/r", "t").runners()
         };
         assert_eq!(ask(serde_json::json!({"runners": [], "total_count": 0})), Ok(Some(Vec::new())));
-        for odd in [serde_json::json!({"total_count": 2}), serde_json::json!({"runners": null})] {
-            assert!(ask(odd).unwrap_err().contains("no list of runners"));
+        let one = serde_json::json!({"id": 1, "name": "a", "status": "online"});
+        for (odd, said) in [
+            (serde_json::json!({"total_count": 2}), "page 1 holds no list"),
+            (serde_json::json!({"runners": null}), "no `total_count`"),
+            (
+                serde_json::json!({"total_count": 2, "runners": [one]}),
+                "page 1 holds 1, and with `total_count` 2",
+            ),
+            (serde_json::json!({"total_count": 2, "runners": [one, one]}), "1 different ones"),
+        ] {
+            let e = ask(odd).unwrap_err();
+            assert!(e.contains("list of runners") && e.contains(said), "{e}");
         }
     }
 
@@ -998,6 +1161,100 @@ mod tests {
         let odd = serde_json::json!({"total_count": 120, "jobs": [{"id": 77, "run_id": 1}]});
         let e = ask(&mut listed(120).with(&page(2), odd)).unwrap_err();
         assert!(e.contains("77") && e.contains("no time"), "{e}");
+    }
+
+    /// What the page needs of these lists is all of them, or an error: the jobs of a run and the runs of a state have the same reader.
+    #[test]
+    fn a_list_is_read_to_its_end_or_not_at_all() {
+        const API: &str = "https://gitea.invalid/api/v1/repos/o/r/actions";
+        type Ask = fn(&mut Client<'_>) -> Result<usize, String>;
+        let lists: [(&str, &str, Ask); 3] = [
+            ("runs?status=queued&", "workflow_runs", |c| c.runs_in("queued").map(|r| r.len())),
+            ("runs/7/jobs?", "jobs", |c| c.job_times(7).map(|j| j.unwrap().len())),
+            ("runs/7/jobs?", "jobs", |c| c.all_jobs(7).map(|j| j.unwrap().len())),
+        ];
+        for (path, key, ask) in lists {
+            let of = |ids: std::ops::Range<u64>| ids.map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>();
+            let page = |n: u64| format!("{API}/{path}limit=50&page={n}");
+            let whole = || {
+                let mut f = Fake::default();
+                f.json(&page(1), serde_json::json!({"total_count": 73, key: of(1..51)}));
+                f.json(&page(2), serde_json::json!({"total_count": 73, key: of(51..74)}));
+                f
+            };
+            let get = |f: &mut Fake| ask(&mut Client::new(f, "https://gitea.invalid", "o/r", "t"));
+            let mut f = whole();
+            assert_eq!(get(&mut f), Ok(73), "{path}");
+            assert_eq!(f.requested().len(), 2, "each page once");
+            assert_eq!(
+                get(&mut Fake::default().with(&page(1), serde_json::json!({"total_count": 0, key: []}))),
+                Ok(0)
+            );
+            for (n, odd, said) in [
+                (1, serde_json::json!({"total_count": 73}), "page 1 holds no list"),
+                (1, serde_json::json!({}), "no `total_count`"),
+                (2, serde_json::json!({"total_count": 73}), "page 2 holds no list"),
+                (
+                    2,
+                    serde_json::json!({"total_count": 73, key: of(51..73)}),
+                    "page 2 holds 22, and with",
+                ),
+                (2, serde_json::json!({"total_count": 73, key: of(50..73)}), "72 different ones"),
+                (2, serde_json::json!({"total_count": 72, key: of(51..73)}), "it got shorter"),
+            ] {
+                let e = get(&mut whole().with(&page(n), odd)).unwrap_err();
+                assert!(e.contains("was read 3 times") && e.contains(said), "{path} {n}: {e}");
+            }
+        }
+    }
+
+    /// The list of the failed jobs goes by the jobs' numbers, and an old job that ends now comes in among them: all behind it move, the last
+    /// one onto a page of its own. Whatever had ended when the read began is there all the same.
+    #[test]
+    fn a_job_that_ends_while_the_failed_ones_are_read_hides_no_other() {
+        /// `n` failed jobs with even numbers. After each request that `at` names, the job with this odd number ends too.
+        struct Ending {
+            ids: Vec<u64>,
+            at: Vec<(usize, u64)>,
+            asked: usize,
+        }
+        impl Http for Ending {
+            fn get_json(&mut self, url: &str, _: &str) -> Result<Value, String> {
+                let page: usize = url.rsplit('=').next().unwrap().parse().unwrap();
+                let job = |id: &u64| serde_json::json!({"id": id, "run_id": 1, "created_at": "2026-12-01T10:00:00Z"});
+                let of: Vec<Value> = self.ids.iter().skip((page - 1) * 50).take(50).map(job).collect();
+                let body = serde_json::json!({"total_count": self.ids.len(), "jobs": of});
+                self.asked += 1;
+                for (_, id) in self.at.iter().filter(|(n, _)| *n == self.asked) {
+                    self.ids.push(*id);
+                    self.ids.sort_unstable();
+                }
+                Ok(body)
+            }
+        }
+        let day = (crate::rfc3339::parse_ms("2026-12-01T00:00:00Z").unwrap() * 1000.0) as i64;
+        let ask = |n: u64, at: &[(usize, u64)]| {
+            let mut http = Ending {
+                ids: (1..=n).map(|i| i * 2).collect(),
+                at: at.to_vec(),
+                asked: 0,
+            };
+            let jobs = Client::new(&mut http, "https://gitea.invalid", "o/r", "t").failed_jobs_between(day, day + 86_400_000_000);
+            (jobs.map(|j| j.iter().map(|j| j.times.id).collect::<HashSet<_>>()), http.asked)
+        };
+        for n in [99_u64, 100, 101, 399, 400, 401, 1000] {
+            let all: HashSet<u64> = (1..=n).map(|i| i * 2).collect();
+            let quiet = ask(n, &[]).1;
+            for after in 1..=quiet {
+                for id in [1, n / 2 * 2 + 1, n * 2 - 1, n * 2 + 1] {
+                    let got = ask(n, &[(after, id)]).0.unwrap();
+                    let lost: Vec<_> = all.difference(&got).collect();
+                    assert!(lost.is_empty(), "{n} jobs, {id} ends after request {after}: lost {lost:?}");
+                }
+            }
+        }
+        let always: Vec<(usize, u64)> = (1..200).map(|n| (n, n as u64 * 2 + 1)).collect();
+        assert!(ask(400, &always).0.unwrap_err().contains("kept growing"));
     }
 
     /// The server's list of runs begins at the newest, so one that is made while the pages are read moves the others: page by page the last run

@@ -322,7 +322,7 @@ fn a_job_that_lost_its_runner_is_an_infra_fault_that_is_rerunnable() {
 fn a_job_cut_short_with_its_runner_unknown_is_never_rerun() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
     let mut fake = Fake::from_dir(&dir, "example/paddock");
-    fake.remove_json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50");
+    fake.remove_json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1");
     let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
     let fault = &read.failed[0].fault;
     assert!(
@@ -336,7 +336,7 @@ fn a_job_cut_short_with_its_runner_unknown_is_never_rerun() {
 #[test]
 fn a_job_cut_short_says_when_the_runners_could_not_be_read() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
-    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1";
     let said = |answer: &dyn Fn(&mut Fake)| {
         let mut fake = Fake::from_dir(&dir, "example/paddock");
         answer(&mut fake);

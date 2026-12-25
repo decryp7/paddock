@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 const SERVER: &str = "https://gitea.invalid";
 const API: &str = "https://gitea.invalid/api/v1/repos/o/r/actions";
-const RUNNERS: &str = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+const RUNNERS: &str = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50&page=1";
 const TOKEN: &str = "0123456789abcdef0123456789abcdef01234567";
 const HOUR: Micros = 3_600_000_000;
 
@@ -162,7 +162,7 @@ fn world() -> World {
     let server = Shared::default();
     server.change(|f| {
         let runner = json!({"id": 3, "name": "a", "status": "online"});
-        f.json(RUNNERS, json!({"runners": [runner]}));
+        f.json(RUNNERS, json!({"total_count": 1, "runners": [runner]}));
         for end in ["failure", "success"] {
             f.json(
                 &format!("{API}/jobs?status={end}&limit=50&page=1"),
@@ -538,7 +538,7 @@ fn a_run_that_goes_on_says_where_and_what_its_jobs_do() {
     let mut now = run(9009, "trial/feat/leap", 1, "");
     now["status"] = json!("in_progress");
     let started = at(noon() - HOUR);
-    let job = |name: &str, status: &str, started: &str| json!({"id": 1, "name": name, "status": status, "started_at": started});
+    let job = |name: &str, status: &str, started: &str| json!({"id": name.len(), "name": name, "status": status, "started_at": started});
     let jobs = [
         job("plan", "completed", &started),
         job("crates", "in_progress", &started),

@@ -314,15 +314,15 @@ pub fn landing(dir: &Path) -> Result<Option<Landing>, String> {
     Ok(None)
 }
 
-/// The words the server has for a run that is not over; `waiting` is one that its concurrency group holds.
-const NOT_OVER: [&str; 3] = ["in_progress", "queued", "waiting"];
+/// The words the server has for a run that is not over, in the order in which a run has them, so that one that goes on between two of
+/// the questions is in the later answer; `waiting` is one that its concurrency group holds.
+const NOT_OVER: [&str; 3] = ["waiting", "queued", "in_progress"];
 
 /// The runs of the CI that are not over, the oldest first.
 pub fn ci(c: &mut Client<'_>) -> Result<Vec<CiRun>, String> {
     let mut runs: BTreeMap<u64, RunInfo> = BTreeMap::new();
     for state in NOT_OVER {
-        let page = c.runs_page_where(1, &format!("status={state}"))?;
-        runs.extend(page.runs.into_iter().map(|r| (r.id, r)));
+        runs.extend(c.runs_in(state)?.into_iter().map(|r| (r.id, r)));
     }
     // per-item: the server has no request for the jobs of several runs, and only a few run at once
     Ok(runs
