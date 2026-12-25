@@ -1144,13 +1144,17 @@ mod tests {
             String::from_utf8_lossy(&line)
         );
         let known = ProcessId::of(pid);
-        let state = known.map(crate::run_state);
+        let runs = known.is_some_and(|id| {
+            crate::statewait::wait_state(id, paddock_testkit::HANG_GUARD, |now| {
+                now == crate::RunState::Running
+            })
+        });
         let listed = usage::snapshot().contains_key(&pid);
         let left = s.kill();
         drop(input);
         assert_eq!(
-            (known.is_some(), state, listed, left),
-            (true, Some(crate::RunState::Running), true, Leftover::Nobody)
+            (known.is_some(), runs, listed, left),
+            (true, true, true, Leftover::Nobody)
         );
     }
 
